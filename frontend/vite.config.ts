@@ -12,9 +12,9 @@ export default defineConfig({
       manifest: {
         name: '9Drive',
         short_name: '9Drive',
-        description: 'Google Drive storage gateway for files, folders, sharing, and quota tracking.',
-        theme_color: '#2563eb',
-        background_color: '#ffffff',
+        description: 'Manage files, photos and videos across Google Drive and S3.',
+        theme_color: '#204f3b',
+        background_color: '#f9f7ee',
         display: 'standalone',
         start_url: '/all-files',
         scope: '/',

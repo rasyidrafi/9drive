@@ -1,12 +1,10 @@
-import { cn } from '@/lib/utils'
-
 export function BrandLogo({ className }: { className?: string }) {
   return (
-    <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-200', className)}>
-      <svg viewBox="0 0 40 40" className="h-7 w-7" role="img" aria-label="9Drive logo">
-        <path fill="currentColor" d="M20 5.5c5.8 0 10.5 4.4 10.5 9.8 0 7.7-7.1 13.6-17.7 18.9a1.2 1.2 0 0 1-1.6-1.6l4.5-8.6A9.6 9.6 0 0 1 9.5 15.3C9.5 9.9 14.2 5.5 20 5.5Zm0 5.2c-2.7 0-4.9 2-4.9 4.6s2.2 4.6 4.9 4.6 4.9-2 4.9-4.6-2.2-4.6-4.9-4.6Z" opacity=".95" />
-        <path fill="#bfdbfe" d="M24 24.8c-1.6.9-3.5 1.8-5.7 2.9l-1.5 2.9c5.5-2.9 9.7-5.9 12.1-9.4-1.1 1.1-2.7 2.1-4.9 3.6Z" />
-      </svg>
-    </div>
+    <svg className={className} width="36" height="36" viewBox="0 0 40 40" role="img" aria-label="9Drive logo">
+      <path fill="#72a278" d="M2 15Q1 12 4 11L22 3Q25 2 27 4L38 14 16 26Z" />
+      <path fill="#d2a447" d="M2 21 24 11 38 20 17 33Z" />
+      <path fill="#194d36" d="M2 27 23 17Q25 16 27 17L38 23Q40 25 37 27L17 37Q15 38 13 37L2 31Q-1 29 2 27Z" />
+      <path fill="#fff9eb" fillRule="evenodd" d="M18 23C25 20 31 24 25 29L19 33 16 32 21 29C13 31 11 26 18 23M19 25C15 27 19 29 23 27S23 23 19 25" />
+    </svg>
   )
 }

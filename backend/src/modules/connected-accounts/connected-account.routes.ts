@@ -1,3 +1,4 @@
+import type { Prisma, StorageAccount } from '@prisma/client'
 import { Router } from 'express'
 import { google } from 'googleapis'
 import { z } from 'zod'
@@ -6,10 +7,10 @@ import { prisma } from '../../config/prisma.js'
 import { getGlobalGoogleConfig } from '../google/google-config.js'
 import { HttpError } from '../../utils/http-error.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
-import { decryptText, encryptText, hashToken, randomToken } from '../../utils/crypto.js'
+import { encryptText, hashToken, randomToken } from '../../utils/crypto.js'
 import { findOrCreateGoogleUser } from '../auth/registration.js'
 import { createOAuthClient, syncGoogleQuota } from '../google/google.service.js'
-import { syncS3Quota, testS3Connection } from '../s3/s3.service.js'
+import { measureS3Quota, syncS3Quota, testS3Connection } from '../s3/s3.service.js'
 
 export const connectedAccountRouter = Router()
 
@@ -24,6 +25,32 @@ const s3ConnectSchema = z.object({
   quotaBytes: z.string().regex(/^\d+$/).optional().nullable(),
 })
 
+const publicAccountSelect = {
+  id: true,
+  provider: true,
+  email: true,
+  displayName: true,
+  avatarUrl: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+  storageAccount: true,
+} satisfies Prisma.ConnectedAccountSelect
+
+function serializeQuota(quota: StorageAccount) {
+  return {
+    ...quota,
+    totalBytes: quota.totalBytes?.toString() ?? null,
+    usedBytes: quota.usedBytes.toString(),
+    availableBytes: quota.availableBytes?.toString() ?? null,
+    trashBytes: quota.trashBytes?.toString() ?? null,
+  }
+}
+
+function serializeAccount({ storageAccount, ...account }: Prisma.ConnectedAccountGetPayload<{ select: typeof publicAccountSelect }>) {
+  return { ...account, storageAccount: storageAccount ? serializeQuota(storageAccount) : null }
+}
+
 async function syncQuotaForAccount(account: { id: string; provider: string }) {
   if (account.provider === 's3') return syncS3Quota(account.id)
   return syncGoogleQuota(account.id)
@@ -31,34 +58,17 @@ async function syncQuotaForAccount(account: { id: string; provider: string }) {
 
 connectedAccountRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
   try {
-    const accounts = await prisma.connectedAccount.findMany({
+    const findAccounts = () => prisma.connectedAccount.findMany({
       where: { userId: req.user!.id, status: 'connected' },
-      include: { storageAccount: true },
+      select: publicAccountSelect,
       orderBy: { createdAt: 'desc' },
     })
+    const accounts = await findAccounts()
     const missingQuota = accounts.filter((account) => !account.storageAccount?.lastSyncedAt)
     for (const account of missingQuota) await syncQuotaForAccount(account).catch(() => undefined)
 
-    const syncedAccounts = missingQuota.length > 0
-      ? await prisma.connectedAccount.findMany({
-        where: { userId: req.user!.id, status: 'connected' },
-        include: { storageAccount: true },
-        orderBy: { createdAt: 'desc' },
-      })
-      : accounts
-
-    return res.json({
-      accounts: syncedAccounts.map(({ accessTokenEncrypted: _a, refreshTokenEncrypted: _r, storageAccount, ...account }) => ({
-        ...account,
-        storageAccount: storageAccount ? {
-          ...storageAccount,
-          totalBytes: storageAccount.totalBytes?.toString() ?? null,
-          usedBytes: storageAccount.usedBytes.toString(),
-          availableBytes: storageAccount.availableBytes?.toString() ?? null,
-          trashBytes: storageAccount.trashBytes?.toString() ?? null,
-        } : null,
-      })),
-    })
+    const syncedAccounts = missingQuota.length > 0 ? await findAccounts() : accounts
+    return res.json({ accounts: syncedAccounts.map(serializeAccount) })
   } catch (error) {
     return next(error)
   }
@@ -84,76 +94,61 @@ async function createGoogleConnectUrl(req: AuthRequest) {
 connectedAccountRouter.post('/s3', requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const body = s3ConnectSchema.parse(req.body)
-    const providerConfig = await prisma.providerConfig.findFirstOrThrow({ where: { provider: 'google_drive', status: 'active' }, orderBy: { createdAt: 'desc' } })
+    const userId = req.user!.id
     const providerAccountId = `${body.bucket}:${body.endpoint || body.region}`
-    const existingAccount = await prisma.connectedAccount.findUnique({ where: { userId_provider_providerAccountId: { userId: req.user!.id, provider: 's3', providerAccountId } } })
-    const account = existingAccount
-      ? await prisma.connectedAccount.update({
-        where: { id: existingAccount.id },
-        data: {
-          providerConfigId: providerConfig.id,
-          email: `${body.bucket} (S3)`,
-          displayName: body.name,
-          accessTokenEncrypted: encryptText('s3'),
-          refreshTokenEncrypted: encryptText(randomToken()),
-          tokenExpiresAt: new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000),
-          scopes: [],
-          status: 'connected',
-        },
-      })
-      : await prisma.connectedAccount.create({ data: {
-        userId: req.user!.id,
-        providerConfigId: providerConfig.id,
-        provider: 's3',
-        providerAccountId,
-        email: `${body.bucket} (S3)`,
-        displayName: body.name,
-        accessTokenEncrypted: encryptText('s3'),
-        refreshTokenEncrypted: encryptText(randomToken()),
-        tokenExpiresAt: new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000),
-        scopes: [],
-        status: 'connected',
-      } })
-    const config = await prisma.s3StorageConfig.upsert({
-      where: { connectedAccountId: account.id },
-      create: {
-        userId: req.user!.id,
-        connectedAccountId: account.id,
-        name: body.name,
-        bucket: body.bucket,
-        region: body.region,
-        endpoint: body.endpoint || null,
-        accessKeyIdEncrypted: encryptText(body.accessKeyId),
-        secretAccessKeyEncrypted: encryptText(body.secretAccessKey),
-        forcePathStyle: body.forcePathStyle ?? Boolean(body.endpoint),
-        quotaBytes: body.quotaBytes ? BigInt(body.quotaBytes) : null,
-      },
-      update: {
-        name: body.name,
-        bucket: body.bucket,
-        region: body.region,
-        endpoint: body.endpoint || null,
-        accessKeyIdEncrypted: encryptText(body.accessKeyId),
-        secretAccessKeyEncrypted: encryptText(body.secretAccessKey),
-        forcePathStyle: body.forcePathStyle ?? Boolean(body.endpoint),
-        quotaBytes: body.quotaBytes ? BigInt(body.quotaBytes) : null,
-        status: 'active',
-      },
-    })
+    const config = {
+      name: body.name,
+      bucket: body.bucket,
+      region: body.region,
+      endpoint: body.endpoint || null,
+      accessKeyIdEncrypted: encryptText(body.accessKeyId),
+      secretAccessKeyEncrypted: encryptText(body.secretAccessKey),
+      forcePathStyle: body.forcePathStyle ?? Boolean(body.endpoint),
+      quotaBytes: body.quotaBytes ? BigInt(body.quotaBytes) : null,
+      status: 'active',
+    }
+
+    // Both probes must succeed before replacing an existing account's credentials.
+    let quota
     try {
       await testS3Connection(config)
-      const quota = await syncS3Quota(account.id)
-      return res.status(201).json({
-        account: {
-          ...account,
-          storageAccount: { ...quota, totalBytes: quota.totalBytes?.toString() ?? null, usedBytes: quota.usedBytes.toString(), availableBytes: quota.availableBytes?.toString() ?? null, trashBytes: quota.trashBytes?.toString() ?? null },
-        },
-      })
-    } catch (error) {
-      if (!existingAccount) await prisma.connectedAccount.delete({ where: { id: account.id } }).catch(() => undefined)
-      console.error('S3 connection test failed:', error instanceof Error ? error.message : error)
+      quota = await measureS3Quota(config)
+    } catch {
       throw new HttpError(400, 'S3_CONNECTION_FAILED', 'Could not connect to the S3 bucket. Check the endpoint, bucket, region and credentials.')
     }
+
+    const accountData = {
+      // S3 uses its own storage config, not an OAuth provider config.
+      providerConfigId: null,
+      email: `${body.bucket} (S3)`,
+      displayName: body.name,
+      accessTokenEncrypted: null,
+      refreshTokenEncrypted: null,
+      tokenExpiresAt: null,
+      scopes: [],
+      status: 'connected',
+      lastError: null,
+    }
+    const configCreate = { userId, ...config }
+    // A nested write commits the account, its replacement credentials, and quota together.
+    const account = await prisma.connectedAccount.upsert({
+      where: { userId_provider_providerAccountId: { userId, provider: 's3', providerAccountId } },
+      create: {
+        ...accountData,
+        userId,
+        provider: 's3',
+        providerAccountId,
+        s3StorageConfig: { create: configCreate },
+        storageAccount: { create: quota },
+      },
+      update: {
+        ...accountData,
+        s3StorageConfig: { upsert: { create: configCreate, update: config } },
+        storageAccount: { upsert: { create: quota, update: quota } },
+      },
+      select: publicAccountSelect,
+    })
+    return res.status(201).json({ account: serializeAccount(account) })
   } catch (error) {
     return next(error)
   }
@@ -285,15 +280,7 @@ connectedAccountRouter.post('/:id/sync-quota', requireAuth, async (req: AuthRequ
     const accountId = String(req.params.id)
     const account = await prisma.connectedAccount.findFirstOrThrow({ where: { id: accountId, userId: req.user!.id } })
     const quota = await syncQuotaForAccount(account)
-    return res.json({
-      quota: {
-        ...quota,
-        totalBytes: quota.totalBytes?.toString() ?? null,
-        usedBytes: quota.usedBytes.toString(),
-        availableBytes: quota.availableBytes?.toString() ?? null,
-        trashBytes: quota.trashBytes?.toString() ?? null,
-      },
-    })
+    return res.json({ quota: serializeQuota(quota) })
   } catch (error) {
     return next(error)
   }

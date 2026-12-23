@@ -1,0 +1,170 @@
+.folio-masthead {
+  --tab-color: #667064;
+  --tab-active: #296044;
+  --search-bg: #efeee4;
+  --search-border: #ddded2;
+  --search-color: #67746a;
+  --shortcut-border: #d4d6c9;
+  --shortcut-bg: #faf8f0;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.dark .folio-masthead {
+  --tab-color: var(--dim);
+  --tab-active: var(--accent);
+  --search-bg: var(--surface);
+  --search-border: var(--line);
+  --search-color: var(--dim);
+  --shortcut-border: var(--line);
+  --shortcut-bg: var(--paper);
+}
+
+.folio-bar, .folio-brand, .folio-tabs, .folio-tabs a, .folio-search, .folio-avatar, .folio-filter-toggle {
+  display: flex;
+  align-items: center;
+}
+.folio-bar { height: 76px; gap: clamp(14px, 2vw, 32px); }
+.folio-brand {
+  gap: 7px;
+  margin-right: 2.1vw;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -1.25px;
+}
+.folio-tabs { height: 100%; gap: clamp(15px, 2.6vw, 42px); }
+.folio-tabs a {
+  position: relative;
+  height: 100%;
+  white-space: nowrap;
+  color: var(--tab-color);
+  font-weight: 500;
+}
+.folio-tabs a:hover, .folio-tabs a[aria-current] { color: var(--ink); }
+.folio-tabs a[aria-current] { font-weight: 600; }
+.folio-tabs a[aria-current]::after {
+  content: '';
+  height: 3px;
+  background: var(--tab-active);
+  position: absolute;
+  bottom: -1px;
+  width: 100%;
+  border-radius: 3px;
+}
+.folio-search {
+  position: relative;
+  margin-left: auto;
+  gap: 9px;
+  width: clamp(182px, 23vw, 320px);
+  min-width: 0;
+  border: 1px solid var(--search-border);
+  border-radius: 22px;
+  padding: 0 12px;
+  height: 38px;
+  background: var(--search-bg);
+  color: var(--search-color);
+}
+.folio-search:focus-within { border-color: #748d79; }
+.folio-search > svg { flex-shrink: 0; }
+.folio-search > input {
+  background: none;
+  outline: none;
+  border: 0;
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13px;
+  padding: 0;
+}
+.folio-search > input::placeholder { color: var(--search-color); }
+.folio-search kbd {
+  border: 1px solid var(--shortcut-border);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font: 12px/16px Arial, sans-serif;
+  background: var(--shortcut-bg);
+}
+.folio-filter-toggle {
+  justify-content: center;
+  flex: 0 0 32px;
+  height: 32px;
+  margin-inline: -8px;
+  border-radius: 50%;
+}
+.folio-filter-toggle:is(:hover, [aria-expanded="true"], [data-filtered="true"]) {
+  color: var(--ink);
+  background: var(--line);
+}
+.folio-account { position: relative; }
+.folio-avatar {
+  width: 37px;
+  height: 37px;
+  border-radius: 50%;
+  justify-content: center;
+  overflow: hidden;
+  background: #e9be87;
+  color: #193e33;
+  font-weight: 700;
+}
+.folio-popover {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 10px);
+  right: 0;
+  overflow-y: auto;
+  max-height: calc(100dvh - 88px);
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px #172d2026;
+}
+.folio-account-panel { width: min(290px, 90vw); padding: 8px; }
+.folio-identity, .folio-workspace { padding: 10px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.folio-identity p, .folio-workspace { font-size: 13px; color: var(--dim); }
+.folio-workspace { border-top: 1px solid var(--line); }
+.folio-workspace summary { cursor: pointer; color: var(--ink); }
+.folio-workspace progress { width: 100%; accent-color: var(--primary); }
+.folio-workspace dl { display: grid; grid-template-columns: 1fr auto; margin: 8px 0; }
+.folio-account-panel > :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+}
+.folio-account-panel > :is(a, button):is(:hover, [aria-current]) { background: var(--search-bg); }
+.folio-account-panel svg { width: 17px; height: 17px; }
+.folio-filters { display: grid; gap: 16px; padding: 18px; width: min(388px, 90vw); }
+.folio-filters label { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
+.folio-filters :is(select, input) {
+  background: var(--paper);
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+@media (max-width: 960px) {
+  .folio-brand { margin-right: 0; }
+  .folio-tabs { gap: 18px; }
+  .folio-bar { gap: 16px; }
+}
+@media (max-width: 760px) {
+  .folio-bar { position: relative; flex-wrap: wrap; height: auto; padding-top: 15px; gap: 10px 12px; }
+  .folio-brand { font-size: 22px; }
+  .folio-brand svg { width: 31px; height: 31px; }
+  .folio-search { position: static; flex: 1; width: auto; max-width: 300px; }
+  .folio-search kbd { display: none; }
+  .folio-tabs { order: 4; width: 100%; height: 42px; gap: 0; justify-content: space-between; font-size: 13px; }
+  .folio-filters { top: 63px; }
+}
+@media (max-width: 540px) {
+  .folio-avatar { width: 33px; height: 33px; }
+  .folio-brand { gap: 4px; }
+  .folio-search { padding: 0 9px; gap: 6px; }
+}

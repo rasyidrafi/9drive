@@ -9,38 +9,91 @@ export const API_URL = (rawApiUrl && rawApiUrl !== 'http://localhost:4000')
 
 type ApiOptions = RequestInit & { skipAuth?: boolean; retry?: boolean }
 
-async function refreshAccessToken() {
-  const refreshToken = getRefreshToken()
-  if (!refreshToken) return false
-  const response = await fetch(`${API_URL}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  })
-  if (!response.ok) return false
-  const data = await response.json() as { accessToken: string }
-  setAccessToken(data.accessToken)
-  return true
+// The server can return the same JWT when it signs twice within one second.
+let refreshVersion = 0
+
+function readCredentials() {
+  return { accessToken: getAccessToken(), refreshToken: getRefreshToken(), refreshVersion }
 }
 
-export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
-  const headers = new Headers(options.headers)
-  const token = getAccessToken()
-  if (!options.skipAuth && token) headers.set('Authorization', `Bearer ${token}`)
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+type Credentials = ReturnType<typeof readCredentials>
 
-  const response = await fetch(`${API_URL}${path}`, { ...options, headers })
-  if (response.status === 401 && options.retry !== false && !options.skipAuth && await refreshAccessToken()) {
-    return apiFetch<T>(path, { ...options, retry: false })
+function sameCredentials(a: Credentials, b: Credentials) {
+  return a.accessToken === b.accessToken && a.refreshToken === b.refreshToken && a.refreshVersion === b.refreshVersion
+}
+
+function clearIfCurrent(credentials: Credentials) {
+  if (sameCredentials(credentials, readCredentials())) clearAuthSession()
+}
+
+let pendingRefresh: { credentials: Credentials; promise: Promise<void> } | undefined
+
+function refreshAccessToken(credentials: Credentials) {
+  if (pendingRefresh && sameCredentials(pendingRefresh.credentials, credentials)) return pendingRefresh.promise
+
+  const promise = (async () => {
+    const response = await fetch(`${API_URL}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: credentials.refreshToken }),
+    })
+    if (!response.ok) {
+      clearIfCurrent(credentials)
+      return
+    }
+    const data = await response.json() as { accessToken: string }
+    if (sameCredentials(credentials, readCredentials())) {
+      setAccessToken(data.accessToken)
+      refreshVersion++
+    }
+  })().finally(() => {
+    if (pendingRefresh?.promise === promise) pendingRefresh = undefined
+  })
+
+  pendingRefresh = { credentials, promise }
+  return promise
+}
+
+async function request(path: string, options: ApiOptions): Promise<Response> {
+  function send(credentials: Credentials | null) {
+    const headers = new Headers(options.headers)
+    if (credentials?.accessToken) headers.set('Authorization', `Bearer ${credentials.accessToken}`)
+    if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+    return fetch(`${API_URL}${path}`, { ...options, headers })
+  }
+
+  let credentials = options.skipAuth ? null : readCredentials()
+  let response = await send(credentials)
+  if (response.status === 401 && options.retry !== false && credentials?.refreshToken) {
+    let current = readCredentials()
+    if (current.refreshToken === credentials.refreshToken) {
+      // A late 401 can use the credentials already refreshed by another request.
+      if (sameCredentials(credentials, current)) {
+        await refreshAccessToken(credentials)
+        current = readCredentials()
+      }
+      if (current.refreshToken === credentials.refreshToken && current.accessToken && !sameCredentials(credentials, current)) {
+        credentials = current
+        response = await send(credentials)
+      }
+    }
   }
 
   if (!response.ok) {
+    if (response.status === 401 && credentials) clearIfCurrent(credentials)
     const error = await response.json().catch(() => ({ message: response.statusText }))
-    if (response.status === 401) clearAuthSession()
     throw new Error(error.message ?? 'Request failed')
   }
 
-  return response.json() as Promise<T>
+  return response
+}
+
+export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  return (await request(path, options)).json() as Promise<T>
+}
+
+export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {
+  return (await request(path, options)).blob()
 }
 
 export function formatBytes(input: string | number | bigint | null | undefined) {

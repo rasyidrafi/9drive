@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="9Drive">
-  <rect width="512" height="512" rx="112" fill="#2563eb"/>
-  <path fill="#fff" d="M256 75c74 0 133 56 133 125 0 99-90 172-223 239-18 9-38-11-28-30l58-110c-48-21-74-58-74-99 0-69 60-125 134-125Zm0 67c-35 0-62 25-62 58s27 58 62 58 62-25 62-58-27-58-62-58Z"/>
-  <path fill="#bfdbfe" d="M308 318c-21 12-46 24-76 39l-20 37c70-37 123-76 154-120-15 15-35 28-58 44Z"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 56 56"><rect width="56" height="56" fill="#f9f7ee"/><svg x="8" y="8" width="40" height="40" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><path fill="#72a278" d="M2 15Q1 12 4 11L22 3Q25 2 27 4L38 14 16 26Z"/><path fill="#d2a447" d="M2 21 24 11 38 20 17 33Z"/><path fill="#194d36" d="M2 27 23 17Q25 16 27 17L38 23Q40 25 37 27L17 37Q15 38 13 37L2 31Q-1 29 2 27Z"/><path fill="#fff9eb" fill-rule="evenodd" d="M18 23C25 20 31 24 25 29L19 33 16 32 21 29C13 31 11 26 18 23M19 25C15 27 19 29 23 27S23 23 19 25"/></svg></svg>

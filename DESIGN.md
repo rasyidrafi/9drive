@@ -1,0 +1,78 @@
+# Folio · 9Drive design guide
+
+Folio is a personal filing cabinet. The artwork belongs to the files and folders, not the interface around them. A user returning to a large library should recognize where they are, what is selected and where the next upload goes without consulting a dashboard.
+
+## Composition
+
+- Use one horizontal masthead and one centered content column. The left edge of the brand, page title, section headings and first tile align. Do not bring back the permanent sidebar, a greeting banner, statistic cards above the files, or nested panels around every section.
+- Primary destinations: **My drive**, **Gallery**, **Shared**, **Starred**, **Trash**. Use real route links with `aria-current`; underline the current route. Account, storage, settings and less frequent actions live behind the avatar. Keep search visible and `/` available outside text fields and dialogs.
+- Each page has one `PageHeader` with a short, sentence-case noun for its `h1`. Put context above it (folder path), and one primary action at the right. On My drive, New folder is secondary, Upload is primary. Wrap actions rather than truncating the title. Do not repeat the same actions in the masthead.
+- Sections have a plain `h2` on the left and contextual sorting, density or display tools on the right. Start with folders, then files. Keep file lists and gallery tiles directly on the paper. Reserve `Card` for bounded content like a sign-in form or settings group.
+
+## Color, type and surface
+
+The source of truth is `frontend/src/style.css`. Use semantic CSS variables or the matching Tailwind utilities (`text-ink`, `bg-surface`, `border-line`, `font-display`). Keep legacy palette mappings out of new components. Don't set colors on every descendant, override utilities with `!important`, or rely on animated glass, glowing buttons, blue gradients or transparent menus.
+
+| Role | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--paper` | `#f9f7ee` | `#14221d` | Application canvas |
+| `--surface` | `#fffdf6` | `#1d3029` | Sheets, inputs, selected controls |
+| `--inset` | `#efeee4` | `#253a31` | Search, quiet hover, switch track |
+| `--ink` | `#193e33` | `#f4f0de` | Names, titles, line icons |
+| `--dim` | `#606e61` | `#b3bfaf` | Dates, sizes, hints |
+| `--line` / `--edge` | `#dadbcf` / `#c6cbbc` | `#384e43` / `#52695b` | Dividers / control edges |
+| `--primary` | `#204f3b` | `#33684e` | Filled action with white text |
+| `--accent` / `--selected` | `#296044` / `#e1ebdb` | `#a4d1ad` / `#2f4b3a` | Active ink / selection wash |
+| `--focus` | `#a46b29` | `#f4bb70` | Keyboard focus |
+| `--danger` | `#a33828` | `#ffad98` | Destructive text; always add a verb |
+
+Light paper is the default. Respect `9drive:theme` before first paint. Dark mode changes the paper and ink, not the file's actual photo, illustration or thumbnail. Use the stacked green/ochre 9 mark in `BrandLogo` and the PWA icons. Keep brand assets local.
+
+- Headline: Georgia, Times New Roman, serif; regular weight, `clamp(40px, 4.45vw, 62px)`, line height 1.12, tracking −.05em. Mobile 36px. Use serif sparingly, never for tools or dense metadata.
+- UI: Arial with system sans fallback, 14px. Section heading 18px semibold (16px mobile); file name 14–15px bold, metadata 12px. File names truncate visually only; preserve the complete name for accessibility, details and downloads.
+- A 1px rule separates surfaces. Radius: 6px small options, 10px controls, 12px covers, 14px menus and dialogs. Pills are for search. Shadows are subtle contact shadows, except elevated menus (`--shadow-menu`). Use Lucide outline icons around 16–18px. No emoji as controls.
+
+## Layout and motion
+
+`.folio-container` is 90% wide, capped at 1280px. Masthead 76px; title margins 33px above and 27px below. Columns use `--gap: clamp(16px, 2.1vw, 34px)`; rows 24px. Use `minmax(0, 1fr)` and `min-width: 0` for flexible content.
+
+| Viewport | Container | Default folder / file columns | Adaptation |
+| --- | --- | --- | --- |
+| >960px | 90% | 5 / 4 | Single-row navigation; grid/list switch |
+| 761–960px | 92% | 5 / 3 | Tighter toolbar and title spacing |
+| 541–760px | 92% | 3 / 2 | Search beside brand; tabs on a second row |
+| ≤540px | 91% | Horizontal shelf / 2 | Folder scroll snap, labeled icon for New folder, smaller covers |
+
+Density can override these defaults. Overflow belongs to the shelf, not the page. Desktop covers use a 1.62 ratio, small screens 1.43. Keep actions reachable without hover. Lift only the folder papers (5px) or thumbnail (3px) on hover, around 200ms. Respect reduced motion. Never shift a whole form or move a hover target away from the pointer.
+
+## Shared components and interaction
+
+Paths below are relative to `frontend/src/`. Extend primitives rather than cloning their markup. Keep feature styles scoped to the feature; use `cn` for utility composition.
+
+- `layouts/DriveLayout.tsx` owns navigation, account and upload status, shared accounts and search. Register protected pages inside its route in `App.tsx`. Keep URL filters and folder IDs navigable with browser history.
+- `components/drive/PageHeader` owns title, description and actions. `components/ui/button` provides `default`, `outline`, `soft`, `ghost` and `danger`; choose `type="button"` for non-submit controls inside forms. `Input` needs a label, not only placeholder text. Use `ViewSwitch` for mutually exclusive icon choices, not for links.
+- `components/ui/dialog` is a controlled native modal. `ActionMenu` and `MenuItem` present short contextual commands, anchored on desktop and as a bottom sheet on small screens. Group destructive actions last. Keep Escape, focus containment and restoration intact. Never show shortcuts that do not work.
+- `FolderVisual` draws layered folders with a back, paper inserts, a folded front and a small identifying mark. Respect the saved color and icon. `FolderGrid`, `FileGrid` and `FileTable` share interaction rules. A normal click opens; a checkbox selects. Preserve multiselect, contextual actions, keyboard operation and drag-to-folder. Show accurate counts only when available; unknown is not zero.
+- `FileCover` fills the aspect-ratio box supplied by the caller. Real image thumbnails take precedence. For unsupported media and documents, use type artwork and the real extension, not a fictional screenshot. `useStarredFiles` stores only file IDs per user on this device. Do not promise server sync for device preferences.
+- Use `apiFetch` for JSON and `apiBlob` for authenticated thumbnails. `useDriveListing` cancels stale reads and reloads the committed route. Keep fetchers stable. Distinguish loading, an empty library, no matches, failure and unavailable preview. Don't erase a usable list on a background failure. Never present demo content as personal data.
+
+```tsx
+<PageHeader title="Projects" actions={
+  <Button type="button" onClick={createProject}>New project</Button>
+} />
+```
+
+## Gallery and privacy
+
+`/gallery` uses the same paper and tools as My drive, not a separate dark theme. Group photos and videos by **local date added**, never infer capture date or location. Offer filename/date filtering, newest/oldest order, normal/compact density and a native lightbox with Escape and previous/next controls. Use contain in the viewer; crop only the grid preview. Do not intercept a video's own keyboard controls.
+
+`GET /files?kind=media` is the signed-in user's active library across folders. Mount tiles incrementally. `FileCover` requests `/files/:id/thumbnail` near the viewport through `thumbnail-queue` (three active requests). Revoke object URLs and abort abandoned tasks. The server produces WebP up to 384px from JPEG, PNG, WebP or first-frame GIF, bounded at 16 MiB and 40 MP. Videos use a type cover until opened. Use short-lived preview tokens for full media only. Never put credentials or private thumbnails in local storage, static assets, analytics, public links or the service-worker cache.
+
+**People** is a reserved view, not an active classifier. Never display fabricated people or silently enable processing. Future grouping needs explicit per-library opt-in, private per-user results, explanation of what is indexed, merge/split/correction controls and a way to remove the index. Never expose names or groups on public shares.
+
+## Review before shipping
+
+1. Check at 320, 390, 768, 1024 and 1440px in both themes. Include long names, nested folders, no accounts and an uncapped S3 account.
+2. Test keyboard focus, `/`, Escape, browser Back, selection, list/grid, mobile menus and reduced motion. Confirm dialogs return focus and do not hide validation errors.
+3. Test slow and failed thumbnails, rapid filter changes, new uploads during gallery viewing, unsupported files, empty states and signed-out access. Avoid layout shift while images load.
+4. Run `npm test` and `npm run build` in `frontend/`; run `npm run build` and `node --import tsx --test tests/*.test.ts` in `backend/` when media APIs change. No production files or credentials in tests.

@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict'
+import { beforeEach, test } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+
+// Bundle the real modules to resolve Vite's alias and import.meta.env without a server.
+const entry = 'api-refresh-test-entry'
+const bundle = await build({
+  configFile: false,
+  envFile: false,
+  logLevel: 'warn',
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  plugins: [{
+    name: entry,
+    resolveId: (id) => id === entry ? `\0${entry}` : null,
+    load: (id) => id === `\0${entry}` ? `export * from '@/lib/api'; export * from '@/lib/auth'` : null,
+  }],
+  build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
+})
+const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
+const { apiFetch, setAuthSession, clearAuthSession, getAccessToken, getRefreshToken, setAccessToken } =
+  await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
+
+const user = { id: 'user', name: 'Test User', email: 'user@example.test' }
+const replacementUser = { id: 'replacement', name: 'Other User', email: 'other@example.test' }
+
+beforeEach(() => {
+  const storage = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key),
+    },
+  })
+  setAuthSession('expired', 'refresh', user)
+})
+
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+const unauthorized = (message = 'Unauthorized') => Response.json({ message }, { status: 401 })
+const pathOf = (url) => new URL(url, 'https://example.test').pathname.replace(/^\/api\//, '/')
+
+for (const accessToken of ['renewed', 'expired']) {
+  test(`concurrent and late 401s share one refresh with a ${accessToken === 'renewed' ? 'new' : 'reissued'} token`, async (t) => {
+    const refresh = deferred()
+    const late = deferred()
+    const calls = []
+    t.mock.method(globalThis, 'fetch', (url, options) => {
+      const path = pathOf(url)
+      const auth = new Headers(options.headers).get('Authorization')
+      const isRetry = calls.some(([calledPath]) => calledPath === path)
+      calls.push([path, auth])
+      if (path === '/auth/refresh') {
+        assert.deepEqual(JSON.parse(options.body), { refreshToken: 'refresh' })
+        return refresh.promise
+      }
+      if (isRetry) {
+        assert.equal(auth, `Bearer ${accessToken}`)
+        return Response.json({ path })
+      }
+      return path === '/late' ? late.promise : unauthorized()
+    })
+
+    const first = apiFetch('/first')
+    const second = apiFetch('/second')
+    const last = apiFetch('/late')
+    await nextTurn()
+    assert.equal(calls.filter(([path]) => path === '/auth/refresh').length, 1)
+    refresh.resolve(Response.json({ accessToken }))
+    assert.deepEqual(await Promise.all([first, second]), [{ path: '/first' }, { path: '/second' }])
+    late.resolve(unauthorized())
+    assert.deepEqual(await last, { path: '/late' })
+    assert.equal(calls.filter(([path]) => path === '/auth/refresh').length, 1)
+  })
+}
+
+test('a rejected refresh clears only its own credentials and is not repeated by a late 401', async (t) => {
+  const refresh = deferred()
+  const late = deferred()
+  const refreshCalls = []
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const path = pathOf(url)
+    if (path === '/auth/refresh') {
+      refreshCalls.push(JSON.parse(options.body).refreshToken)
+      return refresh.promise
+    }
+    return path === '/late' ? late.promise : unauthorized()
+  })
+
+  const first = assert.rejects(apiFetch('/first'), /Unauthorized/)
+  const second = assert.rejects(apiFetch('/second'), /Unauthorized/)
+  const last = assert.rejects(apiFetch('/late'), /Late unauthorized/)
+  await nextTurn()
+  refresh.resolve(unauthorized('Refresh rejected'))
+  await Promise.all([first, second])
+  assert.equal(getAccessToken(), null)
+  assert.equal(getRefreshToken(), null)
+  late.resolve(unauthorized('Late unauthorized'))
+  await last
+  assert.deepEqual(refreshCalls, ['refresh'])
+})
+
+test('logout during a refresh does not restore credentials or retry the old request', async (t) => {
+  const refresh = deferred()
+  const fetch = t.mock.method(globalThis, 'fetch', (url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
+  const request = assert.rejects(apiFetch('/old'), /Unauthorized/)
+  await nextTurn()
+  assert.equal(fetch.mock.callCount(), 2)
+  clearAuthSession()
+  refresh.resolve(Response.json({ accessToken: 'old-renewed' }))
+  await request
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(getAccessToken(), null)
+  assert.equal(getRefreshToken(), null)
+})
+
+test('an old request that first gets a 401 after login cannot refresh or replay as the new user', async (t) => {
+  const oldResponse = deferred()
+  const fetch = t.mock.method(globalThis, 'fetch', () => oldResponse.promise)
+  const request = assert.rejects(apiFetch('/old'), /Unauthorized/)
+  setAuthSession('new-access', 'new-refresh', replacementUser)
+  oldResponse.resolve(unauthorized())
+  await request
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(getAccessToken(), 'new-access')
+  assert.equal(getRefreshToken(), 'new-refresh')
+})
+
+test('an old refresh cannot overwrite a new login or interfere with its in-flight refresh', async (t) => {
+  const oldRefresh = deferred()
+  const newRefresh = deferred()
+  const refreshCalls = []
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const path = pathOf(url)
+    if (path === '/auth/refresh') {
+      const { refreshToken } = JSON.parse(options.body)
+      refreshCalls.push(refreshToken)
+      return refreshToken === 'refresh' ? oldRefresh.promise : newRefresh.promise
+    }
+    const auth = new Headers(options.headers).get('Authorization')
+    return auth === 'Bearer new-renewed' ? Response.json({ path }) : unauthorized()
+  })
+
+  const old = assert.rejects(apiFetch('/old'), /Unauthorized/)
+  await nextTurn()
+  setAuthSession('new-expired', 'new-refresh', replacementUser)
+  const current = apiFetch('/current')
+  await nextTurn()
+  oldRefresh.resolve(Response.json({ accessToken: 'old-renewed' }))
+  await old
+  assert.equal(getAccessToken(), 'new-expired')
+
+  const peer = apiFetch('/peer')
+  await nextTurn()
+  assert.deepEqual(refreshCalls, ['refresh', 'new-refresh'])
+  newRefresh.resolve(Response.json({ accessToken: 'new-renewed' }))
+  assert.deepEqual(await Promise.all([current, peer]), [{ path: '/current' }, { path: '/peer' }])
+  assert.equal(getAccessToken(), 'new-renewed')
+})
+
+test('a stale retry 401 does not clear newer credentials or refresh a second time', async (t) => {
+  const retry = deferred()
+  const fetch = t.mock.method(globalThis, 'fetch', (url, options) => {
+    if (pathOf(url) === '/auth/refresh') return Response.json({ accessToken: 'renewed' })
+    return new Headers(options.headers).get('Authorization') === 'Bearer expired' ? unauthorized() : retry.promise
+  })
+
+  const request = assert.rejects(apiFetch('/protected'), /Unauthorized/)
+  await nextTurn()
+  assert.equal(fetch.mock.callCount(), 3)
+  setAccessToken('newer')
+  retry.resolve(unauthorized())
+  await request
+  assert.equal(fetch.mock.callCount(), 3)
+  assert.equal(getAccessToken(), 'newer')
+  assert.equal(getRefreshToken(), 'refresh')
+})
+
+test('a skipAuth 401 neither refreshes nor clears an existing session', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', (_url, options) => {
+    assert.equal(new Headers(options.headers).has('Authorization'), false)
+    return unauthorized('Public request rejected')
+  })
+
+  await assert.rejects(apiFetch('/public', { skipAuth: true }), /Public request rejected/)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(getAccessToken(), 'expired')
+  assert.equal(getRefreshToken(), 'refresh')
+})

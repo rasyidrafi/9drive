@@ -2,6 +2,7 @@ import Busboy from 'busboy'
 import type { NextFunction, Response } from 'express'
 import { Router } from 'express'
 import { Readable } from 'stream'
+import { finished } from 'node:stream/promises'
 import { z } from 'zod'
 import { google } from 'googleapis'
 import { env } from '../../config/env.js'
@@ -52,12 +53,21 @@ function byPriority<T extends { account: { id: string; createdAt: Date } }>(item
 }
 
 async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByAccount = new Map<string, bigint>(), targetAccountId?: string | null) {
-  const accounts = await prisma.connectedAccount.findMany({
+  const loadAccounts = () => prisma.connectedAccount.findMany({
     where: { userId, provider: { in: ['google_drive', 's3'] }, status: 'connected', ...(targetAccountId ? { id: targetAccountId } : {}) },
-    include: { storageAccount: true },
+    include: { storageAccount: true, s3StorageConfig: { select: { quotaBytes: true, status: true } } },
   })
 
-  const stale = accounts.filter((account) => !account.storageAccount?.lastSyncedAt || account.storageAccount.lastSyncedAt.getTime() < Date.now() - 5 * 60_000)
+  const accounts = await loadAccounts()
+  const staleBefore = Date.now() - 5 * 60_000
+  const stale = accounts.filter(({ provider, storageAccount, s3StorageConfig }) => {
+    if (provider === 's3') {
+      // Uncapped S3 buckets don't need a LIST to decide whether an upload fits.
+      if (s3StorageConfig?.status !== 'active' || s3StorageConfig.quotaBytes === null) return false
+      if (storageAccount?.totalBytes !== s3StorageConfig.quotaBytes || storageAccount.availableBytes === null) return true
+    }
+    return !storageAccount?.lastSyncedAt || storageAccount.lastSyncedAt.getTime() < staleBefore
+  })
   await Promise.allSettled(stale.map(async (account) => {
     try {
       if (account.provider === 's3') {
@@ -74,14 +84,21 @@ async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByA
     }
   }))
 
-  const fresh = await prisma.connectedAccount.findMany({
-    where: { userId, provider: { in: ['google_drive', 's3'] }, status: 'connected' },
-    include: { storageAccount: true },
-  })
+  const fresh = stale.length ? await loadAccounts() : accounts
 
   const eligible = fresh
-    .map((account) => ({ account, availableBytes: account.storageAccount?.availableBytes === null || account.storageAccount?.availableBytes === undefined ? null : account.storageAccount.availableBytes - (reservedBytesByAccount.get(account.id) ?? 0n) }))
-    .filter(({ availableBytes }) => availableBytes === null || availableBytes >= sizeBytes)
+    .flatMap((account) => {
+      const { provider, storageAccount, s3StorageConfig } = account
+      let bytes = storageAccount?.availableBytes ?? null
+      if (provider === 's3') {
+        if (s3StorageConfig?.status !== 'active') return []
+        if (s3StorageConfig.quotaBytes === null) bytes = null
+        // A failed scan must not make a newly capped bucket look unbounded.
+        else if (storageAccount?.totalBytes !== s3StorageConfig.quotaBytes || bytes === null) return []
+      }
+      const availableBytes = bytes === null ? null : bytes - (reservedBytesByAccount.get(account.id) ?? 0n)
+      return availableBytes === null || availableBytes >= sizeBytes ? [{ account, availableBytes }] : []
+    })
 
   if (eligible.length === 0) return null
 
@@ -118,21 +135,31 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
     const contentType = req.headers['content-type']
     if (!contentType?.includes('multipart/form-data')) return res.status(400).json({ code: 'UPLOAD_INVALID_CONTENT_TYPE', message: 'multipart/form-data required.' })
 
-    const busboy = Busboy({ headers: req.headers, limits: { files: 25, fileSize: env.MAX_UPLOAD_BYTES } })
+    // Busboy truncates at the limit, so permit one extra byte to distinguish an oversize file from an exact match.
+    const maxUploadBytes = BigInt(env.MAX_UPLOAD_BYTES)
+    const busboy = Busboy({ headers: req.headers, limits: { files: 25, fileSize: env.MAX_UPLOAD_BYTES + 1 } })
     const fields: { sizeBytes?: bigint; fileName?: string; mimeType?: string; folderId?: string } = {}
     let batchMeta: UploadMeta[] | null = null
     let responded = false
     let fileSeen = false
     const reservedBytesByAccount = new Map<string, bigint>()
+    const s3AccountsToSync = new Set<string>()
     const completed: Array<Record<string, unknown>> = []
     const failed: Array<{ fileName: string; code: string; message: string }> = []
     const pendingUploads: Array<Promise<void>> = []
+    let uploadsFinalized: Promise<void> | undefined
+    const finalizeUploads = () => uploadsFinalized ??= Promise.allSettled(pendingUploads).then(() => {
+      // Refresh once per uncapped account, even when parsing ended unsuccessfully.
+      for (const accountId of s3AccountsToSync) syncS3Quota(accountId).catch(() => undefined)
+    })
 
     const fail = async (status: number, code: string, message: string) => {
       if (responded) return
       responded = true
       req.unpipe(busboy)
       req.resume()
+      busboy.destroy()
+      void finalizeUploads()
       return res.status(status).json({ code, message })
     }
 
@@ -145,7 +172,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
       return { fieldName, sizeBytes, fileName: fields.fileName || info.filename, mimeType: fields.mimeType || info.mimeType || 'application/octet-stream', folderId: fields.folderId }
     }
 
-    const uploadOne = async (fieldName: string, fileStream: NodeJS.ReadableStream, info: { filename: string; mimeType: string }) => {
+    const uploadOne = async (fieldName: string, fileStream: Readable, info: { filename: string; mimeType: string }, fileDone: Promise<void>) => {
       const meta = metaForFile(fieldName, info)
       const fileName = meta?.fileName || info.filename
       try {
@@ -155,7 +182,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           failed.push({ fileName, code: 'UPLOAD_SIZE_REQUIRED', message: 'sizeBytes field must be sent before file field.' })
           return
         }
-        if (meta.sizeBytes > BigInt(env.MAX_UPLOAD_BYTES)) {
+        if (meta.sizeBytes > maxUploadBytes) {
           fileStream.resume()
           failed.push({ fileName, code: 'UPLOAD_TOO_LARGE', message: 'File exceeds max upload size.' })
           return
@@ -184,15 +211,25 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
         fileStream.on('data', (chunk: Buffer) => {
           chunks.push(chunk)
         })
-        await new Promise<void>((resolve, reject) => {
-          fileStream.on('end', resolve)
-          fileStream.on('error', reject)
-        })
+        try {
+          await fileDone
+        } catch (error) {
+          reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) - meta.sizeBytes)
+          throw error
+        }
         const fileBuffer = Buffer.concat(chunks)
         const streamedBytes = BigInt(fileBuffer.length)
+        if (streamedBytes !== meta.sizeBytes) {
+          reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) - meta.sizeBytes)
+          const tooLarge = streamedBytes > maxUploadBytes
+          const code = tooLarge ? 'UPLOAD_TOO_LARGE' : 'UPLOAD_SIZE_MISMATCH'
+          const message = tooLarge ? 'File exceeds max upload size.' : 'Streamed byte count did not match declared size.'
+          await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'failed', errorMessage: message } })
+          failed.push({ fileName, code, message })
+          return
+        }
 
         let providerFileId = ''
-        let s3FileId: string | null = null
         let uploadedName = fileName
         let uploadedMimeType = meta.mimeType
         if (account.provider === 's3') {
@@ -200,9 +237,10 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           const provisionalFile = await prisma.file.create({
             data: { userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 's3', providerFileId: 'pending', name: fileName, mimeType: meta.mimeType, sizeBytes: meta.sizeBytes, status: 'uploading' },
           })
-          s3FileId = provisionalFile.id
           providerFileId = buildS3ObjectKey(config, req.user!.id, provisionalFile.id, fileName)
           await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), meta.mimeType)
+          if (config.quotaBytes === null) s3AccountsToSync.add(account.id)
+          else syncS3Quota(account.id).catch(() => undefined)
           await prisma.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active' } })
           completed.push({ ...provisionalFile, providerFileId, status: 'active', sizeBytes: provisionalFile.sizeBytes.toString() })
           logUpload('s3 upload completed', { sessionId: session.id, accountId: account.id, fileName })
@@ -228,21 +266,13 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           logUpload('google upload completed', { sessionId: session.id, accountId: account.id, fileName })
         }
 
-        if (streamedBytes !== meta.sizeBytes) {
-          if (s3FileId) await prisma.file.update({ where: { id: s3FileId }, data: { status: 'deleted', deletedAt: new Date() } }).catch(() => undefined)
-          await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'failed', errorMessage: 'Streamed byte count did not match declared size.' } })
-          failed.push({ fileName, code: 'UPLOAD_SIZE_MISMATCH', message: 'Streamed byte count did not match declared size.' })
-          return
-        }
-
         const file = account.provider === 's3' ? null : await prisma.file.create({ data: { userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes } })
         if (file) {
           logUpload('database file created', { sessionId: session.id, fileId: file.id, accountId: account.id })
           completed.push({ ...file, sizeBytes: file.sizeBytes.toString() })
         }
         await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
-        if (account.provider === 's3') syncS3Quota(account.id).catch(() => undefined)
-        else syncQuotaInBackground(account.id, session.id)
+        if (account.provider !== 's3') syncQuotaInBackground(account.id, session.id)
       } catch (error) {
         fileStream.resume()
         logUpload('file upload failed', { fileName, message: error instanceof Error ? error.message : 'Upload failed' })
@@ -265,15 +295,19 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
 
     busboy.on('file', (name, fileStream, info) => {
       fileSeen = true
+      const fileDone = finished(fileStream, { cleanup: true })
+      // A parser error can arrive while account selection is still pending.
+      void fileDone.catch(() => undefined)
       if (responded) {
         fileStream.resume()
         return
       }
-      pendingUploads.push(uploadOne(name, fileStream, info))
+      pendingUploads.push(uploadOne(name, fileStream, info, fileDone))
     })
 
     busboy.on('error', (error) => {
       logUpload('multipart parser failed', { message: error instanceof Error ? error.message : 'Unknown error' })
+      void finalizeUploads()
       if (!responded) {
         responded = true
         next(error)
@@ -282,7 +316,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
 
     busboy.on('finish', () => {
       if (!responded && !fileSeen) return fail(400, 'UPLOAD_FILE_REQUIRED', 'file field required.')
-      Promise.all(pendingUploads).then(() => {
+      finalizeUploads().then(() => {
         if (responded) return
         responded = true
         logUpload('response sent', { completed: completed.length, failed: failed.length })
@@ -292,6 +326,12 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
       }).catch(next)
     })
 
+    req.once('close', () => {
+      if (!req.complete && !busboy.destroyed) {
+        responded = true
+        busboy.destroy(new Error('Upload request aborted.'))
+      }
+    })
     req.pipe(busboy)
   } catch (error) {
     return next(error)

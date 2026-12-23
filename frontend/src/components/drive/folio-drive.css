@@ -1,0 +1,126 @@
+.folio-section, .folio-path, .folio-path button, .folio-tools, .folio-drive-tools,
+.folio-picker, .folio-selection, .folio-selection label, .folio-details {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.folio-section { justify-content: space-between; min-height: 32px; flex-wrap: wrap; }
+.folio-section h2 { font-size: 18px; font-weight: 600; letter-spacing: -.45px; }
+.folio-path, .folio-selection { flex-wrap: wrap; margin-top: 15px; font-size: 13px; color: var(--dim); }
+.folio-path button { overflow-wrap: anywhere; text-align: left; }
+.folio-path button:hover { text-decoration: underline; }
+.folio-tools { gap: 14px; color: var(--dim); }
+.folio-drive-tools { gap: 2px; }
+.folio-drive-tools :is(button, label) { width: 30px; height: 30px; justify-content: center; padding: 0; color: inherit; }
+.folio-picker { position: relative; font-size: 13px; padding: 6px 4px; border-radius: 6px; }
+.folio-picker:hover { color: var(--ink); }
+.folio-picker:focus-within { outline: 2px solid var(--ink); }
+.folio-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.folio-tools button svg, .folio-shortcuts button svg { width: 16px; height: 16px; }
+
+.folio-folders, .folio-files {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: 24px var(--gap);
+}
+.folio-folders { --columns: 5; margin: 13px 0 31px; }
+.folio-files { --columns: 4; margin-top: 16px; }
+.folio-folders[data-scale=xs] { --columns: 7; }
+.folio-folders[data-scale=sm], .folio-files[data-scale=xs] { --columns: 6; }
+.folio-files[data-scale=sm] { --columns: 5; }
+.folio-folders[data-scale=lg] { --columns: 4; }
+.folio-files[data-scale=lg] { --columns: 3; }
+.folio-item { min-width: 0; position: relative; }
+.folio-open { display: block; width: 100%; min-width: 0; text-align: left; white-space: normal; border-radius: 10px; }
+.folio-item[draggable=true]:active .folio-open { cursor: grabbing; }
+.folio-folder-art { width: 100%; overflow: visible; filter: drop-shadow(0 3px 2px #49341024) drop-shadow(0 6px 7px #4934100c); }
+.folio-papers, .folio-thumb { transition: transform .2s; }
+.folio-open:hover .folio-papers, .drop-target .folio-papers { transform: translateY(-5px); }
+.drop-target .folio-open, .folio-item[data-selected=true] .folio-thumb { outline: 2px solid var(--ink); outline-offset: 3px; }
+.folio-details { padding: 12px 28px 0 0; min-width: 0; }
+.folio-folders .folio-details { padding: 11px 26px 0 4px; }
+.folio-name { min-width: 0; flex: 1; }
+.folio-name b, .folio-name small { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.folio-name b { font-size: 14.5px; letter-spacing: -.18px; line-height: 21px; }
+.folio-name small { font-size: 12px; color: var(--dim); line-height: 20px; }
+.folio-item .folio-more { position: absolute; bottom: 14px; right: -3px; width: 28px; height: 28px; padding: 0; color: var(--dim); }
+.folio-item .folio-more svg { width: 19px; height: 19px; stroke-width: 3; }
+.folio-type { width: 25px; height: 30px; flex-shrink: 0; }
+.folio-thumb {
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1.62;
+  border-radius: 12px;
+  box-shadow: 0 2px 4px #53362012, 0 0 0 1px #5347261a;
+  background: var(--surface);
+}
+.folio-open:hover .folio-thumb { transform: translateY(-3px); }
+.folio-select { position: absolute; top: 10px; left: 10px; width: 17px; height: 17px; cursor: pointer; }
+.folio-list { display: block; }
+.folio-list .folio-item { display: flex; align-items: center; padding-right: 40px; border-bottom: 1px solid var(--line); }
+.folio-list .folio-open { display: flex; align-items: center; gap: 15px; padding: 10px 0; }
+.folio-list .folio-thumb { width: 74px; flex-shrink: 0; border-radius: 6px; }
+.folio-list .folio-details { padding: 0; flex: 1; }
+.folio-list .folio-more { top: 50%; transform: translateY(-50%); }
+.folio-list .folio-name { display: flex; gap: 8px; justify-content: space-between; }
+.folio-list .folio-name small { max-width: 60%; }
+.folio-list .folio-select { position: static; order: -1; flex-shrink: 0; margin-right: 14px; }
+.folio-shortcuts { display: flex; margin-left: 10px; }
+.folio-shortcuts button { width: 32px; height: 32px; color: var(--dim); }
+@media (hover: hover) and (pointer: fine) {
+  .folio-files:not(.folio-list) .folio-item[data-selecting=false]:not(:hover, :focus-within) .folio-select,
+  .folio-item:not(:hover, :focus-within) .folio-shortcuts { opacity: 0; }
+}
+@media (max-width: 960px) {
+  .folio-folders { margin-bottom: 26px; }
+  .folio-folders[data-scale=xs] { --columns: 6; }
+  .folio-files[data-scale=xs], .folio-folders[data-scale=sm] { --columns: 5; }
+  .folio-files[data-scale=sm] { --columns: 4; }
+  .folio-files { --columns: 3; }
+  .folio-files[data-scale=lg] { --columns: 2; }
+  .folio-name b { font-size: 14px; }
+}
+@media (max-width: 760px) {
+  .folio-folders[data-scale] { --columns: 3; }
+  .folio-folders[data-scale=xs], .folio-folders[data-scale=sm] { --columns: 4; }
+  .folio-files[data-scale] { --columns: 2; }
+  .folio-files[data-scale=xs], .folio-files[data-scale=sm] { --columns: 3; }
+  .folio-folders[data-scale=lg] { --columns: 2; }
+  .folio-tools { gap: 8px; }
+  .folio-list .folio-name { display: block; }
+  .folio-list .folio-name small { max-width: none; }
+  .folio-shortcuts { display: none; }
+}
+@media (max-width: 540px) {
+  .folio-actions .folio-new { width: 37px; padding: 0; }
+  .folio-new span { display: none; }
+  .folio-section h2 { font-size: 16px; }
+  .folio-picker { font-size: 12px; gap: 5px; }
+  .folio-folders {
+    display: flex;
+    gap: 16px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    margin: 0 -4.5vw 12px;
+    padding: 14px 4.5vw;
+    scroll-padding-inline: 4.5vw;
+    scrollbar-width: none;
+  }
+  .folio-folders .folio-item { flex: 0 0 41%; scroll-snap-align: start; }
+  .folio-folders[data-scale=xs] .folio-item { flex-basis: 30%; }
+  .folio-folders[data-scale=sm] .folio-item { flex-basis: 35%; }
+  .folio-folders[data-scale=lg] .folio-item { flex-basis: 55%; }
+  .folio-details { gap: 5px; padding-right: 20px; }
+  .folio-type { width: 18px; }
+  .folio-item .folio-more { width: 24px; right: -4px; }
+  .folio-name b { font-size: 13px; }
+  .folio-name small { font-size: 11px; }
+  .folio-files { gap: 18px 14px; }
+  .folio-files[data-scale=sm] { --columns: 2; }
+  .folio-files[data-scale=lg] { --columns: 1; }
+  .folio-thumb { border-radius: 8px; aspect-ratio: 1.43; }
+  .folio-list .folio-thumb { width: 60px; }
+  .folio-list .folio-open { gap: 8px; }
+  .folio-list .folio-select { margin-right: 8px; }
+}

@@ -8,6 +8,7 @@ import { hashToken, randomToken } from '../../utils/crypto.js'
 import { getAuthedGoogleClient, moveGoogleFileToAppFolder, syncGoogleAppFolderFiles, syncGoogleQuota } from '../google/google.service.js'
 import { deleteS3Object, syncS3Quota, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { streamProviderFile } from './stream-file.js'
+import { createThumbnail } from './thumbnail.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { Readable } from 'node:stream'
@@ -39,7 +40,7 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
     const query = z.object({
       folderId: z.string().optional(),
       q: z.string().trim().max(255).optional(),
-      kind: z.enum(['image', 'video', 'pdf', 'doc', 'archive']).optional(),
+      kind: z.enum(['image', 'video', 'media', 'pdf', 'doc', 'archive']).optional(),
       accountId: z.string().optional(),
       minSize: z.coerce.number().optional(),
       maxSize: z.coerce.number().optional(),
@@ -61,7 +62,9 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       ...(query.folderId ? { folderId: query.folderId } : {}),
       ...(query.q ? { name: { contains: query.q } } : {}),
       ...(query.accountId ? { connectedAccountId: query.accountId } : {}),
-      ...(query.kind ? { mimeType: { in: typeFilters[query.kind] || [] } } : {}),
+      ...(query.kind === 'media'
+        ? { OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }] }
+        : query.kind ? { mimeType: { in: typeFilters[query.kind] } } : {}),
       ...(query.minSize !== undefined || query.maxSize !== undefined ? {
         sizeBytes: {
           ...(query.minSize !== undefined ? { gte: BigInt(query.minSize) } : {}),
@@ -373,6 +376,22 @@ fileRouter.get('/:id/view-url', async (req: AuthRequest, res, next) => {
     const drive = google.drive({ version: 'v3', auth })
     const metadata = await drive.files.get({ fileId: file.providerFileId, fields: 'webViewLink,webContentLink' })
     return res.json({ url: metadata.data.webViewLink ?? metadata.data.webContentLink })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+fileRouter.get('/:id/thumbnail', async (req: AuthRequest, res, next) => {
+  try {
+    const file = await prisma.file.findFirstOrThrow({
+      where: { id: String(req.params.id), userId: req.user!.id, status: 'active' },
+      include: { connectedAccount: true },
+    })
+    if (res.destroyed) return
+    const controller = new AbortController()
+    res.once('close', () => controller.abort())
+    const thumbnail = await createThumbnail(file, controller.signal)
+    return res.set('Cache-Control', 'private, no-store').type('image/webp').send(thumbnail)
   } catch (error) {
     return next(error)
   }

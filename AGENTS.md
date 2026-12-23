@@ -102,6 +102,8 @@ Database rules:
 
 ## Frontend
 
+Read `DESIGN.md` before UI changes. It defines the Folio design system, component contracts and gallery privacy rules.
+
 Stack:
 - React 19
 - Vite 8
@@ -116,8 +118,9 @@ Stack:
 Important files:
 - `frontend/src/main.tsx`: React entrypoint.
 - `frontend/src/App.tsx`: route registration.
-- `frontend/src/layouts/DriveLayout.tsx`: protected app shell, sidebar, header search, storage sidebar stats.
+- `frontend/src/layouts/DriveLayout.tsx`: protected Folio masthead, search, account menu and upload status.
 - `frontend/src/pages/AllFilesPage.tsx`: core file/folder UI, uploads, context menus, preview, share/invite modals.
+- `frontend/src/pages/GalleryPage.tsx`: photo/video timeline, filters, viewer and future People view.
 - `frontend/src/pages/SharedPage.tsx`: shared links and invites UI.
 - `frontend/src/pages/QuotaTrackerPage.tsx`: connected-account quota UI.
 - `frontend/src/pages/SettingsPage.tsx`: Google account/settings UI.
