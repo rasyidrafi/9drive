@@ -2,7 +2,8 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { notifyQueue } from './queue.js'
-import { grantsSchema, permits, tasks, type Grant } from './tasks.js'
+import { enrollmentGrantsSchema } from './enrollment.js'
+import { isModelAgnostic, matchesGrant, queueProfile, tasks, type Grant, type modelAgnosticTasks } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
 const MAX_ATTEMPTS = 3
@@ -16,6 +17,7 @@ const workerSelect = {
 
 const jobSelect = {
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
+  executionModelId: true, executionModelRevision: true,
   errorCode: true, updatedAt: true, task: true,
 } satisfies Prisma.AiJobSelect
 
@@ -27,8 +29,16 @@ const newestJobFirst = [{ updatedAt: 'desc' }, { id: 'desc' }] satisfies Prisma.
 
 type WorkerStatus = 'active' | 'paused' | 'revoked'
 
+type JobRow = Prisma.AiJobGetPayload<{ select: typeof jobSelect }>
+
 function publicWorker(worker: Prisma.AiWorkerGetPayload<{ select: typeof workerSelect }>) {
-  return { ...worker, grants: grantsSchema.parse(worker.grants) }
+  return { ...worker, grants: enrollmentGrantsSchema.parse(worker.grants) }
+}
+
+function publicJob(job: JobRow) {
+  const { executionModelId, executionModelRevision, ...rest } = job
+  if (job.status === 'queued') return isModelAgnostic(job.task) ? { ...rest, modelId: '', modelRevision: '' } : rest
+  return executionModelId && executionModelRevision ? { ...rest, modelId: executionModelId, modelRevision: executionModelRevision } : rest
 }
 
 // Never load OCR, biometric data or vectors into an admin response query.
@@ -41,7 +51,7 @@ async function publicJobs(tx: Prisma.TransactionClient, userId: string,
     select: { id: true, result: true },
   }) : []
   const results = new Map(labels.map(job => [job.id, job.result]))
-  return jobs.map(job => ({ ...job, result: results.get(job.id) ?? null }))
+  return jobs.map(job => ({ ...publicJob(job), result: results.get(job.id) ?? null }))
 }
 
 function workerNotFound() {
@@ -151,26 +161,33 @@ function lockImageFiles(tx: Prisma.TransactionClient, userId: string, filter: Pr
   `)
 }
 
-async function enqueueWithWorker(
+type EnqueueTarget =
+  | { workerId: string; grant: Grant }
+  | { grant: { task: typeof modelAgnosticTasks[number] } }
+
+async function enqueue(
   userId: string,
-  workerId: string,
-  grant: Grant,
+  target: EnqueueTarget,
   selectFiles: (tx: Prisma.TransactionClient) => Promise<Array<{ id: string }>>,
   batchSize: number,
 ) {
+  const profile = 'workerId' in target ? queueProfile(target.grant) : { task: target.grant.task, modelId: '', modelRevision: '' }
   const result = await writeTransaction(async (tx) => {
-    const worker = await lockWorker(tx, userId, workerId)
-    if (worker.status === 'revoked') throw new HttpError(409, 'AI_WORKER_REVOKED', 'Worker has been revoked.')
-    if (!permits(worker, grant)) throw new HttpError(400, 'AI_GRANT_NOT_ALLOWED', 'Worker is not approved for this task and model.')
+    if ('workerId' in target) {
+      const worker = await lockWorker(tx, userId, target.workerId)
+      if (worker.status === 'revoked') throw new HttpError(409, 'AI_WORKER_REVOKED', 'Worker has been revoked.')
+      if (!enrollmentGrantsSchema.parse(worker.grants).some(grant => matchesGrant(grant, target.grant)))
+        throw new HttpError(400, 'AI_GRANT_NOT_ALLOWED', 'Worker is not approved for this task and model.')
+    }
     const rows = await selectFiles(tx)
     const files = rows.slice(0, batchSize)
     const { count: queued } = files.length ? await tx.aiJob.createMany({
-      data: files.map(({ id: fileId }) => ({ userId, fileId, ...grant })),
+      data: files.map(({ id: fileId }) => ({ userId, fileId, ...profile })),
       skipDuplicates: true,
     }) : { count: 0 }
     if (files.length) await tx.aiJob.updateMany({
       where: {
-        userId, fileId: { in: files.map(file => file.id) }, ...grant, status: 'queued',
+        userId, fileId: { in: files.map(file => file.id) }, ...profile, status: 'queued',
         OR: [{ automatic: true }, { automaticRevoked: true }],
       },
       data: manualJob,
@@ -181,16 +198,16 @@ async function enqueueWithWorker(
   return result
 }
 
-export async function enqueueJobs(userId: string, workerId: string, fileIds: string[], grant: Grant) {
-  const { queued } = await enqueueWithWorker(userId, workerId, grant,
+export async function enqueueJobs(userId: string, target: EnqueueTarget, fileIds: string[]) {
+  const { queued } = await enqueue(userId, target,
     (tx) => lockImageFiles(tx, userId, Prisma.sql`AND id IN (${Prisma.join([...new Set(fileIds)])})`, fileIds.length),
     fileIds.length,
   )
   return { queued }
 }
 
-export function backfillJobs(userId: string, workerId: string, grant: Grant, cursor?: string) {
-  return enqueueWithWorker(userId, workerId, grant,
+export function backfillJobs(userId: string, target: EnqueueTarget, cursor?: string) {
+  return enqueue(userId, target,
     (tx) => lockImageFiles(tx, userId, cursor === undefined ? Prisma.empty : Prisma.sql`AND id > ${cursor}`, BACKFILL_SIZE + 1),
     BACKFILL_SIZE,
   )
@@ -206,7 +223,8 @@ export function listJobs(userId: string, workerId?: string) {
     if (workerId !== undefined) {
       const worker = await ownedWorker(tx, userId, workerId)
       // The profile columns and deduplication key use a case-sensitive collation.
-      where.OR = grantsSchema.parse(worker.grants)
+      where.OR = enrollmentGrantsSchema.parse(worker.grants).map(grant =>
+        isModelAgnostic(grant.task) ? { task: grant.task } : grant)
     }
     const counts = { queued: 0, leased: 0, completed: 0, failed: 0, cancelled: 0, deleted: 0 }
     const byStatus = await tx.aiJob.groupBy({ by: ['status'], where, _count: { _all: true } })
@@ -239,7 +257,7 @@ export function listFileTasks(userId: string, fileId: string) {
       where: { ...ownedJobs(userId), fileId: file.id }, select: jobSelect, orderBy: newestJobFirst,
     })
     return { tasks: tasks.map(task => {
-      const jobs = rows.filter(job => job.task === task)
+      const jobs = rows.filter(job => job.task === task).map(publicJob)
       return { task, status: jobs[0]?.status ?? 'not_started', jobs }
     }) }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
@@ -260,7 +278,7 @@ async function queueAgain(userId: string, id: string, faceConsent: boolean, repr
 
     const { count } = await tx.aiJob.updateMany({
       where: { ...where, status: job.status, updatedAt: job.updatedAt },
-      data: { ...clearedResult, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
+      data: { ...clearedResult, executionModelId: null, executionModelRevision: null, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
     })
     if (count !== 1) throw conflict()
   })

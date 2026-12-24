@@ -4,6 +4,7 @@ import { request, type Server } from 'node:http'
 import { after, before, beforeEach, test } from 'node:test'
 import type { AiWorker } from '@prisma/client'
 import express from 'express'
+import { enrollmentGrantsSchema } from '../../src/modules/ai/enrollment.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -141,6 +142,33 @@ test('worker tokens are random canonical 32-byte values and stored as SHA-256 he
   assert.equal(bytes.length, 32)
   assert.equal(raw, bytes.toString('base64url'))
   assert.equal(tokenHash(raw), createHash('sha256').update(raw).digest('hex'))
+})
+
+test('open enrollment accepts only unambiguous non-vector tasks', () => {
+  const open = { task: 'image.ocr' }
+  const concrete = { ...grant, task: open.task }
+  assert.deepEqual(enrollmentGrantsSchema.parse([open]), [{ ...open, modelId: '', modelRevision: '' }])
+  for (const grants of [
+    [{ task: 'face.analysis' }], [{ task: 'image.embedding', modelId: '', modelRevision: '' }],
+    [{ ...open, modelId: 'reader' }], [open, open], [concrete, open], [open, concrete],
+  ]) assert.equal(enrollmentGrantsSchema.safeParse(grants).success, false)
+})
+
+test('task-only enrollment binds concrete worker models atomically without opening other tasks or vectors', async () => {
+  const vector = { ...grant, task: 'image.embedding' }
+  worker.grants = [{ task: grant.task, modelId: '', modelRevision: '' }, vector]
+  for (const grants of [
+    [grant, { ...vector, modelRevision: 'wrong' }],
+    [{ ...grant, task: 'image.ocr' }, vector],
+    [grant, { ...grant, modelId: 'second' }],
+    [{ task: grant.task }, vector],
+  ]) assert.equal((await register({ grants })).status, 400)
+  assert.equal(worker.status, 'pending')
+  const supplied = [vector, { ...grant, modelId: 'local/classifier' }]
+  assert.equal((await register({ grants: supplied })).status, 201)
+  assert.deepEqual(worker.grants, supplied)
+  assert.equal((await register({ grants: [vector, grant] })).status, 401)
+  assert.deepEqual(worker.grants, supplied)
 })
 
 test('registration strictly validates the protocol, exact profile, and owner before consuming enrollment', async () => {

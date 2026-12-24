@@ -6,7 +6,7 @@ The worker pulls jobs from 9Drive over HTTPS. Run it on a trusted Linux/macOS ho
 
 ## Enroll and run
 
-In **Settings → Administration → Machine learning → Register worker**, add one grant per exact `(task, modelId, modelRevision)` triple. One credential covers 1–32 distinct grants, including different models or revisions for the same task. There is no implicit task. Copy the JSON shown under **Worker configuration** or construct it as below. Use the same settings for `register` and `run`.
+In **Settings → Administration → Machine learning → Register worker**, approve the tasks this host supports. OCR, captioning, classification and object detection need only the task name in the UI. On the worker host, fill in your plugin's actual `modelId` and `modelRevision` for those tasks in the configuration below. For image embeddings and face analysis, copy the exact model and revision approved by the admin. One credential covers 1–32 distinct grants. Use the same concrete settings for `register` and `run`.
 
 ```sh
 cd worker
@@ -88,4 +88,4 @@ unset token
 docker run --rm "${args[@]}" 9drive-palette
 ```
 
-The container needs outbound HTTPS access to the coordinator via your tailnet. Do not publish ports. Use a separate named volume for each worker identity. In Settings refresh the worker list. For a small trial, select the worker profile and **Try one image** (or `POST /api/system/ai/jobs`); the **Queue my library** control instead queues the eligible library in batches. Refresh jobs to see the result. Switching to a semantic classifier requires its own model ID or revision and trusted plugin. A model ID is a routing key, not remote attestation.
+The container needs outbound HTTPS access to the coordinator via your tailnet. Do not publish ports. Use a separate named volume for each worker identity. In Settings refresh the worker list. For a small trial, select classification and **Try one image** (or `POST /api/system/ai/jobs`); the **Queue my library** control instead queues the eligible library in batches. Refresh jobs to see the result. Any of your approved classifiers can claim the job, so pause other classifiers if you want to test this specific plugin. A model ID is not remote attestation.

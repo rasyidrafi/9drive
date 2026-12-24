@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { grantsSchema, permits, resultSchema, tasks } from '../../src/modules/ai/tasks.js'
+import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks } from '../../src/modules/ai/tasks.js'
 
 test('v1 contract and task grants are explicit, closed and exact', () => {
   const contract = JSON.parse(readFileSync(new URL('../../../contracts/worker/v1/openapi.json', import.meta.url), 'utf8'))
@@ -21,6 +21,30 @@ test('v1 contract and task grants are explicit, closed and exact', () => {
     assert.equal(permits(worker, { ...job, modelId: 'Fixture' }), false)
   }
 })
+
+test('model-agnostic tasks queue on "" but permits/matchesGrant stay strict; execution binding authorizes leases', () => {
+  const agnostic = ['image.ocr', 'image.caption', 'image.classification', 'image.object_detection']
+  for (const task of tasks) assert.equal(isModelAgnostic(task), agnostic.includes(task), task)
+  for (const other of ['', 'IMAGE.OCR', 'image.ocr ', 'video.caption']) assert.equal(isModelAgnostic(other), false)
+  assert.deepEqual(queueProfile(concrete('image.ocr')), { task: 'image.ocr', modelId: '', modelRevision: '' })
+  assert.deepEqual(queueProfile(concrete('image.embedding')), concrete('image.embedding'))
+  assert.deepEqual(queueProfile(concrete('face.analysis')), concrete('face.analysis'))
+  const runner = { grants: [concrete('image.ocr', 'Reader-B', 'R2')] }
+  const bound = { ...queueProfile(concrete('image.ocr')), executionModelId: 'Reader-B', executionModelRevision: 'R2' }
+  assert.equal(permits(runner, bound), false, 'strict permits sees only the "" queue key')
+  assert.equal(permitsExecution(runner, bound), true)
+  assert.equal(permitsExecution({ grants: [concrete('image.ocr', 'Reader-A', 'R1')] }, bound), false)
+  assert.equal(permitsExecution(runner, { ...bound, executionModelRevision: null }), false, 'half-bound never authorizes')
+  assert.equal(permitsExecution({ grants: [concrete('image.ocr', 'Reader-A', 'R1')] },
+    { ...concrete('image.ocr', 'Reader-A', 'R1'), executionModelId: null, executionModelRevision: null }), true, 'legacy unbound fallback')
+  const enc = concrete('image.embedding', 'Enc', 'R1')
+  assert.equal(permitsExecution({ grants: [enc] }, { ...enc, executionModelId: 'Other', executionModelRevision: 'R1' }), false,
+    'exact tasks never rebind')
+})
+
+function concrete(task: string, modelId = 'Reader-A', modelRevision = 'R1') {
+  return { task, modelId, modelRevision }
+}
 
 test('bounded completions preserve validated data and reject malformed or identifying face fields', () => {
   const box = [0, 0.2, 0.9, 1]

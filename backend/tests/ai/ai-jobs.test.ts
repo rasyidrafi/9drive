@@ -109,12 +109,15 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         if (sql.includes('FROM ai_jobs') && sql.includes("'leased'")) return []
         if (sql.includes("'queued'")) {
           assert.match(sql, /j\.automatic_revoked = FALSE/)
-          return [{ id: 'job' }]
+          // Candidate now carries the queue profile so the claim binder can
+          // prefer an exact grant and fall back per-task for agnostic tasks.
+          return [{ id: 'job', task: grant.task, modelId: grant.modelId, modelRevision: grant.modelRevision }]
         }
         throw new Error('Unexpected query')
       },
       aiWorker: { findUniqueOrThrow: async () => worker },
-      aiJob: { count: async () => 0, update: async () => ({ ...grant, id: 'job', attempt: 1 }) },
+      aiJob: { count: async () => 0, update: async ({ data }: any) => ({ ...grant, id: 'job', attempt: 1,
+        executionModelId: data.executionModelId, executionModelRevision: data.executionModelRevision }) },
     }
     const original = prisma.$transaction
     prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
@@ -278,7 +281,10 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const best = await job(u, a.row, { priority: 2 })
     const second = await job(u, a.row, { priority: 3 })
     const third = await job(u, a.row, { priority: 4 })
-    await job(u, a.row, { priority: 0, modelId: 'specmodel' })
+    // Classification is model-agnostic: a differently-cased queue profile is
+    // still claimable by the same-task worker (and excluded only by the
+    // file/status/MIME predicates below), ranked by priority like any row.
+    const caseVariant = await job(u, a.row, { priority: 0, modelId: 'specmodel' })
     await job(u, a.row, { priority: 0, status: 'deleted' })
     await job(u, a.row, { priority: 0, mimeType: 'text/plain' })
     await job(otherOwner, a.row, { priority: 0 })
@@ -286,31 +292,52 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const attempts = await Promise.all(Array.from({ length: 6 }, () => post('/jobs/claim', a.session)))
     assert(attempts.every(({ status }) => status === 200))
     const claimed = attempts.flatMap(({ json }) => json.job ? [json.job] : [])
-    assert.deepEqual(claimed.map(({ id }) => id), [best.id])
+    assert.deepEqual(claimed.map(({ id }) => id), [caseVariant.id],
+      'agnostic claim binds by task, so the priority-0 case-variant row wins first and reports the actual grant')
+    assert.equal(claimed[0].modelId, 'SpecModel')
+    assert.equal(claimed[0].task, 'image.classification')
     const lease = claimed[0]
     assert.equal(lease.attempt, 1)
     assert.deepEqual(lease.input, { type: 'image', rendition: 'preview-384', mimeType: 'image/webp' })
+    const storedBest = await prisma.aiJob.findUniqueOrThrow({ where: { id: caseVariant.id } })
+    assert.equal(storedBest.executionModelId, 'SpecModel', 'claim stores the actual worker grant')
+    assert.equal(storedBest.executionModelRevision, 'R1')
 
-    const competitors = await Promise.all([post('/jobs/claim', b.session), post('/jobs/claim', c.session)])
+    // Complete the case-variant lease, then exercise renew/complete on the
+    // next claimed row (best) with its own lease.
+    const completeVariant = `/jobs/${caseVariant.id}/complete`
+    const variantResult = { labels: [{ label: 'Variant', score: 0.5 }] }
+    assert.equal((await post(completeVariant, a.session, { schemaVersion: 1, result: variantResult }, lease.leaseToken)).status, 200)
+    const bestLease = (await post('/jobs/claim', a.session)).json.job
+    assert.equal(bestLease.id, best.id)
+    assert.equal(bestLease.modelId, 'SpecModel')
+    const sessions = [b.session, c.session]
+    const competitors = await Promise.all(sessions.map(session => post('/jobs/claim', session)))
     assert(competitors.every(({ status }) => status === 200))
+    // SKIP LOCKED can skip both rows while the other transaction is sorting
+    // candidates. Only a worker that received no lease may try again.
+    assert(competitors.some(({ json }) => json.job))
+    for (const [i, response] of competitors.entries()) {
+      if (!response.json.job) competitors[i] = await post('/jobs/claim', sessions[i])
+    }
     assert.deepEqual(new Set(competitors.map(({ json }) => json.job?.id)), new Set([second.id, third.id]))
-    assert.equal((await post(`/jobs/${best.id}/renew`, b.session, undefined, lease.leaseToken)).status, 404)
-    const renewed = await post(`/jobs/${best.id}/renew`, a.session, undefined, lease.leaseToken)
+    assert.equal((await post(`/jobs/${best.id}/renew`, b.session, undefined, bestLease.leaseToken)).status, 404)
+    const renewed = await post(`/jobs/${best.id}/renew`, a.session, undefined, bestLease.leaseToken)
     assert.equal(renewed.status, 200)
-    assert(Date.parse(renewed.json.leaseExpiresAt) >= Date.parse(lease.leaseExpiresAt))
+    assert(Date.parse(renewed.json.leaseExpiresAt) >= Date.parse(bestLease.leaseExpiresAt))
 
     const complete = `/jobs/${best.id}/complete`
     const result = { labels: [{ label: 'Synthetic', score: 0.8 }] }
     const body = { result, schemaVersion: 1 }
-    const responses = await Promise.all([post(complete, a.session, body, lease.leaseToken),
-      post(complete, a.session, body, lease.leaseToken)])
+    const responses = await Promise.all([post(complete, a.session, body, bestLease.leaseToken),
+      post(complete, a.session, body, bestLease.leaseToken)])
     assert.deepEqual(responses, Array.from({ length: 2 }, () => ({ status: 200, json: { status: 'completed' } })))
     assert.equal((await post(complete, a.session, body, issueToken())).status, 409)
     assert.equal((await post(complete, a.session, { ...body, result: { labels: [{ label: 'Changed', score: 0.9 }] } },
-      lease.leaseToken)).status, 409)
+      bestLease.leaseToken)).status, 409)
     const saved = await prisma.aiJob.findUniqueOrThrow({ where: { id: best.id } })
     assert.deepEqual(saved.result, result)
-    assert.equal(saved.leaseHash, tokenHash(lease.leaseToken))
+    assert.equal(saved.leaseHash, tokenHash(bestLease.leaseToken))
     assert.equal(saved.leaseExpiresAt, null)
   })
 
@@ -340,14 +367,16 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal(await prisma.aiJob.count({ where }), 0)
   })
 
-  await t.test('reclaims stale leases, applies retry backoff and fails an expired third attempt', async (ctx) => {
+  await t.test('rebinds an expired lease across models, applies backoff and fails the third expiry', async (ctx) => {
     const u = await owner(ctx)
     const a = await worker(u.userId)
-    const b = await worker(u.userId)
+    const b = await worker(u.userId, 'AlternateModel')
     const pending = await job(u, a.row)
     const where = { id: pending.id }
+    await prisma.aiJob.update({ where, data: { modelId: '', modelRevision: '' } })
     const first = (await post('/jobs/claim', a.session)).json.job
     assert.equal(first.id, pending.id)
+    assert.equal(first.modelId, 'SpecModel')
     await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date(Date.now() - 2_000) } })
     // Recovery starts the delay at lease expiry, even when a different worker notices it.
     assert.deepEqual((await post('/jobs/claim', b.session)).json, { job: null })
@@ -358,6 +387,10 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
     const second = (await post('/jobs/claim', b.session)).json.job
     assert.equal(second.attempt, 2)
+    assert.equal(second.modelId, 'AlternateModel')
+    const rebound = await prisma.aiJob.findUniqueOrThrow({ where })
+    assert.equal(rebound.modelId, '')
+    assert.equal(rebound.executionModelId, 'AlternateModel')
     assert.notEqual(second.leaseToken, first.leaseToken)
     assert.equal((await post(`/jobs/${pending.id}/complete`, a.session,
       { schemaVersion: 1, result: { labels: [{ label: 'Stale', score: 1 }] } }, first.leaseToken)).status, 404)
@@ -371,6 +404,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
     const third = (await post('/jobs/claim', a.session)).json.job
     assert.equal(third.attempt, 3)
+    assert.equal(third.modelId, 'SpecModel')
     await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date('2000-01-01') } })
     assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
     const failed = await prisma.aiJob.findUniqueOrThrow({ where })

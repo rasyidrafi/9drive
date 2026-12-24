@@ -10,8 +10,24 @@ export const taskNames = {
 }
 export type Task = keyof typeof taskNames
 
+const modelAgnosticTasks = ['image.classification', 'image.object_detection', 'image.ocr', 'image.caption'] as const satisfies readonly Task[]
+export type ModelAgnosticTask = typeof modelAgnosticTasks[number]
+const modelAgnosticTaskSet: ReadonlySet<Task> = new Set(modelAgnosticTasks)
+/** Tasks enrolled and queued by task alone; the running worker supplies its concrete model ID and revision. */
+export function isModelAgnosticTask(task: Task): task is ModelAgnosticTask {
+  return modelAgnosticTaskSet.has(task)
+}
+
 export type Grant = { task: Task; modelId: string; modelRevision: string }
-export type Target = { workerId: string; grant: Grant; faceConsent?: true }
+/** Task-only grant for any-model tasks: no model ID or revision, and no worker selection. */
+export type TaskGrant = { task: ModelAgnosticTask }
+export type ExactTarget = { workerId: string; grant: Grant; faceConsent?: true }
+export type TaskTarget = { grant: TaskGrant }
+export type Target = ExactTarget | TaskTarget
+/** Exact targets carry an approved worker; task-only targets do not. */
+export function isExactTarget(target: Target): target is ExactTarget {
+  return 'workerId' in target
+}
 export type ImageWorker = {
   grants: Grant[]
   id: string
@@ -74,6 +90,27 @@ const workerErrors = new Map([
 export function workerErrorText(code: string | null): string {
   return workerErrors.get(code ?? '') ?? 'Image processing did not complete.'
 }
+/** Label a grant: show the actual model when one is bound, otherwise "any model" for task-only tasks. */
+export function describeGrant(grant: { task: Task; modelId?: string; modelRevision?: string }): string {
+  if (grant.modelId && grant.modelRevision) return `${taskNames[grant.task]} · ${grant.modelId} @ ${grant.modelRevision}`
+  return isModelAgnosticTask(grant.task) ? `${taskNames[grant.task]} · any model` : taskNames[grant.task]
+}
+/** Label a stored job. A queued any-model job has empty model fields until a worker claims it. */
+export const describeJob = describeGrant
+/** Model segment for job rows, e.g. "Model X · Revision Y", without printing empty model strings. */
+export function jobModelText(job: Pick<ImageJob, 'task' | 'modelId' | 'modelRevision'>): string {
+  if (job.modelId && job.modelRevision) return `Model ${job.modelId} · Revision ${job.modelRevision}`
+  return isModelAgnosticTask(job.task) ? 'Model assigned by the worker that runs it' : 'Model not recorded'
+}
+/** Any-model jobs may run on a different model next time, even when the finished run recorded one. */
+export function reprocessDescription(job: Pick<ImageJob, 'task'>): string {
+  return `This finished job will be queued again with the same task${isModelAgnosticTask(job.task) ? '' : ', model and revision'}.`
+}
+export function reprocessedFeedback(job: Pick<ImageJob, 'task'>): string {
+  return isModelAgnosticTask(job.task)
+    ? 'Job queued for reprocessing.'
+    : 'Job queued for reprocessing with its original model and revision.'
+}
 /** Show all six tasks in a stable order, filling gaps the server did not return. */
 export function mergeFileTasks(tasks: FileTask[] | null | undefined): FileTask[] {
   const byTask = new Map<Task, FileTask>()
@@ -96,6 +133,9 @@ export function validateWorkerDraft(draft: WorkerDraft): WorkerConfig | string {
   const grants: Grant[] = []
   for (const { task, modelId, modelRevision } of draft.grants) {
     if (!task || !Object.hasOwn(taskNames, task)) return 'Choose a task for each grant.'
+    // Any-model grants enroll by task alone; the worker supplies its actual
+    // model ID and revision on the worker host before it registers or runs.
+    if (isModelAgnosticTask(task)) { grants.push({ task, modelId: '', modelRevision: '' }); continue }
     if (!modelPart.test(modelId) || !modelPart.test(modelRevision)) {
       return 'Model ID and revision must start with a letter or number and use no more than 96 letters, numbers, periods, underscores, slashes, or hyphens.'
     }
@@ -121,7 +161,7 @@ export function defaultPolicyDraft(): AiPolicy {
   return { consent: false, faceConsent: false, tasks: taskOrder.map((task) => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
 }
 
-/** Normalize a server policy into the editable draft: all six tasks, stable order, trimmed model fields. */
+/** Normalize a server policy into the editable draft: all six tasks, stable order. Any-model tasks carry no model fields. */
 export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
   const byTask = new Map<Task, AiPolicyTask>()
   for (const row of policy?.tasks ?? []) {
@@ -132,24 +172,26 @@ export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
   draft.faceConsent = policy?.faceConsent === true
   draft.tasks = taskOrder.map((task) => {
     const row = byTask.get(task)
+    if (isModelAgnosticTask(task)) return { task, enabled: row?.enabled === true, modelId: '', modelRevision: '' }
     return row ? { task, enabled: row.enabled === true, modelId: row.modelId ?? '', modelRevision: row.modelRevision ?? '' } : { task, enabled: false, modelId: '', modelRevision: '' }
   })
   return draft
 }
 
-/** Validate a policy draft and build the exact PUT payload. Blank models are allowed only while a task is disabled. */
+/** Validate a policy draft and build the exact PUT payload. Any-model tasks always submit empty model fields; exact tasks may stay blank only while disabled. */
 export function validatePolicyDraft(draft: AiPolicy): AiPolicy | string {
   const tasks: AiPolicyTask[] = []
   for (const task of taskOrder) {
     const row = draft.tasks.find((candidate) => candidate.task === task)
-    const modelId = (row?.modelId ?? '').trim()
-    const modelRevision = (row?.modelRevision ?? '').trim()
+    const agnostic = isModelAgnosticTask(task)
+    const modelId = agnostic ? '' : (row?.modelId ?? '').trim()
+    const modelRevision = agnostic ? '' : (row?.modelRevision ?? '').trim()
     const enabled = row?.enabled === true
-    if (enabled) {
+    if (!agnostic && enabled) {
       if (!modelPart.test(modelId) || !modelPart.test(modelRevision)) {
         return `${taskNames[task]} is enabled but needs a valid model ID and revision (1–96 letters, numbers, periods, underscores, slashes or hyphens, starting with a letter or number).`
       }
-    } else if ((modelId !== '' && !modelPart.test(modelId)) || (modelRevision !== '' && !modelPart.test(modelRevision))) {
+    } else if (!agnostic && ((modelId !== '' && !modelPart.test(modelId)) || (modelRevision !== '' && !modelPart.test(modelRevision)))) {
       return `${taskNames[task]} has an invalid model ID or revision. Correct it or clear both fields.`
     }
     tasks.push({ task, enabled, modelId, modelRevision })
@@ -166,6 +208,14 @@ export function isPolicyDirty(draft: AiPolicy, saved: AiPolicy): boolean {
   return JSON.stringify(policyDraft(draft)) !== JSON.stringify(policyDraft(saved))
 }
 
+/** Whether an active worker can run a task: by task alone for any-model tasks, by exact model pairing for the rest. */
+export function taskIsAvailable(task: Task, workers: readonly ImageWorker[] | null | undefined, modelId = '', modelRevision = ''): boolean {
+  if (!workers) return false
+  const exact = isModelAgnosticTask(task) ? null : { modelId: modelId.trim(), modelRevision: modelRevision.trim() }
+  return workers.some((worker) => worker.status === 'active' && worker.grants.some((grant) =>
+    grant.task === task && (!exact || (grant.modelId === exact.modelId && grant.modelRevision === exact.modelRevision))))
+}
+
 export function jobPath(id: string, action: string): string {
   return `${root}/jobs/${encodeURIComponent(id)}/${action}`
 }
@@ -175,6 +225,13 @@ export function fileTasksPath(fileId: string): string {
 }
 
 const consentBody = (consent: { consent: true; faceConsent?: true }) => JSON.stringify(consent)
+
+/** Manual/backfill body: exact tasks keep their approved worker and model pairing; any-model tasks send the task alone. */
+function targetBody(target: Target) {
+  if (!isExactTarget(target)) return { grant: { task: target.grant.task } }
+  const body = { workerId: target.workerId, grant: target.grant }
+  return target.faceConsent ? { ...body, faceConsent: true as const } : body
+}
 
 export function createMachineLearningApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
   return {
@@ -188,7 +245,7 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
     recentImages: (signal: AbortSignal) => fetchJson<{ files: { id: string; name: string; galleryAt: string }[] }>(
       '/gallery?kind=photo&limit=20', { signal, cache: 'no-store' }),
     enqueueImage: (target: Target, fileId: string) => fetchJson<{ queued: number }>(`${root}/jobs`, {
-      method: 'POST', body: JSON.stringify({ ...target, fileIds: [fileId] }),
+      method: 'POST', body: JSON.stringify({ ...targetBody(target), fileIds: [fileId] }),
     }),
     jobs: (signal: AbortSignal) => fetchJson<ImageJobs>(`${root}/jobs`, { signal, cache: 'no-store' }),
     policy: (signal: AbortSignal) => fetchJson<AiPolicy>(`${root}/policy`, { signal, cache: 'no-store' }),
@@ -209,7 +266,7 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
       method: 'DELETE',
     }),
     backfill: (target: Target, cursor: string | undefined, signal: AbortSignal) => fetchJson<BackfillBatch>(`${root}/backfill`, {
-      method: 'POST', body: JSON.stringify({ ...target, cursor }), signal,
+      method: 'POST', body: JSON.stringify({ ...targetBody(target), cursor }), signal,
     }),
   }
 }
@@ -251,7 +308,8 @@ export function createBackfillRunner(
     },
     getSnapshot: () => progress,
     async run(target: Target, confirmed: boolean) {
-      if (!confirmed || !target.workerId || active || progress.phase === 'complete' || (progress.target && JSON.stringify(progress.target) !== JSON.stringify(target))) return
+      if (!confirmed || active || progress.phase === 'complete' || (progress.target && JSON.stringify(progress.target) !== JSON.stringify(target))) return
+      if (isExactTarget(target) && !target.workerId) return
       const controller = new AbortController()
       active = controller
       publish({ ...progress, target, phase: 'running' })

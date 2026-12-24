@@ -56,7 +56,8 @@ function makeFile(overrides: Record<string, unknown> = {}) {
 function makeJob(overrides: Record<string, unknown> = {}) {
   return {
     id: JOB_ID, userId: OWNER_ID, fileId: FILE_ID, task: 'image.classification',
-    modelId: 'model-a', modelRevision: 'rev-1', status: 'leased', priority: 10, attempt: 1,
+    modelId: 'model-a', modelRevision: 'rev-1', executionModelId: null, executionModelRevision: null,
+    status: 'leased', priority: 10, attempt: 1,
     availableAt: new Date(), workerId: WORKER_ID, leaseHash: LEASE_HASH,
     leaseExpiresAt: new Date(Date.now() + 120_000), completedAt: null, errorCode: null,
     result: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
@@ -272,6 +273,9 @@ test('rejects every stale or cross-owner state before production', async (t) => 
       { task: 'image.classification', modelId: 'model-a', modelRevision: 'rev-2' },
     ] }) }) },
     { name: 'profile mismatch', context: makeContext({ file, job: { modelId: 'MODEL-A' } }) },
+    // Bound execution profile: only the bound worker may fetch input. A
+    // worker matching the queue key (or merely the task) is refused.
+    { name: 'execution-bound to another model', context: makeContext({ file, job: { modelId: '', modelRevision: '', executionModelId: 'model-b', executionModelRevision: 'rev-2' } }) },
     { name: 'inactive owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'disabled', role: 'admin' } } }) },
     { name: 'non-admin owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'active', role: 'user' } } }) },
     { name: 'missing worker row', context: makeContext({ file, worker: null }) },

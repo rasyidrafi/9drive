@@ -18,6 +18,16 @@ test('worker setup validates limits and preserves the exact model pairing', () =
   ]) assert.equal(typeof validateWorkerDraft({ ...validDraft, ...draft }), 'string')
 })
 
+test('any-model grants enroll with empty model fields; exact grants keep their pairing', () => {
+  const base = { name: 'Home worker', maxConcurrency: '2' }
+  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.ocr', modelId: 'ignored', modelRevision: 'v9' }] }),
+    { name: 'Home worker', grants: [{ task: 'image.ocr', modelId: '', modelRevision: '' }], maxConcurrency: 2 })
+  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.classification', modelId: '', modelRevision: '' }] }),
+    { name: 'Home worker', grants: [{ task: 'image.classification', modelId: '', modelRevision: '' }], maxConcurrency: 2 })
+  assert.match(validateWorkerDraft({ ...base, grants: [{ task: 'image.embedding', modelId: '', modelRevision: '' }] }), /Model ID and revision/)
+  assert.match(validateWorkerDraft({ ...base, grants: [{ task: 'face.analysis', modelId: 'bad model', modelRevision: 'v1' }] }), /Model ID and revision/)
+})
+
 test('worker actions do not allow bypassing enrollment or undoing revocation', () => {
   assert.deepEqual(workerActions('pending'), ['revoked'])
   assert.deepEqual(workerActions('active'), ['paused', 'revoked'])
@@ -40,6 +50,8 @@ test('administration uses owner-scoped endpoints, keeps tokens out of URLs and u
   await api.retry('job/id')
   await api.backfill(target('worker-id'), undefined, signal)
   await api.backfill(target('worker-id'), 'next-id', signal)
+  await api.enqueueImage({ grant: { task: 'image.ocr' } }, 'file-a')
+  await api.enqueueImage({ workerId: 'worker-id', grant }, 'file-b')
   assert.deepEqual(calls.map(([url, options]) => [url, options.method ?? 'GET', options.body && JSON.parse(options.body)]), [
     ['/system/ai/workers', 'GET', undefined],
     ['/system/ai/workers', 'POST', config],
@@ -48,6 +60,8 @@ test('administration uses owner-scoped endpoints, keeps tokens out of URLs and u
     ['/system/ai/jobs/job%2Fid/retry', 'POST', {}],
     ['/system/ai/backfill', 'POST', { grant, workerId: 'worker-id' }],
     ['/system/ai/backfill', 'POST', { grant, workerId: 'worker-id', cursor: 'next-id' }],
+    ['/system/ai/jobs', 'POST', { grant: { task: 'image.ocr' }, fileIds: ['file-a'] }],
+    ['/system/ai/jobs', 'POST', { workerId: 'worker-id', grant, fileIds: ['file-b'] }],
   ])
   assert.equal(calls[1][1].cache, 'no-store')
   assert.equal(calls[1][1].signal, signal)
@@ -74,6 +88,17 @@ test('backfill does nothing without consent and follows cursors even across empt
   await runner.run(target('worker-a'), true)
   assert.deepEqual(calls, [['worker-a', undefined], ['worker-a', 'batch-1'], ['worker-a', 'batch-2']])
   assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: target('worker-a'), queued: 109, batches: 3 })
+})
+
+test('task-only backfill runs with no worker selected and sends no workerId or model fields', async () => {
+  const calls = []
+  const runner = createBackfillRunner(async (target, cursor) => {
+    calls.push([{ ...target }, cursor])
+    return { queued: 3, nextCursor: null }
+  }, noDelay)
+  await runner.run({ grant: { task: 'image.caption' } }, true)
+  assert.deepEqual(calls, [[{ grant: { task: 'image.caption' } }, undefined]])
+  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: { grant: { task: 'image.caption' } }, queued: 3, batches: 1 })
 })
 
 test('pause drains the current batch only; resume is confirmed and bound to the original worker', async () => {

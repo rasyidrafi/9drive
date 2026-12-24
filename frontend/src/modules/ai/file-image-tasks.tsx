@@ -7,6 +7,7 @@ import { getStoredUser } from '@/lib/auth'
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import {
   createMachineLearningApi, faceDisclosure, jobActions, jobStatusLabels, mergeFileTasks, taskNames, workerErrorText,
+  describeJob, jobModelText, reprocessDescription, reprocessedFeedback,
   type ImageJob, type JobStatus, type Task,
 } from './machine-learning'
 
@@ -89,7 +90,7 @@ export function FileImageTasks({ fileId }: { fileId: string }) {
         setFeedback({ text: 'Queued job cancelled. It will not be processed.' })
       } else if (action === 'reprocess') {
         await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined })
-        setFeedback({ text: 'Job queued for reprocessing with its original model and revision.' })
+        setFeedback({ text: reprocessedFeedback(job) })
       } else {
         await api.deleteResult(job.id)
         setFeedback({ text: 'AI result deleted. The image itself was kept.' })
@@ -124,7 +125,7 @@ export function FileImageTasks({ fileId }: { fileId: string }) {
         </p>
         {entry.jobs.length ? <ul className="space-y-2">
           {entry.jobs.map((job) => <li key={job.id} className="storage-stack">
-            <p className="storage-meta">Model {job.modelId} · Revision {job.modelRevision} · Attempts: {job.attempt} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></p>
+            <p className="storage-meta">{jobModelText(job)} · Attempts: {job.attempt} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></p>
             {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
             {job.status === 'cancelled' && <p className="storage-meta">No further processing is scheduled.</p>}
             {job.status === 'deleted' && <p className="storage-meta">AI result deleted; image kept.</p>}
@@ -138,9 +139,9 @@ export function FileImageTasks({ fileId }: { fileId: string }) {
       <p className="storage-meta">
         {confirm.action === 'cancel' ? 'A queued job will be cancelled and will not run.'
           : confirm.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.'
-          : 'This finished job will be queued again with the same task, model and revision.'}
+          : reprocessDescription(confirm.job)}
       </p>
-      <p className="storage-meta">Model {confirm.job.modelId} · Revision {confirm.job.modelRevision}</p>
+      <p className="storage-meta">{describeJob(confirm.job)}</p>
       {confirm.action === 'reprocess' && <label className="storage-check items-start">
         <input type="checkbox" checked={confirmConsent} disabled={Boolean(busyId)} onChange={(event) => setConfirmConsent(event.target.checked)} />
         <span>I explicitly want to reprocess this job. Its previous result will be replaced when the new run completes.</span>

@@ -9,9 +9,10 @@ import { Input } from '@/components/ui/input'
 import { apiFetch, formatDate } from '@/lib/api'
 import {
   createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions,
-  taskNames, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
-  isPolicyDirty, policyDraft, validatePolicyDraft,
-  type AiPolicy, type DraftGrant, type Grant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
+  taskNames, taskOrder, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
+  isPolicyDirty, policyDraft, validatePolicyDraft, isModelAgnosticTask, isExactTarget, describeGrant,
+  describeJob, jobModelText, reprocessDescription, reprocessedFeedback, taskIsAvailable,
+  type AiPolicy, type DraftGrant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
 } from './machine-learning'
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
@@ -20,7 +21,6 @@ import { PeopleSettings } from './people/settings'
 const api = createMachineLearningApi(apiFetch)
 const emptyGrant: DraftGrant = { task: '', modelId: '', modelRevision: '' }
 const emptyWorker: WorkerDraft = { name: '', grants: [emptyGrant], maxConcurrency: '1' }
-const describe = (grant: Grant) => `${taskNames[grant.task]} · ${grant.modelId} @ ${grant.modelRevision}`
 const statusLabels = { pending: 'Pending enrollment', active: 'Active', paused: 'Paused', revoked: 'Revoked' }
 const actionLabels = { paused: 'Pause worker', active: 'Activate worker', revoked: 'Revoke worker' }
 const jobActionLabels = { retry: 'Retry job', cancel: 'Cancel job', reprocess: 'Reprocess job', deleteResult: 'Delete result' } as const
@@ -42,8 +42,8 @@ function JobActionButtons({ job, disabled, busy, onAction }: {
   </div>
 }
 
-/** Automatic processing policy (Phase 2 B). All six tasks may stay blank and disabled. */
-function AutomaticPolicyPanel({ snapshot, onSaved }: { snapshot: ReturnType<typeof useSnapshot<AiPolicy>>; onSaved: () => void }) {
+/** Automatic processing policy (Phase 2 B). All six tasks may stay blank and disabled. Any-model tasks need no model here and match workers by task only; Image embedding and Face analysis stay exact. */
+function AutomaticPolicyPanel({ snapshot, workers, onSaved }: { snapshot: ReturnType<typeof useSnapshot<AiPolicy>>; workers: ImageWorker[] | null; onSaved: () => void }) {
   const { notify, toast } = useToast()
   const { data, loading, failed, reload } = snapshot
   const [draft, setDraft] = useState<AiPolicy | null>(null)
@@ -103,7 +103,7 @@ function AutomaticPolicyPanel({ snapshot, onSaved }: { snapshot: ReturnType<type
           <span>I allow automatic image processing for new uploads.</span>
         </label>
         {draft.consent && <>
-          <p className="storage-meta">New jobs wait for a matching worker. Model changes apply to future uploads only.</p>
+          <p className="storage-meta">Only image embeddings and face analysis require a specific model and revision. Changes apply to future uploads.</p>
           <label className="storage-check items-start">
             <input type="checkbox" checked={draft.faceConsent} disabled={!faceEnabled} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
             <span>I consent to automatic face analysis for new uploads. {faceDisclosure}{!faceEnabled ? ' Enable Face analysis below to use this.' : ''}</span>
@@ -112,18 +112,20 @@ function AutomaticPolicyPanel({ snapshot, onSaved }: { snapshot: ReturnType<type
           <ul className="divide-y divide-line border-y border-line">
             {draft.tasks.map((row) => {
               const face = row.task === 'face.analysis'
+              const agnostic = isModelAgnosticTask(row.task)
+              const availability = workers === null ? null : taskIsAvailable(row.task, workers, row.modelId, row.modelRevision)
               return <li key={row.task} className="storage-stack py-3">
                 <div className="storage-row gap-y-2">
                   <label className="storage-check items-start">
                     <input type="checkbox" checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
                     <span className="font-semibold">{face ? <><ScanFace size={15} aria-hidden="true" className="mr-1 inline" />{taskNames[row.task]}</> : taskNames[row.task]}</span>
                   </label>
-                  <span className="storage-meta">{!row.enabled ? 'Off' : face && !draft.faceConsent ? 'Awaiting consent' : 'On'}</span>
+                  <span className="storage-meta">{!row.enabled ? 'Off' : face && !draft.faceConsent ? 'Awaiting consent' : availability === false ? 'On · waiting for a worker' : 'On'}</span>
                 </div>
-                <div className="storage-columns">
+                {agnostic ? <p className="storage-meta">Any model — a worker with this task can run it.</p> : <div className="storage-columns">
                   <label className="storage-field">Default model ID<Input maxLength={96} autoCapitalize="off" spellCheck={false} placeholder={row.enabled ? 'Required when enabled' : 'Leave blank if off'} value={row.modelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
                   <label className="storage-field">Default model revision<Input maxLength={96} autoCapitalize="off" spellCheck={false} placeholder={row.enabled ? 'Required when enabled' : 'Leave blank if off'} value={row.modelRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
-                </div>
+                </div>}
               </li>
             })}
           </ul>
@@ -241,7 +243,7 @@ function RegisterWorker({ onClose, onRegistered, onUnconfirmed }: {
 
   return (
     <Dialog open title={registration ? 'One-time enrollment token' : 'Register worker'} className="storage-dialog" onClose={close}
-      description={registration ? 'The worker is pending until it enrolls. Registering it does not queue or process any images.' : 'Register a worker you trust. Each task, model ID and revision must match the worker configuration exactly.'}>
+      description={registration ? 'The worker is pending until it enrolls. Registering it does not queue or process any images.' : 'Register a worker you trust. Any-model tasks enroll by task only; the worker supplies its actual model on its host. Image embedding and Face analysis must match exactly.'}>
       {registration ? <div className="storage-stack">
         <p className="storage-meta" ref={confirmation} tabIndex={-1} role="status">{registration.token
           ? <>Use this token once to set up your worker. It expires <time dateTime={registration.expiresAt}>{formatDate(registration.expiresAt)}</time> and is invalidated if you revoke the worker.</>
@@ -266,10 +268,10 @@ function RegisterWorker({ onClose, onRegistered, onUnconfirmed }: {
                 {Object.entries(taskNames).map(([task, name]) => <option key={task} value={task}>{name}</option>)}
               </select>
             </label>
-            <div className="storage-columns">
+            {grant.task && (isModelAgnosticTask(grant.task) ? <p className="storage-meta">The worker reports its model when it connects.</p> : <div className="storage-columns">
               <label className="storage-field">Model ID<Input required maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelId} onChange={event => updateGrant(i, { modelId: event.target.value })} /></label>
               <label className="storage-field">Model revision<Input required maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelRevision} onChange={event => updateGrant(i, { modelRevision: event.target.value })} /></label>
-            </div>
+            </div>)}
             {draft.grants.length > 1 && <Button type="button" variant="ghost" onClick={() => changeGrants(draft.grants.filter((_, index) => index !== i))}>Remove grant {i + 1}</Button>}
           </fieldset>)}
           <Button type="button" variant="outline" disabled={draft.grants.length >= 32} onClick={() => changeGrants([...draft.grants, emptyGrant])}>Add grant</Button>
@@ -303,7 +305,8 @@ function WorkerList({ workers, changing, disabled, onAction }: {
         <p className="storage-meta">Up to {worker.maxConcurrency} concurrent {worker.maxConcurrency === 1 ? 'job' : 'jobs'}</p>
         <details className="storage-meta">
           <summary>Worker configuration</summary>
-          {worker.grants.map(grant => <p key={describe(grant)}>{describe(grant)}</p>)}
+          {worker.grants.map((grant, i) => <p key={i}>{describeGrant(grant)}</p>)}
+          {worker.grants.some(grant => isModelAgnosticTask(grant.task) && !grant.modelId) && <p>On the worker host, fill in the blank model IDs and revisions below before registering.</p>}
           <code>NINE_DRIVE_GRANTS={JSON.stringify(worker.grants)}</code>
         </details>
         {worker.status === 'pending' && worker.enrollmentExpiresAt ? <p className="storage-meta">Enrollment expires <time dateTime={worker.enrollmentExpiresAt}>{formatDate(worker.enrollmentExpiresAt)}</time>.</p>
@@ -337,7 +340,9 @@ function TryImage({ target, onClose, onFinished }: { target: Target; onClose: ()
     } finally { setSaving(false) }
   }
   return <Dialog open title="Try one image" className="storage-dialog" onClose={() => { if (!saving) onClose() }}
-    description={`Workers matching ${describe(target.grant)} can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`}>
+    description={isExactTarget(target)
+      ? `Workers matching ${describeGrant(target.grant)} can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`
+      : `Any active worker with this task can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`}>
     <div className="storage-stack">
       {loading ? <Skeleton variant="field" label="Loading recent images…" /> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
         ? <p>No images available.</p> : <label className="storage-field">Recent Gallery image
@@ -372,9 +377,14 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
   const [consent, setConsent] = useState(false)
   const [faceConsent, setFaceConsent] = useState(false)
   const [trial, setTrial] = useState<Target | null>(null)
+  // Image embedding and Face analysis queue through an approved worker and its
+  // exact grant; the four any-model tasks queue by task alone, no worker needed.
   const choices = workers.filter(worker => worker.status === 'active').flatMap(worker =>
-    worker.grants.map(grant => ({ key: `${worker.id}:${describe(grant)}`, label: `${worker.name} · ${describe(grant)}`, target: { workerId: worker.id, grant } })))
-  const current = choices.find(choice => choice.key === selection)?.target
+    worker.grants.filter(grant => !isModelAgnosticTask(grant.task))
+      .map(grant => ({ key: `${worker.id}:${describeGrant(grant)}`, label: `${worker.name} · ${describeGrant(grant)}`, target: { workerId: worker.id, grant } as Target })))
+  const taskChoices = taskOrder.filter(isModelAgnosticTask)
+    .map(task => ({ key: task, label: `${taskNames[task]} · any model`, target: { grant: { task } } as Target }))
+  const current = [...taskChoices, ...choices].find(choice => choice.key === selection)?.target
   const target = progress.target ?? current
   const canRun = Boolean(current) && !unavailable
   const face = target?.grant.task === 'face.analysis'
@@ -392,8 +402,11 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
   function clearConsent() { setConsent(false); setFaceConsent(false) }
   function queue() {
     if (!current || !canRun || !confirmed) return
+    const queuedTarget: Target = isExactTarget(current)
+      ? { ...current, faceConsent: faceConsent || undefined }
+      : current
     clearConsent()
-    void runner.run({ ...current, faceConsent: faceConsent || undefined }, confirmed).then(onFinished)
+    void runner.run(queuedTarget, confirmed).then(onFinished)
   }
 
   return <div className="storage-stack" aria-labelledby="ml-backfill-title">
@@ -401,14 +414,20 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
       <h4 id="ml-backfill-title" className="font-semibold">Queue image tasks</h4>
       {target && <p className="storage-meta" id="ml-backfill-scope">Workers receive private previews of your active images only, never originals or videos.</p>}
     </div>
-    {!choices.length && !progress.target ? <p className="storage-meta">Activate a worker to queue images.</p> : <>
-      <label className="storage-field">Worker profile
+    <div className="storage-stack">
+      <label className="storage-field">Image task
         <select value={selection} disabled={unavailable || Boolean(progress.target)} onChange={event => { setSelection(event.target.value); clearConsent() }}>
-          <option value="">Choose an active worker and grant</option>
-          {progress.target && !current && <option value={selection}>{describe(progress.target.grant)} (inactive)</option>}
-          {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+          <option value="">Choose a task</option>
+          {progress.target && !current && <option value={selection}>{describeGrant(progress.target.grant)}{'workerId' in progress.target ? ' (inactive)' : ''}</option>}
+          <optgroup label="Any model — no worker selection">
+            {taskChoices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+          </optgroup>
+          {choices.length > 0 && <optgroup label="Exact model and revision">
+            {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+          </optgroup>}
         </select>
       </label>
+      {target && !isExactTarget(target) && <p className="storage-meta">No worker selected — queued jobs wait for any active worker with this task.</p>}
       {!progress.target && <div className="storage-actions">
         <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial(current ?? null) }}>Try one image</Button>
       </div>}
@@ -416,7 +435,7 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
       {target && progress.phase !== 'complete' && !inProgress && <>
         <label className="storage-check items-start">
           <input type="checkbox" checked={consent && canRun} disabled={!canRun} aria-describedby="ml-backfill-scope" onChange={event => setConsent(event.target.checked)} />
-          <span>I allow {describe(target.grant)} on previews of all eligible images in my library.</span>
+          <span>I allow {describeGrant(target.grant)} on previews of all eligible images in my library.</span>
         </label>
         {face && <label className="storage-check">
           <input type="checkbox" disabled={!canRun} checked={faceConsent && canRun} onChange={event => setFaceConsent(event.target.checked)} />
@@ -428,7 +447,7 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
           : progress.phase !== 'complete' && <Button type="button" onClick={queue} disabled={!canRun || !confirmed}>{progress.target ? 'Resume queueing' : 'Queue my library'}</Button>}
         {progress.target && !inProgress && <Button type="button" variant="ghost" onClick={() => { clearConsent(); runner.reset() }}>Clear scan progress</Button>}
       </div>}
-    </>}
+    </div>
     {progress.phase !== 'idle' && <p className="storage-meta" role="status">
       {progress.phase === 'running' ? 'Queueing in batches…' : progress.phase === 'pausing' ? 'Pausing after the current batch…'
         : progress.phase === 'paused' ? 'Queueing paused.' : progress.phase === 'complete' ? 'Library scan complete.' : 'Library scan stopped.'}{' '}
@@ -481,7 +500,7 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
         setFeedback({ text: 'Queued job cancelled. It will not be processed.' })
       } else if (action === 'reprocess') {
         await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined })
-        setFeedback({ text: 'Job queued for reprocessing with its original model and revision.' })
+        setFeedback({ text: reprocessedFeedback(job) })
       } else {
         await api.deleteResult(job.id)
         setFeedback({ text: 'AI result deleted. The image itself was kept.' })
@@ -517,7 +536,7 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
                 <p className="font-semibold">{taskNames[job.task]} · {jobLabels[job.status]}</p>
                 <details className="storage-meta">
                   <summary>Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></summary>
-                  <p>Image {job.fileId} · {job.modelId} @ {job.modelRevision} · Attempts: {job.attempt}</p>
+                  <p>Image {job.fileId} · {jobModelText(job)} · Attempts: {job.attempt}</p>
                 </details>
               </div>
               <JobActionButtons job={job} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
@@ -534,9 +553,9 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
       </div> : <p className="storage-meta">No image jobs yet.</p>}
     </div>}
     {pending && <Dialog open title={`${jobActionLabels[pending.action]}?`} className="storage-dialog" onClose={closeAction}
-      description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : 'This finished job will be queued again with the same task, model and revision.'}>
+      description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : reprocessDescription(pending.job)}>
       <div className="storage-stack">
-        <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{taskNames[pending.job.task]} · {pending.job.modelId} @ {pending.job.modelRevision}</p>
+        <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{describeJob(pending.job)}</p>
         {pending.action === 'reprocess' && <>
           <label className="storage-check items-start">
             <input type="checkbox" checked={confirmConsent} disabled={Boolean(busyId)} onChange={(event) => setConfirmConsent(event.target.checked)} />
@@ -588,7 +607,8 @@ export function AdminExtension() {
     if (changing || !workerActions(worker.status).includes(action)) return
     setChanging(worker.id)
     setFeedback(null)
-    if (runner.getSnapshot().target?.workerId === worker.id && action !== 'active') runner.pause()
+    const runningTarget = runner.getSnapshot().target
+    if (runningTarget && isExactTarget(runningTarget) && runningTarget.workerId === worker.id && action !== 'active') runner.pause()
     try {
       const { worker: updated } = await api.changeWorker(worker.id, action)
       saveWorker(updated)
@@ -604,7 +624,7 @@ export function AdminExtension() {
 
   return <section id="machine-learning" className="storage-stack" aria-labelledby="ml-title">
     <h3 id="ml-title">Machine learning</h3>
-    <AutomaticPolicyPanel snapshot={policy} onSaved={jobs.reload} />
+    <AutomaticPolicyPanel snapshot={policy} workers={workers.data?.workers ?? null} onSaved={jobs.reload} />
     <VectorIndexPanel settings={vectorSettings} />
     <PeopleSettings vectorSettings={vectorSettings} />
     <div className="storage-stack">
@@ -622,7 +642,7 @@ export function AdminExtension() {
         if (action === 'revoked') { setFeedback(null); setRevoke(worker) }
         else void changeStatus(worker, action)
       }} />}
-      {workers.data?.workers.some(worker => worker.status === 'active') && <p className="storage-meta">Pausing or revoking a worker releases its jobs to other matching workers.</p>}
+      {workers.data?.workers.some(worker => worker.status === 'active') && <p className="storage-meta">Pausing or revoking a worker releases its jobs to other workers that can run them.</p>}
     </div>
     {workers.data && <LibraryBackfill workers={workers.data.workers} unavailable={workers.loading || workers.failed || Boolean(changing)} runner={runner} onFinished={jobs.reload} />}
     <ImageJobsPanel snapshot={jobs} />

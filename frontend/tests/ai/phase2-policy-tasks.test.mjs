@@ -3,6 +3,8 @@ import test from 'node:test'
 import {
   createMachineLearningApi, defaultPolicyDraft, isPolicyDirty, jobActions, mergeFileTasks,
   policyDraft, validatePolicyDraft, workerErrorText,
+  isModelAgnosticTask, describeGrant, describeJob, jobModelText, reprocessDescription,
+  reprocessedFeedback, taskIsAvailable,
 } from '../../src/modules/ai/machine-learning.ts'
 
 const noSignal = new AbortController().signal
@@ -22,32 +24,41 @@ test('policy draft defaults to all six tasks blank and disabled, and fills gaps 
     tasks: [
       { task: 'image.ocr', enabled: true, modelId: 'local/reader', modelRevision: 'v2' },
       { task: 'image.ocr', enabled: false, modelId: 'dup', modelRevision: 'v1' },
+      { task: 'image.embedding', enabled: true, modelId: 'local/encoder', modelRevision: 'v1' },
       { task: 'unknown.task', enabled: true, modelId: 'x', modelRevision: 'y' },
     ],
   })
   assert.equal(filled.tasks.length, 6)
-  assert.deepEqual(filled.tasks.find((row) => row.task === 'image.ocr'), { task: 'image.ocr', enabled: true, modelId: 'local/reader', modelRevision: 'v2' })
+  assert.deepEqual(filled.tasks.find((row) => row.task === 'image.ocr'), { task: 'image.ocr', enabled: true, modelId: '', modelRevision: '' })
   assert.deepEqual(filled.tasks.find((row) => row.task === 'face.analysis'), { task: 'face.analysis', enabled: false, modelId: '', modelRevision: '' })
   assert.equal(isPolicyDirty(empty, empty), false)
   assert.equal(isPolicyDirty(filled, empty), true)
 })
 
-test('policy validation allows blank disabled tasks and requires valid models only when enabled', () => {
+test('policy validation: any-model tasks need no model and submit empty strings; exact tasks still require a valid pairing', () => {
   assert.deepEqual(validatePolicyDraft(defaultPolicyDraft()), defaultPolicyDraft())
   const draft = defaultPolicyDraft()
   draft.consent = true
   draft.tasks.find((row) => row.task === 'image.caption').enabled = true
-  assert.match(validatePolicyDraft(draft), /Image caption is enabled/)
-  const caption = draft.tasks.find((row) => row.task === 'image.caption')
-  caption.modelId = 'bad model'
-  caption.modelRevision = 'v1'
-  assert.match(validatePolicyDraft(draft), /Image caption is enabled/)
-  caption.modelId = ' local/captioner '
-  caption.modelRevision = ' v3 '
   const saved = validatePolicyDraft(draft)
   assert.equal(typeof saved, 'object')
-  assert.deepEqual(saved.tasks.find((row) => row.task === 'image.caption'), { task: 'image.caption', enabled: true, modelId: 'local/captioner', modelRevision: 'v3' })
+  assert.deepEqual(saved.tasks.find((row) => row.task === 'image.caption'), { task: 'image.caption', enabled: true, modelId: '', modelRevision: '' })
   assert.equal(saved.faceConsent, false)
+  // Stale or invalid leftover model text on an any-model task is discarded, not validated.
+  const stale = defaultPolicyDraft()
+  stale.consent = true
+  const staleCaption = stale.tasks.find((row) => row.task === 'image.caption')
+  staleCaption.enabled = true
+  staleCaption.modelId = 'bad model'
+  staleCaption.modelRevision = ' v3 '
+  assert.deepEqual(validatePolicyDraft(stale).tasks.find((row) => row.task === 'image.caption'), { task: 'image.caption', enabled: true, modelId: '', modelRevision: '' })
+  // Exact tasks are unchanged: enabling still requires a valid trimmed pairing.
+  draft.tasks.find((row) => row.task === 'image.embedding').enabled = true
+  assert.match(validatePolicyDraft(draft), /Image embedding is enabled/)
+  const embedding = draft.tasks.find((row) => row.task === 'image.embedding')
+  embedding.modelId = ' local/encoder '
+  embedding.modelRevision = ' v1 '
+  assert.deepEqual(validatePolicyDraft(draft).tasks.find((row) => row.task === 'image.embedding'), { task: 'image.embedding', enabled: true, modelId: 'local/encoder', modelRevision: 'v1' })
   const face = defaultPolicyDraft()
   face.consent = true
   face.faceConsent = true
@@ -61,8 +72,51 @@ test('policy validation allows blank disabled tasks and requires valid models on
   const noConsent = validatePolicyDraft({ ...face, consent: false, faceConsent: true })
   assert.equal(noConsent.faceConsent, false)
   const invalidDisabled = defaultPolicyDraft()
-  invalidDisabled.tasks.find((row) => row.task === 'image.ocr').modelId = 'bad model'
-  assert.match(validatePolicyDraft(invalidDisabled), /Text recognition \(OCR\) has an invalid/)
+  invalidDisabled.tasks.find((row) => row.task === 'face.analysis').modelId = 'bad model'
+  assert.match(validatePolicyDraft(invalidDisabled), /Face analysis has an invalid/)
+})
+
+test('task availability matches any active worker by task only; exact tasks keep their model pairing', () => {
+  const worker = (grants, status = 'active') => ({ id: 'w1', name: 'W', status, maxConcurrency: 1, grants, lastSeenAt: null, createdAt: '', enrollmentExpiresAt: null })
+  const agnosticGrant = { task: 'image.ocr', modelId: '', modelRevision: '' }
+  const exactGrant = { task: 'image.embedding', modelId: 'enc/v1', modelRevision: 'v1' }
+  assert.equal(taskIsAvailable('image.ocr', null), false)
+  assert.equal(taskIsAvailable('image.ocr', []), false)
+  assert.equal(taskIsAvailable('image.ocr', [worker([agnosticGrant])]), true)
+  assert.equal(taskIsAvailable('image.ocr', [worker([{ ...agnosticGrant, modelId: 'any/reader' }])]), true)
+  assert.equal(taskIsAvailable('image.caption', [worker([agnosticGrant])]), false)
+  assert.equal(taskIsAvailable('image.ocr', [worker([agnosticGrant], 'paused')]), false)
+  assert.equal(taskIsAvailable('image.embedding', [worker([exactGrant])], 'enc/v1', 'v1'), true)
+  assert.equal(taskIsAvailable('image.embedding', [worker([exactGrant])], 'enc/v1', 'v2'), false)
+  assert.equal(taskIsAvailable('image.embedding', [worker([exactGrant])]), false)
+  assert.equal(isModelAgnosticTask('image.classification'), true)
+  assert.equal(isModelAgnosticTask('image.object_detection'), true)
+  assert.equal(isModelAgnosticTask('image.ocr'), true)
+  assert.equal(isModelAgnosticTask('image.caption'), true)
+  assert.equal(isModelAgnosticTask('image.embedding'), false)
+  assert.equal(isModelAgnosticTask('face.analysis'), false)
+})
+
+test('queued any-model jobs render without empty model strings; completed exact jobs keep theirs', () => {
+  const queuedAgnostic = { task: 'image.ocr', modelId: '', modelRevision: '' }
+  const doneExact = { task: 'face.analysis', modelId: 'local/faces', modelRevision: 'v1' }
+  assert.equal(describeJob(queuedAgnostic), 'Text recognition (OCR) · any model')
+  assert.equal(describeJob(doneExact), 'Face analysis · local/faces @ v1')
+  assert.match(jobModelText(queuedAgnostic), /assigned by the worker/)
+  assert.equal(jobModelText(doneExact), 'Model local/faces · Revision v1')
+  assert.equal(reprocessDescription(queuedAgnostic), 'This finished job will be queued again with the same task.')
+  assert.equal(reprocessDescription(doneExact), 'This finished job will be queued again with the same task, model and revision.')
+  assert.equal(reprocessedFeedback(queuedAgnostic), 'Job queued for reprocessing.')
+  assert.equal(reprocessedFeedback(doneExact), 'Job queued for reprocessing with its original model and revision.')
+  assert.equal(describeGrant({ task: 'image.caption', modelId: '', modelRevision: '' }), 'Image caption · any model')
+  assert.equal(describeGrant({ task: 'image.caption', modelId: 'local/captioner', modelRevision: 'v3' }), 'Image caption · local/captioner @ v3')
+  assert.equal(describeGrant({ task: 'image.embedding', modelId: 'local/encoder', modelRevision: 'v1' }), 'Image embedding · local/encoder @ v1')
+  // A completed any-model job already carries its concrete model, but
+  // reprocessing may run on a different one — wording follows the task.
+  const completedAgnostic = { task: 'image.ocr', modelId: 'local/reader', modelRevision: 'v2' }
+  assert.equal(describeJob(completedAgnostic), 'Text recognition (OCR) · local/reader @ v2')
+  assert.equal(reprocessDescription(completedAgnostic), 'This finished job will be queued again with the same task.')
+  assert.equal(reprocessedFeedback(completedAgnostic), 'Job queued for reprocessing.')
 })
 
 test('file task merging always shows all six tasks in stable order with not_started gaps', () => {

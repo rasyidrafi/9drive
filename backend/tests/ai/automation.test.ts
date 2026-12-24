@@ -176,15 +176,19 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
   const policy = configured({ consent: false, faceConsent: true })
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.slice(1) })).status, 400)
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.map((_, i) => policy.tasks[i === 1 ? 0 : i]) })).status, 400)
-  assert.equal(policySchema.safeParse({ ...policy, tasks: policy.tasks.map(row => ({ ...row, enabled: true })) }).success, false)
+  assert.equal(policySchema.safeParse({ ...policy, tasks: policy.tasks.map(row => ({ ...row, enabled: true })) }).success, false,
+    'enabling exact tasks without concrete models still fails')
   const saved = await request(owner, policy)
   assert.equal(saved.status, 200)
-  assert.deepEqual(await saved.json(), policy)
+  // Agnostic rows normalize a legacy concrete pair to '' on save; the exact
+  // face row keeps its pair. Reparse so the expectation matches the stored shape.
+  const normalized = policySchema.parse(policy)
+  assert.deepEqual(await saved.json(), normalized)
   assert.deepEqual(await (await request(other)).json(), defaultPolicy())
   assert.equal(windows.length, 0, 'preferences and face consent alone do not grant automation')
 })
 
-test('recovery honors upload time, owner and MIME; revision changes do not reprocess prior uploads', async () => {
+test('recovery honors upload time, owner and MIME; agnostic revision changes do not reprocess prior uploads', async () => {
   await replacePolicy(owner, configured())
   addFile('imported', null)
   addFile('old', 999)
@@ -202,7 +206,10 @@ test('recovery honors upload time, owner and MIME; revision changes do not repro
   addFile('late-v1', 1600)
   assert.deepEqual(await reconcileUploads(owner), { queued: 1, more: false })
   assert.deepEqual(jobs.map(row => [row.fileId, row.task, row.modelRevision]), [
-    ['during-v1', 'image.classification', 'V1'], ['during-v2', 'image.classification', 'V2'], ['late-v1', 'image.classification', 'V1'],
+    // Classification is model-agnostic: revision changes create no new
+    // identity, so all three queue on the canonical '' key while the
+    // upload-time windows still decide eligibility.
+    ['during-v1', 'image.classification', ''], ['during-v2', 'image.classification', ''], ['late-v1', 'image.classification', ''],
   ])
 })
 
@@ -229,13 +236,15 @@ test('face-only revocation stops queued auto jobs and abandons backlog without a
   assert.equal((await readPolicy(owner)).faceConsent, true)
 })
 
-test('checkpoint failures recover atomically and exact existing identities are not revived or duplicated', async () => {
+test('checkpoint failures recover atomically and migrated "" identities are not revived or duplicated', async () => {
   await replacePolicy(owner, configured())
   addFile('manual', 1100)
   addFile('gone', 1200)
   addFile('fresh', 1300)
+  // Post-migration queue keys: manual/gone already occupy the canonical
+  // '' identity, so automation must not revive or duplicate either row.
   jobs.push(...['manual', 'gone'].map(fileId => ({
-    fileId, userId: owner, task: 'image.classification', modelId: 'local/Vision', modelRevision: 'V1',
+    fileId, userId: owner, task: 'image.classification', modelId: '', modelRevision: '',
     status: fileId === 'manual' ? 'queued' : 'deleted', automatic: false,
   })))
   failCheckpoint = true
@@ -255,7 +264,8 @@ test('all six tasks queue independently; global revocation stops only pending au
   await replacePolicy(owner, policy)
   addFile('six-tasks', 1100)
   assert.deepEqual(await reconcileUploads(owner), { queued: 6, more: false })
-  assert.deepEqual(jobs.map(job => [job.task, job.modelId]), policy.tasks.map(row => [row.task, row.modelId]))
+  assert.deepEqual(jobs.map(job => [job.task, job.modelId]), policy.tasks.map(row => [row.task,
+    ['image.embedding', 'face.analysis'].includes(row.task) ? row.modelId : '']))
   jobs[0].status = 'completed'
   jobs[1].automatic = false
   clock = 1200

@@ -7,7 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { createStillPreview } from '../files/thumbnail.js'
 import { inputRendition, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { requireWorker, tokenHash } from './worker-auth.js'
-import { permits } from './tasks.js'
+import { permitsExecution } from './tasks.js'
 
 /**
  * Scoped, bounded image preview for a leased AI job: `GET /jobs/:id/input`
@@ -63,7 +63,7 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash
   if (job.workerId !== worker.id || current.id !== worker.id) return false
   if (job.userId !== worker.userId || current.userId !== worker.userId) return false
   if (current.status !== 'active' || current.user.status !== 'active' || current.user.role !== 'admin') return false
-  if (!permits(current, job)) return false
+  if (!permitsExecution(current, job)) return false
   if (!job.leaseHash || !job.leaseExpiresAt || job.leaseExpiresAt.getTime() <= now.getTime()) return false
   if (!hashesEqual(job.leaseHash, leaseHash)) return false
   if (!current.sessionHash || !current.sessionExpiresAt || current.sessionExpiresAt.getTime() <= now.getTime()) return false
@@ -125,7 +125,8 @@ async function handler(req: Request, res: Response, next: NextFunction): Promise
     const after = await loadLease(parsed.data)
     if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after.file)
         || job.id !== after.job.id || job.attempt !== after.job.attempt || job.task !== after.job.task
-        || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision) {
+        || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision
+        || job.executionModelId !== after.job.executionModelId || job.executionModelRevision !== after.job.executionModelRevision) {
       return denyNotFound(res)
     }
     if (controller.signal.aborted || res.destroyed) return

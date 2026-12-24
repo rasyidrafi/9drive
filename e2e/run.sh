@@ -71,46 +71,71 @@ worker_test protocol
 # Inspect only booleans/counts, never print private data. Check all six tasks,
 # including preserved OCR whitespace and the original vector after replay.
 test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
+-- Agnostic tasks: queue key ''/'', execution_* = claiming (multi) worker.
+-- Exact tasks: queue key = execution_* = pinned model. Embedding fixture/A
+-- is the protocol-stage exact replay check and must stay exact.
 SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
-  (model_id = 'fixture/multi-0' AND result->>'$.labels[0].label' = 'synthetic') OR
-  (model_id = 'fixture/multi-1' AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
-  (model_id = 'fixture/multi-2' AND JSON_LENGTH(result->'$.faces') = 8
+  (task = 'image.classification' AND model_id = '' AND model_revision = ''
+    AND execution_model_id = 'fixture/multi-0' AND execution_model_revision = 'v0'
+    AND result->>'$.labels[0].label' = 'synthetic') OR
+  (task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v1'
+    AND execution_model_id = 'fixture/multi-1' AND execution_model_revision = 'v1'
+    AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
+  (task = 'face.analysis' AND model_id = 'fixture/multi-2' AND model_revision = 'v2'
+    AND JSON_LENGTH(result->'$.faces') = 8
     AND JSON_LENGTH(result->'$.faces[7].vector') = 512 AND result->'$.faces[7].vector[0]' = 0.125
     AND result->'$.faces[0].box[0]' = 0.1 AND result->'$.faces[0].score' = 0.9) OR
-  (model_id = 'fixture/multi-3' AND result->>'$.objects[0].label' = 'fixture' AND result->'$.objects[0].box[3]' = 0.8) OR
-  (model_id = 'fixture/multi-4' AND BINARY result->>'$.text' = BINARY CONCAT('  synthetic', CHAR(10), 'line two  ')) OR
-  (model_id = 'fixture/multi-5' AND result->>'$.caption' = 'Synthetic preview') OR
-  (task = 'image.embedding' AND model_id = 'fixture/A' AND JSON_LENGTH(result) = 1
-    AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[0]' = 0
-    AND result->'$.vector[1]' = -0.25 AND result->'$.vector[1535]' = 0.75)
+  (task = 'image.object_detection' AND model_id = '' AND model_revision = ''
+    AND execution_model_id = 'fixture/multi-3' AND execution_model_revision = 'v3'
+    AND result->>'$.objects[0].label' = 'fixture' AND result->'$.objects[0].box[3]' = 0.8) OR
+  (task = 'image.ocr' AND model_id = '' AND model_revision = ''
+    AND execution_model_id = 'fixture/multi-4' AND execution_model_revision = 'v4'
+    AND BINARY result->>'$.text' = BINARY CONCAT('  synthetic', CHAR(10), 'line two  ')) OR
+  (task = 'image.caption' AND model_id = '' AND model_revision = ''
+    AND execution_model_id = 'fixture/multi-5' AND execution_model_revision = 'v5'
+    AND result->>'$.caption' = 'Synthetic preview') OR
+  (task = 'image.embedding' AND model_id = 'fixture/A' AND model_revision = 'v1'
+    AND execution_model_id = 'fixture/A' AND execution_model_revision = 'v1'
+    AND JSON_LENGTH(result) = 1 AND JSON_LENGTH(result->'$.vector') = 1536
+    AND result->'$.vector[0]' = 0 AND result->'$.vector[1]' = -0.25 AND result->'$.vector[1535]' = 0.75)
 );
+-- The crossed embedding pair is not one of the multi worker's grants.
+SELECT COUNT(*) FROM ai_jobs WHERE status = 'queued'
+  AND task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v7'
+  AND execution_model_id IS NULL AND execution_model_revision IS NULL;
 SQL
-)" = 7
+)" = $'7\n1'
 echo 'OK: MySQL retained all six validated outputs including private vectors and exact OCR whitespace'
 worker_test phase2
 # No API response exposes private outputs. Verify persistence and denial by
 # joining the fixture uploads to their jobs, without printing values or IDs.
 verified=$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
 SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
-  WHEN 'image.classification' THEN j.model_id = 'fixture/auto-0' AND j.model_revision = 'auto-v0'
+  WHEN 'image.classification' THEN j.model_id = '' AND j.model_revision = ''
+    AND j.execution_model_id = 'fixture/alt-classifier' AND j.execution_model_revision = 'wrong'
     AND j.result->>'$.labels[0].label' = 'synthetic' AND j.result->>'$.labels[0].score' = 1
   WHEN 'image.embedding' THEN j.model_id = 'fixture/auto-1' AND j.model_revision = 'auto-v1'
+    AND j.execution_model_id = 'fixture/auto-1' AND j.execution_model_revision = 'auto-v1'
     AND JSON_LENGTH(j.result->'$.vector') = 1536 AND j.result->>'$.vector[1]' = '0.5'
   WHEN 'face.analysis' THEN j.model_id = 'fixture/auto-2' AND j.model_revision = 'auto-v2'
+    AND j.execution_model_id = 'fixture/auto-2' AND j.execution_model_revision = 'auto-v2'
     AND JSON_LENGTH(j.result->'$.faces') = 8 AND JSON_LENGTH(j.result->'$.faces[7].vector') = 512
     AND j.result->>'$.faces[7].vector[0]' = '0.125'
     AND j.result->>'$.faces[0].box[0]' = '0.1' AND j.result->>'$.faces[0].score' = '0.9'
-  WHEN 'image.object_detection' THEN j.model_id = 'fixture/auto-3' AND j.model_revision = 'auto-v3'
+  WHEN 'image.object_detection' THEN j.model_id = '' AND j.model_revision = ''
+    AND j.execution_model_id = 'fixture/auto-3' AND j.execution_model_revision = 'auto-v3'
     AND j.result->>'$.objects[0].label' = 'fixture' AND j.result->>'$.objects[0].box[3]' = '0.8'
     AND j.result->>'$.objects[0].score' = '0.7'
-  WHEN 'image.ocr' THEN j.model_id = 'fixture/auto-4' AND j.model_revision = 'auto-v4'
+  WHEN 'image.ocr' THEN j.model_id = '' AND j.model_revision = ''
+    AND j.execution_model_id = 'fixture/auto-4' AND j.execution_model_revision = 'auto-v4'
     AND BINARY j.result->>'$.text' = BINARY CONCAT('  synthetic', CHAR(10), 'line two  ')
-  WHEN 'image.caption' THEN j.model_id = 'fixture/auto-5' AND j.model_revision = 'auto-v5'
+  WHEN 'image.caption' THEN j.model_id = '' AND j.model_revision = ''
+    AND j.execution_model_id = 'fixture/auto-5' AND j.execution_model_revision = 'auto-v5'
     AND j.result->>'$.caption' = 'Synthetic preview'
   ELSE FALSE END
 FROM ai_jobs j JOIN files f ON f.id = j.file_id WHERE f.name = 'phase2-automatic.png' ORDER BY j.task;
 SELECT 'denied-and-deleted', COUNT(*) = 1 AND SUM(f.name = 'phase2-selective.png' AND j.task = 'image.classification'
-  AND j.status = 'deleted' AND j.result IS NULL) = 1
+  AND j.status = 'deleted' AND j.result IS NULL AND j.model_id = '' AND j.model_revision = '') = 1
 FROM ai_jobs j JOIN files f ON f.id = j.file_id
 WHERE f.name IN ('phase2-selective.png', 'phase2-no-consent.png', 'phase2-not-image.bin');
 SQL
@@ -124,7 +149,8 @@ echo 'OK: optional BullMQ maintenance scheduled on private Redis'
 # Simulate a lost worker without sleeping for its entire two-minute lease.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
 UPDATE ai_jobs SET lease_expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE
-WHERE status = 'leased' AND model_id = 'example/palette';
+WHERE status = 'leased' AND task = 'image.classification'
+  AND execution_model_id = 'example/palette' AND execution_model_revision = 'v1';
 SQL
 # Exercise broker loss. Only a disposable one-time enrollment token crosses
 # this pipe. No admin credentials or DB access are passed to the classifier.

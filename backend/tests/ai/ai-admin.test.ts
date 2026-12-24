@@ -48,7 +48,9 @@ function addFile(over: Row = {}): Row {
 function addJob(over: Row = {}): Row {
   const row = {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
-    ...grant,
+    // Agnostic classification queues on the '' key; exact tasks stay concrete.
+    ...(over.task === 'face.analysis' || over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
+    executionModelId: null, executionModelRevision: null,
     status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), ...over,
     automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
   }
@@ -156,7 +158,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       },
       createMany: async ({ data, skipDuplicates }: Row) => {
         assert.equal(skipDuplicates, true)
-        assert.equal(workerLocks.size, 1)
+        assert.ok(workerLocks.size <= 1, 'task-only enqueue holds no worker lock')
         assert.ok(data.length <= 100)
         let count = 0
         for (const row of data) {
@@ -240,7 +242,7 @@ test('create returns a single enrollment secret; list and mutations are owner sc
   assert.equal(workers.get(worker.id)!.enrollmentHash, null)
 })
 
-test('enqueue scopes workers and active images, deduplicates concurrent batches by exact profile', async () => {
+test('enqueue scopes workers and active images, deduplicates concurrent batches by task queue key', async () => {
   const worker = addWorker()
   const sameProfile = addWorker()
   const caseVariant = addWorker({ grants: [{ ...grant, modelId: 'local/vision' }] })
@@ -256,9 +258,10 @@ test('enqueue scopes workers and active images, deduplicates concurrent batches 
   const results = await Promise.all([send(worker.id), send(sameProfile.id)])
   assert.ok(results.every((result) => result.status === 202))
   assert.deepEqual(results.map((result) => result.body.queued).sort(), [0, 1])
-  assert.deepEqual((await send(caseVariant.id)).body, { queued: 1 })
-  assert.deepEqual((await send(revisionVariant.id)).body, { queued: 1 })
-  assert.equal(jobs.size, 3)
+  assert.deepEqual((await send(caseVariant.id)).body, { queued: 0 }, 'agnostic classification queues on "" regardless of model casing')
+  assert.deepEqual((await send(revisionVariant.id)).body, { queued: 0 })
+  assert.equal(jobs.size, 1)
+  assert.deepEqual([...jobs.values()].map(job => [job.modelId, job.modelRevision]), [['', '']])
   for (const job of jobs.values()) {
     assert.equal(job.fileId, valid.id)
     assert.equal(job.userId, owner)
@@ -271,7 +274,7 @@ test('backfill advances by file ID despite duplicates and a removed cursor file'
   const imageIds = Array.from({ length: 101 }, (_, i) => `12345678-abcd-4000-8000-${String(i).padStart(12, '0')}`)
   for (const id of imageIds.slice().reverse()) addFile({ id })
   addFile({ userId: other })
-  addJob({ fileId: imageIds[0], status: 'completed', result: { labels: [{ label: 'keep', score: 1 }] } })
+  addJob({ fileId: imageIds[0], task: 'image.classification', modelId: '', modelRevision: '', status: 'completed', result: { labels: [{ label: 'keep', score: 1 }] } })
   const first = await call('POST', '/backfill', { grant, workerId: worker.id })
   assert.equal(first.status, 202)
   assert.deepEqual(first.body, { queued: 99, nextCursor: imageIds[99] })
@@ -292,10 +295,14 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
   const mismatched = addJob({ fileId: addFile({ userId: other }).id, status: 'failed' })
   const failed = addJob({ status: 'failed', attempt: 3, workerId: worker.id, leaseHash: 'old-hash', errorCode: 'TEMPORARY' })
   const filtered = await call('GET', `/jobs?workerId=${worker.id}`)
-  assert.deepEqual(filtered.body.counts, { queued: 51, leased: 0, completed: 0, failed: 1, cancelled: 0, deleted: 0 })
+  assert.deepEqual(filtered.body.counts, { queued: 52, leased: 0, completed: 0, failed: 1, cancelled: 0, deleted: 0 }, 'agnostic worker filter is task-scoped, so the otherProfile row now counts')
   assert.equal(filtered.body.jobs.length, 50)
-  assert.equal(filtered.body.jobs[0].id, failed.id)
-  assert.ok(filtered.body.jobs.every((job: Row) => job.id !== otherProfile.id))
+  // `failed` and `otherProfile` share the newest timestamp; order is by
+  // updatedAt desc then id desc, so either may head the page. Both are in
+  // the task-scoped result set (the point of the agnostic filter).
+  assert.ok([failed.id, otherProfile.id].includes(filtered.body.jobs[0].id))
+  assert.ok(filtered.body.jobs.some((job: Row) => job.id === failed.id))
+  assert.ok(filtered.body.jobs.some((job: Row) => job.id === otherProfile.id), 'task-scoped agnostic filter includes the former other-profile row')
   assert.equal((await call('GET', '/jobs')).body.counts.queued, 52)
   assert.equal((await call('GET', `/jobs?workerId=${foreignWorker.id}`)).status, 404)
   assert.equal((await call('GET', `/jobs?workerId=${worker.id}&workerId=${foreignWorker.id}`)).status, 400)
@@ -426,7 +433,7 @@ test('cancel and delete result retain deduplication tombstones and do not touch 
   assert.equal(completed.result, Prisma.DbNull)
   assert.equal(files.get(original.id), original)
   assert.equal(original.status, 'active')
-  assert.deepEqual((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [queued.fileId, completed.fileId] })).body, { queued: 0 })
+  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [queued.fileId, completed.fileId] })).body.queued, 0, 'tombstones keep the "" queue key reserved')
   assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, grant })).body, { queued: 0, nextCursor: null })
   assert.equal(queued.status, 'cancelled')
   assert.equal(queued.automatic, true)
@@ -476,7 +483,11 @@ test('manual enqueue and backfill adopt only matching queued automatic jobs; ret
   const cancelled = addJob({ ...automatic, status: 'cancelled' })
   const deleted = addJob({ ...automatic, status: 'deleted' })
   const differentRevision = addJob({ ...automatic, modelRevision: 'v2', fileId: first.fileId })
-  assert.deepEqual((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [first.fileId] })).body, { queued: 0 })
+  // The explicit concrete grant canonicalizes to the '' queue key; adoption
+  // touches only the queued '' row for this file. The legacy concrete
+  // 'differentRevision' row is a different deduplication identity and is
+  // left automatic (it is claimable task-only, but not adopted here).
+  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [first.fileId] })).body.queued, 0)
   assert.equal(first.automatic, false)
   assert.equal(first.automaticRevoked, false)
   assert.equal(second.automatic, true)
@@ -487,6 +498,34 @@ test('manual enqueue and backfill adopt only matching queued automatic jobs; ret
   assert.equal((await call('POST', `/jobs/${failed.id}/retry`)).status, 200)
   assert.equal(failed.automatic, false)
   assert.equal(failed.automaticRevoked, false)
+})
+
+test('task-only manual/backfill without workerId queues ""; execution display and retry clearing', async () => {
+  const file = addFile()
+  assert.deepEqual((await call('POST', '/jobs', { grant: { task: 'image.ocr' }, fileIds: [file.id] })).body, { queued: 1 })
+  const queued = [...jobs.values()].find(job => job.task === 'image.ocr')!
+  assert.deepEqual([queued.modelId, queued.modelRevision], ['', ''])
+  assert.deepEqual((await call('POST', '/backfill', { grant: { task: 'image.ocr' } })).body, { queued: 0, nextCursor: null })
+  for (const body of [
+    { grant: { task: 'image.embedding' }, fileIds: [file.id] },
+    { grant: { task: 'image.ocr', modelId: 'M', modelRevision: 'R' }, fileIds: [file.id] },
+  ]) assert.equal((await call('POST', '/jobs', body)).status, 400)
+  assert.equal((await call('POST', '/backfill', { grant: { task: 'face.analysis' } })).status, 400)
+  // Explicit concrete requests are still validated exactly against the worker.
+  const worker = addWorker({ grants: [{ task: 'image.ocr', modelId: 'Reader', modelRevision: 'R1' }] })
+  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant: { task: 'image.ocr', modelId: 'Other', modelRevision: 'R1' }, fileIds: [file.id] })).status, 400)
+  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant: { task: 'image.ocr', modelId: 'Reader', modelRevision: 'R1' }, fileIds: [file.id] })).body.queued, 0, 'dedupes on the "" key')
+  // Admin display reflects the executed model; queued agnostic rows show ''.
+  const done = addJob({ task: 'image.ocr', modelId: '', modelRevision: '', status: 'completed', result: { text: 'x' },
+    executionModelId: 'Reader', executionModelRevision: 'R1' })
+  const shown = (await call('GET', `/jobs/${done.id}`)).body.job
+  assert.deepEqual([shown.modelId, shown.modelRevision], ['Reader', 'R1'])
+  assert.ok(!('executionModelId' in shown))
+  const retried = addJob({ task: 'image.ocr', modelId: '', modelRevision: '', status: 'failed', attempt: 3,
+    executionModelId: 'Reader', executionModelRevision: 'R1' })
+  assert.equal((await call('POST', `/jobs/${retried.id}/retry`)).status, 200)
+  assert.deepEqual([retried.executionModelId, retried.executionModelRevision, retried.attempt], [null, null, 0], 'retry clears the binding for rebinding')
+  assert.deepEqual([(await call('GET', `/jobs/${retried.id}`)).body.job.modelId], [''])
 })
 
 test('cancel cannot invalidate a lease acquired after the initial status read', async () => {

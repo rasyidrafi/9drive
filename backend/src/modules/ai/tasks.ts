@@ -33,6 +33,14 @@ const results = {
 export type Task = keyof typeof results
 export const tasks = Object.keys(results) as [Task, ...Task[]]
 export const taskSchema = z.enum(tasks)
+
+// Any-model tasks: claims bind the concrete grant at claim time. Exact
+// tasks (image.embedding, face.analysis) stay profile-bound.
+export const modelAgnosticTasks = ['image.ocr', 'image.caption', 'image.classification', 'image.object_detection'] as const satisfies readonly Task[]
+const modelAgnosticSet: ReadonlySet<string> = new Set(modelAgnosticTasks)
+export function isModelAgnostic(task: string): boolean {
+  return modelAgnosticSet.has(task)
+}
 const modelPart = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/)
 export const grantSchema = z.strictObject({ task: taskSchema, modelId: modelPart, modelRevision: modelPart })
 export type Grant = z.infer<typeof grantSchema>
@@ -40,12 +48,29 @@ export const grantsSchema = z.array(grantSchema).min(1).max(32)
   .refine(rows => new Set(rows.map(row => JSON.stringify(row))).size === rows.length)
 
 type Profile = { task: string; modelId: string; modelRevision: string }
+
+// Queue identity is independent of which worker wins a lease.
+export function queueProfile<T extends string>({ task, modelId, modelRevision }: Profile & { task: T }) {
+  return isModelAgnostic(task) ? { task, modelId: '', modelRevision: '' } : { task, modelId, modelRevision }
+}
+
 export function matchesGrant(grant: Grant, job: Profile) {
   return grant.task === job.task && grant.modelId === job.modelId && grant.modelRevision === job.modelRevision
 }
 
 export function permits(worker: { grants: unknown }, job: Profile) {
   return grantsSchema.parse(worker.grants).some(grant => matchesGrant(grant, job))
+}
+
+type ExecutableProfile = Profile & { executionModelId?: string | null; executionModelRevision?: string | null }
+
+export function permitsExecution(worker: { grants: unknown }, job: ExecutableProfile) {
+  const { executionModelId: modelId, executionModelRevision: modelRevision } = job
+  // Leases created before execution bindings used their exact queue profile.
+  if (modelId == null && modelRevision == null) return permits(worker, job)
+  if (!modelId || !modelRevision || !isModelAgnostic(job.task) &&
+      (modelId !== job.modelId || modelRevision !== job.modelRevision)) return false
+  return permits(worker, { task: job.task, modelId, modelRevision })
 }
 
 // Encode only the validated payload. JSON.stringify also canonicalizes -0.

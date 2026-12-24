@@ -4,7 +4,8 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { grantsSchema, matchesGrant } from './tasks.js'
+import { enrollmentGrantsSchema, matchesEnrollment } from './enrollment.js'
+import { grantsSchema } from './tasks.js'
 
 declare global {
   namespace Express {
@@ -94,8 +95,8 @@ workerAuthRouter.post('/register', async (req, res) => {
   const enrollmentHash = tokenHash(enrollmentToken)
   const worker = await findWorker({ ...pending, enrollmentHash, enrollmentExpiresAt: { gt: new Date() } })
   if (!worker) rejectAuthentication()
-  const allowed = grantsSchema.parse(worker.grants)
-  if (allowed.length !== grants.length || !allowed.every(grant => grants.some(input => matchesGrant(grant, input)))) {
+  const allowed = enrollmentGrantsSchema.parse(worker.grants)
+  if (!matchesEnrollment(allowed, grants)) {
     throw new HttpError(400, 'WORKER_PROFILE_MISMATCH', 'Worker profile does not match enrollment.')
   }
 
@@ -109,7 +110,7 @@ workerAuthRouter.post('/register', async (req, res) => {
       enrollmentExpiresAt: { gt: now },
     },
     data: {
-      status: 'active', credentialHash: tokenHash(credential), lastSeenAt: now,
+      status: 'active', grants, credentialHash: tokenHash(credential), lastSeenAt: now,
       enrollmentHash: null, enrollmentExpiresAt: null, sessionHash: null, sessionExpiresAt: null,
     },
   })

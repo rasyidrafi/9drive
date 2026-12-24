@@ -6,10 +6,13 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   await page.getByRole('button', { name: 'Register worker' }).click()
   const registration = page.getByRole('dialog', { name: 'Register worker' })
   await registration.getByLabel('Worker name').fill('Browser fixture')
-  await registration.getByLabel('Model ID').fill('fixture/ui')
-  await registration.getByLabel('Model revision').fill('test-1')
   assert.equal(await registration.getByLabel('Image task').inputValue(), '')
   await registration.getByLabel('Image task').selectOption('image.ocr')
+  // OCR enrolls by task alone: the registration UI hides the model fields
+  // (they are sent as '') and the worker binds its actual concrete model
+  // on the worker host at registration. Face analysis below stays exact.
+  assert.equal(await registration.getByLabel('Model ID').count(), 0)
+  assert.equal(await registration.getByLabel('Model revision').count(), 0)
   await registration.getByRole('button', { name: 'Add grant' }).click()
   await registration.getByLabel('Image task').last().selectOption('face.analysis')
   await registration.getByLabel('Model ID').last().fill('fixture/face')
@@ -30,8 +33,15 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
       { task: 'face.analysis', modelId: 'fixture/face', modelRevision: 'test-2' },
     ],
   }, 201)
+  // Task-only enrollment is consumed exactly once, like exact enrollment.
+  await request('/worker/v1/register', null, 'POST', {
+    enrollmentToken, protocolVersion: 1, grants: [
+      { task: 'image.ocr', modelId: 'fixture/ui', modelRevision: 'test-1' },
+      { task: 'face.analysis', modelId: 'fixture/face', modelRevision: 'test-2' },
+    ],
+  }, 401)
   await page.getByRole('button', { name: 'Refresh workers' }).click()
-  const profile = page.getByLabel('Worker profile')
+  const profile = page.getByRole('combobox', { name: 'Image task', exact: true })
   await profile.selectOption({ label: 'Browser fixture · Face analysis · fixture/face @ test-2' })
   await page.getByRole('button', { name: 'Try one image' }).click()
   const trial = page.getByRole('dialog', { name: 'Try one image' })
@@ -44,6 +54,9 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   const { jobs, counts } = await request(`/system/ai/jobs?workerId=${workerId}`, owner)
   assert.equal(counts.queued, 1)
   assert.equal(jobs[0].task, 'face.analysis')
+  // Face is exact: queued with its concrete model; never blanked.
+  assert.equal(jobs[0].modelId, 'fixture/face')
+  assert.equal(jobs[0].modelRevision, 'test-2')
   console.log('OK: admin enrollment does not auto-index; UI queues a single image after explicit selection')
   const consent = page.getByLabel(/I allow automatic image processing/)
   const face = page.getByLabel(/I consent to automatic face analysis/)
@@ -55,6 +68,11 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   await row.getByRole('checkbox').check()
   await row.getByLabel('Default model ID').fill('fixture/face')
   await row.getByLabel('Default model revision').fill('test-2')
+  const ocrRow = page.locator('li').filter({ has: page.getByRole('checkbox', { name: 'Text recognition (OCR)', exact: true }) })
+  await ocrRow.getByRole('checkbox').check()
+  // Agnostic automatic tasks hide the model fields and send ''/''.
+  assert.equal(await ocrRow.getByLabel('Default model ID').count(), 0)
+  assert.equal(await ocrRow.getByLabel('Default model revision').count(), 0)
   assert.equal(await face.isChecked(), false)
   await face.check()
   async function saveAndRead() {
@@ -66,7 +84,13 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   }
   const enabled = await saveAndRead()
   assert.ok(enabled.consent && enabled.faceConsent)
-  assert.deepEqual(enabled.tasks.filter(t => t.enabled).map(t => t.task), ['face.analysis'])
+  assert.deepEqual(enabled.tasks.filter(t => t.enabled).map(t => t.task).sort(), ['face.analysis', 'image.ocr'])
+  const ocrEnabled = enabled.tasks.find(t => t.task === 'image.ocr')
+  assert.equal(ocrEnabled.modelId, '')
+  assert.equal(ocrEnabled.modelRevision, '')
+  const faceEnabled = enabled.tasks.find(t => t.task === 'face.analysis')
+  assert.equal(faceEnabled.modelId, 'fixture/face')
+  assert.equal(faceEnabled.modelRevision, 'test-2')
   await consent.uncheck()
   const disabled = await saveAndRead()
   assert.ok(!disabled.consent && !disabled.faceConsent)

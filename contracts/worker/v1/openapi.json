@@ -5,7 +5,7 @@
     "title": "9Drive External Image Worker API",
     "version": "1.0.0",
     "summary": "Pull-based worker protocol v1: task grants, private task-specific preview input, and private validated results.",
-    "description": "## Scope and isolation\nAn admin enrolls a worker owned by that admin; jobs are enqueued only for files owned by that admin. A worker may only claim, read input for, complete, renew, release, or fail jobs leased to itself for one of its exact grants. There is no cross-owner or cross-worker access: foreign or nonexistent resources are indistinguishable (404).\n\n## Mounts\n- Admin (human JWT, `requireAuth` + `requireAdmin`): internally `/system/ai`, externally `/api/system/ai`. This document uses the external paths `/api/system/ai/...`.\n- Worker (worker session bearer): internally `/worker/v1`, externally `/api/worker/v1`. This document uses the external paths `/api/worker/v1/...`.\n- Internal/test base override for the SDK (explicit unsafe opt-in only): `http://frontend/api/worker/v1`. The server never supplies base URLs; redirects are not followed by the worker client.\n\n## Conventions\n- All JSON fields are camelCase. Errors are `{code, message}` with stable codes; raw server errors, tokens, files, and credentials are never returned.\n- Every job must match an approved (task, modelId, modelRevision) triple exactly, including case.\n- Lease TTL is 120s. Expired leases are reclaimable on demand (even at the attempt cap, which needs an explicit admin retry). Max 3 attempts per job.\n- One live worker session per worker: issuing a new session supersedes the previous one. Enrollment tokens expire after 15m; worker sessions expire after 15m.\n- Enrollment, credential, session, and lease secrets are stored server-side only as hashes. Clients must treat every issued token as a password: keep it in memory/env, never in argv, logs, or committed files.\n\nSee the companion `PROTOCOL.md` in this directory for the full trust model, lease lifecycle, retry/backoff rules, and worked examples.",
+    "description": "## Scope and isolation\nAn admin enrolls a worker owned by that admin; jobs are enqueued only for files owned by that admin. A worker may only claim, read input for, complete, renew, release, or fail jobs leased to itself for one of its exact grants. There is no cross-owner or cross-worker access: foreign or nonexistent resources are indistinguishable (404).\n\n## Mounts\n- Admin (human JWT, `requireAuth` + `requireAdmin`): internally `/system/ai`, externally `/api/system/ai`. This document uses the external paths `/api/system/ai/...`.\n- Worker (worker session bearer): internally `/worker/v1`, externally `/api/worker/v1`. This document uses the external paths `/api/worker/v1/...`.\n- Internal/test base override for the SDK (explicit unsafe opt-in only): `http://frontend/api/worker/v1`. The server never supplies base URLs; redirects are not followed by the worker client.\n\n## Conventions\n- All JSON fields are camelCase. Errors are `{code, message}` with stable codes; raw server errors, tokens, files, and credentials are never returned.\n- OCR, captioning, classification and object detection match by task. Embedding and face analysis also require the exact case-sensitive model and revision. Each lease specifies one concrete registered grant.\n- Lease TTL is 120s. Expired leases are reclaimable on demand (even at the attempt cap, which needs an explicit admin retry). Max 3 attempts per job.\n- One live worker session per worker: issuing a new session supersedes the previous one. Enrollment tokens expire after 15m; worker sessions expire after 15m.\n- Enrollment, credential, session, and lease secrets are stored server-side only as hashes. Clients must treat every issued token as a password: keep it in memory/env, never in argv, logs, or committed files.\n\nSee the companion `PROTOCOL.md` in this directory for the full trust model, lease lifecycle, retry/backoff rules, and worked examples.",
     "contact": {
       "name": "9Drive maintainers"
     }
@@ -314,8 +314,8 @@
           "Admin — Jobs"
         ],
         "operationId": "enqueueAiJobs",
-        "summary": "Enqueue jobs for owned image files (exact worker profile)",
-        "description": "Enqueues up to 100 owned, active image files for the given worker's selected grant. Idempotent per `(fileId, task, modelId, modelRevision)`: already-enqueued files are skipped, not duplicated. Returns the number newly queued. Triggers a best-effort queue wakeup server-side; correctness never depends on Redis.",
+        "summary": "Enqueue jobs for owned image files",
+        "description": "Enqueues up to 100 owned, active images. Deduplicates by file and task, plus model and revision for embedding and face analysis. Returns the number newly queued.",
         "security": [
           {
             "humanAdmin": []
@@ -357,7 +357,7 @@
             }
           },
           "400": {
-            "description": "Validation failed (empty/oversized fileIds, or workerId missing).",
+            "description": "Validation failed (invalid fileIds or grant target).",
             "content": {
               "application/json": {
                 "schema": {
@@ -411,7 +411,7 @@
         ],
         "operationId": "listAiJobs",
         "summary": "List jobs (newest 50 by update time) with status counts",
-        "description": "Optional workerId filters by exact grant triples within the admin's library. Returns counts and up to 50 latest jobs. Only completed classification jobs include labels; other results are null. Never returns media URLs.",
+        "description": "Optional workerId filters by worker capabilities within the admin's library. Returns counts and up to 50 latest jobs. Only completed classification jobs include labels; other results are null. Never returns media URLs.",
         "security": [
           {
             "humanAdmin": []
@@ -505,8 +505,8 @@
           "Admin — Jobs"
         ],
         "operationId": "backfillAiJobs",
-        "summary": "Enqueue one keyset batch (100) of owned images for a worker",
-        "description": "Enqueues a single ID-keyset batch of up to 100 owned, active image files for the worker's selected grant. Repeat with the returned `nextCursor` until it is `null`. Already-enqueued files are skipped by the unique constraint, so re-running a batch is safe.",
+        "summary": "Enqueue one keyset batch (100) of owned images",
+        "description": "Enqueues up to 100 owned, active images with the same targeting and deduplication as POST /jobs. Repeat with the returned `nextCursor` until it is `null`.",
         "security": [
           {
             "humanAdmin": []
@@ -1837,7 +1837,20 @@
         "minItems": 1,
         "maxItems": 32,
         "uniqueItems": true,
-        "description": "1–32 distinct, case-sensitive task/model/revision triples. No defaults. Registration must match the approved set exactly, ignoring order."
+        "description": "1–32 distinct, case-sensitive task/model/revision triples. Supply a concrete model for each open enrollment task and match all pinned grants exactly."
+      },
+      "OpenTask": {
+        "type": "string", "enum": ["image.classification", "image.object_detection", "image.ocr", "image.caption"]
+      },
+      "EnrollmentGrants": {
+        "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+        "description": "An open task may appear only once and cannot also be pinned. Activation replaces it with the worker's concrete grant.",
+        "items": {"oneOf": [
+          {"$ref": "#/components/schemas/Grant"},
+          {"type": "object", "additionalProperties": false, "required": ["task"], "properties": {
+            "task": {"$ref": "#/components/schemas/OpenTask"}, "modelId": {"const": ""}, "modelRevision": {"const": ""}
+          }}
+        ]}
       },
       "Worker": {
         "type": "object",
@@ -1900,7 +1913,7 @@
             "description": "When the one-time enrollment token expires (15m after creation); null once registered/irrelevant."
           },
           "grants": {
-            "$ref": "#/components/schemas/Grants"
+            "$ref": "#/components/schemas/EnrollmentGrants"
           }
         },
         "example": {
@@ -1984,7 +1997,7 @@
             "maximum": 8
           },
           "grants": {
-            "$ref": "#/components/schemas/Grants"
+            "$ref": "#/components/schemas/EnrollmentGrants"
           }
         },
         "example": {
@@ -2069,7 +2082,17 @@
           }
         }
       },
+      "JobTarget": {
+        "type": "object",
+        "if": {"required": ["workerId"]},
+        "then": {"properties": {"grant": {"$ref": "#/components/schemas/Grant"}}},
+        "else": {"properties": {"grant": {
+          "type": "object", "additionalProperties": false, "required": ["task"],
+          "properties": {"task": {"$ref": "#/components/schemas/OpenTask"}}
+        }}}
+      },
       "EnqueueJobsRequest": {
+        "allOf": [{"$ref": "#/components/schemas/JobTarget"}],
         "if": {
           "properties": {
             "grant": {
@@ -2096,7 +2119,6 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "workerId",
           "fileIds",
           "grant"
         ],
@@ -2118,9 +2140,7 @@
             },
             "description": "Owned active image file IDs. Foreign/ineligible IDs are skipped, not leaked."
           },
-          "grant": {
-            "$ref": "#/components/schemas/Grant"
-          }
+          "grant": {"type": "object"}
         },
         "example": {
           "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
@@ -2133,7 +2153,7 @@
             "modelRevision": "r2024-06-01"
           }
         },
-        "description": "Choose one exact grant of the named worker. Face analysis also requires separate consent for private storage of face boxes and biometric vectors."
+        "description": "Send grant: {task} for an open task, or workerId and an exact grant. Face analysis requires separate consent."
       },
       "EnqueueJobsResponse": {
         "type": "object",
@@ -2153,11 +2173,11 @@
         }
       },
       "BackfillRequest": {
-        "description": "Choose one exact grant of the named worker. Face analysis also requires separate consent for private storage of face boxes and biometric vectors.",
+        "description": "Send grant: {task} for an open task, or workerId and an exact grant. Face analysis requires separate consent.",
+        "allOf": [{"$ref": "#/components/schemas/JobTarget"}],
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "workerId",
           "grant"
         ],
         "properties": {
@@ -2171,9 +2191,7 @@
             "description": "Opaque ID-keyset cursor from the previous batch. Omit for the first batch.",
             "format": "uuid"
           },
-          "grant": {
-            "$ref": "#/components/schemas/Grant"
-          },
+          "grant": {"type": "object"},
           "faceConsent": {
             "const": true
           }
@@ -2244,15 +2262,16 @@
         "type": "object", "additionalProperties": false, "required": ["consent", "faceConsent", "tasks"],
         "properties": {
           "consent": {"type": "boolean"}, "faceConsent": {"type": "boolean"},
-          "tasks": {"type": "array", "minItems": 6, "maxItems": 6, "description": "Each task must appear once. Disabled tasks may have blank models.", "items": {
-            "type": "object", "additionalProperties": false, "required": ["task", "enabled", "modelId", "modelRevision"],
+          "tasks": {"type": "array", "minItems": 6, "maxItems": 6, "description": "Each task must appear once. Open tasks ignore model fields and return empty strings.", "items": {
+            "type": "object", "additionalProperties": false, "required": ["task", "enabled"],
             "properties": {
               "task": {"$ref": "#/components/schemas/Task"}, "enabled": {"type": "boolean"},
               "modelId": {"anyOf": [{"const": ""}, {"$ref": "#/components/schemas/Grant/properties/modelId"}]},
               "modelRevision": {"anyOf": [{"const": ""}, {"$ref": "#/components/schemas/Grant/properties/modelRevision"}]}
             },
-            "if": {"properties": {"enabled": {"const": true}}},
-            "then": {"properties": {"modelId": {"minLength": 1}, "modelRevision": {"minLength": 1}}}
+            "if": {"properties": {"task": {"enum": ["image.embedding", "face.analysis"]}}},
+            "then": {"required": ["modelId", "modelRevision"], "if": {"properties": {"enabled": {"const": true}}},
+              "then": {"properties": {"modelId": {"minLength": 1}, "modelRevision": {"minLength": 1}}}}
           }}
         }
       },
@@ -2394,20 +2413,8 @@
             "maximum": 3,
             "description": "Attempts consumed (claim count). Cap is 3; expired leases at the cap stay failed/queued-retryable only via admin retry."
           },
-          "modelId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
-          },
-          "modelRevision": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
-          },
+          "modelId": {"anyOf": [{"const": ""}, {"$ref": "#/components/schemas/Grant/properties/modelId"}]},
+          "modelRevision": {"anyOf": [{"const": ""}, {"$ref": "#/components/schemas/Grant/properties/modelRevision"}]},
           "errorCode": {
             "anyOf": [
               {

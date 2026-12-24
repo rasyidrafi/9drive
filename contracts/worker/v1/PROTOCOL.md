@@ -35,7 +35,7 @@ Conventions: all JSON is camelCase; errors are `{code, message}` (§8); `task`/`
 ## 3. Trust model
 
 **Isolation invariant:** an admin may only process their own images with their own workers.
-Every admin query and every worker call is scoped to the owning user *and* one of the worker's exact grants.
+Every query is scoped to the owning user. A worker can only claim approved tasks, and every lease is bound to one concrete grant of that worker.
 Foreign, other-owner, and nonexistent resources are indistinguishable → `404 NOT_FOUND`. No media/share URLs are ever returned by the admin or worker APIs.
 
 | Token | Issued by | Lifetime | Stored server-side | Use |
@@ -60,24 +60,29 @@ Rules:
 | `GET /workers` | — | `{workers: Worker[]}` (own workers only) |
 | `POST /workers` | `{name, grants, maxConcurrency, faceConsent?}` | `201 {worker, enrollmentToken}` |
 | `PATCH /workers/{id}` | `{status: active\|paused\|revoked}` | `{worker}` |
-| `POST /jobs` | `{workerId, grant, fileIds[1..100], faceConsent?}` | `202 {queued}` |
-| `POST /backfill` | `{workerId, grant, cursor?, faceConsent?}` | `202 {queued, nextCursor}` (one batch of 100, ID keyset) |
-| `GET /jobs?workerId=` | `workerId` optional (filters by that worker's exact grants) | `{counts:{queued,leased,completed,failed}, jobs[≤50 newest]}` |
+| `POST /jobs` | `{workerId?, grant, fileIds[1..100], faceConsent?}` | `202 {queued}` |
+| `POST /backfill` | `{workerId?, grant, cursor?, faceConsent?}` | `202 {queued, nextCursor}` (one batch of 100, ID keyset) |
+| `GET /jobs?workerId=` | `workerId` optional (filters by worker capabilities) | `{counts:{queued,leased,completed,failed}, jobs[≤50 newest]}` |
 | `GET /jobs/{id}` | — | `{job}` |
 | `POST /jobs/{id}/retry` | failed jobs only; `{faceConsent:true}` required for face analysis | `200 {queued: 1}` |
 
-A `grant` is a strict `{task, modelId, modelRevision}` object, with one of the six task strings in §7. `grants` is a required array of 1–32 distinct grants. One worker credential can run several tasks and several models or revisions per task. No defaults, wildcards or independent pairing of fields. Grants are immutable; revoke and enroll again to change them. Workers share a queue only for matching `(owner, task, modelId, modelRevision)`. `workerId` selects the worker whose grants authorize the request, not an exclusive recipient. `GET /jobs?workerId=…` filters by that worker's approved triples.
+An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevision}`. Revoke and enroll again to change them. Queue routing, including retries of previously queued jobs, depends on the task:
+
+- **Open within the owner:** `image.ocr`, `image.caption`, `image.classification`, `image.object_detection`. For `/jobs` and `/backfill`, send e.g. `"grant":{"task":"image.ocr"}` without `workerId`, even before a worker exists. Older requests with a worker ID and concrete grant are still checked but do not reserve work for that model. Admin job model fields are empty while queued. On each claim the server selects a concrete grant of the claiming worker and records it with the job. A retry can use another model.
+- **Pinned:** `image.embedding` and `face.analysis` require a `workerId` and one exact grant for manual jobs. Only workers with that entire triple may claim them. Never combine models or revisions across grants.
+
+For `POST /workers`, the admin can approve an open task by task name alone (model fields omitted or empty). Do not combine that approval with other grants for the same task. Explicit concrete enrollments still work, including multiple models per task.
 
 Example worker configuration:
 ```json
 {"name":"Local worker","maxConcurrency":1,"grants":[{"task":"image.embedding","modelId":"local/encoder","modelRevision":"v1"},{"task":"image.ocr","modelId":"local/reader","modelRevision":"v2"}]}
 ```
 
-Both `/jobs` and `/backfill` require exactly one explicit `grant` from the named worker. `face.analysis` is off by default: **separate** `faceConsent:true` is required when granting it and for each explicit face enqueue, backfill batch, reprocessing or manual retry. Disclose retention of biometric vectors and face locations before obtaining consent. Omit the flag for other grants and enqueues. Automatic lease recovery uses the original job. With ongoing permission via `/policy`, the reconciler queues eligible uploads independently of worker availability.
+`face.analysis` is off by default: **separate** `faceConsent:true` is required when granting it and for each explicit face enqueue, backfill batch, reprocessing or manual retry. Disclose retention of biometric vectors and face locations before obtaining consent. Omit the flag for other grants and enqueues. Automatic lease recovery uses the original job. With ongoing permission via `/policy`, the reconciler queues eligible uploads independently of worker availability.
 
 Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 `modelId`/`modelRevision` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$` (case-sensitive).
-`POST /jobs` enqueues only owned, active image files for the selected grant; already-enqueued `(fileId, task, modelId, modelRevision)` tuples are skipped, so enqueue/backfill are safely repeatable.
+`POST /jobs` enqueues only owned, active images. Enqueue/backfill deduplicate by file and task for open jobs, and additionally by model and revision for pinned jobs.
 `Worker = {id, name, grants, status, lastSeenAt, createdAt, maxConcurrency, enrollmentExpiresAt}` with `status ∈ pending|active|paused|revoked`.
 `AdminJob = {id, fileId, task, status, attempt, modelId, modelRevision, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {labels:[…]} | null`.
 
@@ -91,7 +96,7 @@ Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 | `POST /session` | `Bearer <credential>` | — | `200 {accessToken, expiresAt, workerId}` |
 | `POST /heartbeat` | `Bearer <session>` | — | `200 {status:"active"}` |
 
-Grants must exactly match enrollment, ignoring order. Malformed registration, incorrect protocol version, or grants → `400`. A used/expired token → `401`.
+Supply one concrete grant per enrollment entry, ignoring order. For task-only approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Malformed registration, incorrect protocol version, or grants → `400`. A used/expired token → `401`.
 Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open a new session before 15m elapse; a superseded/expired session fails every call with `401`.
 
 ### 5.2 Job loop (session bearer **and** `X-Lease-Token`)
@@ -174,4 +179,4 @@ All errors: `{"code": "<STABLE>", "message": "<safe human text>"}` — branch on
 
 Use the [Python worker guide](../../../worker/README.md) for enrollment, Docker and a CPU plugin. The SDK is optional. Other clients follow the same JSON interface and must authenticate each call on the original HTTPS origin. Keep the long-lived credential in protected storage, and keep session and lease tokens in memory. Never log HTTP headers, enrollment bodies, previews or model output.
 
-The worker API has **no** endpoint for listing files or choosing a file by ID. Workers for the same owner, model ID and revision form one pool. Adding a worker to that pool authorizes it for already queued jobs. Revoking the worker blocks future requests but cannot recall previews it already received. Use only machines and plugins you trust.
+The worker API has **no** endpoint for listing files or choosing a file by ID. Adding a worker to a pool authorizes it for already queued jobs in that pool. Revoking the worker blocks future requests but cannot recall previews it already received. Use only machines and plugins you trust.

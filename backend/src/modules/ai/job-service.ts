@@ -2,7 +2,7 @@ import { Prisma, type AiWorker } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { inputRendition } from './input-rendition.js'
-import { grantsSchema, permits, type Completion } from './tasks.js'
+import { grantsSchema, isModelAgnostic, matchesGrant, permitsExecution, type Completion } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
 const LEASE_MS = 120_000
@@ -73,12 +73,13 @@ async function inWorkerTransaction<T>(authenticated: AiWorker, run: (tx: Tx, wor
   })
 }
 
-function exactProfile(worker: AiWorker) {
-  // The three indexed columns use utf8mb4_bin. Match whole triples, never
-  // independent IN lists which would allow unapproved cross-pairings.
-  const profiles = grantsSchema.parse(worker.grants).map(({ task, modelId, modelRevision }) => Prisma.sql`
-    (j.task = ${task} AND j.model_id = ${modelId} AND j.model_revision = ${modelRevision})
-  `)
+function claimableProfile(worker: AiWorker) {
+  // utf8mb4_bin columns: exact tasks match whole triples; model-agnostic
+  // tasks match owner + task and bind the concrete grant at claim time.
+  const profiles = grantsSchema.parse(worker.grants).map(({ task, modelId, modelRevision }) => isModelAgnostic(task)
+    ? Prisma.sql`(j.task = ${task})`
+    : Prisma.sql`(j.task = ${task} AND j.model_id = ${modelId} AND j.model_revision = ${modelRevision})`
+  )
   return Prisma.sql`j.user_id = ${worker.userId} AND (${Prisma.join(profiles, ' OR ')})`
 }
 
@@ -101,7 +102,7 @@ async function recoverExpired(tx: Tx, now: Date, worker?: AiWorker) {
     SELECT j.id, j.attempt, j.lease_expires_at AS leaseExpiresAt, j.automatic_revoked AS automaticRevoked
     FROM ai_jobs j
     WHERE j.status = 'leased' AND j.lease_expires_at <= ${now}
-      ${worker ? Prisma.sql`AND ${exactProfile(worker)}` : Prisma.empty}
+      ${worker ? Prisma.sql`AND ${claimableProfile(worker)}` : Prisma.empty}
     ORDER BY j.lease_expires_at, j.id LIMIT ${RECOVERY_BATCH} FOR UPDATE OF j SKIP LOCKED
   `)
   for (const job of expired) {
@@ -126,16 +127,23 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
     })
     if (active >= worker.maxConcurrency || signal.aborted) return null
 
-    const [candidate] = await tx.$queryRaw<IdRow[]>(Prisma.sql`
-      SELECT j.id FROM ai_jobs j
+    const [candidate] = await tx.$queryRaw<(IdRow & { task: string; modelId: string; modelRevision: string })[]>(Prisma.sql`
+      SELECT j.id, j.task, j.model_id AS modelId, j.model_revision AS modelRevision FROM ai_jobs j
       STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
-      WHERE ${exactProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
+      WHERE ${claimableProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
         AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
         AND f.status = 'active' AND f.mime_type LIKE 'image/%'
       ORDER BY j.priority, j.available_at, j.id LIMIT 1
       FOR UPDATE OF j SKIP LOCKED FOR SHARE OF f SKIP LOCKED
     `)
     if (!candidate || signal.aborted) return null
+
+    // Bind the actual concrete grant. Exact match wins; same-task fallback
+    // only for model-agnostic tasks, never for exact tasks.
+    const grants = grantsSchema.parse(worker.grants)
+    const bound = grants.find(grant => matchesGrant(grant, candidate)) ??
+      (isModelAgnostic(candidate.task) ? grants.find(grant => grant.task === candidate.task) : undefined)
+    if (!bound) throw invalidLease()
 
     const leaseToken = issueToken()
     const leaseExpiresAt = plusMs(await databaseTime(tx), LEASE_MS)
@@ -144,12 +152,18 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
       data: {
         status: 'leased', attempt: { increment: 1 }, workerId: worker.id,
         leaseHash: tokenHash(leaseToken), leaseExpiresAt, errorCode: null,
+        executionModelId: bound.modelId, executionModelRevision: bound.modelRevision,
       },
-      select: { id: true, attempt: true, task: true, modelId: true, modelRevision: true },
+      select: { id: true, attempt: true, task: true, modelId: true, modelRevision: true,
+        executionModelId: true, executionModelRevision: true },
     })
-    if (!permits(worker, leased)) throw invalidLease()
+    if (!permitsExecution(worker, leased)) throw invalidLease()
     return {
-      ...leased,
+      id: leased.id,
+      attempt: leased.attempt,
+      task: leased.task,
+      modelId: bound.modelId,
+      modelRevision: bound.modelRevision,
       schemaVersion: 1,
       leaseToken,
       leaseExpiresAt: leaseExpiresAt.toISOString(),
@@ -176,7 +190,7 @@ export function actOnLease(authenticated: AiWorker, id: string, rawToken: string
     if (!file) throw jobNotFound()
     await tx.$queryRaw`SELECT id FROM ai_jobs WHERE id = ${id} FOR UPDATE`
     const job = await tx.aiJob.findUnique({ where: { id }, omit: { result: true } })
-    if (!job || job.userId !== worker.userId || job.fileId !== file.id || !permits(worker, job) ||
+    if (!job || job.userId !== worker.userId || job.fileId !== file.id || !permitsExecution(worker, job) ||
         job.workerId !== worker.id || job.leaseHash !== hash) throw invalidLease()
 
     const now = await databaseTime(tx)

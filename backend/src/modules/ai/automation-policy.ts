@@ -1,12 +1,16 @@
 import { z } from 'zod'
-import { grantSchema, matchesGrant, tasks, type Grant, type Task } from './tasks.js'
+import { grantSchema, isModelAgnostic, matchesGrant, queueProfile, tasks, type Grant, type Task } from './tasks.js'
 
+const modelField = z.union([grantSchema.shape.modelId, z.literal('')]).optional()
 const taskSettings = z.strictObject({
   task: grantSchema.shape.task,
   enabled: z.boolean(),
-  modelId: z.union([grantSchema.shape.modelId, z.literal('')]),
-  modelRevision: z.union([grantSchema.shape.modelRevision, z.literal('')]),
-}).refine(row => !row.enabled || (row.modelId !== '' && row.modelRevision !== ''))
+  modelId: modelField,
+  modelRevision: modelField,
+}).refine(row => isModelAgnostic(row.task) || (row.modelId !== undefined && row.modelRevision !== undefined &&
+  (!row.enabled || (row.modelId !== '' && row.modelRevision !== ''))))
+  .transform(({ enabled, task, modelId = '', modelRevision = '' }) =>
+    ({ enabled, ...queueProfile({ task, modelId, modelRevision }) }))
 
 export const taskSettingsSchema = z.array(taskSettings).length(tasks.length)
   .refine(rows => new Set(rows.map(row => row.task)).size === tasks.length)
@@ -22,7 +26,8 @@ export function defaultPolicy(): Policy {
 
 function effectiveGrants(policy: Policy) {
   const grants = new Map<Task, Grant>()
-  if (policy.consent) for (const { enabled, ...grant } of policy.tasks) {
+  if (policy.consent) for (const { enabled, ...row } of policy.tasks) {
+    const grant = queueProfile(row)
     if (enabled && (grant.task !== 'face.analysis' || policy.faceConsent)) grants.set(grant.task, grant)
   }
   return grants
