@@ -288,14 +288,33 @@ async function phase2() {
   console.log('OK: uploads respect automatic task policy; six scoped previews and synthetic results; cancel, reprocess and delete preserve the original')
 }
 
-if (stage === 'real') {
+if (stage === 'vector-enable') {
+  await manage('/vector/policy', { image: true, face: true }, 200, undefined, 'PUT')
+} else if (stage === 'vector-real') {
+  for (let i = 0; i < 60; i++) {
+    const status = await manage('/vector/status')
+    if (status.healthy && status.points === 4 && !status.pending && !status.failed) break
+    assert.ok(i < 59, 'expected four indexed real-model points')
+    await delay(500)
+  }
+  const { jobs } = await manage('/jobs')
+  for (const task of ['image.embedding', 'face.analysis']) {
+    const pair = jobs.filter(j => j.task === task && j.status === 'completed' && /^(xenova|opencv-zoo)\//.test(j.modelId))
+    assert.equal(pair.length, 2)
+    const { matches } = await manage('/vector/search', { jobId: pair[0].id, slot: 0, limit: 5 })
+    assert.equal(matches.length, 1)
+    assert.ok(matches[0].jobId === pair[1].id && matches[0].fileId === pair[1].fileId && matches[0].slot === 0)
+    assert.ok(matches[0].score > 0.999 && matches[0].score <= 1.00001)
+  }
+  console.log('OK: real CLIP and SFace results indexed from existing and new jobs; duplicate fixtures ranked first')
+} else if (stage === 'real' || stage === 'real-copy') {
   // Only public test fixtures enter this disposable stack. Pass a one-time
   // enrollment token, never the owner session, to the external SDK process.
   const profiles = JSON.parse(process.env.NINE_DRIVE_GRANTS)
   assert.deepEqual(profiles.map(p => p.task).sort(), [...tasks].sort())
   const kind = process.env.REAL_FIXTURE
   const selected = {
-    cat: ['image.classification', 'image.embedding', 'image.object_detection', 'image.caption'],
+    cat: stage === 'real-copy' ? ['image.embedding'] : ['image.classification', 'image.embedding', 'image.object_detection', 'image.caption'],
     face: ['face.analysis'], text: ['image.ocr'],
   }[kind]
   const chunks = []
@@ -304,9 +323,9 @@ if (stage === 'real') {
     consent: true, faceConsent: kind === 'face',
     tasks: profiles.map(p => ({ ...p, enabled: selected.includes(p.task) })),
   }, 200, undefined, 'PUT')
-  const file = await uploadFixture(`real-${kind}.webp`, Buffer.concat(chunks), 'image/webp')
+  const file = await uploadFixture(`real-${kind}${stage === 'real-copy' ? '-copy' : ''}.webp`, Buffer.concat(chunks), 'image/webp')
   await waitForQueued(file, selected)
-  if (kind === 'cat') process.stdout.write((await create('External CPU fixture', profiles)).enrollmentToken)
+  if (kind === 'cat' && stage === 'real') process.stdout.write((await create('External CPU fixture', profiles)).enrollmentToken)
 } else if (stage === 'grants') {
   process.stdout.write(JSON.stringify(grants))
 } else if (stage === 'multi') {

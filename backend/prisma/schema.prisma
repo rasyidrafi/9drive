@@ -34,6 +34,7 @@ model User {
   albums           Album[]
   aiWorkers        AiWorker[]
   aiAutomationPolicy AiAutomationPolicy?
+  aiVectorPolicy AiVectorPolicy?
 
   @@map("users")
 }
@@ -477,6 +478,7 @@ model AiJob {
   file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
 
   @@unique([fileId, task, modelId, modelRevision])
+  @@index([task, status, id], map: "ai_job_vector_scan_idx")
   @@index([userId, task, modelId, modelRevision, status, priority, availableAt, id], map: "ai_job_claim_idx")
   @@index([workerId, status, leaseExpiresAt])
   @@index([status, leaseExpiresAt])
@@ -484,4 +486,36 @@ model AiJob {
   @@index([userId, automatic, status, task], map: "ai_job_auto_revoke_idx")
   @@index([userId, modelId, modelRevision, updatedAt], map: "ai_job_profile_idx")
   @@map("ai_jobs")
+}
+
+model AiVectorPolicy {
+  userId String  @id @map("user_id") @db.Char(36)
+  image  Boolean @default(false)
+  face   Boolean @default(false)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("ai_vector_policies")
+}
+
+// No foreign key: deletion of the source must leave a durable cleanup record.
+model AiVectorEntry {
+  jobId           String    @id @map("job_id") @db.Char(36)
+  userId          String    @map("user_id") @db.Char(36)
+  collection      String    @db.VarChar(76)
+  sourceUpdatedAt DateTime  @map("source_updated_at")
+  state           String    @db.VarChar(16)
+  points          Int       @default(0)
+  syncedAt        DateTime? @map("synced_at")
+
+  @@index([userId, state])
+  @@index([collection])
+  @@map("ai_vector_entries")
+}
+
+model AiVectorLease {
+  id        Int      @id
+  token     String   @db.Char(36)
+  expiresAt DateTime @map("expires_at")
+
+  @@map("ai_vector_leases")
 }

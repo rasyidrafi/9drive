@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       include_ai:
-        description: Also verify the optional image worker protocol
+        description: Also verify optional image workers and vector indexing
         type: boolean
         default: false
 
@@ -45,6 +45,6 @@ jobs:
           persist-credentials: false
       - name: Isolated Chromium, MySQL and S3 integration
         run: e2e/run.sh
-      - name: Optional classifier integration and broker loss
+      - name: Optional classifier, broker loss and Qdrant recovery
         if: inputs.include_ai
-        run: e2e/run.sh ai
+        run: e2e/run.sh vector

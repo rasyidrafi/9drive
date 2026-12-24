@@ -4,7 +4,16 @@ import { automationRouter } from './automation.js'
 import { workerAuthRouter } from './worker-auth.js'
 import { inputRouter } from './input.routes.js'
 import { jobRouter } from './job.routes.js'
-export { startQueue as start } from './queue.js'
+import { startQueue } from './queue.js'
+import { vectorConfig } from './vector/config.js'
+import { vectorRouter } from './vector/routes.js'
+import { startSync } from './vector/sync.js'
+
+const vectors = vectorConfig()
+export function start() {
+  startQueue()
+  if (vectors) startSync(vectors)
+}
 
 export function mount(app: express.Express) {
   // Keep enrollment, credentials, leases and analysis private, including errors.
@@ -16,5 +25,6 @@ export function mount(app: express.Express) {
   app.post('/worker/v1/jobs/:id/complete', express.json({ limit: '256kb', inflate: false }))
   app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
   app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
+  if (vectors) app.use('/system/ai/vector', vectorRouter(vectors))
   app.use('/system/ai', automationRouter, aiAdminRouter)
 }

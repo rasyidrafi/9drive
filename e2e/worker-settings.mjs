@@ -71,4 +71,18 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   assert.ok(!disabled.consent && !disabled.faceConsent)
   assert.equal((await request(`/system/ai/jobs?workerId=${workerId}`, owner)).counts.queued, 1)
   console.log('OK: separate automatic face consent, policy save and withdrawal preserve manual jobs')
+  if (process.env.AI_QDRANT_URL) {
+    const image = page.getByLabel(/I allow indexing of image embeddings/)
+    const biometric = page.getByLabel(/I consent to indexing biometric face vectors/)
+    const saveIndex = page.getByRole('button', { name: 'Save indexing choices' })
+    await image.waitFor()
+    assert.ok(!await image.isChecked() && !await biometric.isChecked())
+    for (const allowed of [true, false]) {
+      await image.setChecked(allowed)
+      const saved = page.waitForResponse(r => r.url().endsWith('/system/ai/vector/policy') && r.request().method() === 'PUT')
+      await saveIndex.click()
+      assert.deepEqual(await (await saved).json(), { image: allowed, face: false })
+    }
+    console.log('OK: explicit indexing consent and withdrawal while Qdrant is offline; biometric indexing remains off')
+  }
 }

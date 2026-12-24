@@ -194,3 +194,8 @@ test('a skipAuth 401 neither refreshes nor clears an existing session', async (t
   assert.equal(getAccessToken(), 'expired')
   assert.equal(getRefreshToken(), 'refresh')
 })
+
+test('apiFetch retains the HTTP status of a missing optional endpoint', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => Response.json({ message: 'Not found' }, { status: 404 }))
+  await assert.rejects(apiFetch('/optional'), { message: 'Not found', status: 404 })
+})

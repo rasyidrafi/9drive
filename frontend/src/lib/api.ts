@@ -89,7 +89,7 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
       const failedIds = error.failed.map((row: { fileId?: string } | null) => row?.fileId)
       throw Object.assign(new Error(error.message ?? 'Batch failed'), { failedIds })
     }
-    throw new Error(error?.message ?? 'Request failed')
+    throw Object.assign(new Error(error?.message ?? 'Request failed'), { status: response.status })
   }
 
   return response

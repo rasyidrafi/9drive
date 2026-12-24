@@ -1,0 +1,39 @@
+# Layer on compose.yaml and compose.ai.yaml. All vector data and credentials are disposable.
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    networks: [vector-internal]
+    environment:
+      QDRANT__SERVICE__API_KEY: &vector-test-key disposable-qdrant-fixture-key
+    volumes:
+      - vector_test_data:/qdrant/storage
+
+  backend:
+    networks: [default, vector-internal]
+    environment:
+      AI_VECTOR_ENABLED: 'true'
+      AI_QDRANT_URL: &vector-test-url http://qdrant:6333
+      AI_QDRANT_API_KEY: *vector-test-key
+      AI_VECTOR_INTERVAL_MS: '1000'
+      AI_VECTOR_SPACES: >-
+        [
+          {"task":"image.embedding","modelId":"fixture","modelRevision":"v1","dimension":3},
+          {"task":"image.embedding","modelId":"fixture","modelRevision":"v2","dimension":3},
+          {"task":"face.analysis","modelId":"fixture","modelRevision":"v1","dimension":3},
+          {"task":"face.analysis","modelId":"fixture","modelRevision":"v2","dimension":3},
+          {"task":"image.embedding","modelId":"xenova/clip-vit-base-patch32","modelRevision":"quantized-6b7c52","dimension":512},
+          {"task":"face.analysis","modelId":"opencv-zoo/yunet-sface","modelRevision":"2023mar-2021dec","dimension":128}
+        ]
+
+  browser:
+    networks: [default, vector-internal]
+    environment:
+      AI_QDRANT_URL: *vector-test-url
+      AI_QDRANT_API_KEY: *vector-test-key
+
+networks:
+  vector-internal:
+    internal: true
+
+volumes:
+  vector_test_data:

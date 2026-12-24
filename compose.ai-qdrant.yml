@@ -1,0 +1,26 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    restart: unless-stopped
+    networks: [vector-internal]
+    environment:
+      QDRANT__SERVICE__API_KEY: ${AI_QDRANT_API_KEY:?Set AI_QDRANT_API_KEY to enable Qdrant}
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  backend:
+    # Qdrant is optional at runtime; it must not gate backend startup.
+    networks: [default, vector-internal]
+    environment:
+      AI_VECTOR_ENABLED: 'true'
+      AI_QDRANT_URL: http://qdrant:6333
+      AI_QDRANT_API_KEY: ${AI_QDRANT_API_KEY:?Set AI_QDRANT_API_KEY to enable Qdrant}
+      AI_VECTOR_SPACES: ${AI_VECTOR_SPACES:?Set AI_VECTOR_SPACES to a JSON array of embedding spaces}
+      AI_VECTOR_INTERVAL_MS: ${AI_VECTOR_INTERVAL_MS:-5000}
+
+networks:
+  vector-internal:
+    internal: true
+
+volumes:
+  qdrant_data:
