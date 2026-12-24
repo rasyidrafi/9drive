@@ -9,10 +9,16 @@ import { vectorConfig } from './vector/config.js'
 import { vectorRouter } from './vector/routes.js'
 import { startSync } from './vector/sync.js'
 
+import { peopleConfig } from './people/config.js'
+import { peopleRouter } from './people/routes.js'
+import { startPeople } from './people/sync.js'
+
 const vectors = vectorConfig()
+const people = peopleConfig(vectors)
 export function start() {
   startQueue()
   if (vectors) startSync(vectors)
+  if (people) startPeople(people)
 }
 
 export function mount(app: express.Express) {
@@ -26,5 +32,6 @@ export function mount(app: express.Express) {
   app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
   app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
   if (vectors) app.use('/system/ai/vector', vectorRouter(vectors))
+  if (people) app.use('/system/ai/people', peopleRouter(people))
   app.use('/system/ai', automationRouter, aiAdminRouter)
 }

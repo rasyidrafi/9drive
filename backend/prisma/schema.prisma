@@ -35,6 +35,7 @@ model User {
   aiWorkers        AiWorker[]
   aiAutomationPolicy AiAutomationPolicy?
   aiVectorPolicy AiVectorPolicy?
+  aiPeopleState  AiPeopleState?
 
   @@map("users")
 }
@@ -474,6 +475,7 @@ model AiJob {
   result         Json?
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
+  peopleSource   AiPeopleSource?
   worker         AiWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
   file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
 
@@ -518,4 +520,49 @@ model AiVectorLease {
   expiresAt DateTime @map("expires_at")
 
   @@map("ai_vector_leases")
+}
+
+// Per-owner compare-and-swap boundary. Undo holds only the inverse of the
+// most recent manual edit, never pictures or embeddings.
+model AiPeopleState {
+  userId     String    @id @map("user_id") @db.Char(36)
+  enabled    Boolean   @default(false)
+  revision   Int       @default(0)
+  undo       Json?
+  workKey    String?   @map("work_key") @db.Char(64)
+  cursor     String?   @db.Char(64)
+  failed     Boolean   @default(false)
+  lastSyncAt DateTime? @map("last_sync_at")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  persons    AiPerson[]
+  sources    AiPeopleSource[]
+
+  @@map("ai_people_states")
+}
+
+model AiPerson {
+  id      String @id @db.Char(36)
+  userId  String @map("user_id") @db.Char(36)
+  name    String? @db.VarChar(191)
+  hidden  Boolean @default(false)
+  coverId String? @map("cover_id") @db.Char(64)
+  owner   AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId, hidden])
+  @@map("ai_people")
+}
+
+// One bounded (0..16) array of assignments per validated face result. The
+// source version is checked on reads, even while reconciliation is offline.
+model AiPeopleSource {
+  jobId     String @id @map("job_id") @db.Char(36)
+  userId    String @map("user_id") @db.Char(36)
+  version   DateTime
+  space     String @db.VarChar(76)
+  faces     Json
+  owner     AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  job       AiJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([userId, space])
+  @@map("ai_people_sources")
 }

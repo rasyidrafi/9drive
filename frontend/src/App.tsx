@@ -16,6 +16,7 @@ import { ApiManagementPage } from '@/pages/ApiManagementPage'
 import { TrashPage } from '@/pages/TrashPage'
 import { ActivityLogPage } from '@/pages/ActivityLogPage'
 import { UploadProvider } from '@/context/UploadContext'
+import { peopleRoute } from '@people-extension'
 
 
 const GalleryPage = lazy(() => import('@/pages/GalleryPage').then(({ GalleryPage }) => ({ default: GalleryPage })))
@@ -35,6 +36,7 @@ function App() {
           <Route index element={<Navigate to="/all-files" replace />} />
           <Route path="all-files" element={<AllFilesPage />} />
           <Route path="gallery" element={<Suspense fallback={<p className="py-8" role="status">Loading gallery…</p>}><GalleryPage /></Suspense>} />
+          {peopleRoute && <Route path={peopleRoute.path} element={<peopleRoute.Component />} />}
           <Route path="quota" element={<QuotaTrackerPage />} />
           <Route path="shared" element={<SharedPage />} />
           <Route path="starred" element={<StarredPage />} />

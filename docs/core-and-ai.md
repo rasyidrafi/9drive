@@ -16,7 +16,7 @@ Only the literal `true` opts in. Compose passes it to **both builds** and the ru
 
 To disable deliberately, stop external workers, stop the optional `ai-redis` service using the override if applicable, clear `AI_REDIS_HOST`, set `AI_ENABLED=false` and rebuild using the base file. Refresh open web clients. Do not drop tables, roll back migrations or delete volumes. Existing credentials, policies, queued jobs and results persist. Revoke unwanted workers and withdraw ongoing consent before disabling if processing should not resume on re-enable. [Enroll trusted workers](../worker/README.md) separately.
 
-Each credential is bound to 1–32 explicit [task/model/revision grants](../contracts/worker/v1/PROTOCOL.md). Only classification labels are returned to the owner-admin. The separate [opt-in Qdrant module](vector-index.md) can return similarity references and scores. There is no identity matching or Gallery integration. Upgrade the worker SDK before enabling OCR or face analysis: these tasks use a private WebP up to 1536 px; other tasks use 384 px. Both are metadata-stripped and limited to 2 MiB.
+Each credential is bound to 1–32 explicit [task/model/revision grants](../contracts/worker/v1/PROTOCOL.md). Only classification labels are returned to the owner-admin. The separate [opt-in Qdrant module](vector-index.md) can return similarity references and scores. The separate [People module](people.md) supports owner-managed face groups and corrections. It neither determines real-world identities nor changes Gallery. Upgrade the worker SDK before enabling OCR or face analysis: these tasks use a private WebP up to 1536 px; other tasks use 384 px. Both are metadata-stripped and limited to 2 MiB.
 
 ## Upload processing and consent
 

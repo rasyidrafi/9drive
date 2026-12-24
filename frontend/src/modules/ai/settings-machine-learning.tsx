@@ -12,7 +12,8 @@ import {
   type AiPolicy, type DraftGrant, type Grant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
 } from './machine-learning'
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
-import { VectorIndexPanel } from './vector-index-panel'
+import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
+import { PeopleSettings } from './people/settings'
 
 const api = createMachineLearningApi(apiFetch)
 const emptyGrant: DraftGrant = { task: '', modelId: '', modelRevision: '' }
@@ -557,6 +558,7 @@ export function AdminExtension() {
   const jobs = useSnapshot(api.jobs)
   const policy = useSnapshot(api.policy)
   const [runner] = useState(() => createBackfillRunner(api.backfill))
+  const [vectorSettings] = useState(createVectorIndexPanelSettings)
   const [register, setRegister] = useState(false)
   const [revoke, setRevoke] = useState<ImageWorker | null>(null)
   const [changing, setChanging] = useState<string | null>(null)
@@ -591,7 +593,8 @@ export function AdminExtension() {
   return <section id="machine-learning" className="storage-stack" aria-labelledby="ml-title">
     <div><h3 id="ml-title">Machine learning</h3><p className="storage-meta">Optional image processing using workers you run. Registering a worker does not enable automatic indexing. Images are queued only when you ask or when the automatic policy below allows it for future uploads.</p></div>
     <AutomaticPolicyPanel snapshot={policy} onSaved={jobs.reload} />
-    <VectorIndexPanel />
+    <VectorIndexPanel settings={vectorSettings} />
+    <PeopleSettings vectorSettings={vectorSettings} />
     <div className="storage-stack">
       <div className="storage-row">
         <div className="storage-min"><h4 className="font-semibold">My workers</h4><p className="storage-meta">Workers are private to your account. Only register workers you control and trust.</p></div>

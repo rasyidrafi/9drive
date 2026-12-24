@@ -1,6 +1,6 @@
 # Optional similarity index
 
-MySQL remains authoritative. A private, self-hosted Qdrant instance holds only derived points. Storage, worker enrollment and Phase 2 completion do not wait for it. There is no identity prediction, face grouping, text search or Gallery integration.
+MySQL remains authoritative. A private, self-hosted Qdrant instance holds only derived points. Storage, worker enrollment and Phase 2 completion do not wait for it. The index itself does not predict identity, group faces, search text or integrate with Gallery. [People](people.md) is a separate opt-in consumer.
 
 ## Enable
 

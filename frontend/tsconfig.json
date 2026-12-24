@@ -15,6 +15,7 @@
     "paths": {
       "@admin-extension": ["src/admin-extension.ts"],
       "@file-image-tasks": ["src/file-image-tasks.ts"],
+      "@people-extension": ["src/people-extension.ts"],
       "@/*": ["src/*"]
     },
     "verbatimModuleSyntax": true,

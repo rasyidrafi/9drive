@@ -39,6 +39,9 @@ export default defineConfig(({ mode }) => ({
       '@file-image-tasks': path.resolve(__dirname, mode === 'ai'
         ? './src/modules/ai/file-image-tasks.tsx'
         : './src/file-image-tasks.ts'),
+      '@people-extension': path.resolve(__dirname, mode === 'ai'
+        ? './src/modules/ai/people-extension.tsx'
+        : './src/people-extension.ts'),
       '@': path.resolve(__dirname, './src'),
     },
   },

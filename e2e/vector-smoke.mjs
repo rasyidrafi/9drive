@@ -12,7 +12,7 @@ import { crc32, deflateSync } from 'node:zlib'
 const origin = 'http://frontend/api'
 const qdrantOrigin = 'http://qdrant:6333'
 const stage = process.argv[2]
-assert.ok(['setup', 'offline', 'recover', 'rebuilt'].includes(stage), 'usage: node vector-smoke.mjs <setup|offline|recover|rebuilt>')
+assert.ok(['setup', 'offline', 'recover', 'rebuilt', 'people'].includes(stage), 'usage: node vector-smoke.mjs <setup|offline|recover|rebuilt>')
 const password = process.env.FIXTURE_PASSWORD
 assert.ok(password, 'FIXTURE_PASSWORD is required')
 const modelId = 'fixture'
@@ -607,7 +607,9 @@ async function recover() {
   }
   const ranked = await pollSearch(A, a1.jobId, 0, rows =>
     rows.length === 4 && hasMatch(rows, idRel.off1, 0) && !rows.some(m => m.jobId === stale.jobId),
-    'recover catchup for outage completions')
+    // The People suite also restarts the writer mid-outage. Its old MySQL
+    // lease can remain in force for 60 seconds before another writer takes over.
+    'recover catchup for outage completions', 90_000)
   assertRanking(ranked, [
     { fileId: idRel.a2, score: 0.8 }, { fileId: idRel.del, score: 0.6 },
     { fileId: idRel.off1, score: 0.28 }, { fileId: idRel.a3, score: 0 },
@@ -674,7 +676,10 @@ async function rebuilt() {
   console.log('OK: index rebuilt entirely from MySQL results with deletions and invalid vectors excluded')
 }
 
-if (stage === 'setup') await setup()
+if (stage === 'people') {
+  const { adaptive } = await import('./people-adaptive.mjs')
+  await adaptive({ A, call, until, makeWorker, runJob, upload, fileByName, faceResult, reprocess, claimJob, completeJob, deleteResult, putPolicy })
+} else if (stage === 'setup') await setup()
 else if (stage === 'offline') await offline()
 else if (stage === 'recover') await recover()
 else await rebuilt()

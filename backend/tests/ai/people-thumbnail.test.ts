@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { S3Client } from '@aws-sdk/client-s3'
+import sharp from 'sharp'
+
+// Isolated fixtures only: env is set before any app module is required and
+// Prisma/S3 are stubbed. Rendering stays in memory; nothing touches disk.
+
+Object.assign(process.env, {
+  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+})
+delete process.env.THUMBNAIL_CACHE_DIR
+
+const { prisma } = require('../../src/config/prisma.js')
+const { encryptText } = require('../../src/utils/crypto.js')
+const { faceThumbnail } = require('../../src/modules/ai/people/thumbnail.js')
+
+const encrypted = encryptText('fixture')
+const OWNER_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '33333333-3333-4333-8333-333333333333'
+const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
+
+function makeConnectedAccount(overrides: Record<string, unknown> = {}) {
+  return {
+    id: ACCOUNT_ID, userId: OWNER_ID, providerConfigId: 'config', provider: 's3',
+    providerAccountId: 'provider-account', email: 'owner@example.test', displayName: null,
+    avatarUrl: null, accessTokenEncrypted: encrypted, refreshTokenEncrypted: encrypted,
+    tokenExpiresAt: new Date(Date.now() + 3_600_000), scopes: [], status: 'connected',
+    lastError: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
+  }
+}
+
+function makeFile(overrides: Record<string, unknown> = {}) {
+  return {
+    id: FILE_ID, userId: OWNER_ID, connectedAccountId: ACCOUNT_ID, folderId: null,
+    provider: 's3', providerFileId: 'provider-file-1', name: 'fixture-secret-name.png',
+    mimeType: 'image/png', sizeBytes: 10n, checksum: null, status: 'active',
+    starred: false, capturedAt: null, galleryAt: new Date(), mediaIndexedAt: null,
+    createdAt: new Date(), updatedAt: new Date('2025-01-01T00:00:00.000Z'), deletedAt: null,
+    connectedAccount: makeConnectedAccount(), ...overrides,
+  }
+}
+
+// Solid-color quadrants: top-left red, top-right green, bottom-left blue,
+// bottom-right yellow. Lets crop tests assert which region was selected.
+async function quadrantPng(width = 800, height = 400) {
+  const halfW = width / 2
+  const halfH = height / 2
+  const tile = (background: string, w: number, h: number) =>
+    sharp({ create: { width: w, height: h, channels: 3, background } }).png().toBuffer()
+  const [tl, tr, bl, br] = await Promise.all([
+    tile('red', halfW, halfH), tile('green', width - halfW, halfH),
+    tile('blue', halfW, height - halfH), tile('yellow', width - halfW, height - halfH),
+  ])
+  return sharp({ create: { width, height, channels: 3, background: 'black' } })
+    .composite([
+      { input: tl, left: 0, top: 0 },
+      { input: tr, left: halfW, top: 0 },
+      { input: bl, left: 0, top: halfH },
+      { input: br, left: halfW, top: halfH },
+    ])
+    .png().toBuffer()
+}
+
+async function solidPng(width: number, height: number, background = 'red') {
+  return sharp({ create: { width, height, channels: 3, background } })
+    .withMetadata({ exif: { DateTimeOriginal: ['2024:01:01 00:00:00'] } })
+    .png().toBuffer()
+}
+
+function stubFileSequence(rows: any[]) {
+  let load = 0
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+    load += 1
+    // Ownership/active filtering is part of the query, never caller-trusted.
+    assert.equal(where.userId, OWNER_ID)
+    assert.equal(where.status, 'active')
+    if (where.id !== FILE_ID) return null
+    return rows[Math.min(load - 1, rows.length - 1)]
+  })
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  return () => load
+}
+
+function stubS3(t: any, source: Buffer | (() => Buffer)) {
+  return t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(typeof source === 'function' ? source() : source).body },
+  }))
+}
+
+async function dominantColor(buffer: Buffer): Promise<string> {
+  const { data, info } = await sharp(buffer).resize(1, 1).raw().toBuffer({ resolveWithObject: true })
+  const [r, g, b] = [data[0], data[1], data[2]]
+  if (r > 150 && g < 110 && b < 110) return 'red'
+  if (g > 120 && r < 110 && b < 110) return 'green'
+  if (b > 120 && r < 110 && g < 110) return 'blue'
+  if (r > 150 && g > 150 && b < 110) return 'yellow'
+  return `rgb(${r},${g},${b})`
+}
+
+const BOX = [0.4, 0.4, 0.6, 0.6] as const
+
+test('crops the boxed face with headroom as a bounded metadata-free WebP, no disk cache', async (t) => {
+  const source = await solidPng(800, 400)
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  const loads = stubFileSequence([file])
+  stubS3(t, source)
+  const out = await faceThumbnail(OWNER_ID, FILE_ID, [...BOX])
+  assert.ok(Buffer.isBuffer(out))
+  const metadata = await sharp(out).metadata()
+  assert.equal(metadata.format, 'webp')
+  assert.ok(metadata.width! <= 192 && metadata.height! <= 192, `${metadata.width}x${metadata.height}`)
+  assert.ok(metadata.width! > 100 && metadata.height! > 100, 'face crop should not shrink to a sliver')
+  assert.deepEqual([metadata.exif, metadata.xmp, metadata.icc], [undefined, undefined, undefined])
+  assert.ok(!String(out).includes('fixture-secret-name'))
+  assert.ok(!String(out).includes('provider-file-1'))
+  assert.equal(loads(), 2, 'file re-validated after rendering')
+})
+
+test('selects the face region, not the whole frame', async (t) => {
+  const source = await quadrantPng()
+  stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
+  stubS3(t, source)
+  // A small face entirely inside the green (top-right) quadrant.
+  const green = await faceThumbnail(OWNER_ID, FILE_ID, [0.6, 0.1, 0.8, 0.45])
+  assert.equal(await dominantColor(green), 'green')
+  // A small face entirely inside the blue (bottom-left) quadrant.
+  const blue = await faceThumbnail(OWNER_ID, FILE_ID, [0.1, 0.6, 0.3, 0.95])
+  assert.equal(await dominantColor(blue), 'blue')
+})
+
+test('faces at the frame edges are clamped inside the frame, never outside', async (t) => {
+  const source = await quadrantPng()
+  stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
+  stubS3(t, source)
+  // Face near the top-left corner (red) and near the bottom-right corner
+  // (yellow), each fully inside its quadrant so the headroom stays there.
+  assert.equal(await dominantColor(await faceThumbnail(OWNER_ID, FILE_ID, [0.02, 0.02, 0.2, 0.4])), 'red')
+  assert.equal(await dominantColor(await faceThumbnail(OWNER_ID, FILE_ID, [0.8, 0.6, 0.98, 0.98])), 'yellow')
+})
+
+test('a face larger than the frame short edge falls back to the expanded box, still clamped', async (t) => {
+  const source = await quadrantPng(400, 800)
+  stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
+  stubS3(t, source)
+  // Full-width, tall face: square-with-headroom cannot fit the 400px width.
+  const out = await faceThumbnail(OWNER_ID, FILE_ID, [0, 0.4, 1, 0.6])
+  const metadata = await sharp(out).metadata()
+  assert.equal(metadata.format, 'webp')
+  assert.ok(metadata.width! <= 192 && metadata.height! <= 192)
+  assert.ok(!String(out).includes('fixture-secret-name'))
+})
+
+test('invalid boxes are rejected before any database or provider access', async (t) => {
+  const source = await solidPng(800, 400)
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  const loads = stubFileSequence([file])
+  const send = stubS3(t, source)
+  const invalid: any[] = [
+    [0.6, 0.4, 0.4, 0.6], // left >= right
+    [0.4, 0.6, 0.6, 0.4], // top >= bottom
+    [0.5, 0.5, 0.5, 0.9], // zero width
+    [-0.1, 0.4, 0.6, 0.6], // below range
+    [0.4, 0.4, 1.1, 0.6], // above range
+    [0.4, 0.4, 0.6], // too short
+    [0.4, 0.4, 0.6, 0.6, 0.9], // too long
+    [Number.NaN, 0.4, 0.6, 0.6],
+    [0.4, Number.POSITIVE_INFINITY, 0.6, 0.6],
+    ['0.4', 0.4, 0.6, 0.6],
+    null,
+    undefined,
+    '0.4,0.4,0.6,0.6',
+  ]
+  for (const box of invalid) {
+    await assert.rejects(
+      faceThumbnail(OWNER_ID, FILE_ID, box),
+      (error: any) => error.status === 400 && error.code === 'VALIDATION_ERROR',
+      JSON.stringify(box),
+    )
+  }
+  assert.equal(loads(), 0, 'validation happens before the database')
+  assert.equal(send.mock.callCount(), 0, 'validation happens before the provider')
+})
+
+test('another owner\'s, missing, inactive or disconnected-account file fails closed without provider access', async (t) => {
+  const source = await solidPng(800, 400)
+  const send = stubS3(t, source)
+  const cases: any[] = [
+    makeFile({ userId: '77777777-7777-4777-8777-777777777777', sizeBytes: BigInt(source.length) }),
+    makeFile({ status: 'deleted', sizeBytes: BigInt(source.length) }),
+    makeFile({ deletedAt: new Date(), sizeBytes: BigInt(source.length) }),
+    makeFile({ connectedAccount: makeConnectedAccount({ userId: '77777777-7777-4777-8777-777777777777' }), sizeBytes: BigInt(source.length) }),
+    makeFile({ connectedAccount: makeConnectedAccount({ status: 'disconnected' }), sizeBytes: BigInt(source.length) }),
+  ]
+  for (const row of cases) {
+    stubFileSequence([row])
+    await assert.rejects(
+      faceThumbnail(OWNER_ID, FILE_ID, [...BOX]),
+      (error: any) => error.status === 404,
+    )
+  }
+  stubFileSequence([null])
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
+  assert.equal(send.mock.callCount(), 0, 'provider must not be touched before ownership passes')
+})
+
+test('a file replaced or deleted during rendering fails closed and is never served', async (t) => {
+  const source = await solidPng(800, 400)
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  stubS3(t, source)
+  const replaced = [
+    makeFile({ providerFileId: 'provider-file-2', sizeBytes: BigInt(source.length) }),
+    makeFile({ checksum: 'replacement', sizeBytes: BigInt(source.length) }),
+    makeFile({ mimeType: 'image/jpeg', sizeBytes: BigInt(source.length) }),
+    makeFile({ sizeBytes: BigInt(source.length + 1) }),
+  ]
+  for (const after of replaced) {
+    stubFileSequence([file, after])
+    await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
+  }
+  stubFileSequence([file, null])
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
+  stubFileSequence([file, makeFile({ status: 'deleted', sizeBytes: BigInt(source.length) })])
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
+})
+
+test('unsupported media and undecodable bytes map to generic errors without leaking source details', async (t) => {
+  const source = await solidPng(800, 400)
+  stubS3(t, source)
+  stubFileSequence([makeFile({ mimeType: 'video/mp4', sizeBytes: BigInt(source.length) })])
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 415)
+  stubFileSequence([makeFile({ mimeType: 'application/pdf', sizeBytes: BigInt(source.length) })])
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 415)
+
+  stubS3(t, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'))
+  stubFileSequence([makeFile({ mimeType: 'image/png', sizeBytes: 10n })])
+  await assert.rejects(
+    faceThumbnail(OWNER_ID, FILE_ID, [...BOX]),
+    (error: any) => error.status === 415 && !String(error.message).includes('svg'),
+  )
+})
+
+test('does not enrich capture dates or write file metadata', async (t) => {
+  const source = await solidPng(800, 400)
+  stubFileSequence([makeFile({ sizeBytes: BigInt(source.length), mediaIndexedAt: null })])
+  stubS3(t, source)
+  const writeFile = t.mock.fn(async () => ({ count: 1 }))
+  const original = prisma.file.updateMany
+  Reflect.set(prisma.file, 'updateMany', writeFile)
+  t.after(() => Reflect.set(prisma.file, 'updateMany', original))
+  const out = await faceThumbnail(OWNER_ID, FILE_ID, [...BOX])
+  assert.equal((await sharp(out).metadata()).format, 'webp')
+  assert.equal(writeFile.mock.callCount(), 0)
+})

@@ -3,14 +3,20 @@ set -euo pipefail
 cd "$(dirname "$0")"
 project="nine-e2e-$(date +%s)-$$-$RANDOM"
 files=(-f compose.yaml)
+people=false
+if [[ ${1:-} == people || ${1:-} == people-real ]]; then
+  people=true
+  set -- "${1/people/vector}"
+fi
 case ${1:-core} in
   core) ;;
   ai) files+=(-f compose.ai.yaml) ;;
   real) files+=(-f compose.ai.yaml -f compose.real.yaml) ;;
   vector) files+=(-f compose.ai.yaml -f compose.vector.yaml) ;;
   vector-real) files+=(-f compose.ai.yaml -f compose.real.yaml -f compose.vector.yaml) ;;
-  *) echo 'Usage: e2e/run.sh [core|ai|real|vector|vector-real]' >&2; exit 2 ;;
+  *) echo 'Usage: e2e/run.sh [core|ai|real|vector|vector-real|people|people-real]' >&2; exit 2 ;;
 esac
+if $people; then files+=(-f compose.people.yaml); fi
 compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
 certdir=$(mktemp -d)
 cleanup() { rm -rf -- "$certdir"; compose down --volumes --remove-orphans --rmi local; }
@@ -162,21 +168,31 @@ fi
 
 if [[ ${1:-} == vector-real ]]; then
   worker_test vector-enable
+  real_people() { if $people; then compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-real.mjs "$1"; fi; }
+  real_people enable
   for kind in cat face; do
     compose run --rm --no-deps -T -e FIXTURE_PASSWORD -e NINE_DRIVE_GRANTS -e REAL_FIXTURE="$kind" \
       browser node worker-smoke.mjs real-copy < "$models/fixture/$kind-preview-384.webp"
     sdk run --once --plugin real_models:process
   done
   worker_test vector-real
+  real_people browser
 fi
 if [[ ${1:-} == vector ]]; then
   vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node vector-smoke.mjs "$1"; }
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
 UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
 SQL
+  people_test() { if $people; then compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-smoke.mjs "$1"; fi; }
   vector_test setup
+  people_test setup
   compose stop qdrant
   vector_test offline
+  people_test offline
+  if $people; then
+    compose restart backend
+    compose up -d --no-deps --wait --wait-timeout 120 backend
+  fi
   compose start qdrant
   vector_test recover
   # Remove only the derived volume belonging to this unique disposable project.
@@ -184,4 +200,6 @@ SQL
   docker volume rm "${project}_vector_test_data"
   compose up -d --no-deps qdrant
   vector_test rebuilt
+  people_test rebuilt
+  if $people; then vector_test people; fi
 fi

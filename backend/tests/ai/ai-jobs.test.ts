@@ -208,6 +208,69 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
       task: 'image.classification', modelRevision: 'R1', priority, availableAt: new Date('2000-01-01') } })
   }
 
+  await t.test('People: concurrent scans, stale decisions, reordered slots, empty results and withdrawal', async ctx => {
+    const { userId, accountId } = await owner(ctx)
+    const { syncOwner } = await import('../../src/modules/ai/people/sync.js')
+    const { inventory, writer } = await import('../../src/modules/ai/people/repository.js')
+    const { parseSpaces, derivePoints } = await import('../../src/modules/ai/vector/points.js')
+    const profile = { task: 'face.analysis', modelId: 'fixture', modelRevision: 'v2' }
+    const spaces = parseSpaces([{ ...profile, dimension: 3 }])
+    const space = spaces[0]
+    const rules = new Map([[space.collection, { accept: 0.95, review: 0.8, margin: 0.05 }]])
+    const where = { userId }
+    await prisma.aiVectorPolicy.create({ data: { userId, face: true } })
+    await prisma.aiPeopleState.create({ data: { userId, enabled: true } })
+    const left = { box: [0,0,0.4,0.5], score: 1, vector: [1,0,0] }
+    const right = { box: [0.6,0,1,0.5], score: 1, vector: [0,1,0] }
+    async function source() {
+      const file = await prisma.file.create({ data: { userId, connectedAccountId: accountId, provider: 's3',
+        providerFileId: randomUUID(), name: 'synthetic.png', mimeType: 'image/png', sizeBytes: 1 } })
+      const job = await prisma.aiJob.create({ data: { ...profile, fileId: file.id, userId, status: 'completed', result: { faces: [left, right] } } })
+      await prisma.aiVectorEntry.create({ data: { userId, jobId: job.id, collection: space.collection, state: 'indexed',
+        sourceUpdatedAt: job.updatedAt, points: 2 } })
+      ctx.after(async () => { await prisma.aiVectorEntry.deleteMany({ where: { jobId: job.id } }) })
+      return job
+    }
+    const a = await source(), b = await source()
+    const hits = [a,b].flatMap(row => derivePoints(space, row).map(p => ({ ...p, score: 1 })))
+    let duringSearch = async () => {}
+    const unused = async (): Promise<never> => { throw new Error('unexpected vector mutation') }
+    const config = { spaces, rules, intervalMs: 1000, store: { async healthy() { return true },
+      async search() { await duringSearch(); return hits }, collections: unused, ensure: unused, replace: unused, drop: unused } }
+    const scan = () => syncOwner(config, userId)
+    const snapshot = () => prisma.$transaction(tx => inventory(tx, userId, config))
+    const ingest = await Promise.allSettled([scan(), scan()])
+    assert.ok(ingest.some(result => result.status === 'fulfilled'))
+    assert.equal(await prisma.aiPeopleSource.count({ where }), 2)
+    const original = await snapshot()
+    assert.equal(original.active.size, 4)
+    // Simulate the revision change of a manual edit while the remote search is in flight.
+    duringSearch = async () => {
+      duringSearch = async () => {}
+      await prisma.$transaction(async tx => {
+        await writer(tx, userId, 1)
+        await tx.aiPeopleState.update({ where, data: { revision: { increment: 1 } } })
+      })
+    }
+    await assert.rejects(scan(), /People changed/)
+    assert.equal(await prisma.aiPerson.count({ where }), 0)
+    await Promise.allSettled([scan(), scan()])
+    assert.equal(await prisma.aiPerson.count({ where }), 2)
+    await scan()
+    assert.equal(await prisma.aiPerson.count({ where }), 2)
+    await prisma.aiJob.update({ where: { id: a.id }, data: { result: { faces: [right, left] } } })
+    await prisma.aiJob.update({ where: { id: b.id }, data: { result: { faces: [] } } })
+    assert.equal((await snapshot()).active.size, 0)
+    await scan()
+    const changed = await snapshot()
+    assert.equal(changed.active.size, 2)
+    for (const id of changed.active) assert.ok(!original.active.has(id) && !changed.book.faces[id].personId)
+    await prisma.aiVectorPolicy.update({ where, data: { face: false } })
+    await prisma.aiJob.update({ where: { id: b.id }, data: { result: { faces: [left] } } })
+    await scan()
+    assert.equal(await prisma.aiPeopleSource.count({ where }), 1)
+  })
+
   await t.test('serializes a worker, excludes ineligible jobs, and prevents double claims across workers', async (ctx) => {
     const u = await owner(ctx)
     const otherOwner = await owner(ctx)

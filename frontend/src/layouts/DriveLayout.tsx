@@ -7,6 +7,7 @@ import { clearAuthSession, getStoredUser, updateStoredUser, type AuthUser } from
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 import { getGravatarUrl } from '@/lib/gravatar'
 import { useDriveListing } from '@/lib/use-drive-listing'
+import { peopleRoute, usePeopleAccess, type PeopleAccess } from '@people-extension'
 import { DriveSearch } from './DriveSearch'
 import { UploadStatus } from './UploadStatus'
 import './DriveLayout.css'
@@ -46,7 +47,7 @@ async function fetchConnectedAccounts(path: string, signal: AbortSignal) {
   return data.accounts
 }
 
-export type DriveLayoutContext = { accounts: ConnectedAccount[] }
+export type DriveLayoutContext = { accounts: ConnectedAccount[]; peopleAccess: PeopleAccess }
 
 export function useDriveLayoutActions() {
   return useOutletContext<DriveLayoutContext>()
@@ -85,7 +86,12 @@ function Avatar({ user }: { user: AuthUser | null }) {
 export function DriveLayout() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [user, setUser] = useState<AuthUser | null>(getStoredUser)
+  const [storedUser] = useState(getStoredUser)
+  const [verifiedUser, setVerifiedUser] = useState<AuthUser | null>()
+  const user = verifiedUser ?? storedUser
+  const peopleAccess = usePeopleAccess(verifiedUser === undefined
+    ? undefined
+    : verifiedUser?.role === 'admin' ? verifiedUser.id : null)
   const [storage, setStorage] = useState<StorageSummary | null>(null)
   const [breakdown, setBreakdown] = useState<StorageBreakdown>({ photo: '0', video: '0', document: '0' })
   const [panel, setPanel] = useState<'account' | 'filters' | null>(null)
@@ -93,7 +99,7 @@ export function DriveLayout() {
   const searchRef = useRef<HTMLFormElement>(null)
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
   const { data: accounts = emptyAccounts, reload: reloadAccounts } = useDriveListing('/connected-accounts', fetchConnectedAccounts, 'Failed to load accounts')
-  const outletContext = useMemo(() => ({ accounts }), [accounts])
+  const outletContext = useMemo(() => ({ accounts, peopleAccess }), [accounts, peopleAccess])
   const storageAccountKey = useMemo(() => storage?.accounts?.map(({ id, email, provider }) => JSON.stringify([id, email, provider]))
     .sort().join('\n'), [storage])
   const previousStorageAccountKey = useRef<string | undefined>(undefined)
@@ -139,9 +145,10 @@ export function DriveLayout() {
     void userRequest.run(
       (signal) => apiFetch<{ user: AuthUser }>('/auth/me', { signal }),
       (data) => {
-        setUser(data.user)
+        setVerifiedUser(data.user)
         updateStoredUser(data.user)
       },
+      () => setVerifiedUser(null),
     )
     loadStorageStats()
     window.addEventListener('9drive:storage-changed', loadStorageStats)
@@ -192,6 +199,7 @@ export function DriveLayout() {
           <Link className="folio-brand" to="/all-files" aria-label="9Drive home"><BrandLogo />9Drive</Link>
           <nav aria-label="Drive" className="folio-tabs">
             {tabs.map(([label, href]) => <NavLink key={href} to={href}>{label}</NavLink>)}
+            {peopleRoute && peopleAccess.state === 'available' && <NavLink to={peopleRoute.path}>People</NavLink>}
           </nav>
           <DriveSearch key={location.key} ref={searchRef} accounts={accounts} open={panel === 'filters'} onOpenChange={(open) => setPanel(open ? 'filters' : null)} />
           <div className="folio-account" ref={accountRef}>

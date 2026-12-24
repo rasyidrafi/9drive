@@ -4,7 +4,7 @@ import { Search, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { DriveLayoutContext } from './DriveLayout'
 
-type Props = DriveLayoutContext & {
+type Props = Pick<DriveLayoutContext, 'accounts'> & {
   ref: Ref<HTMLFormElement>
   open: boolean
   onOpenChange: (open: boolean) => void

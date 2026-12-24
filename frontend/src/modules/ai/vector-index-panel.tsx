@@ -1,13 +1,13 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
 import { StorageNotice } from '@/pages/storage-settings-ui'
 import { createVectorIndexApi, createVectorIndexSettings, vectorPolicyChanged } from './vector-index-settings'
 
 const api = createVectorIndexApi(apiFetch)
+export const createVectorIndexPanelSettings = () => createVectorIndexSettings(api)
 
-export function VectorIndexPanel() {
-  const [settings] = useState(() => createVectorIndexSettings(api))
+export function VectorIndexPanel({ settings }: { settings: ReturnType<typeof createVectorIndexPanelSettings> }) {
   const snapshot = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
   const { phase, status, draft, notice } = snapshot
   const policy = draft ?? status?.policy
