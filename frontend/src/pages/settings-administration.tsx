@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Download, RefreshCw, Upload } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { AlertCircle, CheckCircle2, Download, RefreshCw, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { apiBlob, apiFetch } from '@/lib/api'
+import { apiBlob, apiFetch, formatDate } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
 import { errorMessage, StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
+import {
+  createSystemHealthLoader, errorRateLabel, formatHealthCount, formatUptime,
+} from '@/pages/system-health'
+import './system-health.css'
 
 type GoogleConfig = { exists: boolean; clientId?: string; redirectUri?: string; hasSecret?: boolean; defaultRedirectUri: string }
 
@@ -95,6 +99,94 @@ type UpdatePhase = 'idle' | 'starting' | 'running' | 'success' | 'failure' | 'un
 const updateTitle: Record<UpdatePhase, string> = {
   idle: 'System update', starting: 'Starting system update', running: 'System update in progress',
   success: 'System update complete', failure: 'System update failed', unknown: 'System update status unknown',
+}
+
+function SystemHealthSettings() {
+  const [loader] = useState(() => createSystemHealthLoader(
+    (signal) => apiFetch('/system/health', { signal }),
+  ))
+  const snapshot = useSyncExternalStore(loader.subscribe, loader.getSnapshot, loader.getSnapshot)
+  const { phase, data, error, checkedAt } = snapshot
+  const loading = phase === 'loading'
+  const errors = useMemo(() => data?.recentErrors ?? [], [data])
+  const errorRate = data && data.requests > 0 && data.errors > 0 ? errorRateLabel(data.requests, data.errors) : null
+
+  useEffect(() => () => loader.cancel(), [loader])
+
+  const statusLabel = !data ? 'Not checked yet' : data.status === 'ok' ? 'Operating normally' : 'Degraded'
+  const statusMessage = !data
+    ? 'Current health is only read when you ask. Nothing is polled in the background.'
+    : data.status === 'ok'
+      ? 'Current health looks normal. Counts below cover this server since it started, not all-time history.'
+      : 'Current health is degraded. Counts below cover this server since it started, not all-time history.'
+
+  return (
+    <div className="storage-stack" id="system-health">
+      <div className="storage-row">
+        <div className="storage-min">
+          <h3>System health</h3>
+          <p className="storage-meta">Current health only. Requests, errors and uptime reset when the server restarts — they are not historical totals.</p>
+        </div>
+        <div className="storage-actions">
+          <Button type="button" variant="outline" size="sm" onClick={() => void loader.refresh()} disabled={loading} aria-describedby="system-health-status">
+            <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />{loading ? 'Checking…' : data ? 'Reload health' : 'Check health'}
+          </Button>
+        </div>
+      </div>
+
+      <p className="storage-notice system-health-notice" role="status" id="system-health-status" aria-live="polite" data-tone={data?.status === 'degraded' ? 'bad' : undefined}>
+        {loading && !data ? <RefreshCw size={16} className="animate-spin" aria-hidden="true" /> : data
+          ? (data.status === 'ok' ? <CheckCircle2 size={16} aria-hidden="true" /> : <AlertCircle size={16} aria-hidden="true" />)
+          : <CheckCircle2 size={16} aria-hidden="true" />}
+        <span>
+          <strong>{loading && !data ? 'Checking current health…' : statusLabel}</strong>
+          {` ${statusMessage}`}
+          {checkedAt && !loading ? <> Last checked <time dateTime={checkedAt}>{formatDate(checkedAt)}</time>.</> : null}
+        </span>
+      </p>
+
+      {error && <StorageNotice feedback={{ text: error, error: true }} />}
+
+      {loading && !data && <p className="storage-meta" role="status">Loading current health…</p>}
+
+      {!data && !loading && !error && (
+        <p className="storage-meta">No health snapshot yet. Choose “Check health” to read the server’s current state.</p>
+      )}
+
+      {data && (
+        <div className="storage-stack" aria-busy={loading}>
+          <p className="storage-meta">Storage reflects the 500 most recently updated connections. A quota check older than 15 minutes is stale, not necessarily offline.</p>
+          <dl className="storage-inset system-health-grid" aria-label="Current system diagnostics">
+            <div><dt>Uptime</dt><dd>{formatUptime(data.uptimeSeconds)}</dd></div>
+            <div><dt>Requests</dt><dd>{formatHealthCount(data.requests)}</dd></div>
+            <div><dt>Errors</dt><dd data-tone={data.errors > 0 ? 'bad' : undefined}>{formatHealthCount(data.errors)}{errorRate ? <span className="storage-meta"> ({errorRate})</span> : null}</dd></div>
+            <div><dt>Database</dt><dd data-tone={data.database === 'error' ? 'bad' : undefined}>{data.database === 'ok' ? 'Connected' : 'Unavailable'}</dd></div>
+            <div><dt>Connected storage</dt><dd>{data.storageUnavailable ? 'Unavailable' : formatHealthCount(data.storage.connected)}</dd></div>
+            <div><dt>Unhealthy</dt><dd data-tone={data.storage.unhealthy > 0 ? 'bad' : undefined}>{data.storageUnavailable ? 'Unavailable' : formatHealthCount(data.storage.unhealthy)}</dd></div>
+            <div><dt>Stale</dt><dd>{data.storageUnavailable ? 'Unavailable' : formatHealthCount(data.storage.stale)}</dd></div>
+          </dl>
+
+          <div className="storage-stack">
+            <h4 className="font-semibold">Recent errors</h4>
+            {errors.length ? (
+              <ul className="system-health-errors">
+                {errors.map((item, index) => (
+                  <li key={`${item.at}-${item.requestId}-${index}`}>
+                    <span className="system-health-status">{formatHealthCount(item.status)}</span>
+                    <span>{item.method}</span>
+                    <span className="system-health-route">{item.route}</span>
+                    {item.at ? <time className="storage-meta" dateTime={item.at}>{formatDate(item.at)}</time> : null}
+                    <span className="system-health-request">Request {item.requestId}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="storage-meta">No recent errors recorded since the server started.</p>}
+            <p className="storage-meta">Only method, route, status and request ID are shown — no error details. IDs in routes are hidden.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function SystemUpdateSettings() {
@@ -270,6 +362,7 @@ export function SettingsAdministration({ onGoogleAvailability }: { onGoogleAvail
       <div className="storage-section-head"><h2 id="settings-administration">Administration</h2><p className="storage-muted">Instance-wide settings for administrators.</p></div>
       <div className="storage-panel storage-panel--rows">
         <GoogleOAuthSettings onAvailability={onGoogleAvailability} />
+        <SystemHealthSettings />
         <SystemUpdateSettings />
         <DatabaseSettings />
       </div>

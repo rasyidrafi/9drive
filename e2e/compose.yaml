@@ -1,0 +1,63 @@
+# Disposable private network. No host ports, host mounts, external credentials or production volumes.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: disposable-test-only
+      MYSQL_DATABASE: isolated
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: [CMD-SHELL, 'mysqladmin -h127.0.0.1 ping --silent']
+      interval: 2s
+      timeout: 4s
+      retries: 45
+  s3:
+    build:
+      context: .
+      dockerfile: Dockerfile.s3
+    environment:
+      S3_IGNORE_SUBDOMAIN_BUCKETNAME: 'true'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  backend:
+    build: ../backend
+    depends_on:
+      mysql: {condition: service_healthy}
+      s3: {condition: service_healthy}
+    environment:
+      DATABASE_URL: mysql://root:disposable-test-only@mysql:3306/isolated
+      JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
+      TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
+      FRONTEND_URL: http://frontend
+      ALLOW_REGISTRATION: 'true'
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      THUMBNAIL_CACHE_DIR: /tmp/derivatives
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 45
+  frontend:
+    build:
+      context: ../frontend
+      args: { VITE_API_URL: /api }
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, --spider, 'http://127.0.0.1/api/ready']
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    depends_on:
+      frontend: {condition: service_healthy}
+    shm_size: 256mb
+networks:
+  default:
+    internal: true

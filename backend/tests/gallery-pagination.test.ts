@@ -15,11 +15,14 @@ const {
 } = require('../src/modules/gallery/gallery.routes.js')
 const token = signAccessToken({ sub: 'owner', sid: 'session' })
 
-// In-memory stand-in for the file/album tables. The matcher honours the
-// where shapes the gallery router builds (owner, status, mime kinds, name /
-// galleryAt search ORs, the keyset cursor OR, and the albumFiles membership
-// scoped by album owner), plus orderBy/take, so pagination runs exactly as
-// it would against Prisma/MySQL. No listener, database, or secrets involved.
+// In-memory stand-in for the file/album tables. The gallery router now sends
+// one parameterized statement ($queryRaw) to MySQL; the mock below interprets
+// that SQL text + bound values against the in-memory rows so pagination runs
+// with exactly the same semantics (owner, status, mime kinds, name LIKE with
+// ESCAPE, the (gallery_at, id) tuple keyset seek, the local-day range OR, and
+// the album EXISTS scoped by album owner), plus ORDER BY / LIMIT. Unknown SQL
+// shapes fail loudly instead of being silently ignored. No listener,
+// database, or secrets involved.
 type Row = {
   id: string; userId: string; status: string; name: string; mimeType: string
   starred: boolean; createdAt: Date; capturedAt: Date | null; galleryAt: Date
@@ -30,11 +33,12 @@ const db = {
   files: new Map<string, Row>(),
   albums: new Map<string, AlbumRow>(),
   links: [] as Array<{ albumId: string; fileId: string }>,
+  lastQuery: null as null | { sql: string; values: any[] },
   lastArgs: null as any,
 }
 
 function reset() {
-  db.files.clear(); db.albums.clear(); db.links.length = 0; db.lastArgs = null
+  db.files.clear(); db.albums.clear(); db.links.length = 0; db.lastQuery = null; db.lastArgs = null
 }
 function addFile(over: Partial<Row> & { id: string }) {
   const galleryAt = over.galleryAt ?? over.createdAt ?? new Date('2026-01-01T00:00:00.000Z')
@@ -54,81 +58,130 @@ function link(albumId: string, fileId: string) {
 
 const time = (value: Date | string) => (value instanceof Date ? value.getTime() : new Date(value).getTime())
 
-function matchesLink(linkRow: { albumId: string; fileId: string }, some: any = {}): boolean {
-  if (some.albumId !== undefined && linkRow.albumId !== some.albumId) return false
-  if (some.fileId !== undefined && linkRow.fileId !== some.fileId) return false
-  const owner = some.album?.userId ?? some.album?.is?.userId
-  if (owner !== undefined && db.albums.get(linkRow.albumId)?.userId !== owner) return false
-  return true
+/** MySQL LIKE with ESCAPE '!', case-insensitive (utf8mb4_unicode_ci collation). */
+function likeMatches(value: string, pattern: string): boolean {
+  let source = '^'
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '!') {
+      const next = pattern[++i]
+      source += next === undefined ? '\\\\' : next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    } else if (ch === '%') source += '[\\s\\S]*'
+    else if (ch === '_') source += '[\\s\\S]'
+    else source += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  source += '$'
+  return new RegExp(source, 'i').test(value)
 }
 
-function matchesWhere(row: Row, where: any = {}): boolean {
-  for (const [key, cond] of Object.entries(where) as Array<[string, any]>) {
-    if (key === 'AND') {
-      if (!cond.every((sub: any) => matchesWhere(row, sub))) return false
-    } else if (key === 'OR') {
-      if (!cond.some((sub: any) => matchesWhere(row, sub))) return false
-    } else if (key === 'userId' || key === 'status' || key === 'starred') {
-      if ((row as any)[key] !== cond) return false
-    } else if (key === 'id') {
-      if (typeof cond === 'string') { if (row.id !== cond) return false } else {
-        if (cond.lt !== undefined && !(row.id < cond.lt)) return false
-        if (cond.gt !== undefined && !(row.id > cond.gt)) return false
-        if (cond.lte !== undefined && !(row.id <= cond.lte)) return false
-        if (cond.gte !== undefined && !(row.id >= cond.gte)) return false
-      }
-    } else if (key === 'mimeType') {
-      if (typeof cond === 'string') { if (row.mimeType !== cond) return false } else if (cond.startsWith !== undefined) {
-        if (!row.mimeType.startsWith(cond.startsWith)) return false
-      }
-    } else if (key === 'name') {
-      // MySQL's usual case-insensitive collation makes `contains` insensitive.
-      if (cond?.contains !== undefined && !row.name.toLowerCase().includes(String(cond.contains).toLowerCase())) return false
-    } else if (key === 'galleryAt') {
-      const t = row.galleryAt.getTime()
-      if (cond instanceof Date || typeof cond === 'string') {
-        if (t !== time(cond)) return false
-      } else {
-        if (cond.lt !== undefined && !(t < time(cond.lt))) return false
-        if (cond.lte !== undefined && !(t <= time(cond.lte))) return false
-        if (cond.gt !== undefined && !(t > time(cond.gt))) return false
-        if (cond.gte !== undefined && !(t >= time(cond.gte))) return false
-      }
-    } else if (key === 'albumFiles') {
-      if (!db.links.some((linkRow) => linkRow.fileId === row.id && matchesLink(linkRow, cond.some))) return false
-    } else {
-      return false
+function runGalleryQuery(query: any): any[] {
+  const sql: string = String(query.sql).replace(/\s+/g, ' ').trim()
+  const values: any[] = Array.isArray(query.values) ? query.values : []
+  db.lastQuery = { sql, values }
+  db.lastArgs = { sql, values } // kept for shape assertions in the tests below
+  let p = 0
+  const next = () => values[p++]
+  const fail = () => { throw new Error(`Unsupported gallery SQL shape: ${sql}`) }
+
+  if (!sql.startsWith('SELECT files.id AS id')) fail()
+  if (!sql.includes('FROM files')) fail()
+
+  // Bound parameters are consumed in textual order: user, album, search,
+  // cursor, limit. Literals (status, mime prefixes, TRUE) bind nothing.
+  let userId: string | undefined
+  if (sql.includes('files.user_id = ?')) userId = next()
+  else fail()
+  if (!sql.includes("files.status = 'active'")) fail()
+
+  let kind: 'all' | 'photo' | 'video' | null = null
+  if (sql.includes("(files.mime_type LIKE 'image/%' OR files.mime_type LIKE 'video/%')")) kind = 'all'
+  else if (sql.includes("files.mime_type LIKE 'image/%'")) kind = 'photo'
+  else if (sql.includes("files.mime_type LIKE 'video/%'")) kind = 'video'
+  else fail()
+  const starredOnly = sql.includes('files.starred = TRUE')
+
+  let albumId: string | undefined
+  let albumUserId: string | undefined
+  if (sql.includes('EXISTS (')) {
+    if (!sql.includes('INNER JOIN albums ON albums.id = album_files.album_id')) fail()
+    albumId = next()
+    albumUserId = next()
+  }
+
+  let namePattern: string | undefined
+  let rangeStart: any
+  let rangeEnd: any
+  const hasNameLike = sql.includes("files.name LIKE ? ESCAPE '!'")
+  if (hasNameLike) {
+    namePattern = next()
+    if (sql.includes('(files.gallery_at >= ? AND files.gallery_at < ?')) {
+      rangeStart = next()
+      rangeEnd = next()
     }
   }
-  return true
+
+  let cursorGalleryAt: any
+  let cursorId: string | undefined
+  let cursorDir: 'lt' | 'gt' | null = null
+  if (sql.includes('files.gallery_at = ? AND files.id < ?')) {
+    cursorGalleryAt = next(); assert.deepEqual(next(), cursorGalleryAt); cursorId = next(); cursorDir = 'lt'
+  } else if (sql.includes('files.gallery_at = ? AND files.id > ?')) {
+    cursorGalleryAt = next(); assert.deepEqual(next(), cursorGalleryAt); cursorId = next(); cursorDir = 'gt'
+  } else if (sql.includes('files.gallery_at < ?') || sql.includes('files.gallery_at > ?') || sql.includes('files.gallery_at <= ?')) {
+    // gallery_at bounds belonging to the local-day search only (no cursor).
+  }
+
+  const orderMatch = /ORDER BY files\.gallery_at (ASC|DESC), files\.id (ASC|DESC) LIMIT \?$/.exec(sql)
+  if (!orderMatch || orderMatch[1] !== orderMatch[2]) fail()
+  const descending = orderMatch[1] === 'DESC'
+  const limit = next()
+  if (p !== values.length) fail()
+
+  const matches = (row: Row): boolean => {
+    if (row.userId !== userId) return false
+    if (row.status !== 'active') return false
+    if (kind === 'photo' && !row.mimeType.startsWith('image/')) return false
+    if (kind === 'video' && !row.mimeType.startsWith('video/')) return false
+    if (kind === 'all' && !row.mimeType.startsWith('image/') && !row.mimeType.startsWith('video/')) return false
+    if (starredOnly && row.starred !== true) return false
+    if (albumId !== undefined) {
+      const ok = db.links.some((linkRow) =>
+        linkRow.fileId === row.id &&
+        linkRow.albumId === albumId &&
+        db.albums.get(linkRow.albumId)?.userId === albumUserId)
+      if (!ok) return false
+    }
+    if (namePattern !== undefined) {
+      const byName = likeMatches(row.name, namePattern)
+      const byDay = rangeStart !== undefined &&
+        row.galleryAt.getTime() >= time(rangeStart) && row.galleryAt.getTime() < time(rangeEnd)
+      if (!byName && !byDay) return false
+    }
+    if (cursorDir) {
+      const t = row.galleryAt.getTime()
+      const c = time(cursorGalleryAt)
+      if (cursorDir === 'lt' && !(t < c || (t === c && row.id < cursorId!))) return false
+      if (cursorDir === 'gt' && !(t > c || (t === c && row.id > cursorId!))) return false
+    }
+    return true
+  }
+
+  let rows = [...db.files.values()].filter(matches)
+  rows.sort((a, b) => {
+    const diff = a.galleryAt.getTime() - b.galleryAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    return descending ? -diff : diff
+  })
+  if (typeof limit === 'number') rows = rows.slice(0, limit)
+  return rows.map((row) => ({
+    id: row.id, name: row.name, mimeType: row.mimeType,
+    createdAt: row.createdAt, capturedAt: row.capturedAt,
+    galleryAt: row.galleryAt, starred: row.starred,
+  }))
 }
 
 Reflect.set(prisma.userSession, 'findUnique', async () => ({ expiresAt: new Date(Date.now() + 60_000) }))
 
-Reflect.set(prisma.file, 'findMany', async (args: any = {}) => {
-  db.lastArgs = args
-  const { where = {}, orderBy, take, select } = args
-  let rows = [...db.files.values()].filter((row) => matchesWhere(row, where))
-  const specs = (Array.isArray(orderBy) ? orderBy : [orderBy]).filter(Boolean)
-  rows.sort((a, b) => {
-    for (const spec of specs) {
-      for (const [field, dir] of Object.entries(spec) as Array<[string, string]>) {
-        const av: any = (a as any)[field]
-        const bv: any = (b as any)[field]
-        const diff = av instanceof Date ? av.getTime() - bv.getTime() : av < bv ? -1 : av > bv ? 1 : 0
-        if (diff) return dir === 'desc' ? -diff : diff
-      }
-    }
-    return 0
-  })
-  if (typeof take === 'number') rows = rows.slice(0, take)
-  if (!select) return rows
-  return rows.map((row) => {
-    const picked: any = {}
-    for (const field of Object.keys(select)) if (select[field]) picked[field] = (row as any)[field]
-    return picked
-  })
-})
+Reflect.set(prisma, '$queryRaw', async (query: any) => runGalleryQuery(query))
 
 function call(query: Record<string, string> = {}, opts: { authenticated?: boolean } = {}) {
   return new Promise<{ status: number; body: any }>((resolve, reject) => {
@@ -162,6 +215,15 @@ async function walkAll(query: Record<string, string>) {
     if (!cursor) return seen
   }
   assert.fail('pagination did not terminate')
+}
+
+/** The SQL the route last sent to MySQL, with bound values rendered for assertions. */
+function lastSql() {
+  assert.ok(db.lastQuery, 'expected a gallery query to have been issued')
+  return db.lastQuery
+}
+function lastValuesIso() {
+  return lastSql().values.map((v) => (v instanceof Date ? v.toISOString() : v))
 }
 
 beforeEach(reset)
@@ -203,14 +265,18 @@ test('defaults: owner-only active media, newest first, exact serialized shape', 
       galleryAt: '2026-01-01T10:00:00.000Z', starred: false,
     },
   ])
-  assert.equal(db.lastArgs.where.userId, 'owner')
-  assert.equal(db.lastArgs.where.status, 'active')
-  assert.equal(db.lastArgs.take, 61) // default limit 60, plus one probe row
-  assert.deepEqual(db.lastArgs.orderBy, [{ galleryAt: 'desc' }, { id: 'desc' }])
-  assert.deepEqual(
-    Object.keys(db.lastArgs.select).sort(),
-    ['capturedAt', 'createdAt', 'galleryAt', 'id', 'mimeType', 'name', 'starred'],
-  )
+  const { sql, values } = lastSql()
+  assert.match(sql, /files\.user_id = \?/)
+  assert.equal(values[0], 'owner')
+  assert.match(sql, /files\.status = 'active'/)
+  assert.equal(values[values.length - 1], 61) // default limit 60, plus one probe row
+  assert.match(sql, /ORDER BY files\.gallery_at DESC, files\.id DESC/)
+  for (const column of ['files.id AS id', 'files.name AS name', 'files.mime_type AS mimeType',
+    'files.created_at AS createdAt', 'files.captured_at AS capturedAt',
+    'files.gallery_at AS galleryAt', 'files.starred AS starred']) {
+    assert.ok(sql.includes(column), `missing selected column: ${column}`)
+  }
+  assert.doesNotMatch(sql, /(?<!\w)count\s*\(/i) // keyset pagination, no global counts
 })
 
 test('keyset pagination walks (galleryAt, id) ties in both orders without gaps or repeats', async () => {
@@ -229,6 +295,25 @@ test('keyset pagination walks (galleryAt, id) ties in both orders without gaps o
   const last = await call({ limit: '2', cursor: encodeGalleryCursor({ galleryAt: t, id: 'a' }) })
   assert.deepEqual(ids(last.body), ['d'])
   assert.equal(last.body.nextCursor, null)
+})
+
+test('deep pages explicitly seek by date and break ties by id', async () => {
+  const t = new Date('2026-01-15T10:00:00Z')
+  addFile({ id: 'x1', galleryAt: t })
+  addFile({ id: 'x2', galleryAt: new Date('2026-01-14T10:00:00Z') })
+
+  const descCursor = encodeGalleryCursor({ galleryAt: t, id: 'x1' })
+  const desc = await call({ limit: '1', order: 'desc', cursor: descCursor })
+  assert.deepEqual(ids(desc.body), ['x2'])
+  assert.match(lastSql().sql, /files\.gallery_at = \? AND files\.id < \?/)
+  assert.doesNotMatch(lastSql().sql, /OFFSET/)
+  assert.ok(lastValuesIso().includes('2026-01-15T10:00:00.000Z'))
+  assert.ok(lastSql().values.includes('x1'))
+
+  const asc = await call({ limit: '1', order: 'asc', cursor: descCursor })
+  assert.match(lastSql().sql, /files\.gallery_at = \? AND files\.id > \?/)
+  assert.match(lastSql().sql, /ORDER BY files\.gallery_at ASC, files\.id ASC/)
+  assert.deepEqual(ids(asc.body), [])
 })
 
 test('a cursor stays stable when a newer file is inserted between pages', async () => {
@@ -270,6 +355,22 @@ test('q matches filenames (trimmed, case-insensitive)', async () => {
   assert.deepEqual(ids((await call({ q: '' })).body), ['mountain', 'beach-clip', 'beach-day'])
 })
 
+test('q matches literally: LIKE wildcards and quotes are values, never SQL', async () => {
+  addFile({ id: 'pct', name: '100%_cover.jpg', galleryAt: new Date('2026-01-03T00:00:00Z') })
+  addFile({ id: 'plain', name: '1000-cover.jpg', galleryAt: new Date('2026-01-02T00:00:00Z') })
+  addFile({ id: 'quote', name: "it's.jpg", galleryAt: new Date('2026-01-01T00:00:00Z') })
+
+  // '%' and '_' in the term must not act as wildcards.
+  assert.deepEqual(ids((await call({ q: '%' })).body), ['pct'])
+  assert.deepEqual(ids((await call({ q: '_' })).body), ['pct'])
+  assert.deepEqual(ids((await call({ q: '100%_' })).body), ['pct'])
+  // An injection-shaped term is just a (non-matching) bound LIKE value.
+  assert.deepEqual(ids((await call({ q: "' OR 1=1 --" })).body), [])
+  assert.deepEqual(ids((await call({ q: "it's" })).body), ['quote'])
+  assert.ok(lastSql().values.includes("%it's%"))
+  assert.doesNotMatch(lastSql().sql, /it's/)
+})
+
 test('q as YYYY-MM-DD matches the local gallery day given tzOffset, or the name', async () => {
   // 23:30 UTC on Dec 31 is already Jan 1 at UTC+2 (getTimezoneOffset() === -120).
   addFile({ id: 'cross', name: 'cross.jpg', galleryAt: new Date('2025-12-31T23:30:00Z') })
@@ -287,8 +388,23 @@ test('q as YYYY-MM-DD matches the local gallery day given tzOffset, or the name'
   assert.deepEqual(ids(utcPrevDay.body), ['cross', 'prev'])
 
   // The date range reaches the database as galleryAt bounds, not post-filtering.
-  const rangeWhere = JSON.stringify(db.lastArgs.where)
-  assert.match(rangeWhere, /2025-12-31T00:00:00\.000Z|2025-12-31T00:00:00(\.\d+)?Z/)
+  assert.ok(lastValuesIso().includes('2025-12-31T00:00:00.000Z'))
+  assert.ok(lastValuesIso().includes('2026-01-01T00:00:00.000Z'))
+})
+
+test('date search paginates with a cursor inside the local day', async () => {
+  addFile({ id: 'day-a', galleryAt: new Date('2026-01-01T01:00:00Z') })
+  addFile({ id: 'day-b', galleryAt: new Date('2026-01-01T02:00:00Z') })
+  addFile({ id: 'day-c', galleryAt: new Date('2026-01-01T03:00:00Z') })
+  addFile({ id: 'named', name: '2026-01-01-scan.jpg', galleryAt: new Date('2020-06-01T00:00:00Z') })
+  addFile({ id: 'other-day', galleryAt: new Date('2026-01-02T01:00:00Z') })
+
+  assert.deepEqual(await walkAll({ q: '2026-01-01', tzOffset: '0', limit: '2', order: 'desc' }),
+    ['day-c', 'day-b', 'day-a', 'named'])
+  assert.deepEqual(await walkAll({ q: '2026-01-01', tzOffset: '0', limit: '2', order: 'asc' }),
+    ['named', 'day-a', 'day-b', 'day-c'])
+  // The cursor is applied as sargable gallery_at bounds alongside the day range.
+  assert.match(lastSql().sql, /files\.gallery_at >= \?/)
 })
 
 test('albumId is scoped to albums owned by the caller', async () => {
@@ -300,11 +416,17 @@ test('albumId is scoped to albums owned by the caller', async () => {
   link('mine', 'f1'); link('mine', 'f2'); link('theirs', 'f3')
 
   assert.deepEqual(ids((await call({ albumId: 'mine' })).body), ['f1', 'f2'])
+  assert.match(lastSql().sql, /EXISTS \(/)
+  assert.match(lastSql().sql, /albums\.user_id = \?/)
   assert.deepEqual(await walkAll({ albumId: 'mine', limit: '1' }), ['f1', 'f2'])
 
   // Foreign and missing albums leak nothing: an empty page, not an error.
   assert.deepEqual((await call({ albumId: 'theirs' })).body, { files: [], nextCursor: null })
   assert.deepEqual((await call({ albumId: 'no-such-album' })).body, { files: [], nextCursor: null })
+  // An injection-shaped album id is bound as a value, never interpolated.
+  assert.deepEqual((await call({ albumId: "mine' OR '1'='1" })).body, { files: [], nextCursor: null })
+  assert.doesNotMatch(lastSql().sql, /OR '1'='1/)
+  assert.ok(lastSql().values.includes("mine' OR '1'='1"))
 })
 
 test('invalid cursors and parameters are rejected before any query', async () => {

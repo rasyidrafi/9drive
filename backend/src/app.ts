@@ -16,15 +16,19 @@ import { inviteRouter } from './modules/invites/invite.routes.js'
 import { apiKeyRouter } from './modules/api-keys/api-key.routes.js'
 import { publicApiRouter } from './modules/public-api/public-api.routes.js'
 import { auditLogRouter } from './modules/audit-logs/audit-log.routes.js'
+import { operationsRouter } from './modules/operations/operations.routes.js'
+import { observeRequests } from './modules/operations/operations.tracker.js'
 import { systemRouter } from './modules/system/system.routes.js'
 
 export const app = express()
 app.set('trust proxy', true)
 
+app.use(observeRequests)
 app.use(cors({ origin: env.FRONTEND_URL }))
 app.use(express.json({ limit: '1mb' }))
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }))
+app.use(operationsRouter)
 app.use('/api', publicApiRouter)
 app.use('/public', publicRouter)
 app.use('/auth', authRouter)

@@ -14,7 +14,7 @@ const { encryptText } = require('../src/utils/crypto.js')
 const { receiveS3Session } = require('../src/modules/uploads/s3-session.js')
 
 const session = { id: 'sid', userId: 'owner', targetConnectedAccountId: 'account', sizeBytes: 6n,
-  fileName: 'sample.txt', mimeType: 'text/plain', folderId: null } as UploadSession
+  fileName: 'sample.txt', mimeType: 'text/plain', folderId: null, status: 's3_ready' } as UploadSession
 function body(bytes = 6) {
   return Object.assign(Readable.from([Buffer.from('sample')]), { headers: { 'content-length': String(bytes) } }) as unknown as Request
 }

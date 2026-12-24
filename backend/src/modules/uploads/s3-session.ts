@@ -3,7 +3,8 @@ import type { UploadSession } from '@prisma/client'
 import type { Request } from 'express'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount, syncS3Quota } from '../s3/s3.service.js'
+import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import { recordS3Usage, reserveS3Space } from './s3-multipart.js'
 import { uploadCaptureFields, uploadMimeType } from './upload-media.js'
 
 // A browser S3 session is a single fixed-length PUT. Google-style partial
@@ -17,21 +18,13 @@ export async function receiveS3Session(req: Request, session: UploadSession, acc
   const config = await getS3ConfigForAccount(accountId, userId)
   const key = buildS3ObjectKey(config, userId, id, fileName)
   if (folderId) await prisma.folder.findFirstOrThrow({ where: { id: folderId, userId, deletedAt: null } })
-  const claim = await prisma.uploadSession.updateMany({
+  if (session.status !== 's3_ready') throw new HttpError(409, 'UPLOAD_SESSION_BUSY', 'This upload is already in progress or closed.')
+  const claim = await reserveS3Space(accountId, config.quotaBytes, sizeBytes, tx => tx.uploadSession.updateMany({
     where: { id, userId, targetConnectedAccountId: accountId, status: 's3_ready' },
-    data: { status: 's3_sending' },
-  })
+    data: { status: 's3_sending', s3UpdatedAt: new Date() },
+  }))
   if (!claim.count) throw new HttpError(409, 'UPLOAD_SESSION_BUSY', 'This upload is already in progress or closed.')
-  let reserved = false
   try {
-    if (config.quotaBytes !== null) {
-      const result = await prisma.storageAccount.updateMany({
-        where: { connectedAccountId: accountId, totalBytes: config.quotaBytes, availableBytes: { gte: sizeBytes } },
-        data: { availableBytes: { decrement: sizeBytes } },
-      })
-      if (!result.count) throw new HttpError(400, 'NO_ACCOUNT_WITH_ENOUGH_SPACE', 'Not enough storage space.')
-      reserved = true
-    }
     // Buffer only small photos eligible for date extraction. All larger
     // uploads go straight to S3 with backpressure and a known Content-Length.
     let mimeType = session.mimeType
@@ -53,17 +46,16 @@ export async function receiveS3Session(req: Request, session: UploadSession, acc
       client.destroy()
     }
     return await prisma.$transaction(async tx => {
+      await recordS3Usage(tx, accountId, config.quotaBytes, sizeBytes)
       const file = await tx.file.create({ data: {
         ...capture, id, userId, folderId, connectedAccountId: accountId, provider: 's3', providerFileId: key,
         name: fileName, mimeType, sizeBytes,
       } })
       await tx.uploadSession.update({ where: { id }, data: { status: 'completed', completedAt: new Date() } })
-      await tx.storageAccount.updateMany({ where: { connectedAccountId: accountId }, data: { usedBytes: { increment: sizeBytes } } })
       return file
     })
   } catch (error) {
     await prisma.uploadSession.updateMany({ where: { id, status: 's3_sending' }, data: { status: 's3_ready' } })
-    if (reserved) await syncS3Quota(accountId).catch(() => undefined)
     throw error
   }
 }

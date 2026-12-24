@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
@@ -78,75 +78,109 @@ function toIsoString(value: Date | string | null | undefined): string | null {
   return value instanceof Date ? value.toISOString() : String(value)
 }
 
+/** Escape LIKE wildcards so a search term matches literally (! is the escape char). */
+function escapeLikeTerm(term: string): string {
+  return term.replace(/[!%_]/g, (ch) => `!${ch}`)
+}
+
+type GalleryRow = {
+  id: string
+  name: string
+  mimeType: string
+  createdAt: Date
+  capturedAt: Date | null
+  galleryAt: Date
+  starred: boolean
+}
+
+// Fetch one extra row instead of counting the whole library. Keep owner and
+// active status first in the existing (user_id, status, gallery_at, id) index.
+export function buildGalleryQuery(
+  userId: string,
+  query: z.infer<typeof galleryQuerySchema>,
+): Prisma.Sql {
+  const dir = query.order
+  const descending = dir === 'desc'
+  // The only interpolated identifiers are these fixed literals, chosen from
+  // the validated enum -- never from user input.
+  const orderDir = Prisma.raw(descending ? 'DESC' : 'ASC')
+  const cursorOp = descending ? Prisma.raw('<') : Prisma.raw('>')
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`files.user_id = ${userId}`,
+    Prisma.sql`files.status = 'active'`,
+  ]
+
+  if (query.kind === 'photo') {
+    conditions.push(Prisma.sql`files.mime_type LIKE 'image/%'`)
+  } else if (query.kind === 'video') {
+    conditions.push(Prisma.sql`files.mime_type LIKE 'video/%'`)
+  } else {
+    conditions.push(Prisma.sql`(files.mime_type LIKE 'image/%' OR files.mime_type LIKE 'video/%')`)
+  }
+
+  if (query.starred === '1' || query.starred === 'true') {
+    conditions.push(Prisma.sql`files.starred = TRUE`)
+  }
+
+  if (query.albumId) {
+    conditions.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM album_files
+      INNER JOIN albums ON albums.id = album_files.album_id
+      WHERE album_files.file_id = files.id
+        AND album_files.album_id = ${query.albumId}
+        AND albums.user_id = ${userId}
+    )`)
+  }
+
+  if (query.q) {
+    const range = localDayRangeUtc(query.q, query.tzOffset)
+    if (range) {
+      // A full ISO date matches by name or by local gallery day. The date
+      // side is a half-open index range on gallery_at (see also the cursor).
+      conditions.push(Prisma.sql`(files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'
+        OR (files.gallery_at >= ${range.start} AND files.gallery_at < ${range.end}))`)
+    } else {
+      conditions.push(Prisma.sql`files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'`)
+    }
+  }
+
+  if (query.cursor) {
+    const cursor = decodeGalleryCursor(query.cursor)
+    // MySQL 8.4 scanned the preceding pages for a row-value comparison.
+    // Spell out the two ranges so even a burst with identical timestamps
+    // can seek on the final ID column rather than use an OFFSET.
+    conditions.push(Prisma.sql`(files.gallery_at ${cursorOp} ${cursor.galleryAt}
+      OR (files.gallery_at = ${cursor.galleryAt} AND files.id ${cursorOp} ${cursor.id}))`)
+  }
+
+  // MySQL 8.4 can choose an ordered full scan for the prepared LIMIT even
+  // when EXPLAIN with literals predicts a range seek. Only constrain the
+  // main timeline; sparse favorites and albums have other useful indexes.
+  const indexHint = query.albumId || query.starred === '1' || query.starred === 'true'
+    ? Prisma.empty
+    : Prisma.sql`FORCE INDEX (files_user_id_status_gallery_at_id_idx)`
+  const where = conditions.reduce(
+    (accumulator, condition) => Prisma.sql`${accumulator} AND ${condition}`,
+    Prisma.sql`WHERE 1 = 1`,
+  )
+
+  return Prisma.sql`
+    SELECT files.id AS id, files.name AS name, files.mime_type AS mimeType,
+           files.created_at AS createdAt, files.captured_at AS capturedAt,
+           files.gallery_at AS galleryAt, files.starred AS starred
+    FROM files ${indexHint}
+    ${where}
+    ORDER BY files.gallery_at ${orderDir}, files.id ${orderDir}
+    LIMIT ${query.limit + 1}
+  `
+}
+
 galleryRouter.get('/', async (req: AuthRequest, res, next) => {
   try {
     const query = galleryQuerySchema.parse(req.query)
-    const dir = query.order
     const userId = req.user!.id
 
-    // `kind=all` owns the top-level OR, so search and the cursor predicate
-    // (each an OR of their own) compose through AND instead of colliding.
-    const and: Prisma.FileWhereInput[] = []
-
-    if (query.q) {
-      const range = localDayRangeUtc(query.q, query.tzOffset)
-      // A full ISO date matches by name or by local gallery day; any other
-      // term matches by name only.
-      and.push(
-        range
-          ? { OR: [{ name: { contains: query.q } }, { galleryAt: { gte: range.start, lt: range.end } }] }
-          : { name: { contains: query.q } },
-      )
-    }
-
-    if (query.cursor) {
-      const cursor = decodeGalleryCursor(query.cursor)
-      and.push({
-        OR:
-          dir === 'desc'
-            ? [
-                { galleryAt: { lt: cursor.galleryAt } },
-                { galleryAt: cursor.galleryAt, id: { lt: cursor.id } },
-              ]
-            : [
-                { galleryAt: { gt: cursor.galleryAt } },
-                { galleryAt: cursor.galleryAt, id: { gt: cursor.id } },
-              ],
-      })
-    }
-
-    const where: Prisma.FileWhereInput = {
-      userId,
-      status: 'active',
-      ...(query.kind === 'photo'
-        ? { mimeType: { startsWith: 'image/' } }
-        : query.kind === 'video'
-          ? { mimeType: { startsWith: 'video/' } }
-          : { OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }] }),
-      ...(query.starred === '1' || query.starred === 'true' ? { starred: true } : {}),
-      // Album membership is scoped through the album's owner, so a foreign
-      // (or missing) albumId simply yields an empty page.
-      ...(query.albumId
-        ? { albumFiles: { some: { albumId: query.albumId, album: { userId } } } }
-        : {}),
-      ...(and.length > 0 ? { AND: and } : {}),
-    }
-
-    // Fetch one extra row to learn whether another page exists.
-    const rows = await prisma.file.findMany({
-      where,
-      select: {
-        id: true,
-        name: true,
-        mimeType: true,
-        createdAt: true,
-        capturedAt: true,
-        galleryAt: true,
-        starred: true,
-      },
-      orderBy: [{ galleryAt: dir }, { id: dir }],
-      take: query.limit + 1,
-    })
+    const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
     const hasMore = rows.length > query.limit
     const page = hasMore ? rows.slice(0, query.limit) : rows

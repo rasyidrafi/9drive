@@ -21,8 +21,10 @@ const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const { createUploadActions, setAuthSession } =
   await import(`data:text/javascript;base64,${Buffer.from(output.find(item => item.type === 'chunk').code).toString('base64')}`)
 
+let storage
+
 beforeEach(() => {
-  const storage = new Map()
+  storage = new Map()
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -46,11 +48,16 @@ function setup() {
 }
 
 const CHUNK = 5 * 1024 * 1024
-const init = (sessionId, provider) => Response.json({ sessionId, provider, offset: 0 }, { status: 201 })
-const uploading = offset => Response.json({ status: 'uploading', offset })
+const S3_PART = 8 * 1024 * 1024
+const init = (sessionId, provider, partSize) => Response.json({ sessionId, provider, partSize, offset: 0 }, { status: 201 })
+const uploading = (offset, partSize) => Response.json({ status: 'uploading', offset, partSize })
 const complete = () => Response.json({ status: 'completed' })
 const rejected = () => Response.json({ message: 'Failed' }, { status: 502 })
 const pathOf = url => new URL(url, 'https://example.test').pathname.replace(/^\/api\//, '/')
+const checkpointRecords = () => [...storage].filter(([key]) => key.startsWith('9drive:upload-checkpoints:'))
+const largeFile = (tail = 'end', lastModified = 5) => new File([
+  new Uint8Array(S3_PART).fill(41), new Uint8Array(S3_PART).fill(57), tail,
+], 'private-photo.avif', { lastModified })
 
 test('Google replays an expired-token chunk and resumes from the server offset after an upload error', async (t) => {
   const upload = setup()
@@ -115,7 +122,7 @@ test('Google replays an expired-token chunk and resumes from the server offset a
 
 test('S3 sends the original file in one PUT and consults status before repeating it', async (t) => {
   const upload = setup()
-  const file = new File([new Uint8Array(CHUNK + 1)], 'photo.HEIF')
+  const file = new File([new Uint8Array(2 * S3_PART)], 'photo.HEIF')
   let puts = 0
   let statusReads = 0
   t.mock.method(globalThis, 'fetch', (url, options) => {
@@ -146,6 +153,7 @@ test('S3 sends the original file in one PUT and consults status before repeating
   assert.equal(upload.commits, 1)
   assert.equal(puts, 2)
   assert.equal(statusReads, 2)
+  assert.deepEqual(checkpointRecords(), [])
 })
 
 test('same-name files retry independently, recovering both failed init and failed transfer', async (t) => {
@@ -231,4 +239,197 @@ test('an invalid or non-advancing chunk response ends in error instead of hangin
     assert.equal(fetch.mock.callCount(), 2)
     fetch.mock.restore()
   }
+})
+
+test('multipart uses fixed-length parts, auth replay and the server offset after browser restart', async (t) => {
+  const first = setup()
+  const file = largeFile()
+  const calls = []
+  const chunks = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = pathOf(url)
+    calls.push(path)
+    if (path.endsWith('/init')) return init('multipart-1', 's3', S3_PART)
+    if (path === '/auth/refresh') return Response.json({ accessToken: 'renewed' })
+    if (path.includes('/status/')) return uploading(String(2 * S3_PART), S3_PART)
+    assert.equal(path, '/uploads/resumable/chunk/multipart-1')
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.headers.get('Content-Type'), 'application/octet-stream')
+    assert.equal(options.headers.has('Content-Length'), false)
+    assert.ok(options.body instanceof Blob && options.body !== file)
+    chunks.push({ body: options.body, range: options.headers.get('Content-Range') })
+    if (chunks.length === 1) return Response.json({ message: 'Expired' }, { status: 401 })
+    assert.equal(options.headers.get('Authorization'), 'Bearer renewed')
+    if (chunks.length === 2) return uploading(String(S3_PART), S3_PART)
+    if (chunks.length === 3) throw new TypeError('Lost acknowledgement after the second part')
+    return Response.json({ status: 'completed', offset: String(file.size) })
+  })
+
+  await first.uploadFiles([file], 'private-folder', 'private-target')
+  assert.equal(first.progress.status, 'error')
+  assert.equal(first.progress.files[0].percent, 50)
+  assert.equal(first.commits, 0)
+  assert.equal(first.getSavedUploadCount(), 1)
+  const [[key, raw]] = checkpointRecords()
+  const [metadata] = JSON.parse(raw)
+  assert.deepEqual(Object.keys(metadata).sort(), ['expiresAt', 'fingerprint', 'partSize', 'sessionId'])
+  assert.equal(metadata.sessionId, 'multipart-1')
+  assert.match(metadata.fingerprint, /^[a-f0-9]{64}$/)
+  for (const privateValue of [file.name, 'private-folder', 'private-target', 'initial', 'refresh', 'renewed']) {
+    assert.equal(`${key}${raw}`.includes(privateValue), false)
+  }
+
+  const restarted = setup()
+  await restarted.uploadFiles([largeFile('end', 6)], 'private-folder', 'private-target')
+  assert.equal(restarted.progress.status, 'done')
+  assert.ok(restarted.snapshots.some(snapshot => snapshot.percent === 99))
+  assert.equal(restarted.commits, 1)
+  assert.equal(restarted.getSavedUploadCount(), 0)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.equal(calls.filter(path => path.endsWith('/init')).length, 1)
+  assert.equal(calls.filter(path => path.includes('/status/')).length, 1)
+  assert.strictEqual(chunks[0].body, chunks[1].body)
+  assert.deepEqual(chunks.map(({ range, body }) => [range, body.size]), [
+    [`bytes 0-${S3_PART - 1}/${file.size}`, S3_PART],
+    [`bytes 0-${S3_PART - 1}/${file.size}`, S3_PART],
+    [`bytes ${S3_PART}-${S3_PART * 2 - 1}/${file.size}`, S3_PART],
+    [`bytes ${S3_PART * 2}-${file.size - 1}/${file.size}`, 3],
+  ])
+  assert.equal(await chunks.at(-1).body.text(), 'end')
+})
+
+test('checkpoints require identical contents, folder, target and signed-in owner, and expire', async (t) => {
+  const file = largeFile()
+  const paths = []
+  t.mock.method(globalThis, 'fetch', url => {
+    const path = pathOf(url)
+    paths.push(path)
+    return paths.length === 1 ? init('old', 's3', S3_PART) : rejected()
+  })
+  const original = setup()
+  await original.uploadFiles([file], 'folder', 's3-account')
+  assert.equal(original.getSavedUploadCount(), 1)
+
+  await setup().uploadFiles([largeFile('bad')], 'folder', 's3-account')
+  await setup().uploadFiles([file], 'other-folder', 's3-account')
+  await setup().uploadFiles([file], 'folder', 'other-account')
+  setAuthSession('other-token', 'other-refresh', { id: 'other-user' })
+  const other = setup()
+  assert.equal(other.getSavedUploadCount(), 0)
+  assert.equal(await other.discardSavedUploads(), true)
+  await other.uploadFiles([file], 'folder', 's3-account')
+  setAuthSession('initial', 'refresh', { id: 'test-user' })
+  assert.equal(original.getSavedUploadCount(), 1)
+  const expired = Date.now() + 25 * 60 * 60 * 1000
+  t.mock.method(Date, 'now', () => expired)
+  assert.equal(original.getSavedUploadCount(), 0)
+  await setup().uploadFiles([file], 'folder', 's3-account')
+  assert.deepEqual(paths, [
+    '/uploads/resumable/init', '/uploads/resumable/chunk/old',
+    ...Array(5).fill('/uploads/resumable/init'),
+  ])
+})
+
+test('multipart rejects a status offset between parts without sending another chunk', async (t) => {
+  const first = setup()
+  const file = largeFile()
+  let puts = 0
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', url => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init('unaligned', 's3', S3_PART)
+    if (path.includes('/status/')) {
+      reads++
+      return uploading(String(S3_PART + 1), S3_PART)
+    }
+    puts++
+    return rejected()
+  })
+  await first.uploadFiles([file], null)
+  const restarted = setup()
+  await restarted.uploadFiles([file], null)
+  assert.equal(restarted.progress.status, 'error')
+  assert.equal(restarted.getSavedUploadCount(), 1)
+  assert.equal(restarted.commits, 0)
+  assert.equal(puts, 1)
+  assert.equal(reads, 1)
+})
+
+test('a completed status after restart clears the saved session without another PUT', async (t) => {
+  const file = largeFile()
+  const paths = []
+  t.mock.method(globalThis, 'fetch', url => {
+    const path = pathOf(url)
+    paths.push(path)
+    if (path.endsWith('/init')) return init('committed', 's3', S3_PART)
+    if (path.includes('/status/')) return Response.json({ status: 'completed', offset: String(file.size) })
+    return rejected()
+  })
+  await setup().uploadFiles([file], null)
+  const restarted = setup()
+  await restarted.uploadFiles([file], null)
+  assert.equal(restarted.progress.status, 'done')
+  assert.equal(restarted.commits, 1)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(paths, ['/uploads/resumable/init', '/uploads/resumable/chunk/committed', '/uploads/resumable/status/committed'])
+})
+
+test('cancel drains the in-flight part, aborts once, and removes the browser checkpoint', async (t) => {
+  const upload = setup()
+  const calls = []
+  let partStarted, finishPart
+  const starting = new Promise(resolve => { partStarted = resolve })
+  const sending = new Promise(resolve => { finishPart = resolve })
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const path = pathOf(url)
+    calls.push([options.method, path])
+    if (path.endsWith('/init')) return init('cancel', 's3', S3_PART)
+    if (options.method === 'DELETE') return new Response(null, { status: 204 })
+    partStarted()
+    return sending
+  })
+  const pending = upload.uploadFiles([largeFile()], null)
+  await starting
+  assert.equal(upload.progress.files[0].canCancel, true)
+  assert.equal(checkpointRecords().length, 1)
+  await Promise.all([upload.cancelUpload(0), upload.cancelUpload(0)])
+  assert.equal(upload.progress.files[0].status, 'canceling')
+  assert.equal(calls.length, 2)
+  finishPart(uploading(String(S3_PART), S3_PART))
+  await pending
+  assert.equal(upload.progress.status, 'canceled')
+  assert.equal(upload.commits, 0)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(calls, [
+    ['POST', '/uploads/resumable/init'],
+    ['PUT', '/uploads/resumable/chunk/cancel'],
+    ['DELETE', '/uploads/resumable/cancel'],
+  ])
+})
+
+test('a saved upload can be discarded without selecting its file, retaining it if abort fails', async (t) => {
+  const original = setup()
+  const calls = []
+  let deletes = 0
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const path = pathOf(url)
+    calls.push([options.method, path])
+    if (path.endsWith('/init')) return init('discard', 's3', S3_PART)
+    if (options.method === 'DELETE' && ++deletes === 2) return new Response(null, { status: 204 })
+    return rejected()
+  })
+  await original.uploadFiles([largeFile()], null)
+  const restarted = setup()
+  assert.equal(restarted.getSavedUploadCount(), 1)
+  assert.equal(await restarted.discardSavedUploads(), false)
+  assert.equal(restarted.getSavedUploadCount(), 1)
+  assert.equal(await restarted.discardSavedUploads(), true)
+  assert.equal(restarted.getSavedUploadCount(), 0)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(calls, [
+    ['POST', '/uploads/resumable/init'],
+    ['PUT', '/uploads/resumable/chunk/discard'],
+    ['DELETE', '/uploads/resumable/discard'],
+    ['DELETE', '/uploads/resumable/discard'],
+  ])
 })

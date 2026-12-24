@@ -4,6 +4,8 @@ import {
   buildGalleryFeedPath,
   createGalleryFeedController,
   GALLERY_FEED_PAGE_SIZE,
+  GALLERY_REFRESH_MAX_ITEMS,
+  GALLERY_REFRESH_MAX_PAGES,
   galleryFeedKey,
   galleryFeedReducer,
   initialGalleryFeedState,
@@ -472,5 +474,246 @@ test('a failed album change never displays the previous album or follows its cur
   assert.equal(feed.getState().loading, false)
   assert.deepEqual(feed.getState().files, [])
   assert.equal(feed.getState().hasMore, false)
+  feed.destroy()
+})
+
+// --- Large-library pagination -------------------------------------------------
+// A simulated keyset server over an in-memory list. Cursors are offsets;
+// the controller logic under test (bounds, splice, id index) is cursor-
+// agnostic, and the real server's (galleryAt, id) cursor is exercised by
+// the scripted-feed tests above. Bounded refresh kicks in above 240 loaded
+// items (scanLimit = depth + max(depth, 60) exceeds 480), so depths of
+// 300-1020 here cover the deep-library paths deterministically.
+
+function simulatedGalleryFeed(count, { pageSize = 60, ascending = false, beforeRespond } = {}) {
+  const at = (i) => new Date(Date.UTC(2026, 0, 1) + (ascending ? i : -i) * 60_000).toISOString()
+  const make = (id, i, extra = {}) => file(id, { galleryAt: at(i), ...extra })
+  let server = Array.from({ length: count }, (_, i) => make(`f${i}`, i))
+  let calls = 0
+  const feed = createGalleryFeedController({
+    initialParams: { ...base, order: ascending ? 'asc' : 'desc' },
+    scheduler: manualScheduler(),
+    getTzOffset: () => 0,
+    fetchPage: async (path) => {
+      calls++
+      if (beforeRespond) await beforeRespond(calls, path)
+      const cursor = new URL(path, 'https://example.test').searchParams.get('cursor')
+      const start = cursor ? Number(cursor) : 0
+      return {
+        files: server.slice(start, start + pageSize).map((f) => ({ ...f })),
+        nextCursor: start + pageSize < server.length ? String(start + pageSize) : null,
+      }
+    },
+  })
+  return {
+    feed, make, calls: () => calls,
+    resetCalls: () => { calls = 0 },
+    setServer: (next) => { server = next },
+    getServer: () => server,
+  }
+}
+
+async function loadDepth(feed, depth) {
+  await feed.start()
+  while (feed.getState().files.length < depth && feed.getState().hasMore) await feed.loadMore()
+}
+
+const idsOf = (feed) => feed.getState().files.map((f) => f.id)
+
+test('refresh constants bound a single upload to a handful of requests', () => {
+  assert.equal(GALLERY_REFRESH_MAX_ITEMS, GALLERY_FEED_PAGE_SIZE * 8)
+  assert.ok(GALLERY_REFRESH_MAX_PAGES <= 16)
+})
+
+test('deep refresh splices the fresh head onto the preserved list instead of rescanning the depth', async () => {
+  const sim = simulatedGalleryFeed(2000)
+  const { feed } = sim
+  await loadDepth(feed, 1020)
+  assert.equal(feed.getState().nextCursor, '1020')
+  sim.setServer([sim.make('u0', -1), sim.make('u1', -2), sim.make('u2', -3), ...sim.getServer()])
+  sim.resetCalls()
+
+  await feed.reload()
+
+  // 8 pages / 480 items fetched, not the ~34 pages a full-depth rescan needs.
+  assert.equal(sim.calls(), 8)
+  assert.ok(sim.calls() <= GALLERY_REFRESH_MAX_PAGES)
+  assert.equal(feed.getState().error, null)
+  assert.deepEqual(idsOf(feed).slice(0, 4), ['u0', 'u1', 'u2', 'f0'])
+  assert.equal(feed.getState().files.length, 1023)
+  assert.equal(feed.getState().files.at(-1).id, 'f1019')
+  // Old cursor kept: scroll depth and selection survive the splice.
+  assert.equal(feed.getState().nextCursor, '1020')
+  assert.equal(new Set(idsOf(feed)).size, idsOf(feed).length)
+
+  await feed.loadMore()
+  assert.equal(feed.getState().files.length, 1080)
+  assert.equal(feed.getState().files.at(-1).id, 'f1076')
+  assert.equal(new Set(idsOf(feed)).size, idsOf(feed).length)
+  feed.destroy()
+})
+
+test('moderate-depth refresh still fully replaces and follows the fresh cursor', async () => {
+  const sim = simulatedGalleryFeed(1000)
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  sim.setServer([sim.make('u0', -1), sim.make('u1', -2), sim.make('u2', -3), ...sim.getServer()])
+  sim.resetCalls()
+
+  await feed.reload()
+
+  // Tail reached at 360 items, before the 480 cap: wholesale commit.
+  assert.equal(sim.calls(), 6)
+  assert.equal(feed.getState().files.length, 360)
+  assert.deepEqual(idsOf(feed).slice(0, 4), ['u0', 'u1', 'u2', 'f0'])
+  assert.equal(feed.getState().files.at(-1).id, 'f356')
+  assert.equal(feed.getState().nextCursor, '360')
+  feed.destroy()
+})
+
+test('bounded refresh that never rejoins the loaded list fails and preserves it', async () => {
+  const sim = simulatedGalleryFeed(1000)
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  const oldFiles = feed.getState().files
+  // Entire library replaced by newer items: no shared id to splice at.
+  sim.setServer(Array.from({ length: 1000 }, (_, i) => sim.make(`g${i}`, i - 10000)))
+  sim.resetCalls()
+
+  await feed.reload()
+
+  assert.equal(sim.calls(), 8)
+  assert.equal(feed.getState().files, oldFiles)
+  assert.equal(feed.getState().nextCursor, '300')
+  assert.equal(feed.getState().loading, false)
+  assert.ok(feed.getState().error)
+  feed.destroy()
+})
+
+test('bounded refresh drops window deletions from the id index and re-admits an item that returns beyond the cursor', async () => {
+  const sim = simulatedGalleryFeed(1000)
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  const old = sim.getServer()
+  const deleted = old[1]
+  // 200 insertions push the old tail past the 480-item cap, so the splice
+  // path (not the wholesale path) commits this refresh.
+  const inserts = Array.from({ length: 200 }, (_, i) => sim.make(`u${i}`, i - 200))
+  sim.setServer([...inserts, old[0], ...old.slice(2)])
+  sim.resetCalls()
+
+  await feed.reload()
+
+  assert.equal(sim.calls(), 8)
+  assert.deepEqual(idsOf(feed).slice(0, 2), ['u0', 'u1'])
+  assert.equal(idsOf(feed)[200], 'f0')
+  assert.equal(idsOf(feed)[201], 'f2')
+  assert.equal(idsOf(feed).includes('f1'), false)
+  assert.equal(feed.getState().files.length, 499)
+  assert.equal(feed.getState().nextCursor, '300')
+
+  // The item moves back beyond the preserved cursor; the next page must
+  // append it rather than dedupe against a stale index entry.
+  const current = sim.getServer()
+  sim.setServer([...current.slice(0, 300), deleted, ...current.slice(300)])
+  await feed.loadMore()
+  assert.equal(feed.getState().files.at(-1).id, 'f1')
+  assert.equal(idsOf(feed).filter((id) => id === 'f1').length, 1)
+  feed.destroy()
+})
+
+test('bounded refresh ends cleanly when the fresh feed ends before the cap', async () => {
+  const sim = simulatedGalleryFeed(1000)
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  sim.setServer(sim.getServer().slice(0, 100))
+  sim.resetCalls()
+
+  await feed.reload()
+
+  assert.equal(sim.calls(), 2)
+  assert.equal(feed.getState().files.length, 100)
+  assert.equal(feed.getState().hasMore, false)
+  assert.equal(feed.getState().error, null)
+  feed.destroy()
+})
+
+test('bounded refresh splices at the head in ascending order too', async () => {
+  const sim = simulatedGalleryFeed(1000, { ascending: true })
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  const inserts = Array.from({ length: 200 }, (_, i) => sim.make(`n${i}`, i - 200))
+  sim.setServer([sim.make('a0', -202), sim.make('a1', -201), ...inserts, ...sim.getServer()])
+  sim.resetCalls()
+
+  await feed.reload()
+
+  assert.equal(sim.calls(), 8)
+  assert.deepEqual(idsOf(feed).slice(0, 3), ['a0', 'a1', 'n0'])
+  assert.equal(feed.getState().files.length, 502)
+  assert.equal(feed.getState().files.at(-1).id, 'f299')
+  assert.equal(feed.getState().nextCursor, '300')
+  feed.destroy()
+})
+
+test('changing filters during a bounded refresh aborts it without splicing stale pages', async () => {
+  const gate = Promise.withResolvers()
+  let armed = false
+  const sim = simulatedGalleryFeed(1000, {
+    beforeRespond: async (call) => { if (armed && call === 2) await gate.promise },
+  })
+  const { feed } = sim
+  await loadDepth(feed, 300)
+  sim.setServer([sim.make('u0', -1), ...sim.getServer()])
+  sim.resetCalls()
+  armed = true
+
+  const reloading = feed.reload()
+  while (sim.calls() < 2) await tick()
+  await feed.setParams({ ...base, kind: 'video' })
+  gate.resolve()
+  await reloading
+
+  // Refresh made no further requests after the abort; only the new
+  // filter's first page (call 3) is visible.
+  assert.equal(sim.calls(), 3)
+  assert.equal(feed.getState().files.length, GALLERY_FEED_PAGE_SIZE)
+  assert.equal(feed.getState().files[0].id, 'u0')
+  assert.equal(feed.getState().nextCursor, '60')
+  assert.equal(feed.getState().error, null)
+  feed.destroy()
+})
+
+test('mergeGalleryPage fast path appends against a supplied id index without rescanning existing', () => {
+  const existing = Array.from({ length: 1000 }, (_, i) => file(i))
+  const existingIds = new Set(existing.map((f) => f.id))
+  const result = mergeGalleryPage(existing, [file(999), file(1000), file(1000, { name: 'dup.jpg' })], 'more', existingIds)
+  assert.equal(result.length, 1001)
+  assert.equal(result[0], existing[0])
+  assert.equal(result.at(-1).id, '1000')
+  assert.equal(existing.length, 1000)
+})
+
+test('reducer commit installs pre-merged files and clears loading flags', () => {
+  let state = galleryFeedReducer(initialGalleryFeedState(), { type: 'success', mode: 'first', files: [file(1)], nextCursor: 'c1' })
+  state = galleryFeedReducer(state, { type: 'start', mode: 'more' })
+  state = galleryFeedReducer(state, { type: 'commit', files: [file(1), file(2)], nextCursor: 'c2' })
+  assert.deepEqual(state.files.map((f) => f.id), ['1', '2'])
+  assert.equal(state.nextCursor, 'c2')
+  assert.equal(state.loadingMore, false)
+  assert.equal(state.error, null)
+})
+
+test('acknowledged edits beyond a bounded refresh stay visible at their original depth', async () => {
+  const { feed, resetCalls, calls } = simulatedGalleryFeed(2000)
+  await loadDepth(feed, 1020)
+  resetCalls()
+  await feed.reconcile({ fileIds: ['f905'], starred: true })
+  assert.equal(feed.getState().files[905].starred, true)
+  await feed.reconcile({ fileIds: ['f905'], removedFromAlbum: 'different' })
+  assert.equal(feed.getState().files[905].id, 'f905')
+  await feed.reconcile({ fileIds: ['f905'], trashed: true })
+  assert.equal(feed.getState().files[905].id, 'f906')
+  assert.equal(calls(), 16)
   feed.destroy()
 })

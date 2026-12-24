@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-9Drive is a Google Drive storage gateway. It lets users register/login with email/password or Google, automatically connect the first Drive account during Google sign-in, connect additional Google Drive accounts, track combined quota, upload files through the backend into a dedicated Google Drive `9drive` folder, organize files in virtual folders, preview/download/share files, sync MySQL file records from Google Drive, invite other users to files/folders, and route uploads to a connected Drive account with enough free space.
+9Drive is a Google Drive and S3-compatible storage gateway. It lets users register/login with email/password or Google, automatically connect the first Drive account during Google sign-in, connect additional Google Drive accounts, track combined quota, upload files through the backend into a dedicated Google Drive `9drive` folder, organize files in virtual folders, preview/download/share files, sync MySQL file records from Google Drive, invite other users to files/folders, and route uploads to a connected Drive account with enough free space.
 
 ## Repository Structure
 
@@ -14,7 +14,7 @@
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 24+
 - npm
 - MySQL 8+
 - Google Cloud project with Google Drive API enabled
@@ -90,7 +90,7 @@ Security rules:
 - Google tokens are encrypted before database storage.
 - App refresh tokens are hashed before database storage.
 - Auth handoff, share, and preview tokens are stored as hashes where applicable.
-- Uploaded files must stream through backend to Google Drive folder `9drive`; do not store uploaded files on disk.
+- Uploaded files must stream through backend to Google Drive folder `9drive` or the selected S3 bucket; do not store uploaded files on disk.
 - Keep CORS restricted by `FRONTEND_URL`.
 - Keep auth/token storage behavior centralized; do not change without explicit reason.
 
@@ -232,7 +232,7 @@ Public shared files:
 - `GET /public/files/:token/preview`
 
 Uploads:
-- Browser: `POST /uploads/resumable/init`, `GET /uploads/resumable/status/:id`, `PUT /uploads/resumable/chunk/:id`. Google sends 5 MiB chunks; S3 sends one fixed-length body with a full `Content-Range`, retrying the whole file on failure. Never claim that S3 can resume from a partial byte offset.
+- Browser: `POST /uploads/resumable/init`, `GET /uploads/resumable/status/:id`, `PUT /uploads/resumable/chunk/:id`. Google sends 5 MiB chunks. S3 up to 16 MiB uses a fixed-length whole PUT; larger files use multipart. Always follow server part size and acknowledged offsets. `DELETE /uploads/resumable/:id` cancels an owned multipart session. Keep quota reservations, session leases and expiry consistent.
 - `POST /uploads`
 - Content type: `multipart/form-data`.
 - Multipart clients send metadata first as `filesMeta`: JSON array of `{ fieldName, fileName, mimeType, sizeBytes, folderId? }`.
@@ -258,6 +258,13 @@ Docker notes:
 - Frontend build is served by nginx on host port `5173`.
 - Frontend build arg `VITE_API_URL` is embedded at build time.
 - Rebuild frontend when `VITE_API_URL` changes.
+
+## Production hardening
+
+- `/health` is liveness; public `/ready` is a bounded database probe. `/system/health` is admin-only. Record route patterns and opaque request IDs, never raw URLs, provider exceptions or credentials.
+- Keep Gallery cursor ordering stable. Virtualize individual rows even within one date, preserve keyboard focus, and reconcile successful mutations outside the bounded refresh window.
+- Run `scripts/verify.sh` in a disposable checkout (reinstalls dependencies), `e2e/run.sh` for isolated Chromium/MySQL/S3 coverage and `backend/benchmarks/run-gallery-benchmark.sh` for synthetic scale testing. Never point fixtures at deployed resources.
+- Application rollback does not revert migrations. Keep migrations compatible with the preceding release.
 
 ## Verification
 

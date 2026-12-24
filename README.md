@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-4f46e5" /></a>
-  <img alt="Node.js 20+" src="https://img.shields.io/badge/node-20%2B-339933?logo=node.js&logoColor=white" />
+  <img alt="Node.js 24+" src="https://img.shields.io/badge/node-24%2B-339933?logo=node.js&logoColor=white" />
   <img alt="MySQL 8+" src="https://img.shields.io/badge/mysql-8%2B-4479A1?logo=mysql&logoColor=white" />
   <img alt="Docker ready" src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" />
   <a href="https://9drive.zenhosta.com"><img alt="Live preview" src="https://img.shields.io/badge/live-preview-6366f1" /></a>
@@ -106,6 +106,8 @@ New supported S3 and multipart image uploads are dated from EXIF when available.
 
 The Compose backend stores generated WebP thumbnails in the private `thumbnail_cache` volume, separate from MySQL. No original media is stored there. Authenticated requests check ownership and active status **before** reading the cache. Old entries can remain until eviction; never expose the volume through a web server. The default limits are 512 MiB, 5,000 entries and seven days of inactivity, with cleanup on writes. Override `THUMBNAIL_CACHE_MAX_BYTES`, `THUMBNAIL_CACHE_MAX_ENTRIES` or `THUMBNAIL_CACHE_TTL_MS` in the backend environment as needed. Outside Compose, set `THUMBNAIL_CACHE_DIR` to a dedicated private directory to enable caching; unset it to disable. Install FFmpeg on the backend host for video and HEIC frame decoding. Unsupported codecs fall back to type artwork; original playback still depends on browser support.
 
+The timeline renders only nearby rows, even when a single day contains thousands of photos. Deep refreshes normally recheck up to 480 items and reuse the rest. Changes on another device outside that window can require reopening Gallery. Loaded metadata still grows with scroll depth.
+
 ## Quick start
 
 Pick the option that suits you. Docker is the easiest.
@@ -153,7 +155,7 @@ docker compose exec backend npm run user:set-role -- you@example.com admin   # m
 
 ### Option B: Run locally (for development)
 
-You need **Node.js 20+**, **npm**, and **MySQL 8+** running on your machine.
+You need **Node.js 24+**, **npm**, and **MySQL 8+** running on your machine.
 
 **1. Run the setup script.** It writes `backend/.env` and `frontend/.env` with secure random keys, installs dependencies, and generates the Prisma client.
 
@@ -362,6 +364,18 @@ pm2 restart 9drive-backend
 
 </details>
 
+## Resuming browser uploads
+
+S3-compatible uploads over 16 MiB use multipart transfers (normally 8 MiB per part). The provider must support creating, uploading, completing and aborting multipart uploads and listing unfinished uploads for cleanup. Smaller S3 uploads retry as a whole; Google Drive continues using 5 MiB chunks.
+
+After a connection failure choose **Retry**. After a reload, sign in with the same account in the same browser and reselect the original file and destination. On HTTPS or localhost, the browser keeps a per-user checkpoint for 24 hours when local storage and Web Crypto are available. It does not save the file contents. Resume checks the file fingerprint and asks the server which bytes were accepted. Losing the checkpoint can require starting over. Discard cancels the multipart session; a server sweep tries to abort up to 25 sessions inactive for 48 hours every 15 minutes. Failed cleanup is retried. Keep the bucket accessible until cleanup completes.
+
+## Health and verification
+
+Use `GET /health` for liveness and `/ready` for database readiness (HTTP 503 on failure, one-second probe deadline). Through the frontend proxy prefix these paths with `/api`. Administrators can open **Settings → Administration → System health** and choose **Check health**. `/system/health` reports per-process counters, recent redacted server errors with request IDs and a cached summary of up to 500 recently updated connected accounts. Quota data older than 15 minutes is stale; the check does not contact storage providers. Counters and recent errors reset on restart. This is not an external alerting service.
+
+Application CI runs on hosted runners. To reproduce it, use `scripts/verify.sh` in a clean checkout with Node 24, npm and FFmpeg (it reinstalls dependencies). With Docker Compose v2, `e2e/run.sh` builds isolated Chromium, MySQL and emulated S3 fixtures and removes them after testing. Run `backend/benchmarks/run-gallery-benchmark.sh` separately for the synthetic 100,000-item MySQL benchmark. No production accounts or data are needed.
+
 ## Upload API
 
 Create a key under **API Keys** in the app, then send files as `multipart/form-data`. Each upload is routed using the same rules as the dashboard.
@@ -448,7 +462,7 @@ Vite bakes `VITE_API_URL` into the build. Rebuild the frontend, or with Docker r
 
 ## Security
 
-- Uploads stream through the backend straight to Google Drive or S3. **Nothing is stored on the server's disk.**
+- Uploads stream through the backend straight to Google Drive or S3. Original uploads are not staged on server disk. Generated thumbnails use the private cache described above.
 - Google tokens and S3 credentials are encrypted in MySQL. App refresh tokens, API keys, preview tokens, and auth-handoff tokens are stored only as hashes.
 - CORS only allows `FRONTEND_URL`.
 - Never commit `.env` files or share `TOKEN_ENCRYPTION_KEY`, `JWT_ACCESS_SECRET`, `RECAPTCHA_SECRET_KEY`, OAuth client secrets, or raw share links you want to keep private.

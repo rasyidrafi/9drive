@@ -164,6 +164,15 @@ async function mockMultipartS3(t: TestContext, quotaBytes: bigint | null) {
   mockDb(t, prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
   mockDb(t, prisma.uploadSession, 'create', async () => ({ id: 'session' }))
   mockDb(t, prisma.uploadSession, 'update', async () => ({}))
+  if (quotaBytes !== null) {
+    mockDb(t, prisma.uploadSession, 'groupBy', async () => [])
+    mockDb(t, prisma.uploadSession, 'aggregate', async () => ({ _sum: { sizeBytes: 0n } }))
+    mockDb(t, prisma, '$queryRaw', async () => [storageAccount])
+    mockDb(t, prisma, '$transaction', async (run: Function) => run(prisma))
+    mockDb(t, prisma.storageAccount, 'findUnique', async () => storageAccount)
+    mockDb(t, prisma.storageAccount, 'findUniqueOrThrow', async () => storageAccount)
+    mockDb(t, prisma.storageAccount, 'updateMany', async () => ({ count: 1 }))
+  }
   mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ ...config, quotaBytes }))
   mockDb(t, prisma.file, 'create', async ({ data }: { data: { name: string } }) => ({ ...data, id: data.name }))
   mockDb(t, prisma.file, 'update', async () => ({}))
@@ -235,8 +244,11 @@ test('multipart upload still refreshes a stale capped bucket before admitting wr
   mockDb(t, prisma.connectedAccount, 'findMany', async () => [
     { id: 'account', provider: 's3', storageAccount, s3StorageConfig: { status: 'active', quotaBytes: 5n } },
   ])
+  mockDb(t, prisma.uploadSession, 'groupBy', async () => [])
   mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ ...config, quotaBytes: 5n }))
-  mockDb(t, prisma.storageAccount, 'upsert', async ({ update }: { update: typeof storageAccount }) => { storageAccount = update })
+  mockDb(t, prisma.storageAccount, 'findUnique', async () => storageAccount)
+  mockDb(t, prisma.storageAccount, 'findUniqueOrThrow', async () => storageAccount)
+  mockDb(t, prisma.storageAccount, 'updateMany', async ({ data }: { data: typeof storageAccount }) => { storageAccount = data; return { count: 1 } })
   const send = t.mock.method(S3Client.prototype, 'send', async (command: ListObjectsV2Command) => {
     assert.ok(command instanceof ListObjectsV2Command)
     return { Contents: [{ Size: 4 }] }
@@ -246,4 +258,25 @@ test('multipart upload still refreshes a stale capped bucket before admitting wr
   assert.equal(status, 400)
   assert.equal(payload.failed[0].code, 'NO_ACCOUNT_WITH_ENOUGH_SPACE')
   assert.equal(send.mock.callCount(), 1)
+})
+
+test('a stale capped LIST cannot overwrite a later upload commit', async t => {
+  const { config, prisma, syncS3Quota } = await loadServices()
+  let storage = { totalBytes: 100n, usedBytes: 0n, availableBytes: 100n, updatedAt: new Date(0) }
+  mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ ...config, quotaBytes: 100n }))
+  mockDb(t, prisma.storageAccount, 'findUnique', async () => storage)
+  mockDb(t, prisma.storageAccount, 'findUniqueOrThrow', async () => storage)
+  const update = t.mock.fn(async ({ where, data }: { where: typeof storage; data: typeof storage }) => {
+    if (where.usedBytes !== storage.usedBytes || where.availableBytes !== storage.availableBytes) return { count: 0 }
+    storage = data
+    return { count: 1 }
+  })
+  mockDb(t, prisma.storageAccount, 'updateMany', update)
+  t.mock.method(S3Client.prototype, 'send', async (cmd: ListObjectsV2Command) => {
+    assert.ok(cmd instanceof ListObjectsV2Command)
+    storage = { ...storage, usedBytes: 60n, availableBytes: 40n }
+    return { Contents: [] }
+  })
+  assert.equal((await syncS3Quota('account')).availableBytes, 40n)
+  assert.equal(update.mock.callCount(), 1)
 })

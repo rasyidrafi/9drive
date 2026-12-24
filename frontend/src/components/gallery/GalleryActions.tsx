@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiFetch } from '@/lib/api'
+import type { GalleryMutation } from '@/lib/gallery-feed'
 import type { GalleryFile } from '@/lib/gallery'
 import './GalleryActions.css'
 
@@ -18,6 +19,7 @@ export type GalleryActionsProps = {
   onAlbumChange: (id?: string) => void
   onClear: () => void
   onRefresh: () => void
+  onMutation: (change: GalleryMutation) => void
 }
 
 /** The library and batch endpoints accept at most 100 file ids per request. */
@@ -64,7 +66,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRefresh }: GalleryActionsProps) {
+export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRefresh, onMutation }: GalleryActionsProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const [albums, setAlbums] = useState<GalleryAlbum[]>([])
   const [albumsLoading, setAlbumsLoading] = useState(true)
@@ -193,7 +195,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
         method: 'PATCH',
         body: JSON.stringify({ fileIds, starred: target }),
       })
-      onRefresh()
+      onMutation({ fileIds, starred: target })
       if (!count) return `No ${itemText(fileIds.length)} changed.`
       return target ? `${itemText(count)} favorited.` : `${itemText(count)} removed from favorites.`
     }, target ? 'Could not favorite items.' : 'Could not remove favorites.')
@@ -209,7 +211,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
         body: JSON.stringify({ fileIds, action }),
       })
       setAlbums((previous) => previous.map((item) => (item.id === targetId ? { ...item, count } : item)))
-      onRefresh()
+      if (action === 'remove') onMutation({ fileIds, removedFromAlbum: targetId })
       if (action === 'remove' && targetId === albumId) onClear()
       return action === 'add'
         ? `Added ${itemText(fileIds.length)} to “${targetName}”.`
@@ -222,7 +224,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
     const ok = await run('trash', async () => {
       await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds }) })
       onClear()
-      onRefresh()
+      onMutation({ fileIds, trashed: true })
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('9drive:storage-changed'))
       return `Moved ${itemText(fileIds.length)} to Trash.`
     }, 'Could not move items to Trash.')

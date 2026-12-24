@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client'
-import type { NextFunction, Request, Response } from 'express'
+import type { ErrorRequestHandler } from 'express'
 import { ZodError } from 'zod'
 import { HttpError } from '../utils/http-error.js'
+import { recordUnhandledError } from '../modules/operations/operations.tracker.js'
 
 // Express body parsers mark client mistakes with `expose`. Google API errors also carry a
 // `status`, so it can't be trusted alone.
@@ -11,7 +12,7 @@ function clientErrorStatus(error: unknown) {
   return expose === true && typeof status === 'number' && status >= 400 && status < 500 ? status : null
 }
 
-export function errorMiddleware(error: unknown, req: Request, res: Response, next: NextFunction) {
+export const errorMiddleware: ErrorRequestHandler = (error, req, res, next) => {
   if (res.headersSent) return next(error)
 
   if (error instanceof HttpError) return res.status(error.status).json({ code: error.code, message: error.message })
@@ -31,7 +32,8 @@ export function errorMiddleware(error: unknown, req: Request, res: Response, nex
     return res.status(clientStatus).json({ code: 'INVALID_REQUEST', message: clientStatus === 413 ? 'Request body is too large.' : 'Invalid request.' })
   }
 
-  // Log the route pattern, not the URL: share and preview URLs contain tokens.
-  console.error(`Unhandled error on ${req.method} ${req.route?.path ?? 'unknown route'}:`, error instanceof Error ? error.stack : error)
+  // Error objects can contain signed URLs, provider responses or filenames.
+  // Only the allowlisted incident record goes to the process log.
+  recordUnhandledError(req, 500)
   return res.status(500).json({ code: 'INTERNAL_SERVER_ERROR', message: 'Internal server error.' })
 }

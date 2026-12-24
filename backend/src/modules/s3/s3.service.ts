@@ -15,9 +15,10 @@ type S3BucketConfig = S3ConnectionConfig & Pick<S3Config, 'bucket'>
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
 type StreamOptions = { disposition?: 'inline' | 'attachment' }
 
-export function createS3Client(config: S3ConnectionConfig) {
+export function createS3Client(config: S3ConnectionConfig, options?: { maxAttempts?: number }) {
   return new S3Client({
     region: config.region,
+    maxAttempts: options?.maxAttempts,
     requestChecksumCalculation: 'WHEN_REQUIRED',
     endpoint: config.endpoint ?? undefined,
     forcePathStyle: config.forcePathStyle || Boolean(config.endpoint),
@@ -95,11 +96,22 @@ export async function measureS3Quota(config: S3BucketConfig & Pick<S3Config, 'qu
 
 export async function syncS3Quota(accountId: string) {
   const config = await getS3ConfigForAccount(accountId)
+  const where = { connectedAccountId: accountId }
+  const before = config.quotaBytes === null ? null : await prisma.storageAccount.findUnique({ where })
   const quota = await measureS3Quota(config)
+  if (config.quotaBytes !== null && before) {
+    // Do not replace newer accounting with a LIST that started before another
+    // upload committed. Check counters as well as updatedAt (millisecond precision).
+    await prisma.storageAccount.updateMany({
+      where: { ...where, updatedAt: before.updatedAt, totalBytes: before.totalBytes, usedBytes: before.usedBytes, availableBytes: before.availableBytes },
+      data: quota,
+    })
+    return prisma.storageAccount.findUniqueOrThrow({ where })
+  }
   return prisma.storageAccount.upsert({
-    where: { connectedAccountId: accountId },
+    where,
     create: { connectedAccountId: accountId, ...quota },
-    update: quota,
+    update: config.quotaBytes === null ? quota : {},
   })
 }
 

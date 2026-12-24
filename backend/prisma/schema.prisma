@@ -163,6 +163,7 @@ model ConnectedAccount {
   @@unique([userId, provider, providerAccountId])
   @@index([userId])
   @@index([userId, status, createdAt])
+  @@index([status, updatedAt])
   @@map("connected_accounts")
 }
 
@@ -314,6 +315,11 @@ model UploadSession {
   mimeType                 String            @map("mime_type") @db.VarChar(191)
   sizeBytes                BigInt            @map("size_bytes")
   status                   String            @db.VarChar(32)
+  s3UploadId               String?           @map("s3_upload_id") @db.Text
+  s3PartSize               Int?              @map("s3_part_size")
+  s3Offset                 BigInt            @default(0) @map("s3_offset")
+  s3Parts                  Json?             @map("s3_parts")
+  s3UpdatedAt              DateTime?         @map("s3_updated_at")
   googleSessionUri         String?           @map("google_session_uri") @db.Text
   errorMessage             String?           @map("error_message") @db.Text
   createdAt                DateTime          @default(now()) @map("created_at")
@@ -324,6 +330,8 @@ model UploadSession {
 
   @@index([userId])
   @@index([folderId])
+  @@index([status, s3UpdatedAt])
+  @@index([targetConnectedAccountId, status])
   @@map("upload_sessions")
 }
 

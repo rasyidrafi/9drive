@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from './api'
-import { createGalleryFeedController, subscribeToUploadCompleted, type GalleryFeedParams } from './gallery-feed'
+import { createGalleryFeedController, subscribeToUploadCompleted, type GalleryFeedParams, type GalleryMutation } from './gallery-feed'
 import type { GalleryFile } from './gallery'
 
 export type { GalleryFeedKind, GalleryFeedOrder, GalleryFeedParams } from './gallery-feed'
@@ -13,6 +13,7 @@ export interface UseGalleryFeedResult {
   hasMore: boolean
   loadMore: () => void
   reload: () => void
+  reconcile: (change: GalleryMutation) => void
 }
 
 export function useGalleryFeed(params: GalleryFeedParams): UseGalleryFeedResult {
@@ -56,6 +57,7 @@ export function useGalleryFeed(params: GalleryFeedParams): UseGalleryFeedResult 
     error: state.error,
     hasMore: state.hasMore,
     loadMore,
+    reconcile: controller.reconcile,
     reload,
   }
 }
