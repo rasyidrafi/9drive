@@ -1,0 +1,139 @@
+.storage-page {
+  --storage-pad: clamp(16px, 2vw, 26px);
+  min-width: 0;
+}
+.storage-page :where(h2, h3, p, dd), .storage-dialog :where(p, code) { overflow-wrap: anywhere; }
+.storage-page h2 { font-size: 18px; font-weight: 700; letter-spacing: -.025em; }
+.storage-page h3 { font-size: 15px; font-weight: 700; }
+.storage-page > section + section { margin-top: 32px; }
+.storage-section-head { margin-bottom: 13px; }
+.storage-section-head > p { margin-top: 3px; }
+.storage-muted { color: var(--dim); }
+.storage-meta { color: var(--dim); font-size: 13px; }
+.storage-min { min-width: 0; }
+.storage-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.storage-main-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--primary);
+  border-radius: 10px;
+  background: var(--primary);
+  color: white;
+  font-weight: 600;
+  box-shadow: inset 0 1px #ffffff24, 0 2px 3px #163c281c;
+}
+.storage-main-link:hover { background: var(--primary-hover); }
+.storage-panel {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-paper);
+  padding: var(--storage-pad);
+}
+.storage-panel--rows { padding-block: 0; }
+.storage-panel--rows > * { padding-block: var(--storage-pad); }
+.storage-panel--rows > * + * { border-top: 1px solid var(--line); }
+.storage-row, .storage-identity, .storage-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.storage-row { justify-content: space-between; flex-wrap: wrap; }
+.storage-row > .storage-identity { flex: 1 1 260px; }
+.storage-identity { align-items: flex-start; }
+.storage-identity > div { min-width: 0; }
+.storage-icon, .storage-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--selected);
+}
+.storage-avatar { border-radius: 50%; width: 48px; height: 48px; object-fit: cover; font-size: 18px; font-weight: 700; }
+.storage-actions { flex-wrap: wrap; gap: 8px; }
+.storage-actions--end { justify-content: flex-end; }
+.storage-page :where(button, a), .storage-dialog :where(button, a) { max-width: 100%; }
+.storage-page :where(button, a) > svg, .storage-dialog :where(button, a) > svg { flex-shrink: 0; }
+.storage-stack { display: grid; gap: 14px; min-width: 0; }
+.storage-columns { display: grid; gap: 16px var(--gap); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.storage-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 9px 14px; }
+.storage-controls > .storage-field { flex: 0 1 230px; min-width: min(100%, 155px); }
+.storage-field { display: grid; gap: 5px; min-width: 0; font-weight: 700; }
+.storage-field :where(input, select), .storage-field .storage-meta { font-weight: 400; }
+.storage-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  text-overflow: ellipsis;
+}
+.storage-field select:disabled { opacity: .6; cursor: default; }
+.storage-check { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.storage-check input { width: 16px; height: 16px; flex: none; }
+.storage-file { display: block; width: 100%; min-width: 0; padding: 5px; border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); }
+.storage-file::file-selector-button { margin-right: 8px; padding: 5px 8px; border: 0; border-radius: 6px; background: var(--inset); color: var(--ink); cursor: pointer; }
+.storage-inset { background: var(--inset); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.storage-inset code { display: inline-block; margin-top: 4px; color: var(--ink); font-size: 12px; }
+.storage-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-block: 10px;
+  padding: 10px 12px;
+  color: var(--ink);
+  background: var(--selected);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  white-space: pre-line;
+  min-width: 0;
+}
+.storage-notice svg { margin-top: 2px; flex: none; }
+.storage-notice[role='alert'] { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 33%, var(--line)); }
+.storage-stack > .storage-notice { margin: 0; }
+.storage-values, .storage-overview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  font-variant-numeric: tabular-nums;
+}
+.storage-values dt, .storage-overview dt { color: var(--dim); font-size: 13px; }
+.storage-values dd, .storage-overview dd { font-weight: 700; }
+.storage-overview { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px var(--gap); }
+.storage-overview dd { font-size: clamp(17px, 2vw, 27px); letter-spacing: -.035em; line-height: 1.2; margin-top: 5px; }
+.storage-list { display: grid; gap: 0; }
+.storage-list > li { padding-block: 14px; border-bottom: 1px solid var(--line); }
+.storage-list > li:last-child { padding-bottom: 0; border-bottom: 0; }
+.storage-list > li:first-child { padding-top: 0; }
+.storage-rank { min-width: 1.5em; color: var(--dim); text-align: center; font-variant-numeric: tabular-nums; }
+.storage-meter {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+}
+.storage-meter > span { display: block; height: 100%; background: var(--accent); }
+.storage-meter--near > span { background: var(--focus); }
+.storage-meter--full > span { background: var(--danger); }
+.storage-log { max-height: min(42vh, 400px); overflow: auto; }
+.storage-log pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+@media (max-width: 760px) {
+  .storage-page h2 { font-size: 16px; }
+  .storage-page > section + section { margin-top: 25px; }
+  .storage-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  .storage-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .storage-controls > .storage-field { flex-grow: 1; }
+}

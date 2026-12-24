@@ -98,6 +98,14 @@ Try the live preview at **[9drive.zenhosta.com](https://9drive.zenhosta.com)**.
 - Backup/restore and one-click updates from Settings (for PM2 setups).
 - The first account is the **admin**. Only the admin sees and can use Google credentials, updates, and backup/restore. Set `ALLOW_REGISTRATION=false` to stop new sign-ups, and change roles with `npm run user:set-role -- <email> <admin|user>`. On an existing install, the oldest account becomes the admin when you update.
 
+## Gallery and favorites
+
+Gallery displays your active photos and videos across folders. Filter by name or `YYYY-MM-DD`, choose a density and sort order, or select up to 100 items to favorite, organize into albums or send to Trash. Deleting an album never deletes its files. **Starred** syncs through your account and includes non-media files too. Old browser-only stars are imported when you open My drive or Starred in that browser.
+
+New supported S3 and multipart image uploads are dated from EXIF when available. Existing photos are indexed as thumbnails are generated; refresh to see changes to their order. Capture timestamps without an offset are treated as UTC. Missing or invalid dates fall back to the upload date. The index does not collect GPS data or identify people.
+
+The Compose backend stores generated WebP thumbnails in the private `thumbnail_cache` volume, separate from MySQL. No original media is stored there. Authenticated requests check ownership and active status **before** reading the cache. Old entries can remain until eviction; never expose the volume through a web server. The default limits are 512 MiB, 5,000 entries and seven days of inactivity, with cleanup on writes. Override `THUMBNAIL_CACHE_MAX_BYTES`, `THUMBNAIL_CACHE_MAX_ENTRIES` or `THUMBNAIL_CACHE_TTL_MS` in the backend environment as needed. Outside Compose, set `THUMBNAIL_CACHE_DIR` to a dedicated private directory to enable caching; unset it to disable. Install FFmpeg on the backend host for video and HEIC frame decoding. Unsupported codecs fall back to type artwork; original playback still depends on browser support.
+
 ## Quick start
 
 Pick the option that suits you. Docker is the easiest.

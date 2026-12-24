@@ -1,10 +1,9 @@
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { useStarredFiles } from '@/lib/use-starred-files'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent, type MouseEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CheckCircle, ChevronDown, ClipboardPaste, Download, FolderInput, FolderPlus, LayoutGrid, List, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { EmptyAreaContextMenu } from '@/components/drive/EmptyAreaContextMenu'
 import { FileContextMenu } from '@/components/drive/FileContextMenu'
@@ -16,11 +15,11 @@ import { FolderGrid, type FolderSizeScale } from '@/components/drive/FolderGrid'
 import { defaultFolderColor, defaultFolderIconUrl, folderColorOptions, folderIconOptions, normalizeFolderColor } from '@/components/drive/FolderVisual'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Input } from '@/components/ui/input'
-import { API_URL, apiFetch, formatBytes, formatDate } from '@/lib/api'
-import { getAccessToken } from '@/lib/auth'
+import { API_URL, apiBlob, apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { createLatestDriveRequest, driveFilesPath } from '@/lib/drive-listing'
 import { createPlyr, ensurePlyr } from '@/lib/plyr'
 import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
+import { createShareDialog } from '@/lib/share-dialog'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import type { FileItem, FolderItem } from '@/data/drive-data'
 import { useUpload } from '@/context/UploadContext'
@@ -30,6 +29,18 @@ type BackendFile = { id: string; name: string; mimeType: string; sizeBytes: stri
 type BackendFolder = { id: string; name: string; color: string; iconUrl?: string | null; parentId?: string | null; providerFolderId?: string | null; updatedAt: string }
 const emptyFiles: FileItem[] = []
 const emptyFolders: FolderItem[] = []
+const maxFileBatch = 100
+
+type FileActionTarget = { ids: string[]; name?: string }
+
+function saveDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+}
 
 function SortPicker({ label, choices, value, onChange }: {
   label: string; choices: string[]; value: string; onChange: (value: string) => void
@@ -101,32 +112,36 @@ function FolderAppearanceFields({ color, iconUrl, onColorChange, onIconChange }:
 }
 
 export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean }) {
-  const { stars, toggleStar } = useStarredFiles()
+  const { stars, loading: starsLoading, saving: starsSaving, error: starsError, reload: reloadStars, toggleStar } = useStarredFiles()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeFolderId = searchParams.get('folderId') || null
   const searchQuery = searchParams.get('q')?.trim() ?? ''
   const filesPath = useMemo(() => driveFilesPath(searchParams), [searchParams])
   const { data: listing = emptyFiles, error: filesError, pending: filesPending, reload: loadFiles } = useDriveListing(filesPath, fetchFiles, 'Failed to load files')
-  const files = useMemo(() => starredOnly ? listing.filter(file => file.id && stars.has(file.id)) : listing, [listing, starredOnly, stars])
+  const files = useMemo(() => starredOnly ? listing.filter(file => file.id && stars?.has(file.id)) : listing, [listing, starredOnly, stars])
   const { data: allFolders = emptyFolders, error: foldersError, reload: loadFolders } = useDriveListing('/folders?all=1', fetchFolders, 'Failed to load folders')
   const [uploadOpen, setUploadOpen] = useState(false)
   const [folderOpen, setFolderOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [folderRenameOpen, setFolderRenameOpen] = useState(false)
   const [folderDeleteOpen, setFolderDeleteOpen] = useState(false)
-  const [moveOpen, setMoveOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [moveTarget, setMoveTarget] = useState<FileActionTarget | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<FileActionTarget | null>(null)
   const [previewFile, setPreviewFile] = useState<FileItem | null>(null)
   const [previewRequest] = useState(createLatestDriveRequest)
   const [detailOpen, setDetailOpen] = useState(false)
-  const [shareOpen, setShareOpen] = useState(false)
-  const [shareUrl, setShareUrl] = useState('')
-  const [copiedShareLink, setCopiedShareLink] = useState(false)
+  const [share] = useState(() => createShareDialog({
+    createLink: async (id, signal) => (await apiFetch<{ url: string }>(`/files/${encodeURIComponent(id)}/share`, { method: 'POST', signal })).url,
+    createPublicLink: async (id, signal) => (await apiFetch<{ url?: string }>(`/files/${encodeURIComponent(id)}/public-permission`, { method: 'POST', signal })).url,
+    copyLink: (url) => navigator.clipboard.writeText(url),
+  }))
+  const sharing = useSyncExternalStore(share.subscribe, share.getSnapshot)
   const [previewUrl, setPreviewUrl] = useState('')
   const [previewError, setPreviewError] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
-  const [selectedFolderId, setSelectedFolderId] = useState('')
+  const [uploadFolderId, setUploadFolderId] = useState('')
+  const [moveFolderId, setMoveFolderId] = useState('')
   const [isUploadDragging, setIsUploadDragging] = useState(false)
   const [folderName, setFolderName] = useState('')
   const [folderColor, setFolderColor] = useState(defaultFolderColor)
@@ -143,8 +158,8 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   const [folderContextMenu, setFolderContextMenu] = useState<{ x: number; y: number; folder: FolderItem | null }>({ x: 0, y: 0, folder: null })
   const [emptyContextMenu, setEmptyContextMenu] = useState<{ x: number; y: number; open: boolean }>({ x: 0, y: 0, open: false })
   const [message, setMessage] = useState('')
-  const [gdrivePublicUrl, setGdrivePublicUrl] = useState('')
-  const [makingPublic, setMakingPublic] = useState(false)
+  const [dialogError, setDialogError] = useState('')
+  const [dialogPending, setDialogPending] = useState(false)
   const [loading, setLoading] = useState(false)
   const [syncingDrive, setSyncingDrive] = useState(false)
   const [fileViewMode, setFileViewMode] = useState<FileViewMode>(getStoredFileViewMode)
@@ -173,6 +188,11 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
 
   async function handleDropItem(fileId: string, targetFolderId: string) {
     const fileIds = selectedFileIds.has(fileId) ? Array.from(selectedFileIds) : [fileId]
+    if (loading) return
+    if (fileIds.length > maxFileBatch) {
+      setMessage(`Move up to ${maxFileBatch} files at a time.`)
+      return
+    }
     setLoading(true)
     setMessage('')
     try {
@@ -183,7 +203,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       })
       setMessage(`Successfully moved ${fileIds.length} item(s).`)
       void loadFiles()
-      setSelectedFileIds(new Set())
+      forgetSelection(fileIds)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Failed to move items')
     } finally {
@@ -195,27 +215,43 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
     setSelectedFileIds((selected) => selected.size ? new Set() : selected)
   }, [filesPath])
 
+  useLayoutEffect(() => {
+    setSelectedFileIds((selected) => {
+      if (!selected.size) return selected
+      const visible = new Set(files.map((file) => file.id))
+      if ([...selected].every((id) => visible.has(id))) return selected
+      return new Set([...selected].filter((id) => visible.has(id)))
+    })
+  }, [files])
+
+  const openMove = useCallback((target: FileActionTarget, folderId = '') => {
+    setDialogError('')
+    setMoveFolderId(folderId)
+    setMoveTarget(target)
+  }, [])
+
+  function openDelete(target: FileActionTarget) {
+    setDialogError('')
+    setDeleteTarget(target)
+  }
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') setContextMenu({ x: 0, y: 0, file: null })
-      if (event.key === 'Escape') setFolderContextMenu({ x: 0, y: 0, folder: null })
-      if (event.key === 'Escape') setEmptyContextMenu({ x: 0, y: 0, open: false })
-      if (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable=true]')) return
-      if (event.ctrlKey && event.key.toLowerCase() === 'x' && activeFolderForMenu) {
+      if (event.defaultPrevented || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return
+      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])')) return
+      if (event.key.toLowerCase() === 'x' && folderContextMenu.folder) {
         event.preventDefault()
-        cutSelectedFolder(activeFolderForMenu)
+        cutSelectedFolder(folderContextMenu.folder)
       }
-      if (event.ctrlKey && event.key.toLowerCase() === 'v' && cutFolder) {
+      if (event.key.toLowerCase() === 'v' && cutFolder && !document.querySelector('dialog[open]')) {
         event.preventDefault()
         pasteFolder().catch((error) => setMessage(error instanceof Error ? error.message : 'Failed to paste folder'))
       }
     }
 
     function onOpenMoveShortcut(e: Event) {
-      const file = (e as CustomEvent).detail as FileItem
-      setActiveFile(file)
-      setSelectedFolderId(file.folderId || '')
-      setMoveOpen(true)
+      const file = (e as CustomEvent<FileItem>).detail
+      if (file?.id) openMove({ ids: [file.id], name: file.name }, file.folderId ?? '')
     }
 
     window.addEventListener('keydown', onKey)
@@ -224,7 +260,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('9drive:open-move-modal', onOpenMoveShortcut)
     }
-  }, [activeFolderForMenu, cutFolder, activeFolderId])
+  }, [folderContextMenu.folder, cutFolder, activeFolderId, openMove])
 
   useEffect(() => {
     if (!previewFile?.mimeType?.startsWith('video/') || !previewVideoRef.current) return undefined
@@ -243,6 +279,20 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   }, [previewFile, previewUrl])
 
   useEffect(() => previewRequest.cancel, [previewRequest])
+  useLayoutEffect(() => share.close, [share, filesPath])
+
+  async function runDialogAction(action: () => Promise<void>, fallback: string) {
+    if (dialogPending) return
+    setDialogPending(true)
+    setDialogError('')
+    try {
+      await action()
+    } catch (error) {
+      setDialogError(error instanceof Error ? error.message : fallback)
+    } finally {
+      setDialogPending(false)
+    }
+  }
 
   async function createFolder(event: FormEvent) {
     event.preventDefault()
@@ -256,23 +306,23 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
 
   async function uploadFile(event: FormEvent) {
     event.preventDefault()
-    if (selectedFiles.length === 0) return
+    if (loading || selectedFiles.length === 0) return
     setLoading(true)
     setMessage('')
 
     const uploadingFiles = [...selectedFiles]
-    const targetFolderId = activeFolderId || selectedFolderId
+    const targetFolderId = activeFolderId || uploadFolderId || null
     const targetAccountId = selectedTargetAccountId || null
 
     setSelectedFiles([])
-    setSelectedFolderId('')
+    setUploadFolderId('')
     setSelectedTargetAccountId('')
     setUploadOpen(false)
 
     try {
       await uploadFiles(uploadingFiles, targetFolderId, targetAccountId)
-    } catch (err) {
-      console.error('Upload initiation failed:', err)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Failed to start upload')
     } finally {
       setLoading(false)
     }
@@ -351,6 +401,15 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
     setSelectedFileIds(new Set())
   }
 
+  function forgetSelection(ids: string[]) {
+    setSelectedFileIds((current) => {
+      if (!ids.some((id) => current.has(id))) return current
+      const next = new Set(current)
+      for (const id of ids) next.delete(id)
+      return next
+    })
+  }
+
   function changeFileViewMode(mode: FileViewMode) {
     setFileViewMode(mode)
     localStorage.setItem(fileViewStorageKey, mode)
@@ -414,42 +473,33 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   }
 
   async function downloadFile() {
-    if (!activeFile?.id) return
-    const response = await fetch(`${API_URL}/files/${activeFile.id}/download`, { headers: { Authorization: `Bearer ${getAccessToken()}` } })
-    if (!response.ok) throw new Error('Download failed')
-    const blob = await response.blob()
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = activeFile.name
-    link.click()
-    URL.revokeObjectURL(url)
+    const file = contextMenu.file
+    if (!file?.id) return
     setContextMenu({ x: 0, y: 0, file: null })
+    setMessage('')
+    try {
+      saveDownload(await apiBlob(`/files/${file.id}/download`), file.name)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Download failed')
+    }
   }
 
   async function downloadBatchAsZip() {
     const selectedIds = [...selectedFileIds]
-    if (selectedIds.length === 0) return
+    if (loading || selectedIds.length === 0) return
+    if (selectedIds.length > maxFileBatch) {
+      setMessage(`Download up to ${maxFileBatch} files in one ZIP.`)
+      return
+    }
     setLoading(true)
     setMessage('')
     try {
-      const response = await fetch(`${API_URL}/files/batch-download`, {
+      const blob = await apiBlob('/files/batch-download', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${getAccessToken()}`
-        },
-        body: JSON.stringify({ fileIds: selectedIds })
+        body: JSON.stringify({ fileIds: selectedIds }),
       })
-      if (!response.ok) throw new Error('Failed to download ZIP file')
-      const blob = await response.blob()
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = '9drive-download.zip'
-      link.click()
-      URL.revokeObjectURL(url)
-      clearSelection()
+      saveDownload(blob, '9drive-download.zip')
+      forgetSelection(selectedIds)
       setMessage('Batch download complete.')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Batch download failed')
@@ -462,47 +512,52 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   async function renameFile(event: FormEvent) {
     event.preventDefault()
     if (!activeFile?.id) return
-    await apiFetch(`/files/${activeFile.id}`, { method: 'PATCH', body: JSON.stringify({ name: renameValue }) })
-    setRenameOpen(false)
-    await loadFiles()
+    await runDialogAction(async () => {
+      await apiFetch(`/files/${activeFile.id}`, { method: 'PATCH', body: JSON.stringify({ name: renameValue }) })
+      setRenameOpen(false)
+      await loadFiles()
+    }, 'Failed to rename file')
   }
 
   async function moveFile(event: FormEvent) {
     event.preventDefault()
-    const selectedIds = [...selectedFileIds]
-    if (selectedIds.length > 0) await apiFetch('/files/batch', { method: 'PATCH', body: JSON.stringify({ fileIds: selectedIds, folderId: selectedFolderId || null }) })
-    else if (activeFile?.id) await apiFetch(`/files/${activeFile.id}`, { method: 'PATCH', body: JSON.stringify({ folderId: selectedFolderId || null }) })
-    else return
-    setMoveOpen(false)
-    setSelectedFolderId('')
-    clearSelection()
-    await loadFiles()
+    if (!moveTarget?.ids.length) return
+    await runDialogAction(async () => {
+      const fileIds = moveTarget.ids
+      if (fileIds.length > maxFileBatch) throw new Error(`Move up to ${maxFileBatch} files at a time.`)
+      await apiFetch('/files/batch', { method: 'PATCH', body: JSON.stringify({ fileIds, folderId: moveFolderId || null }) })
+      setMoveTarget(null)
+      forgetSelection(fileIds)
+      await loadFiles()
+    }, 'Failed to move files')
   }
 
   async function deleteFile() {
-    const selectedIds = [...selectedFileIds]
-    if (selectedIds.length > 0) await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds: selectedIds }) })
-    else if (activeFile?.id) await apiFetch(`/files/${activeFile.id}`, { method: 'DELETE' })
-    else return
-    setDeleteOpen(false)
-    clearSelection()
-    await loadFiles()
-    window.dispatchEvent(new Event('9drive:storage-changed'))
+    if (!deleteTarget?.ids.length) return
+    await runDialogAction(async () => {
+      const fileIds = deleteTarget.ids
+      if (fileIds.length > maxFileBatch) throw new Error(`Delete up to ${maxFileBatch} files at a time.`)
+      if (fileIds.length === 1) await apiFetch(`/files/${fileIds[0]}`, { method: 'DELETE' })
+      else await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds }) })
+      setDeleteTarget(null)
+      forgetSelection(fileIds)
+      await loadFiles()
+      window.dispatchEvent(new Event('9drive:storage-changed'))
+    }, 'Failed to delete files')
   }
 
-  async function shareFile() {
-    if (!activeFile?.id) return
-    const data = await apiFetch<{ url: string }>(`/files/${activeFile.id}/share`, { method: 'POST' })
-    setShareUrl(data.url)
-    setCopiedShareLink(false)
-    setGdrivePublicUrl('')
-    setMakingPublic(false)
-    setShareOpen(true)
+  function shareFile() {
+    const file = contextMenu.file
+    if (!file?.id) return
     setContextMenu({ x: 0, y: 0, file: null })
+    setMessage('')
+    void share.open({ id: file.id, name: file.name, accountProvider: file.accountProvider })
   }
 
   function copyShareLinkDirect() {
-    if (activeFile) void copyFileLink(activeFile)
+    const file = contextMenu.file
+    setContextMenu({ x: 0, y: 0, file: null })
+    if (file) void copyFileLink(file)
   }
 
   async function copyFileLink(file: FileItem) {
@@ -523,7 +578,6 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       setMessage('Failed to copy link: ' + (err.message || err))
       setTimeout(() => setMessage(''), 2500)
     }
-    setContextMenu({ x: 0, y: 0, file: null })
   }
 
   async function inviteToFile() {
@@ -572,33 +626,31 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
     }
   }
 
-  async function copyShareLink() {
-    await navigator.clipboard.writeText(shareUrl)
-    setCopiedShareLink(true)
-    window.setTimeout(() => setCopiedShareLink(false), 1600)
-  }
-
   async function renameFolder(event: FormEvent) {
     event.preventDefault()
     if (!activeFolderForMenu?.id) return
-    await apiFetch(`/folders/${activeFolderForMenu.id}`, { method: 'PATCH', body: JSON.stringify({ name: folderRenameValue, color: folderRenameColor, iconUrl: folderRenameIconUrl }) })
-    setFolderRenameOpen(false)
-    await Promise.all([loadFolders(), loadFiles()])
+    await runDialogAction(async () => {
+      await apiFetch(`/folders/${activeFolderForMenu.id}`, { method: 'PATCH', body: JSON.stringify({ name: folderRenameValue, color: folderRenameColor, iconUrl: folderRenameIconUrl }) })
+      setFolderRenameOpen(false)
+      await Promise.all([loadFolders(), loadFiles()])
+    }, 'Failed to rename folder')
   }
 
   async function deleteFolder() {
     if (!activeFolderForMenu?.id) return
-    await apiFetch(`/folders/${activeFolderForMenu.id}`, { method: 'DELETE' })
-    setFolderDeleteOpen(false)
-    await Promise.all([loadFolders(), loadFiles()])
-    window.dispatchEvent(new Event('9drive:storage-changed'))
+    await runDialogAction(async () => {
+      await apiFetch(`/folders/${activeFolderForMenu.id}`, { method: 'DELETE' })
+      setFolderDeleteOpen(false)
+      await Promise.all([loadFolders(), loadFiles()])
+      window.dispatchEvent(new Event('9drive:storage-changed'))
+    }, 'Failed to delete folder')
   }
 
   function cutSelectedFolder(folder: FolderItem | null) {
     if (!folder?.id) return
     setCutFolder(folder)
     setFolderContextMenu({ x: 0, y: 0, folder: null })
-    setMessage(`Folder "${folder.name}" ready to move. Open target folder and press Ctrl+V.`)
+    setMessage(`Folder "${folder.name}" ready to move. Open the target folder and press Ctrl+V (⌘V on Mac).`)
   }
 
   async function pasteFolder() {
@@ -660,13 +712,15 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   const activeFolder = folderBreadcrumbs.at(-1)
   const allVisibleSelected = files.length > 0 && files.every((file) => file.id && selectedFileIds.has(file.id))
   const activePreviewKind = getPreviewKind(previewFile?.mimeType)
+  const starStatus = starsSaving ? 'Saving star…' : starsLoading ? 'Loading stars…' : !stars ? 'Stars unavailable' : undefined
+  const dialogAlert = dialogError ? <p role="alert" className="text-sm text-danger">{dialogError}</p> : null
   const fileCollection = {
     files: sortedFiles, selectedFileIds, onToggleFile: toggleFileSelection,
     onFileContextMenu: openContext, onOpen: openPreview,
   }
   const driveTools = (
     <span className="folio-drive-tools">
-      {connectedAccounts.some(account => account.provider === 'google_drive') && <Button variant="ghost" size="icon" title="Sync Google Drive" aria-label="Sync Google Drive" disabled={syncingDrive} onClick={syncGoogleDrive}>
+      {!starredOnly && connectedAccounts.some(account => account.provider === 'google_drive') && <Button variant="ghost" size="icon" title="Sync Google Drive" aria-label="Sync Google Drive" disabled={syncingDrive} onClick={syncGoogleDrive}>
         <RefreshCw className={syncingDrive ? 'animate-spin' : undefined} />
       </Button>}
       <label className="folio-picker" title="Folder and file size">
@@ -682,7 +736,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   return (
     <>
       <div onContextMenu={starredOnly ? undefined : openEmptyContextMenu} className="min-h-[620px] w-full min-w-0">
-      {activeFolderId && (
+      {!starredOnly && activeFolderId && (
         <nav className="folio-path" aria-label="Folder path">
           <button onClick={closeFolder}><ArrowLeft size={15} />My drive</button>
           {folderBreadcrumbs.slice(0, -1).map((folder) => (
@@ -690,14 +744,23 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           ))}
         </nav>
       )}
-      <PageHeader title={starredOnly ? 'Starred' : activeFolder?.name ?? (searchQuery ? 'Search results' : 'My drive')} description={starredOnly ? 'Files starred on this device.' : undefined} actions={!starredOnly &&
+      <PageHeader title={starredOnly ? 'Starred' : activeFolder?.name ?? (searchQuery ? 'Search results' : 'My drive')} description={starredOnly ? 'Starred files in your 9Drive account.' : undefined} actions={!starredOnly &&
         <>
           <Button variant="outline" className="folio-new max-[760px]:h-[37px]" aria-label="New folder" onClick={() => setFolderOpen(true)}><FolderPlus size={18} /><span>New folder</span></Button>
-          <Button className="max-[760px]:h-[37px]" onClick={() => setUploadOpen(true)}><Upload size={18} />Upload</Button>
+          <Button className="max-[760px]:h-[37px]" disabled={loading} onClick={() => setUploadOpen(true)}><Upload size={18} />Upload</Button>
         </>
       } />
-      {message ? <p className="mt-3 rounded-xl bg-blue-50 p-3 text-sm text-blue-700">{message}</p> : null}
-      {filesError || foldersError ? <p role="alert" className="mt-3 rounded-xl bg-blue-50 p-3 text-sm text-blue-700">{filesError || foldersError}</p> : null}
+      {message ? <p role="status" className="mt-3 rounded-xl bg-inset p-3 text-sm text-ink">{message}</p> : null}
+      {filesError && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-inset px-3 py-2">
+        <p role="alert" className="text-sm text-danger">{filesError}</p>
+        <Button size="sm" variant="outline" onClick={loadFiles}>Retry files</Button>
+      </div>}
+      {!starredOnly && foldersError && <p role="alert" className="mt-3 rounded-xl bg-inset p-3 text-sm text-danger">{foldersError}</p>}
+      {starsError && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-inset px-3 py-2">
+        <p role="alert" className="text-sm text-danger">{starsError}</p>
+        <Button size="sm" variant="outline" onClick={reloadStars}>Retry stars</Button>
+      </div>}
+      {starsSaving && <p role="status" className="mt-3 text-sm text-dim">Saving star…</p>}
       {folders.length > 0 && (
         <section>
           <div className="folio-section">
@@ -726,44 +789,62 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           <label><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisibleFiles} />Select all</label>
           {selectedFileIds.size > 0 && <>
             <span>{selectedFileIds.size} selected</span>
-            <Button size="sm" variant="outline" onClick={downloadBatchAsZip}><Download size={16} />ZIP</Button>
-            <Button size="sm" variant="outline" onClick={() => setMoveOpen(true)}><FolderInput size={16} />Move</Button>
-            <Button size="sm" variant="danger" onClick={() => setDeleteOpen(true)}><Trash2 size={16} />Delete</Button>
+            <Button size="sm" variant="outline" disabled={loading} onClick={downloadBatchAsZip}><Download size={16} />ZIP</Button>
+            <Button size="sm" variant="outline" onClick={() => openMove({ ids: [...selectedFileIds] })}><FolderInput size={16} />Move</Button>
+            <Button size="sm" variant="danger" onClick={() => openDelete({ ids: [...selectedFileIds] })}><Trash2 size={16} />Delete</Button>
             <Button size="sm" variant="ghost" onClick={clearSelection}>Clear</Button>
           </>}
         </div>
       )}
-      {cutFolder ? <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-700"><ClipboardPaste className="mr-2 inline h-4 w-4" />Cut folder: {cutFolder.name}. Press Ctrl+V or right-click empty area to paste here.</p> : null}
+      {cutFolder ? <p className="mt-3 rounded-xl bg-inset p-3 text-sm font-semibold text-ink"><ClipboardPaste className="mr-2 inline h-4 w-4" />Cut folder: {cutFolder.name}. Press Ctrl+V (⌘V on Mac) or right-click an empty area to paste here.</p> : null}
       {files.length === 0 ? (
-        <Card className="mt-4 p-8 text-center">
-          {filesPending ? <p role="status" className="text-sm text-slate-500">Loading files…</p> : <p className="text-sm text-slate-500">{starredOnly ? 'Open a file menu in My drive to star it here.' : searchQuery ? `No files found for "${searchQuery}".` : activeFolder ? 'No files in this folder yet.' : 'Upload a file to get started. You can connect storage in Settings.'}</p>}
-        </Card>
+        filesPending || (starredOnly && !stars && starsLoading) ? <p role="status" className="mt-4 text-sm text-dim">{starredOnly ? 'Loading starred files…' : 'Loading files…'}</p>
+        : filesError || (starredOnly && starsError) ? null
+        : <p className="mt-4 text-sm text-dim">{starredOnly && !stars ? 'Stars are unavailable.' : searchQuery ? `No ${starredOnly ? 'starred ' : ''}files found for "${searchQuery}".` : starredOnly ? 'Open a file menu in My drive to add a star.' : activeFolder ? 'No files in this folder yet.' : 'Upload a file to get started. You can connect storage in Settings.'}</p>
       ) : fileViewMode === 'grid' ? (
         <FileGrid {...fileCollection} sizeScale={folderSizeScale} />
       ) : (
         <FileTable {...fileCollection} onCopy={copyFileLink} />
       )}
       </div>
-      <EmptyAreaContextMenu x={emptyContextMenu.x} y={emptyContextMenu.y} open={emptyContextMenu.open} canPasteFolder={Boolean(cutFolder)} onClose={() => setEmptyContextMenu({ x: 0, y: 0, open: false })} onUpload={() => { setUploadOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onCreateFolder={() => { setFolderOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onPasteFolder={() => { pasteFolder().catch((error) => setMessage(error instanceof Error ? error.message : 'Failed to paste folder')); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} />
-      <FileContextMenu starred={!!contextMenu.file?.id && stars.has(contextMenu.file.id)} onToggleStar={() => {
-        const id = contextMenu.file?.id
-        if (!id) return
-        try {
-          toggleStar(id)
-          if (starredOnly) clearSelection()
-        } catch { setMessage('Unable to save stars in this browser.') }
-        setContextMenu({ x: 0, y: 0, file: null })
-      }} x={contextMenu.x} y={contextMenu.y} file={contextMenu.file} onClose={() => setContextMenu({ x: 0, y: 0, file: null })} onView={viewFile} onDownload={downloadFile} onRename={() => { setRenameValue(activeFile?.name ?? ''); setRenameOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }} onMove={() => { setMoveOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }} onDetails={() => { setDetailOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }} onShare={shareFile} onCopyLink={copyShareLinkDirect} onInvite={inviteToFile} onDelete={() => { setDeleteOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }} />
-      <FolderContextMenu x={folderContextMenu.x} y={folderContextMenu.y} folder={folderContextMenu.folder} onClose={() => setFolderContextMenu({ x: 0, y: 0, folder: null })} onCut={() => cutSelectedFolder(activeFolderForMenu)} onRename={() => { setFolderRenameValue(activeFolderForMenu?.name ?? ''); setFolderRenameColor(normalizeFolderColor(activeFolderForMenu?.color)); setFolderRenameIconUrl(activeFolderForMenu?.iconUrl ?? defaultFolderIconUrl); setFolderRenameOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} onInvite={inviteToFolder} onCopyLink={copyFolderLink} onDelete={() => { setFolderDeleteOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} />
+      <EmptyAreaContextMenu x={emptyContextMenu.x} y={emptyContextMenu.y} open={emptyContextMenu.open} canPasteFolder={Boolean(cutFolder)} onClose={() => setEmptyContextMenu({ x: 0, y: 0, open: false })} onUpload={() => { if (!loading) setUploadOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onCreateFolder={() => { setFolderOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onPasteFolder={() => { pasteFolder().catch((error) => setMessage(error instanceof Error ? error.message : 'Failed to paste folder')); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} />
+      <FileContextMenu
+        x={contextMenu.x} y={contextMenu.y} file={contextMenu.file}
+        starred={!!contextMenu.file?.id && !!stars?.has(contextMenu.file.id)} starStatus={starStatus}
+        onClose={() => setContextMenu({ x: 0, y: 0, file: null })}
+        onToggleStar={() => {
+          const id = contextMenu.file?.id
+          if (!id) return
+          setContextMenu({ x: 0, y: 0, file: null })
+          void toggleStar(id)
+        }}
+        onView={viewFile} onDownload={downloadFile}
+        onRename={() => { setDialogError(''); setRenameValue(activeFile?.name ?? ''); setRenameOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }}
+        onMove={() => {
+          const file = contextMenu.file
+          if (file?.id) openMove({ ids: [file.id], name: file.name }, file.folderId ?? '')
+          setContextMenu({ x: 0, y: 0, file: null })
+        }}
+        onDetails={() => { setDetailOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }}
+        onShare={shareFile} onCopyLink={copyShareLinkDirect} onInvite={inviteToFile}
+        onDelete={() => {
+          const file = contextMenu.file
+          if (file?.id) openDelete({ ids: [file.id], name: file.name })
+          setContextMenu({ x: 0, y: 0, file: null })
+        }}
+      />
+      <FolderContextMenu x={folderContextMenu.x} y={folderContextMenu.y} folder={folderContextMenu.folder} onClose={() => setFolderContextMenu({ x: 0, y: 0, folder: null })} onCut={() => cutSelectedFolder(activeFolderForMenu)} onRename={() => { setDialogError(''); setFolderRenameValue(activeFolderForMenu?.name ?? ''); setFolderRenameColor(normalizeFolderColor(activeFolderForMenu?.color)); setFolderRenameIconUrl(activeFolderForMenu?.iconUrl ?? defaultFolderIconUrl); setFolderRenameOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} onInvite={inviteToFolder} onCopyLink={copyFolderLink} onDelete={() => { setDialogError(''); setFolderDeleteOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} />
       <FileDetailsDrawer open={detailOpen} file={activeFile} onClose={() => setDetailOpen(false)} />
 
-      <Dialog open={uploadOpen} title="Upload File" description="Upload to your connected storage." onClose={() => setUploadOpen(false)}>
+      <Dialog open={uploadOpen} title="Upload files" description="Upload to your connected storage." onClose={() => setUploadOpen(false)}>
         <form onSubmit={uploadFile} className="grid gap-4">
-           <label onDragEnter={handleUploadDrag} onDragOver={handleUploadDrag} onDragLeave={handleUploadDrag} onDrop={handleUploadDrag} className={isUploadDragging ? 'grid cursor-pointer gap-3 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50 p-4 text-center transition sm:p-6' : 'grid cursor-pointer gap-3 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-4 text-center transition hover:border-blue-300 hover:bg-blue-50/50 sm:p-6'}>
-            <Upload className={isUploadDragging ? 'mx-auto h-8 w-8 text-blue-600' : 'mx-auto h-8 w-8 text-slate-500'} />
-            <span className="text-sm font-extrabold text-slate-950">Drop file here or click to browse</span>
-            <span className="text-xs text-slate-500">Metadata is sent before the file so upload can stream directly to Google Drive.</span>
-            <Input type="file" className="sr-only" multiple onChange={(event) => selectUploadFiles(event.target.files)} required={selectedFiles.length === 0} />
+          <label onDragEnter={handleUploadDrag} onDragOver={handleUploadDrag} onDragLeave={handleUploadDrag} onDrop={handleUploadDrag} className={`grid cursor-pointer gap-3 rounded-2xl border-2 border-dashed p-4 text-center transition focus-within:outline-2 focus-within:outline-focus sm:p-6 ${isUploadDragging ? 'border-accent bg-selected' : 'border-edge bg-inset hover:border-accent'}`}>
+            <Upload className="mx-auto h-8 w-8 text-dim" />
+            <span className="text-sm font-semibold">Drop files here or browse</span>
+            <Input type="file" className="sr-only" multiple onChange={(event) => {
+              selectUploadFiles(event.currentTarget.files)
+              event.currentTarget.value = ''
+            }} />
           </label>
           <label className="grid gap-2 text-sm font-semibold">
             Target Storage Account
@@ -780,7 +861,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
               ))}
             </select>
           </label>
-          {activeFolder ? <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">Uploading to: <b>{activeFolder.name}</b></p> : <label className="grid gap-2 text-sm font-semibold">Virtual Folder<select className="h-11 rounded-xl border border-slate-200 px-3 text-sm bg-white" value={selectedFolderId} onChange={(event) => setSelectedFolderId(event.target.value)}><option value="">No folder</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>}
+          {activeFolderId ? <p className="rounded-xl bg-inset p-3 text-sm text-dim">Uploading to: <b>{activeFolder?.name ?? 'Current folder'}</b></p> : <label className="grid gap-2 text-sm font-semibold">Virtual Folder<select className="h-11 rounded-xl border border-slate-200 px-3 text-sm bg-white" value={uploadFolderId} onChange={(event) => setUploadFolderId(event.target.value)}><option value="">No folder</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>}
           {selectedFiles.length > 0 ? <div className="grid max-h-56 gap-2 overflow-y-auto rounded-xl bg-slate-50 p-3 text-sm text-slate-600"><div className="flex items-center justify-between gap-3"><span className="font-bold text-slate-950">{selectedFiles.length} selected</span><span className="shrink-0">{formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0))}</span></div>{selectedFiles.map((file, index) => <div key={`${file.name}-${file.size}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-white px-3 py-2"><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span><span className="shrink-0 text-xs text-slate-500">{formatBytes(file.size)}</span><button type="button" className="shrink-0 text-slate-500 hover:text-red-600" onClick={() => removeUploadFile(index)} aria-label={`Remove ${file.name}`}><X className="h-4 w-4" /></button></div>)}</div> : null}
           <div className="grid gap-3 sm:flex sm:justify-end"><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button><Button disabled={loading || selectedFiles.length === 0}>{loading ? 'Uploading...' : `Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}</Button></div>
         </form>
@@ -792,60 +873,68 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           <div className="grid gap-3 pt-2 sm:flex sm:justify-end"><Button type="button" variant="outline" onClick={() => setFolderOpen(false)}>Cancel</Button><Button>Create Folder</Button></div>
         </form>
       </Dialog>
-      <Dialog open={renameOpen} title="Rename File" description={activeFile?.name ?? ''} onClose={() => setRenameOpen(false)}><form onSubmit={renameFile} className="grid gap-4"><Input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} required /><div className="flex justify-end gap-3"><Button type="button" variant="outline" onClick={() => setRenameOpen(false)}>Cancel</Button><Button>Rename</Button></div></form></Dialog>
-      <Dialog open={moveOpen} title="Move to Folder" description={selectedFileIds.size > 0 ? `Move ${selectedFileIds.size} files` : activeFile?.name ?? ''} onClose={() => setMoveOpen(false)}><form onSubmit={moveFile} className="grid gap-4"><select className="h-11 rounded-xl border border-slate-200 px-3 text-sm" value={selectedFolderId} onChange={(event) => setSelectedFolderId(event.target.value)}><option value="">No folder</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select><div className="flex justify-end gap-3"><Button type="button" variant="outline" onClick={() => setMoveOpen(false)}>Cancel</Button><Button>Move</Button></div></form></Dialog>
-      <Dialog open={deleteOpen} title={selectedFileIds.size > 0 ? 'Delete Files' : 'Delete File'} description={selectedFileIds.size > 0 ? `Delete ${selectedFileIds.size} files from your drive?` : `Delete ${activeFile?.name ?? 'file'} from your drive?`} onClose={() => setDeleteOpen(false)}><div className="flex justify-end gap-3"><Button variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button><Button variant="danger" onClick={deleteFile}>Delete</Button></div></Dialog>
-      <Dialog open={shareOpen} title="Share Link" description={activeFile?.name ?? ''} onClose={() => setShareOpen(false)}>
+      <Dialog open={renameOpen} title="Rename file" description={activeFile?.name} onClose={() => { if (!dialogPending) setRenameOpen(false) }}>
+        <form onSubmit={renameFile} className="grid gap-4">
+          <label className="grid gap-2 text-sm font-semibold">File name<Input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} required maxLength={255} /></label>
+          {dialogAlert}
+          <div className="flex justify-end gap-3"><Button type="button" variant="outline" disabled={dialogPending} onClick={() => setRenameOpen(false)}>Cancel</Button><Button disabled={dialogPending}>Rename</Button></div>
+        </form>
+      </Dialog>
+      <Dialog open={!!moveTarget} title="Move to folder" description={moveTarget?.name ?? `Move ${moveTarget?.ids.length ?? 0} selected files.`} onClose={() => { if (!dialogPending) setMoveTarget(null) }}>
+        <form onSubmit={moveFile} className="grid gap-4">
+          <label className="grid gap-2 text-sm font-semibold">Destination<select className="h-11 rounded-xl border border-edge bg-surface px-3 text-sm" value={moveFolderId} onChange={(event) => setMoveFolderId(event.target.value)}><option value="">My drive (no folder)</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
+          {foldersError && <p role="alert" className="text-sm text-danger">{foldersError}</p>}
+          {dialogAlert}
+          <div className="flex justify-end gap-3"><Button type="button" variant="outline" disabled={dialogPending} onClick={() => setMoveTarget(null)}>Cancel</Button><Button disabled={dialogPending}>Move</Button></div>
+        </form>
+      </Dialog>
+      <Dialog open={!!deleteTarget} title={deleteTarget?.ids.length === 1 ? 'Move file to Trash' : 'Move files to Trash'} description={`Move ${deleteTarget?.name ?? (deleteTarget?.ids.length === 1 ? 'the selected file' : `${deleteTarget?.ids.length ?? 0} selected files`)} to Trash? You can restore them from Trash.`} onClose={() => { if (!dialogPending) setDeleteTarget(null) }}>
         <div className="grid gap-4">
-          <div>
-            <label className="text-xs font-bold text-slate-500 block mb-1">9Drive Public Share Link (No GDrive login required)</label>
-            <Input value={shareUrl} readOnly />
-          </div>
+          {dialogAlert}
+          <div className="flex justify-end gap-3"><Button variant="outline" disabled={dialogPending} onClick={() => setDeleteTarget(null)}>Cancel</Button><Button variant="danger" disabled={dialogPending} onClick={deleteFile}>Move to Trash</Button></div>
+        </div>
+      </Dialog>
+      <Dialog open={!!sharing} title="Share link" description={sharing?.file.name} onClose={() => { if (!sharing?.makingPublic) share.close() }}>
+        <div className="grid gap-4">
+          {sharing?.pending && <p role="status" className="text-sm text-dim">Creating share link…</p>}
+          {sharing?.url && <label>
+            <span className="text-xs font-bold text-slate-500 block mb-1">9Drive Public Share Link (No GDrive login required)</span>
+            <Input value={sharing.url} readOnly />
+          </label>}
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => setShareOpen(false)}>Close</Button>
-            <Button onClick={copyShareLink}>{copiedShareLink ? <CheckCircle className="h-4 w-4" /> : null}{copiedShareLink ? 'Copied!' : 'Copy Link'}</Button>
+            <Button variant="outline" disabled={sharing?.makingPublic} onClick={share.close}>Close</Button>
+            {sharing?.url && <Button onClick={() => void share.copy(sharing)}>{sharing.copied ? <CheckCircle className="h-4 w-4" /> : null}{sharing.copied ? 'Copied!' : 'Copy Link'}</Button>}
           </div>
-          {copiedShareLink ? <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">Share link copied to clipboard.</p> : null}
+          {sharing?.copied && <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">Share link copied to clipboard.</p>}
+          {sharing?.error && <p role="alert" className="text-sm text-danger">{sharing.error}</p>}
 
-          {activeFile?.accountProvider === 'google_drive' && (
+          {sharing?.url && sharing.file.accountProvider === providerLabel('google_drive') && (
             <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid gap-3">
               <div>
                 <label className="text-xs font-bold text-slate-500 block mb-1">Google Drive Direct Link (Public Access)</label>
-                <p className="text-xs text-slate-500 mb-2">Configure this file to be publicly accessible on Google Drive so external tools can edit/download it.</p>
+                <p className="text-xs text-slate-500 mb-2">Allow anyone with this Google Drive link to view the file.</p>
               </div>
-              {gdrivePublicUrl ? (
+              {sharing.publicUrl ? (
                 <div className="grid gap-2">
-                  <Input value={gdrivePublicUrl} readOnly />
-                  <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">Google Drive public link generated and copied to clipboard!</p>
+                  <Input value={sharing.publicUrl} aria-label="Google Drive direct link" readOnly />
+                  <p className="rounded-xl bg-inset p-3 text-sm text-ink">Google Drive public link generated.</p>
                 </div>
               ) : (
                 <Button
                   variant="outline"
-                  disabled={makingPublic}
-                  onClick={async () => {
-                    if (!activeFile?.id) return
-                    setMakingPublic(true)
-                    try {
-                      const res = await apiFetch<{ url: string }>('/files/' + activeFile.id + '/public-permission', { method: 'POST' })
-                      setGdrivePublicUrl(res.url)
-                      await navigator.clipboard.writeText(res.url)
-                    } catch (err: any) {
-                      alert('Failed to update Google Drive permission: ' + (err.message || err))
-                    } finally {
-                      setMakingPublic(false)
-                    }
-                  }}
+                  disabled={sharing.makingPublic}
+                  onClick={() => void share.makePublic(sharing)}
                   className="w-full text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100 dark:text-blue-400 dark:bg-blue-950/30 dark:border-blue-900/50"
                 >
-                  {makingPublic ? 'Making Public...' : 'Make Public (View Only) & Copy GDrive Link'}
+                  {sharing.makingPublic ? 'Making Public...' : 'Make Public (View Only) & Copy GDrive Link'}
                 </Button>
               )}
             </div>
           )}
         </div>
       </Dialog>
-      <Dialog open={folderRenameOpen} title="Rename Folder" description={activeFolderForMenu?.name ?? ''} onClose={() => setFolderRenameOpen(false)}><form onSubmit={renameFolder} className="grid gap-4"><Input value={folderRenameValue} onChange={(event) => setFolderRenameValue(event.target.value)} required /><FolderAppearanceFields color={folderRenameColor} iconUrl={folderRenameIconUrl} onColorChange={setFolderRenameColor} onIconChange={setFolderRenameIconUrl} /><div className="flex justify-end gap-3"><Button type="button" variant="outline" onClick={() => setFolderRenameOpen(false)}>Cancel</Button><Button>Rename</Button></div></form></Dialog>
-      <Dialog open={folderDeleteOpen} title="Delete Folder" description={`Delete folder ${activeFolderForMenu?.name ?? ''} and its subfolders? Files inside move to Trash, where you can restore them.`} onClose={() => setFolderDeleteOpen(false)}><div className="flex justify-end gap-3"><Button variant="outline" onClick={() => setFolderDeleteOpen(false)}>Cancel</Button><Button variant="danger" onClick={deleteFolder}>Delete</Button></div></Dialog>
+      <Dialog open={folderRenameOpen} title="Rename Folder" description={activeFolderForMenu?.name ?? ''} onClose={() => { if (!dialogPending) setFolderRenameOpen(false) }}><form onSubmit={renameFolder} className="grid gap-4"><label className="grid gap-2 text-sm font-semibold">Folder name<Input value={folderRenameValue} onChange={(event) => setFolderRenameValue(event.target.value)} required /></label><FolderAppearanceFields color={folderRenameColor} iconUrl={folderRenameIconUrl} onColorChange={setFolderRenameColor} onIconChange={setFolderRenameIconUrl} />{dialogAlert}<div className="flex justify-end gap-3"><Button type="button" variant="outline" disabled={dialogPending} onClick={() => setFolderRenameOpen(false)}>Cancel</Button><Button disabled={dialogPending}>Rename</Button></div></form></Dialog>
+      <Dialog open={folderDeleteOpen} title="Delete Folder" description={`Delete folder ${activeFolderForMenu?.name ?? ''} and its subfolders? Files inside move to Trash, where you can restore them.`} onClose={() => { if (!dialogPending) setFolderDeleteOpen(false) }}><div className="grid gap-4">{dialogAlert}<div className="flex justify-end gap-3"><Button variant="outline" disabled={dialogPending} onClick={() => setFolderDeleteOpen(false)}>Cancel</Button><Button variant="danger" disabled={dialogPending} onClick={deleteFolder}>Delete</Button></div></div></Dialog>
       <Dialog open={inviteOpen} title="Invite Member" description={`Share ${inviteTargetType === 'file' ? (activeFile?.name ?? 'file') : (activeFolderForMenu?.name ?? 'folder')} with a team member.`} onClose={() => setInviteOpen(false)}>
         <form onSubmit={sendInvite} className="grid gap-4">
           <label className="grid gap-2 text-sm font-semibold">Email Address<Input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="member@example.com" required /></label>

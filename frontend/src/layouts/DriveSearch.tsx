@@ -1,4 +1,4 @@
-import type { FormEvent, Ref } from 'react'
+import { useRef, type FormEvent, type Ref } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Search, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -17,7 +17,13 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
   const [params] = useSearchParams()
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  const filterToggleRef = useRef<HTMLButtonElement>(null)
   const filtered = filterKeys.some((key) => params.has(key))
+
+  function cancelFilters() {
+    filterToggleRef.current?.focus()
+    onOpenChange(false)
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -46,7 +52,7 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
       <Search size={18} strokeWidth={1.7} />
       <input name="q" type="search" defaultValue={params.get('q') ?? ''} placeholder="Search drive" aria-label="Search drive" aria-keyshortcuts="/" />
       <button type="submit" hidden>Search</button>
-      <button type="button" className="folio-filter-toggle" data-filtered={filtered} aria-label="Search filters" aria-expanded={open} onClick={() => onOpenChange(!open)}>
+      <button ref={filterToggleRef} type="button" className="folio-filter-toggle" data-filtered={filtered} aria-label="Search filters" aria-expanded={open} onClick={() => onOpenChange(!open)}>
         <SlidersHorizontal size={16} />
       </button>
       <kbd>/</kbd>
@@ -79,7 +85,7 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
             <label>End date<input type="date" name="endDate" defaultValue={params.get('endDate')?.split('T')[0]} /></label>
           </div>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" size="sm" type="button" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button variant="outline" size="sm" type="button" onClick={cancelFilters}>Cancel</Button>
             <Button size="sm" type="submit">Apply filters</Button>
           </div>
         </div>

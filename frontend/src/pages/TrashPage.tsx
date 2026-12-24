@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
-import { RotateCcw, Trash2, ShieldAlert, FileText, CheckCircle2 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { RotateCcw, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
-import { apiFetch, formatBytes } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { apiFetch, formatBytes, formatDate } from '@/lib/api'
+import { runTrashBatch } from '@/lib/trash-batch'
+import { useDriveListing } from '@/lib/use-drive-listing'
+import { ResourceLabel, ResourceNotice, ResourceState } from './folio-resource-ui'
 
 type TrashFile = {
   id: string
@@ -11,220 +14,153 @@ type TrashFile = {
   mimeType: string
   sizeBytes: string
   provider: string
-  deletedAt: string
-  connectedAccount: {
-    email: string
-    provider: string
-  }
+  deletedAt: string | null
+  connectedAccount: { email: string } | null
+}
+
+type Operation = 'restore' | 'permanent'
+type Failure = { fileId: string }
+type Notice = { text: string; error: boolean }
+
+function loadTrash(path: string, signal: AbortSignal) {
+  return apiFetch<{ files: TrashFile[] }>(path, { signal, cache: 'no-store' }).then(({ files }) => files)
+}
+
+function providerLabel(provider: string) {
+  return provider === 'google_drive' ? 'Google Drive' : provider === 's3' ? 'S3' : 'Storage'
 }
 
 export function TrashPage() {
-  const [files, setFiles] = useState<TrashFile[]>([])
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [loading, setLoading] = useState(false)
-  const [message, setMessage] = useState('')
-  const [messageType, setMessageType] = useState<'success' | 'error' | ''>('')
+  const listing = useDriveListing('/files/trash', loadTrash, 'Could not load Trash.')
+  const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  const [removed, setRemoved] = useState<{ from: TrashFile[] | undefined; ids: Set<string> }>()
+  const [operation, setOperation] = useState<Operation | null>(null)
+  const [toDelete, setToDelete] = useState<TrashFile[]>([])
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const selectAllRef = useRef<HTMLInputElement>(null)
+  const listHeadingRef = useRef<HTMLHeadingElement>(null)
 
-  async function loadTrash() {
-    setLoading(true)
-    try {
-      const data = await apiFetch<{ files: TrashFile[] }>('/files/trash')
-      setFiles(data.files)
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to load trash')
-      setMessageType('error')
-    } finally {
-      setLoading(false)
-    }
+  const files = listing.data?.filter(({ id }) => !removed || removed.from !== listing.data || !removed.ids.has(id)) ?? []
+  const selectedFiles = files.filter(({ id }) => selection.has(id))
+  const allSelected = files.length > 0 && selectedFiles.length === files.length
+
+  useLayoutEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedFiles.length > 0 && !allSelected
+  }, [selectedFiles.length, allSelected, files.length])
+
+  function toggle(id: string) {
+    setSelection((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
   }
 
-  useEffect(() => {
-    loadTrash().catch(() => undefined)
-  }, [])
+  async function run(action: Operation, items: TrashFile[]) {
+    if (operation || items.length === 0) return
+    setOperation(action)
+    setNotice(null)
+    const result = await runTrashBatch(items.map(({ id }) => id), (ids) => {
+      const body = JSON.stringify({ fileIds: ids })
+      return action === 'restore'
+        ? apiFetch<{ restoredIds: string[]; failed: Failure[] }>('/files/batch/restore', { method: 'POST', body })
+        : apiFetch<{ deleted: number; failed: Failure[] }>('/files/batch/permanent', { method: 'DELETE', body })
+    })
 
-  function toggleSelect(id: string) {
-    const next = new Set(selectedIds)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    setSelectedIds(next)
-  }
-
-  function toggleSelectAll() {
-    if (selectedIds.size === files.length) {
-      setSelectedIds(new Set())
-    } else {
-      setSelectedIds(new Set(files.map((f) => f.id)))
-    }
-  }
-
-  async function handleRestore(ids: string[]) {
-    if (ids.length === 0) return
-    setLoading(true)
-    setMessage('')
-    try {
-      const result = await apiFetch<{ restoredIds: string[]; failed: unknown[] }>('/files/batch/restore', {
-        method: 'POST',
-        body: JSON.stringify({ fileIds: ids })
-      })
-      const restoredIds = new Set(result.restoredIds)
-      setFiles((prev) => prev.filter((f) => !restoredIds.has(f.id)))
-      setSelectedIds((prev) => {
-        const next = new Set(prev)
-        restoredIds.forEach((id) => next.delete(id))
+    if (result.removedIds.length > 0) {
+      setRemoved((previous) => ({
+        from: listing.data,
+        ids: new Set([...(previous && previous.from === listing.data ? previous.ids : []), ...result.removedIds]),
+      }))
+      setSelection((previous) => {
+        const next = new Set(previous)
+        for (const id of result.removedIds) next.delete(id)
         return next
       })
-      setMessage(result.failed.length > 0
-        ? `Restored ${restoredIds.size} file(s). ${result.failed.length} could not be restored.`
-        : `Successfully restored ${restoredIds.size} file(s).`)
-      setMessageType(result.failed.length > 0 ? 'error' : 'success')
-      window.dispatchEvent(new Event('9drive:storage-changed'))
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to restore files')
-      setMessageType('error')
-    } finally {
-      setLoading(false)
     }
+
+    const verb = action === 'restore' ? 'Restored' : 'Permanently deleted'
+    const error = result.failed > 0 || result.unconfirmed > 0
+    const parts = [result.succeeded ? `${verb} ${result.succeeded} ${result.succeeded === 1 ? 'file' : 'files'}.` : 'No changes confirmed.']
+    if (result.failed) parts.push(`${result.failed} failed. Check the storage account before trying again.`)
+    if (result.unconfirmed) parts.push(`${result.unconfirmed} could not be confirmed. Check what remains in Trash before trying again.`)
+    setNotice({ text: parts.join(' '), error })
+    if (result.succeeded || result.unconfirmed) window.dispatchEvent(new Event('9drive:storage-changed'))
+    await listing.reload()
+    setOperation(null)
+    setToDelete([])
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) listHeadingRef.current?.focus()
+    })
   }
 
-  async function handlePermanentDelete(ids: string[]) {
-    if (ids.length === 0) return
-    if (!confirm(`Are you sure you want to permanently delete ${ids.length} file(s)? This action cannot be undone.`)) return
-    setLoading(true)
-    setMessage('')
-    try {
-      await apiFetch('/files/batch/permanent', {
-        method: 'DELETE',
-        body: JSON.stringify({ fileIds: ids })
-      })
-      setFiles((prev) => prev.filter((f) => !ids.includes(f.id)))
-      setSelectedIds((prev) => {
-        const next = new Set(prev)
-        ids.forEach((id) => next.delete(id))
-        return next
-      })
-      setMessage(`Permanently deleted ${ids.length} file(s).`)
-      setMessageType('success')
-      window.dispatchEvent(new Event('9drive:storage-changed'))
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to permanently delete files')
-      setMessageType('error')
-    } finally {
-      setLoading(false)
-    }
-  }
-
+  const closeDelete = () => { if (!operation) setToDelete([]) }
   return (
     <>
-      <PageHeader
-        title="Recycle Bin"
-        description="Manage deleted files. Restore them to active folders or delete them permanently."
-        actions={
-          selectedIds.size > 0 ? (
-            <>
-              <Button variant="outline" onClick={() => handleRestore(Array.from(selectedIds))} disabled={loading}>
-                <RotateCcw className="h-4 w-4" /> Restore Selected ({selectedIds.size})
-              </Button>
-              <Button variant="danger" onClick={() => handlePermanentDelete(Array.from(selectedIds))} disabled={loading}>
-                <Trash2 className="h-4 w-4" /> Delete Selected ({selectedIds.size})
-              </Button>
-            </>
-          ) : null
-        }
-      />
+      <PageHeader title="Trash" description="Restore deleted files to My drive or permanently remove them from storage."
+        actions={selectedFiles.length > 0 ? <>
+          <Button type="button" onClick={() => void run('restore', selectedFiles)} disabled={!!operation}>
+            <RotateCcw aria-hidden="true" />Restore ({selectedFiles.length})
+          </Button>
+          <Button type="button" variant="danger" onClick={() => setToDelete(selectedFiles)} disabled={!!operation}>
+            <Trash2 aria-hidden="true" />Delete permanently
+          </Button>
+        </> : undefined} />
 
-      {message ? (
-        <p
-          className={`mt-5 rounded-xl p-3 text-sm flex items-center gap-2 ${
-            messageType === 'success' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-          }`}
-        >
-          {messageType === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />}
-          {message}
-        </p>
-      ) : null}
+      {operation === 'restore' && <p role="status" className="mb-2 text-dim">Restoring files…</p>}
+      {notice && <ResourceNotice error={notice.error}>{notice.text}</ResourceNotice>}
 
-      <Card className="mt-8 overflow-hidden">
-        {files.length === 0 ? (
-          <div className="flex flex-col items-center justify-center p-12 text-center">
-            <Trash2 className="h-12 w-12 text-slate-400 mb-3" />
-            <p className="text-base font-bold">Trash is empty</p>
-            <p className="text-sm text-slate-500 mt-1">Deleted files will appear here.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 text-sm font-semibold text-slate-500">
-                  <th className="p-4 w-12">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.size === files.length && files.length > 0}
-                      onChange={toggleSelectAll}
-                      className="rounded border-slate-300"
-                    />
-                  </th>
-                  <th className="p-4">Name</th>
-                  <th className="p-4">Account</th>
-                  <th className="p-4">Size</th>
-                  <th className="p-4">Deleted At</th>
-                  <th className="p-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {files.map((file) => (
-                  <tr key={file.id} className="border-b border-slate-100 hover:bg-slate-50/50 transition">
-                    <td className="p-4">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(file.id)}
-                        onChange={() => toggleSelect(file.id)}
-                        className="rounded border-slate-300"
-                      />
-                    </td>
-                    <td className="p-4">
-                      <div className="flex items-center gap-3">
-                        <FileText className="h-5 w-5 text-slate-400 shrink-0" />
-                        <span className="font-medium truncate max-w-xs sm:max-w-md block" title={file.name}>
-                          {file.name}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="p-4 text-sm text-slate-500">
-                      {file.connectedAccount.email} ({file.provider})
-                    </td>
-                    <td className="p-4 text-sm font-semibold">{formatBytes(file.sizeBytes)}</td>
-                    <td className="p-4 text-sm text-slate-500">
-                      {new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(file.deletedAt))}
-                    </td>
-                    <td className="p-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleRestore([file.id])}
-                          disabled={loading}
-                          title="Restore"
-                        >
-                          <RotateCcw className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => handlePermanentDelete([file.id])}
-                          disabled={loading}
-                          title="Delete Permanently"
-                        >
-                          <Trash2 className="h-4 w-4 text-red-500" />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <section className="folio-resource-section" aria-labelledby="trash-files-heading">
+        <div className="folio-resource-heading">
+          <h2 id="trash-files-heading" ref={listHeadingRef} tabIndex={-1}>Deleted files</h2>
+          {files.length > 0 && <label className="folio-trash-control">
+            <input ref={selectAllRef} type="checkbox" checked={allSelected} disabled={!!operation} onChange={() => {
+              setSelection(new Set(allSelected ? [] : files.map(({ id }) => id)))
+            }} />Select all ({files.length})
+            {selectedFiles.length > 0 && <span className="folio-resource-chip">{selectedFiles.length} selected</span>}
+          </label>}
+        </div>
+        <div className="folio-resource-list" aria-busy={!!operation}>
+          {listing.pending ? <ResourceState icon={Trash2} title="Loading Trash…" pending /> : listing.error && !listing.data
+            ? <ResourceState icon={Trash2} title="Could not load Trash" error onRetry={() => void listing.reload()} />
+            : <>
+              {listing.error && <ResourceNotice error>Could not refresh Trash. <button type="button" className="underline" onClick={() => void listing.reload()}>Try again</button></ResourceNotice>}
+              {files.length === 0 ? <ResourceState icon={Trash2} title="Trash is empty" description="Deleted files will appear here." />
+                : <ul>{files.map((file) => <li key={file.id} className={`folio-resource-row folio-trash-row${selection.has(file.id) ? ' is-selected' : ''}`}>
+                  <div>
+                    <label className="folio-trash-control min-w-7 justify-center">
+                      <input type="checkbox" aria-label={`Select ${file.name}`} checked={selection.has(file.id)} disabled={!!operation} onChange={() => toggle(file.id)} />
+                    </label>
+                    <ResourceLabel name={file.name} mimeType={file.mimeType}>
+                      {formatBytes(file.sizeBytes)}{file.deletedAt && <> · Deleted <time dateTime={file.deletedAt}>{formatDate(file.deletedAt)}</time></>}
+                    </ResourceLabel>
+                  </div>
+                  <p className="folio-resource-meta">{providerLabel(file.provider)}{file.connectedAccount?.email && <> · {file.connectedAccount.email}</>}</p>
+                  <div className="folio-resource-actions">
+                    <Button type="button" variant="ghost" size="sm" aria-label={`Restore ${file.name}`} onClick={() => void run('restore', [file])} disabled={!!operation}>
+                      <RotateCcw size={16} aria-hidden="true" />Restore
+                    </Button>
+                    <Button type="button" variant="danger" size="icon" aria-label={`Permanently delete ${file.name}`} title="Delete permanently" onClick={() => setToDelete([file])} disabled={!!operation}>
+                      <Trash2 size={16} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </li>)}</ul>}
+            </>}
+        </div>
+      </section>
+
+      {toDelete.length > 0 && <Dialog open title={toDelete.length === 1 ? 'Permanently delete this file?' : `Permanently delete ${toDelete.length} files?`}
+        description="This removes the selected files from their storage accounts. This cannot be undone." onClose={closeDelete}>
+        {toDelete.length === 1 && <p className="break-words font-semibold">{toDelete[0].name}</p>}
+        {operation === 'permanent' && <p role="status" className="text-dim">Deleting files…</p>}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" onClick={closeDelete} disabled={!!operation}>Cancel</Button>
+          <Button type="button" variant="danger" disabled={!!operation} onClick={() => void run('permanent', toDelete)}>
+            <Trash2 size={16} aria-hidden="true" />Delete permanently
+          </Button>
+        </div>
+      </Dialog>}
     </>
   )
 }

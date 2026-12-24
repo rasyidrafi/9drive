@@ -59,7 +59,7 @@ export function FileCover({ file }: { file: CoverFile }) {
   const mime = file.mimeType ?? ''
   const extension = file.name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() ?? 'FILE'
   const { Icon, ink, paper } = coverStyle(mime, extension)
-  const canPreview = /^image\/(jpeg|png|webp|gif)$/i.test(mime)
+  const canPreview = /^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden" style={{ backgroundColor: paper, color: ink }}>
       <svg className="size-full" viewBox="0 0 300 185" preserveAspectRatio="xMidYMid slice" fill="none">
@@ -72,6 +72,7 @@ export function FileCover({ file }: { file: CoverFile }) {
         <text x={26} y={142} fontFamily="Georgia, serif" fontSize={extension.length > 5 ? 20 : 32} fill="currentColor">{extension}</text>
       </svg>
       {canPreview && file.id && <Thumbnail key={file.id} id={file.id} />}
+      {mime.startsWith('video/') && <span className="absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>}
     </span>
   )
 }

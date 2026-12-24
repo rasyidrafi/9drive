@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { CheckCircle, ChevronDown, CircleAlert, Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useUpload, type UploadProgressFile } from '@/context/UploadContext'
+import { useUpload, type UploadProgressState } from '@/context/UploadContext'
 import { formatBytes } from '@/lib/api'
 
-function ProgressBar({ item }: { item: Pick<UploadProgressFile, 'percent' | 'status'> }) {
+function ProgressBar({ item }: { item: Pick<UploadProgressState, 'percent' | 'status'> }) {
   const failed = item.status === 'error' || item.status === 'partial'
   return (
     <div className="h-1.5 overflow-hidden rounded-full bg-[var(--line)]">
@@ -14,7 +14,7 @@ function ProgressBar({ item }: { item: Pick<UploadProgressFile, 'percent' | 'sta
 }
 
 export function UploadStatus() {
-  const { uploadProgress: progress, setUploadProgress, retryFailedUpload } = useUpload()
+  const { uploadProgress: progress, dismissUploadProgress, retryFailedUpload } = useUpload()
   const [collapsed, setCollapsed] = useState(false)
   if (!progress.open) return null
   const titles = {
@@ -27,7 +27,7 @@ export function UploadStatus() {
       <div className="flex items-center gap-1 p-3">
         <strong role="status" className="mr-auto flex items-center gap-2"><Icon size={18} />{titles[progress.status]}</strong>
         <Button variant="ghost" size="icon" aria-label="Toggle upload details" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><ChevronDown className={collapsed ? 'rotate-180' : ''} /></Button>
-        <Button variant="ghost" size="icon" aria-label="Close upload status" onClick={() => setUploadProgress((current) => ({ ...current, open: false }))}><X /></Button>
+        <Button variant="ghost" size="icon" aria-label="Close upload status" onClick={dismissUploadProgress}><X /></Button>
       </div>
       {!collapsed && (
         <div className="grid gap-3 border-t border-[var(--line)] p-4">
@@ -38,7 +38,7 @@ export function UploadStatus() {
               <div className="flex justify-between gap-3"><strong className="truncate" title={file.name}>{file.name}</strong>{file.percent}%</div>
               <div className="flex items-center gap-2 text-xs text-[var(--dim)]">
                 <span className="mr-auto">{formatBytes(file.size)}</span>
-                {file.status === 'error' && <Button size="sm" onClick={() => retryFailedUpload(file.name)}>Retry</Button>}
+                {file.status === 'error' && <Button size="sm" onClick={() => retryFailedUpload(index)}>Retry</Button>}
                 {file.status === 'error' ? 'Failed' : file.status === 'done' ? 'Done' : file.percent >= 99 ? 'Processing' : 'Uploading'}
               </div>
               <ProgressBar item={file} />

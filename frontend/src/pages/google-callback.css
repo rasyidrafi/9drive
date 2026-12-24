@@ -1,0 +1,50 @@
+.google-callback {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.google-callback-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--inset);
+  color: var(--accent);
+}
+
+.google-callback-icon[data-failed='true'] {
+  color: var(--danger);
+}
+
+.google-callback-message h2 {
+  font-weight: 600;
+}
+
+.google-callback-message p {
+  margin-top: 4px;
+  color: var(--dim);
+}
+
+.google-callback-link {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding-inline: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-paper);
+  font-weight: 600;
+}
+
+.google-callback-link:hover {
+  background: var(--inset);
+}

@@ -1,30 +1,54 @@
-import { useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle, XCircle } from 'lucide-react'
-import { Card } from '@/components/ui/card'
+import { useEffect, useRef } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { AlertCircle, ArrowLeft, CircleCheck } from 'lucide-react'
+import { AuthFrame } from '@/components/auth/AuthFrame'
+import { Button } from '@/components/ui/button'
+import './google-callback.css'
 
 export function GoogleConnectedPage() {
-  const [params] = useSearchParams()
+  const { key, search } = useLocation()
   const navigate = useNavigate()
-  const status = params.get('status') ?? 'success'
+  const status = new URLSearchParams(search).get('status') === 'success' ? 'success' : 'error'
   const ok = status === 'success'
+  const opener = window.opener as Window | null
+  const isPopup = !!opener && !opener.closed
+  const posted = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    window.opener?.postMessage({ type: 'GOOGLE_CONNECTED', status }, window.location.origin)
+    if (isPopup && posted.current !== key) {
+      posted.current = key
+      opener?.postMessage({ type: 'GOOGLE_CONNECTED', status }, window.location.origin)
+    }
+
+    if (!ok) return
     const timer = window.setTimeout(() => {
-      if (window.opener) window.close()
-      else navigate('/settings')
-    }, 800)
+      if (isPopup) window.close()
+      else navigate('/settings', { replace: true })
+    }, 1600)
     return () => window.clearTimeout(timer)
-  }, [navigate, status])
+  }, [isPopup, key, navigate, ok, opener, status])
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 p-5">
-      <Card className="w-full max-w-sm p-6 text-center">
-        {ok ? <CheckCircle className="mx-auto h-10 w-10 text-emerald-500" /> : <XCircle className="mx-auto h-10 w-10 text-red-500" />}
-        <h1 className="mt-4 text-xl font-extrabold">{ok ? 'Google Drive Connected' : 'Connection Failed'}</h1>
-        <p className="mt-2 text-sm text-slate-500">{ok ? 'This window will close automatically.' : 'Close this window and try again.'}</p>
-      </Card>
-    </main>
+    <AuthFrame title="Google Drive connection">
+      <div className="google-callback">
+        <div className="google-callback-icon" data-failed={!ok}>
+          {ok ? <CircleCheck size={21} aria-hidden="true" /> : <AlertCircle size={21} aria-hidden="true" />}
+        </div>
+        <div className="google-callback-message" role={ok ? 'status' : 'alert'}>
+          <h2>{ok ? 'Google Drive connected' : 'Couldn’t connect Google Drive'}</h2>
+          <p>{ok
+            ? isPopup ? 'This window will close automatically.' : 'Returning to settings…'
+            : isPopup ? 'Close this window and try connecting your account again.' : 'Return to settings to try connecting your account again.'}</p>
+        </div>
+        {isPopup ? (
+          <Button variant="outline" type="button" className="justify-self-start" onClick={() => {
+            window.close()
+            if (!window.closed) navigate('/settings', { replace: true })
+          }}>Close window</Button>
+        ) : (
+          <Link to="/settings" replace className="google-callback-link"><ArrowLeft size={16} aria-hidden="true" />Back to settings</Link>
+        )}
+      </div>
+    </AuthFrame>
   )
 }

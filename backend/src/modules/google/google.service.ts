@@ -171,11 +171,16 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
       continue
     }
 
-    const needsUpdate = existing.name !== driveFile.name || existing.mimeType !== driveFile.mimeType || existing.sizeBytes !== driveFile.sizeBytes || existing.status !== 'active' || existing.deletedAt !== null || existing.folderId !== dbFolderId
+    const mediaChanged = existing.mimeType !== driveFile.mimeType || existing.sizeBytes !== driveFile.sizeBytes
+    const needsUpdate = existing.name !== driveFile.name || mediaChanged || existing.status !== 'active' || existing.deletedAt !== null || existing.folderId !== dbFolderId
     if (needsUpdate) {
       await prisma.file.update({
         where: { id: existing.id },
-        data: { name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, status: 'active', deletedAt: null, folderId: dbFolderId },
+        data: {
+          name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes,
+          status: 'active', deletedAt: null, folderId: dbFolderId,
+          ...(mediaChanged ? { mediaIndexedAt: null, capturedAt: null, galleryAt: existing.createdAt } : {}),
+        },
       })
       updated += 1
     }

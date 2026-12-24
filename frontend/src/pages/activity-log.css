@@ -1,0 +1,79 @@
+.activity-log-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}
+
+.activity-log-heading h2 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+.activity-log-status:not(:empty) {
+  margin-top: 12px;
+}
+
+.activity-log-state {
+  padding-block: 22px;
+}
+
+.activity-log-day + .activity-log-day {
+  margin-top: 23px;
+}
+
+.activity-log-day h3 {
+  padding-block: 15px 4px;
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.activity-log-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 12px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.activity-log-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--accent);
+}
+
+.activity-log-icon[data-destructive='true'] {
+  color: var(--danger);
+}
+
+.activity-log-time {
+  align-self: center;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 540px) {
+  .activity-log-heading h2 {
+    font-size: 16px;
+  }
+
+  .activity-log-entry {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .activity-log-time {
+    grid-column: 2;
+  }
+}

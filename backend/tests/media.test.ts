@@ -76,3 +76,25 @@ test('authenticated thumbnails use bounded raster decoders and both providers', 
   assert.equal(requests.filter(result => result.status === 'fulfilled').length, 4)
   assert.ok(requests.some(result => result.status === 'rejected' && result.reason.status === 429))
 })
+
+test('a provider ignoring ranges cannot force a full video download', async t => {
+  const encryptedKey = encryptText('test-only')
+  Reflect.set(prisma.file, 'findFirstOrThrow', async () => ({
+    id: 'large', userId: 'owner', provider: 's3', providerFileId: 'large.mp4', mimeType: 'video/mp4',
+    sizeBytes: 2n * 1024n ** 3n, connectedAccountId: 'account',
+  }))
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encryptedKey, secretAccessKeyEncrypted: encryptedKey, region: 'us-east-1', bucket: 'fixture',
+  }))
+  const ranges: string[] = []
+  let chunks = 0
+  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+    ranges.push(command.input.Range)
+    return { Body: { transformToWebStream: async function* () {
+      for (let i = 0; i < 40; i++) { chunks++; yield Buffer.alloc(128 * 1024) }
+    } } }
+  })
+  await assert.rejects(get('/large/thumbnail'), { status: 415 })
+  assert.deepEqual(ranges, ['bytes=0-524287', 'bytes=2146959360-2147483647'])
+  assert.ok(chunks <= 9, `read ${chunks} chunks`)
+})

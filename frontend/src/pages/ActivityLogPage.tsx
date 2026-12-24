@@ -1,208 +1,115 @@
 import { useEffect, useState } from 'react'
-import {
-  History,
-  Clock,
-  Plus,
-  Trash2,
-  RefreshCw,
-  Folder,
-  FileText,
-  Download,
-  AlertTriangle,
-  Move
-} from 'lucide-react'
-import { Card } from '@/components/ui/card'
+import { AlertCircle, Download, FilePenLine, FolderPlus, History, Move, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
-import { apiFetch, formatDate } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { activityDetails, groupActivity, type AuditLog } from '@/lib/activity-log'
+import { apiFetch, formatBytes } from '@/lib/api'
+import './activity-log.css'
 
-type AuditLog = {
-  id: string
-  action: string
-  entityType: string
-  entityId: string | null
-  metadata: string | any | null
-  createdAt: string
+const actions = {
+  CREATE_FOLDER: { label: 'Created a folder', icon: FolderPlus },
+  UPDATE_FOLDER: { label: 'Updated a folder', icon: FilePenLine },
+  DELETE_FOLDER: { label: 'Deleted a folder', icon: Trash2, destructive: true },
+  MOVE_FILES: { label: 'Moved files', icon: Move },
+  TRASH_FILE: { label: 'Moved a file to trash', icon: Trash2 },
+  RESTORE_FILE: { label: 'Restored a file', icon: RotateCcw },
+  PERMANENT_DELETE_FILE: { label: 'Permanently deleted a file', icon: Trash2, destructive: true },
+  UPDATE_FILE: { label: 'Updated a file', icon: FilePenLine },
+  UPLOAD_FILE: { label: 'Uploaded a file', icon: Upload },
+  DOWNLOAD_FILE: { label: 'Downloaded a file', icon: Download },
+} satisfies Record<string, { label: string; icon: typeof History; destructive?: boolean }>
+
+function describeAction(log: AuditLog): { label: string; icon: typeof History; destructive?: boolean } {
+  if (Object.hasOwn(actions, log.action)) return actions[log.action as keyof typeof actions]
+  return {
+    label: log.entityType === 'folder' ? 'Folder activity' : log.entityType === 'file' ? 'File activity' : 'Drive activity',
+    icon: History,
+  }
 }
 
-export function ActivityLogPage() {
-  const [logs, setLogs] = useState<AuditLog[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+const shortTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const countFormat = new Intl.NumberFormat()
 
-  async function loadLogs() {
-    setLoading(true)
-    setError('')
-    try {
-      const data = await apiFetch<{ logs: AuditLog[] }>('/audit-logs')
-      setLogs(data.logs)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load activity logs')
-    } finally {
-      setLoading(false)
-    }
-  }
+export function ActivityLogPage() {
+  const [logs, setLogs] = useState<AuditLog[] | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [loadVersion, setLoadVersion] = useState(0)
 
   useEffect(() => {
-    loadLogs().catch(() => undefined)
-  }, [])
+    const controller = new AbortController()
+    apiFetch<{ logs: AuditLog[] }>('/audit-logs', { signal: controller.signal, cache: 'no-store' })
+      .then(({ logs }) => { if (!controller.signal.aborted) setLogs(logs) })
+      .catch(() => { if (!controller.signal.aborted) setError(true) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [loadVersion])
 
-  function getActionBadge(action: string) {
-    const act = action.toUpperCase()
-    if (act.includes('CREATE') || act.includes('UPLOAD')) {
-      return {
-        bg: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20',
-        icon: Plus,
-        label: action.replace(/_/g, ' ')
-      }
-    }
-    if (act.includes('DELETE') || act.includes('PERMANENT') || act.includes('TRASH')) {
-      return {
-        bg: 'bg-rose-500/10 text-rose-600 border-rose-500/20',
-        icon: Trash2,
-        label: action.replace(/_/g, ' ')
-      }
-    }
-    if (act.includes('RESTORE') || act.includes('SYNC')) {
-      return {
-        bg: 'bg-amber-500/10 text-amber-600 border-amber-500/20',
-        icon: RefreshCw,
-        label: action.replace(/_/g, ' ')
-      }
-    }
-    if (act.includes('MOVE')) {
-      return {
-        bg: 'bg-indigo-500/10 text-indigo-600 border-indigo-500/20',
-        icon: Move,
-        label: action.replace(/_/g, ' ')
-      }
-    }
-    if (act.includes('DOWNLOAD')) {
-      return {
-        bg: 'bg-blue-500/10 text-blue-600 border-blue-500/20',
-        icon: Download,
-        label: action.replace(/_/g, ' ')
-      }
-    }
-    return {
-      bg: 'bg-slate-500/10 text-slate-600 border-slate-500/20',
-      icon: History,
-      label: action.replace(/_/g, ' ')
-    }
-  }
-
-  function renderMetadata(metadata: any) {
-    if (!metadata) return null
-    let parsed = metadata
-    if (typeof metadata === 'string') {
-      try {
-        parsed = JSON.parse(metadata)
-      } catch {
-        return <span className="text-slate-500">{metadata}</span>
-      }
-    }
-
-    if (typeof parsed !== 'object') {
-      return <span className="text-slate-500">{String(parsed)}</span>
-    }
-
-    // Special metadata keys rendering
-    const parts: string[] = []
-    if (parsed.name) parts.push(`Name: ${parsed.name}`)
-    if (parsed.fileName) parts.push(`File: ${parsed.fileName}`)
-    if (parsed.folderName) parts.push(`Folder: ${parsed.folderName}`)
-    if (parsed.count !== undefined) parts.push(`Count: ${parsed.count}`)
-    if (parsed.sizeBytes !== undefined) {
-      const bytes = Number(parsed.sizeBytes)
-      parts.push(`Size: ${formatBytes(bytes)}`)
-    }
-
-    if (parts.length > 0) {
-      return <span className="text-xs text-slate-500 font-medium">{parts.join(' | ')}</span>
-    }
-
-    return <span className="text-xs text-slate-500 font-mono">{JSON.stringify(parsed)}</span>
-  }
-
-  function formatBytes(bytes: number) {
-    if (bytes === 0) return '0 B'
-    const k = 1024
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+  function refresh() {
+    setError(false)
+    setLoading(true)
+    setLoadVersion((version) => version + 1)
   }
 
   return (
     <>
       <PageHeader
-        title="Activity Log"
-        description="View audit trails and file activities in your 9Drive workspace."
+        title="Activity log"
+        description="See the latest actions recorded for files and folders in your drive."
+        actions={<Button type="button" variant="outline" onClick={refresh} disabled={loading}><RefreshCw aria-hidden="true" />Refresh</Button>}
       />
 
-      {error && (
-        <div className="mt-6 flex items-center gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-red-700">
-          <AlertTriangle className="h-5 w-5 shrink-0" />
-          <p className="text-sm font-semibold">{error}</p>
-        </div>
-      )}
-
-      <Card className="mt-8 overflow-hidden border border-slate-200 bg-white shadow-xl shadow-slate-900/5">
-        <div className="border-b border-slate-100 bg-slate-50/50 px-6 py-4">
-          <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <History className="h-5 w-5 text-slate-500" />
-            Recent Activity Trail
-          </h2>
+      <section className="activity-log" aria-labelledby="activity-log-title">
+        <div className="activity-log-heading">
+          <h2 id="activity-log-title">Recent activity</h2>
+          <p className="text-xs text-dim">Up to 100 events</p>
         </div>
 
-        <div className="divide-y divide-slate-100">
-          {loading ? (
-            <div className="flex flex-col items-center justify-center py-12 text-slate-500">
-              <RefreshCw className="h-8 w-8 animate-spin text-blue-600 mb-2" />
-              <p className="text-sm">Loading activity logs...</p>
-            </div>
-          ) : logs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-              <History className="h-12 w-12 stroke-[1.5] mb-3 text-slate-300" />
-              <p className="font-semibold text-slate-600">No activity yet</p>
-              <p className="text-sm text-slate-400 mt-1">Actions you perform on your folders and files will appear here.</p>
-            </div>
-          ) : (
-            logs.map((log) => {
-              const badge = getActionBadge(log.action)
-              const EntityIcon = log.entityType === 'folder' ? Folder : FileText
+        <p className="activity-log-status text-sm text-dim" role="status">{loading ? (logs ? 'Refreshing activity…' : 'Loading activity…') : ''}</p>
+        {error && (
+          <div className="activity-log-state flex items-start gap-2 text-danger" role="alert">
+            <AlertCircle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
+            <p>{logs?.length ? 'Could not refresh activity. Showing the previously loaded events.' : 'Could not load activity. Select Refresh to try again.'}</p>
+          </div>
+        )}
+        {logs?.length === 0 && !error && (
+          <div className="activity-log-state grid justify-items-center gap-2 text-center">
+            <span className="activity-log-icon mb-1"><History size={19} aria-hidden="true" /></span>
+            <p className="font-semibold">No activity yet</p>
+            <p className="text-sm text-dim">Recorded file and folder actions will appear here.</p>
+          </div>
+        )}
 
-              return (
-                <div key={log.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 hover:bg-slate-50 transition-colors">
-                  <div className="flex items-start gap-4">
-                    <div className={cn("flex h-9 w-9 items-center justify-center rounded-xl border font-bold shrink-0", badge.bg)}>
-                      <badge.icon className="h-4 w-4" />
+        {logs && groupActivity(logs).map(({ label, entries }) => (
+          <div className="activity-log-day" key={label}>
+            <h3>{label}</h3>
+            <ol>
+              {entries.map((log) => {
+                const { label, icon: Icon, destructive } = describeAction(log)
+                const { name, count, sizeBytes } = activityDetails(log.metadata)
+                const time = new Date(log.createdAt)
+                return (
+                  <li className="activity-log-entry" key={log.id}>
+                    <span className="activity-log-icon" data-destructive={destructive || undefined}><Icon size={17} aria-hidden="true" /></span>
+                    <div className="min-w-0 wrap-anywhere">
+                      <p className="font-semibold">{label}</p>
+                      {name && <p className="text-dim">{name}</p>}
+                      {(count !== undefined || sizeBytes !== undefined) && (
+                        <p className="text-xs text-dim">
+                          {count !== undefined && `${countFormat.format(count)} ${count === 1 ? 'item' : 'items'}`}
+                          {count !== undefined && sizeBytes !== undefined && ' · '}
+                          {sizeBytes !== undefined && formatBytes(sizeBytes)}
+                        </p>
+                      )}
                     </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-slate-900 uppercase tracking-wider text-[11px] px-2 py-0.5 rounded-full border border-slate-200 bg-slate-50">
-                          {badge.label}
-                        </span>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                          <EntityIcon className="h-3.5 w-3.5" />
-                          <span>{log.entityType}</span>
-                        </div>
-                      </div>
-                      <div className="mt-2 flex flex-col gap-0.5">
-                        {renderMetadata(log.metadata)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs text-slate-400 self-end sm:self-center">
-                    <Clock className="h-3.5 w-3.5" />
-                    <span>{formatDate(log.createdAt)}</span>
-                  </div>
-                </div>
-              )
-            })
-          )}
-        </div>
-      </Card>
+                    {!Number.isNaN(time.getTime()) && <time className="activity-log-time" dateTime={log.createdAt}>{shortTime.format(time)}</time>}
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        ))}
+      </section>
     </>
   )
 }

@@ -1,0 +1,137 @@
+.folio-public-view {
+  min-height: 100dvh;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.folio-public-masthead {
+  border-bottom: 1px solid var(--line);
+}
+
+.folio-public-masthead > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 76px;
+}
+
+.folio-public-brand,
+.folio-public-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folio-public-brand {
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -.05em;
+}
+
+.folio-public-caption {
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.folio-public-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding-inline: 15px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-paper);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.folio-public-action:hover { background: var(--inset); }
+.folio-public-action.is-primary { border-color: var(--primary); background: var(--primary); color: white; }
+.folio-public-action.is-primary:hover { background: var(--primary-hover); }
+
+.folio-public-panel,
+.folio-public-embed {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  background: var(--surface);
+}
+
+.folio-public-panel {
+  height: clamp(320px, 68dvh, 1040px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-paper);
+}
+
+.folio-public-embed {
+  height: 100dvh;
+  min-width: 0;
+  overflow: auto;
+  padding: 0;
+}
+
+.folio-public-embed > .folio-resource-state { margin: auto; }
+.folio-public-empty { border-top: 1px solid var(--line); }
+
+.folio-public-media {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+  background: #101813;
+}
+
+.folio-public-media :is(img, video),
+.folio-public-document {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  object-fit: contain;
+}
+
+.folio-public-document { background: var(--surface); }
+
+.folio-public-loading {
+  position: absolute;
+  inset: 12px auto auto 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--dim);
+  pointer-events: none;
+}
+
+.folio-public-fallback {
+  display: grid;
+  align-content: safe center;
+  justify-items: center;
+  overflow: auto;
+  padding: 16px;
+  text-align: center;
+}
+
+.folio-public-fallback .folio-resource-state {
+  max-width: 42ch;
+  padding-block: 8px 18px;
+}
+
+/* Small video and document embeds must not inherit the main site's 320px minimum. */
+body:has(.folio-public-view.is-embed) { min-width: 0; }
+
+@media (max-width: 760px) {
+  .folio-public-masthead > div { min-height: 60px; }
+  .folio-public-brand { font-size: 22px; }
+  .folio-public-brand > svg { width: 31px; }
+  .folio-public-action { padding-inline: 12px; font-size: 13px; }
+  .folio-public-panel { height: clamp(285px, 61dvh, 680px); }
+}

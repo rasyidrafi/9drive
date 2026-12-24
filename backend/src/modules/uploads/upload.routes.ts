@@ -1,3 +1,7 @@
+import { commitGoogleSession } from './google-session.js'
+import type { UploadSession } from '@prisma/client'
+import { receiveS3Session } from './s3-session.js'
+import { uploadCaptureFields, uploadMimeType } from './upload-media.js'
 import Busboy from 'busboy'
 import type { NextFunction, Response } from 'express'
 import { Router } from 'express'
@@ -229,16 +233,18 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           return
         }
 
+        const mimeType = uploadMimeType(meta.mimeType, fileBuffer)
+        const captureFields = await uploadCaptureFields(mimeType, fileBuffer)
         let providerFileId = ''
         let uploadedName = fileName
-        let uploadedMimeType = meta.mimeType
+        let uploadedMimeType = mimeType
         if (account.provider === 's3') {
           const config = await getS3ConfigForAccount(account.id, req.user!.id)
           const provisionalFile = await prisma.file.create({
-            data: { userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 's3', providerFileId: 'pending', name: fileName, mimeType: meta.mimeType, sizeBytes: meta.sizeBytes, status: 'uploading' },
+            data: { ...captureFields, userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 's3', providerFileId: 'pending', name: fileName, mimeType, sizeBytes: meta.sizeBytes, status: 'uploading' },
           })
           providerFileId = buildS3ObjectKey(config, req.user!.id, provisionalFile.id, fileName)
-          await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), meta.mimeType)
+          await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), mimeType)
           if (config.quotaBytes === null) s3AccountsToSync.add(account.id)
           else syncS3Quota(account.id).catch(() => undefined)
           await prisma.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active' } })
@@ -257,16 +263,16 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           }
           const uploaded = await drive.files.create({
             requestBody: { name: fileName, parents: [targetParentId] },
-            media: { mimeType: meta.mimeType, body: Readable.from(fileBuffer) },
+            media: { mimeType, body: Readable.from(fileBuffer) },
             fields: 'id,name,mimeType,size',
           })
           providerFileId = uploaded.data.id ?? ''
           uploadedName = uploaded.data.name ?? fileName
-          uploadedMimeType = uploaded.data.mimeType ?? meta.mimeType
+          uploadedMimeType = uploaded.data.mimeType ?? mimeType
           logUpload('google upload completed', { sessionId: session.id, accountId: account.id, fileName })
         }
 
-        const file = account.provider === 's3' ? null : await prisma.file.create({ data: { userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes } })
+        const file = account.provider === 's3' ? null : await prisma.file.create({ data: { ...captureFields, userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes } })
         if (file) {
           logUpload('database file created', { sessionId: session.id, fileId: file.id, accountId: account.id })
           completed.push({ ...file, sizeBytes: file.sizeBytes.toString() })
@@ -346,9 +352,9 @@ uploadRouter.post('/', requireAuth, handleUpload)
 uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const body = z.object({
-      fileName: z.string().min(1),
-      mimeType: z.string().min(1),
-      sizeBytes: z.string(),
+      fileName: z.string().min(1).max(255),
+      mimeType: z.string().min(1).max(191).regex(/^[^\r\n]+$/),
+      sizeBytes: z.string().regex(/^\d+$/),
       folderId: z.string().nullable().optional(),
       targetAccountId: z.string().nullable().optional()
     }).parse(req.body)
@@ -378,7 +384,7 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
           fileName: body.fileName,
           mimeType: body.mimeType,
           sizeBytes,
-          status: 'uploading'
+          status: 's3_ready'
         }
       })
       return res.status(201).json({ sessionId: session.id, provider: account.provider, offset: 0 })
@@ -438,6 +444,15 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
   }
 })
 
+async function finishGoogleUpload(session: UploadSession, accountId: string, response: globalThis.Response) {
+  const { file, first } = await commitGoogleSession(session, accountId, response)
+  if (first) {
+    syncQuotaInBackground(accountId, session.id)
+    await createAuditLog(session.userId, 'UPLOAD_FILE', 'file', file.id, { name: file.name, size: file.sizeBytes.toString() })
+  }
+  return file
+}
+
 // 2. Query/Resume resumable status
 uploadRouter.get('/resumable/status/:id', requireAuth, async (req: AuthRequest, res, next) => {
   try {
@@ -478,6 +493,7 @@ uploadRouter.get('/resumable/status/:id', requireAuth, async (req: AuthRequest, 
         return res.json({ status: 'uploading', offset: (lastByte + 1n).toString() })
       }
     } else if (queryRes.ok) {
+      await finishGoogleUpload(session, account.id, queryRes)
       return res.json({ status: 'completed', offset: session.sizeBytes.toString() })
     }
 
@@ -500,20 +516,30 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
     }
 
     // Parse Content-Range, e.g. bytes 0-5242879/10485760
-    const match = rangeHeader.match(/bytes\s+(\d+)-(\d+)\/(\d+)/)
+    const match = rangeHeader.match(/^bytes\s+(\d+)-(\d+)\/(\d+)$/)
     if (!match) return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'Invalid Content-Range format.' })
 
     const startByte = BigInt(match[1])
     const endByte = BigInt(match[2])
     const totalBytes = BigInt(match[3])
 
-    if (!session.googleSessionUri || !session.targetConnectedAccountId) {
-      return res.status(400).json({ code: 'UNSUPPORTED_PROVIDER', message: 'Only Google Drive resumable uploads supported.' })
+    if (totalBytes !== session.sizeBytes || startByte > endByte || endByte >= totalBytes) {
+      return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'Range does not match the upload session.' })
     }
-
+    if (session.status === 'completed') return res.json({ status: 'completed', offset: String(totalBytes) })
+    if (!session.targetConnectedAccountId) return res.status(409).json({ code: 'ACCOUNT_DISCONNECTED', message: 'Storage was disconnected.' })
     const account = await prisma.connectedAccount.findFirstOrThrow({
-      where: { id: session.targetConnectedAccountId, userId: req.user!.id }
+      where: { id: session.targetConnectedAccountId, userId: req.user!.id, status: 'connected' }
     })
+    if (account.provider === 's3') {
+      if (startByte !== 0n || endByte + 1n !== totalBytes) {
+        return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'S3 requires a complete file in one request.' })
+      }
+      const file = await receiveS3Session(req, session, account.id)
+      await createAuditLog(req.user!.id, 'UPLOAD_FILE', 'file', file.id, { name: file.name, size: file.sizeBytes.toString() })
+      return res.status(201).json({ status: 'completed', file: { ...file, sizeBytes: String(file.sizeBytes) } })
+    }
+    if (!session.googleSessionUri) return res.status(400).json({ code: 'INVALID_UPLOAD_SESSION', message: 'Upload session unavailable.' })
     const auth = await getAuthedGoogleClient(account)
     const token = await auth.getAccessToken()
 
@@ -531,41 +557,12 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
     } as any)
 
     if (putRes.status === 308) {
-      return res.json({ status: 'uploading', offset: (endByte + 1n).toString() })
+      const acknowledged = putRes.headers.get('range')?.match(/^bytes=0-(\d+)$/i)
+      return res.json({ status: 'uploading', offset: acknowledged ? String(BigInt(acknowledged[1]) + 1n) : '0' })
     }
 
     if (putRes.ok) {
-      // Completed! Parse metadata
-      const fileMeta = await putRes.json() as { id: string; name: string; mimeType: string }
-
-      let existingFile = await prisma.file.findFirst({
-        where: { providerFileId: fileMeta.id, userId: req.user!.id }
-      })
-
-      if (!existingFile) {
-        existingFile = await prisma.file.create({
-          data: {
-            userId: req.user!.id,
-            connectedAccountId: account.id,
-            folderId: session.folderId,
-            provider: 'google_drive',
-            providerFileId: fileMeta.id,
-            name: fileMeta.name || session.fileName,
-            mimeType: fileMeta.mimeType || session.mimeType,
-            sizeBytes: totalBytes
-          }
-        })
-      }
-
-      await prisma.uploadSession.update({
-        where: { id: session.id },
-        data: { status: 'completed', completedAt: new Date() }
-      })
-
-      await createAuditLog(req.user!.id, 'UPLOAD_FILE', 'file', existingFile.id, { name: existingFile.name, size: existingFile.sizeBytes.toString() })
-
-      syncQuotaInBackground(account.id, session.id)
-
+      const existingFile = await finishGoogleUpload(session, account.id, putRes)
       return res.status(201).json({ status: 'completed', file: { ...existingFile, sizeBytes: existingFile.sizeBytes.toString() } })
     }
 

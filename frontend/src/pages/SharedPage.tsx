@@ -1,101 +1,215 @@
-import { useEffect, useState } from 'react'
-import { Clock, FileArchive, Folder, Trash2, Users, UserCheck } from 'lucide-react'
-import { MetricCard } from '@/components/drive/MetricCard'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ExternalLink, Link2, Link2Off, Mail, UserMinus, Users } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
+import { Dialog } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { useDriveListing } from '@/lib/use-drive-listing'
+import { ResourceLabel, ResourceNotice, ResourceState } from './folio-resource-ui'
 
-type InviteTarget = { id: string; name: string; type: 'file' | 'folder'; mimeType?: string; sizeBytes?: string }
 type Invite = {
   id: string
   email: string
   role: string
   status: string
   targetType: 'file' | 'folder'
-  targetId: string
-  target: InviteTarget | null
+  target: { name: string; mimeType?: string; sizeBytes?: string } | null
   createdAt: string
-  acceptedAt: string | null
-  user: { id: string; name: string; email: string } | null
 }
 
-function ResourceIcon({ type }: { type: 'file' | 'folder' }) {
-  return type === 'folder' ? <Folder className="h-5 w-5 text-blue-600" /> : <FileArchive className="h-5 w-5 text-blue-600" />
+type Share = {
+  id: string
+  url: string | null
+  createdAt: string
+  expiresAt: string | null
+  file: { id: string; name: string; mimeType: string; sizeBytes: string }
+}
+
+type Revocation = { type: 'link'; share: Share } | { type: 'invite'; invite: Invite }
+type HiddenRows<T> = { from: T; ids: Set<string> }
+
+function loadInvites(path: string, signal: AbortSignal) {
+  return apiFetch<{ sent: Invite[]; received: Invite[] }>(path, { signal, cache: 'no-store' })
+}
+
+function loadLinks(path: string, signal: AbortSignal) {
+  return apiFetch<{ shares: Share[] }>(path, { signal, cache: 'no-store' })
+}
+
+function SharedSection({ id, title, description, children }: { id: string; title: string; description: string; children: ReactNode }) {
+  return <section className="folio-resource-section" aria-labelledby={id}>
+    <div className="folio-resource-heading">
+      <div><h2 id={id} tabIndex={-1}>{title}</h2><p className="text-sm text-dim">{description}</p></div>
+    </div>
+    <div className="folio-resource-list">{children}</div>
+  </section>
+}
+
+function InviteRow({ invite, onRevoke }: { invite: Invite; onRevoke?: () => void }) {
+  const name = invite.target?.name ?? 'Unavailable item'
+  return <li className="folio-resource-row">
+    <ResourceLabel name={name} folder={invite.targetType === 'folder'} mimeType={invite.target?.mimeType}>
+      {onRevoke ? <>Invited {invite.email} · {formatDate(invite.createdAt)}</>
+        : <>{invite.targetType === 'folder' ? 'Folder' : 'File'}{invite.target?.sizeBytes ? ` · ${formatBytes(invite.target.sizeBytes)}` : ''}</>}
+    </ResourceLabel>
+    <div className="folio-resource-actions">
+      <span className="folio-resource-chip">{invite.role}</span>
+      <span className={`folio-resource-chip${invite.status === 'accepted' ? ' is-accepted' : ''}`}>{invite.status}</span>
+      {onRevoke && <Button type="button" size="sm" variant="danger" aria-label={`Revoke invitation for ${name} sent to ${invite.email}`} onClick={onRevoke}>
+        <UserMinus size={16} aria-hidden="true" />Revoke invite
+      </Button>}
+    </div>
+  </li>
 }
 
 export function SharedPage() {
-  const [sentInvites, setSentInvites] = useState<Invite[]>([])
-  const [receivedInvites, setReceivedInvites] = useState<Invite[]>([])
-  const [message, setMessage] = useState('')
-  const pendingCount = sentInvites.filter((invite) => invite.status === 'pending').length
-  const acceptedCount = sentInvites.filter((invite) => invite.status === 'accepted').length
-
-  async function loadInvites() {
-    const data = await apiFetch<{ sent: Invite[]; received: Invite[] }>('/invites')
-    setSentInvites(data.sent)
-    setReceivedInvites(data.received)
-  }
+  const links = useDriveListing('/files/shared-links', loadLinks, 'Could not load public links.')
+  const invites = useDriveListing('/invites', loadInvites, 'Could not load invitations.')
+  const { reload: reloadInvites } = invites
+  const [revocation, setRevocation] = useState<Revocation | null>(null)
+  const [hiddenLinks, setHiddenLinks] = useState<HiddenRows<typeof links.data>>()
+  const [hiddenInvites, setHiddenInvites] = useState<HiddenRows<typeof invites.data>>()
+  const [working, setWorking] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [manualCopy, setManualCopy] = useState<string | null>(null)
 
   useEffect(() => {
-    loadInvites().catch((error) => setMessage(error instanceof Error ? error.message : 'Failed to load shared resources'))
-    window.addEventListener('9drive:invites-changed', loadInvites)
-    return () => window.removeEventListener('9drive:invites-changed', loadInvites)
-  }, [])
+    function onInvitesChanged() { void reloadInvites() }
+    window.addEventListener('9drive:invites-changed', onInvitesChanged)
+    return () => window.removeEventListener('9drive:invites-changed', onInvitesChanged)
+  }, [reloadInvites])
 
-  async function revokeInvite(id: string) {
-    await apiFetch(`/invites/${id}`, { method: 'DELETE' })
-    await loadInvites()
+  const shares = links.data?.shares.filter(({ id }) => !hiddenLinks || hiddenLinks.from !== links.data || !hiddenLinks.ids.has(id)) ?? []
+  const sent = invites.data?.sent.filter(({ id }) => !hiddenInvites || hiddenInvites.from !== invites.data || !hiddenInvites.ids.has(id)) ?? []
+  const received = invites.data?.received ?? []
+
+  async function copyLink(url: string) {
+    setNotice('')
+    try {
+      await navigator.clipboard.writeText(url)
+      setNotice('Public link copied.')
+    } catch {
+      setManualCopy(url)
+    }
   }
 
+  function confirmRevocation(action: Revocation) {
+    setActionError('')
+    setRevocation(action)
+  }
+
+  async function revoke() {
+    if (!revocation || working) return
+    const action = revocation
+    setWorking(true)
+    setNotice('')
+    setActionError('')
+    try {
+      if (action.type === 'link') {
+        await apiFetch(`/files/${encodeURIComponent(action.share.file.id)}/share`, { method: 'DELETE' })
+        // The endpoint disables every app share for the file, not just this row.
+        const removed = shares.filter(({ file }) => file.id === action.share.file.id).map(({ id }) => id)
+        setHiddenLinks((previous) => ({
+          from: links.data,
+          ids: new Set([...(previous && previous.from === links.data ? previous.ids : []), ...removed]),
+        }))
+        setNotice('Public links turned off for this file.')
+        void links.reload()
+      } else {
+        await apiFetch(`/invites/${encodeURIComponent(action.invite.id)}`, { method: 'DELETE' })
+        setHiddenInvites((previous) => ({
+          from: invites.data,
+          ids: new Set([...(previous && previous.from === invites.data ? previous.ids : []), action.invite.id]),
+        }))
+        setNotice('Invitation revoked.')
+        window.dispatchEvent(new Event('9drive:invites-changed'))
+      }
+      setRevocation(null)
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          document.getElementById(action.type === 'link' ? 'shared-public-links' : 'shared-invited')?.focus()
+        }
+      })
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not change sharing. Please try again.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const closeRevocation = () => { if (!working) setRevocation(null) }
   return (
     <>
-      <PageHeader title="Shared" description="Files and folders shared with members or shared with you." />
-      {message ? <p className="mt-5 rounded-xl bg-blue-50 p-3 text-sm text-blue-700">{message}</p> : null}
-      <div className="mt-8 grid gap-4 md:grid-cols-3">
-        <MetricCard label="Shared Resources" value={String(sentInvites.length + receivedInvites.length)} icon={Users} />
-        <MetricCard label="Accepted Members" value={String(acceptedCount)} icon={UserCheck} />
-        <MetricCard label="Pending Invites" value={String(pendingCount)} icon={Clock} />
-      </div>
+      <PageHeader title="Shared" description="Manage who can access your files and see what others have shared with you." />
+      {notice && <ResourceNotice>{notice}</ResourceNotice>}
 
-      <Card className="mt-8 p-5">
-        <h2 className="font-extrabold">Shared With You</h2>
-        <div className="mt-4 grid gap-3">
-          {receivedInvites.length === 0 ? <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No files or folders have been shared with you yet.</p> : receivedInvites.map((invite) => (
-            <div key={invite.id} className="flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-center gap-3">
-                <ResourceIcon type={invite.targetType} />
-                <div className="min-w-0"><p className="truncate font-semibold text-slate-950">{invite.target?.name ?? 'Unavailable resource'}</p><p className="text-sm text-slate-500 capitalize">{invite.targetType} • {invite.role}{invite.target?.sizeBytes ? ` • ${formatBytes(invite.target.sizeBytes)}` : ''}</p></div>
-              </div>
-              <span className={cn('w-fit rounded-full px-3 py-1 text-xs font-bold capitalize', invite.status === 'accepted' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>{invite.status}</span>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <Card className="mt-6 p-5">
-        <h2 className="font-extrabold">Resources You Shared</h2>
-        <div className="mt-4 grid gap-3">
-          {sentInvites.length === 0 ? <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No files or folders shared yet. Use Invite Members from the top bar.</p> : sentInvites.map((invite) => (
-            <div key={invite.id} className="flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-center gap-3">
-                <ResourceIcon type={invite.targetType} />
-                <div className="min-w-0">
-                  <p className="truncate font-semibold text-slate-950">{invite.target?.name ?? 'Unavailable resource'}</p>
-                  <p className="break-all text-sm text-slate-500">Shared with {invite.email}</p>
-                  <p className="mt-1 text-xs text-slate-500">Invited {formatDate(invite.createdAt)}</p>
+      <SharedSection id="shared-public-links" title="Public links" description="Anyone with an active link can view and download its file.">
+        {links.pending ? <ResourceState icon={Link2} title="Loading public links…" pending /> : links.error && !links.data
+          ? <ResourceState icon={Link2Off} title="Could not load public links" error onRetry={() => void links.reload()} />
+          : <>
+            {links.error && <ResourceNotice error>Could not refresh public links. <button type="button" className="underline" onClick={() => void links.reload()}>Try again</button></ResourceNotice>}
+            {shares.length === 0 ? <ResourceState icon={Link2} title="No active public links" description="Open a file’s menu in My drive and choose Share Link to create a link." />
+              : <ul>{shares.map((share) => <li key={share.id} className="folio-resource-row">
+                <ResourceLabel name={share.file.name} mimeType={share.file.mimeType}>
+                  {formatBytes(share.file.sizeBytes)} · {share.expiresAt ? `Expires ${formatDate(share.expiresAt)}` : `Shared ${formatDate(share.createdAt)}`}
+                  {!share.url && ' · Link address unavailable'}
+                </ResourceLabel>
+                <div className="folio-resource-actions">
+                  {share.url && <>
+                    <a className="inline-flex h-9 items-center gap-2 rounded-[10px] px-3 text-sm font-semibold hover:bg-inset" href={share.url} target="_blank" rel="noopener noreferrer" aria-label={`Open public link for ${share.file.name} (new tab)`}>
+                      <ExternalLink size={16} aria-hidden="true" />Open
+                    </a>
+                    <Button type="button" size="sm" variant="outline" aria-label={`Copy public link for ${share.file.name}`} onClick={() => { if (share.url) void copyLink(share.url) }}>
+                      <Link2 size={16} aria-hidden="true" />Copy link
+                    </Button>
+                  </>}
+                  <Button type="button" size="sm" variant="danger" aria-label={`Turn off public links for ${share.file.name}`} onClick={() => confirmRevocation({ type: 'link', share })}>
+                    <Link2Off size={16} aria-hidden="true" />Turn off
+                  </Button>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-white px-3 py-1 text-xs font-bold capitalize text-slate-600">{invite.role}</span>
-                <span className={cn('rounded-full px-3 py-1 text-xs font-bold capitalize', invite.status === 'accepted' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>{invite.status}</span>
-                <Button variant="danger" size="sm" onClick={() => revokeInvite(invite.id)}><Trash2 className="h-4 w-4" />Revoke</Button>
-              </div>
-            </div>
-          ))}
+              </li>)}</ul>}
+          </>}
+      </SharedSection>
+
+      <SharedSection id="shared-with-you" title="Shared with you" description="Invitations you’ve received for files and folders.">
+        {invites.pending ? <ResourceState icon={Users} title="Loading invitations…" pending /> : invites.error && !invites.data
+          ? <ResourceState icon={Users} title="Could not load invitations" error onRetry={() => void invites.reload()} />
+          : <>
+            {invites.error && <ResourceNotice error>Could not refresh invitations. <button type="button" className="underline" onClick={() => void invites.reload()}>Try again</button></ResourceNotice>}
+            {received.length === 0 ? <ResourceState icon={Users} title="Nothing shared with you yet" />
+              : <ul>{received.map((invite) => <InviteRow key={invite.id} invite={invite} />)}</ul>}
+          </>}
+      </SharedSection>
+
+      <SharedSection id="shared-invited" title="Invitations you sent" description="Access you’ve granted to specific people.">
+        {invites.pending ? <ResourceState icon={Mail} title="Loading sent invitations…" pending /> : invites.error && !invites.data
+          ? <ResourceState icon={Mail} title="Sent invitations unavailable" />
+          : sent.length === 0 ? <ResourceState icon={Mail} title="No sent invitations" description="Open a file or folder’s menu in My drive and choose Invite Member." />
+          : <ul>{sent.map((invite) => <InviteRow key={invite.id} invite={invite} onRevoke={() => confirmRevocation({ type: 'invite', invite })} />)}</ul>}
+      </SharedSection>
+
+      {revocation && <Dialog open title={revocation.type === 'link' ? 'Turn off public links?' : 'Revoke invitation?'}
+        description={revocation.type === 'link'
+          ? 'All 9Drive public links and embeds for this file will stop working. Invitations and separate storage-provider links are not changed.'
+          : 'This removes the invitation. Any public links for the item are not changed.'}
+        onClose={closeRevocation}>
+        <p className="break-words font-semibold">{revocation.type === 'link' ? revocation.share.file.name : revocation.invite.target?.name ?? 'Unavailable item'}</p>
+        {revocation.type === 'invite' && <p className="break-all text-dim">{revocation.invite.email}</p>}
+        {actionError && <ResourceNotice error>{actionError}</ResourceNotice>}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" disabled={working} onClick={closeRevocation}>Cancel</Button>
+          <Button type="button" variant="danger" disabled={working} onClick={() => void revoke()}>
+            {working ? 'Updating…' : revocation.type === 'link' ? 'Turn off links' : 'Revoke invite'}
+          </Button>
         </div>
-      </Card>
+      </Dialog>}
+
+      {manualCopy && <Dialog open title="Copy public link" description="Automatic copying is unavailable. Select and copy the link below." onClose={() => setManualCopy(null)}>
+        <label htmlFor="shared-copy-url" className="mb-1 block text-sm font-semibold">Public link</label>
+        <Input id="shared-copy-url" type="url" readOnly value={manualCopy} onFocus={(event) => event.currentTarget.select()} />
+      </Dialog>}
     </>
   )
 }

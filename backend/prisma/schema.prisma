@@ -31,6 +31,7 @@ model User {
   workspaceInvitesSent WorkspaceInvite[] @relation("WorkspaceInvitesSent")
   uploadRoutingPolicy UploadRoutingPolicy?
   apiKeys       ApiKey[]
+  albums           Album[]
 
   @@map("users")
 }
@@ -216,6 +217,10 @@ model File {
   sizeBytes          BigInt           @map("size_bytes")
   checksum           String?          @db.VarChar(191)
   status             String           @default("active") @db.VarChar(32)
+  starred            Boolean          @default(false)
+  capturedAt         DateTime?        @map("captured_at")
+  galleryAt          DateTime         @default(now()) @map("gallery_at")
+  mediaIndexedAt     DateTime?        @map("media_indexed_at")
   createdAt          DateTime         @default(now()) @map("created_at")
   updatedAt          DateTime         @updatedAt @map("updated_at")
   deletedAt          DateTime?        @map("deleted_at")
@@ -224,10 +229,13 @@ model File {
   folder             Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
   shares             FileShare[]
   previewTokens      FilePreviewToken[]
+  albumFiles         AlbumFile[]
 
   @@index([userId])
   @@index([userId, status, createdAt])
   @@index([userId, status, folderId, createdAt])
+  @@index([userId, status, galleryAt, id])
+  @@index([userId, status, starred])
   @@index([connectedAccountId])
   @@index([folderId])
   @@index([providerFileId])
@@ -351,4 +359,31 @@ model WorkspaceInvite {
   @@index([inviteeEmail])
   @@index([targetType, targetId])
   @@map("workspace_invites")
+}
+
+model Album {
+  id        String      @id @default(cuid()) @db.VarChar(191)
+  userId    String      @map("user_id") @db.Char(36)
+  name      String      @db.VarChar(255)
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  files     AlbumFile[]
+
+  @@index([userId])
+  @@index([userId, createdAt])
+  @@map("albums")
+}
+
+model AlbumFile {
+  albumId   String   @map("album_id") @db.VarChar(191)
+  fileId    String   @map("file_id") @db.Char(36)
+  createdAt DateTime @default(now()) @map("created_at")
+  album     Album    @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  file      File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@id([albumId, fileId])
+  @@index([fileId])
+  @@index([albumId, createdAt])
+  @@map("album_files")
 }

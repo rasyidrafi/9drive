@@ -1,0 +1,156 @@
+.api-management-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+  align-items: start;
+  gap: var(--gap);
+}
+
+.api-section-heading,
+.api-reference-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.api-section-heading h2 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+.api-key-list,
+.api-key-state {
+  margin-top: 16px;
+  border-block: 1px solid var(--line);
+}
+
+.api-key-state {
+  padding-block: 24px;
+}
+
+.api-key-empty {
+  padding-block: 40px;
+}
+
+.api-key-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 12px;
+  padding-block: 15px;
+}
+
+.api-key-row + .api-key-row {
+  border-top: 1px solid var(--line);
+}
+
+.api-key-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--accent);
+}
+
+.api-key-status {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--inset);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.api-key-status[data-active='true'] {
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.api-key-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin-top: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.api-key-facts dt {
+  color: var(--dim);
+}
+
+.api-reference {
+  min-width: 0;
+  padding: clamp(14px, 2vw, 24px);
+}
+
+.api-reference-heading {
+  justify-content: flex-start;
+}
+
+.api-reference-example {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  margin-top: 16px;
+}
+
+.api-reference-example h3 {
+  font-weight: 600;
+}
+
+.api-reference [role='status']:not(:empty) {
+  margin-top: 12px;
+}
+
+.api-code,
+.api-secret {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+  padding: 10px 12px;
+}
+
+.api-reference pre {
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 12px;
+}
+
+.api-dialog-actions,
+.api-secret {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.api-dialog-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 960px) {
+  .api-management-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+@media (max-width: 540px) {
+  .api-section-heading h2 {
+    font-size: 16px;
+  }
+
+  .api-key-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .api-key-row-action {
+    grid-column: 2;
+    justify-self: start;
+  }
+}

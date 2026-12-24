@@ -170,7 +170,7 @@ export function DriveLayout() {
         setPanel(null)
       }
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select, [role="dialog"]'))) return
+      if (event.target instanceof Element && (event.target.closest('input, textarea, select, dialog, [role="dialog"]') || (event.target instanceof HTMLElement && event.target.isContentEditable))) return
       event.preventDefault()
       setPanel(null)
       searchRef.current?.querySelector('input')?.focus()

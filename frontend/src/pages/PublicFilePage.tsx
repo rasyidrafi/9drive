@@ -1,137 +1,115 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Download, ExternalLink, FileArchive, FileText, ImageIcon, Play, Table2 } from 'lucide-react'
+import { Download, ExternalLink, FileText, Link2, Link2Off } from 'lucide-react'
+import { BrandLogo } from '@/components/drive/BrandLogo'
+import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
 import { API_URL, apiFetch, formatBytes, formatDate } from '@/lib/api'
-import { createPlyr, ensurePlyr } from '@/lib/plyr'
-import { getPreviewKind, isSpreadsheetMimeType, officeViewerUrl } from '@/lib/preview'
+import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
+import { useDriveListing } from '@/lib/use-drive-listing'
+import { ResourceState } from './folio-resource-ui'
+import './folio-public-file.css'
 
 type PublicFile = { name: string; mimeType: string; sizeBytes: string; createdAt: string }
 
-function fileIcon(file: PublicFile, kind: ReturnType<typeof getPreviewKind>) {
-  if (kind === 'image') return <ImageIcon className="h-5 w-5" />
-  if (kind === 'video') return <Play className="h-5 w-5" />
-  if (isSpreadsheetMimeType(file.mimeType)) return <Table2 className="h-5 w-5" />
-  if (kind === 'document') return <FileText className="h-5 w-5" />
-  if (kind === 'office') return <FileText className="h-5 w-5" />
-  return <FileArchive className="h-5 w-5" />
+function loadPublicFile(path: string, signal: AbortSignal) {
+  return apiFetch<{ file: PublicFile }>(path, {
+    signal, skipAuth: true, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+  }).then(({ file }) => file)
 }
 
-function UnsupportedPreview({ file, downloadUrl }: { file: PublicFile; downloadUrl: string }) {
-  return (
-    <div className="flex h-full min-h-[360px] flex-col items-center justify-center px-6 text-center text-slate-300">
-      <div className="flex h-20 w-20 items-center justify-center rounded-full border border-white/10 bg-white/5 text-slate-100 shadow-2xl shadow-black/30">
-        <FileArchive className="h-9 w-9" />
-      </div>
-      <h2 className="mt-6 text-xl font-bold text-white">Preview not available</h2>
-      <p className="mt-2 max-w-md text-sm text-slate-400">{file.name} cannot be previewed in browser. Download file to open it locally.</p>
-      <a href={downloadUrl} download className="mt-6">
-        <Button><Download className="h-4 w-4" />Download</Button>
-      </a>
+function DownloadLink({ url }: { url: string }) {
+  return <a className="folio-public-action is-primary" href={url} download referrerPolicy="no-referrer">
+    <Download size={17} aria-hidden="true" />Download
+  </a>
+}
+
+function FilePreview({ file, previewUrl, downloadUrl, embed }: {
+  file: PublicFile; previewUrl: string; downloadUrl: string; embed: boolean
+}) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [loadOffice, setLoadOffice] = useState(false)
+  const kind = getPreviewKind(file.mimeType)
+
+  if (!kind || status === 'error') {
+    return <div className="folio-public-fallback">
+      <ResourceState icon={FileText} title="Preview unavailable" error={status === 'error'}
+        description={status === 'error' ? 'This file could not be displayed. Try downloading it instead.' : 'Download this file to open it on your device.'} />
+      {embed && <DownloadLink url={downloadUrl} />}
     </div>
-  )
+  }
+
+  if (kind === 'office' && !loadOffice) {
+    return <div className="folio-public-fallback">
+      <ResourceState icon={FileText} title="Office document" description="Loading this preview lets Microsoft’s viewer access the shared file. You can download it without using the viewer." />
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button type="button" variant="outline" onClick={() => setLoadOffice(true)}>Load Office preview</Button>
+        {embed && <DownloadLink url={downloadUrl} />}
+      </div>
+    </div>
+  }
+
+  if (kind === 'office' || kind === 'document') {
+    // The Office viewer fetches server-side and needs an absolute URL when API_URL is relative.
+    const src = kind === 'office' ? officeViewerUrl(new URL(previewUrl, window.location.href).href) : previewUrl
+    return <iframe className="folio-public-document" src={src} title={file.name} referrerPolicy="no-referrer" onError={() => setStatus('error')} />
+  }
+
+  return <div className="folio-public-media">
+    {kind === 'image'
+      ? <img src={previewUrl} alt={file.name} referrerPolicy="no-referrer" onLoad={() => setStatus('ready')} onError={() => setStatus('error')} />
+      : <video controls playsInline preload="metadata" src={previewUrl} aria-label={file.name} onLoadedMetadata={() => setStatus('ready')} onError={() => setStatus('error')} />}
+    {status === 'loading' && <p role="status" className="folio-public-loading">Loading preview…</p>}
+  </div>
+}
+
+function PublicFileView({ token, embed }: { token: string; embed: boolean }) {
+  const path = `/public/files/${encodeURIComponent(token)}`
+  const { data: file, pending, error, reload } = useDriveListing(path, loadPublicFile, 'Shared file unavailable.')
+  const downloadUrl = `${API_URL}${path}/download`
+
+  useEffect(() => {
+    const oldTitle = document.title
+    document.title = file ? `${file.name} | 9Drive` : 'Shared file | 9Drive'
+    return () => { document.title = oldTitle }
+  }, [file])
+
+  const title = pending ? 'Shared file' : 'Shared file unavailable'
+  const preview = file && <FilePreview file={file} previewUrl={`${API_URL}${path}/preview`} downloadUrl={downloadUrl} embed={embed} />
+  const empty = !file && <ResourceState icon={error ? Link2Off : Link2}
+    title={pending ? 'Loading shared file…' : 'Unable to open this link'} pending={pending} error={!!error}
+    description={!pending ? 'The link may have expired, been turned off, or the file may no longer be available.' : undefined}
+    onRetry={error ? () => void reload() : undefined} />
+
+  return <div className={`folio-public-view${embed ? ' is-embed' : ''}`}>
+    <meta name="referrer" content="no-referrer" />
+    {embed ? <main className="folio-public-embed" aria-label="Shared file preview">{file ? preview : empty}</main> : <>
+      <header className="folio-public-masthead">
+        <div className="folio-container">
+          <span className="folio-public-brand"><BrandLogo /> <span aria-hidden="true">9Drive</span></span>
+          <span className="folio-public-caption"><Link2 size={16} aria-hidden="true" />Public link</span>
+        </div>
+      </header>
+      <main className="folio-container">
+        <PageHeader title={file?.name ?? title}
+          description={file ? `${formatBytes(file.sizeBytes)} · Uploaded ${formatDate(file.createdAt)}` : undefined}
+          actions={file && <>
+            <a className="folio-public-action" href={`${path}/embed`} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={16} aria-hidden="true" />Open embed<span className="sr-only"> (new tab)</span>
+            </a>
+            <DownloadLink url={downloadUrl} />
+          </>} />
+        {file ? <section className="folio-public-panel" aria-label="File preview">{preview}</section>
+          : <div className="folio-public-empty">{empty}</div>}
+      </main>
+    </>}
+  </div>
 }
 
 export function PublicFilePage({ embed = false }: { embed?: boolean }) {
   const { token } = useParams()
-  const [file, setFile] = useState<PublicFile | null>(null)
-  const [failed, setFailed] = useState(false)
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const previewUrl = `${API_URL}/public/files/${token}/preview`
-  const downloadUrl = `${API_URL}/public/files/${token}/download`
-  const kind = getPreviewKind(file?.mimeType)
-
-  useEffect(() => {
-    setFailed(false)
-    apiFetch<{ file: PublicFile }>(`/public/files/${token}`, { skipAuth: true })
-      .then((data) => setFile(data.file))
-      .catch(() => {
-        setFile(null)
-        setFailed(true)
-      })
-  }, [token])
-
-  useEffect(() => {
-    document.title = file ? `${file.name} | 9Drive` : 'Shared file | 9Drive'
-    return () => {
-      document.title = '9Drive'
-    }
-  }, [file])
-
-  useEffect(() => {
-    if (kind !== 'video' || !videoRef.current) return undefined
-    let disposed = false
-    let player: { destroy: () => void } | null = null
-
-    ensurePlyr().then(() => {
-      if (disposed || !videoRef.current) return
-      player = createPlyr(videoRef.current)
-    }).catch(() => undefined)
-
-    return () => {
-      disposed = true
-      player?.destroy()
-    }
-  }, [kind, previewUrl])
-
-  if (failed) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-[#0f1117] p-6 text-white">
-        <div className="max-w-md rounded-3xl border border-white/10 bg-white/[0.04] p-8 text-center shadow-2xl shadow-black/30">
-          <FileArchive className="mx-auto h-12 w-12 text-slate-400" />
-          <h1 className="mt-5 text-2xl font-extrabold">Shared file not found</h1>
-          <p className="mt-2 text-sm text-slate-400">Link may be expired, disabled, or deleted.</p>
-        </div>
-      </main>
-    )
-  }
-
-  if (!file) {
-    return <main className="flex min-h-screen items-center justify-center bg-[#0f1117] text-sm font-semibold text-slate-400">Loading shared file...</main>
-  }
-
-  const preview = (
-    <div className="flex h-full w-full items-center justify-center">
-      {kind === 'image' ? <img src={previewUrl} alt={file.name} className="max-h-full max-w-full object-contain shadow-2xl shadow-black/30" /> : null}
-      {kind === 'video' ? <div className="shared-video-shell"><video ref={videoRef} controls playsInline preload="metadata"><source src={previewUrl} type={file.mimeType} /></video></div> : null}
-      {kind === 'document' ? <iframe src={previewUrl} title={file.name} className="h-full w-full border-0 bg-white" /> : null}
-      {kind === 'office' ? <iframe src={officeViewerUrl(previewUrl)} title={file.name} className="h-full w-full border-0 bg-white" /> : null}
-      {!kind ? <UnsupportedPreview file={file} downloadUrl={downloadUrl} /> : null}
-    </div>
-  )
-
-  if (embed) {
-    return <main className="h-screen overflow-hidden bg-black text-white">{preview}</main>
-  }
-
-  return (
-    <main className="min-h-screen overflow-hidden bg-[#101218] text-white">
-      <header className="fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between border-b border-white/10 bg-[#17191f]/95 px-4 shadow-lg shadow-black/20 backdrop-blur sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-100">
-            {fileIcon(file, kind)}
-          </div>
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold text-white sm:text-base">{file.name}</h1>
-            <p className="truncate text-xs text-slate-400">{formatBytes(file.sizeBytes)} • Uploaded {formatDate(file.createdAt)}</p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <a href={`/public/files/${token}/embed`} target="_blank" rel="noreferrer" className="hidden sm:block">
-            <Button variant="ghost" className="text-slate-100 hover:bg-white/10"><ExternalLink className="h-4 w-4" />Embed</Button>
-          </a>
-          <a href={downloadUrl} download>
-            <Button variant="outline" className="border-white/10 bg-white/10 text-white hover:bg-white/15"><Download className="h-4 w-4" />Download</Button>
-          </a>
-        </div>
-      </header>
-
-      <section className="flex h-screen items-center justify-center px-3 pb-6 pt-20 sm:px-6">
-        <div className="relative h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0d12] shadow-2xl shadow-black/40">
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-white/[0.06] to-transparent" />
-          {preview}
-        </div>
-      </section>
-    </main>
-  )
+  return token ? <PublicFileView key={token} token={token} embed={embed} /> : <main className="folio-container">
+    <PageHeader title="Shared file unavailable" />
+    <ResourceState icon={Link2Off} title="This link is missing its file address" error />
+  </main>
 }

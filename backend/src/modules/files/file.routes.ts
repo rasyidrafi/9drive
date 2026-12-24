@@ -8,6 +8,7 @@ import { hashToken, randomToken } from '../../utils/crypto.js'
 import { getAuthedGoogleClient, moveGoogleFileToAppFolder, syncGoogleAppFolderFiles, syncGoogleQuota } from '../google/google.service.js'
 import { deleteS3Object, syncS3Quota, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { streamProviderFile } from './stream-file.js'
+import { cachedThumbnail } from './thumbnail-cache.js'
 import { createThumbnail } from './thumbnail.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
@@ -390,7 +391,7 @@ fileRouter.get('/:id/thumbnail', async (req: AuthRequest, res, next) => {
     if (res.destroyed) return
     const controller = new AbortController()
     res.once('close', () => controller.abort())
-    const thumbnail = await createThumbnail(file, controller.signal)
+    const thumbnail = await cachedThumbnail(file, controller.signal, signal => createThumbnail(file, signal))
     return res.set('Cache-Control', 'private, no-store').type('image/webp').send(thumbnail)
   } catch (error) {
     return next(error)

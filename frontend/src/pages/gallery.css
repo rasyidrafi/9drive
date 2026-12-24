@@ -1,5 +1,5 @@
 .gallery-search, .gallery-tools, .gallery-tabs, .gallery-options,
-.gallery-tools button, .gallery-controls {
+.gallery-tools button, .gallery-controls, .gallery-selection-bar {
   display: flex;
   align-items: center;
 }
@@ -15,11 +15,23 @@
   border-radius: 22px;
 }
 .gallery-search:focus-within { border-color: var(--focus); }
-.gallery-search input { flex: 1; min-width: 0; color: var(--ink); outline: none; }
+.gallery-search input { flex: 1; min-width: 0; color: var(--ink); outline: none; background: transparent; border: 0; }
 .gallery-search input::placeholder { color: var(--dim); }
+.gallery-search-clear {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--dim);
+  border-radius: 999px;
+}
+.gallery-search-clear:hover { color: var(--ink); background: var(--line); }
 .gallery-tools { flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-.gallery-tabs { gap: clamp(15px, 2.6vw, 42px); }
-.gallery-tabs button { position: relative; height: 42px; color: var(--dim); }
+.gallery-tabs { flex-wrap: wrap; gap: clamp(15px, 2.6vw, 42px); }
+.gallery-tabs button { position: relative; min-width: 40px; justify-content: center; height: 42px; gap: 5px; color: var(--dim); }
 .gallery-tabs button:hover, .gallery-tabs [aria-pressed=true] { color: var(--ink); }
 .gallery-tabs [aria-pressed=true] { font-weight: 600; }
 .gallery-tabs [aria-pressed=true]::after {
@@ -31,11 +43,29 @@
   border-radius: 3px;
   background: var(--accent);
 }
+.gallery-tab-star { color: var(--accent); flex: 0 0 auto; }
 .gallery-options { gap: 14px; font-size: 13px; color: var(--dim); }
 .gallery-sort { gap: 8px; padding: 7px 4px; border-radius: 8px; }
 .gallery-sort:hover { background: var(--inset); }
+
+/* Selection summary sits directly under GalleryActions; keep it quiet until
+   there is something to clear. */
+.gallery-selection-bar {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 32px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.gallery-selection-bar > span { font-variant-numeric: tabular-nums; }
+.gallery-selection-hint { color: var(--dim); }
+
 .gallery-message { display: grid; justify-items: center; gap: 14px; text-align: center; padding: 60px 0; color: var(--dim); }
 .gallery-message p { max-width: 44ch; }
+.gallery-end { margin: 28px 0 0; text-align: center; font-size: 13px; color: var(--dim); }
+.gallery-sentinel { height: 1px; }
+
 .gallery h2 { font-size: 18px; font-weight: 600; letter-spacing: -.45px; color: var(--ink); }
 .gallery-day { margin-top: 27px; }
 .gallery-grid {
@@ -45,7 +75,11 @@
   margin-top: 16px;
 }
 .gallery [data-compact=true] .gallery-grid { --columns: 6; gap: 12px; }
-.gallery-open { min-width: 0; text-align: left; border-radius: 12px; }
+
+/* Each tile is an article holding the preview button and its own checkbox,
+   so both stay keyboard-focusable without nesting interactive elements. */
+.gallery-item { position: relative; min-width: 0; }
+.gallery-open { display: block; width: 100%; min-width: 0; text-align: left; border-radius: 12px; }
 .gallery-name {
   display: block;
   margin-top: 10px;
@@ -57,18 +91,62 @@
 }
 .gallery [data-compact=true] .gallery-name { font-size: 12px; margin-top: 6px; }
 .gallery-tile {
-  display: flex;
+  display: block;
   width: 100%;
   min-width: 0;
   position: relative;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
   aspect-ratio: 1.62;
   border-radius: 12px;
   background: var(--inset);
   box-shadow: 0 2px 4px #53362012, 0 0 0 1px #5347261a;
 }
+.gallery-item[data-selected=true] .gallery-tile {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.gallery-badge, .gallery-star {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+}
+.gallery-badge {
+  left: 10px;
+  bottom: 10px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #fffdf6;
+  background: #14221da6;
+  border-radius: 999px;
+}
+.gallery-star {
+  top: 8px;
+  right: 10px;
+  color: #fffdf6;
+  filter: drop-shadow(0 1px 2px #14221d66);
+}
+.gallery-select {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+.gallery-select:disabled { cursor: not-allowed; opacity: .45; }
+/* Keep the checkbox reachable without hover (touch + keyboard), but let it
+   step back on fine pointers until the item is hovered/focused/selected. */
+@media (hover: hover) and (pointer: fine) {
+  .gallery-item:not([data-selected=true]):not(:hover):not(:focus-within) .gallery-select { opacity: 0; }
+  .gallery-item:not(:hover):not(:focus-within) .gallery-select:focus-visible { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: no-preference) and (hover: hover) {
   .gallery-tile { transition: transform .2s; }
   .gallery-open:hover .gallery-tile { transform: translateY(-3px); }
@@ -116,6 +194,8 @@ html:has(.gallery-lightbox[open]) { overflow: hidden; }
   .gallery [data-compact=true] .gallery-grid { --columns: 4; }
   .gallery-tabs, .gallery-options { width: 100%; justify-content: space-between; }
   .gallery-options span { margin-right: auto; }
+  .gallery-tabs { gap: 14px; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 1px; }
+  .gallery-tabs button { height: 38px; flex: 0 0 auto; }
 }
 @media (max-width: 540px) {
   .gallery h2 { font-size: 16px; }
@@ -124,4 +204,6 @@ html:has(.gallery-lightbox[open]) { overflow: hidden; }
   .gallery-tile { border-radius: 8px; aspect-ratio: 1.43; }
   .gallery-lightbox[open] { padding: 12px; }
   .gallery-options { font-size: 12px; gap: 8px; }
+  .gallery-message { padding: 44px 0; }
+  .gallery-select { width: 20px; height: 20px; }
 }

@@ -56,7 +56,7 @@
   position: relative;
   margin-left: auto;
   gap: 9px;
-  width: clamp(182px, 23vw, 320px);
+  width: clamp(194px, 23vw, 320px);
   min-width: 0;
   border: 1px solid var(--search-border);
   border-radius: 22px;
@@ -65,7 +65,8 @@
   background: var(--search-bg);
   color: var(--search-color);
 }
-.folio-search:focus-within { border-color: #748d79; }
+.folio-search:focus-within { border-color: var(--focus); }
+.folio-search:has(> input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .folio-search > svg { flex-shrink: 0; }
 .folio-search > input {
   background: none;
@@ -118,8 +119,8 @@
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 12px 40px #172d2026;
+  border-radius: 14px;
+  box-shadow: var(--shadow-menu);
 }
 .folio-account-panel { width: min(290px, 90vw); padding: 8px; }
 .folio-identity, .folio-workspace { padding: 10px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
@@ -155,7 +156,7 @@
   .folio-bar { gap: 16px; }
 }
 @media (max-width: 760px) {
-  .folio-bar { position: relative; flex-wrap: wrap; height: auto; padding-top: 15px; gap: 10px 12px; }
+  .folio-bar { position: relative; flex-wrap: wrap; reading-flow: flex-visual; height: auto; padding-top: 15px; gap: 10px 12px; }
   .folio-brand { font-size: 22px; }
   .folio-brand svg { width: 31px; height: 31px; }
   .folio-search { position: static; flex: 1; width: auto; max-width: 300px; }
@@ -164,7 +165,8 @@
   .folio-filters { top: 63px; }
 }
 @media (max-width: 540px) {
+  .folio-bar { column-gap: 8px; }
   .folio-avatar { width: 33px; height: 33px; }
   .folio-brand { gap: 4px; }
-  .folio-search { padding: 0 9px; gap: 6px; }
+  .folio-search { padding: 0 8px; gap: 5px; }
 }

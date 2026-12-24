@@ -7,6 +7,8 @@ import { providerConfigRouter } from './modules/provider-configs/provider-config
 import { connectedAccountRouter } from './modules/connected-accounts/connected-account.routes.js'
 import { storageRouter } from './modules/storage/storage.routes.js'
 import { uploadRouter } from './modules/uploads/upload.routes.js'
+import { libraryRouter } from './modules/library/library.routes.js'
+import { galleryRouter } from './modules/gallery/gallery.routes.js'
 import { fileRouter } from './modules/files/file.routes.js'
 import { folderRouter } from './modules/folders/folder.routes.js'
 import { publicRouter } from './modules/public/public.routes.js'
@@ -32,6 +34,8 @@ app.use('/connected-accounts', connectedAccountRouter)
 app.use('/storage', storageRouter)
 app.use('/uploads', uploadRouter)
 app.use('/files', fileRouter)
+app.use('/library', libraryRouter)
+app.use('/gallery', galleryRouter)
 app.use('/folders', folderRouter)
 app.use('/invites', inviteRouter)
 app.use('/audit-logs', auditLogRouter)

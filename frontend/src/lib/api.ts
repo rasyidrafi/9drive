@@ -82,7 +82,14 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
   if (!response.ok) {
     if (response.status === 401 && credentials) clearIfCurrent(credentials)
     const error = await response.json().catch(() => ({ message: response.statusText }))
-    throw new Error(error.message ?? 'Request failed')
+    // These batch failures carry confirmed per-file outcomes. Keep only
+    // rejected IDs, never provider diagnostics or arbitrary response bodies.
+    if (response.status === 400 && Array.isArray(error?.failed) &&
+        (error.code === 'FILES_RESTORE_FAILED' || error.code === 'FILES_DELETE_FAILED')) {
+      const failedIds = error.failed.map((row: { fileId?: string } | null) => row?.fileId)
+      throw Object.assign(new Error(error.message ?? 'Batch failed'), { failedIds })
+    }
+    throw new Error(error?.message ?? 'Request failed')
   }
 
   return response

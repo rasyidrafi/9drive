@@ -1,31 +1,86 @@
-import { useEffect, useState } from 'react'
-import { getStoredUser } from './auth'
+import { useEffect, useSyncExternalStore } from 'react'
+import { useLocation } from 'react-router-dom'
+import { apiFetch } from '@/lib/api'
+import { getStoredUser } from '@/lib/auth'
+import { createStarStore, emptyStarState, legacyStarKey } from '@/lib/starred-files'
 
-function readStars(key: string) {
+function currentUserId() {
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (Array.isArray(ids)) return new Set(ids.filter((id): id is string => typeof id === 'string'))
-  } catch { /* Ignore an invalid preference without blocking the file browser. */ }
-  return new Set<string>()
+    return getStoredUser()?.id || undefined
+  } catch {
+    return undefined
+  }
 }
 
-// Device-local preference; never persist file names, metadata or private links.
-export function useStarredFiles() {
-  const key = `9drive:stars:${getStoredUser()?.id}`
-  const [stars, setStars] = useState(() => readStars(key))
-  useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key === key || event.key === null) setStars(readStars(key))
-    }
-    window.addEventListener('storage', sync)
-    return () => window.removeEventListener('storage', sync)
-  }, [key])
+function subscribeToAccount(onChange: () => void) {
+  window.addEventListener('storage', onChange)
+  return () => window.removeEventListener('storage', onChange)
+}
 
-  function toggleStar(id: string) {
-    const next = readStars(key)
-    if (!next.delete(id)) next.add(id)
-    localStorage.setItem(key, JSON.stringify([...next]))
-    setStars(next)
+const unavailableStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => emptyStarState,
+  reload: async () => {},
+  revalidate: async () => {},
+  toggleStar: async () => false,
+}
+
+let current: { userId: string; store: ReturnType<typeof createStarStore> } | undefined
+
+function getStore(userId: string | undefined) {
+  if (!userId) {
+    current = undefined
+    return unavailableStore
   }
-  return { stars, toggleStar }
+  if (current?.userId === userId) return current.store
+
+  const store = createStarStore(userId, {
+    currentUserId,
+    async read() {
+      const data = await apiFetch<{ fileIds: string[] }>('/library/stars', { cache: 'no-store' })
+      return data.fileIds
+    },
+    async write(fileIds, starred) {
+      const data = await apiFetch<{ count: number }>('/library/stars', {
+        method: 'PATCH',
+        body: JSON.stringify({ fileIds, starred }),
+      })
+      return data.count
+    },
+    storage: {
+      getItem: (key) => localStorage.getItem(key),
+      setItem: (key, value) => localStorage.setItem(key, value),
+      removeItem: (key) => localStorage.removeItem(key),
+    },
+    lock: (key, task) => navigator.locks ? navigator.locks.request(`${key}:migration`, task) : task(),
+  })
+  current = { userId, store }
+  return store
+}
+
+function retryAfterStorageChange() {
+  const userId = currentUserId()
+  try {
+    if (userId && localStorage.getItem(legacyStarKey(userId)) !== null) void getStore(userId).revalidate()
+  } catch {
+    // A subsequent visit to My drive or Starred can retry if storage is available.
+  }
+}
+
+// Trash emits this event after restore, while neither file page is mounted.
+if (typeof window !== 'undefined') {
+  window.addEventListener('9drive:storage-changed', retryAfterStorageChange)
+  import.meta.hot?.dispose(() => window.removeEventListener('9drive:storage-changed', retryAfterStorageChange))
+}
+
+export function useStarredFiles() {
+  // My drive and Starred share in-flight changes; navigation revalidates.
+  const { key: navigationKey } = useLocation()
+  const userId = useSyncExternalStore(subscribeToAccount, currentUserId)
+  const store = getStore(userId)
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  useEffect(() => {
+    void store.reload()
+  }, [store, navigationKey])
+  return { ...state, reload: store.reload, toggleStar: store.toggleStar }
 }

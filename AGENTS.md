@@ -214,6 +214,13 @@ Files:
 - `DELETE /files/:id`
 - `GET /files/preview/:token`
 
+Gallery and library (authenticated, owner-only):
+- `GET /gallery?limit=60&kind=all&order=desc` returns `{ files, nextCursor }`. Optional `cursor`, `starred=1`, `albumId`, `q`, `tzOffset` (minutes as in JS `getTimezoneOffset`).
+- `GET /files/:id/thumbnail` is private WebP, not a public share. Keep ownership and active-state checks before cache access.
+- `GET /library/stars`, `PATCH /library/stars` with `{ fileIds, starred }` for all file types.
+- `GET /library/albums`, `POST /library/albums`, `PATCH /library/albums/:id`, `DELETE /library/albums/:id`.
+- `PATCH /library/albums/:id/files` with `{ fileIds, action: 'add' | 'remove' }`. Limit album and star batches to 100 files.
+
 Invites:
 - `GET /invites`
 - `POST /invites`
@@ -225,9 +232,10 @@ Public shared files:
 - `GET /public/files/:token/preview`
 
 Uploads:
+- Browser: `POST /uploads/resumable/init`, `GET /uploads/resumable/status/:id`, `PUT /uploads/resumable/chunk/:id`. Google sends 5 MiB chunks; S3 sends one fixed-length body with a full `Content-Range`, retrying the whole file on failure. Never claim that S3 can resume from a partial byte offset.
 - `POST /uploads`
 - Content type: `multipart/form-data`.
-- Current frontend sends metadata first as `filesMeta`: JSON array of `{ fieldName, fileName, mimeType, sizeBytes, folderId? }`.
+- Multipart clients send metadata first as `filesMeta`: JSON array of `{ fieldName, fileName, mimeType, sizeBytes, folderId? }`.
 - File fields then match `filesMeta[*].fieldName`, e.g. `file-0`, `file-1`.
 - Backend selects a connected Drive account with enough available quota and streams each file directly to Google Drive.
 - Google Drive uploads are placed under the root Drive folder named `9drive`; virtual folders remain app/database-only.

@@ -18,6 +18,7 @@ type StreamOptions = { disposition?: 'inline' | 'attachment' }
 export function createS3Client(config: S3ConnectionConfig) {
   return new S3Client({
     region: config.region,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     endpoint: config.endpoint ?? undefined,
     forcePathStyle: config.forcePathStyle || Boolean(config.endpoint),
     credentials: {
