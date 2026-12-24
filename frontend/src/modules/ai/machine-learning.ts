@@ -216,6 +216,47 @@ export function taskIsAvailable(task: Task, workers: readonly ImageWorker[] | nu
     grant.task === task && (!exact || (grant.modelId === exact.modelId && grant.modelRevision === exact.modelRevision))))
 }
 
+/** Exact-model tasks only: a preset just fills the existing modelId/modelRevision draft fields —
+ *  the server still stores and matches plain strings, so Custom remains fully equivalent. */
+export type ExactModelTask = 'image.embedding' | 'face.analysis'
+export type ModelPreset = { value: string; label: string; modelId: string; modelRevision: string; meta: string; note?: string; warn?: string }
+export const CUSTOM_MODEL_PRESET = '__custom'
+
+// First entry per task is this repo's proven CPU example (worker/examples/real_models/grants.json).
+// Hugging Face revisions are pinned to concrete commit SHAs — never "main": the worker, the
+// approved grant and this policy must agree on the exact triple, and a moving branch would
+// silently change the vector space. Presets fill text fields only; nothing is downloaded here,
+// and the worker host still needs a plugin that dispatches on that exact triple.
+export const modelPresets: Record<ExactModelTask, readonly ModelPreset[]> = {
+  'image.embedding': [
+    { value: 'clip32', label: 'CLIP ViT-B/32 — Xenova quantized ONNX (512-d)', modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52', meta: 'Default in this repo · CPU ONNX int8 · proven end-to-end in real_models', note: 'Smallest proven preset. Start here unless your worker already runs something else.' },
+    { value: 'siglip2', label: 'SigLIP 2 Base patch16-256 — Google (768-d)', modelId: 'google/siglip2-base-patch16-256', modelRevision: '3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab', meta: 'Open weights · multilingual · text + image search', note: 'Best open-weights default for image–text similarity in 2025–26 roundups. Heavier than CLIP B/32.' },
+    { value: 'siglip', label: 'SigLIP Base patch16-224 — Google (768-d)', modelId: 'google/siglip-base-patch16-224', modelRevision: '7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed', meta: 'Open weights · multilingual · sigmoid loss' },
+    { value: 'clipl14', label: 'CLIP ViT-L/14 — OpenAI (768-d)', modelId: 'openai/clip-vit-large-patch14', modelRevision: '32bd64288804d66eefd0ccbe215aa642df71cc41', meta: 'Higher zero-shot quality · much heavier on CPU' },
+    { value: 'openclip', label: 'OpenCLIP ViT-L/14 — LAION-2B (768-d)', modelId: 'laion/CLIP-ViT-L-14-laion2B-s32B-b82K', modelRevision: '1627032197142fbe2a7cfec626f4ced3ae60d07a', meta: 'Trained on open LAION-2B data · common self-hosted choice' },
+    { value: 'dinov2b', label: 'DINOv2 Base — Meta (768-d, vision-only)', modelId: 'facebook/dinov2-base', modelRevision: 'f9e44c814b77203eaa57a6bdbbd535f21ede1415', meta: 'Image-to-image only · near-duplicates · no text search', note: 'No text tower. Best for duplicate / visual-similarity matching, not text queries.' },
+    { value: 'dinov2s', label: 'DINOv2 Small — Meta (384-d, vision-only)', modelId: 'facebook/dinov2-small', modelRevision: 'ed25f3a31f01632728cabb09d1542f84ab7b0056', meta: 'Image-to-image only · lightest DINOv2' },
+  ],
+  'face.analysis': [
+    { value: 'yunet-sface', label: 'YuNet + SFace — OpenCV Zoo (128-d)', modelId: 'opencv-zoo/yunet-sface', modelRevision: '2023mar-2021dec', meta: 'Default in this repo · Apache-2.0 · commercial-safe · proven in real_models', note: 'YuNet detector + SFace embedding. The only commercial-safe preset here.' },
+    { value: 'buffalo_l', label: 'InsightFace buffalo_l — SCRFD + ArcFace (512-d)', modelId: 'insightface/buffalo_l', modelRevision: 'buffalo_l', meta: 'ONNX · ~326 MB pack · SCRFD-10GF + ArcFace R50', warn: 'Upstream buffalo weights are non-commercial research only. Don’t use for a paid service without upstream permission.' },
+    { value: 'buffalo_s', label: 'InsightFace buffalo_s — SCRFD + MobileFaceNet (512-d)', modelId: 'insightface/buffalo_s', modelRevision: 'buffalo_s', meta: 'ONNX · ~159 MB pack · lighter CPU option', warn: 'Upstream buffalo weights are non-commercial research only.' },
+  ],
+}
+
+/** Trimmed exact match used to derive the selector from the draft text (case-sensitive, like grants). */
+export function findModelPreset(task: ExactModelTask, modelId: string, modelRevision: string): ModelPreset | undefined {
+  const id = modelId.trim()
+  const revision = modelRevision.trim()
+  return modelPresets[task].find((preset) => preset.modelId === id && preset.modelRevision === revision)
+}
+
+/** Selector value for the current draft: the matching preset, Custom when any text is present, else blank. */
+export function presetSelectValue(task: ExactModelTask, modelId: string, modelRevision: string): string {
+  return findModelPreset(task, modelId, modelRevision)?.value
+    ?? (modelId.trim() || modelRevision.trim() ? CUSTOM_MODEL_PRESET : '')
+}
+
 export function jobPath(id: string, action: string): string {
   return `${root}/jobs/${encodeURIComponent(id)}/${action}`
 }

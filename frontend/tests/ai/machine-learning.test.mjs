@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions } from '../../src/modules/ai/machine-learning.ts'
+import { createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions, modelPresets, findModelPreset, presetSelectValue, validatePolicyDraft } from '../../src/modules/ai/machine-learning.ts'
 
 const grant = { task: 'image.embedding', modelId: 'Owner/Model_A', modelRevision: 'v1.2-rc' }
 const target = workerId => ({ workerId, grant })
@@ -166,4 +166,51 @@ test('leaving Settings aborts the request and ignores a stale response', async (
   await run
   assert.equal(calls, 1)
   assert.deepEqual(runner.getSnapshot(), { phase: 'idle', target: null, queued: 0, batches: 0 })
+})
+
+test('model presets are valid, pinned (never a moving branch), and unique per task', () => {
+  const part = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}$/
+  for (const [task, presets] of Object.entries(modelPresets)) {
+    assert.ok(presets.length >= 2, `${task} should list several presets`)
+    assert.equal(new Set(presets.map(p => p.value)).size, presets.length, `${task} values unique`)
+    assert.equal(new Set(presets.map(p => `${p.modelId}@${p.modelRevision}`)).size, presets.length, `${task} triples unique`)
+    for (const p of presets) {
+      assert.match(p.modelId, part, `${task}/${p.value} modelId`)
+      assert.match(p.modelRevision, part, `${task}/${p.value} modelRevision`)
+      assert.notEqual(p.modelRevision, 'main', `${task}/${p.value} must pin a concrete revision, not a moving branch`)
+      assert.ok(p.label && p.meta, `${task}/${p.value} needs label + meta`)
+    }
+  }
+  // Agnostic tasks never get presets; the selector derives value from the draft text alone.
+  assert.deepEqual(Object.keys(modelPresets).sort(), ['face.analysis', 'image.embedding'])
+})
+
+test('preset selector derives its value from the draft text and Custom preserves typed values', () => {
+  const clip = modelPresets['image.embedding'][0]
+  assert.equal(findModelPreset('image.embedding', clip.modelId, clip.modelRevision)?.value, clip.value)
+  assert.equal(presetSelectValue('image.embedding', clip.modelId, clip.modelRevision), clip.value)
+  assert.equal(presetSelectValue('image.embedding', ` ${clip.modelId} `, clip.modelRevision), clip.value) // trimmed, like save
+  assert.equal(presetSelectValue('image.embedding', '', ''), '')
+  assert.equal(presetSelectValue('image.embedding', 'my/model', ''), '__custom')
+  assert.equal(presetSelectValue('image.embedding', clip.modelId, 'other-rev'), '__custom') // edited revision -> custom
+  assert.equal(findModelPreset('image.embedding', clip.modelId.toUpperCase(), clip.modelRevision), undefined) // case-sensitive, like grants
+  assert.equal(findModelPreset('face.analysis', clip.modelId, clip.modelRevision), undefined) // task-scoped
+})
+
+test('a preset-filled policy validates exactly like the same custom strings', () => {
+  const emb = modelPresets['image.embedding'][0]
+  const face = modelPresets['face.analysis'][0]
+  const base = { consent: true, faceConsent: true, tasks: [
+    { task: 'image.classification', enabled: false, modelId: '', modelRevision: '' },
+    { task: 'image.embedding', enabled: true, modelId: emb.modelId, modelRevision: emb.modelRevision },
+    { task: 'image.object_detection', enabled: false, modelId: '', modelRevision: '' },
+    { task: 'image.ocr', enabled: false, modelId: '', modelRevision: '' },
+    { task: 'image.caption', enabled: false, modelId: '', modelRevision: '' },
+    { task: 'face.analysis', enabled: true, modelId: face.modelId, modelRevision: face.modelRevision },
+  ] }
+  const result = validatePolicyDraft(base)
+  assert.equal(typeof result, 'object')
+  assert.deepEqual(result.tasks.find(t => t.task === 'image.embedding'), base.tasks[1])
+  assert.deepEqual(result.tasks.find(t => t.task === 'face.analysis'), base.tasks[5])
+  assert.equal(result.faceConsent, true)
 })

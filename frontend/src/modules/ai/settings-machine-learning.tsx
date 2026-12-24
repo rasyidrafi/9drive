@@ -14,7 +14,8 @@ import {
   taskNames, taskOrder, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
   isPolicyDirty, policyDraft, validatePolicyDraft, isModelAgnosticTask, isExactTarget, describeGrant,
   describeJob, jobModelText, reprocessDescription, reprocessedFeedback, taskIsAvailable,
-  type AiPolicy, type DraftGrant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
+  modelPresets, findModelPreset, presetSelectValue, CUSTOM_MODEL_PRESET,
+  type AiPolicy, type DraftGrant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft, type ExactModelTask,
 } from './machine-learning'
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
@@ -132,6 +133,8 @@ function AutomaticPolicyPanel({ snapshot, workers, onSaved }: { snapshot: Return
             {draft.tasks.filter(row => isModelAgnosticTask(row.task) === anyModel).map((row) => {
               const face = row.task === 'face.analysis'
               const [Icon, description] = taskDetails[row.task]
+              const preset = anyModel ? undefined : findModelPreset(row.task as ExactModelTask, row.modelId, row.modelRevision)
+              const selectedPreset = anyModel ? '' : presetSelectValue(row.task as ExactModelTask, row.modelId, row.modelRevision)
               const availability = workers === null ? null : taskIsAvailable(row.task, workers, row.modelId, row.modelRevision)
               const status = face && !draft.faceConsent ? 'Awaiting consent'
                 : !anyModel && (!row.modelId || !row.modelRevision) ? 'Enter model details'
@@ -146,11 +149,29 @@ function AutomaticPolicyPanel({ snapshot, workers, onSaved }: { snapshot: Return
                   </span>
                   <input type="checkbox" aria-label={taskNames[row.task]} checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
                 </label>
-                {!anyModel && row.enabled && <div className="grid gap-2 px-3 pb-3 sm:pl-9">
+                {!anyModel && row.enabled && <div className="storage-stack px-3 pb-3 sm:pl-9">
+                  <label className="storage-field">Model preset
+                    <select value={selectedPreset}
+                      onChange={(event) => {
+                        const preset = modelPresets[row.task as ExactModelTask].find((item) => item.value === event.target.value)
+                        if (preset) updateTask(row.task, { modelId: preset.modelId, modelRevision: preset.modelRevision })
+                        else if (event.target.value === '') updateTask(row.task, { modelId: '', modelRevision: '' })
+                        else setFeedback(null) // Custom: keep the typed values as-is
+                      }}>
+                      <option value="">Choose a preset…</option>
+                      {modelPresets[row.task as ExactModelTask].map((preset) => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
+                      <option value={CUSTOM_MODEL_PRESET}>Custom…</option>
+                    </select>
+                    {preset
+                      ? <span className="storage-meta">{preset.meta}{preset.note ? ` — ${preset.note}` : ''}</span>
+                      : selectedPreset === CUSTOM_MODEL_PRESET
+                        ? <span className="storage-meta">Custom model — type the exact ID and revision your worker uses.</span> : null}
+                  </label>
                   <div className="storage-columns">
                     <label className="storage-field">Default model ID<Input maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
                     <label className="storage-field">Default model revision<Input maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
                   </div>
+                  {preset?.warn && <p className="storage-notice" role="status"><span>{preset.warn}</span></p>}
                   {face && <label className="storage-check">
                     <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
                     <span>I consent to automatic face analysis for new uploads. <span className="storage-meta block">{faceDisclosure}</span></span>
