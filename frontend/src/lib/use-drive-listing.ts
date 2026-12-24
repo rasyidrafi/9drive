@@ -1,12 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 
-export function useDriveListing<T>(path: string, load: (path: string, signal: AbortSignal) => Promise<T>, fallbackError: string) {
+export function useDriveListing<T>(path: string | null, load: (path: string, signal: AbortSignal) => Promise<T>, fallbackError: string) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: string }>()
   const reloadRef = useRef<(() => Promise<void>) | undefined>(undefined)
   const reload = useCallback(() => reloadRef.current?.(), [])
 
   useLayoutEffect(() => {
+    if (path === null) return
     const request = createLatestDriveRequest()
     const reloadCurrentPath = () => request.run(
       (signal) => load(path, signal),
@@ -27,5 +28,5 @@ export function useDriveListing<T>(path: string, load: (path: string, signal: Ab
   }, [path, load, fallbackError])
 
   const current = result?.path === path ? result : undefined
-  return { data: current?.data, error: current?.error, pending: !current, reload }
+  return { data: current?.data, error: current?.error, pending: path !== null && !current, reload }
 }

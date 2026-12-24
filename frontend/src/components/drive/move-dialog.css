@@ -1,0 +1,36 @@
+.move-dialog { max-width: 478px; padding: 16px 20px; }
+.move-dialog > div + div { margin-top: 14px; }
+.move-dialog > div:first-child p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-browser { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.move-search, .move-path, .move-path span, .move-row, .move-create, .move-buttons, .move-destination {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.move-browser svg { flex: none; }
+.move-search { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; height: 36px; padding-inline: 11px; color: var(--dim); }
+.move-search:focus-within { border-color: var(--accent); }
+.move-search input { flex: 1; min-width: 0; outline: none; color: var(--ink); }
+.move-path { height: 46px; gap: 3px; color: var(--dim); }
+.move-path span { gap: 2px; }
+.move-path button { min-width: 0; padding: 5px; border-radius: 6px; }
+.move-path > button { flex: none; }
+.move-path [aria-current] { font-weight: 600; color: var(--ink); }
+.move-path button, .move-row b, .move-row small, .move-destination b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.move-list { height: clamp(90px, 32dvh, 211px); overflow: auto; overscroll-behavior: contain; margin-inline: -6px; padding: 3px; scrollbar-width: thin; }
+.move-row { text-align: left; width: 100%; padding: 7px 8px; min-height: 41px; border-radius: 8px; }
+.move-row:focus-visible { outline-offset: -2px; }
+.move-row:hover, .move-path button:hover { background: var(--inset); }
+.move-row .folio-folder-art { width: 25px; height: 21px; }
+.move-row > span:not(.skeleton-bone) { flex: 1; min-width: 0; }
+.move-row b { font-size: 14px; font-weight: 500; }
+.move-row small { color: var(--dim); font-size: 12px; }
+.move-empty { display: grid; height: 100%; align-content: center; justify-items: center; color: var(--dim); gap: 4px; }
+.move-create { margin-block: 8px; }
+.move-destination { border-block: 1px solid var(--line); margin: 4px -20px 14px; padding: 10px 20px; color: var(--dim); background: var(--paper); white-space: nowrap; }
+.move-destination b { color: var(--ink); font-weight: 550; }
+.move-buttons { justify-content: flex-end; flex-wrap: wrap; }
+.move-buttons button:first-child { margin-right: auto; }
+@media (max-width: 480px) {
+  .move-dialog { padding: 12px; }
+  .move-destination { margin-inline: -12px; padding-inline: 12px; }
+  .move-buttons button:first-child span { display: none; }
+}

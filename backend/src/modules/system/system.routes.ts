@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { exec, spawn } from 'child_process'
+import { exec, execFile, spawn } from 'child_process'
 import path from 'path'
 import fs from 'fs'
 import { requireAdmin, requireAuth } from '../../middleware/auth.middleware.js'
@@ -22,7 +22,7 @@ systemRouter.post('/update', (req, res, next) => {
     if (gitError) {
       return res.status(400).json({
         code: 'GIT_NOT_FOUND',
-        message: 'Git is not installed inside the app container. Since you are running 9Drive in Docker, please update by running:\n\n1. ssh root@103.65.237.136\n2. cd 9drive\n3. git pull\n4. docker-compose down && docker-compose up -d --build\n\ndirectly in your VPS host terminal.'
+        message: 'Git is unavailable. Update this installation from the deployment host.'
       })
     }
 
@@ -79,20 +79,24 @@ systemRouter.post('/update', (req, res, next) => {
   })
 })
 
-systemRouter.get('/update-log', (req, res) => {
+systemRouter.get('/update-log', async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const canUpdate = await new Promise<boolean>(resolve => {
+    execFile('git', ['--version'], { timeout: 3000 }, error => resolve(!error))
+  })
   const projectRoot = path.resolve(process.cwd(), '..')
   const logFile = path.join(projectRoot, 'update.log')
 
   if (!fs.existsSync(logFile)) {
     return res.json({
-      log: 'No update history found.'
+      canUpdate, log: 'No update history found.'
     })
   }
 
   try {
     const logContent = fs.readFileSync(logFile, 'utf8')
     return res.json({
-      log: logContent
+      canUpdate, log: logContent
     })
   } catch (error: any) {
     return res.status(500).json({

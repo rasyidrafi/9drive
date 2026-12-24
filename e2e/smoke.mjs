@@ -123,7 +123,7 @@ try {
   const photo = page.getByRole('button', { name: 'Preview photo: sample.png' })
   await photo.locator('img').waitFor()
   await photo.click()
-  await page.getByRole('dialog').locator('img').waitFor()
+  await page.getByRole('dialog').locator('.media-stage[data-ready=true] img').waitFor()
   await page.keyboard.press('Escape')
   const gallery = await request('/gallery', owner)
   assert.equal((await request('/gallery?q=sample', owner)).files.length, 1)

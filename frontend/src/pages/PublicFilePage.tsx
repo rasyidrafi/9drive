@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Bone, Skeleton } from '@/components/ui/skeleton'
 import { useParams } from 'react-router-dom'
 import { Download, ExternalLink, FileText, Link2, Link2Off } from 'lucide-react'
 import { BrandLogo } from '@/components/drive/BrandLogo'
@@ -75,10 +75,10 @@ function PublicFileView({ token, embed }: { token: string; embed: boolean }) {
     return () => { document.title = oldTitle }
   }, [file])
 
-  const title = pending ? 'Shared file' : 'Shared file unavailable'
+  const title = pending ? <Skeleton variant="inline" label="Loading file name…" /> : 'Shared file unavailable'
   const preview = file && <FilePreview file={file} previewUrl={`${API_URL}${path}/preview`} downloadUrl={downloadUrl} embed={embed} />
-  const empty = !file && <ResourceState icon={error ? Link2Off : Link2}
-    title={pending ? 'Loading shared file…' : 'Unable to open this link'} pending={pending} error={!!error}
+  const empty = pending ? <Skeleton variant="preview" label="Loading shared file…" /> : !file && <ResourceState icon={error ? Link2Off : Link2}
+    title="Unable to open this link" error={!!error}
     description={!pending ? 'The link may have expired, been turned off, or the file may no longer be available.' : undefined}
     onRetry={error ? () => void reload() : undefined} />
 
@@ -93,14 +93,14 @@ function PublicFileView({ token, embed }: { token: string; embed: boolean }) {
       </header>
       <main className="folio-container">
         <PageHeader title={file?.name ?? title}
-          description={file ? `${formatBytes(file.sizeBytes)} · Uploaded ${formatDate(file.createdAt)}` : undefined}
-          actions={file && <>
+          description={file ? `${formatBytes(file.sizeBytes)} · Uploaded ${formatDate(file.createdAt)}` : pending ? <Bone w={220} h={20} /> : undefined}
+          actions={pending ? <><Bone w={144} h={40} /><Bone w={122} h={40} /></> : file && <>
             <a className="folio-public-action" href={`${path}/embed`} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={16} aria-hidden="true" />Open embed<span className="sr-only"> (new tab)</span>
             </a>
             <DownloadLink url={downloadUrl} />
           </>} />
-        {file ? <section className="folio-public-panel" aria-label="File preview">{preview}</section>
+        {file || pending ? <section className="folio-public-panel" aria-label="File preview">{file ? preview : empty}</section>
           : <div className="folio-public-empty">{empty}</div>}
       </main>
     </>}

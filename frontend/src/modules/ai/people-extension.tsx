@@ -1,5 +1,7 @@
+import { EmptyState } from '@/components/ui/empty-state'
+import { PageHeader } from '@/components/drive/PageHeader'
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { PeopleLoading } from './people/loading'
 import { Navigate, useOutletContext } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import type { DriveLayoutContext } from '@/layouts/DriveLayout'
@@ -42,23 +44,21 @@ export function usePeopleAccess(adminId: string | null | undefined): PeopleAcces
   return result && result.adminId === adminId && result.attempt === attempt ? result.access : checking
 }
 
-function LoadingPeople() {
-  return <Skeleton variant="people" page label="Loading People…" />
-}
-
 function PeopleRoute() {
   const { peopleAccess } = useOutletContext<DriveLayoutContext>()
   if (peopleAccess.state === 'hidden') return <Navigate to="/all-files" replace />
-  if (peopleAccess.state === 'checking') return <LoadingPeople />
+  if (peopleAccess.state === 'checking') return <PeopleLoading />
   if (peopleAccess.state === 'error') {
     return (
-      <div className="space-y-3 py-8">
-        <p role="alert">Could not check People availability.</p>
-        <Button type="button" variant="outline" onClick={peopleAccess.retry}>Try again</Button>
+      <div>
+        <PageHeader title="People" />
+        <EmptyState illustration="people" title="Could not check People availability"
+          description="Check your connection and try again."
+          action={<Button type="button" onClick={peopleAccess.retry}>Try again</Button>} />
       </div>
     )
   }
-  return <Suspense fallback={<LoadingPeople />}><PeoplePage /></Suspense>
+  return <Suspense fallback={<PeopleLoading />}><PeoplePage /></Suspense>
 }
 
 export const peopleRoute = { path: '/people', Component: PeopleRoute }

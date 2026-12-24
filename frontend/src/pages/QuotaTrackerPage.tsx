@@ -1,78 +1,86 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
-import { ArrowDown, ArrowUp, Link2, RefreshCw, Settings2 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { loadRoutingPolicy, modeDescription, routingPath, type RoutingMode, type RoutingPolicy } from './storage-routing'
+import { useCallback, useEffect, useId, useState } from 'react'
+import { Bone, Lines, LoadingRegion, useLayoutCount } from '@/components/ui/skeleton'
+import { ArrowDown, ArrowUp, ChevronDown, Link2, RefreshCw, Settings2 } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 import { cn } from '@/lib/utils'
-import { accountName, getAccountMetrics, getWorkspaceMetrics, orderRoutingAccounts, providerLabel, type ConnectedAccount } from '@/pages/storage-metrics'
-import { displayBytes, errorMessage, ProviderBadge, storageChanged, StorageNotice, StorageValues, useGoogleStorageConnect, useStorageAccounts, type Feedback } from '@/pages/storage-settings-ui'
+import { accountName, getAccountMetrics, getWorkspaceMetrics, orderRoutingAccounts, providerLabel, usageShares, type ConnectedAccount } from '@/pages/storage-metrics'
+import { displayBytes, errorMessage, ProviderBadge, storageChanged, StorageNotice, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
 
-type RoutingMode = 'most_available' | 'round_robin' | 'priority'
-type RoutingPolicy = { mode: RoutingMode; priorityAccountIds: string[] }
-
-const modeDescription: Record<RoutingMode, string> = {
-  most_available: 'Prefer uncapped S3 storage, then accounts with the most available space.',
-  round_robin: 'Rotate through eligible accounts in the order shown below.',
-  priority: 'Try accounts from top to bottom, skipping ones without enough space.',
+function shareColor(index: number) {
+  return ['var(--accent)', '#c68b37', '#709da9', '#a57489', '#8373af'][index] ?? `hsl(${(index * 137.5) % 360} 40% 49%)`
 }
 
-function AccountQuota({ account, busy, canSync, sync }: { account: ConnectedAccount; busy: boolean; canSync: boolean; sync: () => void }) {
-  const { uncapped, percent, overLimit } = getAccountMetrics(account)
+function AccountQuota({ account, busy, canSync, sync, color, showUsed }: {
+  account: ConnectedAccount; busy: boolean; canSync: boolean; sync: () => void; color?: string; showUsed: boolean
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const id = useId()
+  const { uncapped, percent, overLimit, used, total, available } = getAccountMetrics(account)
   const value = percent == null ? null : Math.min(100, Math.max(0, percent))
   const usage = percent == null ? null : `${percent > 0 && percent < 1 ? '<1' : percent.toLocaleString(undefined, { maximumFractionDigits: 1 })}% used`
   const lastSyncedAt = account.storageAccount?.lastSyncedAt
   return (
-    <article className="storage-panel storage-stack">
-      <div className="storage-row">
-        <div className="storage-identity">
-          <ProviderBadge provider={account.provider} />
-          <div>
-            <h3>{accountName(account)}</h3>
-            <p className="storage-meta">{providerLabel(account.provider)}{account.email !== accountName(account) && ` · ${account.email}`}</p>
-          </div>
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={sync} disabled={!canSync} aria-label={`${busy ? 'Syncing quota for' : 'Sync quota for'} ${accountName(account)}`}>
-          <RefreshCw size={15} className={cn(busy && 'animate-spin')} aria-hidden="true" />{busy ? 'Syncing…' : 'Sync quota'}
+    <li className="quota-account">
+      <div className="quota-line">
+        <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+          {color ? <span className="quota-dot" style={{ background: color }} /> : <ProviderBadge provider={account.provider} />}
+          <span>{accountName(account)}</span>
+          <ChevronDown size={14} className={expanded ? 'rotate-180' : ''} aria-hidden="true" />
+        </button>
+        <span className={cn('quota-number', overLimit && 'text-danger')}>
+          {showUsed ? displayBytes(used) : uncapped ? 'Uncapped' : total === null ? 'Limit unknown' : `${displayBytes(total)} limit`}
+          {overLimit && <small>Over limit</small>}
+        </span>
+        <Button type="button" variant="ghost" size="icon" title="Sync quota" onClick={sync} disabled={!canSync}
+          aria-label={`${busy ? 'Syncing quota for' : 'Sync quota for'} ${accountName(account)}`}>
+          <RefreshCw size={15} className={cn(busy && 'animate-spin')} aria-hidden="true" />
         </Button>
       </div>
-      <StorageValues account={account} />
-      {value != null && usage ? (
-        <div>
-          <div className="storage-row storage-meta"><span>{usage}</span>{overLimit && <span className="text-danger">Over limit</span>}</div>
-          <div className={cn('storage-meter mt-1.5', value >= 80 ? 'storage-meter--full' : value >= 50 && 'storage-meter--near')}
-            role="meter" aria-label={`Storage usage for ${accountName(account)}`} aria-valuemin={0} aria-valuemax={100}
-            aria-valuenow={value} aria-valuetext={overLimit ? `${usage}, over limit` : usage}>
-            <span style={{ width: `${value}%` }} />
-          </div>
+      <div hidden={!expanded} id={id}>
+        <div className="quota-detail storage-meta">
+          <p>{providerLabel(account.provider)}{account.email !== accountName(account) && ` · ${account.email}`}</p>
+          {!uncapped && <p>Limit: {displayBytes(total)} · Available: {displayBytes(available)}</p>}
+          {value != null && usage ? (
+            <div>
+              <div className="storage-row storage-meta"><span>{usage}</span>{overLimit && <span className="text-danger">Over limit</span>}</div>
+              <div className={cn('storage-meter mt-1.5', value >= 80 ? 'storage-meter--full' : value >= 50 && 'storage-meter--near')}
+                role="meter" aria-label={`Storage usage for ${accountName(account)}`} aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={value} aria-valuetext={overLimit ? `${usage}, over limit` : usage}>
+                <span style={{ width: `${value}%` }} />
+              </div>
+            </div>
+          ) : uncapped && showUsed ? <p>Uncapped</p> : null}
+          <p className="storage-meta">{lastSyncedAt ? <>Last synced <time dateTime={lastSyncedAt}>{formatDate(lastSyncedAt)}</time></> : 'Quota not yet synced.'}</p>
         </div>
-      ) : <p className={cn('storage-meta', overLimit && 'text-danger')}>{uncapped ? 'No 9Drive quota cap. Provider limits may still apply.' : overLimit ? 'Over limit' : 'Usage percentage unavailable.'}</p>}
-      <p className="storage-meta">{lastSyncedAt ? <>Last synced <time dateTime={lastSyncedAt}>{formatDate(lastSyncedAt)}</time></> : 'Quota not yet synced.'}</p>
-    </article>
+      </div>
+    </li>
   )
 }
 
 export function QuotaTrackerPage() {
   const { accounts, error, loading, refresh } = useStorageAccounts()
+  const slots = useLayoutCount('storage-accounts', accounts?.length, 1)
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [syncingId, setSyncingId] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const { connect, connecting } = useGoogleStorageConnect(setFeedback)
+  const { toast, report } = useStorageToast()
+  const { connect, connecting } = useGoogleStorageConnect(report)
   const [provider, setProvider] = useState('')
   const [accountId, setAccountId] = useState('')
   const [policy, setPolicy] = useState<RoutingPolicy | null>(null)
   const [policyError, setPolicyError] = useState('')
   const [policyLoading, setPolicyLoading] = useState(true)
-  const [policyFeedback, setPolicyFeedback] = useState<Feedback | null>(null)
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [policyRequest] = useState(createLatestDriveRequest)
 
   const loadPolicy = useCallback(() => {
     setPolicyLoading(true)
     return policyRequest.run(
-      (signal) => apiFetch<{ policy: RoutingPolicy }>('/storage/routing-policy', { signal }),
+      (signal) => loadRoutingPolicy(routingPath, signal),
       ({ policy }) => { setPolicy(policy); setPolicyError(''); setPolicyLoading(false) },
       (reason) => { setPolicyError(errorMessage(reason, 'Could not load upload routing.')); setPolicyLoading(false) },
     )
@@ -91,13 +99,12 @@ export function QuotaTrackerPage() {
 
   async function sync(account: ConnectedAccount) {
     setSyncingId(account.id)
-    setFeedback(null)
     try {
       await apiFetch(`/connected-accounts/${encodeURIComponent(account.id)}/sync-quota`, { method: 'POST' })
       storageChanged()
-      setFeedback({ text: `Quota synced for ${accountName(account)}.` })
+      report({ text: `Quota synced for ${accountName(account)}.` })
     } catch (reason) {
-      setFeedback({ text: errorMessage(reason, `Could not sync quota for ${accountName(account)}.`), error: true })
+      report({ text: errorMessage(reason, `Could not sync quota for ${accountName(account)}.`), error: true })
     } finally {
       setSyncingId(null)
     }
@@ -106,14 +113,13 @@ export function QuotaTrackerPage() {
   async function savePolicy(nextPolicy: RoutingPolicy) {
     if (policyLoading || savingPolicy) return
     setSavingPolicy(true)
-    setPolicyFeedback(null)
     try {
-      const data = await apiFetch<{ policy: RoutingPolicy }>('/storage/routing-policy', { method: 'PATCH', body: JSON.stringify(nextPolicy) })
+      const data = await apiFetch<{ policy: RoutingPolicy }>(routingPath, { method: 'PATCH', body: JSON.stringify(nextPolicy) })
       setPolicy(data.policy)
       setPolicyError('')
-      setPolicyFeedback({ text: 'Upload routing updated.' })
+      report({ text: 'Upload routing updated.' })
     } catch (reason) {
-      setPolicyFeedback({ text: errorMessage(reason, 'Could not update upload routing.'), error: true })
+      report({ text: errorMessage(reason, 'Could not update upload routing.'), error: true })
     } finally {
       setSavingPolicy(false)
     }
@@ -125,7 +131,16 @@ export function QuotaTrackerPage() {
   const chosenAccount = providerAccounts.some((account) => account.id === accountId) ? accountId : ''
   const visibleAccounts = providerAccounts.filter((account) => !chosenAccount || account.id === chosenAccount)
   const ordered = policy ? orderRoutingAccounts(accounts ?? [], policy.priorityAccountIds) : []
-  const metrics = accounts?.length ? getWorkspaceMetrics(accounts) : null
+  const metrics = getWorkspaceMetrics(visibleAccounts)
+  const shares = usageShares(visibleAccounts)
+  const gradient = shares.map(({ start, end }, index) => `${shareColor(index)} ${start}% ${end}%`).join(', ')
+  const hash = useLocation().hash
+  const accountsLoaded = accounts !== null || !!error
+  useEffect(() => {
+    if (hash === '#quota-routing' && accountsLoaded && !policyLoading) {
+      document.getElementById('quota-routing')?.focus()
+    }
+  }, [hash, accountsLoaded, policyLoading])
 
   function moveAccount(index: number, direction: -1 | 1) {
     const target = index + direction
@@ -138,72 +153,86 @@ export function QuotaTrackerPage() {
   }
 
   return (
-    <div className="storage-page">
-      <PageHeader title="Quota tracker" description="Review storage usage and choose where new uploads go."
-        actions={<Link className="storage-main-link" to="/settings"><Settings2 size={17} aria-hidden="true" />Manage storage</Link>} />
-
-      {metrics && (
-        <section aria-labelledby="quota-overview">
-          <h2 className="storage-section-head" id="quota-overview">Storage overview</h2>
-          <div className="storage-panel storage-stack">
-            <dl className="storage-overview">
-              <div><dt>Used</dt><dd>{displayBytes(metrics.used)}</dd></div>
-              <div><dt>Total limit</dt><dd>{metrics.uncapped ? 'Uncapped' : displayBytes(metrics.total)}</dd></div>
-              <div><dt>Available</dt><dd>{metrics.uncapped ? 'No fixed limit' : displayBytes(metrics.available)}</dd></div>
-              <div><dt>Accounts</dt><dd>{accounts?.length}</dd></div>
-            </dl>
-            {metrics.uncapped && <p className="storage-meta">At least one S3 bucket has no 9Drive quota cap. Its provider may still enforce limits.</p>}
-          </div>
-        </section>
-      )}
-
+    <div className="storage-page quota-page">
+      <PageHeader title="Quota tracker" actions={<Link className="storage-main-link" to="/settings#storage"><Settings2 size={16} aria-hidden="true" />Manage storage</Link>} />
+      {toast}
       <section aria-labelledby="quota-accounts" className="storage-stack">
         <div className="storage-row">
           <h2 id="quota-accounts">Connected accounts</h2>
           <div className="storage-actions">
             <label className="storage-check storage-meta"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Auto-refresh</label>
-            <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(syncingId)} onClick={() => void refresh()}>
-              <RefreshCw className={cn(loading && 'animate-spin')} size={15} aria-hidden="true" />{loading ? 'Refreshing…' : 'Refresh'}
+            <Button type="button" variant="ghost" title="Refresh" aria-label="Refresh storage" size="icon" disabled={loading || Boolean(syncingId)} onClick={() => void refresh()}>
+              <RefreshCw className={cn(loading && 'animate-spin')} size={15} aria-hidden="true" />
             </Button>
           </div>
         </div>
         {error && <StorageNotice feedback={{ text: error, error: true }} />}
-        <StorageNotice feedback={feedback} />
-        {accounts === null ? (loading && <Skeleton label="Loading connected storage…" />) : accounts.length === 0 ? (
-          <div className="storage-panel storage-stack">
+        {accounts === null ? (loading && (slots ? <LoadingRegion label="Loading connected storage…" className="storage-stack">
+            {slots > 1 && <Bone w={124} h={20} />}
+            <div className="quota-breakdown" data-chart={slots > 1}>
+              {slots > 1 ? <div className="quota-total bg-inset"><div><Bone w="70%" h={18} /></div></div> : <Bone w={205} h={41} />}
+              <div>{slots > 1 && <Bone w={160} h={21} />}
+                {Array.from({ length: Math.min(slots, 10) }, (_, i) => <div key={i} className="quota-line quota-account">
+                  <Bone w={slots > 1 ? 10 : 22} h={slots > 1 ? 10 : 22} /><Bone w="30%" h={14} />
+                  <Bone className="ml-auto" w={70} h={14} /><Bone w={36} h={16} />
+                </div>)}
+              </div>
+            </div>
+            <Bone w={270} h={20} />
+          </LoadingRegion> : <LoadingRegion label="Loading accounts…" className="storage-identity"><Bone w={22} h={24} /><Lines /></LoadingRegion>)) : accounts.length === 0 ? (
+          <div className="storage-stack">
             <div className="storage-identity"><ProviderBadge provider="" /><div><h3>No connected storage yet</h3><p className="storage-muted">Connect an S3-compatible bucket or, if enabled on this server, Google Drive.</p></div></div>
           </div>
         ) : (
           <>
-            <div className="storage-controls">
-              <div className="storage-field"><label htmlFor="quota-provider">Provider</label><select id="quota-provider" value={chosenProvider} onChange={(event) => { setProvider(event.target.value); setAccountId('') }}>
-                <option value="">All providers</option>{providers.map((item) => <option key={item} value={item}>{providerLabel(item)}</option>)}
-              </select></div>
-              <div className="storage-field"><label htmlFor="quota-account">Account</label><select id="quota-account" value={chosenAccount} onChange={(event) => setAccountId(event.target.value)}>
-                <option value="">All accounts</option>{providerAccounts.map((account) => <option key={account.id} value={account.id}>{accountName(account)}{account.email !== accountName(account) ? ` · ${account.email}` : ''}</option>)}
-              </select></div>
+            {accounts.length > 1 && <details className="quota-filters">
+              <summary>{chosenProvider || chosenAccount ? `Filtered · ${visibleAccounts.length} of ${accounts.length} accounts` : 'Filter accounts'}</summary>
+              <div className="storage-controls">
+                <div className="storage-field"><label htmlFor="quota-provider">Provider</label><select id="quota-provider" value={chosenProvider} onChange={(event) => { setProvider(event.target.value); setAccountId('') }}>
+                  <option value="">All providers</option>{providers.map((item) => <option key={item} value={item}>{providerLabel(item)}</option>)}
+                </select></div>
+                <div className="storage-field"><label htmlFor="quota-account">Account</label><select id="quota-account" value={chosenAccount} onChange={(event) => setAccountId(event.target.value)}>
+                  <option value="">All accounts</option>{providerAccounts.map((account) => <option key={account.id} value={account.id}>{accountName(account)}{account.email !== accountName(account) ? ` · ${account.email}` : ''}</option>)}
+                </select></div>
+              </div>
+            </details>}
+            <div className="quota-breakdown" data-chart={!!gradient}>
+              <div className="quota-total" style={gradient ? { background: `conic-gradient(${gradient})` } : undefined}>
+                <div><strong>{displayBytes(metrics.used)}</strong><span>{metrics.used === null ? 'usage' : 'used'}</span></div>
+              </div>
+              <div className="storage-min">
+                {gradient && <h3>Share of storage used</h3>}
+                <ul>{visibleAccounts.map((account, index) => <AccountQuota key={account.id} account={account}
+                  color={gradient ? shareColor(index) : undefined} showUsed={visibleAccounts.length > 1}
+                  busy={syncingId === account.id} canSync={!syncingId} sync={() => void sync(account)} />)}</ul>
+              </div>
             </div>
-            <div className="storage-columns">{visibleAccounts.map((account) => <AccountQuota key={account.id} account={account} busy={syncingId === account.id} canSync={!syncingId} sync={() => void sync(account)} />)}</div>
+            <p className="storage-meta">{metrics.uncapped
+              ? (visibleAccounts.length === 1 ? 'No 9Drive cap. Provider limits may apply.' : 'At least one S3 bucket has no 9Drive cap. Provider limits may apply.')
+              : `${visibleAccounts.length > 1 ? `Total limit: ${displayBytes(metrics.total)} · ` : ''}Available: ${displayBytes(metrics.available)}`}</p>
           </>
         )}
-        <div className="storage-actions">
+        <div className="storage-actions quota-connect">
           <Button type="button" size="sm" variant="ghost" onClick={connect} disabled={connecting}><Link2 size={16} aria-hidden="true" />{connecting ? 'Opening Google…' : 'Connect Google Drive'}</Button>
-          <span className="storage-meta">Optional · requires server setup</span>
         </div>
       </section>
 
       <section aria-labelledby="quota-routing">
-        <div className="storage-section-head"><h2 id="quota-routing">Upload routing</h2><p className="storage-muted">Applies to new uploads when you don’t choose a destination.</p></div>
-        <div className="storage-panel storage-stack">
-          {policyError && <div className="storage-row"><StorageNotice feedback={{ text: policyError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={loadPolicy} disabled={policyLoading || savingPolicy}>Retry routing</Button></div>}
-          {!policy && policyLoading && <Skeleton count={1} label="Loading routing preferences…" />}
-          {policy && <>
-            <div className="storage-controls"><div className="storage-field"><label htmlFor="quota-routing-mode">Routing mode</label><select id="quota-routing-mode" value={policy.mode} aria-describedby="quota-routing-description" disabled={savingPolicy || policyLoading} onChange={(event) => void savePolicy({ ...policy, mode: event.target.value as RoutingMode })}>
+        <div className="storage-row">
+          <div><h2 id="quota-routing" tabIndex={-1}>Upload routing</h2>
+            {policy && <p id="quota-routing-description" className="storage-meta">{modeDescription[policy.mode]}</p>}
+          </div>
+          {!policy && policyLoading && <div className="w-44"><LoadingRegion label="Loading routing preferences…"><Bone h={34} /></LoadingRegion></div>}
+          {policy && <label className="storage-field"><span className="sr-only">Routing mode</span>
+            <select id="quota-routing-mode" value={policy.mode} aria-describedby="quota-routing-description" disabled={savingPolicy || policyLoading}
+              onChange={event => void savePolicy({ ...policy, mode: event.target.value as RoutingMode })}>
               <option value="most_available">Most available</option><option value="round_robin">Round robin</option><option value="priority">Priority order</option>
-            </select></div></div>
-            <p id="quota-routing-description" className="storage-meta">{modeDescription[policy.mode]}</p>
-            {savingPolicy && <p className="storage-meta" role="status">Saving routing preferences…</p>}
-            <StorageNotice feedback={policyFeedback} />
+            </select>
+          </label>}
+        </div>
+        <div className="storage-stack">
+          {policyError && <div className="storage-row"><StorageNotice feedback={{ text: policyError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={loadPolicy} disabled={policyLoading || savingPolicy}>Retry routing</Button></div>}
+          {policy && <>
             {policy.mode !== 'most_available' && (ordered.length > 0 ? (
               <><ol className="storage-list" aria-label="Upload account order">
                 {ordered.map((account, index) => (

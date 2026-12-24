@@ -1,3 +1,4 @@
+import { LayoutCounts } from '@/components/ui/skeleton'
 import { isFileDrag } from '@/lib/file-drop'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
@@ -90,6 +91,7 @@ export function DriveLayout() {
   const [storedUser] = useState(getStoredUser)
   const [verifiedUser, setVerifiedUser] = useState<AuthUser | null>()
   const user = verifiedUser ?? storedUser
+  const layoutCounts = useMemo(() => new Map<string, number>(), [user?.id])
   const peopleAccess = usePeopleAccess(verifiedUser === undefined
     ? undefined
     : verifiedUser?.role === 'admin' ? verifiedUser.id : null)
@@ -109,6 +111,7 @@ export function DriveLayout() {
     document.documentElement.classList.toggle('dark', !dark)
     document.documentElement.classList.toggle('light', dark)
     localStorage.setItem('9drive:theme', dark ? 'light' : 'dark')
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#f9f7ee' : '#14221d')
     setDark(!dark)
   }
 
@@ -238,7 +241,9 @@ export function DriveLayout() {
           </div>
         </div>
       </header>
-      <main className="folio-container"><Outlet context={outletContext satisfies DriveLayoutContext} /></main>
+      <main className="folio-container">
+        <LayoutCounts.Provider value={layoutCounts}><Outlet context={outletContext satisfies DriveLayoutContext} /></LayoutCounts.Provider>
+      </main>
       <UploadStatus />
     </>
   )

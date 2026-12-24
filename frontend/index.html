@@ -5,7 +5,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/pwa-192x192.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#204f3b" />
+    <meta name="theme-color" content="#f9f7ee" />
     <meta name="description" content="Manage files, photos and videos across Google Drive and S3." />
     <title>9Drive</title>
     <script>
@@ -14,6 +14,7 @@
         const theme = saved === 'light' || saved === 'dark' ? saved : 'light';
         if (theme === 'dark') {
           document.documentElement.classList.add('dark');
+          document.querySelector('meta[name=theme-color]').content = '#14221d';
           document.documentElement.classList.remove('light');
         } else {
           document.documentElement.classList.add('light');

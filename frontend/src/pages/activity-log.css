@@ -5,7 +5,6 @@
   flex-wrap: wrap;
   gap: 6px 14px;
   padding-bottom: 9px;
-  border-bottom: 1px solid var(--line);
 }
 
 .activity-log-heading h2 {

@@ -231,3 +231,4 @@ export function timelineArrowTarget(layout: TimelineLayout, index: number, key: 
 }
 
 export const timelineDayGap = DAY_GAP
+export const timelineHeaderGap = HEADER_GAP

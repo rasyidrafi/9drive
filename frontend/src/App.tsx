@@ -1,5 +1,6 @@
+import { SearchResultsPage } from '@/pages/SearchResultsPage'
 import { lazy, Suspense } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { GalleryLoading } from '@/components/gallery/GalleryLoading'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { DriveLayout } from '@/layouts/DriveLayout'
@@ -35,8 +36,9 @@ function App() {
       <Route element={<ProtectedRoute />}>
         <Route element={<DriveLayout />}>
           <Route index element={<Navigate to="/all-files" replace />} />
+          <Route path="search" element={<SearchResultsPage />} />
           <Route path="all-files" element={<AllFilesPage />} />
-          <Route path="gallery" element={<Suspense fallback={<Skeleton page variant="gallery" label="Loading gallery…" />}><GalleryPage /></Suspense>} />
+          <Route path="gallery" element={<Suspense fallback={<GalleryLoading />}><GalleryPage /></Suspense>} />
           {peopleRoute && <Route path={peopleRoute.path} element={<peopleRoute.Component />} />}
           <Route path="quota" element={<QuotaTrackerPage />} />
           <Route path="shared" element={<SharedPage />} />

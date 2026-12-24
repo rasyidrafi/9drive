@@ -1,8 +1,9 @@
+import { useToast } from '@/components/ui/toast'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Cloud, Database, HardDrive } from 'lucide-react'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
-import { getAccountMetrics, type ConnectedAccount } from '@/pages/storage-metrics'
+import { type ConnectedAccount } from '@/pages/storage-metrics'
 import './storage-settings.css'
 
 export type Feedback = { text: string; error?: boolean }
@@ -13,6 +14,14 @@ export function errorMessage(error: unknown, fallback: string) {
 
 export function storageChanged() {
   window.dispatchEvent(new Event('9drive:storage-changed'))
+}
+
+export function useStorageToast() {
+  const { toast, notify } = useToast()
+  function report(feedback: Feedback | null) {
+    if (feedback) notify(feedback.text, feedback.error)
+  }
+  return { toast, report }
 }
 
 export function useStorageAccounts() {
@@ -105,17 +114,6 @@ export function StorageNotice({ feedback }: { feedback?: Feedback | null }) {
 export function ProviderBadge({ provider }: { provider: string }) {
   const Icon = provider === 's3' ? Database : provider === 'google_drive' ? Cloud : HardDrive
   return <span className="storage-icon"><Icon aria-hidden="true" size={18} /></span>
-}
-
-export function StorageValues({ account }: { account: ConnectedAccount }) {
-  const { used, total, available, uncapped } = getAccountMetrics(account)
-  return (
-    <dl className="storage-values">
-      <div><dt>Used</dt><dd>{displayBytes(used)}</dd></div>
-      <div><dt>Limit</dt><dd>{uncapped ? 'Uncapped' : displayBytes(total)}</dd></div>
-      <div><dt>Available</dt><dd>{uncapped ? 'No fixed limit' : displayBytes(available)}</dd></div>
-    </dl>
-  )
 }
 
 export function displayBytes(value: bigint | null) {

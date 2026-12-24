@@ -1,3 +1,4 @@
+import { driveLocation } from '@/lib/drive-listing'
 import { useRef, type FormEvent, type Ref } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Search, SlidersHorizontal } from 'lucide-react'
@@ -30,7 +31,7 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
     const data = new FormData(event.currentTarget)
     const next = new URLSearchParams()
     const folder = params.get('folderId')
-    if (pathname === '/all-files' && folder) next.set('folderId', folder)
+    if ((pathname === '/all-files' || pathname === '/search') && folder) next.set('folderId', folder)
     const query = String(data.get('q') ?? '').trim()
     if (query) next.set('q', query)
     if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') !== 'clear') {
@@ -44,7 +45,7 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
       }
     }
     onOpenChange(false)
-    navigate({ pathname: '/all-files', search: next.toString() })
+    navigate(driveLocation(next))
   }
 
   return (

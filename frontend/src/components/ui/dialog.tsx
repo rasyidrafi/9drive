@@ -20,6 +20,14 @@ export function Dialog({ open, title, description, children, onClose, className 
     const dialog = ref.current
     if (!open || !dialog) return
     dialog.showModal()
+    // Native dialogs focus the close button before the form is interactive.
+    const rename = dialog.querySelector<HTMLInputElement>('input[data-rename]')
+    if (rename) {
+      rename.focus()
+      const dot = rename.value.lastIndexOf('.')
+      const keepExtension = rename.dataset.rename === 'file' && dot > 0 && dot < rename.value.length - 1
+      rename.setSelectionRange(0, keepExtension ? dot : rename.value.length)
+    }
     return () => dialog.close()
   }, [open])
 

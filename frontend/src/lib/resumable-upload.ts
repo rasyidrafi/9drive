@@ -144,6 +144,8 @@ async function uploadResumable(
 
 export type UploadProgressStatus = 'uploading' | 'done' | 'error' | 'partial' | 'canceled'
 export type UploadProgressFile = {
+  preview?: File
+  queued?: boolean
   name: string
   size: number
   percent: number
@@ -168,7 +170,7 @@ export function createUploadActions(publish: (progress: UploadProgressState, own
   const sessionActive = (sessionId: string) => Array.from(running).some(attempt => attempt.session?.sessionId === sessionId)
   const sessionInUse = (sessionId: string) => discarding.has(sessionId) || sessionActive(sessionId)
 
-  function updateFile(batch: Batch, index: number, change: Partial<Pick<UploadProgressFile, 'status' | 'percent' | 'canCancel'>>) {
+  function updateFile(batch: Batch, index: number, change: Partial<Pick<UploadProgressFile, 'status' | 'percent' | 'canCancel' | 'queued'>>) {
     if (current !== batch || batch.owner !== getUploadOwner()) return
     const files = [...batch.progress.files]
     files[index] = { ...files[index], ...change }
@@ -184,6 +186,7 @@ export function createUploadActions(publish: (progress: UploadProgressState, own
   async function runUpload(batch: Batch, index: number, attempt: UploadAttempt) {
     running.add(attempt)
     batch.running.set(index, attempt)
+    if (batch.progress.files[index].queued) updateFile(batch, index, { queued: false })
     try {
       const completed = await uploadResumable(
         attempt,
@@ -227,7 +230,10 @@ export function createUploadActions(publish: (progress: UploadProgressState, own
         fileName: files.length === 1 ? files[0].name : `${files.length} files`,
         percent: 0,
         status: 'uploading',
-        files: files.map(({ name, size }) => ({ name, size, percent: 0, status: 'uploading' })),
+        files: files.map((file, index) => ({
+          name: file.name, size: file.size, percent: 0, status: 'uploading', queued: index > 0,
+          preview: /^image\/(jpeg|png|webp|gif|avif)$/i.test(file.type) ? file : undefined,
+        })),
       },
       failed: new Map(),
       running: new Map(),
@@ -307,7 +313,8 @@ export function createUploadActions(publish: (progress: UploadProgressState, own
     const batch = current
     current = undefined
     batch.failed.clear()
-    publish({ ...batch.progress, open: false }, batch.owner)
+    const files = batch.progress.files.map(file => ({ ...file, preview: undefined }))
+    publish({ ...batch.progress, open: false, files }, batch.owner)
   }
 
   return { uploadFiles, retryFailedUpload, cancelUpload, dismissUploadProgress, getSavedUploadCount, discardSavedUploads }

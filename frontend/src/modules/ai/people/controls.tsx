@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -61,7 +61,9 @@ function PersonChooser({ exclude, selected, onSelect }: {
         }} />
         Search hidden people instead
       </label>
-      {!current && <Skeleton label="Loading people…" />}
+      {!current && <LoadingRegion label="Loading people…" className="space-y-1 p-1">
+        {[0, 1, 2].map(i => <div key={i} className="flex min-h-12 items-center gap-3 p-1.5"><Bone w={14} h={14} /><Bone w={36} h={36} /><Lines /></div>)}
+      </LoadingRegion>}
       {current && !page && (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-danger">Couldn’t load people.</p>
@@ -151,7 +153,7 @@ function NameField({ value, onChange, optional = false }: {
   return (
     <div className="grid gap-2">
       <label htmlFor={id} className="text-sm font-semibold">Name{optional ? ' (optional)' : ''}</label>
-      <Input id={id} value={value} onChange={(event) => onChange(event.target.value)} maxLength={191} required={!optional} />
+      <Input id={id} data-rename={optional ? undefined : 'name'} value={value} onChange={(event) => onChange(event.target.value)} maxLength={191} required={!optional} />
     </div>
   )
 }

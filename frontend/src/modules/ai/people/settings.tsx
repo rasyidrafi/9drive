@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -42,6 +42,13 @@ export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<
     return () => { unsubscribe(); settings.cancel() }
   }, [settings, vectorSettings])
 
+  const loaded = !!status
+  useEffect(() => {
+    if (loaded && window.location.hash === '#ml-people-title') {
+      document.getElementById('ml-people-title')?.focus()
+    }
+  }, [loaded])
+
   if (phase === 'disabled') return null
 
   const busy = indexUpdating || phase === 'loading' || phase === 'saving'
@@ -54,33 +61,35 @@ export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<
   return <section className="storage-stack border-t border-line pt-4" aria-labelledby="ml-people-title">
     <div className="storage-row gap-y-2">
       <div className="storage-min">
-        <h4 id="ml-people-title" className="font-semibold">People grouping</h4>
-        <p className="storage-meta">Optional and off by default. People groups similar faces in your private library using existing and new face analysis results. It does not identify people by name. Names and corrections you add stay in your account; corrections can help group future photos.</p>
+        <h4 id="ml-people-title" tabIndex={-1} className="font-semibold">People grouping</h4>
       </div>
       <div className="storage-actions">
         {status && <Link to="/people" className="font-semibold text-accent underline underline-offset-4">Open People</Link>}
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void settings.refresh()}>{phase === 'loading' ? 'Refreshing…' : 'Refresh People status'}</Button>
       </div>
     </div>
-    <p className="storage-meta">People needs separate grouping consent and biometric face indexing. Turning off face indexing blocks grouping. Turning off grouping alone keeps People data until you delete it here.</p>
-    {busy && (phase === 'saving' ? <p className="storage-meta" role="status">Updating People…</p> : <Skeleton count={1} label="Checking People status…" />)}
+    {busy && !status && <LoadingRegion label="Checking People status…" className="storage-stack">
+      <Bone w="48%" h={20} /><Bone w={156} h={34} />
+    </LoadingRegion>}
     {noticeText && <StorageNotice feedback={{ text: noticeText, error: notice === 'conflict' || notice === 'unconfirmed' }} />}
-    {phase === 'failed' && <StorageNotice feedback={{ text: status ? 'Could not refresh People. Showing the last known status. Refresh successfully before making changes.' : 'Could not load People status. Try refreshing.', error: true }} />}
+    {phase === 'failed' && <StorageNotice feedback={{ text: status ? 'Could not refresh People. Refresh before making changes.' : 'Could not load People status. Try refreshing.', error: true }} />}
     {status && <>
       <div className="storage-meta" role="status">
-        <p>{(phase !== 'ready' || indexUpdating) && 'Last known status: '}{status.enabled
-          ? status.indexing ? 'People grouping is on.' : 'People grouping is blocked because biometric face indexing is off.'
-          : 'People grouping is off.'}</p>
-        {!status.indexing && <p>To enable grouping, first allow biometric face indexing in Similarity indexing above.</p>}
+        <p>{(phase !== 'ready' || indexUpdating) && 'Last known: '}{!status.indexing
+          ? 'Enable biometric face indexing above to group faces.'
+          : status.enabled ? 'Grouping is on. Turning it off keeps your People data.' : 'Group similar faces privately, without identifying people by name.'}</p>
         {!status.healthy && <p>The grouping service is temporarily unavailable.</p>}
         {status.enabled && status.indexing && !status.calibrated && <p>Automatic grouping is waiting for a calibrated face model.</p>}
-        <p>Last sync: {status.lastSyncAt ? <time dateTime={status.lastSyncAt}>{formatDate(status.lastSyncAt)}</time> : 'Not yet recorded'}</p>
       </div>
-      <dl className="storage-inset grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="People progress">
+      <details className="storage-meta">
+        <summary>Grouping progress{status.failed > 0 && ` · ${status.failed} failed`}</summary>
+        <p>Last sync: {status.lastSyncAt ? <time dateTime={status.lastSyncAt}>{formatDate(status.lastSyncAt)}</time> : 'Not yet recorded'}</p>
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="People progress">
         {([['Pending', status.pending], ['Failed', status.failed], ['Processed', status.processed], ['To review', status.review]] as const).map(([label, count]) => <div key={label}>
           <dt className="storage-meta">{label}</dt><dd className="font-semibold tabular-nums">{count.toLocaleString()}</dd>
         </div>)}
-      </dl>
+        </dl>
+      </details>
       <div className="storage-actions">
         <Button type="button" size="sm" variant={status.enabled ? 'outline' : 'default'} disabled={!canChangePeopleSettings(snapshot, policyAction)} onClick={() => settings.open(policyAction)}>{actions[policyAction].label}</Button>
         {status.failed > 0 && <Button type="button" size="sm" variant="outline" disabled={!canChangePeopleSettings(snapshot, 'retry')} onClick={() => settings.open('retry')}>{actions.retry.label}</Button>}

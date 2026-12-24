@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from 'react'
-import { Image, Search, Star, Trash2 } from 'lucide-react'
+import { Image, Search, Star, Trash2, Share2, Users, ScanFace } from 'lucide-react'
 import './empty-state.css'
 
-const icons = { gallery: Image, search: Search, starred: Star, trash: Trash2 }
+const icons = { gallery: Image, search: Search, starred: Star, trash: Trash2, shared: Share2, people: Users, indexing: ScanFace }
 type Illustration = 'folder' | keyof typeof icons
 
 type EmptyStateProps = {

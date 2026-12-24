@@ -1,0 +1,81 @@
+/* The OS owns the caption buttons. Fit the masthead inside the remaining rectangle. */
+@media (display-mode: window-controls-overlay) {
+  html {
+    --title-x: env(titlebar-area-x, 0px);
+    --title-y: env(titlebar-area-y, 0px);
+    --title-width: env(titlebar-area-width, 100%);
+    --title-height: env(titlebar-area-height, 34px);
+    --caption-bottom: calc(var(--title-y) + var(--title-height));
+    --title-row: max(48px, calc(var(--title-height) + 6px));
+  }
+  /* Public pages, auth screens and very small windows keep a dedicated drag strip. */
+  html:not(:has(.folio-masthead)), html:not([data-titlebar=wide],[data-titlebar=split]) {
+    padding-top: var(--caption-bottom);
+  }
+  html:not(:has(.folio-masthead))::before, html:not([data-titlebar=wide],[data-titlebar=split])::before {
+    content: '';
+    position: fixed;
+    top: var(--title-y);
+    left: var(--title-x);
+    width: var(--title-width);
+    height: var(--title-height);
+    background: var(--paper);
+    z-index: 45;
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  html[data-titlebar=narrow] .folio-masthead { top: var(--caption-bottom); }
+  html[data-titlebar=narrow]:has(.folio-masthead) {
+    --masthead-height: calc(78px + var(--caption-bottom));
+  }
+  html[data-titlebar=narrow] .folio-bar { height: 77px; }
+  html[data-titlebar=wide]:has(.folio-masthead) {
+    --masthead-height: calc(var(--title-y) + var(--title-row) + 1px);
+  }
+  html[data-titlebar=split]:has(.folio-masthead) {
+    --masthead-height: calc(var(--title-y) + var(--title-row) + 37px);
+  }
+  html:is([data-titlebar=wide],[data-titlebar=split]) .folio-masthead {
+    height: var(--masthead-height);
+    padding-top: var(--title-y);
+    background: var(--paper);
+  }
+  html:is([data-titlebar=wide],[data-titlebar=split]) .folio-bar {
+    position: static;
+    margin: 0 0 0 var(--title-x);
+    width: var(--title-width);
+    max-width: none;
+    height: var(--title-row);
+    padding: 0 14px;
+    flex-wrap: nowrap;
+    gap: clamp(12px, 1.4vw, 24px);
+    -webkit-app-region: drag;
+    app-region: drag;
+    user-select: none;
+  }
+  .folio-bar :is(a, button, form, .folio-account, .folio-popover, input, select) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+    user-select: auto;
+  }
+  html[data-titlebar=wide] .folio-tabs { gap: clamp(12px, 1.35vw, 24px); }
+  html[data-titlebar=wide] .folio-search { max-width: min(300px, calc(var(--title-width) - 670px)); }
+  html[data-titlebar=split] .folio-tabs {
+    position: absolute;
+    inset: auto 4% 0;
+    width: auto;
+    height: 36px;
+    gap: 0;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  html[data-titlebar=split] .folio-search { flex: none; width: min(300px, calc(var(--title-width) - 260px)); }
+  html[data-titlebar=split] .folio-search kbd { display: none; }
+  html[data-titlebar=split] :is(.folio-account, .folio-search) { position: static; }
+  html[data-titlebar=split] .folio-popover { top: var(--masthead-height); right: 4%; }
+  html[data-titlebar] dialog[open]:not(.media-viewer) {
+    top: var(--caption-bottom);
+    max-height: calc(100dvh - var(--caption-bottom) - 2rem);
+  }
+  html[data-titlebar] .media-viewer[open] { padding-top: var(--caption-bottom); }
+}

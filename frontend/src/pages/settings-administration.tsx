@@ -1,12 +1,13 @@
+import { useToast } from '@/components/ui/toast'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
-import { AlertCircle, CheckCircle2, Download, RefreshCw, Upload } from 'lucide-react'
+import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import { Activity, AlertCircle, Archive, ArrowUpCircle, CheckCircle2, Download, KeyRound, RefreshCw, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiBlob, apiFetch, formatDate } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
-import { AdminExtension } from '@admin-extension'
+import { AdminExtension, adminSection } from '@admin-extension'
 import { errorMessage, StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import {
   createSystemHealthLoader, errorRateLabel, formatHealthCount, formatUptime,
@@ -15,7 +16,8 @@ import './system-health.css'
 
 type GoogleConfig = { exists: boolean; clientId?: string; redirectUri?: string; hasSecret?: boolean; defaultRedirectUri: string }
 
-function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: boolean) => void }) {
+function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: boolean | 'unknown') => void }) {
+  const { notify, toast } = useToast()
   const [config, setConfig] = useState<GoogleConfig | null>(null)
   const [clientId, setClientId] = useState('')
   const [secret, setSecret] = useState('')
@@ -34,7 +36,10 @@ function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: 
       setRedirect(data.redirectUri ?? '')
       onAvailability(data.exists)
     }).catch((reason) => {
-      if (!controller.signal.aborted) setReadError(errorMessage(reason, 'Could not load Google OAuth settings.'))
+      if (!controller.signal.aborted) {
+        onAvailability('unknown')
+        setReadError(errorMessage(reason, 'Could not load Google OAuth settings.'))
+      }
     })
     return () => controller.abort()
   }, [attempt, onAvailability])
@@ -53,7 +58,7 @@ function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: 
       setConfig({ ...config, exists: true, hasSecret: true })
       setSecret('')
       onAvailability(true)
-      setFeedback({ text: 'Google OAuth credentials saved.' })
+      notify('Credentials saved')
     } catch (reason) {
       setFeedback({ text: errorMessage(reason, 'Could not save Google OAuth settings.'), error: true })
     } finally {
@@ -63,12 +68,18 @@ function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: 
 
   return (
     <div className="storage-stack" id="google-oauth">
-      <div><h3>Google OAuth credentials</h3><p className="storage-meta">Optional. These credentials enable Google sign-in and Drive connections across this server.</p></div>
+      {toast}
+      <div><h3>Google OAuth credentials</h3><p className="storage-meta">Enables Google sign-in and Drive for all users.</p></div>
       {readError ? (
         <div className="storage-row"><StorageNotice feedback={{ text: readError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={() => { setReadError(''); setAttempt((value) => value + 1) }}>Retry Google settings</Button></div>
-      ) : !config ? <Skeleton label="Loading Google configuration…" /> : (
+      ) : !config ? <LoadingRegion label="Loading Google configuration…" className="storage-stack">
+        <Bone w={150} h={20} />
+        <div className="storage-columns">{[0, 1].map(i => <div key={i} className="storage-field"><Bone w={94} h={21} /><Bone h={40} /></div>)}</div>
+        <div className="storage-field"><Bone w={156} h={21} /><Bone h={40} /></div>
+        <Bone w={144} h={40} className="justify-self-end" />
+      </LoadingRegion> : (
         <>
-          <details className="storage-inset storage-meta">
+          <details className="storage-meta">
             <summary className="font-semibold text-ink">Google setup guide</summary>
             <ol className="mt-2 list-decimal space-y-1 pl-5">
               <li>Open the <a href="https://console.cloud.google.com" target="_blank" rel="noreferrer" className="storage-link">Google Cloud Console</a> and enable the Google Drive API.</li>
@@ -103,61 +114,43 @@ const updateTitle: Record<UpdatePhase, string> = {
   success: 'System update complete', failure: 'System update failed', unknown: 'System update status unknown',
 }
 
-function SystemHealthSettings() {
+function SystemHealthSettings({ active }: { active: boolean }) {
   const [loader] = useState(() => createSystemHealthLoader(
     (signal) => apiFetch('/system/health', { signal }),
   ))
   const snapshot = useSyncExternalStore(loader.subscribe, loader.getSnapshot, loader.getSnapshot)
   const { phase, data, error, checkedAt } = snapshot
-  const loading = phase === 'loading'
+  const loading = phase === 'idle' || phase === 'loading'
   const errors = useMemo(() => data?.recentErrors ?? [], [data])
   const errorRate = data && data.requests > 0 && data.errors > 0 ? errorRateLabel(data.requests, data.errors) : null
 
-  useEffect(() => () => loader.cancel(), [loader])
-
-  const statusLabel = !data ? 'Not checked yet' : data.status === 'ok' ? 'Operating normally' : 'Degraded'
-  const statusMessage = !data
-    ? 'Current health is only read when you ask. Nothing is polled in the background.'
-    : data.status === 'ok'
-      ? 'Current health looks normal. Counts below cover this server since it started, not all-time history.'
-      : 'Current health is degraded. Counts below cover this server since it started, not all-time history.'
+  useEffect(() => {
+    if (!active) return
+    void loader.refresh()
+    return () => loader.cancel()
+  }, [active, loader])
 
   return (
     <div className="storage-stack" id="system-health">
       <div className="storage-row">
-        <div className="storage-min">
-          <h3>System health</h3>
-          <p className="storage-meta">Current health only. Requests, errors and uptime reset when the server restarts — they are not historical totals.</p>
-        </div>
-        <div className="storage-actions">
-          <Button type="button" variant="outline" size="sm" onClick={() => void loader.refresh()} disabled={loading} aria-describedby="system-health-status">
-            <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />{loading ? 'Checking…' : data ? 'Reload health' : 'Check health'}
-          </Button>
-        </div>
+        <h3>System health</h3>
+        <Button type="button" variant="outline" size="sm" onClick={() => void loader.refresh()} disabled={loading}>
+          <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
+        </Button>
       </div>
-
-      {loading && !data ? <div id="system-health-status"><Skeleton label="Loading current health…" /></div> :
-      <p className="storage-notice system-health-notice" role="status" id="system-health-status" aria-live="polite" data-tone={data?.status === 'degraded' ? 'bad' : undefined}>
-        {data
-          ? (data.status === 'ok' ? <CheckCircle2 size={16} aria-hidden="true" /> : <AlertCircle size={16} aria-hidden="true" />)
-          : <CheckCircle2 size={16} aria-hidden="true" />}
-        <span>
-          <strong>{statusLabel}</strong>
-          {` ${statusMessage}`}
-          {checkedAt && !loading ? <> Last checked <time dateTime={checkedAt}>{formatDate(checkedAt)}</time>.</> : null}
-        </span>
-      </p>}
-
       {error && <StorageNotice feedback={{ text: error, error: true }} />}
-
-      {!data && !loading && !error && (
-        <p className="storage-meta">No health snapshot yet. Choose “Check health” to read the server’s current state.</p>
-      )}
-
+      {loading && !data && <LoadingRegion label="Checking system health…" className="storage-stack">
+        <Bone w={270} h={21} />
+        <div className="system-health-grid">{Array.from({ length: 7 }, (_, i) => <Lines key={i} />)}</div>
+      </LoadingRegion>}
       {data && (
         <div className="storage-stack" aria-busy={loading}>
-          <p className="storage-meta">Storage reflects the 500 most recently updated connections. A quota check older than 15 minutes is stale, not necessarily offline.</p>
-          <dl className="storage-inset system-health-grid" aria-label="Current system diagnostics">
+          <div className="storage-actions" role="status">
+            {data.status === 'ok' ? <CheckCircle2 className="text-accent" size={16} /> : <AlertCircle className="text-danger" size={16} />}
+            <strong>{data.status === 'ok' ? 'Operating normally' : 'Degraded'}</strong>
+            {checkedAt && <span className="storage-meta">Checked <time dateTime={checkedAt}>{formatDate(checkedAt)}</time></span>}
+          </div>
+          <dl className="system-health-grid" aria-label="Current system diagnostics">
             <div><dt>Uptime</dt><dd>{formatUptime(data.uptimeSeconds)}</dd></div>
             <div><dt>Requests</dt><dd>{formatHealthCount(data.requests)}</dd></div>
             <div><dt>Errors</dt><dd data-tone={data.errors > 0 ? 'bad' : undefined}>{formatHealthCount(data.errors)}{errorRate ? <span className="storage-meta"> ({errorRate})</span> : null}</dd></div>
@@ -168,8 +161,11 @@ function SystemHealthSettings() {
           </dl>
 
           <div className="storage-stack">
-            <h4 className="font-semibold">Recent errors</h4>
-            {errors.length ? (
+            <details className="storage-meta"><summary>About these metrics</summary>
+              Counts reset on restart. Storage covers the 500 latest connections. Stale means no quota sync in 15 minutes.
+            </details>
+            {errors.length > 0 && <>
+              <h4 className="font-semibold">Recent errors</h4>
               <ul className="system-health-errors">
                 {errors.map((item, index) => (
                   <li key={`${item.at}-${item.requestId}-${index}`}>
@@ -181,8 +177,7 @@ function SystemHealthSettings() {
                   </li>
                 ))}
               </ul>
-            ) : <p className="storage-meta">No recent errors recorded since the server started.</p>}
-            <p className="storage-meta">Only method, route, status and request ID are shown — no error details. IDs in routes are hidden.</p>
+            </>}
           </div>
         </div>
       )}
@@ -190,14 +185,43 @@ function SystemHealthSettings() {
   )
 }
 
-function SystemUpdateSettings() {
+function SystemUpdateSettings({ active }: { active: boolean }) {
   const [phase, setPhase] = useState<UpdatePhase>('idle')
-  const [open, setOpen] = useState(false)
+  const [canUpdate, setCanUpdate] = useState<boolean | null>(null)
+  const [checking, setChecking] = useState(true)
+  const [readError, setReadError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [log, setLog] = useState('')
   const [retries, setRetries] = useState(0)
   const logRef = useRef<HTMLDivElement>(null)
   const followLog = useRef(true)
+  const localOutput = useRef(false)
+  const timedOut = phase === 'unknown'
   const running = phase === 'starting' || phase === 'running'
+
+  useEffect(() => {
+    if (!active || running) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setChecking(true)
+    setReadError(false)
+    void apiFetch<{ canUpdate: boolean; log: string }>('/system/update-log', { signal }).then(result => {
+      if (signal.aborted) return
+      setCanUpdate(result.canUpdate)
+      // Direct updates and start failures have no server log. Keep their local output.
+      if (localOutput.current) return
+      const output = result.log === 'No update history found.' ? '' : result.log.trim()
+      setLog(output)
+      if (/^=== System Update (?:Failed|Aborted)\b/im.test(output)) setPhase('failure')
+      else if (/^=== System Update Completed\b/im.test(output)) setPhase('success')
+      else if (!timedOut) setPhase(/^Initiating update\.\.\./m.test(output) ? 'running' : 'idle')
+    }).catch(() => {
+      if (!signal.aborted) setReadError(true)
+    }).finally(() => {
+      if (!signal.aborted) setChecking(false)
+    })
+    return () => controller.abort()
+  }, [active, attempt, timedOut, running])
 
   useEffect(() => {
     if (phase !== 'running') return
@@ -227,24 +251,21 @@ function SystemUpdateSettings() {
 
   useEffect(() => {
     const container = logRef.current
-    if (open && container && followLog.current) container.scrollTop = container.scrollHeight
-  }, [open, log])
-
-  function showLog() {
-    followLog.current = true
-    setOpen(true)
-  }
+    if (active && container && followLog.current) container.scrollTop = container.scrollHeight
+  }, [active, log])
 
   async function startUpdate() {
-    if (running || phase === 'unknown') return
+    if (!canUpdate || checking || readError || running || phase === 'unknown') return
+    followLog.current = true
+    localOutput.current = true
     setLog('Starting system update…')
     setRetries(0)
     setPhase('starting')
-    showLog()
     try {
       const result = await apiFetch<{ message: string; stdout?: string; stderr?: string }>('/system/update', { method: 'POST' })
       setLog([result.message, result.stdout, result.stderr].filter(Boolean).join('\n\n'))
-      setPhase('stdout' in result ? 'success' : 'running')
+      localOutput.current = 'stdout' in result
+      setPhase(localOutput.current ? 'success' : 'running')
     } catch (reason) {
       setLog(errorMessage(reason, 'Could not start the system update.'))
       setPhase('failure')
@@ -252,28 +273,35 @@ function SystemUpdateSettings() {
   }
 
   return (
-    <div className="storage-row">
-      <div className="storage-min"><h3>System update</h3><p className="storage-meta">Pull the latest code using the server’s update setup. Services may restart.</p></div>
-      <div className="storage-actions">
-        {phase !== 'idle' && <Button type="button" variant="ghost" onClick={showLog}>View update log</Button>}
-        <Button type="button" variant="outline" onClick={startUpdate} disabled={running || phase === 'unknown'}><RefreshCw size={16} aria-hidden="true" />{running ? 'Updating…' : 'Update code'}</Button>
-      </div>
-      <Dialog open={open} title={updateTitle[phase]} description="Update log from this server." className="storage-dialog max-w-2xl" onClose={() => setOpen(false)}>
-        <div className="storage-stack">
-          <div className="storage-log storage-inset" ref={logRef} tabIndex={0} role="region" aria-label="Update output" onScroll={(event) => {
-            const container = event.currentTarget
-            followLog.current = container.scrollHeight - container.scrollTop - container.clientHeight < 24
-          }}><pre>{log}</pre></div>
-          <p className="storage-meta" role="status">
-            {running ? (retries ? `Waiting for the server to respond (attempt ${retries})…` : 'The update can continue in the background after you close this log.')
-              : phase === 'unknown' ? 'No completion signal was received. Check the server before starting another update.' : phase === 'success' ? 'Reload when you’re ready to use the updated version.' : 'Review the log for details.'}
-          </p>
-          <div className="storage-actions storage-actions--end">
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>Close</Button>
-            {phase === 'success' && <Button type="button" onClick={() => window.location.reload()}>Reload page</Button>}
-          </div>
+    <div className="storage-stack">
+      <div className="storage-row">
+        <h3>System update</h3>
+        <div className="storage-actions">
+          {!running && <Button type="button" size="sm" variant="outline" disabled={checking} onClick={() => { localOutput.current = false; setAttempt(value => value + 1) }}>
+            <RefreshCw size={16} aria-hidden="true" className={checking ? 'animate-spin' : undefined} />Refresh
+          </Button>}
+          {canUpdate && phase !== 'unknown' && <Button type="button" size="sm" onClick={startUpdate} disabled={checking || readError || running}>{running ? 'Updating…' : 'Update code'}</Button>}
         </div>
-      </Dialog>
+      </div>
+      {checking && canUpdate === null && <LoadingRegion label="Checking update status…" className="storage-stack">
+        <Lines width="32%" /><Bone w={166} h={18} />
+      </LoadingRegion>}
+      {readError && <StorageNotice feedback={{ error: true, text: 'Could not refresh update status. Try again.' }} />}
+      {canUpdate === false && <div>
+        <h4 className="font-semibold">Managed on the deployment host</h4>
+        <p className="storage-meta">Git is unavailable in this app. For Docker, rebuild and redeploy from the host.</p>
+      </div>}
+      {canUpdate && !running && phase !== 'unknown' && <p className="storage-meta">Updating may restart services.</p>}
+      {canUpdate !== null && <div className="storage-row">
+        <h4 role="status" className="font-semibold">{phase === 'idle' ? (log ? 'Latest update log' : 'No update history') : updateTitle[phase]}</h4>
+        {phase === 'success' && <Button type="button" size="sm" variant="outline" onClick={() => window.location.reload()}>Reload page</Button>}
+      </div>}
+      {log && <div className="storage-log storage-inset" ref={logRef} tabIndex={0} role="region" aria-label="Update output" onScroll={(event) => {
+        const container = event.currentTarget
+        followLog.current = container.scrollHeight - container.scrollTop - container.clientHeight < 24
+      }}><pre>{log}</pre></div>}
+      {running && retries > 0 && <p className="storage-meta" role="status">Waiting for the server to respond (attempt {retries})…</p>}
+      {phase === 'unknown' && <p className="storage-meta">Check the server before starting another update.</p>}
     </div>
   )
 }
@@ -330,10 +358,9 @@ function DatabaseSettings() {
 
   return (
     <div className="storage-stack">
-      <div><h3>Database backup and restore</h3><p className="storage-meta">Legacy SQLite file backups only. These controls do not back up or restore MySQL or files stored with your providers.</p></div>
+      <div><h3>Database backup and restore</h3><p className="storage-meta">SQLite only. Excludes MySQL and stored files.</p></div>
       <div className="storage-columns">
         <div className="storage-stack content-start">
-          <p className="storage-meta">Download a copy of the database on supported installations.</p>
           <div className="storage-actions"><Button type="button" variant="outline" onClick={download} disabled={backingUp || restoring || restored}><Download size={16} aria-hidden="true" />{backingUp ? 'Downloading…' : 'Download backup'}</Button></div>
           <StorageNotice feedback={backupFeedback} />
         </div>
@@ -357,17 +384,31 @@ function DatabaseSettings() {
   )
 }
 
-export function SettingsAdministration({ onGoogleAvailability }: { onGoogleAvailability: (configured: boolean) => void }) {
-  return (
-    <section aria-labelledby="settings-administration">
-      <div className="storage-section-head"><h2 id="settings-administration">Administration</h2><p className="storage-muted">Server settings and tools for administrators.</p></div>
-      <div className="storage-panel storage-panel--rows">
-        <GoogleOAuthSettings onAvailability={onGoogleAvailability} />
-        <AdminExtension />
-        <SystemHealthSettings />
-        <SystemUpdateSettings />
-        <DatabaseSettings />
-      </div>
-    </section>
-  )
+export const adminSections = [
+  { id: 'google-oauth', label: 'Google OAuth', icon: KeyRound },
+  ...(adminSection ? [adminSection] : []),
+  { id: 'system-health', label: 'System health', icon: Activity },
+  { id: 'system-update', label: 'System update', icon: ArrowUpCircle },
+  { id: 'database', label: 'Backup & restore', icon: Archive },
+]
+
+export function adminSectionId(hash: string) {
+  if (adminSection?.anchors.includes(hash)) return adminSection.id
+  return adminSections.find(section => section.id === hash)?.id
+}
+
+export function SettingsAdministration({ active, onGoogleAvailability }: {
+  active: string; onGoogleAvailability: (configured: boolean | 'unknown') => void
+}) {
+  // Keep an active backfill running when switching sections, but don't fetch workers before first use.
+  const extensionOpen = active === adminSection?.id
+  const [visitedExtension, setVisitedExtension] = useState(false)
+  useEffect(() => { if (extensionOpen) setVisitedExtension(true) }, [extensionOpen])
+  return <>
+    <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
+    {(extensionOpen || visitedExtension) && <div hidden={!extensionOpen}><AdminExtension /></div>}
+    <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
+    <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>
+    <div hidden={active !== 'database'}><DatabaseSettings /></div>
+  </>
 }

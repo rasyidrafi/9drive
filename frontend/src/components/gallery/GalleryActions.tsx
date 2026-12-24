@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
-import { FolderMinus, FolderPlus, Pencil, Plus, RotateCw, Star, StarOff, Trash2 } from 'lucide-react'
+import { AlbumLoading } from './GalleryLoading'
+import { useToast } from '@/components/ui/toast'
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useLayoutCount } from '@/components/ui/skeleton'
+import { FolderMinus, FolderPlus, Images, Pencil, Plus, RotateCw, Star, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiFetch } from '@/lib/api'
 import type { GalleryMutation } from '@/lib/gallery-feed'
 import type { GalleryFile } from '@/lib/gallery'
+import { AlbumCover } from './AlbumCover'
 import './GalleryActions.css'
 
 export type GalleryAlbum = { id: string; name: string; count: number }
@@ -15,6 +18,7 @@ export type GalleryAlbum = { id: string; name: string; count: number }
 export type GalleryActionsSelectedFile = GalleryFile & { starred?: boolean }
 
 export type GalleryActionsProps = {
+  children: ReactNode
   selected: GalleryFile[]
   albumId?: string
   onAlbumChange: (id?: string) => void
@@ -67,15 +71,16 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRefresh, onMutation }: GalleryActionsProps) {
+export function GalleryActions({ children, selected, albumId, onAlbumChange, onClear, onRefresh, onMutation }: GalleryActionsProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const [albums, setAlbums] = useState<GalleryAlbum[]>([])
   const [albumsLoading, setAlbumsLoading] = useState(true)
   const [albumsError, setAlbumsError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const { notify, toast } = useToast()
   const [dialog, setDialog] = useState<DialogKind>(null)
+  const albumSlots = useLayoutCount('albums', albumsLoading || albumsError ? undefined : albums.length, 1)
   const [albumName, setAlbumName] = useState('')
   const [bulkAlbumId, setBulkAlbumId] = useState('')
 
@@ -111,12 +116,14 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
     if (busy) return false
     setBusy(action)
     setError(null)
-    setNotice(null)
     try {
-      setNotice(await work())
+      const message = await work()
+      notify(message)
       return true
     } catch (actionError) {
-      setError(errorMessage(actionError, fallback))
+      const message = errorMessage(actionError, fallback)
+      if (!dialog) notify(message, true)
+      else setError(message)
       return false
     } finally {
       setBusy(null)
@@ -125,7 +132,6 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
 
   function openDialog(kind: Exclude<DialogKind, null>) {
     setError(null)
-    setNotice(null)
     if (kind === 'rename') setAlbumName(currentAlbum?.name ?? '')
     if (kind === 'create') setAlbumName('')
     setDialog(kind)
@@ -226,6 +232,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
       await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds }) })
       onClear()
       onMutation({ fileIds, trashed: true })
+      void loadAlbums()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('9drive:storage-changed'))
       return `Moved ${itemText(fileIds.length)} to Trash.`
     }, 'Could not move items to Trash.')
@@ -241,98 +248,87 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
   const alert = error ? <p className="gallery-actions-error" role="alert">{error}</p> : null
 
   return (
-    <div className="gallery-actions" aria-busy={busy !== null || undefined}>
-      <div className="gallery-actions-group" role="group" aria-label="Album filter">
-        <label className="gallery-actions-sr" htmlFor={`${uid}-album-filter`}>Filter by album</label>
-        <select
-          id={`${uid}-album-filter`}
-          className="gallery-actions-select"
-          aria-label="Filter by album"
-          aria-busy={albumsLoading || undefined}
-          disabled={busy !== null}
-          value={albumId ?? ''}
-          onChange={(event) => changeFilter(event.target.value)}
-        >
-          <option value="">All albums</option>
-          {albumId && !albums.some((album) => album.id === albumId) && (
-            <option value={albumId} disabled>{currentAlbum?.name ?? 'Selected album'}</option>
-          )}
-          {albums.map((album) => (
-            <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
+    <div className="gallery-workspace">
+      <aside className="gallery-albums" aria-label="Albums" aria-busy={albumsLoading || undefined}>
+        <div className="album-list" role="group" aria-label="Filter by album">
+          <button type="button" aria-pressed={!albumId} disabled={!!busy} onClick={() => changeFilter('')}>
+            <Images size={19} aria-hidden="true" />All albums
+          </button>
+          {albumsLoading && !albums.length && albumSlots > 0 && <AlbumLoading count={albumSlots} />}
+          {albums.map(album => (
+            <button type="button" key={album.id} aria-pressed={album.id === albumId} disabled={!!busy}
+              title={galleryAlbumLabel(album)} onClick={() => changeFilter(album.id)}>
+              <AlbumCover id={album.id} count={album.count} />
+              <span className="truncate">{album.name}</span><small>{album.count}</small>
+            </button>
           ))}
-        </select>
-        {albumsLoading && <Skeleton variant="inline" label="Loading albums…" />}
-        {albumsError && (
-          <>
-            <span className="gallery-actions-hint" role="alert">{albumsError}</span>
-            <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => void loadAlbums()}>
-              <RotateCw size={14} aria-hidden="true" />Retry
-            </Button>
-          </>
-        )}
-        <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => openDialog('create')}>
-          <Plus size={15} aria-hidden="true" />New album
-        </Button>
-        {albumId && (
-          <>
-            <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => openDialog('rename')}>
-              <Pencil size={14} aria-hidden="true" />Rename album
-            </Button>
-            <Button type="button" variant="danger" size="sm" disabled={busy !== null} onClick={() => openDialog('deleteAlbum')}>
-              <Trash2 size={14} aria-hidden="true" />Delete album
-            </Button>
-          </>
-        )}
-      </div>
-
-      {selected.length > 0 && (
-        <div className="gallery-actions-group" role="group" aria-label="Actions for selected items">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-pressed={allStarred}
-            title={allStarred ? 'Remove favorites from all selected items' : 'Favorite all selected items'}
-            disabled={!fileIds.length || busy !== null}
-            onClick={() => void toggleStarred()}
-          >
-            {allStarred ? <StarOff size={15} aria-hidden="true" /> : <Star size={15} aria-hidden="true" fill={allStarred ? 'currentColor' : 'none'} />}
-            {busy === 'toggle-starred' ? 'Saving…' : allStarred ? 'Unfavorite' : 'Favorite'}
-          </Button>
-
-          <label className="gallery-actions-sr" htmlFor={`${uid}-bulk-album`}>Album for selected items</label>
-          <select
-            id={`${uid}-bulk-album`}
-            className="gallery-actions-select"
-            aria-label="Album for selected items"
-            disabled={!fileIds.length || busy !== null}
-            value={bulkAlbumId}
-            onChange={(event) => setBulkAlbumId(event.target.value)}
-          >
-            <option value="" disabled>Choose album</option>
-            {albums.map((album) => (
-              <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
-            ))}
-          </select>
-          <Button type="button" variant="outline" size="sm" disabled={!bulkAlbumId || busy !== null} onClick={() => void changeAlbumFiles('add')}>
-            <FolderPlus size={15} aria-hidden="true" />{busy === 'add-to-album' ? 'Adding…' : 'Add to album'}
-          </Button>
-          <Button type="button" variant="outline" size="sm" disabled={!bulkAlbumId || busy !== null} onClick={() => void changeAlbumFiles('remove')}>
-            <FolderMinus size={15} aria-hidden="true" />{busy === 'remove-to-album' ? 'Removing…' : 'Remove from album'}
-          </Button>
-          <Button type="button" variant="danger" size="sm" disabled={!fileIds.length || busy !== null} onClick={() => openDialog('trash')}>
-            <Trash2 size={15} aria-hidden="true" />Move to trash
-          </Button>
-          {overflow && (
-            <span className="gallery-actions-hint" role="status">
-              Only the first {MAX_GALLERY_ACTION_SELECTION} selected items will be changed.
-            </span>
-          )}
         </div>
-      )}
+        <button className="album-new" type="button" disabled={!!busy} onClick={() => openDialog('create')}>
+          <Plus size={17} aria-hidden="true" />New album
+        </button>
+        {albumId && <div className="album-manage">
+          <button type="button" disabled={!!busy} onClick={() => openDialog('rename')}>
+            <Pencil size={15} aria-hidden="true" />Rename album
+          </button>
+          <button type="button" disabled={!!busy} onClick={() => openDialog('deleteAlbum')}>
+            <Trash2 size={15} aria-hidden="true" />Delete album
+          </button>
+        </div>}
+        {albumsError && <div role="alert" className="gallery-actions-hint">{albumsError}
+          <button type="button" disabled={!!busy || albumsLoading} onClick={() => void loadAlbums()}>
+            <RotateCw size={14} aria-hidden="true" />Retry
+          </button>
+        </div>}
+      </aside>
+      <div className="gallery-content">
+        {selected.length > 0 && (
+          <div className="gallery-actions-group" role="group" aria-label="Actions for selected items">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={allStarred}
+              title={allStarred ? 'Remove favorites from all selected items' : 'Favorite all selected items'}
+              disabled={!fileIds.length || busy !== null}
+              onClick={() => void toggleStarred()}
+            >
+              <Star size={15} aria-hidden="true" fill={allStarred ? 'currentColor' : 'none'} />
+              {allStarred ? 'Unfavorite' : 'Favorite'}
+            </Button>
 
-      {!dialog && alert}
-      {notice && <p className="gallery-actions-notice" role="status">{notice}</p>}
+            <label className="gallery-actions-sr" htmlFor={`${uid}-bulk-album`}>Album for selected items</label>
+            <select
+              id={`${uid}-bulk-album`}
+              className="gallery-actions-select"
+              aria-label="Album for selected items"
+              disabled={!fileIds.length || busy !== null}
+              value={bulkAlbumId}
+              onChange={(event) => setBulkAlbumId(event.target.value)}
+            >
+              <option value="" disabled>Choose album</option>
+              {albums.map((album) => (
+                <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
+              ))}
+            </select>
+            <Button type="button" variant="outline" size="sm" disabled={!bulkAlbumId || busy !== null} onClick={() => void changeAlbumFiles('add')}>
+              <FolderPlus size={15} aria-hidden="true" />{busy === 'add-to-album' ? 'Adding…' : 'Add to album'}
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={!bulkAlbumId || busy !== null} onClick={() => void changeAlbumFiles('remove')}>
+              <FolderMinus size={15} aria-hidden="true" />{busy === 'remove-to-album' ? 'Removing…' : 'Remove from album'}
+            </Button>
+            <Button type="button" variant="danger" size="sm" disabled={!fileIds.length || busy !== null} onClick={() => openDialog('trash')}>
+              <Trash2 size={15} aria-hidden="true" />Move to trash
+            </Button>
+            {overflow && (
+              <span className="gallery-actions-hint" role="status">
+                Only the first {MAX_GALLERY_ACTION_SELECTION} selected items will be changed.
+              </span>
+            )}
+          </div>
+        )}
+        {children}
+      </div>
+      {toast}
 
       <Dialog open={dialog === 'create'} title="New album" description={fileIds.length ? `Selected ${itemText(fileIds.length)} will be added to the new album.` : 'Group photos and videos in an album. Originals stay in your library.'} onClose={closeDialog}>
         <form className="gallery-actions-form" onSubmit={(event) => void createAlbum(event)}>
@@ -352,7 +348,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
         <form className="gallery-actions-form" onSubmit={(event) => void renameAlbum(event)}>
           <label className="gallery-actions-field" htmlFor={`${uid}-rename-album-name`}>
             Album name
-            <Input id={`${uid}-rename-album-name`} value={albumName} onChange={(event) => setAlbumName(event.target.value)} maxLength={255} required autoFocus />
+            <Input id={`${uid}-rename-album-name`} value={albumName} onChange={(event) => setAlbumName(event.target.value)} maxLength={255} required data-rename="name" />
           </label>
           {alert}
           <div className="gallery-actions-dialog-actions">

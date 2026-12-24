@@ -1,3 +1,5 @@
+import { EmptySkeleton, useLayoutCount } from '@/components/ui/skeleton'
+import { ResourceLoading } from './folio-resource-ui'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RotateCcw, Trash2 } from 'lucide-react'
@@ -96,6 +98,7 @@ export function TrashPage() {
     })
   }
 
+  const slots = useLayoutCount('trash', listing.data ? files.length : undefined, 3)
   const closeDelete = () => { if (!operation) setToDelete([]) }
   return (
     <>
@@ -123,7 +126,7 @@ export function TrashPage() {
           </label>}
         </div>
         <div className="folio-resource-list" aria-busy={!!operation}>
-          {listing.pending ? <ResourceState icon={Trash2} title="Loading Trash…" pending /> : listing.error && !listing.data
+          {listing.pending ? (slots ? <ResourceLoading trash count={slots} label="Loading Trash…" /> : <EmptySkeleton action={false} label="Loading Trash…" />) : listing.error && !listing.data
             ? <ResourceState icon={Trash2} title="Could not load Trash" error onRetry={() => void listing.reload()} />
             : <>
               {listing.error && <ResourceNotice error>Could not refresh Trash. <button type="button" className="underline" onClick={() => void listing.reload()}>Try again</button></ResourceNotice>}

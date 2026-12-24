@@ -1,12 +1,14 @@
+import { PeopleLoading, PeopleGridLoading, photoGrid, peopleGrid } from './loading'
+import { EmptyState } from '@/components/ui/empty-state'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Skeleton, useLayoutCount } from '@/components/ui/skeleton'
 import { Link } from 'react-router-dom'
 import {
-  ArrowLeft, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Images, LoaderCircle, RefreshCw,
-  ScanFace, Search, Undo2, UserRound, X,
+  ArrowLeft, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Settings, LoaderCircle, RefreshCw,
+  Search, Undo2, UserRound, X,
 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { API_URL, apiBlob, apiFetch } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { PersonControls, FaceControls } from './controls'
@@ -352,28 +354,17 @@ export default function PeoplePage() {
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setStatusReload((value) => value + 1)}>Try again</Button>
         </div>
       )}
-      {status && !status.enabled && !unavailable && (
-        <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
-          <span>People grouping is off. Your photos are unchanged — turn grouping on in Settings to see groups here.</span>
-          <Link to="/settings" className="font-semibold text-accent underline underline-offset-4">Open Settings</Link>
-        </div>
-      )}
-      {status?.enabled && !status.indexing && (
-        <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
-          People grouping is blocked because biometric face indexing is off. Enable it in Settings under Similarity indexing.
-        </p>
-      )}
       {status?.enabled && status.indexing && !status.calibrated && (
         <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
           Some models lack calibration. Their faces can be organized manually under Unassigned.
         </p>
       )}
-      {status && !status.healthy && (
+      {allowed && status && !status.healthy && (
         <p role="alert" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
           The grouping service is temporarily unavailable. Your photos and saved corrections are safe; lists below may be out of date.
         </p>
       )}
-      {status?.enabled && status.pending > 0 && (
+      {allowed && status && status.pending > 0 && (
         <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
           Grouping faces… {plural(status.pending, 'face')} pending{status.lastSyncAt ? <> · Last sync <time dateTime={status.lastSyncAt}>{new Date(status.lastSyncAt).toLocaleString()}</time></> : ''}.
         </p>
@@ -381,22 +372,33 @@ export default function PeoplePage() {
     </>
   )
 
-  if (!allowed && !unavailable) {
-    return <div className="people-page"><PageHeader title="People" />{statusBanners}
-      {statusLoading && <Skeleton count={1} label="Checking People status…" />}
-    </div>
-  }
-  if (unavailable) {
+  useLayoutCount('people-enabled', status ? Number(allowed) : undefined, 1)
+  const peopleSlots = useLayoutCount(!hidden && !deferredQuery && !peopleOffset ? 'people' : null,
+    peopleLoaded && !peopleError ? people.length : undefined, 5)
+  if (!allowed && !status && !unavailable && !statusError) return <PeopleLoading />
+  if (!allowed) {
+    const needsIndex = !status?.indexing
     return (
       <div className="people-page">
         <PageHeader title="People" />
-        {statusBanners}
-        <div className="grid justify-items-center gap-4 py-16 text-center text-dim">
-          <ScanFace size={32} aria-hidden="true" />
-          <p className="max-w-md text-sm">People isn’t available for this account yet. Nothing here has been created or changed.</p>
-          <Button type="button" variant="outline" onClick={() => { setUnavailable(false); setStatusReload((value) => value + 1) }}>
-            <RefreshCw size={16} aria-hidden="true" /> Try again
-          </Button>
+        <div>
+          {unavailable || (statusError && !status) ? (
+            <EmptyState illustration="people" title={unavailable ? 'People is unavailable' : 'Couldn’t load People'}
+              description={unavailable ? 'People isn’t available for this account yet. Your photos are unchanged.' : 'Check your connection and try again.'}
+              action={<Button type="button" onClick={() => { setUnavailable(false); setStatusReload(value => value + 1) }}>
+                <RefreshCw aria-hidden="true" />Try again
+              </Button>} />
+          ) : status ? <>
+            {statusBanners}
+            <EmptyState illustration={needsIndex ? 'indexing' : 'people'}
+              title={status.enabled ? 'Face indexing is off' : 'People grouping is off'}
+              description={needsIndex
+                ? 'To group photos by person, first allow biometric face indexing under Similarity indexing. Your photos are unchanged.'
+                : 'Turn on People grouping in Settings to organize your photos by person. Your originals stay unchanged.'}
+              action={<Link className={buttonVariants()} to={`/settings#${needsIndex ? 'ml-vector-title' : 'ml-people-title'}`}>
+                <Settings aria-hidden="true" />Open Settings
+              </Link>} />
+          </> : null}
         </div>
       </div>
     )
@@ -409,7 +411,7 @@ export default function PeoplePage() {
         actions={(
           <>
             {!inDetail && view === 'people' && (
-              <label className="flex h-[38px] w-[min(270px,100%)] items-center gap-2 rounded-[22px] border border-line bg-inset px-3 text-[13px] text-dim focus-within:border-focus">
+              <label className="flex h-[38px] w-[min(270px,100%)] items-center gap-2 rounded-[22px] border border-line bg-inset px-3 text-[13px] text-dim focus-within:border-accent">
                 <Search size={16} aria-hidden="true" />
                 <input
                   type="search"
@@ -441,7 +443,6 @@ export default function PeoplePage() {
         )}
       />
 
-      {statusLoading && !status && <Skeleton variant="people" label="Checking People status…" />}
       {statusBanners}
 
       {notice && (
@@ -483,18 +484,18 @@ export default function PeoplePage() {
           )}
 
           {facesLoading && faces.length === 0 ? (
-            <Skeleton variant="gallery" label="Loading photos…" />
+            <PeopleGridLoading kind="photos" count={4} />
           ) : facesError && faces.length === 0 ? (
             <div role="alert" className="grid justify-items-center gap-3 py-10 text-center">
               <p className="text-sm text-danger">Couldn’t load this person’s photos.</p>
               <Button type="button" variant="outline" size="sm" onClick={() => setFacesReload((value) => value + 1)}>Try again</Button>
             </div>
           ) : faces.length === 0 ? (
-            <p role="status" className="py-10 text-center text-sm text-dim">No photos for this person yet.</p>
+            <EmptyState illustration="gallery" title="No photos yet" description="Photos assigned to this person will appear here." />
           ) : (
             <>
               {facesError && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh photos. Showing the last loaded photos.</p>}
-              <div className="grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4" aria-label="Photos timeline">
+              <div className={photoGrid} aria-label="Photos timeline">
                 {fileGroups.map((group) => {
                   const first = group.faces[0]!
                   const dateLabel = faceDateLabel(first.date)
@@ -588,30 +589,23 @@ export default function PeoplePage() {
             <>
               <h2 className="mb-4 text-lg font-semibold text-ink">{hidden ? 'Hidden people' : 'People'}</h2>
               {peopleLoading && !peopleLoaded ? (
-                <Skeleton variant="people" label="Loading people…" />
+                <PeopleGridLoading kind="people" count={peopleSlots} />
               ) : peopleError && people.length === 0 ? (
                 <div role="alert" className="grid justify-items-center gap-3 py-14 text-center">
                   <p className="text-sm text-danger">Couldn’t load people right now.</p>
                   <Button type="button" variant="outline" size="sm" onClick={() => setPeopleReload((value) => value + 1)}>Try again</Button>
                 </div>
               ) : people.length === 0 ? (
-                <div className="grid justify-items-center gap-3 py-14 text-center text-dim">
-                  <Images size={32} aria-hidden="true" />
-                  {deferredQuery.trim() ? (
-                    <>
-                      <p className="max-w-md text-sm">No people match “{deferredQuery.trim()}”{hidden ? ' among hidden people' : ''}.</p>
-                      <Button type="button" variant="outline" size="sm" onClick={() => { setQuery(''); setPeopleOffset(0) }}>Clear search</Button>
-                    </>
-                  ) : hidden ? (
-                    <p className="max-w-md text-sm">No hidden people. Hide someone from their page and they’ll collect here.</p>
-                  ) : (
-                    <p className="max-w-md text-sm">No people yet. Faces found in your photos will be grouped here once People grouping is on.</p>
-                  )}
-                </div>
+                deferredQuery.trim() ? (
+                  <EmptyState illustration="search" title={`No matches for “${deferredQuery.trim()}”`}
+                    description={hidden ? 'Try another name among hidden people.' : 'Try another name or clear your search.'}
+                    action={<Button type="button" onClick={() => { setQuery(''); setPeopleOffset(0) }}>Clear search</Button>} />
+                ) : <EmptyState illustration="people" title={hidden ? 'No hidden people' : 'No people yet'}
+                  description={hidden ? 'People you hide will appear here.' : 'Groups will appear here once faces from your photos have been processed.'} />
               ) : (
                 <>
                   {peopleError && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh people. Showing the last loaded list.</p>}
-                  <div className="grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5" aria-label={hidden ? 'Hidden people' : 'People'}>
+                  <div className={peopleGrid} aria-label={hidden ? 'Hidden people' : 'People'}>
                     {people.map((person) => {
                       const label = personLabel(person)
                       return (
@@ -668,20 +662,19 @@ export default function PeoplePage() {
                 </section>
               )}
               {facesLoading && faces.length === 0 ? (
-                <Skeleton variant="people" label="Loading faces…" />
+                <PeopleGridLoading kind="faces" />
               ) : facesError && faces.length === 0 ? (
                 <div role="alert" className="grid justify-items-center gap-3 py-14 text-center">
                   <p className="text-sm text-danger">Couldn’t load faces right now.</p>
                   <Button type="button" variant="outline" size="sm" onClick={() => setFacesReload((value) => value + 1)}>Try again</Button>
                 </div>
               ) : faces.length === 0 ? (
-                <p role="status" className="py-14 text-center text-sm text-dim">
-                  {view === 'review' ? 'Nothing waiting for review right now.' : 'No unassigned faces. Every grouped face belongs to a person.'}
-                </p>
+                <EmptyState illustration="people" title={view === 'review' ? 'Nothing to review' : 'No unassigned faces'}
+                  description={view === 'review' ? 'Faces that need your review will appear here.' : 'Faces without a group will appear here.'} />
               ) : (
                 <>
                   {facesError && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh faces. Showing the last loaded faces.</p>}
-                  <div className="grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+                  <div className={peopleGrid}
                     aria-label={view === 'review' ? 'Faces awaiting review' : 'Unassigned faces'}>
                     {faces.map((face) => {
                       const selected = selectedIds.has(face.id)

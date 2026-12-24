@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { ScanFace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
@@ -112,7 +112,9 @@ export function FileImageTasks({ fileId }: { fileId: string }) {
       <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh tasks</Button>
     </div>
     <StorageNotice feedback={feedback} />
-    {loading && !tasks && <Skeleton label="Loading image tasks…" />}
+    {loading && !tasks && <LoadingRegion label="Loading image tasks…" className="divide-y divide-line border-y border-line">
+      {Array.from({ length: 6 }, (_, i) => <div key={i} className="space-y-2 py-3"><Bone w={155} h={21} /><Bone w="60%" h={16} /></div>)}
+    </LoadingRegion>}
     {failed && <StorageNotice feedback={{ text: tasks ? 'Could not refresh image tasks. Showing the last known statuses.' : 'Could not load image tasks for this image.', error: true }} />}
     {tasks && <ul className="divide-y divide-line border-y border-line" aria-busy={loading}>
       {tasks.map((entry) => <li key={entry.task} className="space-y-2 py-3 [overflow-wrap:anywhere]">

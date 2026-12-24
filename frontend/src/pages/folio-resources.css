@@ -18,10 +18,6 @@
   letter-spacing: -.025em;
 }
 
-.folio-resource-list {
-  border-top: 1px solid var(--line);
-}
-
 .folio-resource-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

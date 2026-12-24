@@ -1,8 +1,11 @@
+import { EmptySkeleton, useLayoutCount } from '@/components/ui/skeleton'
+import { Link } from 'react-router-dom'
+import { EmptyState } from '@/components/ui/empty-state'
 import { useToast } from '@/components/ui/toast'
 import { useEffect, useState, type ReactNode } from 'react'
-import { ExternalLink, Link2, Link2Off, Mail, UserMinus, Users } from 'lucide-react'
+import { ExternalLink, Link2, Link2Off, UserMinus, Users } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
@@ -73,7 +76,6 @@ export function SharedPage() {
   const [hiddenInvites, setHiddenInvites] = useState<HiddenRows<typeof invites.data>>()
   const [working, setWorking] = useState(false)
   const [actionError, setActionError] = useState('')
-  const [notice, setNotice] = useState('')
   const { toast, notify } = useToast()
   const [manualCopy, setManualCopy] = useState<string | null>(null)
 
@@ -87,8 +89,12 @@ export function SharedPage() {
   const sent = invites.data?.sent.filter(({ id }) => !hiddenInvites || hiddenInvites.from !== invites.data || !hiddenInvites.ids.has(id)) ?? []
   const received = invites.data?.received ?? []
 
+  const loading = (links.pending || invites.pending) && !links.error && !invites.error && !shares.length && !sent.length && !received.length
+  const sharedSlots = useLayoutCount('shared', links.data && invites.data ? shares.length + sent.length + received.length : undefined, 0)
+  const empty = !!links.data && !!invites.data && !links.error && !invites.error &&
+    !shares.length && !sent.length && !received.length
+
   async function copyLink(url: string) {
-    setNotice('')
     try {
       await navigator.clipboard.writeText(url)
       notify('Public link copied')
@@ -106,7 +112,6 @@ export function SharedPage() {
     if (!revocation || working) return
     const action = revocation
     setWorking(true)
-    setNotice('')
     setActionError('')
     try {
       if (action.type === 'link') {
@@ -117,7 +122,7 @@ export function SharedPage() {
           from: links.data,
           ids: new Set([...(previous && previous.from === links.data ? previous.ids : []), ...removed]),
         }))
-        setNotice('Public links turned off for this file.')
+        notify('Public links turned off for this file.')
         void links.reload()
       } else {
         await apiFetch(`/invites/${encodeURIComponent(action.invite.id)}`, { method: 'DELETE' })
@@ -125,13 +130,13 @@ export function SharedPage() {
           from: invites.data,
           ids: new Set([...(previous && previous.from === invites.data ? previous.ids : []), action.invite.id]),
         }))
-        setNotice('Invitation revoked.')
+        notify('Invitation revoked.')
         window.dispatchEvent(new Event('9drive:invites-changed'))
       }
       setRevocation(null)
       requestAnimationFrame(() => {
         if (document.activeElement === document.body) {
-          document.getElementById(action.type === 'link' ? 'shared-public-links' : 'shared-invited')?.focus()
+          (document.getElementById(action.type === 'link' ? 'shared-public-links' : 'shared-invited') ?? document.querySelector<HTMLElement>('#shared-empty, .folio-resource-heading h2'))?.focus()
         }
       })
     } catch (error) {
@@ -144,17 +149,20 @@ export function SharedPage() {
   const closeRevocation = () => { if (!working) setRevocation(null) }
   return (
     <>
-      <PageHeader title="Shared" description="Manage who can access your files and see what others have shared with you." />
+      <PageHeader title="Shared" description={empty || (loading && !sharedSlots) ? undefined : "Manage who can access your files and see what others have shared with you."} />
       {toast}
-      {notice && <ResourceNotice>{notice}</ResourceNotice>}
 
-      <SharedSection id="shared-public-links" title="Public links" description="Anyone with an active link can view and download its file.">
-        {links.pending ? <ResourceState icon={Link2} title="Loading public links…" pending /> : links.error && !links.data
-          ? <ResourceState icon={Link2Off} title="Could not load public links" error onRetry={() => void links.reload()} />
-          : <>
-            {links.error && <ResourceNotice error>Could not refresh public links. <button type="button" className="underline" onClick={() => void links.reload()}>Try again</button></ResourceNotice>}
-            {shares.length === 0 ? <ResourceState icon={Link2} title="No active public links" description="Open a file’s menu in My drive and choose Share Link to create a link." />
-              : <ul>{shares.map((share) => <li key={share.id} className="folio-resource-row">
+      {loading && !sharedSlots ? <EmptySkeleton label="Loading shared items…" /> : empty ? <div id="shared-empty" tabIndex={-1}>
+        <EmptyState illustration="shared" title="Nothing shared yet"
+          description="Public links and invitations appear here. To share a file, open its menu in My drive."
+          action={<Link className={buttonVariants()} to="/all-files">Browse files</Link>} />
+      </div> : <>
+        {(links.pending || links.error || shares.length > 0) && <SharedSection id="shared-public-links" title="Public links" description="Anyone with an active link can view and download its file.">
+          {links.pending ? <ResourceState icon={Link2} title="Loading public links…" pending /> : links.error && !links.data
+            ? <ResourceState icon={Link2Off} title="Could not load public links" error onRetry={() => void links.reload()} />
+            : <>
+              {links.error && <ResourceNotice error>Could not refresh public links. <button type="button" className="underline" onClick={() => void links.reload()}>Try again</button></ResourceNotice>}
+              <ul>{shares.map((share) => <li key={share.id} className="folio-resource-row">
                 <ResourceLabel name={share.file.name} mimeType={share.file.mimeType}>
                   {formatBytes(share.file.sizeBytes)} · {share.expiresAt ? `Expires ${formatDate(share.expiresAt)}` : `Shared ${formatDate(share.createdAt)}`}
                   {!share.url && ' · Link address unavailable'}
@@ -168,30 +176,27 @@ export function SharedPage() {
                       <Link2 size={16} aria-hidden="true" />Copy link
                     </Button>
                   </>}
-                  <Button type="button" size="sm" variant="danger" aria-label={`Turn off public links for ${share.file.name}`} onClick={() => confirmRevocation({ type: 'link', share })}>
-                    <Link2Off size={16} aria-hidden="true" />Turn off
-                  </Button>
-                </div>
-              </li>)}</ul>}
-          </>}
-      </SharedSection>
+                    <Button type="button" size="sm" variant="danger" aria-label={`Turn off public links for ${share.file.name}`} onClick={() => confirmRevocation({ type: 'link', share })}>
+                      <Link2Off size={16} aria-hidden="true" />Turn off
+                    </Button>
+                  </div>
+                </li>)}</ul>
+            </>}
+        </SharedSection>}
 
-      <SharedSection id="shared-with-you" title="Shared with you" description="Invitations you’ve received for files and folders.">
-        {invites.pending ? <ResourceState icon={Users} title="Loading invitations…" pending /> : invites.error && !invites.data
-          ? <ResourceState icon={Users} title="Could not load invitations" error onRetry={() => void invites.reload()} />
-          : <>
-            {invites.error && <ResourceNotice error>Could not refresh invitations. <button type="button" className="underline" onClick={() => void invites.reload()}>Try again</button></ResourceNotice>}
-            {received.length === 0 ? <ResourceState icon={Users} title="Nothing shared with you yet" />
-              : <ul>{received.map((invite) => <InviteRow key={invite.id} invite={invite} />)}</ul>}
-          </>}
-      </SharedSection>
+        {(invites.pending || invites.error || received.length > 0) && <SharedSection id="shared-with-you" title="Shared with you" description="Invitations you’ve received for files and folders.">
+          {invites.pending ? <ResourceState icon={Users} title="Loading invitations…" pending /> : invites.error && !invites.data
+            ? <ResourceState icon={Users} title="Could not load invitations" error onRetry={() => void invites.reload()} />
+            : <>
+              {invites.error && <ResourceNotice error>Could not refresh invitations. <button type="button" className="underline" onClick={() => void invites.reload()}>Try again</button></ResourceNotice>}
+              <ul>{received.map((invite) => <InviteRow key={invite.id} invite={invite} />)}</ul>
+            </>}
+        </SharedSection>}
 
-      <SharedSection id="shared-invited" title="Invitations you sent" description="Access you’ve granted to specific people.">
-        {invites.pending ? <ResourceState icon={Mail} title="Loading sent invitations…" pending /> : invites.error && !invites.data
-          ? <ResourceState icon={Mail} title="Sent invitations unavailable" />
-          : sent.length === 0 ? <ResourceState icon={Mail} title="No sent invitations" description="Open a file or folder’s menu in My drive and choose Invite Member." />
-          : <ul>{sent.map((invite) => <InviteRow key={invite.id} invite={invite} onRevoke={() => confirmRevocation({ type: 'invite', invite })} />)}</ul>}
-      </SharedSection>
+        {sent.length > 0 && <SharedSection id="shared-invited" title="Invitations you sent" description="Access you’ve granted to specific people.">
+          <ul>{sent.map(invite => <InviteRow key={invite.id} invite={invite} onRevoke={() => confirmRevocation({ type: 'invite', invite })} />)}</ul>
+        </SharedSection>}
+      </>}
 
       {revocation && <Dialog open title={revocation.type === 'link' ? 'Turn off public links?' : 'Revoke invitation?'}
         description={revocation.type === 'link'

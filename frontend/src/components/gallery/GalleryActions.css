@@ -1,26 +1,52 @@
-/* Scoped to GalleryActions.tsx — every selector is prefixed with .gallery-actions. */
-.gallery-actions {
+.gallery-workspace {
+  display: grid;
+  grid-template-columns: clamp(166px, 17vw, 216px) minmax(0, 1fr);
+  gap: clamp(16px, 2vw, 28px);
+  align-items: start;
+}
+.gallery-albums {
+  position: sticky;
+  top: calc(var(--masthead-height) + 12px);
+  max-height: calc(100dvh - var(--masthead-height) - 28px);
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 12px;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow-paper);
+  flex-direction: column;
+  gap: 4px;
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+  font-size: 13px;
+}
+.album-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.gallery-albums button {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px;
+  padding: 6px 10px; border-radius: 9px; font-weight: 500; text-align: left;
+}
+.gallery-albums button:focus-visible { outline-offset: -2px; }
+.gallery-albums button:hover { background: var(--inset); }
+.gallery-albums button[aria-pressed=true] { color: var(--accent); background: var(--selected); font-weight: 600; }
+.gallery-albums small { margin-left: auto; color: var(--dim); font-size: 12px; }
+.album-cover, .gallery-albums button > svg { flex: none; width: 25px; }
+.album-cover { display: grid; place-items: center; height: 25px; border-radius: 5px; overflow: hidden; background: var(--inset); color: var(--dim); }
+.album-cover > span { position: relative; width: 100%; height: 100%; display: grid; place-items: center; }
+.gallery-albums .album-new { color: var(--accent); font-weight: 600; }
+.album-manage { color: var(--dim); }
+.album-manage button:last-child { color: var(--danger); }
+.gallery-content { min-width: 0; }
+@media (max-width: 760px) {
+  .gallery-workspace { display: block; }
+  .gallery-albums { position: static; flex-flow: row wrap; align-items: center; max-height: none; padding: 0; border: none; margin-bottom: 6px; }
+  .album-list { flex: 1; min-width: 0; display: flex; gap: 3px; overflow: auto; scrollbar-width: thin; }
+  .gallery-albums button { width: auto; flex: none; max-width: 172px; font-size: 12px; padding: 5px 7px; gap: 5px; white-space: nowrap; }
+  .album-manage { display: flex; width: 100%; }
+  .album-cover, .gallery-albums button > svg { width: 20px; }
+  .album-cover { height: 20px; }
 }
 .gallery-actions-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  margin-bottom: 8px;
   min-width: 0;
-}
-.gallery-actions-group + .gallery-actions-group {
-  padding-left: 12px;
-  border-left: 1px solid var(--line);
 }
 .gallery-actions-select {
   height: 36px;
@@ -40,8 +66,7 @@
   background-color: var(--inset);
 }
 .gallery-actions-select:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  border-color: var(--accent);
 }
 .gallery-actions-select:disabled {
   opacity: 0.55;
@@ -58,14 +83,6 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--danger);
-}
-.gallery-actions-notice {
-  flex-basis: 100%;
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: 13px;
-  color: var(--dim);
 }
 .gallery-actions-form {
   display: grid;
@@ -96,18 +113,6 @@
   border: 0;
 }
 @media (max-width: 760px) {
-  .gallery-actions {
-    padding: 10px;
-  }
-  .gallery-actions-group {
-    flex-basis: 100%;
-  }
-  .gallery-actions-group + .gallery-actions-group {
-    padding-top: 10px;
-    padding-left: 0;
-    border-top: 1px solid var(--line);
-    border-left: 0;
-  }
   .gallery-actions-select {
     flex: 1 1 150px;
     max-width: none;
@@ -120,4 +125,12 @@
   .gallery-actions-dialog-actions > * {
     flex: 1;
   }
+}
+.album-skeleton > div { display: flex; gap: 9px; align-items: center; height: 38px; padding: 6px 10px; }
+.album-skeleton > div > span:last-child { margin-left: auto; }
+@media (max-width: 760px) {
+  .album-list > .skeleton { flex: none; width: auto; }
+  .album-skeleton { display: flex; }
+  .album-skeleton > div { width: 108px; padding-inline: 7px; gap: 5px; }
+  .gallery-albums > .skeleton { overflow: clip; }
 }

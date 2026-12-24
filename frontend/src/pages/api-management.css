@@ -22,7 +22,6 @@
 .api-key-list,
 .api-key-state {
   margin-top: 16px;
-  border-block: 1px solid var(--line);
 }
 
 .api-key-state {

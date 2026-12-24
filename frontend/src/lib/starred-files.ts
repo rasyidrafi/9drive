@@ -4,6 +4,7 @@ export const emptyStarState = {
   stars: null as ReadonlySet<string> | null,
   loading: false,
   saving: false,
+  saveFailed: false,
   migrationFailed: false,
   error: '',
 }
@@ -107,7 +108,7 @@ export function createStarStore(userId: string, { currentUserId, read, write, st
   }
 
   async function load() {
-    update({ loading: true, error: '' })
+    update({ loading: true, saveFailed: false, error: '' })
     try {
       const readAndMigrate = async () => {
         const { stars, failed } = await migrate(await readStars())
@@ -141,7 +142,7 @@ export function createStarStore(userId: string, { currentUserId, read, write, st
 
   async function save(id: string, current: ReadonlySet<string>) {
     const starred = !current.has(id)
-    update({ saving: true, error: '' })
+    update({ saving: true, saveFailed: false, error: '' })
     try {
       const apply = async () => {
         assertAccount()
@@ -168,7 +169,7 @@ export function createStarStore(userId: string, { currentUserId, read, write, st
       else await apply()
       return true
     } catch {
-      update({ error: starred ? 'Could not star this file.' : 'Could not remove this star.' })
+      update({ saveFailed: true, error: starred ? 'Could not star this file.' : 'Could not remove this star.' })
       return false
     } finally {
       update({ saving: false })

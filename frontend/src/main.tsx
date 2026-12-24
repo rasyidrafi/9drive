@@ -5,6 +5,11 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import './style.css'
+import './layouts/window-overlay.css'
+import { watchWindowOverlay } from './layouts/window-overlay'
+
+const stopOverlay = watchWindowOverlay()
+if (import.meta.hot) import.meta.hot.dispose(stopOverlay)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

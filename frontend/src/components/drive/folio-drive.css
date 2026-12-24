@@ -138,3 +138,9 @@
   .folio-compact-dialog { padding: 12px; }
   .folio-folder-icons { max-height: 88px; }
 }
+
+.skeleton .folio-thumb { box-shadow: none; }
+.skeleton .folio-folder-art { aspect-ratio: 201 / 139; filter: none; clip-path: polygon(3% 10%, 42% 10%, 50% 16%, 97% 16%, 97% 96%, 3% 96%); }
+.skeleton .folio-name :is(b, small) { display: flex; align-items: center; height: 1lh; }
+.skeleton .folio-more { display: grid; place-items: center; }
+@media (min-width: 761px) { .skeleton .folio-list .folio-name :is(b, small) { width: 45%; } }

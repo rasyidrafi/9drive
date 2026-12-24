@@ -48,8 +48,15 @@ export function ActionMenu({ x, y, label, detail, onClose, children }: MenuProps
   )
 }
 
-export function MenuItem({ icon: Icon, label, onClick, danger }: { icon: LucideIcon; label: string; onClick: () => void; danger?: boolean }) {
-  return <button type="button" onClick={onClick} className={cn('flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-inset focus-visible:-outline-offset-2', danger && 'text-danger hover:bg-danger/10')}>
-    <Icon size={16} aria-hidden="true" />{label}
+export function MenuItem({ icon: Icon, label, onClick, danger, disabled, iconFilled }: {
+  icon: LucideIcon
+  label: string
+  onClick: () => void
+  danger?: boolean
+  disabled?: boolean
+  iconFilled?: boolean
+}) {
+  return <button type="button" disabled={disabled} onClick={onClick} className={cn('disabled:opacity-50 flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-inset focus-visible:-outline-offset-2', danger && 'text-danger hover:bg-danger/10')}>
+    <Icon size={16} aria-hidden="true" fill={iconFilled ? 'currentColor' : 'none'} />{label}
   </button>
 }

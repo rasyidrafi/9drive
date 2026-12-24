@@ -59,3 +59,18 @@ export function orderRoutingAccounts(accounts: ConnectedAccount[], priorityIds: 
     || (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
   ))
 }
+
+// Each arc is a share of measured bytes, not a percentage of available capacity.
+export function usageShares(accounts: ConnectedAccount[]) {
+  const values = accounts.map(account => getAccountMetrics(account).used)
+  if (values.length < 2 || values.some(value => value === null || value < 0n)) return []
+  const total = values.reduce<bigint>((sum, value) => sum + (value ?? 0n), 0n)
+  if (total === 0n) return []
+  let bytes = 0n
+  return values.map(value => {
+    const start = Number(bytes * 1_000_000n / total) / 10_000
+    bytes += value ?? 0n
+    const end = Number(bytes * 1_000_000n / total) / 10_000
+    return { start, end }
+  })
+}

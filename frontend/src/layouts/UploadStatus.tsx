@@ -1,24 +1,45 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle, ChevronDown, CircleAlert, Upload, X } from 'lucide-react'
+import { CheckCircle, ChevronDown, CircleAlert, CloudUpload, FileText, Minus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useUpload, type UploadProgressState } from '@/context/UploadContext'
+import { useUpload, type UploadProgressFile, type UploadProgressState } from '@/context/UploadContext'
+import './UploadStatus.css'
 import { formatBytes } from '@/lib/api'
 import { CHECKPOINTS_CHANGED, getUploadOwner, pruneUploadCheckpoints } from '@/lib/upload-checkpoints'
 
 const panelClass = 'fixed bottom-4 right-4 z-[70] max-h-[70dvh] w-[min(420px,calc(100vw-2rem))] overflow-auto rounded-2xl border border-line bg-surface text-sm text-ink shadow-xl'
 
-function ProgressBar({ item }: { item: { percent: number; status: UploadProgressState['status'] | 'canceling' } }) {
-  const failed = item.status === 'error' || item.status === 'partial'
-  return (
-    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--line)]">
-      <div className={failed ? 'h-full bg-danger' : 'h-full bg-primary'} style={{ width: `${item.percent}%` }} />
-    </div>
-  )
+function ProgressBar({ percent }: { percent: number }) {
+  return <div className="upload-track" role="progressbar" aria-label="Upload progress" aria-valuenow={percent}>
+    <span style={{ width: `${percent}%` }} />
+  </div>
+}
+
+function UploadCover({ preview }: { preview?: File }) {
+  const [source, setSource] = useState('')
+  useEffect(() => {
+    if (!preview) return
+    const url = URL.createObjectURL(preview)
+    setSource(url)
+    return () => URL.revokeObjectURL(url)
+  }, [preview])
+  return <span className="upload-cover" aria-hidden="true">
+    {source && preview ? <img src={source} alt="" decoding="async" loading="lazy" onError={() => setSource('')} /> : <FileText size={20} />}
+  </span>
+}
+
+function fileStatus(file: UploadProgressFile) {
+  if (file.queued) return 'Queued'
+  switch (file.status) {
+    case 'error': return 'Failed'
+    case 'done': return 'Uploaded'
+    case 'canceled': return 'Canceled'
+    case 'canceling': return 'Canceling…'
+    case 'uploading': return file.percent >= 99 ? 'Processing' : 'Uploading'
+  }
 }
 
 export function UploadStatus() {
-  const { uploadProgress: progress, dismissUploadProgress, retryFailedUpload, cancelUpload, getSavedUploadCount, discardSavedUploads } = useUpload()
-  const [collapsed, setCollapsed] = useState(false)
+  const { uploadProgress: progress, getSavedUploadCount, discardSavedUploads } = useUpload()
   const [hideSaved, setHideSaved] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [discardFailed, setDiscardFailed] = useState(false)
@@ -67,37 +88,70 @@ export function UploadStatus() {
     )
   }
 
+  return <UploadPanel progress={progress} />
+}
+
+function UploadPanel({ progress }: { progress: UploadProgressState }) {
+  const { dismissUploadProgress, retryFailedUpload, cancelUpload } = useUpload()
+  const [collapsed, setCollapsed] = useState(false)
+  const [minimized, setMinimized] = useState(false)
+  const { files, status, percent } = progress
+  useEffect(() => { if (status !== 'uploading') setMinimized(false) }, [status])
+  const single = files.length === 1
+  const active = status === 'uploading'
+  const done = files.filter(file => file.status === 'done').length
+  const count = files.length
   const titles = {
-    done: 'Upload complete', error: 'Upload failed', canceled: 'Upload canceled',
-    partial: progress.files.some(file => file.status === 'error') ? 'Upload completed with errors' : 'Upload partially completed',
-    uploading: progress.percent >= 99 ? 'Processing on server' : 'Uploading files',
+    done: `${count} files uploaded`, error: 'Upload failed', canceled: 'Upload canceled',
+    partial: `${done} of ${count} uploaded`,
+    uploading: `Uploading ${count} files`,
   }
-  const Icon = progress.status === 'done' ? CheckCircle : progress.status === 'uploading' ? Upload : CircleAlert
-  return (
-    <aside aria-label="Upload status" className={panelClass}>
-      <div className="flex items-center gap-1 p-3">
-        <strong role="status" className="mr-auto flex items-center gap-2"><Icon size={18} />{titles[progress.status]}</strong>
-        <Button variant="ghost" size="icon" aria-label="Toggle upload details" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><ChevronDown className={collapsed ? 'rotate-180' : ''} /></Button>
-        <Button variant="ghost" size="icon" aria-label="Close upload status" onClick={dismissUploadProgress}><X /></Button>
+  const Icon = status === 'done' ? CheckCircle : active ? CloudUpload : CircleAlert
+  const close = active
+    ? <button type="button" aria-label="Minimize upload status" onClick={() => setMinimized(true)}><Minus size={17} /></button>
+    : <button type="button" aria-label="Close upload status" onClick={dismissUploadProgress}><X size={17} /></button>
+
+  if (active && minimized) return <aside className="upload-panel upload-mini" aria-label="Upload status">
+    <button type="button" aria-label="Restore upload details" onClick={() => setMinimized(false)}>
+      <CloudUpload size={16} />{percent}%<ChevronDown size={15} className="rotate-180" />
+    </button>
+  </aside>
+
+  return <aside className="upload-panel" aria-label="Upload status" data-single={single}>
+    {!single && <>
+      <div className="upload-summary">
+        <Icon size={18} aria-hidden="true" />
+        <strong role="status">{titles[status]}</strong>
+        {active && <span>{percent}%</span>}
+        <button type="button" aria-label="Toggle upload details" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+          <ChevronDown size={18} className={collapsed ? 'rotate-180' : ''} />
+        </button>
+        {close}
       </div>
-      {!collapsed && (
-        <div className="grid gap-3 border-t border-[var(--line)] p-4">
-          <div className="flex justify-between gap-3"><strong className="truncate">{progress.fileName}</strong>{progress.percent}%</div>
-          <ProgressBar item={progress} />
-          {progress.files.map((file, index) => (
-            <div key={`${file.name}-${file.size}-${index}`} className="grid gap-1 rounded-xl bg-[var(--paper)] p-3">
-              <div className="flex justify-between gap-3"><strong className="truncate" title={file.name}>{file.name}</strong>{file.percent}%</div>
-              <div className="flex items-center gap-2 text-xs text-[var(--dim)]">
-                <span className="mr-auto">{formatBytes(file.size)}</span>
-                {file.status === 'error' && <Button size="sm" type="button" aria-label={`Retry ${file.name}`} onClick={() => retryFailedUpload(index)}>Retry</Button>}
-                {file.canCancel && <Button variant="ghost" size="sm" type="button" className="text-danger" aria-label={`${file.status === 'error' ? 'Discard' : 'Cancel'} ${file.name}`} onClick={() => cancelUpload(index)}>{file.status === 'error' ? 'Discard' : 'Cancel'}</Button>}
-                {file.status === 'error' ? 'Failed' : file.status === 'done' ? 'Done' : file.status === 'canceled' ? 'Canceled' : file.status === 'canceling' ? 'Canceling…' : file.percent >= 99 ? 'Processing' : 'Uploading'}
-              </div>
-              <ProgressBar item={file} />
+      {active && <ProgressBar percent={percent} />}
+    </>}
+    {(single || !collapsed) && <div className="upload-rows">
+      {files.map((file, index) => {
+        const failed = file.status === 'error'
+        return <div className="upload-row" key={`${index}-${file.name}-${file.size}`}>
+          <UploadCover preview={file.preview} />
+          <div className="upload-info">
+            <strong title={file.name}>{file.name}</strong>
+            <div className="upload-details">
+              <span role={single ? 'status' : undefined} className={failed ? 'text-danger' : undefined}>{fileStatus(file)}</span>
+              <span>· {formatBytes(file.size)}</span>
+              {!file.queued && file.status === 'uploading' && <b>{file.percent}%</b>}
             </div>
-          ))}
+            {single && active && <ProgressBar percent={file.percent} />}
+            {(failed || file.canCancel) && <div className="upload-actions">
+              {failed && <button type="button" aria-label={`Retry ${file.name}`} onClick={() => retryFailedUpload(index)}>Retry</button>}
+              {file.canCancel && <button type="button" className="upload-cancel" aria-label={`${failed ? 'Discard' : 'Cancel'} ${file.name}`}
+                onClick={() => cancelUpload(index)}>{failed ? 'Discard' : 'Cancel'}</button>}
+            </div>}
+          </div>
+          {single && close}
         </div>
-      )}
-    </aside>
-  )
+      })}
+    </div>}
+  </aside>
 }

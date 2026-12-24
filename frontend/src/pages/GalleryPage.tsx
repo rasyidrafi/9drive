@@ -1,16 +1,18 @@
+import { GalleryGridLoading, galleryGeometry } from '@/components/gallery/GalleryLoading'
+import { MediaViewer } from '@/components/drive/MediaViewer'
 import { EmptyState } from '@/components/ui/empty-state'
 import { UploadDropZone } from '@/components/drive/UploadDropZone'
 import { useSearchParams } from 'react-router-dom'
-import { Skeleton } from '@/components/ui/skeleton'
+import { EmptySkeleton, Skeleton, useLayoutCount } from '@/components/ui/skeleton'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronLeft, ChevronRight, Grid2X2, Grid3X3, Upload, Search, Star, X } from 'lucide-react'
+import type { KeyboardEvent, RefObject } from 'react'
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, Grid2X2, Grid3X3, Upload, Search, Star, X } from 'lucide-react'
 import { FileCover } from '@/components/drive/FileCover'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
 import { GalleryActions } from '@/components/gallery/GalleryActions'
-import { API_URL, apiBlob, apiFetch } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import {
   GALLERY_SELECTION_LIMIT,
   galleryDateInfo,
@@ -64,6 +66,14 @@ export function GalleryPage() {
   const { files, error, reload } = feed
   const data = useMemo(() => indexTimeline(files, galleryDateInfo, timelineItemCache), [files])
 
+  const layoutKey = term ? null : `gallery:${tab}:${oldest}:${albumId ?? ''}`
+  // A tab change can render the previous feed once before the controller switches.
+  const displayedKey = useRef(layoutKey)
+  const measured = displayedKey.current === layoutKey && (files.length > 0 || (!feed.loading && !error))
+  useLayoutEffect(() => { displayedKey.current = layoutKey }, [layoutKey])
+  const slots = useLayoutCount(layoutKey, measured ? files.length : undefined, 8)
+  const firstDay = useLayoutCount(layoutKey && `${layoutKey}:day`, measured ? data.days[0]?.end : undefined, slots)
+
   // Reloads (e.g. after trashing in GalleryActions) drop vanished items,
   // along with any selection that pointed at them.
   useEffect(() => {
@@ -109,7 +119,7 @@ export function GalleryPage() {
           <input
             type="search"
             aria-label="Filter gallery by filename or date"
-            placeholder="Filter by filename or date"
+            placeholder="Search gallery"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') } }}
@@ -123,100 +133,93 @@ export function GalleryPage() {
       )} />
       <UploadDropZone key={albumId} folderId={null} destination="My drive · Gallery" mediaPicker={mediaPicker}
         blocked={albumId ? 'Choose All albums before uploading. Uploads go to My drive.' : undefined} />
-      <div className="gallery-tools">
-        <div className="gallery-tabs" role="group" aria-label="Gallery view">
-          {tabs.map((view) => (
+      <GalleryActions selected={selected} albumId={albumId} onAlbumChange={handleAlbumChange}
+        onClear={clearSelection} onRefresh={reload} onMutation={feed.reconcile}>
+        <div className="gallery-tools">
+          <div className="gallery-tabs" role="group" aria-label="Gallery view">
+            {tabs.map((view) => (
+              <button
+                key={view}
+                type="button"
+                ref={view === tab ? activeTabRef : undefined}
+                aria-pressed={view === tab}
+                aria-current={view === tab ? 'page' : undefined}
+                onClick={() => chooseTab(view)}
+              >
+                {view === 'Favorites' && <Star size={14} aria-hidden="true" className="gallery-tab-star" />}
+                {view}
+              </button>
+            ))}
+          </div>
+          {(files.length > 0 || (feed.loading && slots > 0)) && <div className="gallery-options">
+            {!error && (
+              <span role="status">
+                {feed.loading && !files.length
+                  ? <Skeleton variant="inline" label="Loading item count…" />
+                  : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
+              </span>
+            )}
             <button
-              key={view}
               type="button"
-              ref={view === tab ? activeTabRef : undefined}
-              aria-pressed={view === tab}
-              aria-current={view === tab ? 'page' : undefined}
-              onClick={() => chooseTab(view)}
+              className="gallery-sort"
+              title="Sort by gallery date"
+              aria-pressed={oldest}
+              onClick={() => { setOldest((value) => !value); setSelectedIds(new Set()) }}
             >
-              {view === 'Favorites' && <Star size={14} aria-hidden="true" className="gallery-tab-star" />}
-              {view}
+              {oldest ? <ArrowUpWideNarrow size={15} aria-hidden="true" /> : <ArrowDownWideNarrow size={15} aria-hidden="true" />}
+              {oldest ? 'Oldest first' : 'Newest first'}
             </button>
-          ))}
+            <ViewSwitch
+              label="Grid density"
+              value={compact ? 'compact' : 'large'}
+              onChange={(value) => setCompact(value === 'compact')}
+              options={[
+                { value: 'large', label: 'Large thumbnails', icon: Grid2X2 },
+                { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
+              ]}
+            />
+          </div>}
         </div>
-        {(files.length > 0 || feed.loading) && <div className="gallery-options">
-          {!error && (
-            <span role="status">
-              {feed.loading && !files.length
-                ? <Skeleton variant="inline" label="Loading item count…" />
-                : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
-            </span>
-          )}
-          <button
-            type="button"
-            className="gallery-sort"
-            title="Sort by gallery date"
-            aria-pressed={oldest}
-            onClick={() => { setOldest((value) => !value); setSelectedIds(new Set()) }}
-          >
-            {oldest ? <ArrowUpWideNarrow size={15} aria-hidden="true" /> : <ArrowDownWideNarrow size={15} aria-hidden="true" />}
-            {oldest ? 'Oldest first' : 'Newest first'}
-          </button>
-          <ViewSwitch
-            label="Grid density"
-            value={compact ? 'compact' : 'large'}
-            onChange={(value) => setCompact(value === 'compact')}
-            options={[
-              { value: 'large', label: 'Large thumbnails', icon: Grid2X2 },
-              { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
-            ]}
-          />
+        {selectedIds.size > 0 && <div className="gallery-selection-bar" aria-live="polite">
+          <span>{selectedIds.size} selected{atLimit ? ` (limit ${GALLERY_SELECTION_LIMIT})` : ''}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={clearSelection}>Clear selection</Button>
         </div>}
-      </div>
-
-      <GalleryActions selected={selected} albumId={albumId} onAlbumChange={handleAlbumChange} onClear={clearSelection} onRefresh={reload} onMutation={feed.reconcile} />
-      {files.length > 0 && <div className="gallery-selection-bar" aria-live="polite">
-        {selectedIds.size > 0 ? (
-          <>
-            <span>
-              {selectedIds.size} selected{atLimit ? ` (limit ${GALLERY_SELECTION_LIMIT})` : ''}
-            </span>
-            <Button type="button" variant="ghost" size="sm" onClick={clearSelection}>Clear selection</Button>
-          </>
+        {feed.loading && !files.length ? (
+          slots ? <GalleryGridLoading compact={compact} count={slots} firstDay={firstDay} /> : <EmptySkeleton label="Loading gallery…" />
+        ) : !files.length && error ? (
+          <div className="gallery-message" role="alert">
+            <p>{error}</p>
+            <Button type="button" variant="outline" onClick={reload}>Try again</Button>
+          </div>
+        ) : !files.length && term.trim() ? (
+          <EmptyState illustration="search" title={`No matches for “${term.trim()}”`}
+            description="Try a different filename or date."
+            action={<Button type="button" onClick={() => setQuery('')}>Clear filters</Button>} />
+        ) : !files.length && albumId ? (
+          <EmptyState illustration="gallery" title="No matching items in this album"
+            description="Choose another album or browse your whole gallery."
+            action={<Button type="button" onClick={() => handleAlbumChange()}>Show all albums</Button>} />
+        ) : !files.length && tab === 'Favorites' ? (
+          <EmptyState illustration="starred" title="No favorites yet"
+            description="Star a photo or video to keep it here."
+            action={<Button type="button" onClick={() => chooseTab('All')}>Browse gallery</Button>} />
+        ) : !files.length ? (
+          <EmptyState illustration="gallery" title={tab === 'All' ? 'No photos or videos yet' : `No ${tab.toLowerCase()} yet`}
+            description="Photos and videos you upload to My drive will appear here."
+            action={<Button type="button" onClick={() => mediaPicker.current?.click()}><Upload aria-hidden="true" />Upload media</Button>} />
         ) : (
-          <span className="gallery-selection-hint">Select up to {GALLERY_SELECTION_LIMIT} items with the checkboxes.</span>
+          <GalleryTimeline
+            data={data}
+            compact={compact}
+            selectedIds={selectedIds}
+            atLimit={atLimit}
+            feed={feed}
+            onToggle={toggleSelection}
+            onRange={rangeSelection}
+            fallbackFocus={activeTabRef}
+          />
         )}
-      </div>}
-      {feed.loading && !files.length ? (
-        <Skeleton variant="gallery" compact={compact} label="Loading gallery…" />
-      ) : !files.length && error ? (
-        <div className="gallery-message" role="alert">
-          <p>{error}</p>
-          <Button type="button" variant="outline" onClick={reload}>Try again</Button>
-        </div>
-      ) : !files.length && term.trim() ? (
-        <EmptyState illustration="search" title={`No matches for “${term.trim()}”`}
-          description="Try a different filename or date."
-          action={<Button type="button" onClick={() => setQuery('')}>Clear filters</Button>} />
-      ) : !files.length && albumId ? (
-        <EmptyState illustration="gallery" title="No matching items in this album"
-          description="Choose another album or browse your whole gallery."
-          action={<Button type="button" onClick={() => handleAlbumChange()}>Show all albums</Button>} />
-      ) : !files.length && tab === 'Favorites' ? (
-        <EmptyState illustration="starred" title="No favorites yet"
-          description="Star a photo or video to keep it here."
-          action={<Button type="button" onClick={() => chooseTab('All')}>Browse gallery</Button>} />
-      ) : !files.length ? (
-        <EmptyState illustration="gallery" title={tab === 'All' ? 'No photos or videos yet' : `No ${tab.toLowerCase()} yet`}
-          description="Photos and videos you upload to My drive will appear here."
-          action={<Button type="button" onClick={() => mediaPicker.current?.click()}><Upload aria-hidden="true" />Upload media</Button>} />
-      ) : (
-        <GalleryTimeline
-          data={data}
-          compact={compact}
-          selectedIds={selectedIds}
-          atLimit={atLimit}
-          feed={feed}
-          onToggle={toggleSelection}
-          onRange={rangeSelection}
-          fallbackFocus={activeTabRef}
-        />
-      )}
+      </GalleryActions>
     </div>
   )
 }
@@ -288,6 +291,8 @@ function GalleryTimeline({
 
   const [previewId, setPreviewId] = useState<string | null>(null)
   const previewIndex = previewId === null ? undefined : data.indexById.get(previewId)
+  const preview = previewIndex === undefined ? null : data.items[previewIndex].file
+  const previewDate = preview && galleryDateInfo(preview)
   const openerRef = useRef<string | null>(null)
   const [focused, setFocused] = useState<TileFocus | null>(null)
   const focusedElementRef = useRef<HTMLElement | null>(null)
@@ -455,15 +460,7 @@ function GalleryTimeline({
         aria-label="Gallery timeline"
         aria-describedby="gallery-timeline-help"
         data-compact={compact}
-        style={{
-          height: layout.scrollHeight,
-          '--gallery-columns': metrics.columns,
-          '--gallery-column-gap': `${metrics.columnGap}px`,
-          '--gallery-tile-height': `${metrics.tileHeight}px`,
-          '--gallery-name-height': `${metrics.nameHeight}px`,
-          '--gallery-name-gap': `${metrics.nameGap}px`,
-          '--gallery-heading-height': `${metrics.headingHeight}px`,
-        } as CSSProperties}
+        style={{ height: layout.scrollHeight, ...galleryGeometry(metrics) }}
         onKeyDown={onTimelineKeyDown}
         onFocusCapture={(event) => {
           const target = readTileFocus(event.target)
@@ -528,9 +525,17 @@ function GalleryTimeline({
         </div>
       ) : <p className="gallery-end" role="status">End of gallery</p>}
 
-      {previewIndex !== undefined && <Lightbox items={data.items} index={previewIndex}
-        select={(index) => setPreviewId(data.items[index].file.id)} close={closePreview} onLast={loadMore}
-        hasMore={hasMore} autoLoad={hasMore && !busy && !feed.error} />}
+      {previewIndex !== undefined && preview && previewDate && <MediaViewer
+        index={previewIndex} count={data.items.length} fileAt={i => data.items[i].file}
+        caption={`${previewDate.source === 'captured' ? 'Taken' : 'Added'} ${previewDate.label}`}
+        select={i => setPreviewId(data.items[i].file.id)} close={closePreview} loadMore={loadMore}
+        hasMore={hasMore} autoLoad={hasMore && !busy && !feed.error} starred={!!preview.starred}
+        onStar={async () => {
+          const change = { fileIds: [preview.id], starred: !preview.starred }
+          const { count } = await apiFetch<{ count: number }>('/library/stars', { method: 'PATCH', body: JSON.stringify(change) })
+          if (count > 0) feed.reconcile(change)
+          return count > 0
+        }} />}
     </>
   )
 }
@@ -562,122 +567,3 @@ const GalleryTile = memo(function GalleryTile({ item, index, checked, atLimit, o
     </article>
   )
 })
-
-function Lightbox({
-  items, index, select, close, onLast, hasMore, autoLoad,
-}: {
-  items: readonly TimelineItem[]
-  index: number
-  select: (index: number) => void
-  close: () => void
-  onLast: () => void
-  hasMore: boolean
-  autoLoad: boolean
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const item = items[index]
-  const last = index === items.length - 1
-  const step = (delta: number) => {
-    if (delta > 0 && last && hasMore) onLast()
-    else select((index + delta + items.length) % items.length)
-  }
-  const info = galleryDateInfo(item.file)
-
-  useLayoutEffect(() => {
-    const element = dialog.current!
-    if (!element.open) element.showModal()
-    return () => element.close()
-  }, [])
-
-  useEffect(() => {
-    if (last && autoLoad) onLast()
-  }, [last, autoLoad, onLast])
-
-  return (
-    <dialog
-      ref={dialog}
-      className="gallery-lightbox"
-      aria-labelledby="gallery-title"
-      onCancel={(event) => { event.preventDefault(); close() }}
-      onKeyDown={(event) => {
-        event.stopPropagation()
-        if (event.target instanceof HTMLVideoElement || event.altKey || event.metaKey || event.ctrlKey) return
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-          event.preventDefault()
-          step(event.key === 'ArrowLeft' ? -1 : 1)
-        }
-      }}
-    >
-      <div className="gallery-caption" aria-live="polite">
-        <h2 id="gallery-title" title={item.file.name}>{item.file.name}</h2>
-        <span>
-          {info.source === 'captured' ? 'Taken' : 'Added'} {info.label}
-          {item.file.starred ? ' · Favorite' : ''}
-        </span>
-      </div>
-      <Button type="button" variant="ghost" size="icon" aria-label="Close preview" onClick={close}><X size={18} aria-hidden="true" /></Button>
-      <div className="gallery-stage"><Preview key={item.file.id} item={item} /></div>
-      {(items.length > 1 || hasMore) && (
-        <div className="gallery-controls">
-          <Button type="button" variant="outline" size="icon" aria-label="Previous item" onClick={() => step(-1)}><ChevronLeft size={18} aria-hidden="true" /></Button>
-          <span>{index + 1} / {items.length}</span>
-          <Button type="button" variant="outline" size="icon" aria-label="Next item" onClick={() => step(1)}><ChevronRight size={18} aria-hidden="true" /></Button>
-        </div>
-      )}
-    </dialog>
-  )
-}
-
-function Preview({ item: { file, video } }: { item: TimelineItem }) {
-  const [url, setUrl] = useState('')
-  const [ready, setReady] = useState(false)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    setUrl('')
-    setReady(false)
-    setFailed(false)
-    apiFetch<{ path: string }>(`/files/${encodeURIComponent(file.id)}/preview-token`, { method: 'POST', signal })
-      .then(({ path }) => { if (!signal.aborted) setUrl(`${API_URL}${path}`) })
-      .catch(() => { if (!signal.aborted) setFailed(true) })
-    return () => controller.abort()
-  }, [file.id])
-
-  if (failed) return <ReducedPreview id={file.id} name={file.name} />
-  return (
-    <>
-      {!ready && <Skeleton variant="preview" label="Loading preview…" />}
-      {url && (video
-        ? <video src={url} controls playsInline preload="metadata" aria-label={file.name} onLoadedMetadata={() => setReady(true)} onError={() => setFailed(true)} />
-        : <img src={url} alt={file.name} referrerPolicy="no-referrer" onLoad={() => setReady(true)} onError={() => setFailed(true)} />)}
-    </>
-  )
-}
-
-// Some browsers cannot open an original HEIC or video codec. Show the
-// authenticated derivative and make its reduced quality explicit.
-function ReducedPreview({ id, name }: { id: string; name: string }) {
-  const [source, setSource] = useState<string | null>(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    let url: string | undefined
-    apiBlob(`/files/${encodeURIComponent(id)}/thumbnail`, { signal: controller.signal })
-      .then(blob => {
-        if (controller.signal.aborted) return
-        url = URL.createObjectURL(blob)
-        setSource(url)
-      })
-      .catch(() => { if (!controller.signal.aborted) setSource('') })
-    return () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [id])
-  if (source === null) return <Skeleton variant="preview" label="Loading thumbnail…" />
-  if (!source) return <p role="alert">Unable to preview this file.</p>
-  return <>
-    <img src={source} alt={name} onError={() => setSource('')} />
-    <p className="absolute bottom-2 rounded-md bg-black/75 px-3 py-2 text-sm text-white" role="status">Thumbnail only · Original preview unavailable</p>
-  </>
-}

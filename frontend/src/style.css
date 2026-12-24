@@ -64,6 +64,12 @@
   button:not(:disabled), select, summary { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   input { accent-color: var(--primary); }
+  @media (forced-colors: none) {
+    :is(input, textarea, select):focus { outline: none; }
+    :is(input[type=checkbox], input[type=radio], input[type=range]):focus-visible {
+      box-shadow: 0 0 0 3px var(--selected);
+    }
+  }
   select, textarea, option { background-color: var(--surface); color: var(--ink); }
   ::selection { background: var(--selected); color: var(--ink); }
 
@@ -134,3 +140,8 @@
 .folio-switch button { width: 34px; height: 28px; border-radius: 6px; color: var(--dim); }
 @media (max-width: 540px) { .folio-switch button { width: 29px; } }
 .folio-switch button[aria-pressed=true] { color: var(--ink); background: var(--surface); box-shadow: 0 1px 3px #22391d25; }
+
+/* Keep the existing field edge as the focus cue instead of a second outer ring. */
+@media (forced-colors: none) {
+  :is(input, textarea, select):focus { border-color: var(--accent); }
+}

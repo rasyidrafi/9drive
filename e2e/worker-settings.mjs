@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
 export async function checkWorkerSettings(page, request, owner, fileIds) {
+  await page.getByRole('link', { name: 'Machine learning' }).click()
   await page.getByRole('heading', { name: 'Machine learning' }).waitFor()
   await page.getByRole('button', { name: 'Register worker' }).click()
   const registration = page.getByRole('dialog', { name: 'Register worker' })

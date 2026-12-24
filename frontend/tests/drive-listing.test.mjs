@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createLatestDriveRequest, driveFilesPath } from '../src/lib/drive-listing.ts'
+import { createLatestDriveRequest, driveFilesPath, driveLocation } from '../src/lib/drive-listing.ts'
 
 test('the file path changes for every filter, including filter-only searches and clearing', () => {
   const unfiltered = new URLSearchParams({ folderId: 'parent', q: ' budget ' })
@@ -68,4 +68,14 @@ test('cleanup invalidates a pending request even without a replacement', async (
   request.cancel()
   slow.resolve('closed or unmounted')
   await pending
+})
+
+test('search has its own route for text and filters; clearing restores the original folder', () => {
+  for (const query of ['q=Imgasd', 'kind=photo', 'minSize=0', 'folderId=parent&q=lake&kind=photo']) {
+    const params = new URLSearchParams(query)
+    assert.deepEqual(driveLocation(params), { pathname: '/search', search: query })
+    assert.deepEqual(driveLocation(params, true), { pathname: '/all-files', search: params.has('folderId') ? 'folderId=parent' : '' })
+  }
+  assert.deepEqual(driveLocation(new URLSearchParams('folderId=parent&q=+')), { pathname: '/all-files', search: 'folderId=parent' })
+  assert.deepEqual(driveLocation(new URLSearchParams()), { pathname: '/all-files', search: '' })
 })

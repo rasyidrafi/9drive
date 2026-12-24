@@ -77,7 +77,6 @@
 }
 
 .folio-public-embed > .folio-resource-state { margin: auto; }
-.folio-public-empty { border-top: 1px solid var(--line); }
 
 .folio-public-media {
   position: relative;

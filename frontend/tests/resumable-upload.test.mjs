@@ -433,3 +433,19 @@ test('a saved upload can be discarded without selecting its file, retaining it i
     ['DELETE', '/uploads/resumable/discard'],
   ])
 })
+
+
+test('upload panel distinguishes queued items, exposes only supported photo previews and releases them on dismiss', async t => {
+  const upload = setup()
+  const photo = new File(['a'], 'preview.jpg', { type: 'image/jpeg' })
+  const text = new File(['b'], 'notes.txt', { type: 'text/plain' })
+  t.mock.method(globalThis, 'fetch', async () => rejected())
+  const batch = upload.uploadFiles([photo, text], null)
+  assert.equal(upload.progress.files[0].preview, photo)
+  assert.equal(upload.progress.files[1].preview, undefined)
+  assert.deepEqual(upload.progress.files.map(file => file.queued), [false, true])
+  await batch
+  assert.deepEqual(upload.progress.files.map(file => file.queued), [false, false])
+  upload.dismissUploadProgress()
+  assert.equal(upload.progress.files[0].preview, undefined)
+})

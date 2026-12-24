@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { apiFetch } from './api'
 import { createGalleryFeedController, subscribeToUploadCompleted, type GalleryFeedParams, type GalleryMutation } from './gallery-feed'
 import type { GalleryFile } from './gallery'
@@ -28,9 +28,9 @@ export function useGalleryFeed(params: GalleryFeedParams): UseGalleryFeedResult 
   }
   const controller = controllerRef.current
 
-  const [state, setState] = useState(() => controller.getState())
+  const [state, setState] = useState(() => ({ ...controller.getState(), loading: true }))
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const unsubscribeState = controller.subscribe(setState)
     setState(controller.getState())
     // `start()` is idempotent, so React StrictMode's remount cycle is safe.
@@ -43,7 +43,7 @@ export function useGalleryFeed(params: GalleryFeedParams): UseGalleryFeedResult 
     }
   }, [controller])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void controller.setParams({ kind, order, q, starred, albumId })
   }, [controller, kind, order, q, starred, albumId])
 

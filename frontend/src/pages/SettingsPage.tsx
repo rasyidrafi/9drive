@@ -1,7 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
-import { ArrowRight, Database, Link2, RefreshCw, Unplug } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { useDriveListing } from '@/lib/use-drive-listing'
+import { loadRoutingPolicy, routingPath, modeDescription } from './storage-routing'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
+import { Bone, Lines, LoadingRegion, useLayoutCount } from '@/components/ui/skeleton'
+import { ArrowRight, HardDrive, Plus, UserRound, Link2, RefreshCw, Unplug } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -10,11 +12,22 @@ import { apiFetch, formatDate } from '@/lib/api'
 import { getGravatarUrl } from '@/lib/gravatar'
 import { getStoredUser, updateStoredUser, type AuthUser } from '@/lib/auth'
 import { cn } from '@/lib/utils'
-import { accountName, providerLabel, type ConnectedAccount } from '@/pages/storage-metrics'
-import { errorMessage, ProviderBadge, storageChanged, StorageNotice, StorageValues, useGoogleStorageConnect, useStorageAccounts, type Feedback } from '@/pages/storage-settings-ui'
-import { SettingsAdministration } from '@/pages/settings-administration'
+import { accountName, getAccountMetrics, providerLabel, type ConnectedAccount } from '@/pages/storage-metrics'
+import { errorMessage, ProviderBadge, storageChanged, StorageNotice, displayBytes, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
+import { adminSectionId, adminSections, SettingsAdministration } from '@/pages/settings-administration'
 
 const emptyS3Form = { name: '', bucket: '', region: 'us-east-1', endpoint: '', accessKeyId: '', secretAccessKey: '', forcePathStyle: false, quotaBytes: '' }
+
+function UploadDestination() {
+  const { data, pending } = useDriveListing(routingPath, loadRoutingPolicy, 'Routing unavailable')
+  return <div className="mt-6">
+    <h3>New uploads</h3>
+    {pending ? <LoadingRegion label="Loading upload routing…" className="flex h-5 items-center"><Bone w="52%" h={12} /></LoadingRegion> : (
+      <p className="storage-meta">{data ? modeDescription[data.policy.mode] : 'Choose a default destination for new uploads.'}</p>
+    )}
+    <Link className="settings-link mt-2" to="/quota#quota-routing">Change routing <ArrowRight size={15} /></Link>
+  </div>
+}
 
 export function SettingsPage() {
   const [user, setUser] = useState(getStoredUser)
@@ -24,19 +37,25 @@ export function SettingsPage() {
   const [avatar, setAvatar] = useState('')
   const email = user?.email
   const isAdmin = roleConfirmed && user?.role === 'admin'
-  const [googleAvailable, setGoogleAvailable] = useState<boolean | null>(null)
-  const [googleFeedback, setGoogleFeedback] = useState<Feedback | null>(null)
-  const { connect, connecting } = useGoogleStorageConnect(setGoogleFeedback)
+  const [googleAvailable, setGoogleAvailable] = useState<boolean | 'unknown' | null>(null)
+  const { toast, report } = useStorageToast()
+  const { connect, connecting } = useGoogleStorageConnect(report)
+  const hash = useLocation().hash.slice(1)
+  const admin = adminSectionId(hash)
+  const active = hash === 'profile' ? 'profile' : (isAdmin && admin) || 'storage'
+
+  useLayoutEffect(() => {
+    if (hash && !hash.startsWith('ml-')) window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [hash])
 
   const { accounts, loading, error, refresh } = useStorageAccounts()
-  const [accountId, setAccountId] = useState('')
-  const selected = accounts?.find((account) => account.id === accountId) ?? accounts?.[0]
-  const [storageFeedback, setStorageFeedback] = useState<Feedback | null>(null)
+  const accountSlots = useLayoutCount('storage-accounts', accounts?.length, 1)
   const [syncingId, setSyncingId] = useState<string | null>(null)
   const [disconnecting, setDisconnecting] = useState(false)
   const [disconnectAccount, setDisconnectAccount] = useState<ConnectedAccount | null>(null)
   const [disconnectError, setDisconnectError] = useState('')
 
+  const checkingGoogle = !profileError && user?.role === 'admin' && googleAvailable === null
   const [s3Open, setS3Open] = useState(false)
   const [s3Form, setS3Form] = useState(emptyS3Form)
   const [connectingS3, setConnectingS3] = useState(false)
@@ -64,13 +83,12 @@ export function SettingsPage() {
 
   async function sync(account: ConnectedAccount) {
     setSyncingId(account.id)
-    setStorageFeedback(null)
     try {
       await apiFetch(`/connected-accounts/${encodeURIComponent(account.id)}/sync-quota`, { method: 'POST' })
       storageChanged()
-      setStorageFeedback({ text: `Quota synced for ${accountName(account)}.` })
+      report({ text: `Quota synced for ${accountName(account)}.` })
     } catch (reason) {
-      setStorageFeedback({ text: errorMessage(reason, `Could not sync quota for ${accountName(account)}.`), error: true })
+      report({ text: errorMessage(reason, `Could not sync quota for ${accountName(account)}.`), error: true })
     } finally {
       setSyncingId(null)
     }
@@ -80,11 +98,10 @@ export function SettingsPage() {
     if (!disconnectAccount || disconnecting) return
     setDisconnecting(true)
     setDisconnectError('')
-    setStorageFeedback(null)
     try {
       await apiFetch(`/connected-accounts/${encodeURIComponent(disconnectAccount.id)}`, { method: 'DELETE' })
       setDisconnectAccount(null)
-      setStorageFeedback({ text: `${accountName(disconnectAccount)} disconnected.` })
+      report({ text: `${accountName(disconnectAccount)} disconnected.` })
       storageChanged()
     } catch (reason) {
       setDisconnectError(errorMessage(reason, 'Could not disconnect this storage account.'))
@@ -114,7 +131,6 @@ export function SettingsPage() {
       return
     }
     setConnectingS3(true)
-    setStorageFeedback(null)
     try {
       const { account } = await apiFetch<{ account: ConnectedAccount }>('/connected-accounts/s3', {
         method: 'POST',
@@ -122,8 +138,7 @@ export function SettingsPage() {
       })
       setS3Open(false)
       setS3Form(emptyS3Form)
-      setAccountId(account.id)
-      setStorageFeedback({ text: `${accountName(account)} connected.` })
+      report({ text: `${accountName(account)} connected.` })
       storageChanged()
     } catch (reason) {
       setS3Error(errorMessage(reason, 'Could not connect S3 storage.'))
@@ -136,72 +151,104 @@ export function SettingsPage() {
     setS3Form((form) => ({ ...form, [key]: value }))
   }
 
+  const sections = [
+    { id: 'profile', label: 'Profile', icon: UserRound },
+    { id: 'storage', label: 'Storage', icon: HardDrive },
+    ...(isAdmin ? adminSections : []),
+  ]
+  const identity = <div className="storage-identity settings-user">
+    {avatar ? <img src={avatar} alt="" className="storage-avatar" onError={() => setAvatar('')} />
+      : <span className="storage-avatar" aria-hidden="true">{(user?.name || email || '?').trim().charAt(0).toUpperCase() || '?'}</span>}
+    <div><strong>{user?.name || 'Your account'}</strong><p className="storage-meta">{isAdmin ? 'Administrator' : email}</p></div>
+  </div>
+
   return (
     <div className="storage-page">
-      <PageHeader title="Settings" description="Manage your profile and storage connections."
-        actions={<Button type="button" onClick={() => setS3Open(true)}><Database size={17} aria-hidden="true" />Connect S3</Button>} />
-
-      <section aria-labelledby="settings-profile">
-        <h2 className="storage-section-head" id="settings-profile">Profile</h2>
-        <div className="storage-panel">
-          <div className="storage-row">
-            <div className="storage-identity items-center">
-              {avatar ? <img src={avatar} alt="" className="storage-avatar" onError={() => setAvatar('')} /> : <span className="storage-avatar" aria-hidden="true">{(user?.name || email || '?').trim().charAt(0).toUpperCase() || '?'}</span>}
-              <div><h3>{user?.name || 'Your account'}</h3>{email && <p className="storage-meta">{email}</p>}</div>
-            </div>
-            {isAdmin && <span className="storage-meta">Administrator</span>}
-          </div>
-          {profileError && <><StorageNotice feedback={{ text: profileError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={() => { setProfileError(''); setProfileAttempt((value) => value + 1) }}>Retry profile</Button></>}
+      {toast}
+      {profileError && <div className="storage-row"><StorageNotice feedback={{ text: profileError, error: true }} />
+        <Button type="button" variant="outline" size="sm" onClick={() => { setProfileError(''); setProfileAttempt(value => value + 1) }}>Retry profile</Button>
+      </div>}
+      <div className="settings-layout">
+        <div className="settings-sidebar">
+          <PageHeader title="Settings" />
+          <nav className="settings-nav" aria-label="Settings sections">
+            {identity}
+            {!roleConfirmed && user?.role === 'admin' && !profileError && <div className="settings-admin-placeholder" aria-hidden="true">
+              {adminSections.map(item => <Bone key={item.id} h={14} w={116} />)}
+            </div>}
+            {sections.map(({ id, icon: Icon, label }) => <div key={id}>
+              {id === 'google-oauth' && <h2>Administration</h2>}
+              <Link to={`#${id}`} aria-current={active === id ? 'page' : undefined}><Icon size={16} aria-hidden="true" />{label}</Link>
+            </div>)}
+          </nav>
         </div>
-      </section>
-
-      <section aria-labelledby="settings-storage">
-        <div className="storage-row storage-section-head">
-          <h2 id="settings-storage">Storage connections</h2>
-          <Link to="/quota" className="storage-link inline-flex items-center gap-1">View quota tracker<ArrowRight size={15} aria-hidden="true" /></Link>
-        </div>
-        <div className="storage-panel storage-panel--rows">
-          <div className="storage-stack">
-            <h3>Connected accounts</h3>
-            {error && <div className="storage-row"><StorageNotice feedback={{ text: error, error: true }} /><Button type="button" variant="outline" size="sm" onClick={refresh} disabled={loading}>Retry accounts</Button></div>}
-            <StorageNotice feedback={storageFeedback} />
-            {accounts === null ? (loading && <Skeleton label="Loading connected storage…" />) : selected ? (
-              <>
-                <div className="storage-controls"><div className="storage-field"><label htmlFor="settings-storage-account">Account</label><select id="settings-storage-account" value={selected.id} onChange={(event) => { setAccountId(event.target.value); setStorageFeedback(null) }}>
-                  {accounts.map((account) => <option key={account.id} value={account.id}>{accountName(account)} · {providerLabel(account.provider)}</option>)}
-                </select></div></div>
-                <div className="storage-inset storage-stack">
-                  <div className="storage-row">
-                    <div className="storage-identity"><ProviderBadge provider={selected.provider} /><div><h3>{accountName(selected)}</h3><p className="storage-meta">{providerLabel(selected.provider)}{selected.email !== accountName(selected) && ` · ${selected.email}`}</p></div></div>
-                    <div className="storage-actions">
-                      <Button type="button" size="sm" variant="outline" onClick={() => void sync(selected)} disabled={Boolean(syncingId) || loading}>
-                        <RefreshCw size={15} className={cn(syncingId === selected.id && 'animate-spin')} aria-hidden="true" />{syncingId === selected.id ? 'Syncing…' : 'Sync quota'}
-                      </Button>
-                      <Button type="button" size="sm" variant="danger" onClick={() => { setDisconnectError(''); setDisconnectAccount(selected) }} disabled={Boolean(syncingId) || loading}><Unplug size={15} aria-hidden="true" />Disconnect</Button>
-                    </div>
+        <div className="settings-content">
+          {active === 'profile' && <section aria-label="Profile">
+            <h2 className="storage-section-head">Profile</h2>
+            <dl className="storage-stack">
+              <div><dt className="storage-meta">Name</dt><dd>{user?.name || 'Not set'}</dd></div>
+              <div><dt className="storage-meta">Email</dt><dd>{email}</dd></div>
+              {roleConfirmed && <div><dt className="storage-meta">Role</dt><dd>{isAdmin ? 'Administrator' : 'Member'}</dd></div>}
+            </dl>
+          </section>}
+          {admin && !roleConfirmed && !profileError ? <LoadingRegion label="Checking access…" className="storage-stack">
+            <div className="storage-row"><Bone w={144} h={23} />{admin === 'system-health' && <Bone w={122} h={36} />}</div>
+          </LoadingRegion> : active === 'storage' && (
+            <section aria-labelledby="settings-storage">
+              <div className="storage-row settings-section-title">
+                <h2 id="settings-storage">Storage connections</h2>
+                <Button size="sm" type="button" onClick={() => setS3Open(true)}><Plus size={16} />Connect S3</Button>
+              </div>
+              {error && <div className="storage-row"><StorageNotice feedback={{ text: error, error: true }} />
+                <Button type="button" variant="outline" size="sm" onClick={refresh} disabled={loading}>Retry accounts</Button></div>}
+              {accounts === null ? (loading && <LoadingRegion label="Loading connected storage…">
+                {!accountSlots && <div className="flex h-[45px] items-center"><Bone w={148} h={13} /></div>}
+                {Array.from({ length: Math.min(accountSlots, 8) }, (_, index) => <div key={index} className="storage-row connection-row">
+                  <div className="storage-identity"><Bone w={22} h={22} /><Lines width="40%" /></div>
+                  <div className="storage-actions"><Bone w={68} h={16} /><Bone w={36} h={16} /></div>
+                </div>)}
+              </LoadingRegion>) : !accounts.length ? (
+                <p className="storage-muted py-3">No storage connected.</p>
+              ) : accounts.map(account => {
+                const { used } = getAccountMetrics(account)
+                const synced = account.storageAccount?.lastSyncedAt
+                return <div className="storage-row connection-row" key={account.id}>
+                  <div className="storage-identity"><ProviderBadge provider={account.provider} />
+                    <div><h3>{accountName(account)}</h3><p className="storage-meta">
+                      {account.email !== accountName(account) ? account.email : providerLabel(account.provider)} · {used === null ? 'Usage unknown' : `${displayBytes(used)} used`}
+                    </p></div>
                   </div>
-                  <StorageValues account={selected} />
-                  {selected.storageAccount?.lastSyncedAt && <p className="storage-meta">Last synced <time dateTime={selected.storageAccount.lastSyncedAt}>{formatDate(selected.storageAccount.lastSyncedAt)}</time></p>}
+                  <div className="storage-actions">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => void sync(account)} disabled={!!syncingId || loading}
+                      aria-label={`Sync quota for ${accountName(account)}`} title={synced ? `Last synced ${formatDate(synced)}` : 'Sync quota'}>
+                      <RefreshCw size={15} className={cn(syncingId === account.id && 'animate-spin')} />Sync
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" className="text-danger" title="Disconnect"
+                      aria-label={`Disconnect ${accountName(account)}`} onClick={() => { setDisconnectError(''); setDisconnectAccount(account) }} disabled={!!syncingId || loading}>
+                      <Unplug size={16} />
+                    </Button>
+                  </div>
                 </div>
-              </>
-            ) : <p className="storage-muted">No connected storage yet. Add an S3-compatible bucket or connect Google Drive if it’s enabled.</p>}
-          </div>
-
-          <div>
-            <div className="storage-row">
-              <div className="storage-identity"><ProviderBadge provider="google_drive" /><div><h3>Google Drive</h3><p className="storage-meta">Optional. Connect one or more accounts if Google is configured for this server.</p></div></div>
-              {isAdmin && googleAvailable === false ? <a className="storage-link" href="#google-oauth">Set up Google OAuth</a> : (
-                <Button type="button" variant="outline" onClick={connect} disabled={connecting}><Link2 size={16} aria-hidden="true" />{connecting ? 'Opening Google…' : 'Connect Google Drive'}</Button>
-              )}
-            </div>
-            <StorageNotice feedback={googleFeedback} />
-          </div>
+              })}
+              <div className="storage-row connection-row">
+                <div className="storage-identity"><ProviderBadge provider="google_drive" /><div><h3>Google Drive</h3>
+                  <p className="storage-meta">{!accounts ? <Bone w={98} h={20} /> : accounts.some(a => a.provider === 'google_drive') ? 'Add another account' : 'Not connected'}</p></div></div>
+                {checkingGoogle ? <div className="w-32"><LoadingRegion label="Checking Google Drive…"><Bone w={122} h={18} /></LoadingRegion></div> : isAdmin && googleAvailable === false ? <Link className="settings-link" to="#google-oauth">Set up OAuth <ArrowRight size={15} /></Link> : (
+                  <Button type="button" size="sm" variant="ghost" onClick={connect} disabled={connecting}><Link2 size={15} />Connect Google Drive</Button>
+                )}
+              </div>
+              <div className="storage-row mt-3">
+                <span className="storage-meta">{accounts && `${accounts.length} connected ${accounts.length === 1 ? 'account' : 'accounts'}`}</span>
+                <Link to="/quota" className="settings-link">Quota tracker <ArrowRight size={15} /></Link>
+              </div>
+              <UploadDestination />
+            </section>
+          )}
+          {isAdmin && <SettingsAdministration active={active} onGoogleAvailability={setGoogleAvailable} />}
         </div>
-      </section>
+      </div>
 
-      {isAdmin && <SettingsAdministration onGoogleAvailability={setGoogleAvailable} />}
-
-      <Dialog open={s3Open} title="Connect S3 storage" description="Add a bucket from AWS or another S3-compatible provider." className="storage-dialog max-w-xl" onClose={closeS3}>
+      <Dialog open={s3Open} title="Connect S3 storage" className="storage-dialog max-w-xl" onClose={closeS3}>
         <form className="storage-stack" onSubmit={connectS3}>
           <fieldset disabled={connectingS3} className="storage-stack">
             <label className="storage-field">Display name<Input value={s3Form.name} onChange={(event) => changeS3('name', event.target.value)} maxLength={191} required /></label>

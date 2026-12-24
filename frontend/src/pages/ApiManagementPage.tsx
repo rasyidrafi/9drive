@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { AlertCircle, BookOpen, Clipboard, Eye, EyeOff, KeyRound, Plus, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -187,7 +187,13 @@ export function ApiManagementPage() {
           <p className="mt-1 text-sm text-dim">Upload only. Keys can’t read or manage your files.</p>
 
           <p className="sr-only" role="status">{revocationStatus}</p>
-          {loadingKeys && !apiKeys && <Skeleton label="Loading API keys…" />}
+          {loadingKeys && !apiKeys && <LoadingRegion label="Loading API keys…" className="api-key-list">
+            {[0, 1].map(i => <div className="api-key-row" key={i}>
+              <Bone w={36} h={36} />
+              <div><Bone w="67%" h={21} /><div className="api-key-facts">{[0, 1, 2, 3].map(j => <Lines key={j} />)}</div></div>
+              <Bone className="api-key-row-action" w={72} h={36} />
+            </div>)}
+          </LoadingRegion>}
           {loadError && (
             <div className="api-key-state grid justify-items-start gap-3">
               <p className="flex items-center gap-2 text-danger" role="alert"><AlertCircle size={17} aria-hidden="true" />Could not load API keys.</p>
