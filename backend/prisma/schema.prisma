@@ -403,8 +403,7 @@ model AiWorker {
   id                  String    @id @default(uuid()) @db.Char(36)
   userId              String    @map("user_id") @db.Char(36)
   name                String    @db.VarChar(80)
-  modelId             String    @map("model_id") @db.VarChar(96)
-  modelRevision       String    @map("model_revision") @db.VarChar(96)
+  grants              Json
   maxConcurrency      Int       @default(1) @map("max_concurrency")
   status              String    @default("pending") @db.VarChar(16)
   enrollmentHash      String?   @unique @map("enrollment_hash") @db.Char(64)
@@ -426,7 +425,7 @@ model AiJob {
   id             String    @id @default(uuid()) @db.Char(36)
   userId         String    @map("user_id") @db.Char(36)
   fileId         String    @map("file_id") @db.Char(36)
-  task           String    @default("image.classification") @db.VarChar(48)
+  task           String    @db.VarChar(48)
   modelId        String    @map("model_id") @db.VarChar(96)
   modelRevision  String    @map("model_revision") @db.VarChar(96)
   status         String    @default("queued") @db.VarChar(16)

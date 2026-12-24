@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:ai": "tsc -p tsconfig.ai.json && vite build --mode ai",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test tests/*.test.mjs",
+    "test:ai": "node --test tests/ai/*.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.0",

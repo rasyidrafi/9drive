@@ -10,12 +10,12 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
-const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
-const { issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../src/modules/ai/worker-auth.js') as typeof import('../src/modules/ai/worker-auth.js')
+const { prisma } = require('../../src/config/prisma.js') as typeof import('../../src/config/prisma.js')
+const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
+const { issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
 
 type Owner = { status: string; role: string }
-type Where = Partial<Pick<AiWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash' | 'modelId' | 'modelRevision'>> & {
+type Where = Partial<Pick<AiWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
   user?: Owner
   enrollmentExpiresAt?: { gt: Date }
   sessionExpiresAt?: { gt: Date }
@@ -73,13 +73,15 @@ after(() => new Promise<void>((resolve, reject) => {
   server.close((error) => error ? reject(error) : resolve())
 }))
 
+const grant = { task: 'image.classification', modelId: 'Image/Test', modelRevision: 'V1.Release' }
+
 beforeEach(() => {
   const now = new Date()
   owner = { status: 'active', role: 'admin' }
   enrollmentToken = issueToken()
   worker = {
     id: 'worker', userId: 'owner', name: 'Classification worker', status: 'pending',
-    modelId: 'Image/Test', modelRevision: 'V1.Release', maxConcurrency: 1,
+    grants: [grant], maxConcurrency: 1,
     enrollmentHash: tokenHash(enrollmentToken), enrollmentExpiresAt: new Date(now.getTime() + 60_000),
     credentialHash: null, sessionHash: null, sessionExpiresAt: null, lastSeenAt: null,
     createdAt: now, updatedAt: now,
@@ -113,8 +115,7 @@ function call(path: string, options: { json?: object; authorization?: string | s
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const register = (overrides = {}) => call('/register', { json: {
-  enrollmentToken, protocolVersion: 1, capabilities: ['image.classification'],
-  modelId: worker.modelId, modelRevision: worker.modelRevision, ...overrides,
+  enrollmentToken, protocolVersion: 1, grants: [grant], ...overrides,
 } })
 
 async function enroll() {
@@ -144,10 +145,10 @@ test('worker tokens are random canonical 32-byte values and stored as SHA-256 he
 
 test('registration strictly validates the protocol, exact profile, and owner before consuming enrollment', async () => {
   for (const body of [
-    { protocolVersion: 2 }, { protocolVersion: '1' }, { capabilities: [] },
-    { capabilities: ['image.classification', 'extra'] }, { capabilities: ['image.CLASSIFICATION'] },
+    { protocolVersion: 2 }, { protocolVersion: '1' }, { grants: [] },
+    { grants: [grant, grant] }, { grants: [{ ...grant, task: 'image.CLASSIFICATION' }] },
     { enrollmentToken: `${enrollmentToken}\n` }, { enrollmentToken: `${enrollmentToken}=` },
-    { modelId: `${worker.modelId}\n` }, { modelRevision: '' }, { extra: enrollmentToken },
+    { grants: [{ ...grant, modelId: `${grant.modelId}\n` }] }, { grants: [{ ...grant, modelRevision: '' }] }, { extra: enrollmentToken },
   ]) {
     const response = await register(body)
     assert.equal(response.status, 400)
@@ -156,8 +157,8 @@ test('registration strictly validates the protocol, exact profile, and owner bef
   }
   assert.equal(readCount, 0)
 
-  for (const value of [{ modelId: worker.modelId.toLowerCase() }, { modelRevision: worker.modelRevision.toLowerCase() }]) {
-    const response = await register(value)
+  for (const value of [{ modelId: grant.modelId.toLowerCase() }, { modelRevision: grant.modelRevision.toLowerCase() }]) {
+    const response = await register({ grants: [{ ...grant, ...value }] })
     assert.equal(response.status, 400)
     assert.equal(response.body.code, 'WORKER_PROFILE_MISMATCH')
   }

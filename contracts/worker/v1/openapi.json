@@ -2,10 +2,10 @@
   "openapi": "3.1.0",
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "info": {
-    "title": "9Drive External Image-Classification Worker API",
+    "title": "9Drive External Image Worker API",
     "version": "1.0.0",
-    "summary": "Pull-based worker protocol v1: enrollment, short sessions, leased jobs, private 384px preview input, and strict label results.",
-    "description": "## Scope and isolation\nAn admin enrolls a worker owned by that admin; jobs are enqueued only for files owned by that admin. A worker may only claim, read input for, complete, renew, release, or fail jobs leased to itself for its exact model profile. There is no cross-owner or cross-worker access: foreign or nonexistent resources are indistinguishable (404).\n\n## Mounts\n- Admin (human JWT, `requireAuth` + `requireAdmin`): internally `/system/ai`, externally `/api/system/ai`. This document uses the external paths `/api/system/ai/...`.\n- Worker (worker session bearer): internally `/worker/v1`, externally `/api/worker/v1`. This document uses the external paths `/api/worker/v1/...`.\n- Internal/test base override for the SDK (explicit unsafe opt-in only): `http://frontend/api/worker/v1`. The server never supplies base URLs; redirects are not followed by the worker client.\n\n## Conventions\n- All JSON fields are camelCase. Errors are `{code, message}` with stable codes; raw server errors, tokens, files, and credentials are never returned.\n- `modelId`/`modelRevision` pairing is exact and case-sensitive. A worker created for one profile only ever receives jobs for that profile.\n- Lease TTL is 120s. Expired leases are reclaimable on demand (even at the attempt cap, which needs an explicit admin retry). Max 3 attempts per job.\n- One live worker session per worker: issuing a new session supersedes the previous one. Enrollment tokens expire after 15m; worker sessions expire after 15m.\n- Enrollment, credential, session, and lease secrets are stored server-side only as hashes. Clients must treat every issued token as a password: keep it in memory/env, never in argv, logs, or committed files.\n\nSee the companion `PROTOCOL.md` in this directory for the full trust model, lease lifecycle, retry/backoff rules, and worked examples.",
+    "summary": "Pull-based worker protocol v1: task grants, private 384px preview input, and private validated results.",
+    "description": "## Scope and isolation\nAn admin enrolls a worker owned by that admin; jobs are enqueued only for files owned by that admin. A worker may only claim, read input for, complete, renew, release, or fail jobs leased to itself for one of its exact grants. There is no cross-owner or cross-worker access: foreign or nonexistent resources are indistinguishable (404).\n\n## Mounts\n- Admin (human JWT, `requireAuth` + `requireAdmin`): internally `/system/ai`, externally `/api/system/ai`. This document uses the external paths `/api/system/ai/...`.\n- Worker (worker session bearer): internally `/worker/v1`, externally `/api/worker/v1`. This document uses the external paths `/api/worker/v1/...`.\n- Internal/test base override for the SDK (explicit unsafe opt-in only): `http://frontend/api/worker/v1`. The server never supplies base URLs; redirects are not followed by the worker client.\n\n## Conventions\n- All JSON fields are camelCase. Errors are `{code, message}` with stable codes; raw server errors, tokens, files, and credentials are never returned.\n- Every job must match an approved (task, modelId, modelRevision) triple exactly, including case.\n- Lease TTL is 120s. Expired leases are reclaimable on demand (even at the attempt cap, which needs an explicit admin retry). Max 3 attempts per job.\n- One live worker session per worker: issuing a new session supersedes the previous one. Enrollment tokens expire after 15m; worker sessions expire after 15m.\n- Enrollment, credential, session, and lease secrets are stored server-side only as hashes. Clients must treat every issued token as a password: keep it in memory/env, never in argv, logs, or committed files.\n\nSee the companion `PROTOCOL.md` in this directory for the full trust model, lease lifecycle, retry/backoff rules, and worked examples.",
     "contact": {
       "name": "9Drive maintainers"
     }
@@ -69,13 +69,18 @@
                     {
                       "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
                       "name": "lab-gpu-1",
-                      "modelId": "clip/vit-b-32",
-                      "modelRevision": "r2024-06-01",
                       "status": "active",
                       "lastSeenAt": "2026-12-24T10:00:00Z",
                       "createdAt": "2026-12-24T09:00:00Z",
                       "maxConcurrency": 2,
-                      "enrollmentExpiresAt": null
+                      "enrollmentExpiresAt": null,
+                      "grants": [
+                        {
+                          "task": "image.classification",
+                          "modelId": "clip/vit-b-32",
+                          "modelRevision": "r2024-06-01"
+                        }
+                      ]
                     }
                   ]
                 }
@@ -125,9 +130,14 @@
               },
               "example": {
                 "name": "lab-gpu-1",
-                "modelId": "clip/vit-b-32",
-                "modelRevision": "r2024-06-01",
-                "maxConcurrency": 2
+                "maxConcurrency": 2,
+                "grants": [
+                  {
+                    "task": "image.classification",
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01"
+                  }
+                ]
               }
             }
           }
@@ -144,13 +154,18 @@
                   "worker": {
                     "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
                     "name": "lab-gpu-1",
-                    "modelId": "clip/vit-b-32",
-                    "modelRevision": "r2024-06-01",
                     "status": "pending",
                     "lastSeenAt": null,
                     "createdAt": "2026-12-24T09:00:00Z",
                     "maxConcurrency": 2,
-                    "enrollmentExpiresAt": "2026-12-24T09:15:00Z"
+                    "enrollmentExpiresAt": "2026-12-24T09:15:00Z",
+                    "grants": [
+                      {
+                        "task": "image.classification",
+                        "modelId": "clip/vit-b-32",
+                        "modelRevision": "r2024-06-01"
+                      }
+                    ]
                   },
                   "enrollmentToken": "enroll_<opaque-secret-shown-once>"
                 }
@@ -206,7 +221,7 @@
         ],
         "operationId": "updateAiWorkerStatus",
         "summary": "Activate, pause, or revoke a worker",
-        "description": "Allowed transitions: `pending -> active` (via successful enrollment/registration, not this endpoint), `active <-> paused`, `active|paused -> revoked`. There is no reactivation of a revoked or pending worker here. Pausing or revoking releases that worker's outstanding leases without accepting stale completions, and irreversibly invalidates its credential and session. Completed results are never deleted.",
+        "description": "Allowed transitions: `pending -> active` (via successful enrollment/registration, not this endpoint), `active <-> paused`, `active|paused -> revoked`. There is no reactivation of a revoked or pending worker here. Pausing or revoking releases that worker's outstanding leases without accepting stale completions, and invalidates its session. Revocation also invalidates credentials. Pausing or revoking does not delete results.",
         "security": [
           {
             "humanAdmin": []
@@ -237,13 +252,18 @@
                   "worker": {
                     "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
                     "name": "lab-gpu-1",
-                    "modelId": "clip/vit-b-32",
-                    "modelRevision": "r2024-06-01",
                     "status": "paused",
                     "lastSeenAt": "2026-12-24T10:00:00Z",
                     "createdAt": "2026-12-24T09:00:00Z",
                     "maxConcurrency": 2,
-                    "enrollmentExpiresAt": null
+                    "enrollmentExpiresAt": null,
+                    "grants": [
+                      {
+                        "task": "image.classification",
+                        "modelId": "clip/vit-b-32",
+                        "modelRevision": "r2024-06-01"
+                      }
+                    ]
                   }
                 }
               }
@@ -295,7 +315,7 @@
         ],
         "operationId": "enqueueAiJobs",
         "summary": "Enqueue jobs for owned image files (exact worker profile)",
-        "description": "Enqueues up to 100 owned, active image files for the given worker's exact model profile. Idempotent per `(fileId, task, modelId, modelRevision)`: already-enqueued files are skipped, not duplicated. Returns the number newly queued. Triggers a best-effort queue wakeup server-side; correctness never depends on Redis.",
+        "description": "Enqueues up to 100 owned, active image files for the given worker's selected grant. Idempotent per `(fileId, task, modelId, modelRevision)`: already-enqueued files are skipped, not duplicated. Returns the number newly queued. Triggers a best-effort queue wakeup server-side; correctness never depends on Redis.",
         "security": [
           {
             "humanAdmin": []
@@ -312,7 +332,12 @@
                 "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
                 "fileIds": [
                   "f47ac10b-58cc-4372-a567-0e02b2c3d479"
-                ]
+                ],
+                "grant": {
+                  "task": "image.classification",
+                  "modelId": "clip/vit-b-32",
+                  "modelRevision": "r2024-06-01"
+                }
               }
             }
           }
@@ -386,7 +411,7 @@
         ],
         "operationId": "listAiJobs",
         "summary": "List jobs (newest 50 by update time) with status counts",
-        "description": "The `workerId` query parameter is optional; when given it narrows results to that worker's exact model profile (still scoped to the calling admin's files). Returns aggregate counts plus the newest 50 jobs, each including its stored result labels when completed. Never returns media URLs.",
+        "description": "Optional workerId filters by exact grant triples within the admin's library. Returns counts and up to 50 latest jobs. Only completed classification jobs include labels; other results are null. Never returns media URLs.",
         "security": [
           {
             "humanAdmin": []
@@ -397,7 +422,7 @@
             "name": "workerId",
             "in": "query",
             "required": false,
-            "description": "Optional worker whose model profile narrows the listing. Omit to list all of the admin's jobs.",
+            "description": "Optional worker whose grants narrow the listing. Omit to list all of the admin's jobs.",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -422,6 +447,7 @@
                   "jobs": [
                     {
                       "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                      "task": "image.classification",
                       "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
                       "status": "completed",
                       "attempt": 1,
@@ -480,7 +506,7 @@
         ],
         "operationId": "backfillAiJobs",
         "summary": "Enqueue one keyset batch (100) of owned images for a worker",
-        "description": "Enqueues a single ID-keyset batch of up to 100 owned, active image files for the worker's exact profile. Repeat with the returned `nextCursor` until it is `null`. Already-enqueued files are skipped by the unique constraint, so re-running a batch is safe.",
+        "description": "Enqueues a single ID-keyset batch of up to 100 owned, active image files for the worker's selected grant. Repeat with the returned `nextCursor` until it is `null`. Already-enqueued files are skipped by the unique constraint, so re-running a batch is safe.",
         "security": [
           {
             "humanAdmin": []
@@ -494,7 +520,12 @@
                 "$ref": "#/components/schemas/BackfillRequest"
               },
               "example": {
-                "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+                "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                "grant": {
+                  "task": "image.classification",
+                  "modelId": "clip/vit-b-32",
+                  "modelRevision": "r2024-06-01"
+                }
               }
             }
           }
@@ -592,6 +623,7 @@
                 "example": {
                   "job": {
                     "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                    "task": "image.classification",
                     "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
                     "status": "leased",
                     "attempt": 1,
@@ -643,7 +675,22 @@
         ],
         "operationId": "retryAiJob",
         "summary": "Requeue a failed job (admin only)",
-        "description": "Valid only for `failed` jobs: resets the job to `queued` with a fresh attempt budget. Completed jobs are never touched; completed results are preserved.",
+        "description": "Failed jobs only. For face.analysis a body with faceConsent:true is required.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceConsent": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "humanAdmin": []
@@ -710,7 +757,7 @@
         ],
         "operationId": "registerWorker",
         "summary": "Register with a one-time enrollment token; returns a long-lived credential",
-        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `modelId`/`modelRevision`/`protocolVersion` must exactly match the enrollment; a mismatch is rejected. On success the worker becomes enrollable/active for sessions and the credential is shown **once** (only its hash is stored).",
+        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `grants` must match enrollment as a set, and `protocolVersion` must be 1; a mismatch is rejected. On success the worker becomes enrollable/active for sessions and the credential is shown **once** (only its hash is stored).",
         "security": [],
         "requestBody": {
           "required": true,
@@ -722,11 +769,13 @@
               "example": {
                 "enrollmentToken": "enroll_<opaque-secret>",
                 "protocolVersion": 1,
-                "capabilities": [
-                  "image.classification"
-                ],
-                "modelId": "clip/vit-b-32",
-                "modelRevision": "r2024-06-01"
+                "grants": [
+                  {
+                    "task": "image.classification",
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01"
+                  }
+                ]
               }
             }
           }
@@ -747,7 +796,7 @@
             }
           },
           "400": {
-            "description": "Invalid registration syntax, protocol version or capability.",
+            "description": "Invalid registration syntax, protocol version or grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -755,13 +804,13 @@
                 },
                 "example": {
                   "code": "VALIDATION_ERROR",
-                  "message": "capabilities: must include image.classification."
+                  "message": "Worker profile does not match enrollment."
                 }
               }
             }
           },
           "401": {
-            "description": "Invalid, expired, already used enrollment token or mismatch with the approved profile.",
+            "description": "Invalid, expired or already used enrollment token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -916,7 +965,7 @@
         ],
         "operationId": "claimWorkerJob",
         "summary": "Atomically claim one leased job (long-poll up to 20s)",
-        "description": "Session-authenticated. Atomically leases at most one job matching the worker's exact profile, respecting `maxConcurrency` including simultaneous claims. Expired leases under the attempt cap (max 3) are reclaimable on demand. With `waitSeconds > 0` the server long-polls (Redis/BullMQ wakeup is optional; a standalone request always works). Claim also requires the session bearer; the returned `leaseToken` must be sent as `X-Lease-Token` on every per-job call. Returns `{job: null}` when nothing is available rather than an error.",
+        "description": "Session-authenticated. Atomically leases at most one job matching any one of the worker's grants, respecting `maxConcurrency` including simultaneous claims. Expired leases under the attempt cap (max 3) are reclaimable on demand. With `waitSeconds > 0` the server long-polls (Redis/BullMQ wakeup is optional; a standalone request always works). Claim also requires the session bearer; the returned `leaseToken` must be sent as `X-Lease-Token` on every per-job call. Returns `{job: null}` when nothing is available rather than an error.",
         "security": [
           {
             "workerSession": []
@@ -1070,7 +1119,7 @@
                   "$ref": "#/components/schemas/ApiError"
                 },
                 "example": {
-                  "code": "INVALID_LEASE",
+                  "code": "LEASE_STALE",
                   "message": "Lease is no longer valid."
                 }
               }
@@ -1155,7 +1204,7 @@
                   "$ref": "#/components/schemas/ApiError"
                 },
                 "example": {
-                  "code": "INVALID_LEASE",
+                  "code": "LEASE_STALE",
                   "message": "Lease is no longer valid."
                 }
               }
@@ -1268,7 +1317,7 @@
                   "$ref": "#/components/schemas/ApiError"
                 },
                 "example": {
-                  "code": "INVALID_LEASE",
+                  "code": "LEASE_STALE",
                   "message": "Lease is no longer valid."
                 }
               }
@@ -1302,8 +1351,8 @@
           "Worker — Jobs"
         ],
         "operationId": "completeWorkerJob",
-        "summary": "Submit the strict label result for a leased job",
-        "description": "Requires session bearer + `X-Lease-Token`. Stores only `{labels:[{label,score}]}` (1..64 distinct labels, trimmed printable 1..80 chars, scores 0..1, no extra fields, no case-folded duplicates). An identical retry of an already-accepted completion from the same lease is idempotent (200 again); a stale or foreign lease is rejected (409/404) and never overwrites a stored result.",
+        "summary": "Complete a leased image job",
+        "description": "Requires session bearer + X-Lease-Token and the claimed task's strict result (256 KiB total JSON). All validated outputs, including biometric vectors, are stored privately in MySQL until permanent file deletion. Only classification labels are returned to the owner-admin. Identical replay on the same lease returns 200; different values return 409.",
         "security": [
           {
             "workerSession": []
@@ -1392,7 +1441,7 @@
                   "$ref": "#/components/schemas/ApiError"
                 },
                 "example": {
-                  "code": "INVALID_LEASE",
+                  "code": "LEASE_STALE",
                   "message": "Lease is no longer valid."
                 }
               }
@@ -1411,6 +1460,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "Completion exceeds 256 KiB."
           }
         }
       }
@@ -1681,30 +1733,28 @@
           "failed"
         ]
       },
-      "Worker": {
+      "Task": {
+        "type": "string",
+        "enum": [
+          "image.classification",
+          "image.embedding",
+          "face.analysis",
+          "image.object_detection",
+          "image.ocr",
+          "image.caption"
+        ]
+      },
+      "Grant": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "name",
+          "task",
           "modelId",
-          "modelRevision",
-          "status",
-          "lastSeenAt",
-          "createdAt",
-          "maxConcurrency",
-          "enrollmentExpiresAt"
+          "modelRevision"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80,
-            "description": "Trimmed display name, 1..80 chars."
+          "task": {
+            "$ref": "#/components/schemas/Task"
           },
           "modelId": {
             "type": "string",
@@ -1719,6 +1769,42 @@
             "minLength": 1,
             "maxLength": 96,
             "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          }
+        }
+      },
+      "Grants": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Grant"
+        },
+        "minItems": 1,
+        "maxItems": 32,
+        "uniqueItems": true,
+        "description": "1–32 distinct, case-sensitive task/model/revision triples. No defaults. Registration must match the approved set exactly, ignoring order."
+      },
+      "Worker": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "status",
+          "lastSeenAt",
+          "createdAt",
+          "maxConcurrency",
+          "enrollmentExpiresAt",
+          "grants"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Trimmed display name, 1..80 chars."
           },
           "status": {
             "$ref": "#/components/schemas/WorkerStatus"
@@ -1755,18 +1841,26 @@
               }
             ],
             "description": "When the one-time enrollment token expires (15m after creation); null once registered/irrelevant."
+          },
+          "grants": {
+            "$ref": "#/components/schemas/Grants"
           }
         },
         "example": {
           "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
           "name": "lab-gpu-1",
-          "modelId": "clip/vit-b-32",
-          "modelRevision": "r2024-06-01",
           "status": "active",
           "lastSeenAt": "2026-12-24T10:00:00Z",
           "createdAt": "2026-12-24T09:00:00Z",
           "maxConcurrency": 2,
-          "enrollmentExpiresAt": null
+          "enrollmentExpiresAt": null,
+          "grants": [
+            {
+              "task": "image.classification",
+              "modelId": "clip/vit-b-32",
+              "modelRevision": "r2024-06-01"
+            }
+          ]
         }
       },
       "WorkerListResponse": {
@@ -1785,46 +1879,67 @@
         }
       },
       "CreateWorkerRequest": {
+        "if": {
+          "properties": {
+            "grants": {
+              "contains": {
+                "properties": {
+                  "task": {
+                    "const": "face.analysis"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "faceConsent"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "faceConsent"
+            ]
+          }
+        },
         "type": "object",
         "additionalProperties": false,
         "required": [
           "name",
-          "modelId",
-          "modelRevision",
-          "maxConcurrency"
+          "maxConcurrency",
+          "grants"
         ],
         "properties": {
+          "faceConsent": {
+            "const": true
+          },
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
             "description": "Trimmed to 1..80 chars."
           },
-          "modelId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
-          },
-          "modelRevision": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
-          },
           "maxConcurrency": {
             "type": "integer",
             "minimum": 1,
             "maximum": 8
+          },
+          "grants": {
+            "$ref": "#/components/schemas/Grants"
           }
         },
         "example": {
           "name": "lab-gpu-1",
-          "modelId": "clip/vit-b-32",
-          "modelRevision": "r2024-06-01",
-          "maxConcurrency": 2
+          "maxConcurrency": 2,
+          "grants": [
+            {
+              "task": "image.classification",
+              "modelId": "clip/vit-b-32",
+              "modelRevision": "r2024-06-01"
+            }
+          ]
         }
       },
       "CreateWorkerResponse": {
@@ -1848,13 +1963,18 @@
           "worker": {
             "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
             "name": "lab-gpu-1",
-            "modelId": "clip/vit-b-32",
-            "modelRevision": "r2024-06-01",
             "status": "pending",
             "lastSeenAt": null,
             "createdAt": "2026-12-24T09:00:00Z",
             "maxConcurrency": 2,
-            "enrollmentExpiresAt": "2026-12-24T09:15:00Z"
+            "enrollmentExpiresAt": "2026-12-24T09:15:00Z",
+            "grants": [
+              {
+                "task": "image.classification",
+                "modelId": "clip/vit-b-32",
+                "modelRevision": "r2024-06-01"
+              }
+            ]
           },
           "enrollmentToken": "enroll_<opaque-secret-shown-once>"
         }
@@ -1893,16 +2013,43 @@
         }
       },
       "EnqueueJobsRequest": {
+        "if": {
+          "properties": {
+            "grant": {
+              "properties": {
+                "task": {
+                  "const": "face.analysis"
+                }
+              }
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "faceConsent"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "faceConsent"
+            ]
+          }
+        },
         "type": "object",
         "additionalProperties": false,
         "required": [
           "workerId",
-          "fileIds"
+          "fileIds",
+          "grant"
         ],
         "properties": {
           "workerId": {
             "type": "string",
             "format": "uuid"
+          },
+          "faceConsent": {
+            "const": true
           },
           "fileIds": {
             "type": "array",
@@ -1913,14 +2060,23 @@
               "format": "uuid"
             },
             "description": "Owned active image file IDs. Foreign/ineligible IDs are skipped, not leaked."
+          },
+          "grant": {
+            "$ref": "#/components/schemas/Grant"
           }
         },
         "example": {
           "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
           "fileIds": [
             "f47ac10b-58cc-4372-a567-0e02b2c3d479"
-          ]
-        }
+          ],
+          "grant": {
+            "task": "image.classification",
+            "modelId": "clip/vit-b-32",
+            "modelRevision": "r2024-06-01"
+          }
+        },
+        "description": "Choose one exact grant of the named worker. Face analysis also requires separate consent for private storage of face boxes and biometric vectors."
       },
       "EnqueueJobsResponse": {
         "type": "object",
@@ -1940,10 +2096,12 @@
         }
       },
       "BackfillRequest": {
+        "description": "Choose one exact grant of the named worker. Face analysis also requires separate consent for private storage of face boxes and biometric vectors.",
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "workerId"
+          "workerId",
+          "grant"
         ],
         "properties": {
           "workerId": {
@@ -1953,11 +2111,46 @@
           "cursor": {
             "type": "string",
             "minLength": 1,
-            "description": "Opaque ID-keyset cursor from the previous batch. Omit for the first batch."
+            "description": "Opaque ID-keyset cursor from the previous batch. Omit for the first batch.",
+            "format": "uuid"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/Grant"
+          },
+          "faceConsent": {
+            "const": true
           }
         },
         "example": {
-          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          "grant": {
+            "task": "image.classification",
+            "modelId": "clip/vit-b-32",
+            "modelRevision": "r2024-06-01"
+          }
+        },
+        "if": {
+          "properties": {
+            "grant": {
+              "properties": {
+                "task": {
+                  "const": "face.analysis"
+                }
+              }
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "faceConsent"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "faceConsent"
+            ]
+          }
         }
       },
       "BackfillResponse": {
@@ -2085,6 +2278,7 @@
         "required": [
           "id",
           "fileId",
+          "task",
           "status",
           "attempt",
           "modelId",
@@ -2097,6 +2291,9 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
           },
           "fileId": {
             "type": "string",
@@ -2133,7 +2330,10 @@
                   "UNSUPPORTED",
                   "INVALID_INPUT",
                   "TEMPORARY",
-                  "INFERENCE_FAILED"
+                  "INFERENCE_FAILED",
+                  "LEASE_EXPIRED",
+                  "WORKER_PAUSED",
+                  "WORKER_REVOKED"
                 ]
               },
               {
@@ -2155,11 +2355,12 @@
                 "type": "null"
               }
             ],
-            "description": "Stored `{labels:[...]}` when completed; otherwise null. No media URLs are ever included."
+            "description": "Stored labels for completed classification only; otherwise null."
           }
         },
         "example": {
           "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "task": "image.classification",
           "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
           "status": "completed",
           "attempt": 1,
@@ -2238,9 +2439,7 @@
         "required": [
           "enrollmentToken",
           "protocolVersion",
-          "capabilities",
-          "modelId",
-          "modelRevision"
+          "grants"
         ],
         "properties": {
           "enrollmentToken": {
@@ -2254,41 +2453,20 @@
               1
             ]
           },
-          "capabilities": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "type": "string",
-              "enum": [
-                "image.classification"
-              ]
-            },
-            "description": "Must include image.classification for v1."
-          },
-          "modelId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
-          },
-          "modelRevision": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
-            "minLength": 1,
-            "maxLength": 96,
-            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          "grants": {
+            "$ref": "#/components/schemas/Grants"
           }
         },
         "example": {
           "enrollmentToken": "enroll_<opaque-secret>",
           "protocolVersion": 1,
-          "capabilities": [
-            "image.classification"
-          ],
-          "modelId": "clip/vit-b-32",
-          "modelRevision": "r2024-06-01"
+          "grants": [
+            {
+              "task": "image.classification",
+              "modelId": "clip/vit-b-32",
+              "modelRevision": "r2024-06-01"
+            }
+          ]
         }
       },
       "RegisterResponse": {
@@ -2432,10 +2610,7 @@
             "format": "uuid"
           },
           "task": {
-            "type": "string",
-            "enum": [
-              "image.classification"
-            ]
+            "$ref": "#/components/schemas/Task"
           },
           "schemaVersion": {
             "type": "integer",
@@ -2595,6 +2770,134 @@
           "status": "queued"
         }
       },
+      "Detection": {
+        "type": "object",
+        "required": [
+          "box",
+          "score"
+        ],
+        "properties": {
+          "box": {
+            "description": "Normalized [left, top, right, bottom], positive area.",
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "EmbeddingResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vector"
+        ],
+        "properties": {
+          "vector": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2048,
+            "items": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "FaceResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "faces"
+        ],
+        "properties": {
+          "faces": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/Detection",
+              "unevaluatedProperties": false,
+              "required": [
+                "vector"
+              ],
+              "properties": {
+                "vector": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 1,
+                  "maxItems": 512
+                }
+              }
+            }
+          }
+        }
+      },
+      "ObjectResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "objects"
+        ],
+        "properties": {
+          "objects": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/Detection",
+              "unevaluatedProperties": false,
+              "required": [
+                "label"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                }
+              }
+            }
+          }
+        }
+      },
+      "OcrResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "description": "Whitespace is retained. Limit is measured in UTF-16 units."
+      },
+      "CaptionResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caption"
+        ],
+        "properties": {
+          "caption": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "description": "Must contain non-whitespace text; measured in UTF-16 units."
+      },
       "CompleteJobRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -2610,7 +2913,26 @@
             ]
           },
           "result": {
-            "$ref": "#/components/schemas/ClassificationResult"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClassificationResult"
+              },
+              {
+                "$ref": "#/components/schemas/EmbeddingResult"
+              },
+              {
+                "$ref": "#/components/schemas/FaceResult"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectResult"
+              },
+              {
+                "$ref": "#/components/schemas/OcrResult"
+              },
+              {
+                "$ref": "#/components/schemas/CaptionResult"
+              }
+            ]
           }
         },
         "example": {

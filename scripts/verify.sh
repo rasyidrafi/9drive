@@ -2,6 +2,10 @@
 # Run in a clean checkout. DB calls in the unit suites are mocked.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case ${1:-core} in
+  core|ai) ;;
+  *) echo 'Usage: scripts/verify.sh [core|ai]' >&2; exit 2 ;;
+esac
 command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.' >&2; exit 1; }
 (
   cd backend
@@ -9,15 +13,30 @@ command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.'
   export DATABASE_URL=mysql://fixture:fixture@127.0.0.1:1/unused
   npx --no-install prisma validate
   npx --no-install prisma generate
-  npm run build
-  node --import tsx --test tests/*.test.ts
+  if [[ ${1:-core} == ai ]]; then
+    npm ci --prefix src/modules/ai --no-audit --no-fund
+    npm run build:ai
+    npm run test:ai
+  else
+    npm run build
+    npm test
+  fi
 )
 (
   cd frontend
   npm ci --include=dev --no-audit --no-fund
-  npm run build
-  npm test
+  if [[ ${1:-core} == ai ]]; then
+    npm run build:ai
+    npm run test:ai
+  else
+    npm run build
+    npm test
+  fi
 )
+if [[ ${1:-core} == core ]]; then
+  node scripts/check-core.mjs
+  exit 0
+fi
 (
   cd worker
   python3 -B -m unittest discover -s tests

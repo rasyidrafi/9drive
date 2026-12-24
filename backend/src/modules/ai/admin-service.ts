@@ -2,27 +2,43 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { notifyQueue } from './queue.js'
+import { grantsSchema, permits, tasks, type Grant } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
-const TASK = 'image.classification'
 const MAX_ATTEMPTS = 3
 const BACKFILL_SIZE = 100
 const ENROLLMENT_MS = 15 * 60_000
 
 const workerSelect = {
-  id: true, name: true, modelId: true, modelRevision: true, status: true,
+  id: true, name: true, status: true, grants: true,
   lastSeenAt: true, createdAt: true, maxConcurrency: true, enrollmentExpiresAt: true,
 } satisfies Prisma.AiWorkerSelect
 
 const jobSelect = {
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
-  errorCode: true, updatedAt: true, result: true,
+  errorCode: true, updatedAt: true, task: true,
 } satisfies Prisma.AiJobSelect
 
 const clearedLease = { workerId: null, leaseHash: null, leaseExpiresAt: null }
 
 type WorkerStatus = 'active' | 'paused' | 'revoked'
-type Profile = { modelId: string; modelRevision: string }
+
+function publicWorker(worker: Prisma.AiWorkerGetPayload<{ select: typeof workerSelect }>) {
+  return { ...worker, grants: grantsSchema.parse(worker.grants) }
+}
+
+// Never load OCR, biometric data or vectors into an admin response query.
+// Retrieve only classification outputs in one bounded lookup per snapshot.
+async function publicJobs(tx: Prisma.TransactionClient, userId: string,
+  jobs: Prisma.AiJobGetPayload<{ select: typeof jobSelect }>[]) {
+  const ids = jobs.filter(job => job.task === 'image.classification' && job.status === 'completed').map(job => job.id)
+  const labels = ids.length ? await tx.aiJob.findMany({
+    where: { userId, file: { userId }, id: { in: ids }, task: 'image.classification', status: 'completed' },
+    select: { id: true, result: true },
+  }) : []
+  const results = new Map(labels.map(job => [job.id, job.result]))
+  return jobs.map(job => ({ ...job, result: results.get(job.id) ?? null }))
+}
 
 function workerNotFound() {
   return new HttpError(404, 'AI_WORKER_NOT_FOUND', 'Worker not found.')
@@ -65,11 +81,12 @@ async function lockWorker(tx: Prisma.TransactionClient, userId: string, id: stri
   return ownedWorker(tx, userId, rows[0].id)
 }
 
-export function listWorkers(userId: string) {
-  return prisma.aiWorker.findMany({ where: { userId }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+export async function listWorkers(userId: string) {
+  const rows = await prisma.aiWorker.findMany({ where: { userId }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+  return rows.map(publicWorker)
 }
 
-export async function createWorker(userId: string, input: Profile & { name: string; maxConcurrency: number }) {
+export async function createWorker(userId: string, input: { name: string; maxConcurrency: number; grants: Grant[] }) {
   const enrollmentToken = issueToken()
   const worker = await prisma.aiWorker.create({
     data: {
@@ -78,7 +95,7 @@ export async function createWorker(userId: string, input: Profile & { name: stri
     },
     select: workerSelect,
   })
-  return { worker, enrollmentToken }
+  return { worker: publicWorker(worker), enrollmentToken }
 }
 
 export async function setWorkerStatus(userId: string, id: string, status: WorkerStatus) {
@@ -112,7 +129,7 @@ export async function setWorkerStatus(userId: string, id: string, status: Worker
     return { worker, released }
   })
   wakeQueue(released)
-  return worker
+  return publicWorker(worker)
 }
 
 // Hold a shared lock on eligible file rows through each write, so a concurrent
@@ -128,16 +145,18 @@ function lockImageFiles(tx: Prisma.TransactionClient, userId: string, filter: Pr
 async function enqueueWithWorker(
   userId: string,
   workerId: string,
+  grant: Grant,
   selectFiles: (tx: Prisma.TransactionClient) => Promise<Array<{ id: string }>>,
   batchSize: number,
 ) {
   const result = await writeTransaction(async (tx) => {
     const worker = await lockWorker(tx, userId, workerId)
     if (worker.status === 'revoked') throw new HttpError(409, 'AI_WORKER_REVOKED', 'Worker has been revoked.')
+    if (!permits(worker, grant)) throw new HttpError(400, 'AI_GRANT_NOT_ALLOWED', 'Worker is not approved for this task and model.')
     const rows = await selectFiles(tx)
     const files = rows.slice(0, batchSize)
     const { count: queued } = files.length ? await tx.aiJob.createMany({
-      data: files.map(({ id: fileId }) => ({ userId, fileId, task: TASK, modelId: worker.modelId, modelRevision: worker.modelRevision })),
+      data: files.map(({ id: fileId }) => ({ userId, fileId, ...grant })),
       skipDuplicates: true,
     }) : { count: 0 }
     return { queued, nextCursor: rows.length > batchSize ? files[files.length - 1].id : null }
@@ -146,32 +165,32 @@ async function enqueueWithWorker(
   return result
 }
 
-export async function enqueueJobs(userId: string, workerId: string, fileIds: string[]) {
-  const { queued } = await enqueueWithWorker(userId, workerId,
+export async function enqueueJobs(userId: string, workerId: string, fileIds: string[], grant: Grant) {
+  const { queued } = await enqueueWithWorker(userId, workerId, grant,
     (tx) => lockImageFiles(tx, userId, Prisma.sql`AND id IN (${Prisma.join([...new Set(fileIds)])})`, fileIds.length),
     fileIds.length,
   )
   return { queued }
 }
 
-export function backfillJobs(userId: string, workerId: string, cursor?: string) {
-  return enqueueWithWorker(userId, workerId,
+export function backfillJobs(userId: string, workerId: string, grant: Grant, cursor?: string) {
+  return enqueueWithWorker(userId, workerId, grant,
     (tx) => lockImageFiles(tx, userId, cursor === undefined ? Prisma.empty : Prisma.sql`AND id > ${cursor}`, BACKFILL_SIZE + 1),
     BACKFILL_SIZE,
   )
 }
 
 function ownedJobs(userId: string) {
-  return { userId, task: TASK, file: { userId } } satisfies Prisma.AiJobWhereInput
+  return { userId, task: { in: tasks }, file: { userId } } satisfies Prisma.AiJobWhereInput
 }
 
 export function listJobs(userId: string, workerId?: string) {
   return prisma.$transaction(async (tx) => {
     const where: Prisma.AiJobWhereInput = ownedJobs(userId)
     if (workerId !== undefined) {
-      const { modelId, modelRevision } = await ownedWorker(tx, userId, workerId)
+      const worker = await ownedWorker(tx, userId, workerId)
       // The profile columns and deduplication key use a case-sensitive collation.
-      Object.assign(where, { modelId, modelRevision })
+      where.OR = grantsSchema.parse(worker.grants)
     }
     const counts = { queued: 0, leased: 0, completed: 0, failed: 0 }
     const byStatus = await tx.aiJob.groupBy({ by: ['status'], where, _count: { _all: true } })
@@ -179,22 +198,26 @@ export function listJobs(userId: string, workerId?: string) {
       if (status === 'queued' || status === 'leased' || status === 'completed' || status === 'failed') counts[status] = _count._all
     }
     const jobs = await tx.aiJob.findMany({ where, select: jobSelect, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: 50 })
-    return { counts, jobs }
+    return { counts, jobs: await publicJobs(tx, userId, jobs) }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
 export async function getJob(userId: string, id: string) {
-  const job = await prisma.aiJob.findFirst({ where: { ...ownedJobs(userId), id }, select: jobSelect })
-  if (!job) throw jobNotFound()
-  return job
+  return prisma.$transaction(async (tx) => {
+    const job = await tx.aiJob.findFirst({ where: { ...ownedJobs(userId), id }, select: jobSelect })
+    if (!job) throw jobNotFound()
+    const [visible] = await publicJobs(tx, userId, [job])
+    return visible
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
-export async function retryJob(userId: string, id: string) {
+export async function retryJob(userId: string, id: string, faceConsent = false) {
   const where = { ...ownedJobs(userId), id }
   const conflict = () => new HttpError(409, 'AI_JOB_NOT_FAILED', 'Only failed jobs can be retried.')
   await writeTransaction(async (tx) => {
-    const job = await tx.aiJob.findFirst({ where, select: { fileId: true, status: true } })
+    const job = await tx.aiJob.findFirst({ where, select: { fileId: true, status: true, task: true } })
     if (!job) throw jobNotFound()
+    if (job.task === 'face.analysis' && !faceConsent) throw new HttpError(400, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
     if (job.status !== 'failed') throw conflict()
     const files = await lockImageFiles(tx, userId, Prisma.sql`AND id = ${job.fileId}`, 1)
     if (files.length === 0) throw jobNotFound()

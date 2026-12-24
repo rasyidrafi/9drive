@@ -1,3 +1,4 @@
+import { chooseAccount, eligibleAccounts } from './routing-policy.js'
 import { commitGoogleSession } from './google-session.js'
 import type { UploadSession } from '@prisma/client'
 import { receiveS3Session } from './s3-session.js'
@@ -24,7 +25,6 @@ import { HttpError } from '../../utils/http-error.js'
 export const uploadRouter = Router()
 
 type UploadMeta = { fieldName: string; fileName: string; mimeType: string; sizeBytes: bigint; folderId?: string }
-type RoutingMode = 'most_available' | 'round_robin' | 'priority'
 
 const batchMetaSchema = z.array(z.object({
   fieldName: z.string(),
@@ -36,22 +36,6 @@ const batchMetaSchema = z.array(z.object({
 
 function syncQuotaInBackground(accountId: string) {
   void syncGoogleQuota(accountId).catch(() => console.warn('[upload] quota sync failed'))
-}
-
-function normalizePriorityAccountIds(value: unknown) {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-}
-
-function byPriority<T extends { account: { id: string; createdAt: Date } }>(items: T[], priorityAccountIds: string[]) {
-  const order = new Map(priorityAccountIds.map((id, index) => [id, index]))
-  return [...items].sort((a, b) => {
-    const aOrder = order.get(a.account.id)
-    const bOrder = order.get(b.account.id)
-    if (aOrder !== undefined && bOrder !== undefined) return aOrder - bOrder
-    if (aOrder !== undefined) return -1
-    if (bOrder !== undefined) return 1
-    return a.account.createdAt.getTime() - b.account.createdAt.getTime()
-  })
 }
 
 async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByAccount = new Map<string, bigint>(), targetAccountId?: string | null) {
@@ -95,20 +79,7 @@ async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByA
   }) : []
   const s3Held = new Map(holds.map(row => [row.targetConnectedAccountId, row._sum.sizeBytes ?? 0n]))
 
-  const eligible = fresh
-    .flatMap((account) => {
-      const { provider, storageAccount, s3StorageConfig } = account
-      let bytes = storageAccount?.availableBytes ?? null
-      if (provider === 's3') {
-        if (s3StorageConfig?.status !== 'active') return []
-        if (s3StorageConfig.quotaBytes === null) bytes = null
-        // A failed scan must not make a newly capped bucket look unbounded.
-        else if (storageAccount?.totalBytes !== s3StorageConfig.quotaBytes || bytes === null) return []
-      }
-      const availableBytes = bytes === null ? null : bytes - (reservedBytesByAccount.get(account.id) ?? 0n) - (s3Held.get(account.id) ?? 0n)
-      return availableBytes === null || availableBytes >= sizeBytes ? [{ account, availableBytes }] : []
-    })
-
+  const eligible = eligibleAccounts(fresh, sizeBytes, reservedBytesByAccount, s3Held)
   if (eligible.length === 0) return null
 
   if (targetAccountId) {
@@ -117,25 +88,11 @@ async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByA
   }
 
   const policy = await prisma.uploadRoutingPolicy.upsert({ where: { userId }, create: { userId, mode: 'most_available', priorityAccountIds: [] }, update: {} })
-  const mode = (['most_available', 'round_robin', 'priority'].includes(policy.mode) ? policy.mode : 'most_available') as RoutingMode
-  const priorityAccountIds = normalizePriorityAccountIds(policy.priorityAccountIds)
-
-  if (mode === 'priority') return byPriority(eligible, priorityAccountIds)[0]?.account ?? null
-
-  if (mode === 'round_robin') {
-    const ordered = byPriority(eligible, priorityAccountIds)
-    const selected = ordered[policy.roundRobinCursor % ordered.length]?.account ?? ordered[0]?.account ?? null
+  const selected = chooseAccount(eligible, policy)
+  if (policy.mode === 'round_robin') {
     await prisma.uploadRoutingPolicy.update({ where: { userId }, data: { roundRobinCursor: policy.roundRobinCursor + 1 } })
-    return selected
   }
-
-  return eligible
-    .sort((a, b) => {
-      if (a.availableBytes === null && b.availableBytes === null) return a.account.provider === 's3' ? -1 : 1
-      if (a.availableBytes === null) return a.account.provider === 's3' ? -1 : 1
-      if (b.availableBytes === null) return b.account.provider === 's3' ? 1 : -1
-      return Number(b.availableBytes - a.availableBytes)
-    })[0]?.account
+  return selected
 }
 
 export async function handleUpload(req: AuthRequest, res: Response, next: NextFunction) {

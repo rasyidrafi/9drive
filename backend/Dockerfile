@@ -16,10 +16,15 @@ RUN apk add --no-cache ffmpeg \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d'
 
-COPY tsconfig.json ./
-COPY src ./src
-
-RUN npm run build && npx prisma generate
+COPY tsconfig*.json ./
+ARG AI_ENABLED=false
+RUN --mount=type=bind,source=src,target=/source \
+    cp -R /source ./src && npx prisma generate && \
+    if [ "$AI_ENABLED" = true ]; then \
+      npm ci --prefix src/modules/ai && npm run build:ai; \
+    else \
+      rm -rf src/modules/ai && npm run build; \
+    fi
 
 EXPOSE 4000
 

@@ -1,0 +1,7 @@
+{
+  "name": "nine-drive-ai",
+  "private": true,
+  "dependencies": {
+    "bullmq": "5.81.6"
+  }
+}

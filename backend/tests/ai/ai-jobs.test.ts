@@ -18,8 +18,8 @@ if (testDatabase) {
 process.env.DATABASE_URL = testDatabase ?? 'mysql://unused:unused@127.0.0.1:1/ai_job_test'
 
 const modules = Promise.all([
-  import('../src/config/prisma.js'), import('../src/middleware/error.middleware.js'),
-  import('../src/modules/ai/job.routes.js'), import('../src/modules/ai/worker-auth.js'),
+  import('../../src/config/prisma.js'), import('../../src/middleware/error.middleware.js'),
+  import('../../src/modules/ai/job.routes.js'), import('../../src/modules/ai/worker-auth.js'),
 ])
 
 async function serveJobs(t: TestContext) {
@@ -107,19 +107,19 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
   async function worker(userId: string, modelId = 'SpecModel') {
     const session = issueToken()
     const row = await prisma.aiWorker.create({ data: {
-      userId, name: 'Synthetic worker', modelId, modelRevision: 'R1', maxConcurrency: 1, status: 'active',
+      userId, name: 'Synthetic worker', grants: [{ task: 'image.classification', modelId, modelRevision: 'R1' }], maxConcurrency: 1, status: 'active',
       sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
     } })
     return { session, row }
   }
 
   async function job(owned: Awaited<ReturnType<typeof owner>>, profile: AiWorker, {
-    priority = 10, status = 'active', mimeType = 'image/png', modelId = profile.modelId,
+    priority = 10, status = 'active', mimeType = 'image/png', modelId = (profile.grants as { modelId: string }[])[0].modelId,
   } = {}) {
     const file = await prisma.file.create({ data: { userId: owned.userId, connectedAccountId: owned.accountId,
       provider: 's3', providerFileId: randomUUID(), name: 'synthetic.png', mimeType, sizeBytes: 1, status } })
     return prisma.aiJob.create({ data: { userId: profile.userId, fileId: file.id, modelId,
-      modelRevision: profile.modelRevision, priority, availableAt: new Date('2000-01-01') } })
+      task: 'image.classification', modelRevision: 'R1', priority, availableAt: new Date('2000-01-01') } })
   }
 
   await t.test('serializes a worker, excludes ineligible jobs, and prevents double claims across workers', async (ctx) => {
@@ -163,6 +163,32 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.deepEqual(saved.result, result)
     assert.equal(saved.leaseHash, tokenHash(lease.leaseToken))
     assert.equal(saved.leaseExpiresAt, null)
+  })
+
+  await t.test('a live lease cannot authorize a crossed grant, and permanent deletion removes private results', async ctx => {
+    const u = await owner(ctx)
+    const a = await worker(u.userId)
+    const pending = await job(u, a.row)
+    const grant = { task: 'face.analysis', modelId: pending.modelId, modelRevision: pending.modelRevision }
+    const where = { id: pending.id }
+    await prisma.aiJob.update({ where, data: grant })
+    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
+    const lease = (await post('/jobs/claim', a.session)).json.job
+    const path = `/jobs/${pending.id}`
+    const face = { box: [0.1, 0.2, 0.5, 0.6], score: 0.95, vector: [0.25, -0.5] }
+    const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
+    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [
+      { ...grant, modelId: 'Other' }, { ...grant, modelRevision: 'Other' },
+    ] } })
+    assert.equal((await post(`${path}/renew`, a.session, {}, lease.leaseToken)).status, 409)
+    assert.equal((await complete([face])).status, 409)
+    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
+    assert.equal((await complete([{ box: face.box, score: 1 }])).status, 400)
+    assert.equal((await complete([face])).status, 200)
+    assert.equal((await complete([face])).status, 200)
+    assert.equal((await complete([{ ...face, vector: [0.25, 0.5] }])).status, 409)
+    await prisma.file.delete({ where: { id: pending.fileId } })
+    assert.equal(await prisma.aiJob.count({ where }), 0)
   })
 
   await t.test('reclaims stale leases, applies retry backoff and fails an expired third attempt', async (ctx) => {

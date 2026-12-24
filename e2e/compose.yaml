@@ -22,23 +22,12 @@ services:
       interval: 2s
       timeout: 4s
       retries: 30
-  ai-redis:
-    image: redis:7.4-alpine
-    command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 64mb, --maxmemory-policy, noeviction]
-    networks: [ai-internal]
-    healthcheck:
-      test: [CMD, redis-cli, ping]
-      interval: 5s
-      timeout: 3s
-      retries: 5
   backend:
-    networks: [default, ai-internal]
     build: ../backend
     depends_on:
       mysql: {condition: service_healthy}
       s3: {condition: service_healthy}
     environment:
-      AI_REDIS_HOST: ai-redis
       DATABASE_URL: mysql://root:disposable-test-only@mysql:3306/isolated
       JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
       TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
@@ -52,8 +41,6 @@ services:
       timeout: 5s
       retries: 45
   frontend:
-    networks: [default, worker-edge]
-    volumes: [test-trust:/test-trust]
     build:
       context: ../frontend
       args: { VITE_API_URL: /api }
@@ -64,17 +51,6 @@ services:
       interval: 2s
       timeout: 5s
       retries: 20
-  classifier:
-    networks: [worker-edge]
-    build: {context: ../worker, target: palette}
-    environment:
-      NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v1
-      SSL_CERT_FILE: /test-trust/frontend.crt
-      NINE_DRIVE_MODEL_ID: example/palette
-      NINE_DRIVE_MODEL_REVISION: v1
-    volumes: [test-trust:/test-trust:ro]
-    read_only: true
-    tmpfs: ['/home/worker/.config/9drive-worker:uid=10001,gid=10001,mode=0700']
   browser:
     build:
       context: .
@@ -83,11 +59,5 @@ services:
       frontend: {condition: service_healthy}
     shm_size: 256mb
 networks:
-  worker-edge:
-    internal: true
-  ai-internal:
-    internal: true
   default:
     internal: true
-volumes:
-  test-trust:

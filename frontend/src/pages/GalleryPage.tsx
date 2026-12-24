@@ -2,7 +2,7 @@ import { useSearchParams } from 'react-router-dom'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronLeft, ChevronRight, Grid2X2, Grid3X3, Images, Search, Star, Users, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronLeft, ChevronRight, Grid2X2, Grid3X3, Images, Search, Star, X } from 'lucide-react'
 import { FileCover } from '@/components/drive/FileCover'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -22,12 +22,12 @@ import {
 import { useGalleryFeed } from '@/lib/use-gallery-feed'
 import './gallery.css'
 
-type Tab = 'All' | 'Photos' | 'Videos' | 'Favorites' | 'People'
-const TAB_KIND = { All: 'all', Photos: 'photo', Videos: 'video', Favorites: 'all', People: 'all' } as const
+type Tab = 'All' | 'Photos' | 'Videos' | 'Favorites'
+const TAB_KIND = { All: 'all', Photos: 'photo', Videos: 'video', Favorites: 'all' } as const
 const GalleryCover = memo(FileCover)
 const timelineItemCache = new WeakMap<GalleryFile, TimelineItem>()
 
-const tabs: Tab[] = ['All', 'Photos', 'Videos', 'Favorites', 'People']
+const tabs: Tab[] = ['All', 'Photos', 'Videos', 'Favorites']
 
 export function GalleryPage() {
   const [params, setParams] = useSearchParams()
@@ -39,7 +39,6 @@ export function GalleryPage() {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const activeTabRef = useRef<HTMLButtonElement>(null)
   const term = useDeferredValue(query)
-  const people = tab === 'People'
 
   function chooseTab(next: Tab) {
     if (next === tab) return
@@ -52,11 +51,11 @@ export function GalleryPage() {
   }
 
   const feed = useGalleryFeed({
-    kind: people ? 'all' : TAB_KIND[tab],
+    kind: TAB_KIND[tab],
     order: oldest ? 'asc' : 'desc',
-    q: people ? '' : term,
+    q: term,
     starred: tab === 'Favorites',
-    albumId: people ? undefined : albumId,
+    albumId,
   })
   const { files, error, reload } = feed
   const data = useMemo(() => indexTimeline(files, galleryDateInfo, timelineItemCache), [files])
@@ -86,7 +85,7 @@ export function GalleryPage() {
   }, [])
 
   useEffect(() => {
-    if (people || !selectedIds.size) return
+    if (!selectedIds.size) return
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
       if (document.querySelector('dialog[open]')) return
@@ -96,11 +95,11 @@ export function GalleryPage() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [people, selectedIds.size, clearSelection])
+  }, [selectedIds.size, clearSelection])
 
   return (
     <div className="gallery">
-      <PageHeader title="Gallery" actions={people ? undefined : (
+      <PageHeader title="Gallery" actions={(
         <label className="gallery-search">
           <Search size={16} aria-hidden="true" />
           <input
@@ -134,101 +133,89 @@ export function GalleryPage() {
             </button>
           ))}
         </div>
-        {!people && (
-          <div className="gallery-options">
-            {!error && (
-              <span role="status">
-                {feed.loading && !files.length
-                  ? 'Loading…'
-                  : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
-              </span>
-            )}
-            <button
-              type="button"
-              className="gallery-sort"
-              title="Sort by gallery date"
-              aria-pressed={oldest}
-              onClick={() => { setOldest((value) => !value); setSelectedIds(new Set()) }}
-            >
-              {oldest ? <ArrowUpWideNarrow size={15} aria-hidden="true" /> : <ArrowDownWideNarrow size={15} aria-hidden="true" />}
-              {oldest ? 'Oldest first' : 'Newest first'}
-            </button>
-            <ViewSwitch
-              label="Grid density"
-              value={compact ? 'compact' : 'large'}
-              onChange={(value) => setCompact(value === 'compact')}
-              options={[
-                { value: 'large', label: 'Large thumbnails', icon: Grid2X2 },
-                { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
-              ]}
-            />
-          </div>
-        )}
+        <div className="gallery-options">
+          {!error && (
+            <span role="status">
+              {feed.loading && !files.length
+                ? 'Loading…'
+                : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
+            </span>
+          )}
+          <button
+            type="button"
+            className="gallery-sort"
+            title="Sort by gallery date"
+            aria-pressed={oldest}
+            onClick={() => { setOldest((value) => !value); setSelectedIds(new Set()) }}
+          >
+            {oldest ? <ArrowUpWideNarrow size={15} aria-hidden="true" /> : <ArrowDownWideNarrow size={15} aria-hidden="true" />}
+            {oldest ? 'Oldest first' : 'Newest first'}
+          </button>
+          <ViewSwitch
+            label="Grid density"
+            value={compact ? 'compact' : 'large'}
+            onChange={(value) => setCompact(value === 'compact')}
+            options={[
+              { value: 'large', label: 'Large thumbnails', icon: Grid2X2 },
+              { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
+            ]}
+          />
+        </div>
       </div>
 
-      {people ? (
+      <GalleryActions selected={selected} albumId={albumId} onAlbumChange={handleAlbumChange} onClear={clearSelection} onRefresh={reload} onMutation={feed.reconcile} />
+      <div className="gallery-selection-bar" aria-live="polite">
+        {selectedIds.size > 0 ? (
+          <>
+            <span>
+              {selectedIds.size} selected{atLimit ? ` (limit ${GALLERY_SELECTION_LIMIT})` : ''}
+            </span>
+            <Button type="button" variant="ghost" size="sm" onClick={clearSelection}>Clear selection</Button>
+          </>
+        ) : (
+          <span className="gallery-selection-hint">Select up to {GALLERY_SELECTION_LIMIT} items with the checkboxes.</span>
+        )}
+      </div>
+      {feed.loading && !files.length ? (
+        <div className="gallery-message" role="status">Loading gallery…</div>
+      ) : !files.length && error ? (
+        <div className="gallery-message" role="alert">
+          <p>{error}</p>
+          <Button type="button" variant="outline" onClick={reload}>Try again</Button>
+        </div>
+      ) : !files.length ? (
         <div className="gallery-message">
-          <Users size={32} aria-hidden="true" />
-          <h2>People</h2>
-          <p>Grouping photos by person isn't available yet. 9Drive doesn't scan faces or create face profiles.</p>
+          <Images size={32} aria-hidden="true" />
+          {tab === 'Favorites' ? (
+            <>
+              <p>No favorite photos or videos yet. Favorite items from the gallery and they'll collect here.</p>
+              {albumId && <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>}
+            </>
+          ) : albumId ? (
+            <>
+              <p>No matching photos or videos in this album.</p>
+              <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>
+            </>
+          ) : term.trim() ? (
+            <>
+              <p>No matching photos or videos.</p>
+              <Button type="button" variant="outline" onClick={() => setQuery('')}>Clear filters</Button>
+            </>
+          ) : (
+            <p>Photos and videos you add to My drive will appear here.</p>
+          )}
         </div>
       ) : (
-        <>
-          <GalleryActions selected={selected} albumId={albumId} onAlbumChange={handleAlbumChange} onClear={clearSelection} onRefresh={reload} onMutation={feed.reconcile} />
-          <div className="gallery-selection-bar" aria-live="polite">
-            {selectedIds.size > 0 ? (
-              <>
-                <span>
-                  {selectedIds.size} selected{atLimit ? ` (limit ${GALLERY_SELECTION_LIMIT})` : ''}
-                </span>
-                <Button type="button" variant="ghost" size="sm" onClick={clearSelection}>Clear selection</Button>
-              </>
-            ) : (
-              <span className="gallery-selection-hint">Select up to {GALLERY_SELECTION_LIMIT} items with the checkboxes.</span>
-            )}
-          </div>
-          {feed.loading && !files.length ? (
-            <div className="gallery-message" role="status">Loading gallery…</div>
-          ) : !files.length && error ? (
-            <div className="gallery-message" role="alert">
-              <p>{error}</p>
-              <Button type="button" variant="outline" onClick={reload}>Try again</Button>
-            </div>
-          ) : !files.length ? (
-            <div className="gallery-message">
-              <Images size={32} aria-hidden="true" />
-              {tab === 'Favorites' ? (
-                <>
-                  <p>No favorite photos or videos yet. Favorite items from the gallery and they'll collect here.</p>
-                  {albumId && <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>}
-                </>
-              ) : albumId ? (
-                <>
-                  <p>No matching photos or videos in this album.</p>
-                  <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>
-                </>
-              ) : term.trim() ? (
-                <>
-                  <p>No matching photos or videos.</p>
-                  <Button type="button" variant="outline" onClick={() => setQuery('')}>Clear filters</Button>
-                </>
-              ) : (
-                <p>Photos and videos you add to My drive will appear here.</p>
-              )}
-            </div>
-          ) : (
-            <GalleryTimeline
-              data={data}
-              compact={compact}
-              selectedIds={selectedIds}
-              atLimit={atLimit}
-              feed={feed}
-              onToggle={toggleSelection}
-              onRange={rangeSelection}
-              fallbackFocus={activeTabRef}
-            />
-          )}
-        </>
+        <GalleryTimeline
+          data={data}
+          compact={compact}
+          selectedIds={selectedIds}
+          atLimit={atLimit}
+          feed={feed}
+          onToggle={toggleSelection}
+          onRange={rangeSelection}
+          fallbackFocus={activeTabRef}
+        />
       )}
     </div>
   )

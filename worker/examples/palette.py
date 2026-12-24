@@ -21,7 +21,7 @@ def _color(pixel):
 
 
 def classify(preview: bytes, job: Job) -> dict:
-    if (job.model_id, job.model_revision) != ('example/palette', 'v1'):
+    if (job.task, job.model_id, job.model_revision) != ('image.classification', 'example/palette', 'v1'):
         raise PluginError('UNSUPPORTED')
     try:
         with Image.open(BytesIO(preview), formats=['WEBP']) as image:

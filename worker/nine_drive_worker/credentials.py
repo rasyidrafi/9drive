@@ -10,7 +10,7 @@ import tempfile
 
 from .client import Credential, ID, TOKEN, WorkerError, matches
 
-MAX_CREDENTIAL_FILE = 4096
+MAX_CREDENTIAL_FILE = 16384
 
 
 def credential_path():
@@ -24,7 +24,7 @@ def credential_path():
 
 
 def _profile(config):
-    return {"version": 1, "url": config.url, "modelId": config.model_id, "modelRevision": config.model_revision}
+    return {"version": 1, "url": config.url, "grants": config.grant_payload}
 
 
 def enroll(client, path, token):
@@ -85,7 +85,7 @@ def open_credential(path, config):
             except (ValueError, RecursionError):
                 raise WorkerError("Invalid credential file.") from None
             if any(data.get(key) != value for key, value in _profile(config).items()):
-                raise WorkerError("Credential file is bound to a different endpoint or model profile.")
+                raise WorkerError("Credential file is bound to a different endpoint or grant set.")
             yield Credential(worker_id, secret)
     except (OSError, ValueError):
         raise WorkerError("Could not open the private credential file.") from None

@@ -2,19 +2,22 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
+import { grantSchema, grantsSchema } from './tasks.js'
 import { backfillJobs, createWorker, enqueueJobs, getJob, listJobs, listWorkers, retryJob, setWorkerStatus } from './admin-service.js'
 
 const idSchema = z.uuid()
-const profileSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$/)
 const createWorkerSchema = z.strictObject({
   name: z.string().trim().min(1).max(80),
-  modelId: profileSchema,
-  modelRevision: profileSchema,
   maxConcurrency: z.number().int().min(1).max(8),
-})
+  grants: grantsSchema,
+  faceConsent: z.literal(true).optional(),
+}).refine(input => input.grants.some(grant => grant.task === 'face.analysis') === Boolean(input.faceConsent))
 const statusSchema = z.strictObject({ status: z.enum(['active', 'paused', 'revoked']) })
-const enqueueSchema = z.strictObject({ workerId: idSchema, fileIds: z.array(idSchema).min(1).max(100) })
-const backfillSchema = z.strictObject({ workerId: idSchema, cursor: idSchema.optional() })
+const target = z.strictObject({ workerId: idSchema, grant: grantSchema, faceConsent: z.literal(true).optional() })
+  .refine(input => (input.grant.task === 'face.analysis') === Boolean(input.faceConsent))
+const enqueueSchema = target.safeExtend({ fileIds: z.array(idSchema).min(1).max(100) })
+const backfillSchema = target.safeExtend({ cursor: idSchema.optional() })
+const retrySchema = z.strictObject({ faceConsent: z.literal(true).optional() })
 const jobsQuerySchema = z.strictObject({ workerId: idSchema.optional() })
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -34,7 +37,8 @@ aiAdminRouter.get('/workers', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/workers', async (req: AuthRequest, res) => {
-  res.status(201).json(await createWorker(req.user!.id, parse(createWorkerSchema, req.body)))
+  const { faceConsent: _consent, ...config } = parse(createWorkerSchema, req.body)
+  res.status(201).json(await createWorker(req.user!.id, config))
 })
 
 aiAdminRouter.patch('/workers/:id', async (req: AuthRequest, res) => {
@@ -44,13 +48,13 @@ aiAdminRouter.patch('/workers/:id', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/jobs', async (req: AuthRequest, res) => {
-  const { workerId, fileIds } = parse(enqueueSchema, req.body)
-  res.status(202).json(await enqueueJobs(req.user!.id, workerId, fileIds))
+  const { workerId, fileIds, grant } = parse(enqueueSchema, req.body)
+  res.status(202).json(await enqueueJobs(req.user!.id, workerId, fileIds, grant))
 })
 
 aiAdminRouter.post('/backfill', async (req: AuthRequest, res) => {
-  const { workerId, cursor } = parse(backfillSchema, req.body)
-  res.status(202).json(await backfillJobs(req.user!.id, workerId, cursor))
+  const { workerId, grant, cursor } = parse(backfillSchema, req.body)
+  res.status(202).json(await backfillJobs(req.user!.id, workerId, grant, cursor))
 })
 
 aiAdminRouter.get('/jobs', async (req: AuthRequest, res) => {
@@ -63,5 +67,6 @@ aiAdminRouter.get('/jobs/:id', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/jobs/:id/retry', async (req: AuthRequest, res) => {
-  res.json(await retryJob(req.user!.id, parse(idSchema, req.params.id)))
+  const { faceConsent } = parse(retrySchema, req.body ?? {})
+  res.json(await retryJob(req.user!.id, parse(idSchema, req.params.id), faceConsent))
 })

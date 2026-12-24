@@ -29,10 +29,10 @@ def _interrupt(signum, frame):
 
 
 def main():
-    parser = Parser(prog="python -m nine_drive_worker", description="Run an external 9Drive classifier.")
+    parser = Parser(prog="python -m nine_drive_worker", description="Run an external 9Drive image worker.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("register", help="Enroll using a one-time token from stdin.")
-    worker = commands.add_parser("run", help="Poll for classification jobs.")
+    worker = commands.add_parser("run", help="Poll for authorized image jobs.")
     worker.add_argument("--once", action="store_true", help="Make one immediate claim and exit.")
     worker.add_argument("--plugin", required=True, help="Trusted module:function, or synthetic for testing.")
     args = parser.parse_args()

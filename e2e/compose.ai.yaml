@@ -1,0 +1,43 @@
+services:
+  ai-redis:
+    image: redis:7.4-alpine
+    command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 64mb, --maxmemory-policy, noeviction]
+    networks: [ai-internal]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  backend:
+    networks: [default, ai-internal]
+    build:
+      args: { AI_ENABLED: 'true' }
+    environment:
+      AI_ENABLED: 'true'
+      AI_REDIS_HOST: ai-redis
+  frontend:
+    networks: [default, worker-edge]
+    volumes: [test-trust:/test-trust]
+    build:
+      args: { AI_ENABLED: 'true' }
+  browser:
+    environment:
+      AI_ENABLED: 'true'
+  classifier:
+    networks: [worker-edge]
+    build: {context: ../worker, target: palette}
+    environment:
+      NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v1
+      SSL_CERT_FILE: /test-trust/frontend.crt
+      NINE_DRIVE_GRANTS: '[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'
+    volumes: [test-trust:/test-trust:ro]
+    read_only: true
+    tmpfs: ['/home/worker/.config/9drive-worker:uid=10001,gid=10001,mode=0700']
+
+networks:
+  worker-edge:
+    internal: true
+  ai-internal:
+    internal: true
+volumes:
+  test-trust:

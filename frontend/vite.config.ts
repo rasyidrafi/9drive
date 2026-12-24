@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'node:path'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     VitePWA({
@@ -33,7 +33,10 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
+      '@admin-extension': path.resolve(__dirname, mode === 'ai'
+        ? './src/modules/ai/settings-machine-learning.tsx'
+        : './src/admin-extension.ts'),
       '@': path.resolve(__dirname, './src'),
     },
   },
-})
+}))

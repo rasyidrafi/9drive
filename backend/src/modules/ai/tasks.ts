@@ -1,0 +1,55 @@
+import { z } from 'zod'
+
+// This is model output, not trusted UI text. Reject hidden controls, empty
+// labels and case/normalization duplicates; preserve the model's display case.
+const label = z.string().normalize('NFC').trim().min(1).max(80)
+  .refine(value => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value), 'Expected a printable label')
+
+const classification = z.strictObject({
+  labels: z.array(z.strictObject({ label, score: z.number().min(0).max(1) })).min(1).max(64)
+    .refine(rows => new Set(rows.map(row => row.label.normalize('NFKC').toLowerCase())).size === rows.length,
+      'Duplicate labels'),
+})
+
+const component = z.number()
+const unit = z.number().min(0).max(1)
+const box = z.tuple([unit, unit, unit, unit]).refine(([left, top, right, bottom]) => left < right && top < bottom)
+const detection = z.strictObject({ box, score: unit })
+const text = z.string().refine(value => !/\p{Cs}/u.test(value))
+
+// Each strict result has a distinct top-level key. Parse before acquiring locks,
+// then verify the inferred task against the actual lease in the transaction.
+const results = {
+  'image.classification': classification,
+  'image.embedding': z.strictObject({ vector: z.array(component).min(1).max(2048) }),
+  'face.analysis': z.strictObject({
+    faces: z.array(detection.extend({ vector: z.array(component).min(1).max(512) })).max(16),
+  }),
+  'image.object_detection': z.strictObject({ objects: z.array(detection.extend({ label })).max(64) }),
+  'image.ocr': z.strictObject({ text: text.max(8192) }),
+  'image.caption': z.strictObject({ caption: text.max(1024).refine(value => value.trim().length > 0) }),
+}
+
+export type Task = keyof typeof results
+export const tasks = Object.keys(results) as [Task, ...Task[]]
+export const taskSchema = z.enum(tasks)
+const modelPart = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/)
+export const grantSchema = z.strictObject({ task: taskSchema, modelId: modelPart, modelRevision: modelPart })
+export type Grant = z.infer<typeof grantSchema>
+export const grantsSchema = z.array(grantSchema).min(1).max(32)
+  .refine(rows => new Set(rows.map(row => JSON.stringify(row))).size === rows.length)
+
+type Profile = { task: string; modelId: string; modelRevision: string }
+export function matchesGrant(grant: Grant, job: Profile) {
+  return grant.task === job.task && grant.modelId === job.modelId && grant.modelRevision === job.modelRevision
+}
+
+export function permits(worker: { grants: unknown }, job: Profile) {
+  return grantsSchema.parse(worker.grants).some(grant => matchesGrant(grant, job))
+}
+
+// Encode only the validated payload. JSON.stringify also canonicalizes -0.
+export const resultSchema = z.union(tasks.map(task => results[task].transform(value => ({
+  task, json: JSON.stringify(value),
+}))))
+export type Completion = z.infer<typeof resultSchema>

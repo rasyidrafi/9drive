@@ -11,7 +11,9 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+ARG AI_ENABLED=false
+RUN if [ "$AI_ENABLED" = true ]; then npm run build:ai; \
+    else rm -rf src/modules/ai && npm run build; fi
 
 FROM nginx:1.27-alpine
 

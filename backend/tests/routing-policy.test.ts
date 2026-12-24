@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { chooseAccount, eligibleAccounts } from '../src/modules/uploads/routing-policy.js'
+
+const drive = (id: string, availableBytes: bigint | null) => ({
+  id, provider: 'google_drive', createdAt: new Date(0),
+  storageAccount: { totalBytes: 100n, availableBytes }, s3StorageConfig: null,
+})
+const bucket = (id: string, quotaBytes: bigint | null, status = 'active') => ({
+  ...drive(id, 90n), provider: 's3', s3StorageConfig: { quotaBytes, status },
+})
+const pool = [drive('small', 30n), drive('large', 80n), bucket('capped', 100n),
+  bucket('disabled', null, 'disabled'), bucket('changed-cap', 200n), drive('unknown', null)]
+const policy = { mode: 'most_available', priorityAccountIds: ['small', 'capped', 'large'], roundRobinCursor: 0 }
+
+test('mixed pool deducts batch and session reservations and rejects unsynced caps and inactive buckets', () => {
+  const candidates = eligibleAccounts(pool, 50n, new Map([['large', 30n], ['capped', 5n]]), new Map([['capped', 36n]]))
+  assert.deepEqual(candidates.map(({ account }) => account.id), ['large', 'unknown'])
+  assert.equal(chooseAccount(candidates, policy)?.id, 'large')
+  assert.equal(chooseAccount(eligibleAccounts(pool, 50n, new Map(), new Map()), policy)?.id, 'capped')
+  assert.equal(chooseAccount(eligibleAccounts(pool.slice(0, 3), 91n, new Map(), new Map()), policy), null)
+})
+
+test('uncapped S3 wins most-available; priority and round-robin use only eligible accounts', () => {
+  const candidates = eligibleAccounts([...pool.slice(0, 3), bucket('uncapped', null)], 50n, new Map(), new Map())
+  assert.equal(chooseAccount(candidates, policy)?.id, 'uncapped')
+  assert.equal(chooseAccount(candidates, { ...policy, mode: 'priority' })?.id, 'capped')
+  assert.deepEqual([0, 1, 2, 3].map(roundRobinCursor =>
+    chooseAccount(candidates, { ...policy, mode: 'round_robin', roundRobinCursor })?.id),
+  ['capped', 'large', 'uncapped', 'capped'])
+})
+
+
+test('ties use creation date then ID independently of database row order', () => {
+  for (const pair of [
+    [bucket('a', null), bucket('b', null)],
+    [drive('a', null), drive('b', null)],
+    [drive('a', 90n), bucket('b', 100n)],
+  ]) {
+    for (const accounts of [pair, [...pair].reverse()]) {
+      const candidates = eligibleAccounts(accounts, 1n, new Map(), new Map())
+      for (const mode of ['most_available', 'priority', 'round_robin']) {
+        assert.equal(chooseAccount(candidates, { ...policy, mode })?.id, 'a')
+      }
+    }
+  }
+  const accounts = [{ ...bucket('a', null), createdAt: new Date(100) }, bucket('z', null)]
+  assert.equal(chooseAccount(eligibleAccounts(accounts, 1n, new Map(), new Map()), policy)?.id, 'z')
+})

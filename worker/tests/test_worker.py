@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nine_drive_worker import Job, PluginError
-from nine_drive_worker.client import ApiError, Client, Config, Credential, Lease, WorkerError
+from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
 from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
 
@@ -93,12 +93,11 @@ class WorkerTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "private" / "credential.json"
         self.url = f"http://127.0.0.1:{self.server.server_port}{PREFIX}"
-        self.config = Config(self.url, "test-model", "V1")
+        self.config = Config(self.url, (Grant("image.classification", "test-model", "V1"),))
 
     def cli(self, *args, token=None, allow_http="1"):
         env = {**os.environ, "PYTHONPATH": str(ROOT), "NINE_DRIVE_WORKER_URL": self.url,
-               "NINE_DRIVE_ALLOW_HTTP": allow_http, "NINE_DRIVE_MODEL_ID": "test-model",
-               "NINE_DRIVE_MODEL_REVISION": "V1", "NINE_DRIVE_CREDENTIAL_FILE": str(self.path)}
+               "NINE_DRIVE_ALLOW_HTTP": allow_http, "NINE_DRIVE_GRANTS": json.dumps(self.config.grant_payload), "NINE_DRIVE_CREDENTIAL_FILE": str(self.path)}
         return subprocess.run([sys.executable, "-m", "nine_drive_worker", *args], env=env,
                               input=token or "", capture_output=True, text=True, timeout=5)
 
@@ -114,7 +113,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.server.sessions, 2)
         self.assertEqual(self.server.calls[0], ("/register", None, None, {
             "enrollmentToken": "one-time-token", "protocolVersion": 1,
-            "capabilities": ["image.classification"], "modelId": "test-model", "modelRevision": "V1",
+            "grants": self.config.grant_payload,
         }))
         self.assertIn(("/jobs/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
         self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
@@ -141,7 +140,7 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(WorkerError, "already in use"), open_credential(self.path, self.config):
                 self.fail("credential in use was accepted")
         with self.assertRaisesRegex(WorkerError, "different endpoint"), open_credential(
-            self.path, Config(self.url + "/different", "test-model", "V1")
+            self.path, Config(self.url + "/different", self.config.grants)
         ):
             self.fail("credential bound to a different endpoint was accepted")
         link = self.path.with_name("link")
@@ -176,14 +175,41 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(process_job(client, lease, plugin), "job completed")
 
     def test_result_validation(self):
-        self.assertEqual(validate_result({"labels": [{"label": " tree ", "score": 0.8}]}),
+        self.assertEqual(validate_result({"labels": [{"label": " tree ", "score": 0.8}]}, "image.classification"),
                          {"labels": [{"label": "tree", "score": 0.8}]})
         for labels in ([], [{"label": "a", "score": float("nan")}], [{"label": "a", "score": True}],
                        [{"label": "a", "score": 1}, {"label": "A", "score": 0.8}],
                        [{"label": "a", "score": 1, "extra": 2}],
                        [{"label": "Ａ", "score": 1}, {"label": "a", "score": 1}]):
             with self.subTest(labels=labels), self.assertRaises(PluginError):
-                validate_result({"labels": labels})
+                validate_result({"labels": labels}, "image.classification")
+
+    def test_task_specific_plugin_results(self):
+        detection = {"box": [0, 0, 0.5, 1], "score": 0.7}
+        for task, result in {
+            "image.embedding": {"vector": [0.5] * 1536},
+            "image.ocr": {"text": ""},
+            "image.caption": {"caption": "test"},
+            "face.analysis": {"faces": [{**detection, "vector": [0.5] * 512}]},
+            "image.object_detection": {"objects": [{**detection, "label": "test"}]},
+        }.items():
+            self.assertEqual(validate_result(result, task), result)
+            with self.assertRaises(PluginError):
+                validate_result({"labels": [{"label": "test", "score": 1}]}, task)
+        for vector in ([], [float("nan")], [True], [1] * 2049):
+            with self.assertRaises(PluginError):
+                validate_result({"vector": vector}, "image.embedding")
+
+        for face in [detection, {**detection, "vector": []}, {**detection, "vector": [1] * 513}]:
+            with self.assertRaises(PluginError):
+                validate_result({"faces": [face]}, "face.analysis")
+
+    def test_exact_grant_set(self):
+        grants = self.config.grant_payload + [{"task": "image.ocr", "modelId": "ocr", "modelRevision": "v2"}]
+        self.assertEqual(parse_grants(json.dumps(grants)), parse_grants(json.dumps(grants[::-1])))
+        for invalid in [[], ["image.classification"], grants * 2, [{**grants[0], "extra": 1}]]:
+            with self.assertRaises(WorkerError):
+                parse_grants(json.dumps(invalid))
 
     def test_lost_lease_discards_plugin_result(self):
         client = Mock()

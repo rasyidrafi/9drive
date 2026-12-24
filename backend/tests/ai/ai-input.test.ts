@@ -14,10 +14,10 @@ Object.assign(process.env, {
 })
 delete process.env.THUMBNAIL_CACHE_DIR
 
-const { prisma } = require('../src/config/prisma.js')
-const { encryptText } = require('../src/utils/crypto.js')
-const { inputRouter, MAX_PREVIEW_BYTES } = require('../src/modules/ai/input.routes.js')
-const { issueToken, tokenHash } = require('../src/modules/ai/worker-auth.js')
+const { prisma } = require('../../src/config/prisma.js')
+const { encryptText } = require('../../src/utils/crypto.js')
+const { inputRouter, MAX_PREVIEW_BYTES } = require('../../src/modules/ai/input.routes.js')
+const { issueToken, tokenHash } = require('../../src/modules/ai/worker-auth.js')
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
@@ -72,7 +72,7 @@ function makeWorkerRow(overrides: Record<string, unknown> = {}) {
 function makeWorkerFields(overrides: Record<string, unknown> = {}) {
   const { user: _user, ...fields } = overrides as { user?: unknown }
   return {
-    id: WORKER_ID, userId: OWNER_ID, name: 'fixture', modelId: 'model-a', modelRevision: 'rev-1',
+    id: WORKER_ID, userId: OWNER_ID, name: 'fixture', grants: [{ task: 'image.classification', modelId: 'model-a', modelRevision: 'rev-1' }],
     maxConcurrency: 1, status: 'active', enrollmentHash: null, enrollmentExpiresAt: null,
     credentialHash: tokenHash(issueToken()), sessionHash: SESSION_HASH,
     sessionExpiresAt: new Date(Date.now() + 900_000), lastSeenAt: null,
@@ -231,6 +231,7 @@ test('rejects every stale or cross-owner state before production', async (t) => 
     { name: 'job not leased', context: makeContext({ file, job: { status: 'queued' } }) },
     { name: 'expired lease', context: makeContext({ file, job: { leaseExpiresAt: new Date(Date.now() - 1_000) } }) },
     { name: 'wrong task', context: makeContext({ file, job: { task: 'other.task' } }) },
+    { name: 'ungranted task', context: makeContext({ file, job: { task: 'face.analysis' } }) },
     { name: 'leased to another worker', context: makeContext({ file, job: { workerId: '66666666-6666-4666-8666-666666666666' } }) },
     { name: 'lease hash mismatch', context: makeContext({ file, job: { leaseHash: tokenHash('other-token') } }) },
     { name: 'another owner file', context: makeContext({ file: makeFile({ userId: '77777777-7777-4777-8777-777777777777', sizeBytes: BigInt(source.length) }) }) },
@@ -240,7 +241,11 @@ test('rejects every stale or cross-owner state before production', async (t) => 
     { name: 'video file', context: makeContext({ file: makeFile({ mimeType: 'video/mp4', sizeBytes: BigInt(source.length) }) }) },
     { name: 'paused worker', context: makeContext({ file, worker: makeWorkerRow({ status: 'paused' }) }) },
     { name: 'revoked worker', context: makeContext({ file, worker: makeWorkerRow({ status: 'revoked' }) }) },
-    { name: 'profile mismatch', context: makeContext({ file, worker: makeWorkerRow({ modelId: 'MODEL-A' }) }) },
+    { name: 'cross-paired grants', context: makeContext({ file, worker: makeWorkerRow({ grants: [
+      { task: 'image.classification', modelId: 'model-b', modelRevision: 'rev-1' },
+      { task: 'image.classification', modelId: 'model-a', modelRevision: 'rev-2' },
+    ] }) }) },
+    { name: 'profile mismatch', context: makeContext({ file, job: { modelId: 'MODEL-A' } }) },
     { name: 'inactive owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'disabled', role: 'admin' } } }) },
     { name: 'non-admin owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'active', role: 'user' } } }) },
     { name: 'missing worker row', context: makeContext({ file, worker: null }) },

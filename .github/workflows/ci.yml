@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_ai:
+        description: Also verify the optional image worker protocol
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +33,9 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
       - name: Build and test both services
         run: scripts/verify.sh
+      - name: Build and test optional AI modules and SDK
+        if: inputs.include_ai
+        run: scripts/verify.sh ai
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -37,3 +45,6 @@ jobs:
           persist-credentials: false
       - name: Isolated Chromium, MySQL and S3 integration
         run: e2e/run.sh
+      - name: Optional classifier integration and broker loss
+        if: inputs.include_ai
+        run: e2e/run.sh ai

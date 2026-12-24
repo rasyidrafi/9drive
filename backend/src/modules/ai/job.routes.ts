@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { actOnLease, claimJob, invalidLease, jobNotFound, type LeaseAction } from './job-service.js'
 import { waitForQueue } from './queue.js'
-import { resultSchema } from './result.js'
+import { resultSchema } from './tasks.js'
 import { requireWorker } from './worker-auth.js'
 
 export const jobRouter = Router()

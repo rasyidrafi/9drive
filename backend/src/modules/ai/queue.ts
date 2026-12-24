@@ -1,4 +1,4 @@
-import { Queue, QueueEvents, Worker } from 'bullmq'
+import type { Queue } from 'bullmq'
 import { reapExpiredJobLeases } from './job-service.js'
 
 // Never mirror individual leases in Redis. A committed MySQL row is the job;
@@ -40,6 +40,7 @@ export async function notifyQueue() {
 export function startQueue() {
   const host = process.env.AI_REDIS_HOST
   if (!host || queue) return
+  const { Queue, QueueEvents, Worker } = require('bullmq') as typeof import('bullmq')
   const name = 'nine-drive-index-v1'
   const connection = { host, port: 6379, connectTimeout: 2500 }
   const producer = new Queue(name, { connection: { ...connection, enableOfflineQueue: false, maxRetriesPerRequest: 1 }, streams: { events: { maxLen: 1000 } } })

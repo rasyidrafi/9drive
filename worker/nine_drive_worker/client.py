@@ -14,7 +14,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import Job
 
-TASK = "image.classification"
+TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
 MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
 TOKEN = re.compile(r"[a-zA-Z0-9_.~+/-]{1,1024}={0,2}")
 ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -54,11 +54,43 @@ def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class Grant:
+    task: str
+    model_id: str
+    model_revision: str
+
+    def payload(self):
+        return {"task": self.task, "modelId": self.model_id, "modelRevision": self.model_revision}
+
+
+def parse_grants(raw):
+    try:
+        entries = json.loads(raw)
+        if type(entries) is not list or not 1 <= len(entries) <= 32:
+            raise ValueError
+        grants = set()
+        for item in entries:
+            if (type(item) is not dict or item.keys() != {"task", "modelId", "modelRevision"}
+                    or item["task"] not in TASKS or not matches(MODEL, item["modelId"])
+                    or not matches(MODEL, item["modelRevision"])):
+                raise ValueError
+            grants.add(Grant(item["task"], item["modelId"], item["modelRevision"]))
+        if len(grants) != len(entries):
+            raise ValueError
+        return tuple(sorted(grants))
+    except (ValueError, RecursionError):
+        raise WorkerError("Set NINE_DRIVE_GRANTS to a JSON array of 1–32 distinct task/model/revision grants.") from None
+
+
 @dataclass(frozen=True, slots=True)
 class Config:
     url: str
-    model_id: str
-    model_revision: str
+    grants: tuple[Grant, ...]
+
+    @property
+    def grant_payload(self):
+        return [grant.payload() for grant in self.grants]
 
     @classmethod
     def from_env(cls):
@@ -76,11 +108,8 @@ class Config:
             raise WorkerError("Invalid NINE_DRIVE_WORKER_URL.") from None
         if parts.scheme == "http" and os.environ.get("NINE_DRIVE_ALLOW_HTTP") != "1":
             raise WorkerError("HTTPS is required (HTTP opt-in is for isolated tests only).")
-        model_id = os.environ.get("NINE_DRIVE_MODEL_ID")
-        revision = os.environ.get("NINE_DRIVE_MODEL_REVISION")
-        if not matches(MODEL, model_id) or not matches(MODEL, revision):
-            raise WorkerError("Set NINE_DRIVE_MODEL_ID and NINE_DRIVE_MODEL_REVISION to the worker's exact model profile.")
-        return cls(parts._replace(netloc=parts.netloc.lower(), path=parts.path.rstrip("/")).geturl(), model_id, revision)
+        return cls(parts._replace(netloc=parts.netloc.lower(), path=parts.path.rstrip("/")).geturl(),
+                   parse_grants(os.environ.get("NINE_DRIVE_GRANTS", "")))
 
 
 def deadline(value):
@@ -166,8 +195,7 @@ class Client:
         if not matches(TOKEN, enrollment_token):
             raise WorkerError("Invalid enrollment token on stdin.")
         response = self._request("POST", "/register", payload={
-            "enrollmentToken": enrollment_token, "protocolVersion": 1, "capabilities": [TASK],
-            "modelId": self.config.model_id, "modelRevision": self.config.model_revision,
+            "enrollmentToken": enrollment_token, "protocolVersion": 1, "grants": self.config.grant_payload,
         })
         worker_id, credential = response.get("workerId"), response.get("credential")
         if not matches(ID, worker_id) or not matches(TOKEN, credential):
@@ -213,15 +241,14 @@ class Client:
             raise ProtocolError
         job_id, token = raw.get("id"), raw.get("leaseToken")
         attempt, input_info = raw.get("attempt"), raw.get("input")
-        if (not matches(ID, job_id) or not matches(TOKEN, token)
-                or raw.get("task") != TASK or type(raw.get("schemaVersion")) is not int
-                or raw["schemaVersion"] != 1 or raw.get("modelId") != self.config.model_id
-                or raw.get("modelRevision") != self.config.model_revision
+        grant = Grant(raw.get("task"), raw.get("modelId"), raw.get("modelRevision"))
+        if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
+                or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
                 or input_info.get("type") != "image" or input_info.get("rendition") != "preview-384"
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
-        job = Job(job_id, TASK, 1, self.config.model_id, self.config.model_revision, attempt,
+        job = Job(job_id, grant.task, 1, grant.model_id, grant.model_revision, attempt,
                   "preview-384", "image/webp")
         return Lease(job, token, deadline(raw.get("leaseExpiresAt")))
 

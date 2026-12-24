@@ -20,23 +20,21 @@ import { operationsRouter } from './modules/operations/operations.routes.js'
 import { observeRequests } from './modules/operations/operations.tracker.js'
 import { systemRouter } from './modules/system/system.routes.js'
 
-import { aiAdminRouter } from './modules/ai/admin.routes.js'
-import { workerAuthRouter } from './modules/ai/worker-auth.js'
-import { inputRouter } from './modules/ai/input.routes.js'
-import { jobRouter } from './modules/ai/job.routes.js'
-
 export const app = express()
 app.set('trust proxy', true)
 
 app.use(observeRequests)
 app.use(cors({ origin: env.FRONTEND_URL }))
-// Keep enrollment, credentials, leases and analysis private, including errors.
-app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {
-  res.set('Cache-Control', 'private, no-store')
-  next()
-}, express.json({ limit: '64kb', inflate: false }))
-app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
-app.use('/system/ai', aiAdminRouter)
+// Only this composition point may load the optional package. Keep it out of
+// the core TypeScript graph and fail startup if explicitly enabled but absent.
+type Extension = { mount(app: express.Express): void; start(): void }
+const ai: Extension | undefined = env.AI_ENABLED ? require('./modules/ai/index.js') : undefined
+export const startExtensions = () => ai?.start()
+if (ai) ai.mount(app)
+else {
+  // Don't fall through to /system's catch-all authentication or parse worker payloads.
+  app.use(['/worker/v1', '/system/ai'], (_req, res) => res.sendStatus(404))
+}
 app.use(express.json({ limit: '1mb' }))
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }))

@@ -1,4 +1,4 @@
-"""Public interface for trusted 9Drive classifier plugins."""
+"""Public interface for trusted 9Drive image worker plugins."""
 
 from dataclasses import dataclass
 
@@ -18,11 +18,11 @@ class Job:
 
 
 class PluginError(Exception):
-    """An expected classifier failure. Only the allowlisted code is reported."""
+    """An expected image task failure. Only the allowlisted code is reported."""
 
     def __init__(self, code: str) -> None:
         if code not in ("UNSUPPORTED", "INVALID_INPUT", "TEMPORARY", "INFERENCE_FAILED"):
-            raise ValueError("unknown classifier error code")
+            raise ValueError("unknown image task error code")
         self.code = code
         self.retryable = code == "TEMPORARY"
         super().__init__(code)

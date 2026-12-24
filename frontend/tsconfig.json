@@ -13,6 +13,7 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
+      "@admin-extension": ["src/admin-extension.ts"],
       "@/*": ["src/*"]
     },
     "verbatimModuleSyntax": true,
@@ -25,5 +26,6 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/modules/ai"]
 }

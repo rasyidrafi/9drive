@@ -7,6 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { cachedThumbnail } from '../files/thumbnail-cache.js'
 import { createThumbnail } from '../files/thumbnail.js'
 import { requireWorker, tokenHash } from './worker-auth.js'
+import { permits } from './tasks.js'
 
 /**
  * Scoped, bounded image preview for a leased AI job: `GET /jobs/:id/input`
@@ -28,16 +29,16 @@ import { requireWorker, tokenHash } from './worker-auth.js'
 
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
-const LEASE_TASK = 'image.classification'
 const jobIdSchema = z.uuid()
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = AiWorker & { user: { status: string; role: string } }
-type LeaseSnapshot = { job: AiJob; file: PreviewFile; worker: LeaseWorker | null }
+type LeaseSnapshot = { job: Omit<AiJob, 'result'>; file: PreviewFile; worker: LeaseWorker | null }
 
 async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
   const row = await prisma.aiJob.findFirst({
     where: { id: jobId },
+    omit: { result: true },
     include: {
       file: { include: { connectedAccount: true } },
       worker: { include: { user: { select: { status: true, role: true } } } },
@@ -60,11 +61,11 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash
   if (!snapshot) return false
   const { job, file, worker: current } = snapshot
   if (!current) return false
-  if (job.task !== LEASE_TASK || job.status !== 'leased') return false
+  if (job.status !== 'leased') return false
   if (job.workerId !== worker.id || current.id !== worker.id) return false
   if (job.userId !== worker.userId || current.userId !== worker.userId) return false
   if (current.status !== 'active' || current.user.status !== 'active' || current.user.role !== 'admin') return false
-  if (job.modelId !== current.modelId || job.modelRevision !== current.modelRevision) return false
+  if (!permits(current, job)) return false
   if (!job.leaseHash || !job.leaseExpiresAt || job.leaseExpiresAt.getTime() <= now.getTime()) return false
   if (!hashesEqual(job.leaseHash, leaseHash)) return false
   if (!current.sessionHash || !current.sessionExpiresAt || current.sessionExpiresAt.getTime() <= now.getTime()) return false

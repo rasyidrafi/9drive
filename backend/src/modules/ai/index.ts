@@ -1,0 +1,19 @@
+import express from 'express'
+import { aiAdminRouter } from './admin.routes.js'
+import { workerAuthRouter } from './worker-auth.js'
+import { inputRouter } from './input.routes.js'
+import { jobRouter } from './job.routes.js'
+export { startQueue as start } from './queue.js'
+
+export function mount(app: express.Express) {
+  // Keep enrollment, credentials, leases and analysis private, including errors.
+  app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    next()
+  })
+  // Up to 16 faces × 512 finite components, including JSON decimal overhead.
+  app.post('/worker/v1/jobs/:id/complete', express.json({ limit: '256kb', inflate: false }))
+  app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
+  app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
+  app.use('/system/ai', aiAdminRouter)
+}

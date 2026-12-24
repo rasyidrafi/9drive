@@ -24,7 +24,16 @@ await request('/connected-accounts/s3', owner, 'POST', {
   forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
 }, 201)
 await request('/system/health', other, 'GET', null, 403)
-await request('/system/ai/workers', other, 'GET', null, 403)
+const ai = process.env.AI_ENABLED === 'true'
+if (ai) await request('/system/ai/workers', other, 'GET', null, 403)
+else {
+  for (const path of ['/system/ai/workers', '/worker/v1/register']) {
+    const response = await fetch(`${origin}/api${path}`, {
+      method: path.includes('register') ? 'POST' : 'GET', headers: { Authorization: `Bearer ${owner}` },
+    })
+    assert.equal(response.status, 404)
+  }
+}
 const report = await request('/system/health', owner)
 assert.equal(report.database, 'ok')
 assert.equal(report.storage.connected, 1)
@@ -49,6 +58,10 @@ const browser = await chromium.launch({
 })
 try {
   const page = await browser.newPage({ serviceWorkers: 'block' })
+  let workerRequests = 0
+  page.on('request', req => {
+    if (/\/api\/(system\/ai|worker\/v1)(\/|$)/.test(new URL(req.url()).pathname)) workerRequests++
+  })
   page.setDefaultTimeout(15000)
   const errors = []
   page.on('pageerror', error => errors.push(error.name))
@@ -87,6 +100,17 @@ try {
   assert.ok(bytes.equals(Buffer.from(await result.arrayBuffer())))
   console.log('OK: browser login, interrupted S3 multipart, resume after reload, byte-identical download')
 
+  const { folder } = await request('/folders', owner, 'POST', { name: 'Archive' }, 201)
+  const path = `/files/${files[0].id}`
+  const { file } = await request(path, owner, 'PATCH', { folderId: folder.id, name: 'archived.bin' })
+  assert.equal(file.folder.id, folder.id)
+  const { url } = await request(`${path}/share`, owner, 'POST', null, 201)
+  const publicPath = new URL(url).pathname
+  assert.equal((await request(publicPath)).file.name, 'archived.bin')
+  await request(`${path}/share`, owner, 'DELETE')
+  await request(publicPath, null, 'GET', null, 404)
+  console.log('OK: folder creation, file move and rename, public share and revocation')
+
   const png = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 500; canvas.height = 320
@@ -115,35 +139,14 @@ try {
   assert.equal((await request('/gallery', owner)).files.length, 0)
   assert.equal((await request('/files/batch/restore', owner, 'POST', {fileIds})).restored, 1)
   await page.goto(origin + '/settings')
-  await page.getByRole('heading', { name: 'Machine learning' }).waitFor()
-  await page.getByRole('button', { name: 'Register worker' }).click()
-  const registration = page.getByRole('dialog', { name: 'Register worker' })
-  await registration.getByLabel('Worker name').fill('Browser fixture')
-  await registration.getByLabel('Model ID').fill('fixture/ui')
-  await registration.getByLabel('Model revision').fill('test-1')
-  await registration.getByRole('button', { name: 'Register worker' }).click()
-  const tokenDialog = page.getByRole('dialog', { name: 'One-time enrollment token' })
-  await tokenDialog.getByRole('button', { name: 'Reveal token' }).click()
-  const enrollmentToken = await tokenDialog.getByLabel('Enrollment token').inputValue()
-  assert.ok(enrollmentToken.length > 32)
-  await tokenDialog.getByRole('button', { name: 'Done' }).click()
-  await page.getByText('Browser fixture', { exact: false }).first().waitFor()
-  assert.equal(await page.getByLabel('Enrollment token').count(), 0)
-  assert.equal((await request('/system/ai/jobs', owner)).jobs.length, 0)
-  const { workerId } = await request('/worker/v1/register', null, 'POST', {
-    enrollmentToken, protocolVersion: 1, capabilities: ['image.classification'], modelId: 'fixture/ui', modelRevision: 'test-1',
-  }, 201)
-  await page.getByRole('button', { name: 'Refresh workers' }).click()
-  const profile = page.getByLabel('Worker profile')
-  await profile.selectOption(workerId)
-  await page.getByRole('button', { name: 'Try one image' }).click()
-  const trial = page.getByRole('dialog', { name: 'Try one image' })
-  await trial.getByLabel('Recent Gallery image').selectOption(fileIds[0])
-  await trial.getByRole('button', { name: 'Queue one preview' }).click()
-  await trial.getByText(/One image queued/).waitFor()
-  await trial.getByRole('button', { name: 'Done' }).click()
-  assert.equal((await request(`/system/ai/jobs?workerId=${workerId}`, owner)).counts.queued, 1)
-  console.log('OK: admin enrollment does not auto-index; UI queues a single image after explicit selection')
+  await page.getByRole('heading', { name: 'Administration', exact: true }).waitFor()
+  if (ai) {
+    const { checkWorkerSettings } = await import('./worker-settings.mjs')
+    await checkWorkerSettings(page, request, owner, fileIds)
+  } else {
+    assert.equal(await page.getByRole('heading', { name: 'Machine learning' }).count(), 0)
+    assert.equal(workerRequests, 0)
+  }
   assert.deepEqual(errors, [])
   console.log('OK: browser Gallery, thumbnail, preview, albums, favorites, account isolation and Trash')
 } finally {

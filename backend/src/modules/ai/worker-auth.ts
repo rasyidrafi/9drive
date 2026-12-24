@@ -4,6 +4,7 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
+import { grantsSchema, matchesGrant } from './tasks.js'
 
 declare global {
   namespace Express {
@@ -17,7 +18,6 @@ const sessionTtlMs = 15 * 60_000
 const owner = { status: 'active', role: 'admin' }
 const active = { status: 'active', user: owner }
 const pending = { status: 'pending', user: owner }
-const profileField = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/)
 
 export function issueToken(): string {
   return randomBytes(32).toString('base64url')
@@ -35,9 +35,7 @@ function isToken(raw: string): boolean {
 const registerSchema = z.strictObject({
   enrollmentToken: z.string().refine(isToken),
   protocolVersion: z.literal(1),
-  capabilities: z.tuple([z.literal('image.classification')]),
-  modelId: profileField,
-  modelRevision: profileField,
+  grants: grantsSchema,
 })
 
 function privateResponse(res: Response) {
@@ -92,11 +90,12 @@ workerAuthRouter.post('/register', async (req, res) => {
   const input = registerSchema.safeParse(req.body)
   if (!input.success) throw new HttpError(400, 'INVALID_WORKER_REGISTRATION', 'Invalid worker registration.')
 
-  const { enrollmentToken, modelId, modelRevision } = input.data
+  const { enrollmentToken, grants } = input.data
   const enrollmentHash = tokenHash(enrollmentToken)
   const worker = await findWorker({ ...pending, enrollmentHash, enrollmentExpiresAt: { gt: new Date() } })
   if (!worker) rejectAuthentication()
-  if (worker.modelId !== modelId || worker.modelRevision !== modelRevision) {
+  const allowed = grantsSchema.parse(worker.grants)
+  if (allowed.length !== grants.length || !allowed.every(grant => grants.some(input => matchesGrant(grant, input)))) {
     throw new HttpError(400, 'WORKER_PROFILE_MISMATCH', 'Worker profile does not match enrollment.')
   }
 
@@ -107,7 +106,7 @@ workerAuthRouter.post('/register', async (req, res) => {
   const { count } = await prisma.aiWorker.updateMany({
     where: {
       ...pending, id: worker.id, userId: worker.userId, enrollmentHash,
-      enrollmentExpiresAt: { gt: now }, modelId, modelRevision,
+      enrollmentExpiresAt: { gt: now },
     },
     data: {
       status: 'active', credentialHash: tokenHash(credential), lastSeenAt: now,

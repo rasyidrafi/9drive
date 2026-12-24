@@ -120,7 +120,7 @@ Important files:
 - `frontend/src/App.tsx`: route registration.
 - `frontend/src/layouts/DriveLayout.tsx`: protected Folio masthead, search, account menu and upload status.
 - `frontend/src/pages/AllFilesPage.tsx`: core file/folder UI, uploads, context menus, preview, share/invite modals.
-- `frontend/src/pages/GalleryPage.tsx`: photo/video timeline, filters, viewer and future People view.
+- `frontend/src/pages/GalleryPage.tsx`: non-AI photo/video timeline, filters and viewer.
 - `frontend/src/pages/SharedPage.tsx`: shared links and invites UI.
 - `frontend/src/pages/QuotaTrackerPage.tsx`: connected-account quota UI.
 - `frontend/src/pages/SettingsPage.tsx`: Google account/settings UI.
@@ -259,11 +259,12 @@ Docker notes:
 - Frontend build arg `VITE_API_URL` is embedded at build time.
 - Rebuild frontend when `VITE_API_URL` changes.
 
-## External classifier protocol
+## External image worker protocol
 
 - The opt-in worker plane is mounted at `/worker/v1`, and owner-admin controls at `/system/ai`. Add `/api` through nginx. Keep the [v1 contract](contracts/worker/v1/PROTOCOL.md), Python SDK and CLI compatible.
-- A worker only sees jobs in its owner/model/revision pool and the bounded WebP of a live lease. Never send file paths, originals, signed storage URLs, admin tokens or database access to workers. Check worker, lease and owner before and after preparing a preview. No automatic indexing or external processing without explicit consent.
-- MySQL owns job state, including idempotent completion. BullMQ is optional. `e2e/run.sh` exercises a separate Python worker, issuer/consumer isolation, concurrent leases, recovery and broker loss. `scripts/verify.sh` requires Python 3.10+ in addition to Node/FFmpeg.
+- A worker only sees jobs in its exact owner/task/model/revision pools and the bounded WebP of a live lease. Never send file paths, originals, signed storage URLs, admin tokens or database access to workers. Check worker, lease and owner before and after preparing a preview. No automatic indexing or external processing without explicit consent. Require separate consent for biometric storage. Keep validated results in MySQL; never expose non-classification outputs or log any output.
+- Keep the [core boundary](docs/core-and-ai.md): core never imports worker code outside the gated API composition point and build-selected admin slot. Both `src/modules/ai` directories, the broker dependencies and the SDK must be removable for core builds. Preserve the shared migration history.
+- MySQL owns job state, including idempotent completion. BullMQ is optional. `e2e/run.sh ai` exercises a separate Python worker, issuer/consumer isolation, concurrent leases, recovery and broker loss. Only `scripts/verify.sh ai` requires Python 3.10+ in addition to Node/FFmpeg.
 
 ## Production hardening
 

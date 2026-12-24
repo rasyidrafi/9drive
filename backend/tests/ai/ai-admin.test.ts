@@ -9,17 +9,18 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
-const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../src/utils/jwt.js')
-const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
-const { aiAdminRouter } = require('../src/modules/ai/admin.routes.js') as typeof import('../src/modules/ai/admin.routes.js')
+const { prisma } = require('../../src/config/prisma.js') as typeof import('../../src/config/prisma.js')
+const { signAccessToken } = require('../../src/utils/jwt.js') as typeof import('../../src/utils/jwt.js')
+const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
+const { aiAdminRouter } = require('../../src/modules/ai/admin.routes.js') as typeof import('../../src/modules/ai/admin.routes.js')
 
 const owner = randomUUID()
 const other = randomUUID()
 const member = randomUUID()
 const adminToken = signAccessToken({ sub: owner, sid: 'owner-session' })
 const memberToken = signAccessToken({ sub: member, sid: 'member-session' })
-const workerInput = { name: 'vision', modelId: 'local/Vision', modelRevision: 'v1', maxConcurrency: 2 }
+const grant = { task: 'image.classification', modelId: 'local/Vision', modelRevision: 'v1' }
+const workerInput = { name: 'vision', grants: [grant], maxConcurrency: 2 }
 
 type Row = Record<string, any>
 const workers = new Map<string, Row>()
@@ -45,7 +46,7 @@ function addFile(over: Row = {}): Row {
 function addJob(over: Row = {}): Row {
   const row = {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
-    modelId: workerInput.modelId, modelRevision: workerInput.modelRevision, task: 'image.classification',
+    ...grant,
     status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), ...over,
   }
   jobs.set(row.id, row)
@@ -58,6 +59,8 @@ function select(row: Row, fields: Row) {
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
+    if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
+    if ((key === 'task' || key === 'id') && value.in) return value.in.includes(row[key])
     if (key === 'file') {
       const file = files.get(row.fileId)
       return file !== undefined && matches(file, value)
@@ -126,6 +129,10 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       findFirst: prisma.aiJob.findFirst,
       findMany: async ({ where, take, orderBy, select: fields }: Row) => {
         assert.equal(options.isolationLevel, 'RepeatableRead')
+        if (fields.result) {
+          assert.equal(where.task, 'image.classification')
+          return find(jobs, where).map(row => select(row, fields))
+        }
         assert.deepEqual(orderBy, [{ updatedAt: 'desc' }, { id: 'desc' }])
         return find(jobs, where).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
           .slice(0, take).map((row) => select(row, fields))
@@ -202,14 +209,15 @@ test('create returns a single enrollment secret; list and mutations are owner sc
   const { worker, enrollmentToken } = created.body
   assert.equal(worker.name, 'vision')
   assert.equal(worker.status, 'pending')
-  assert.deepEqual(Object.keys(worker).sort(), ['createdAt', 'enrollmentExpiresAt', 'id', 'lastSeenAt', 'maxConcurrency', 'modelId', 'modelRevision', 'name', 'status'])
+  assert.deepEqual(Object.keys(worker).sort(), ['createdAt', 'enrollmentExpiresAt', 'grants', 'id', 'lastSeenAt', 'maxConcurrency', 'name', 'status'])
+  assert.deepEqual(worker.grants, [grant])
   const expiry = Date.parse(worker.enrollmentExpiresAt)
   assert.ok(expiry >= start + 900_000 && expiry <= Date.now() + 900_000)
   assert.equal(workers.get(worker.id)!.enrollmentHash, createHash('sha256').update(enrollmentToken).digest('hex'))
   assert.deepEqual((await call('GET', '/workers')).body, { workers: [worker] })
   assert.equal((await call('PATCH', `/workers/${foreign.id}`, { status: 'revoked' })).status, 404)
   assert.equal((await call('PATCH', `/workers/${worker.id}`, { status: 'active' })).status, 409)
-  for (const input of [{ name: ' ' }, { name: 'x'.repeat(81) }, { modelId: '/start' }, { modelRevision: 'bad rev' }, { maxConcurrency: 9 }, { maxConcurrency: 1.5 }]) {
+  for (const input of [{ name: ' ' }, { name: 'x'.repeat(81) }, { grants: [] }, { grants: [{ ...grant, modelId: '/start' }] }, { grants: [{ ...grant, modelRevision: 'bad rev' }] }, { maxConcurrency: 9 }, { maxConcurrency: 1.5 }]) {
     assert.equal((await call('POST', '/workers', { ...workerInput, ...input })).status, 400)
   }
   const revoked = await call('PATCH', `/workers/${worker.id}`, { status: 'revoked' })
@@ -220,13 +228,13 @@ test('create returns a single enrollment secret; list and mutations are owner sc
 test('enqueue scopes workers and active images, deduplicates concurrent batches by exact profile', async () => {
   const worker = addWorker()
   const sameProfile = addWorker()
-  const caseVariant = addWorker({ modelId: 'local/vision' })
-  const revisionVariant = addWorker({ modelRevision: 'V1' })
+  const caseVariant = addWorker({ grants: [{ ...grant, modelId: 'local/vision' }] })
+  const revisionVariant = addWorker({ grants: [{ ...grant, modelRevision: 'V1' }] })
   const foreign = addWorker({ userId: other })
   const valid = addFile()
   const fileIds = [valid.id, valid.id, addFile({ userId: other }).id, addFile({ status: 'deleted' }).id,
     addFile({ mimeType: 'imagefake/png' }).id, addFile({ mimeType: 'video/mp4' }).id, randomUUID()]
-  const send = (workerId: string, ids = fileIds) => call('POST', '/jobs', { workerId, fileIds: ids })
+  const send = (workerId: string, ids = fileIds) => call('POST', '/jobs', { workerId, grant: workers.get(workerId)!.grants[0], fileIds: ids })
   assert.equal((await send(foreign.id)).status, 404)
   assert.equal((await send(worker.id, [])).status, 400)
   assert.equal((await send(worker.id, Array(101).fill(valid.id))).status, 400)
@@ -249,14 +257,14 @@ test('backfill advances by file ID despite duplicates and a removed cursor file'
   for (const id of imageIds.slice().reverse()) addFile({ id })
   addFile({ userId: other })
   addJob({ fileId: imageIds[0], status: 'completed', result: { labels: [{ label: 'keep', score: 1 }] } })
-  const first = await call('POST', '/backfill', { workerId: worker.id })
+  const first = await call('POST', '/backfill', { grant, workerId: worker.id })
   assert.equal(first.status, 202)
   assert.deepEqual(first.body, { queued: 99, nextCursor: imageIds[99] })
-  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id })).body, { queued: 0, nextCursor: imageIds[99] })
+  assert.deepEqual((await call('POST', '/backfill', { grant, workerId: worker.id })).body, { queued: 0, nextCursor: imageIds[99] })
   files.delete(first.body.nextCursor)
-  const second = await call('POST', '/backfill', { workerId: worker.id, cursor: first.body.nextCursor })
+  const second = await call('POST', '/backfill', { grant, workerId: worker.id, cursor: first.body.nextCursor })
   assert.deepEqual(second.body, { queued: 1, nextCursor: null })
-  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, cursor: imageIds[100] })).body, { queued: 0, nextCursor: null })
+  assert.deepEqual((await call('POST', '/backfill', { grant, workerId: worker.id, cursor: imageIds[100] })).body, { queued: 0, nextCursor: null })
   assert.equal([...jobs.values()].find((job) => job.fileId === imageIds[0])!.result.labels[0].label, 'keep')
 })
 
@@ -281,7 +289,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
     assert.equal((await call('POST', `/jobs/${job.id}/retry`)).status, 404)
   }
   const detail = await call('GET', `/jobs/${failed.id}`)
-  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'updatedAt'])
+  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'updatedAt'])
   const retried = await Promise.all([call('POST', `/jobs/${failed.id}/retry`), call('POST', `/jobs/${failed.id}/retry`)])
   assert.deepEqual(retried.map((response) => response.status).sort(), [200, 409])
   assert.deepEqual(retried.find((response) => response.status === 200)!.body, { queued: 1 })
@@ -289,6 +297,23 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
   assert.equal(failed.attempt, 0)
   assert.equal(failed.leaseHash, null)
   assert.equal(failed.errorCode, null)
+})
+
+test('face jobs require explicit grant and consent, including manual retry and backfill', async () => {
+  const grants = [{ ...grant, task: 'face.analysis' }]
+  const config = { ...workerInput, grants }
+  assert.equal((await call('POST', '/workers', config)).status, 400)
+  const worker = addWorker({ grants })
+  const request = { workerId: worker.id, fileIds: [addFile().id] }
+  assert.equal((await call('POST', '/jobs', request)).status, 400)
+  assert.equal((await call('POST', '/backfill', { grant: grants[0], workerId: worker.id })).status, 400)
+  assert.equal((await call('POST', '/jobs', { ...request, grant: grants[0] })).status, 400)
+  const failed = addJob({ task: 'face.analysis', status: 'failed' })
+  const retry = `/jobs/${failed.id}/retry`
+  assert.equal((await call('POST', retry)).status, 400)
+  assert.equal(failed.status, 'failed')
+  assert.equal((await call('POST', retry, { faceConsent: true })).status, 200)
+  assert.equal(failed.status, 'queued')
 })
 
 test('pause and revoke invalidate sessions and held leases without touching completion results', async () => {
@@ -324,5 +349,5 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   assert.equal(otherLease.status, 'leased')
   assert.deepEqual((await call('GET', `/jobs/${complete.id}`)).body.job.result, result)
   assert.equal((await call('POST', `/jobs/${complete.id}/retry`)).status, 409)
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, fileIds: [first.fileId] })).status, 409)
+  assert.equal((await call('POST', '/jobs', { grant, workerId: worker.id, fileIds: [first.fileId] })).status, 409)
 })

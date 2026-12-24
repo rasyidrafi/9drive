@@ -4,6 +4,7 @@ import { z } from 'zod'
 dotenv.config()
 
 const envSchema = z.object({
+  AI_ENABLED: z.string().optional().transform(value => value === 'true'),
   DATABASE_URL: z.string().min(1),
   APP_PORT: z.coerce.number().default(4000),
   FRONTEND_URL: z.string().url(),

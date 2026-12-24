@@ -5,7 +5,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiBlob, apiFetch, formatDate } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
-import { MachineLearningSettings } from '@/pages/settings-machine-learning'
+import { AdminExtension } from '@admin-extension'
 import { errorMessage, StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import {
   createSystemHealthLoader, errorRateLabel, formatHealthCount, formatUptime,
@@ -363,7 +363,7 @@ export function SettingsAdministration({ onGoogleAvailability }: { onGoogleAvail
       <div className="storage-section-head"><h2 id="settings-administration">Administration</h2><p className="storage-muted">Server settings and tools for administrators.</p></div>
       <div className="storage-panel storage-panel--rows">
         <GoogleOAuthSettings onAvailability={onGoogleAvailability} />
-        <MachineLearningSettings />
+        <AdminExtension />
         <SystemHealthSettings />
         <SystemUpdateSettings />
         <DatabaseSettings />
