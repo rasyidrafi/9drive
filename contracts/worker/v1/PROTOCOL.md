@@ -6,8 +6,8 @@ This guide is normative where the schema cannot express server-side rules (uniqu
 ## 1. What this is
 
 Pull-based external workers process image previews over HTTPS.
-An admin opts in by creating a worker and manually enqueueing their **own** files.
-Workers poll for leased jobs, fetch a private 384px preview, run a local plugin, and submit a task-specific completion (§7).
+An admin can manually enqueue their **own** files or opt in to [automatic processing of new uploads](../../../docs/core-and-ai.md#upload-processing-and-consent). Worker registration grants neither ongoing upload permission nor automatic face consent.
+Workers poll for leased jobs, fetch a private task-specific preview, run a local plugin, and submit a task-specific completion (§7).
 MySQL is the authoritative queue; Redis/BullMQ is an optional wakeup and lease maintenance service — a standalone claim always works.
 
 ```
@@ -15,7 +15,7 @@ admin ──create worker──► enrollment token (15m, shown once)
 worker ──register──────► credential (shown once)          [POST /worker/v1/register]
 worker ──session───────► access token (15m, 1 live/worker) [POST /worker/v1/session]
 worker ──claim─────────► {job: {…, leaseToken, leaseExpiresAt}} [POST /worker/v1/jobs/claim]
-worker ──input─────────► 384px WebP bytes (private)        [GET  /worker/v1/jobs/{id}/input]
+worker ──input─────────► task-specific WebP (private)     [GET  /worker/v1/jobs/{id}/input]
 worker ──complete/fail─► {status}                          [POST /worker/v1/jobs/{id}/{complete,fail,release,renew}]
 ```
 
@@ -73,7 +73,7 @@ Example worker configuration:
 {"name":"Local worker","maxConcurrency":1,"grants":[{"task":"image.embedding","modelId":"local/encoder","modelRevision":"v1"},{"task":"image.ocr","modelId":"local/reader","modelRevision":"v2"}]}
 ```
 
-Both `/jobs` and `/backfill` require exactly one explicit `grant` from the named worker. `face.analysis` is off by default: **separate** `faceConsent:true` is required when granting it and for each explicit face enqueue, backfill batch or manual retry. Disclose retention of biometric vectors and face locations before obtaining consent. Omit the flag for other grants and enqueues. Automatic lease recovery uses the original job. No upload, enrollment or claim creates jobs.
+Both `/jobs` and `/backfill` require exactly one explicit `grant` from the named worker. `face.analysis` is off by default: **separate** `faceConsent:true` is required when granting it and for each explicit face enqueue, backfill batch, reprocessing or manual retry. Disclose retention of biometric vectors and face locations before obtaining consent. Omit the flag for other grants and enqueues. Automatic lease recovery uses the original job. With ongoing permission via `/policy`, the reconciler queues eligible uploads independently of worker availability.
 
 Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 `modelId`/`modelRevision` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$` (case-sensitive).
@@ -99,13 +99,14 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | Method & path | Returns | Notes |
 |---|---|---|
 | `POST /jobs/claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
-| `GET /jobs/{id}/input` | `200 image/webp` (384px preview) | Private, `Cache-Control: private, no-store`; §6 |
+| `GET /jobs/{id}/input` | `200 image/webp` (claimed rendition) | Private, `Cache-Control: private, no-store`; §6 |
 | `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | +120s from now |
-| `POST /jobs/{id}/release` | `200 {status: queued\|failed}` | Voluntary give-back |
-| `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed}` | §7 |
+| `POST /jobs/{id}/release` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
+| `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
 | `POST /jobs/{id}/complete` `{schemaVersion:1, result}` | `200 {status:"completed"}` | §7 |
 
-`ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition:"preview-384", mimeType:"image/webp"}}`.
+`ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`.
+The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition. Upgrade OCR and face workers that accept only `preview-384` before deploying a server that advertises `preview-1536`.
 `{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Lease-Token`.
 
 ### 5.3 Worker client requirements (SDK)
@@ -119,9 +120,10 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 - **TTL 120s** from claim (`leaseExpiresAt`). Long inference must call `renew` before expiry; renewing after expiry → `409`.
 - **Atomic claim, serialized per worker.** At most one job per claim, enforcing `maxConcurrency` (1..8) **including simultaneous claims**. Expired leases are reclaimed on demand; `waitSeconds>0` long-polls for a wakeup but must also work with no Redis present.
 - **Attempt cap 3.** Each claim increments `attempt`. On expiry/release/failure the job requeues after 5s then 10s while attempts remain and the failure is retryable, becomes `failed` at the cap, and at the cap an expired lease is *not* auto-reclaimable — an admin must `POST /jobs/{id}/retry`.
+- **Revoked automation:** an existing lease may complete, but on expiry/release/failure the revoked job becomes `cancelled` instead of retrying. Revoked jobs cannot be claimed.
 - **Stale-lease safety:** renew/release/fail/complete/input with an expired, superseded, completed, or foreign lease → `409 LEASE_STALE` (input, missing or foreign jobs → `404`). Stale calls never overwrite stored results. Pause/revoke releases leases the same way.
 - **Idempotent completion:** repeating `complete` with the identical result from the same accepted lease returns `200 {status:"completed"}` again; a *different* result under that lease → `409`.
-- **Input integrity:** `input` returns only the metadata-stripped 384px WebP preview — never the original, never a URL. Lease hash/expiry, worker, owner, file-active, and ownership are re-checked before *and* after rendering; discard partial bytes on disconnect.
+- **Input integrity:** `input` returns only a metadata-stripped WebP up to 2 MiB for the claimed rendition — never the original, never a URL. The still source is read in memory (up to 16 MiB and 40 megapixels); rendering is concurrency- and time-bounded. Lease, current session, exact grant, worker/owner, and active file version are checked before and after rendering; discard partial bytes on disconnect.
 - **Session vs lease clocks are independent:** a 15m session may span several 120s leases; a lease does not outlive a paused/revoked/superseded session.
 
 ## 7. Results & failures

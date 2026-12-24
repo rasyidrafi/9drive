@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
+import { ScanFace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiFetch, formatDate } from '@/lib/api'
 import {
   createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions,
-  taskNames, type DraftGrant, type Grant, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
+  taskNames, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
+  isPolicyDirty, policyDraft, validatePolicyDraft,
+  type AiPolicy, type DraftGrant, type Grant, type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft,
 } from './machine-learning'
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 
@@ -14,9 +17,121 @@ const api = createMachineLearningApi(apiFetch)
 const emptyGrant: DraftGrant = { task: '', modelId: '', modelRevision: '' }
 const emptyWorker: WorkerDraft = { name: '', grants: [emptyGrant], maxConcurrency: '1' }
 const describe = (grant: Grant) => `${taskNames[grant.task]} · ${grant.modelId} @ ${grant.modelRevision}`
-const faceDisclosure = 'Face locations and biometric vectors are stored privately until the image is permanently deleted.'
 const statusLabels = { pending: 'Pending enrollment', active: 'Active', paused: 'Paused', revoked: 'Revoked' }
 const actionLabels = { paused: 'Pause worker', active: 'Activate worker', revoked: 'Revoke worker' }
+const jobActionLabels = { retry: 'Retry job', cancel: 'Cancel job', reprocess: 'Reprocess job', deleteResult: 'Delete result' } as const
+type JobActionKey = keyof typeof jobActionLabels
+
+/** Shared lifecycle buttons for queued/completed/terminal jobs; reprocess and face consent are explicit. */
+function JobActionButtons({ job, disabled, busy, onAction }: {
+  job: ImageJob
+  disabled: boolean
+  busy: boolean
+  onAction: (job: ImageJob, action: JobActionKey) => void
+}) {
+  const actions = jobActions(job.status)
+  if (!actions.length) return null
+  return <div className="storage-actions">
+    {actions.map((action) => <Button key={action} type="button" size="sm" variant={action === 'deleteResult' ? 'danger' : 'outline'}
+      aria-label={`${jobActionLabels[action]}: ${taskNames[job.task]} job`} disabled={disabled || busy}
+      onClick={() => onAction(job, action)}>{busy ? 'Working…' : jobActionLabels[action]}</Button>)}
+  </div>
+}
+
+/** Automatic processing policy (Phase 2 B). All six tasks may stay blank and disabled. */
+function AutomaticPolicyPanel({ snapshot, onSaved }: { snapshot: ReturnType<typeof useSnapshot<AiPolicy>>; onSaved: () => void }) {
+  const { data, loading, failed, reload } = snapshot
+  const [draft, setDraft] = useState<AiPolicy | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const dirty = Boolean(data && draft && isPolicyDirty(draft, data))
+  const disabled = Boolean(saving || loading || failed || !data)
+  const faceEnabled = draft?.tasks.some((row) => row.task === 'face.analysis' && row.enabled) ?? false
+  const enabledCount = draft?.tasks.filter((row) => row.enabled && (row.task !== 'face.analysis' || draft.faceConsent)).length ?? 0
+
+  useEffect(() => {
+    if (data && !draft) setDraft(policyDraft(data))
+  }, [data, draft])
+
+  function updateTask(task: AiPolicy['tasks'][number]['task'], fields: Partial<AiPolicy['tasks'][number]>) {
+    setFeedback(null)
+    setDraft((previous) => previous ? { ...previous, tasks: previous.tasks.map((row) => row.task === task ? { ...row, ...fields } : row) } : previous)
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    if (!draft || saving || failed || !data) return
+    // Invalid unsaved model edits must not prevent withdrawal of consent.
+    const result = validatePolicyDraft(draft.consent ? draft : { ...data, consent: false, faceConsent: false })
+    if (typeof result === 'string') { setFeedback({ text: result, error: true }); return }
+    setSaving(true)
+    setFeedback(null)
+    try {
+      const saved = await api.savePolicy(result)
+      snapshot.setData(saved)
+      setDraft(policyDraft(saved))
+      setFeedback({ text: 'Automatic processing saved. Disabled tasks no longer run on queued automatic jobs.' })
+      onSaved()
+    } catch {
+      setFeedback({ text: 'Could not confirm the change. Reload to verify your saved settings.', error: true })
+    } finally { setSaving(false) }
+  }
+
+  function resetDraft() {
+    if (saving || !data) return
+    setDraft(policyDraft(data))
+    setFeedback(null)
+  }
+
+  return <div className="storage-stack" aria-labelledby="ml-policy-title">
+    <div>
+      <h4 id="ml-policy-title" className="font-semibold">Automatic processing for new uploads</h4>
+      <p className="storage-meta">Images are available immediately. Model changes apply to future uploads only. Disabling a task cancels its queued automatic jobs. Work already claimed may finish. Manual jobs and saved results are kept.</p>
+    </div>
+    {loading && !data && <p className="storage-meta" role="status">Loading automatic processing settings…</p>}
+    {failed && <div className="storage-row"><StorageNotice feedback={{ text: data ? 'Could not refresh automatic processing. Showing the last known settings — saving is paused until a refresh succeeds.' : 'Could not load automatic processing settings.', error: true }} /><Button type="button" variant="outline" size="sm" disabled={loading} onClick={reload}>{loading ? 'Retrying…' : 'Retry'}</Button></div>}
+    <StorageNotice feedback={feedback} />
+    {draft && <form className="storage-stack" autoComplete="off" onSubmit={save}>
+      <fieldset className="storage-stack" disabled={disabled}>
+        <label className="storage-check items-start">
+          <input type="checkbox" checked={draft.consent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, consent: event.target.checked, faceConsent: event.target.checked ? draft.faceConsent : false }) }} />
+          <span>I allow automatic image processing for new uploads. Jobs wait for a worker with the matching task, model and revision. Face analysis requires separate consent.</span>
+        </label>
+        {draft.consent && <>
+          <label className="storage-check items-start">
+            <input type="checkbox" checked={draft.faceConsent} disabled={!faceEnabled} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
+            <span>I consent to automatic face analysis for new uploads. {faceDisclosure}{!faceEnabled ? ' Enable Face analysis below to use this.' : ''}</span>
+          </label>
+          <p className="storage-meta" role="status">{enabledCount ? `${enabledCount} ${enabledCount === 1 ? 'task' : 'tasks'} enabled. New uploads will be queued for those tasks.` : 'No tasks enabled. New uploads will not create automatic jobs.'}</p>
+          <ul className="divide-y divide-line border-y border-line">
+            {draft.tasks.map((row) => {
+              const face = row.task === 'face.analysis'
+              return <li key={row.task} className="storage-stack py-3">
+                <div className="storage-row gap-y-2">
+                  <label className="storage-check items-start">
+                    <input type="checkbox" checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
+                    <span className="font-semibold">{face ? <><ScanFace size={15} aria-hidden="true" className="mr-1 inline" />{taskNames[row.task]}</> : taskNames[row.task]}</span>
+                  </label>
+                  <span className="storage-meta">{!row.enabled ? 'Off' : face && !draft.faceConsent ? 'Awaiting consent' : 'Will queue for new uploads'}</span>
+                </div>
+                <div className="storage-columns">
+                  <label className="storage-field">Default model ID<Input maxLength={96} autoCapitalize="off" spellCheck={false} placeholder={row.enabled ? 'Required when enabled' : 'Leave blank if off'} value={row.modelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
+                  <label className="storage-field">Default model revision<Input maxLength={96} autoCapitalize="off" spellCheck={false} placeholder={row.enabled ? 'Required when enabled' : 'Leave blank if off'} value={row.modelRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
+                </div>
+                {face && row.enabled && !draft.faceConsent && <p className="storage-meta">Face analysis above also needs the separate face consent.</p>}
+              </li>
+            })}
+          </ul>
+        </>}
+        {!draft.consent && <p className="storage-meta">Saving with automatic processing off cancels queued automatic jobs and stops new ones.</p>}
+      </fieldset>
+      <div className="storage-actions storage-actions--end">
+        <Button type="button" variant="outline" disabled={disabled || !dirty} onClick={resetDraft}>Reset changes</Button>
+        <Button type="submit" disabled={disabled || !dirty}>{saving ? 'Saving…' : 'Save automatic processing'}</Button>
+      </div>
+    </form>}
+  </div>
+}
 
 function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>) {
   const [data, setData] = useState<T | null>(null)
@@ -214,7 +329,7 @@ function TryImage({ target, onClose, onFinished }: { target: Target; onClose: ()
     } finally { setSaving(false) }
   }
   return <Dialog open title="Try one image" className="storage-dialog" onClose={() => { if (!saving) onClose() }}
-    description={`Workers matching ${describe(target.grant)} can receive the selected image’s 384 px preview.`}>
+    description={`Workers matching ${describe(target.grant)} can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`}>
     <div className="storage-stack">
       {loading ? <p role="status">Loading recent images…</p> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
         ? <p>No images available.</p> : <label className="storage-field">Recent Gallery image
@@ -276,7 +391,7 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
   return <div className="storage-stack" aria-labelledby="ml-backfill-title">
     <div>
       <h4 id="ml-backfill-title" className="font-semibold">Queue image tasks</h4>
-      <p className="storage-meta" id="ml-backfill-scope">Only active images you own are eligible. All your workers matching the task, model and revision can receive private 384 px WebP previews. Results are stored until permanent image deletion. No originals or videos are sent.</p>
+      <p className="storage-meta" id="ml-backfill-scope">Only active images you own are eligible. Matching workers can receive private WebP previews up to 1536 px for OCR and faces or 384 px for other tasks. No originals or videos are sent.</p>
     </div>
     {!choices.length && !progress.target ? <p className="storage-meta">Enroll or activate a worker before queueing images.</p> : <>
       <label className="storage-field">Worker profile
@@ -316,52 +431,73 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished }: {
   </div>
 }
 
-const jobLabels = { queued: 'Queued', leased: 'In progress', completed: 'Completed', failed: 'Failed' } as const
-const jobStatuses = ['queued', 'leased', 'completed', 'failed'] as const
-const workerErrors = new Map([
-  ['UNSUPPORTED', 'The worker does not support this image.'],
-  ['INVALID_INPUT', 'The worker could not read the image preview.'],
-  ['TEMPORARY', 'A temporary processing error occurred.'],
-  ['INFERENCE_FAILED', 'The worker could not process the preview.'],
-  ['LEASE_EXPIRED', 'The worker did not finish the job in time.'],
-  ['WORKER_PAUSED', 'The worker was paused before the job could finish.'],
-  ['WORKER_REVOKED', 'The worker was revoked before the job could finish.'],
-])
+const jobLabels = jobStatusLabels
+const jobStatuses = ['queued', 'leased', 'completed', 'failed', 'cancelled', 'deleted'] as const
 
 function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<ImageJobs>> }) {
   const { data, loading, failed, reload } = snapshot
-  const [retrying, setRetrying] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [pending, setPending] = useState<{ job: ImageJobs['jobs'][number]; action: JobActionKey } | null>(null)
+  const [confirmConsent, setConfirmConsent] = useState(false)
+  const [faceConfirm, setFaceConfirm] = useState(false)
 
-  async function retry(id: string) {
-    const job = data?.jobs.find(job => job.id === id && job.status === 'failed')
-    if (retrying || !job) return
-    const face = job.task === 'face.analysis'
-    if (face && !window.confirm(`Allow face analysis on this private image preview again? ${faceDisclosure}`)) return
-    setRetrying(id)
+  function openAction(job: ImageJobs['jobs'][number], action: JobActionKey) {
+    if (busyId) return
+    setFeedback(null)
+    setConfirmConsent(false)
+    setFaceConfirm(false)
+    setPending({ job, action })
+  }
+
+  function closeAction() {
+    if (busyId) return
+    setPending(null)
+    setConfirmConsent(false)
+    setFaceConfirm(false)
+  }
+
+  async function runPending() {
+    if (!pending || busyId) return
+    const { job, action } = pending
+    if (action === 'reprocess' && !confirmConsent) return
+    if (action === 'reprocess' && job.task === 'face.analysis' && !faceConfirm) return
+    setBusyId(job.id)
     setFeedback(null)
     try {
-      await api.retry(id, face || undefined)
-      setFeedback({ text: 'Image job queued for retry.' })
+      if (action === 'retry') {
+        await api.retry(job.id, job.task === 'face.analysis' ? true : undefined)
+        setFeedback({ text: 'Image job queued for retry.' })
+      } else if (action === 'cancel') {
+        await api.cancelJob(job.id)
+        setFeedback({ text: 'Queued job cancelled. It will not be processed.' })
+      } else if (action === 'reprocess') {
+        await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined })
+        setFeedback({ text: 'Job queued for reprocessing with its original model and revision.' })
+      } else {
+        await api.deleteResult(job.id)
+        setFeedback({ text: 'AI result deleted. The image itself was kept.' })
+      }
+      setPending(null)
+      setConfirmConsent(false)
+      setFaceConfirm(false)
       reload()
     } catch {
-      setFeedback({ text: 'Could not retry this job. Refresh the jobs list to check its current status.', error: true })
-    } finally {
-      setRetrying(null)
-    }
+      setFeedback({ text: 'That action could not be completed. Refresh the jobs list to check the current status before trying again.', error: true })
+    } finally { setBusyId(null) }
   }
 
   return <div className="storage-stack">
     <div className="storage-row">
-      <div className="storage-min"><h4 className="font-semibold">Image jobs</h4><p className="storage-meta">Retry uses the original task, model and revision. All results are stored privately until permanent image deletion. Only classification labels are shown.</p></div>
+      <div className="storage-min"><h4 className="font-semibold">Image jobs</h4><p className="storage-meta">Reprocessing clears the previous result and uses the original task, model and revision. Deleting a result keeps the image. Only classification labels are shown.</p></div>
       <Button type="button" size="sm" variant="outline" disabled={loading} onClick={reload}>{loading ? 'Loading jobs…' : 'Refresh jobs'}</Button>
     </div>
     {loading && !data && <p className="storage-meta" role="status">Loading image jobs…</p>}
     {failed && <StorageNotice feedback={{ text: data ? 'Could not refresh image jobs. Showing the last results.' : 'Could not load image jobs.', error: true }} />}
     <StorageNotice feedback={feedback} />
     {data && <div className="storage-stack" aria-busy={loading}>
-      <dl className="storage-inset grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="Image job counts">
-        {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{data.counts[status].toLocaleString()}</dd></div>)}
+      <dl className="storage-inset grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
+        {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
       </dl>
       {data.jobs.length ? <div>
         <h5 className="font-semibold">Latest jobs</h5>
@@ -373,9 +509,11 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
                 <p className="font-semibold">{taskNames[job.task]} · {jobLabels[job.status]} <span className="storage-meta font-normal">· Image {job.fileId}</span></p>
                 <p className="storage-meta">Model {job.modelId} · Revision {job.modelRevision} · Attempts: {job.attempt} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></p>
               </div>
-              {job.status === 'failed' && <Button type="button" variant="outline" size="sm" disabled={Boolean(retrying) || loading || failed} aria-label={`Retry job for image ${job.fileId}`} onClick={() => void retry(job.id)}>{retrying === job.id ? 'Retrying…' : 'Retry job'}</Button>}
+              <JobActionButtons job={job} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
             </div>
-            {job.status === 'failed' && <p className="storage-meta">{workerErrors.get(job.errorCode ?? '') ?? 'Image processing did not complete.'}</p>}
+            {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
+            {job.status === 'cancelled' && <p className="storage-meta">This job was cancelled before processing. Reprocess to queue it again.</p>}
+            {job.status === 'deleted' && <p className="storage-meta">The AI result for this job was deleted. The image was kept.</p>}
             {job.task === 'image.classification' && job.status === 'completed' && (job.result?.labels?.length ? <details className="storage-meta">
               <summary className="cursor-pointer font-semibold text-ink">View labels ({job.result.labels.length})</summary>
               <ul className="mt-1 list-disc pl-5">
@@ -386,12 +524,37 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
         </ul>
       </div> : <p className="storage-meta">No image jobs yet.</p>}
     </div>}
+    {pending && <Dialog open title={`${jobActionLabels[pending.action]}?`} className="storage-dialog" onClose={closeAction}
+      description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : 'This finished job will be queued again with the same task, model and revision.'}>
+      <div className="storage-stack">
+        <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{taskNames[pending.job.task]} · {pending.job.modelId} @ {pending.job.modelRevision}</p>
+        {pending.action === 'reprocess' && <>
+          <label className="storage-check items-start">
+            <input type="checkbox" checked={confirmConsent} disabled={Boolean(busyId)} onChange={(event) => setConfirmConsent(event.target.checked)} />
+            <span>I explicitly want to reprocess this job. Its previous result will be replaced when the new run completes.</span>
+          </label>
+          {pending.job.task === 'face.analysis' && <label className="storage-check items-start">
+            <input type="checkbox" checked={faceConfirm} disabled={Boolean(busyId) || !confirmConsent} onChange={(event) => setFaceConfirm(event.target.checked)} />
+            <span>I consent to face analysis for this reprocessing. {faceDisclosure}</span>
+          </label>}
+        </>}
+        {pending.action === 'retry' && pending.job.task === 'face.analysis' && <label className="storage-check items-start">
+            <input type="checkbox" checked={faceConfirm} disabled={Boolean(busyId)} onChange={(event) => setFaceConfirm(event.target.checked)} />
+            <span>I allow face analysis on this private image preview again. {faceDisclosure}</span>
+          </label>}
+        <div className="storage-actions storage-actions--end">
+          <Button type="button" variant="outline" disabled={Boolean(busyId)} onClick={closeAction}>Cancel</Button>
+          <Button type="button" variant={pending.action === 'deleteResult' ? 'danger' : 'default'} disabled={Boolean(busyId) || (pending.action === 'reprocess' && (!confirmConsent || (pending.job.task === 'face.analysis' && !faceConfirm))) || (pending.action === 'retry' && pending.job.task === 'face.analysis' && !faceConfirm)} onClick={() => void runPending()}>{busyId ? 'Working…' : jobActionLabels[pending.action]}</Button>
+        </div>
+      </div>
+    </Dialog>}
   </div>
 }
 
 export function AdminExtension() {
   const workers = useSnapshot(api.workers)
   const jobs = useSnapshot(api.jobs)
+  const policy = useSnapshot(api.policy)
   const [runner] = useState(() => createBackfillRunner(api.backfill))
   const [register, setRegister] = useState(false)
   const [revoke, setRevoke] = useState<ImageWorker | null>(null)
@@ -425,7 +588,8 @@ export function AdminExtension() {
   }
 
   return <section id="machine-learning" className="storage-stack" aria-labelledby="ml-title">
-    <div><h3 id="ml-title">Machine learning</h3><p className="storage-meta">Optional image processing using workers you run. Registering a worker does not enable automatic indexing. Images are queued only when you ask.</p></div>
+    <div><h3 id="ml-title">Machine learning</h3><p className="storage-meta">Optional image processing using workers you run. Registering a worker does not enable automatic indexing. Images are queued only when you ask or when the automatic policy below allows it for future uploads.</p></div>
+    <AutomaticPolicyPanel snapshot={policy} onSaved={jobs.reload} />
     <div className="storage-stack">
       <div className="storage-row">
         <div className="storage-min"><h4 className="font-semibold">My workers</h4><p className="storage-meta">Workers are private to your account. Only register workers you control and trust.</p></div>

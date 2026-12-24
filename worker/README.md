@@ -17,7 +17,7 @@ export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v1
 export NINE_DRIVE_CREDENTIAL_FILE="$HOME/.config/9drive-worker/credential.json"
 ```
 
-Refresh workers after enrollment. Select a worker and one grant before **Try one image** or **Queue my library**. Any of your active workers matching that triple may receive the preview. The server stores all validated outputs privately in MySQL until permanent file deletion; Trash and revocation do not erase results. Only classification labels are visible to the owner-admin. `face.analysis` requires separate consent at setup, enqueue, each backfill batch and manual retry for face locations and biometric vectors. See [all six result formats](../contracts/worker/v1/PROTOCOL.md#7-results--failures).
+Refresh workers after enrollment. Select a worker and one grant before **Try one image** or **Queue my library**. Any of your active workers matching that triple may receive the preview. [Automatic processing](../docs/core-and-ai.md#upload-processing-and-consent) requires a separate opt-in for new uploads. The server stores validated outputs privately in MySQL until result deletion, reprocessing or permanent file deletion; Trash and revocation do not erase results. Only classification labels are visible to the owner-admin. `face.analysis` requires separate consent for face locations and biometric vectors. See [all six result formats](../contracts/worker/v1/PROTOCOL.md#7-results--failures) and the [optional CPU model example](examples/real_models/README.md).
 
 Pipe the one-time token from your secret manager into `python -m nine_drive_worker register`, or use this Bash prompt. Do not put it on the command line, in shell history, or in logs. Disable shell tracing first.
 
@@ -46,7 +46,7 @@ For isolated container integration tests only, set `NINE_DRIVE_WORKER_URL=http:/
 
 ## Plugin contract
 
-Provide a trusted synchronous Python `module:function` on `PYTHONPATH`. See [`examples/local_tasks.py`](examples/local_tasks.py) for an adapter to a local model. The function receives `preview: bytes` (a `preview-384` WebP) and an immutable `nine_drive_worker.Job` (`id`, `task`, `schema_version`, `model_id`, `model_revision`, `attempt`, `rendition`, `mime_type`). It receives no credentials or lease tokens as arguments. Dispatch on `(job.task, job.model_id, job.model_revision)` and return the inner JSON result, e.g. for `image.classification`:
+Provide a trusted synchronous Python `module:function` on `PYTHONPATH`. See [`examples/local_tasks.py`](examples/local_tasks.py) for an adapter to a local model. The function receives `preview: bytes` (a WebP up to 2 MiB) and an immutable `nine_drive_worker.Job` (`id`, `task`, `schema_version`, `model_id`, `model_revision`, `attempt`, `rendition`, `mime_type`). The server supplies `preview-1536` for OCR and face analysis, and `preview-384` for other tasks. The number is the maximum longer edge, not the actual size; inputs are never upscaled. Read `job.rendition` rather than assuming a size, and upgrade workers that only support `preview-384` before enabling the higher rendition. The plugin receives no credentials or lease tokens. Dispatch on `(job.task, job.model_id, job.model_revision)` and return the inner JSON result, e.g. for `image.classification`:
 
 ```python
 {"labels": [{"label": "tree", "score": 0.94}]}

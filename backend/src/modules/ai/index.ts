@@ -1,5 +1,6 @@
 import express from 'express'
 import { aiAdminRouter } from './admin.routes.js'
+import { automationRouter } from './automation.js'
 import { workerAuthRouter } from './worker-auth.js'
 import { inputRouter } from './input.routes.js'
 import { jobRouter } from './job.routes.js'
@@ -15,5 +16,5 @@ export function mount(app: express.Express) {
   app.post('/worker/v1/jobs/:id/complete', express.json({ limit: '256kb', inflate: false }))
   app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
   app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
-  app.use('/system/ai', aiAdminRouter)
+  app.use('/system/ai', automationRouter, aiAdminRouter)
 }

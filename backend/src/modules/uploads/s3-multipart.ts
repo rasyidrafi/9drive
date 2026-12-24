@@ -7,6 +7,7 @@ import type { Request } from 'express'
 import { randomUUID } from 'node:crypto'
 import { finished } from 'node:stream/promises'
 import { prisma } from '../../config/prisma.js'
+import { uploadPublication } from './publication.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
@@ -226,6 +227,7 @@ async function publish(session: UploadSession, config: Config, key: string) {
     if (!changed.count) throw busyError()
     const folder = session.folderId ? await tx.folder.findFirst({ where: { id: session.folderId, userId: session.userId, deletedAt: null }, select: { id: true } }) : null
     return tx.file.create({ data: {
+      ...await uploadPublication(tx),
       id: session.id, userId: session.userId, connectedAccountId: config.connectedAccountId,
       folderId: folder?.id ?? null, provider: 's3', providerFileId: key,
       name: session.fileName, mimeType: session.mimeType, sizeBytes: session.sizeBytes,

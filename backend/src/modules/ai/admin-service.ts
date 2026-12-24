@@ -20,6 +20,10 @@ const jobSelect = {
 } satisfies Prisma.AiJobSelect
 
 const clearedLease = { workerId: null, leaseHash: null, leaseExpiresAt: null }
+const clearedResult = { ...clearedLease, errorCode: null, completedAt: null, result: Prisma.DbNull }
+const manualJob = { automatic: false, automaticRevoked: false }
+const terminalStatuses = ['completed', 'failed', 'cancelled', 'deleted']
+const newestJobFirst = [{ updatedAt: 'desc' }, { id: 'desc' }] satisfies Prisma.AiJobOrderByWithRelationInput[]
 
 type WorkerStatus = 'active' | 'paused' | 'revoked'
 
@@ -118,13 +122,18 @@ export async function setWorkerStatus(userId: string, id: string, status: Worker
     if (status === 'active') return { worker, released: 0 }
 
     const leased = { userId, workerId: worker.id, status: 'leased' }
+    const retryableLease = { ...leased, automaticRevoked: false }
     const { count: released } = await tx.aiJob.updateMany({
-      where: { ...leased, attempt: { lt: MAX_ATTEMPTS } },
+      where: { ...retryableLease, attempt: { lt: MAX_ATTEMPTS } },
       data: { ...clearedLease, status: 'queued', availableAt: new Date(), errorCode: null },
     })
     await tx.aiJob.updateMany({
-      where: { ...leased, attempt: { gte: MAX_ATTEMPTS } },
+      where: { ...retryableLease, attempt: { gte: MAX_ATTEMPTS } },
       data: { ...clearedLease, status: 'failed', errorCode: status === 'paused' ? 'WORKER_PAUSED' : 'WORKER_REVOKED' },
+    })
+    await tx.aiJob.updateMany({
+      where: { ...leased, automaticRevoked: true },
+      data: { ...clearedResult, status: 'cancelled' },
     })
     return { worker, released }
   })
@@ -159,6 +168,13 @@ async function enqueueWithWorker(
       data: files.map(({ id: fileId }) => ({ userId, fileId, ...grant })),
       skipDuplicates: true,
     }) : { count: 0 }
+    if (files.length) await tx.aiJob.updateMany({
+      where: {
+        userId, fileId: { in: files.map(file => file.id) }, ...grant, status: 'queued',
+        OR: [{ automatic: true }, { automaticRevoked: true }],
+      },
+      data: manualJob,
+    })
     return { queued, nextCursor: rows.length > batchSize ? files[files.length - 1].id : null }
   })
   wakeQueue(result.queued)
@@ -192,12 +208,12 @@ export function listJobs(userId: string, workerId?: string) {
       // The profile columns and deduplication key use a case-sensitive collation.
       where.OR = grantsSchema.parse(worker.grants)
     }
-    const counts = { queued: 0, leased: 0, completed: 0, failed: 0 }
+    const counts = { queued: 0, leased: 0, completed: 0, failed: 0, cancelled: 0, deleted: 0 }
     const byStatus = await tx.aiJob.groupBy({ by: ['status'], where, _count: { _all: true } })
     for (const { status, _count } of byStatus) {
-      if (status === 'queued' || status === 'leased' || status === 'completed' || status === 'failed') counts[status] = _count._all
+      if (Object.hasOwn(counts, status)) counts[status as keyof typeof counts] = _count._all
     }
-    const jobs = await tx.aiJob.findMany({ where, select: jobSelect, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: 50 })
+    const jobs = await tx.aiJob.findMany({ where, select: jobSelect, orderBy: newestJobFirst, take: 50 })
     return { counts, jobs: await publicJobs(tx, userId, jobs) }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
@@ -211,26 +227,80 @@ export async function getJob(userId: string, id: string) {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
-export async function retryJob(userId: string, id: string, faceConsent = false) {
+export function listFileTasks(userId: string, fileId: string) {
+  return prisma.$transaction(async (tx) => {
+    const file = await tx.file.findFirst({
+      where: { id: fileId, userId, status: 'active', mimeType: { startsWith: 'image/' } }, select: { id: true },
+    })
+    if (!file) throw new HttpError(404, 'FILE_NOT_FOUND', 'Image not found.')
+
+    // Per-image monitoring needs only metadata. Do not select any result JSON.
+    const rows = await tx.aiJob.findMany({
+      where: { ...ownedJobs(userId), fileId: file.id }, select: jobSelect, orderBy: newestJobFirst,
+    })
+    return { tasks: tasks.map(task => {
+      const jobs = rows.filter(job => job.task === task)
+      return { task, status: jobs[0]?.status ?? 'not_started', jobs }
+    }) }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+async function queueAgain(userId: string, id: string, faceConsent: boolean, reprocess: boolean) {
   const where = { ...ownedJobs(userId), id }
-  const conflict = () => new HttpError(409, 'AI_JOB_NOT_FAILED', 'Only failed jobs can be retried.')
+  const conflict = () => reprocess
+    ? new HttpError(409, 'AI_JOB_NOT_TERMINAL', 'Only terminal jobs can be reprocessed.')
+    : new HttpError(409, 'AI_JOB_NOT_FAILED', 'Only failed jobs can be retried.')
   await writeTransaction(async (tx) => {
-    const job = await tx.aiJob.findFirst({ where, select: { fileId: true, status: true, task: true } })
+    const job = await tx.aiJob.findFirst({ where, select: { fileId: true, status: true, task: true, updatedAt: true } })
     if (!job) throw jobNotFound()
     if (job.task === 'face.analysis' && !faceConsent) throw new HttpError(400, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
-    if (job.status !== 'failed') throw conflict()
+    if (reprocess ? !terminalStatuses.includes(job.status) : job.status !== 'failed') throw conflict()
     const files = await lockImageFiles(tx, userId, Prisma.sql`AND id = ${job.fileId}`, 1)
     if (files.length === 0) throw jobNotFound()
 
     const { count } = await tx.aiJob.updateMany({
-      where: { ...where, status: 'failed' },
-      data: {
-        ...clearedLease, status: 'queued', attempt: 0, availableAt: new Date(),
-        errorCode: null, completedAt: null, result: Prisma.DbNull,
-      },
+      where: { ...where, status: job.status, updatedAt: job.updatedAt },
+      data: { ...clearedResult, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
     })
     if (count !== 1) throw conflict()
   })
   wakeQueue(1)
   return { queued: 1 }
+}
+
+export function retryJob(userId: string, id: string, faceConsent = false) {
+  return queueAgain(userId, id, faceConsent, false)
+}
+
+export function reprocessJob(userId: string, id: string, faceConsent = false) {
+  return queueAgain(userId, id, faceConsent, true)
+}
+
+async function tombstoneJob(userId: string, id: string, status: 'cancelled' | 'deleted') {
+  const where = { ...ownedJobs(userId), id }
+  const expected = status === 'cancelled' ? 'queued' : 'completed'
+  const conflict = () => status === 'cancelled'
+    ? new HttpError(409, 'AI_JOB_NOT_QUEUED', 'Only queued jobs can be cancelled.')
+    : new HttpError(409, 'AI_JOB_NOT_COMPLETED', 'Only completed job results can be deleted.')
+  await writeTransaction(async (tx) => {
+    const job = await tx.aiJob.findFirst({ where, select: { status: true, updatedAt: true } })
+    if (!job) throw jobNotFound()
+    if (job.status !== expected) throw conflict()
+
+    // Keep the unique file/task/model/revision row so scheduling cannot recreate it.
+    const { count } = await tx.aiJob.updateMany({
+      where: { ...where, status: expected, updatedAt: job.updatedAt },
+      data: { ...clearedResult, status },
+    })
+    if (count !== 1) throw conflict()
+  })
+  return { status }
+}
+
+export function cancelJob(userId: string, id: string) {
+  return tombstoneJob(userId, id, 'cancelled')
+}
+
+export function deleteJobResult(userId: string, id: string) {
+  return tombstoneJob(userId, id, 'deleted')
 }

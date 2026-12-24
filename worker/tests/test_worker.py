@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nine_drive_worker import Job, PluginError
-from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, WorkerError, parse_grants
+from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
 from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
 
@@ -61,10 +61,10 @@ class MockApi(BaseHTTPRequestHandler):
             self.reply(200, {"status": "active"})
         elif path == "/jobs/claim":
             self.reply(200, {"job": {
-                "id": JOB, "task": "image.classification", "schemaVersion": 1,
+                "id": JOB, "task": self.server.task, "schemaVersion": 1,
                 "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
                 "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
-                "input": {"type": "image", "rendition": "preview-384", "mimeType": "image/webp",
+                "input": {"type": "image", "rendition": self.server.rendition, "mimeType": "image/webp",
                           "url": "http://not-a-worker.invalid"},
             }})
         elif path == f"/jobs/{JOB}/input":
@@ -74,6 +74,8 @@ class MockApi(BaseHTTPRequestHandler):
                 self.reply(200, WEBP)
         elif path == f"/jobs/{JOB}/complete":
             self.reply(200, {"status": "completed"})
+        elif path in (f"/jobs/{JOB}/release", f"/jobs/{JOB}/fail"):
+            self.reply(200, {"status": "cancelled"})
         else:
             self.reply(404, {"error": "unexpected request"})
 
@@ -84,6 +86,8 @@ class WorkerTests(unittest.TestCase):
         self.server.calls = []
         self.server.sessions = 0
         self.server.redirect = False
+        self.server.task = "image.classification"
+        self.server.rendition = "preview-384"
         loop = Thread(target=self.server.serve_forever, daemon=True)
         loop.start()
         self.addCleanup(self.server.server_close)
@@ -130,6 +134,28 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("one-time-token", result.stdout + result.stderr)
         self.assertEqual([call[0] for call in self.server.calls], ["/register"])
         self.assertFalse(self.path.exists())
+
+    def test_task_preview_rendition_is_passed_to_the_plugin(self):
+        self.server.task = "image.ocr"
+        client = Client(Config(self.url, (Grant("image.ocr", "test-model", "V1"),)),
+                        Credential(WORKER, "test-credential"))
+        # Accept both a legacy server's rendition and the newer high-detail one.
+        for rendition in ("preview-384", "preview-1536"):
+            self.server.rendition = rendition
+            lease = client.claim(0)
+            plugin = Mock(return_value={"text": "synthetic OCR"})
+            self.assertEqual(process_job(client, lease, plugin), "job completed")
+            plugin.assert_called_once_with(WEBP, lease.job)
+            self.assertEqual(lease.job.rendition, rendition)
+        self.server.rendition = "original"
+        with self.assertRaises(ProtocolError):
+            client.claim(0)
+
+    def test_accepts_cancelled_release_and_failure(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        lease = client.claim(0)
+        client.release(lease)
+        client.fail(lease, "TEMPORARY", True)
 
     def test_credential_binding_and_exclusive_use(self):
         enroll(Client(self.config), self.path, "one-time-token")

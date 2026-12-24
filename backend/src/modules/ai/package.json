@@ -2,6 +2,7 @@
   "name": "nine-drive-ai",
   "private": true,
   "dependencies": {
-    "bullmq": "5.81.6"
+    "bullmq": "5.81.6",
+    "ioredis": "5.11.1"
   }
 }

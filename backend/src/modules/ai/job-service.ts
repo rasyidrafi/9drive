@@ -1,6 +1,7 @@
 import { Prisma, type AiWorker } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
+import { inputRendition } from './input-rendition.js'
 import { grantsSchema, permits, type Completion } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
@@ -81,30 +82,30 @@ function exactProfile(worker: AiWorker) {
   return Prisma.sql`j.user_id = ${worker.userId} AND (${Prisma.join(profiles, ' OR ')})`
 }
 
-function retryData(attempt: number, at: Date, errorCode: string | null, retryable: boolean) {
-  const status = retryable && attempt < MAX_ATTEMPTS ? 'queued' : 'failed'
+function retryData(job: { attempt: number; automaticRevoked: boolean }, at: Date, errorCode: string | null, retryable: boolean) {
+  const status = job.automaticRevoked ? 'cancelled' : retryable && job.attempt < MAX_ATTEMPTS ? 'queued' : 'failed'
   return {
     status,
-    availableAt: status === 'queued' ? plusMs(at, 5_000 * 2 ** Math.max(0, attempt - 1)) : at,
+    availableAt: status === 'queued' ? plusMs(at, 5_000 * 2 ** Math.max(0, job.attempt - 1)) : at,
     workerId: null,
     leaseHash: null,
     leaseExpiresAt: null,
-    errorCode,
+    errorCode: status === 'cancelled' ? null : errorCode,
   } as const
 }
 
 async function recoverExpired(tx: Tx, now: Date, worker?: AiWorker) {
   // Do not filter by file status or attempt: even deleted inputs and exhausted
   // leases must be cleared. SKIP LOCKED lets other workers recover independently.
-  const expired = await tx.$queryRaw<(IdRow & { attempt: number; leaseExpiresAt: Date })[]>(Prisma.sql`
-    SELECT j.id, j.attempt, j.lease_expires_at AS leaseExpiresAt
+  const expired = await tx.$queryRaw<(IdRow & { attempt: number; leaseExpiresAt: Date; automaticRevoked: boolean })[]>(Prisma.sql`
+    SELECT j.id, j.attempt, j.lease_expires_at AS leaseExpiresAt, j.automatic_revoked AS automaticRevoked
     FROM ai_jobs j
     WHERE j.status = 'leased' AND j.lease_expires_at <= ${now}
       ${worker ? Prisma.sql`AND ${exactProfile(worker)}` : Prisma.empty}
     ORDER BY j.lease_expires_at, j.id LIMIT ${RECOVERY_BATCH} FOR UPDATE OF j SKIP LOCKED
   `)
   for (const job of expired) {
-    await tx.aiJob.update({ where: { id: job.id }, data: retryData(job.attempt, job.leaseExpiresAt, 'LEASE_EXPIRED', true) })
+    await tx.aiJob.update({ where: { id: job.id }, data: retryData(job, job.leaseExpiresAt, 'LEASE_EXPIRED', true) })
   }
   return expired.length
 }
@@ -129,7 +130,8 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
       SELECT j.id FROM ai_jobs j
       STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
       WHERE ${exactProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
-        AND j.attempt < ${MAX_ATTEMPTS} AND f.status = 'active' AND f.mime_type LIKE 'image/%'
+        AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
+        AND f.status = 'active' AND f.mime_type LIKE 'image/%'
       ORDER BY j.priority, j.available_at, j.id LIMIT 1
       FOR UPDATE OF j SKIP LOCKED FOR SHARE OF f SKIP LOCKED
     `)
@@ -151,7 +153,7 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
       schemaVersion: 1,
       leaseToken,
       leaseExpiresAt: leaseExpiresAt.toISOString(),
-      input: { type: 'image', rendition: 'preview-384', mimeType: 'image/webp' },
+      input: inputRendition(leased.task).descriptor,
     }
   })
 }
@@ -205,7 +207,7 @@ export function actOnLease(authenticated: AiWorker, id: string, rawToken: string
       await tx.aiJob.update({ where: { id }, data: { leaseExpiresAt } })
       return { leaseExpiresAt: leaseExpiresAt.toISOString() }
     }
-    const data = retryData(job.attempt, now, action.kind === 'fail' ? action.code : null,
+    const data = retryData(job, now, action.kind === 'fail' ? action.code : null,
       action.kind === 'release' || action.retryable)
     await tx.aiJob.update({ where: { id }, data })
     return { status: data.status }

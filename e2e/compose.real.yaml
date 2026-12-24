@@ -1,0 +1,14 @@
+services:
+  real-worker:
+    build:
+      context: ../worker
+      dockerfile: Dockerfile.real
+      additional_contexts:
+        weights: ${NINE_DRIVE_REAL_MODELS_DIR:?Set the directory containing the downloaded example weights}
+    networks: [worker-edge]
+    environment:
+      NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v1
+      SSL_CERT_FILE: /test-trust/frontend.crt
+    volumes: [test-trust:/test-trust:ro]
+    read_only: true
+    tmpfs: ['/home/worker/.config/9drive-worker:uid=10001,gid=10001,mode=0700', '/tmp:size=64m']

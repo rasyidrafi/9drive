@@ -112,14 +112,16 @@ test('decodeFirstFramePng decodes an HEVC still (HEIC-shaped MP4)', async (t) =>
   const path = join(dir, 'still.heic')
   await execFileP('ffmpeg', [
     '-y', '-v', 'error', '-f', 'lavfi',
-    '-i', 'color=c=yellow:s=320x240:d=1', '-frames:v', '1',
+    '-i', 'color=c=yellow:s=1920x960:d=1', '-frames:v', '1',
     '-c:v', 'libx265', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-f', 'mp4', path,
   ])
   const { readFile } = await import('node:fs/promises')
-  const png = await decodeFirstFramePng(await readFile(path), new AbortController().signal)
-  assert.deepEqual(await dims(png), [320, 240])
+  const source = await readFile(path)
+  const signal = new AbortController().signal
+  assert.deepEqual(await dims(await decodeFirstFramePng(source, signal)), [1024, 512])
+  assert.deepEqual(await dims(await decodeFirstFramePng(source, signal, 1536)), [1536, 768])
   // Sharp alone must not be able to decode it: the ffmpeg path is required.
-  await assert.rejects(sharp(await readFile(path)).resize(32, 32).webp().toBuffer())
+  await assert.rejects(sharp(source).resize(32, 32).webp().toBuffer())
 })
 
 test('decodeFirstFramePng rejects SVG and garbage without leaking child output', async (t) => {

@@ -2,6 +2,7 @@ import { PutObjectCommand } from '@aws-sdk/client-s3'
 import type { UploadSession } from '@prisma/client'
 import type { Request } from 'express'
 import { prisma } from '../../config/prisma.js'
+import { uploadPublication } from './publication.js'
 import { HttpError } from '../../utils/http-error.js'
 import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { recordS3Usage, reserveS3Space } from './s3-multipart.js'
@@ -48,7 +49,7 @@ export async function receiveS3Session(req: Request, session: UploadSession, acc
     return await prisma.$transaction(async tx => {
       await recordS3Usage(tx, accountId, config.quotaBytes, sizeBytes)
       const file = await tx.file.create({ data: {
-        ...capture, id, userId, folderId, connectedAccountId: accountId, provider: 's3', providerFileId: key,
+        ...capture, ...await uploadPublication(tx), id, userId, folderId, connectedAccountId: accountId, provider: 's3', providerFileId: key,
         name: fileName, mimeType, sizeBytes,
       } })
       await tx.uploadSession.update({ where: { id }, data: { status: 'completed', completedAt: new Date() } })

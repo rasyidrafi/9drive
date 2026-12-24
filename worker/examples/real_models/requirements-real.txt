@@ -1,0 +1,11 @@
+# Real small CPU models for the 9Drive external worker (optional example)
+#
+# Copy to requirements-real.txt pins resolved on CPython 3.12.16 (see EVIDENCE.md).
+# The core SDK is stdlib-only; these deps serve ONLY this example plugin.
+# Build the environment with setup_venv.sh (uv + CPython 3.12), not system pip.
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+numpy==2.5.5
+tokenizers==0.22.2
+huggingface-hub==1.33.0

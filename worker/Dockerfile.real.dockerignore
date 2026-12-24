@@ -1,0 +1,9 @@
+**
+!nine_drive_worker/
+!nine_drive_worker/*.py
+!examples/
+!examples/real_models/
+!examples/real_models/requirements-real.txt
+!examples/real_models/real_models.py
+!examples/real_models/grants.json
+!examples/real_models/caption_bank.json

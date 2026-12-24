@@ -1,0 +1,36 @@
+{
+  "fixture_originals": {
+    "cat.jpg": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Cat03.jpg",
+      "commons_file_page": "https://commons.wikimedia.org/wiki/File:Cat03.jpg",
+      "description": "Common housecat",
+      "artist": "Fir0002",
+      "license": "GFDL 1.2 (LicenseShortName per Commons API; see file page for dual-licensing terms)",
+      "sha256": "ec8ff0a6954a5f54e4ad246f0a788d076f675e457bca16a04248718cca3fe631",
+      "bytes": 279603,
+      "width": 1600,
+      "height": 1598
+    },
+    "face.jpg": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Albert_Einstein_Head.jpg",
+      "commons_file_page": "https://commons.wikimedia.org/wiki/File:Albert_Einstein_Head.jpg",
+      "description": "Albert Einstein head portrait (1947)",
+      "license": "Public domain (LicenseShortName per Commons API)",
+      "sha256": "855317ee9e69adf8fe7ae6428bf286515baa4afc77fe31a260564998ee8571f8",
+      "bytes": 2309396,
+      "width": 3250,
+      "height": 4333,
+      "artist": "Photograph by Orren Jack Turner, Princeton, N.J. (modified by PM_Poon and Dantadd per Commons)"
+    }
+  },
+  "fixture_rendered": {
+    "text-preview-384.webp": {
+      "description": "Rendered locally with DejaVu Sans Bold 28px on white: HELLO 9DRIVE / REAL MODEL TEST",
+      "lines": [
+        "HELLO 9DRIVE",
+        "REAL MODEL TEST"
+      ]
+    }
+  },
+  "notes": "No user data. Originals are re-downloaded hash-pinned by setup_models.py and are gitignored; previews in fixture/ are the 384px WebP renditions the worker receives (metadata stripped by re-encode)."
+}

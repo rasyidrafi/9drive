@@ -1,0 +1,21 @@
+{
+  "cat-preview-384.webp": {
+    "source_original": "cat.jpg",
+    "bytes": 24022,
+    "sha256": "bfe81eae5c78a3a8a9a422de0c5542c33bae018de85b43688c1d6d269747271e"
+  },
+  "face-preview-384.webp": {
+    "source_original": "face.jpg",
+    "bytes": 32240,
+    "sha256": "ef2b64dd45cae838164ae2a9349777272e173e89bbcd9a78ef54231b4fa1216e"
+  },
+  "text-preview-384.webp": {
+    "source_original": null,
+    "rendered_lines": [
+      "HELLO 9DRIVE",
+      "REAL MODEL TEST"
+    ],
+    "bytes": 2868,
+    "sha256": "72ce7db0a2abbf695b82c741625767a3f3f90f46f9f60309a8a8b69901065a59"
+  }
+}

@@ -164,11 +164,11 @@ async function mockMultipartS3(t: TestContext, quotaBytes: bigint | null) {
   mockDb(t, prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
   mockDb(t, prisma.uploadSession, 'create', async () => ({ id: 'session' }))
   mockDb(t, prisma.uploadSession, 'update', async () => ({}))
+  mockDb(t, prisma, '$transaction', async (run: Function) => run(prisma))
   if (quotaBytes !== null) {
     mockDb(t, prisma.uploadSession, 'groupBy', async () => [])
     mockDb(t, prisma.uploadSession, 'aggregate', async () => ({ _sum: { sizeBytes: 0n } }))
     mockDb(t, prisma, '$queryRaw', async () => [storageAccount])
-    mockDb(t, prisma, '$transaction', async (run: Function) => run(prisma))
     mockDb(t, prisma.storageAccount, 'findUnique', async () => storageAccount)
     mockDb(t, prisma.storageAccount, 'findUniqueOrThrow', async () => storageAccount)
     mockDb(t, prisma.storageAccount, 'updateMany', async () => ({ count: 1 }))

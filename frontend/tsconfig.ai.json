@@ -3,6 +3,7 @@
   "compilerOptions": {
     "paths": {
       "@admin-extension": ["src/modules/ai/settings-machine-learning.tsx"],
+      "@file-image-tasks": ["src/modules/ai/file-image-tasks.tsx"],
       "@/*": ["src/*"]
     }
   },

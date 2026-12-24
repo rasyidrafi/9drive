@@ -6,7 +6,8 @@ files=(-f compose.yaml)
 case ${1:-core} in
   core) ;;
   ai) files+=(-f compose.ai.yaml) ;;
-  *) echo 'Usage: e2e/run.sh [core|ai]' >&2; exit 2 ;;
+  real) files+=(-f compose.ai.yaml -f compose.real.yaml) ;;
+  *) echo 'Usage: e2e/run.sh [core|ai|real]' >&2; exit 2 ;;
 esac
 compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
 certdir=$(mktemp -d)
@@ -78,6 +79,37 @@ SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
 SQL
 )" = 7
 echo 'OK: MySQL retained all six validated outputs including private vectors and exact OCR whitespace'
+worker_test phase2
+# No API response exposes private outputs. Verify persistence and denial by
+# joining the fixture uploads to their jobs, without printing values or IDs.
+verified=$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
+SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
+  WHEN 'image.classification' THEN j.model_id = 'fixture/auto-0' AND j.model_revision = 'auto-v0'
+    AND j.result->>'$.labels[0].label' = 'synthetic' AND j.result->>'$.labels[0].score' = 1
+  WHEN 'image.embedding' THEN j.model_id = 'fixture/auto-1' AND j.model_revision = 'auto-v1'
+    AND JSON_LENGTH(j.result->'$.vector') = 1536 AND j.result->>'$.vector[1]' = '0.5'
+  WHEN 'face.analysis' THEN j.model_id = 'fixture/auto-2' AND j.model_revision = 'auto-v2'
+    AND JSON_LENGTH(j.result->'$.faces') = 8 AND JSON_LENGTH(j.result->'$.faces[7].vector') = 512
+    AND j.result->>'$.faces[7].vector[0]' = '0.125'
+    AND j.result->>'$.faces[0].box[0]' = '0.1' AND j.result->>'$.faces[0].score' = '0.9'
+  WHEN 'image.object_detection' THEN j.model_id = 'fixture/auto-3' AND j.model_revision = 'auto-v3'
+    AND j.result->>'$.objects[0].label' = 'fixture' AND j.result->>'$.objects[0].box[3]' = '0.8'
+    AND j.result->>'$.objects[0].score' = '0.7'
+  WHEN 'image.ocr' THEN j.model_id = 'fixture/auto-4' AND j.model_revision = 'auto-v4'
+    AND BINARY j.result->>'$.text' = BINARY CONCAT('  synthetic', CHAR(10), 'line two  ')
+  WHEN 'image.caption' THEN j.model_id = 'fixture/auto-5' AND j.model_revision = 'auto-v5'
+    AND j.result->>'$.caption' = 'Synthetic preview'
+  ELSE FALSE END
+FROM ai_jobs j JOIN files f ON f.id = j.file_id WHERE f.name = 'phase2-automatic.png' ORDER BY j.task;
+SELECT 'denied-and-deleted', COUNT(*) = 1 AND SUM(f.name = 'phase2-selective.png' AND j.task = 'image.classification'
+  AND j.status = 'deleted' AND j.result IS NULL) = 1
+FROM ai_jobs j JOIN files f ON f.id = j.file_id
+WHERE f.name IN ('phase2-selective.png', 'phase2-no-consent.png', 'phase2-not-image.bin');
+SQL
+)
+printf '%s\n' "$verified"
+test "$(printf '%s\n' "$verified" | awk '$2==1 {print $1}' | paste -sd, -)" = 'face.analysis,image.caption,image.classification,image.embedding,image.object_detection,image.ocr,denied-and-deleted'
+echo 'OK: automatic results persisted for all six tasks; denied tasks absent and deleted result cleared in MySQL'
 # Ensure BullMQ really scheduled maintenance, not just the database fallback.
 test "$(compose exec -T ai-redis redis-cli ZCARD bull:nine-drive-index-v1:repeat)" -ge 1
 echo 'OK: optional BullMQ maintenance scheduled on private Redis'
@@ -94,3 +126,30 @@ worker_test enroll | compose run --rm --no-deps -T --entrypoint sh classifier -e
   python -m nine_drive_worker run --once --plugin palette:classify
 '
 worker_test verify
+if [[ ${1:-} == real ]]; then
+  models=$(realpath ../worker/examples/real_models)
+  export NINE_DRIVE_GRANTS="$(<"$models/grants.json")"
+  compose up -d --no-deps real-worker
+  fixture() {
+    compose run --rm --no-deps -T -e FIXTURE_PASSWORD -e NINE_DRIVE_GRANTS -e REAL_FIXTURE="$1" \
+      browser node worker-smoke.mjs real < "$models/fixture/$1-preview-384.webp"
+  }
+  sdk() { compose exec -T -e NINE_DRIVE_GRANTS="$NINE_DRIVE_GRANTS" real-worker python -m nine_drive_worker "$@"; }
+  fixture cat | sdk register
+  for kind in cat cat cat cat face text; do
+    if [[ $kind != cat ]]; then fixture "$kind"; fi
+    sdk run --once --plugin real_models:process
+  done
+  test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
+SELECT COUNT(DISTINCT j.task) FROM ai_jobs j JOIN files f ON f.id=j.file_id
+WHERE f.name IN ('real-cat.webp','real-face.webp','real-text.webp') AND j.status='completed' AND j.automatic AND CASE j.task
+  WHEN 'image.classification' THEN LOWER(j.result->>'$.labels[0].label') LIKE '%cat%'
+  WHEN 'image.embedding' THEN JSON_LENGTH(j.result->'$.vector')=512
+  WHEN 'face.analysis' THEN JSON_LENGTH(j.result->'$.faces[0].vector')=128
+  WHEN 'image.object_detection' THEN j.result->>'$.objects[0].label'='cat'
+  WHEN 'image.ocr' THEN j.result->>'$.text' LIKE '%HELLO 9DRIVE%REAL MODEL TEST%'
+  WHEN 'image.caption' THEN LOWER(j.result->>'$.caption') LIKE '%cat%' END;
+SQL
+)" = 6
+  echo 'OK: six external CPU model jobs completed over TLS and persisted expected outputs without Redis'
+fi

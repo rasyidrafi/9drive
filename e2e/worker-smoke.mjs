@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+import { crc32, deflateSync } from 'node:zlib'
 
+const origin = 'http://frontend/api'
 // Run only on the disposable internal Compose network, through nginx like a
 // remote classifier. Never print response bodies, worker IDs or tokens.
 async function call(path, token, data, expected = 200, lease, method) {
-  const response = await fetch(`http://frontend/api${path}`, {
+  const response = await fetch(`${origin}${path}`, {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: {
       ...(token && { Authorization: `Bearer ${token}` }),
@@ -14,13 +17,13 @@ async function call(path, token, data, expected = 200, lease, method) {
   })
   assert.ok([expected].flat().includes(response.status), `${path.split('/').at(-1)}: unexpected HTTP ${response.status}`)
   if (path.startsWith('/worker') || path.startsWith('/system/ai')) assert.match(response.headers.get('cache-control') || '', /no-store/)
-  if (response.status >= 400) return
+  if (response.status >= 400 || response.status === 204) return
   if (path.endsWith('/input')) {
     assert.equal(response.headers.get('content-type'), 'image/webp')
     const body = Buffer.from(await response.arrayBuffer())
     assert.equal(body.toString('ascii', 8, 12), 'WEBP')
     assert.ok(!body.includes('EXIF') && !body.includes('XMP '))
-    return
+    return body
   }
   return response.json()
 }
@@ -31,8 +34,8 @@ const profile = { task: 'image.classification', modelId: 'example/palette', mode
 const create = (name, grants) => manage('/workers', {
   name, grants, maxConcurrency: 1, ...(grants.some(g => g.task === 'face.analysis') && { faceConsent: true }),
 }, 201)
-async function onboard(name, grant) {
-  const grants = [grant]
+async function onboard(name, grantOrGrants) {
+  const grants = [grantOrGrants].flat()
   const { worker, enrollmentToken } = await create(name, grants)
   const payload = { enrollmentToken, protocolVersion: 1, grants }
   const { credential } = await work('/register', null, payload, 201)
@@ -47,7 +50,264 @@ const stage = process.argv[2]
 const tasks = ['image.classification', 'image.embedding', 'face.analysis', 'image.object_detection', 'image.ocr', 'image.caption']
 const grants = tasks.map((task, index) => ({ task, modelId: `fixture/multi-${index}`, modelRevision: `v${index}` }))
 grants.push({ ...grants[1], modelId: 'fixture/multi-alt', modelRevision: 'v7' })
-if (stage === 'grants') {
+
+const autoGrants = tasks.map((task, i) => ({ task, modelId: `fixture/auto-${i}`, modelRevision: `auto-v${i}` }))
+const originalWidth = 1800
+const originalHeight = 1200
+const marker = 'phase2-private-source-metadata'
+
+function fixturePng() {
+  const pngChunk = (type, bytes) => {
+    const chunk = Buffer.alloc(12 + bytes.length)
+    chunk.writeUInt32BE(bytes.length)
+    chunk.write(type, 4)
+    bytes.copy(chunk, 8)
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4)
+    return chunk
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(originalWidth)
+  header.writeUInt32BE(originalHeight, 4)
+  header[8] = 8 // 8-bit grayscale, non-interlaced
+  const pixels = Buffer.alloc((originalWidth + 1) * originalHeight, 75)
+  for (let y = 0; y < originalHeight; y++) pixels[y * (originalWidth + 1)] = 0 // no row filter
+  const exifOrientation = Buffer.from('49492a0008000000010012010300010000000100000000000000', 'hex')
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
+    pngChunk('eXIf', exifOrientation), pngChunk('tEXt', Buffer.from(`Comment\0${marker}`)),
+    pngChunk('IDAT', deflateSync(pixels)), pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+function webpDimensions(bytes) {
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(bytes.readUInt32LE(4) + 8, bytes.length)
+  assert.ok(!bytes.includes(marker))
+  let dimensions
+  for (let offset = 12; offset < bytes.length;) {
+    const type = bytes.toString('ascii', offset, offset + 4)
+    const size = bytes.readUInt32LE(offset + 4)
+    const start = offset + 8
+    assert.ok(start + size <= bytes.length)
+    assert.ok(!['EXIF', 'XMP ', 'ICCP'].includes(type), 'worker preview retained source metadata')
+    if (type === 'VP8X') {
+      dimensions = [bytes.readUIntLE(start + 4, 3) + 1, bytes.readUIntLE(start + 7, 3) + 1]
+    } else if (type === 'VP8 ' && !dimensions) {
+      assert.equal(bytes.readUIntLE(start + 3, 3), 0x2a019d)
+      dimensions = [bytes.readUInt16LE(start + 6) & 0x3fff, bytes.readUInt16LE(start + 8) & 0x3fff]
+    } else if (type === 'VP8L' && !dimensions) {
+      assert.equal(bytes[start], 0x2f)
+      const bits = bytes.readUInt32LE(start + 1)
+      dimensions = [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1]
+    }
+    offset = start + size + (size % 2)
+  }
+  return dimensions
+}
+
+async function uploadFixture(fileName, bytes, mimeType = 'image/png') {
+  const { sessionId } = await call('/uploads/resumable/init', admin, { fileName, mimeType, sizeBytes: String(bytes.length) }, 201)
+  const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
+    method: 'PUT', headers: {
+      Authorization: `Bearer ${admin}`, 'Content-Type': 'application/octet-stream',
+      'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    }, body: bytes,
+  })
+  assert.equal(response.status, 201, 'fixture upload failed')
+  const { status, file } = await response.json()
+  assert.equal(status, 'completed')
+  await checkOriginal(file.id, bytes)
+  return file.id
+}
+
+async function checkOriginal(fileId, bytes) {
+  const download = await fetch(`${origin}/files/${fileId}/download`, { headers: { Authorization: `Bearer ${admin}` } })
+  assert.equal(download.status, 200)
+  assert.ok(bytes.equals(Buffer.from(await download.arrayBuffer())), 'original bytes changed')
+}
+
+async function fileTasks(fileId) {
+  const summary = (await manage(`/files/${fileId}/tasks`)).tasks
+  assert.deepEqual(summary.map(row => row.task).sort(), [...tasks].sort())
+  return Object.fromEntries(summary.map(row => [row.task, row]))
+}
+
+async function waitForQueued(fileId, expectedTasks) {
+  const deadline = Date.now() + 15_000
+  do {
+    const summary = await fileTasks(fileId)
+    for (const row of Object.values(summary)) {
+      if (!expectedTasks.includes(row.task)) {
+        assert.equal(row.status, 'not_started', row.task)
+        assert.equal(row.jobs.length, 0, row.task)
+      }
+    }
+    if (expectedTasks.every(task => summary[task].status === 'queued')) return summary
+    await delay(200)
+  } while (Date.now() < deadline)
+  assert.fail('eligible tasks were not queued after upload')
+}
+
+const synthetic = {
+  'image.classification': { labels: [{ label: 'synthetic', score: 1 }] },
+  'image.embedding': { vector: Array.from({ length: 1536 }, (_, i) => 1 / (i + 1)) },
+  'face.analysis': { faces: Array.from({ length: 8 }, (_, j) => ({
+    box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector: Array.from({ length: 512 }, (_, i) => 1 / (i + j + 1)),
+  })) },
+  'image.object_detection': { objects: [{ label: 'fixture', box: [0, 0.1, 1, 0.8], score: 0.7 }] },
+  'image.ocr': { text: '  synthetic\nline two  ' },
+  'image.caption': { caption: 'Synthetic preview' },
+}
+
+async function phase2() {
+  const png = fixturePng()
+  const worker = await onboard('Automatic image tasks', autoGrants)
+  const token = worker.token
+  const putPolicy = async (consent, faceConsent, enabled) => {
+    const policy = {
+      consent, faceConsent, tasks: autoGrants.map(grant => enabled.includes(grant.task)
+        ? { ...grant, enabled: true }
+        : { task: grant.task, enabled: false, modelId: '', modelRevision: '' }),
+    }
+    await manage('/policy', policy, 200, undefined, 'PUT')
+    const current = await manage('/policy')
+    assert.equal(current.consent, consent)
+    assert.equal(current.faceConsent, faceConsent)
+    const sort = rows => [...rows].sort((a, b) => a.task.localeCompare(b.task))
+    assert.deepEqual(sort(current.tasks), sort(policy.tasks))
+  }
+
+  // Manual face enrollment above must not grant standing consent to process uploads.
+  const defaultPolicy = await manage('/policy')
+  assert.equal(defaultPolicy.consent, false)
+  assert.equal(defaultPolicy.faceConsent, false)
+  await putPolicy(false, true, tasks)
+  const noConsent = await uploadFixture('phase2-no-consent.png', png)
+  await waitForQueued(noConsent, [])
+  assert.equal(await claim(token), null)
+
+  const classification = tasks[0]
+  await putPolicy(true, false, [classification, 'face.analysis'])
+  const partial = await uploadFixture('phase2-selective.png', png)
+  const [{ id: lifecycleId }] = (await waitForQueued(partial, [classification]))[classification].jobs
+  const lifecyclePath = `/jobs/${lifecycleId}`
+  const readLifecycle = async status => {
+    const row = (await fileTasks(partial))[classification]
+    assert.equal(row.status, status)
+    assert.equal(row.jobs.length, 1, 'lifecycle must not duplicate the model job')
+    const [job] = row.jobs
+    assert.ok(job.id === lifecycleId)
+    assert.equal(job.status, status)
+    return job
+  }
+  const action = (name, data = {}, expected = 200) => manage(`${lifecyclePath}/${name}`, data, expected)
+  const deleteResult = (expected = 200) => manage(`${lifecyclePath}/result`, undefined, expected, undefined, 'DELETE')
+  await action('reprocess', { consent: true }, 409)
+  await deleteResult(409)
+  assert.equal((await action('cancel')).status, 'cancelled')
+  await readLifecycle('cancelled')
+  assert.equal(await claim(token), null)
+  await action('reprocess', {}, 400)
+  assert.equal((await action('reprocess', { consent: true })).queued, 1)
+  await readLifecycle('queued')
+  const complete = (job, access = token) => work(`/jobs/${job.id}/complete`, access,
+    { schemaVersion: 1, result: synthetic[job.task] }, 200, job.leaseToken)
+  const first = await claim(token)
+  assert.ok(first?.id === lifecycleId)
+  await action('cancel', {}, 409)
+  await complete(first)
+  await readLifecycle('completed')
+  assert.deepEqual((await manage(lifecyclePath)).job.result, synthetic[classification])
+  assert.equal((await action('reprocess', { consent: true })).queued, 1)
+  await readLifecycle('queued')
+  assert.equal((await manage(lifecyclePath)).job.result, null)
+  const second = await claim(token)
+  assert.ok(second?.id === lifecycleId)
+  await work(`${lifecyclePath}/input`, token, undefined, [404, 409], first.leaseToken)
+  await complete(second)
+  assert.equal((await deleteResult()).status, 'deleted')
+  await readLifecycle('deleted')
+  assert.equal((await manage(lifecyclePath)).job.result, null)
+  await checkOriginal(partial, png)
+
+  // Turn on all tasks before uploading; there must be six independent queued
+  // jobs even though no worker has claimed anything and no classification exists.
+  await putPolicy(true, true, tasks)
+  await manage(`/workers/${worker.worker.id}`, { status: 'paused' }, 200, undefined, 'PATCH')
+  const all = await uploadFixture('phase2-automatic.png', png)
+  const nonImage = await uploadFixture('phase2-not-image.bin', Buffer.from('synthetic non-image'), 'application/octet-stream')
+  const queued = await waitForQueued(all, tasks)
+  await manage(`/workers/${worker.worker.id}`, { status: 'active' }, 200, undefined, 'PATCH')
+  const { accessToken } = await work('/session', worker.credential, {})
+  const wrong = await onboard('Wrong automatic revision', { ...autoGrants[0], modelRevision: 'wrong' })
+  assert.equal(await claim(wrong.token), null)
+  const remaining = new Set(tasks)
+  for (let i = 0; i < tasks.length; i++) {
+    const job = await claim(accessToken)
+    assert.ok(job && remaining.delete(job.task), 'expected one lease for each automatic task')
+    const grant = autoGrants.find(g => g.task === job.task)
+    const row = queued[job.task]
+    assert.equal(row.jobs.length, 1)
+    const [summary] = row.jobs
+    assert.ok(summary.id === job.id && summary.fileId === all)
+    for (const { modelId, modelRevision } of [summary, job]) {
+      assert.equal(modelId, grant.modelId)
+      assert.equal(modelRevision, grant.modelRevision)
+    }
+    const edge = ['image.ocr', 'face.analysis'].includes(job.task) ? 1536 : 384
+    assert.deepEqual(job.input, { type: 'image', rendition: `preview-${edge}`, mimeType: 'image/webp' })
+    const path = `/jobs/${job.id}`
+    await work(`${path}/input`, wrong.token, undefined, [404, 409], job.leaseToken)
+    const bytes = await work(`${path}/input`, accessToken, undefined, 200, job.leaseToken)
+    assert.deepEqual(webpDimensions(bytes), [edge, edge * originalHeight / originalWidth], job.task)
+    await complete(job, accessToken)
+    await work(`${path}/input`, accessToken, undefined, [404, 409], job.leaseToken)
+  }
+  assert.equal(await claim(accessToken), null)
+  const finished = await fileTasks(all)
+  for (const task of tasks) {
+    const row = finished[task]
+    assert.equal(row.status, 'completed', task)
+    assert.equal(row.jobs.length, 1, task)
+    assert.equal(row.jobs[0].status, 'completed', task)
+    assert.ok(!Object.hasOwn(row.jobs[0], 'result'), 'task summary exposed result data')
+    const { job } = await manage(`/jobs/${row.jobs[0].id}`)
+    assert.deepEqual(job.result, task === classification ? synthetic[task] : null)
+  }
+  const faceId = finished['face.analysis'].jobs[0].id
+  const faceReprocess = `/jobs/${faceId}/reprocess`
+  await manage(faceReprocess, { consent: true }, 400)
+  await waitForQueued(noConsent, [])
+  await manage(`/files/${nonImage}/tasks`, undefined, 404)
+  const selective = await fileTasks(partial)
+  for (const task of tasks.slice(1)) {
+    assert.equal(selective[task].status, 'not_started', task)
+    assert.equal(selective[task].jobs.length, 0, task)
+  }
+  await putPolicy(false, false, [])
+  console.log('OK: uploads respect automatic task policy; six scoped previews and synthetic results; cancel, reprocess and delete preserve the original')
+}
+
+if (stage === 'real') {
+  // Only public test fixtures enter this disposable stack. Pass a one-time
+  // enrollment token, never the owner session, to the external SDK process.
+  const profiles = JSON.parse(process.env.NINE_DRIVE_GRANTS)
+  assert.deepEqual(profiles.map(p => p.task).sort(), [...tasks].sort())
+  const kind = process.env.REAL_FIXTURE
+  const selected = {
+    cat: ['image.classification', 'image.embedding', 'image.object_detection', 'image.caption'],
+    face: ['face.analysis'], text: ['image.ocr'],
+  }[kind]
+  const chunks = []
+  for await (const chunk of process.stdin) chunks.push(chunk)
+  await manage('/policy', {
+    consent: true, faceConsent: kind === 'face',
+    tasks: profiles.map(p => ({ ...p, enabled: selected.includes(p.task) })),
+  }, 200, undefined, 'PUT')
+  const file = await uploadFixture(`real-${kind}.webp`, Buffer.concat(chunks), 'image/webp')
+  await waitForQueued(file, selected)
+  if (kind === 'cat') process.stdout.write((await create('External CPU fixture', profiles)).enrollmentToken)
+} else if (stage === 'grants') {
   process.stdout.write(JSON.stringify(grants))
 } else if (stage === 'multi') {
   const config = { name: 'Six tasks', maxConcurrency: 1, grants }
@@ -101,6 +361,8 @@ if (stage === 'grants') {
   assert.equal(job.attempt, 2)
   assert.deepEqual(job.result, { labels: [{ label: 'green', score: 1 }] })
   console.log('OK: external Python classifier recovered a lost lease without Redis and identified the green preview')
+} else if (stage === 'phase2') {
+  await phase2()
 } else {
   const model = { ...profile, modelId: 'fixture/A' }
   const a = await onboard('Worker A', model)

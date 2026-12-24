@@ -1,6 +1,7 @@
 import type { UploadSession } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
+import { uploadPublication } from './publication.js'
 import { HttpError } from '../../utils/http-error.js'
 
 const googleFile = z.object({ id: z.string().min(1), name: z.string().optional(), mimeType: z.string().optional() })
@@ -19,10 +20,17 @@ export async function commitGoogleSession(session: UploadSession, accountId: str
       data: { status: 'completed', errorMessage: null, completedAt: new Date() },
     })
     const existing = await tx.file.findFirst({ where: source })
-    if (existing) return { file: existing, first: Boolean(claim.count) }
+    if (existing) {
+      // Provider sync can win the race with the first completion response.
+      const publication = await uploadPublication(tx)
+      if (claim.count && publication.uploadedAt && !existing.uploadedAt) {
+        await tx.file.updateMany({ where: { id: existing.id, uploadedAt: null }, data: publication })
+      }
+      return { file: existing, first: Boolean(claim.count) }
+    }
     if (!claim.count) throw new HttpError(409, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
     const file = await tx.file.create({ data: {
-      ...source, folderId: session.folderId, name: metadata.name || session.fileName,
+      ...source, ...await uploadPublication(tx), folderId: session.folderId, name: metadata.name || session.fileName,
       mimeType: metadata.mimeType || session.mimeType, sizeBytes: session.sizeBytes,
     } })
     return { file, first: true }

@@ -22,18 +22,18 @@ import { spawn } from 'node:child_process'
 export const MAX_INPUT_PIXELS = 40_000_000
 /** Hard cap on the PNG intermediate handed to sharp. */
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024
-/** Bound on downscaled frame dimensions fed to sharp (sharp then fits 384). */
+/** Default bound on intermediate frame dimensions (for core thumbnails). */
 export const MAX_FRAME_EDGE = 1024
 
 // Decoder names (not just codec names): ffmpeg's whitelist matches the
 // decoder, so e.g. AV1 needs libdav1d/libaom-av1 listed explicitly.
 const CODEC_WHITELIST = 'h264,hevc,vp8,vp9,av1,libdav1d,libaom-av1,mjpeg,libvpx,libvpx-vp9'
 
-export function frameScaleFilter(): string {
-  // Downscale-only: fits within MAX_FRAME_EDGE without enlarging, so small
+export function frameScaleFilter(edge: typeof MAX_FRAME_EDGE | 1536 = MAX_FRAME_EDGE): string {
+  // Downscale-only: fits within the selected bound without enlarging, so small
   // sources keep their native size and huge sources decode-and-shrink in
   // the filter graph before any large buffer exists.
-  return `scale=w='min(${MAX_FRAME_EDGE},iw)':h='min(${MAX_FRAME_EDGE},ih)':force_original_aspect_ratio=decrease`
+  return `scale=w='min(${edge},iw)':h='min(${edge},ih)':force_original_aspect_ratio=decrease`
 }
 
 /**
@@ -175,7 +175,7 @@ export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: numb
   return Buffer.concat([prefix, moov, mdatHeader, payload])
 }
 
-function buildArgs(): string[] {
+function buildArgs(edge: typeof MAX_FRAME_EDGE | 1536): string[] {
   return [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     '-protocol_whitelist', 'pipe',
@@ -187,7 +187,7 @@ function buildArgs(): string[] {
     '-i', 'pipe:0',
     '-frames:v', '1',
     '-an', '-sn', '-dn',
-    '-vf', frameScaleFilter(),
+    '-vf', frameScaleFilter(edge),
     '-f', 'image2pipe', '-vcodec', 'png', '-threads', '1', 'pipe:1',
   ]
 }
@@ -198,11 +198,14 @@ function buildArgs(): string[] {
  * caller maps it to an HTTP error without leaking child output. Aborts
  * promptly when `signal` fires (client disconnect or caller timeout).
  */
-export function decodeFirstFramePng(input: Buffer, signal: AbortSignal): Promise<Buffer> {
+export function decodeFirstFramePng(
+  input: Buffer, signal: AbortSignal, edge: typeof MAX_FRAME_EDGE | 1536 = MAX_FRAME_EDGE,
+): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
+    if (signal.aborted) { reject(new Error('media decode aborted')); return }
     let child
     try {
-      child = spawn('ffmpeg', buildArgs(), { stdio: ['pipe', 'pipe', 'pipe'] })
+      child = spawn('ffmpeg', buildArgs(edge), { stdio: ['pipe', 'pipe', 'pipe'] })
     } catch {
       reject(new Error('media decode failed'))
       return
@@ -212,6 +215,8 @@ export function decodeFirstFramePng(input: Buffer, signal: AbortSignal): Promise
     let produced = 0
     let settled = false
     let overflow = false
+    let aborted = false
+    let failed = false
 
     const finish = (fn: () => void) => {
       if (settled) return
@@ -223,20 +228,22 @@ export function decodeFirstFramePng(input: Buffer, signal: AbortSignal): Promise
       try { child.stdin.destroy() } catch { /* already gone */ }
       try { child.kill('SIGKILL') } catch { /* already gone */ }
     }
-    const onAbort = () => { kill(); finish(() => reject(new Error('media decode aborted'))) }
+    // Keep the caller's render slot until the killed child actually exits.
+    const onAbort = () => { aborted = true; kill() }
 
-    if (signal.aborted) { onAbort(); return }
     signal.addEventListener('abort', onAbort, { once: true })
 
-    child.on('error', () => finish(() => reject(new Error('media decode failed'))))
+    child.on('error', () => { failed = true })
     child.stdin.on('error', () => { /* EPIPE after kill: close/error settles */ })
     child.stderr.resume()
     child.stderr.on('error', () => { /* drain */ })
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (aborted || overflow) return
       produced += chunk.length
       if (produced > MAX_FRAME_BYTES) {
-        if (!overflow) { overflow = true; kill() }
+        overflow = true
+        kill()
         return
       }
       chunks.push(chunk)
@@ -244,16 +251,17 @@ export function decodeFirstFramePng(input: Buffer, signal: AbortSignal): Promise
     child.stdout.on('error', () => { /* close settles */ })
 
     child.on('close', code => {
+      if (aborted) return finish(() => reject(new Error('media decode aborted')))
       if (overflow) return finish(() => reject(new Error('media decode too large')))
-      if (code !== 0 || produced === 0) return finish(() => reject(new Error('media decode failed')))
+      if (failed || code !== 0 || produced === 0) return finish(() => reject(new Error('media decode failed')))
       finish(() => resolve(Buffer.concat(chunks, produced)))
     })
 
     try {
       child.stdin.end(input)
     } catch {
+      failed = true
       kill()
-      finish(() => reject(new Error('media decode failed')))
     }
   })
 }

@@ -1,0 +1,5 @@
+# Real-model weights are re-downloaded by setup_models.py (hash-pinned).
+models/
+fixture/originals/
+__pycache__/
+*.part

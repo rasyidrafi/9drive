@@ -33,6 +33,7 @@ model User {
   apiKeys       ApiKey[]
   albums           Album[]
   aiWorkers        AiWorker[]
+  aiAutomationPolicy AiAutomationPolicy?
 
   @@map("users")
 }
@@ -223,6 +224,8 @@ model File {
   capturedAt         DateTime?        @map("captured_at")
   galleryAt          DateTime         @default(now()) @map("gallery_at")
   mediaIndexedAt     DateTime?        @map("media_indexed_at")
+  uploadedAt         DateTime?        @map("uploaded_at")
+  aiAutomationProcessedAt DateTime?   @map("ai_automation_processed_at")
   createdAt          DateTime         @default(now()) @map("created_at")
   updatedAt          DateTime         @updatedAt @map("updated_at")
   deletedAt          DateTime?        @map("deleted_at")
@@ -239,6 +242,7 @@ model File {
   @@index([userId, status, folderId, createdAt])
   @@index([userId, status, galleryAt, id])
   @@index([userId, status, id])
+  @@index([userId, status, aiAutomationProcessedAt, uploadedAt, id], map: "files_ai_automation_pending_idx")
   @@index([userId, status, starred])
   @@index([connectedAccountId])
   @@index([folderId])
@@ -421,6 +425,33 @@ model AiWorker {
   @@map("ai_workers")
 }
 
+model AiAutomationPolicy {
+  userId      String               @id @map("user_id") @db.Char(36)
+  consent     Boolean              @default(false)
+  faceConsent Boolean              @default(false) @map("face_consent")
+  tasks       Json
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grants      AiAutomationGrant[]
+
+  @@index([consent, userId])
+  @@map("ai_automation_policies")
+}
+
+model AiAutomationGrant {
+  id             String             @id @default(uuid()) @db.Char(36)
+  userId         String             @map("user_id") @db.Char(36)
+  task           String             @db.VarChar(48)
+  modelId        String             @map("model_id") @db.VarChar(96)
+  modelRevision  String             @map("model_revision") @db.VarChar(96)
+  effectiveAfter DateTime           @map("effective_after")
+  effectiveUntil DateTime?          @map("effective_until")
+  policy         AiAutomationPolicy @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId, effectiveAfter], map: "ai_automation_grant_start_idx")
+  @@index([userId, effectiveUntil], map: "ai_automation_grant_end_idx")
+  @@map("ai_automation_grants")
+}
+
 model AiJob {
   id             String    @id @default(uuid()) @db.Char(36)
   userId         String    @map("user_id") @db.Char(36)
@@ -429,6 +460,8 @@ model AiJob {
   modelId        String    @map("model_id") @db.VarChar(96)
   modelRevision  String    @map("model_revision") @db.VarChar(96)
   status         String    @default("queued") @db.VarChar(16)
+  automatic      Boolean   @default(false)
+  automaticRevoked Boolean @default(false) @map("automatic_revoked")
   priority       Int       @default(10)
   attempt        Int       @default(0)
   availableAt    DateTime  @default(now()) @map("available_at")
@@ -448,6 +481,7 @@ model AiJob {
   @@index([workerId, status, leaseExpiresAt])
   @@index([status, leaseExpiresAt])
   @@index([userId, updatedAt])
+  @@index([userId, automatic, status, task], map: "ai_job_auto_revoke_idx")
   @@index([userId, modelId, modelRevision, updatedAt], map: "ai_job_profile_idx")
   @@map("ai_jobs")
 }

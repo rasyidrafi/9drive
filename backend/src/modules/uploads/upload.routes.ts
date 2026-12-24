@@ -16,6 +16,7 @@ import { z } from 'zod'
 import { google } from 'googleapis'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
+import { uploadPublication } from './publication.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient, syncGoogleQuota } from '../google/google.service.js'
 import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota, uploadS3Object } from '../s3/s3.service.js'
@@ -210,18 +211,13 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           })
           providerFileId = buildS3ObjectKey(config, req.user!.id, provisionalFile.id, fileName)
           await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), mimeType)
-          const promote = (tx: Pick<typeof prisma, 'file'>) => tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active' } })
-          if (capped) {
-            await prisma.$transaction(async tx => {
-              await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
-              await promote(tx)
-              await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
-            })
-            syncS3Quota(account.id).catch(() => undefined)
-          } else {
-            await promote(prisma)
-            s3AccountsToSync.add(account.id)
-          }
+          await prisma.$transaction(async tx => {
+            if (capped) await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
+            await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
+            await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
+          })
+          if (capped) syncS3Quota(account.id).catch(() => undefined)
+          else s3AccountsToSync.add(account.id)
           completed.push({ ...provisionalFile, providerFileId, status: 'active', sizeBytes: provisionalFile.sizeBytes.toString() })
         } else {
           const auth = await getAuthedGoogleClient(account)
@@ -242,14 +238,17 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           providerFileId = uploaded.data.id ?? ''
           uploadedName = uploaded.data.name ?? fileName
           uploadedMimeType = uploaded.data.mimeType ?? mimeType
-        }
-
-        const file = account.provider === 's3' ? null : await prisma.file.create({ data: { ...captureFields, userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes } })
-        if (file) {
+          const file = await prisma.$transaction(async tx => {
+            const published = await tx.file.create({ data: {
+              ...captureFields, ...await uploadPublication(tx), userId: req.user!.id, connectedAccountId: account.id,
+              folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes,
+            } })
+            await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
+            return published
+          })
           completed.push({ ...file, sizeBytes: file.sizeBytes.toString() })
+          syncQuotaInBackground(account.id)
         }
-        if (!capped) await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
-        if (account.provider !== 's3') syncQuotaInBackground(account.id)
       } catch (error) {
         fileStream.resume()
         if (s3FormHoldId) await prisma.uploadSession.updateMany({ where: { id: s3FormHoldId, status: 's3_form' }, data: { status: 'failed' } }).catch(() => undefined)

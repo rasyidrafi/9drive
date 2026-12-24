@@ -7,10 +7,11 @@ import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { recordCaptureDate } from './capture-date.js'
 import { normalizeHeaders } from './stream-google-file.js'
 import {
-  decodeFirstFramePng, hasMoovBox, synthesizeFaststart,
+  decodeFirstFramePng, hasMoovBox, MAX_INPUT_PIXELS, synthesizeFaststart,
 } from './thumbnail-media.js'
 
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
+type PreviewEdge = 384 | 1536
 
 // Still images decoded in-process by sharp (libvips). AVIF joins these:
 // sharp's heif loader decodes AV1 stills; it cannot decode HEVC stills, so
@@ -59,14 +60,22 @@ function unsupported() {
 }
 
 async function collectBounded(body: AsyncIterable<Uint8Array>, cap: number): Promise<Buffer> {
-  const chunks: Uint8Array[] = []
+  // Avoid retaining one object per streamed chunk; backing storage is
+  // bounded even when a provider sends many tiny chunks.
+  let buffer = Buffer.alloc(0)
   let size = 0
   for await (const chunk of body) {
-    size += chunk.length
-    if (size > cap) throw tooLarge()
-    chunks.push(chunk)
+    const nextSize = size + chunk.length
+    if (nextSize > cap) throw tooLarge()
+    if (nextSize > buffer.length) {
+      const next = Buffer.allocUnsafe(Math.min(cap, Math.max(64 * 1024, buffer.length * 2, nextSize)))
+      buffer.copy(next, 0, 0, size)
+      buffer = next
+    }
+    buffer.set(chunk, size)
+    size = nextSize
   }
-  return Buffer.concat(chunks)
+  return buffer.subarray(0, size)
 }
 
 /**
@@ -149,55 +158,67 @@ async function readVideoInput(file: FileWithAccount, total: number, signal: Abor
   return tail ? synthesizeFaststart(head, tail, total) ?? head : head
 }
 
-async function sharpThumbnail(input: Buffer | Uint8Array) {
-  return sharp(input, { limitInputPixels: 40_000_000, pages: 1 })
+async function sharpThumbnail(input: Buffer | Uint8Array, edge: PreviewEdge = 384) {
+  // Output metadata is stripped by default; don't call withMetadata/keepMetadata.
+  return sharp(input, { limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
     .autoOrient()
-    .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
+    .resize(edge, edge, { fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 75 })
     .timeout({ seconds: 5 })
     .toBuffer()
 }
 
-export async function createThumbnail(file: FileWithAccount, disconnected: AbortSignal) {
-  const mimeType = file.mimeType.toLowerCase()
-  const isSharp = sharpMimeTypes.has(mimeType)
-  const isHeic = heicMimeTypes.has(mimeType)
-  const isVideo = ffmpegVideoMimeTypes.has(mimeType)
-  if (!isSharp && !isHeic && !isVideo) {
-    throw new HttpError(415, 'THUMBNAIL_UNSUPPORTED', 'Unsupported media type.')
-  }
-  // Stills (sharp images and HEIC/HEIF) share the 16 MiB cap, enforced both
-  // from declared size and from the actual streamed byte count. Video has
-  // no total-size rejection: only bounded ranges are ever fetched.
-  if ((isSharp || isHeic) && file.sizeBytes > maxBytes) throw tooLarge()
+async function withRenderSlot<T>(disconnected: AbortSignal, render: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (disconnected.aborted) throw unavailable()
   if (running >= 4) throw new HttpError(429, 'THUMBNAIL_BUSY', 'Retry thumbnail later.')
   running++
   try {
-    const signal = AbortSignal.any([disconnected, AbortSignal.timeout(15_000)])
-    if (isSharp || isHeic) {
-      const input = await readStillImage(file, signal).catch(error => {
-        if (error instanceof HttpError) throw error
-        throw unavailable()
-      })
-      let thumbnail: Buffer
-      try {
-        if (isSharp) {
-          thumbnail = await sharpThumbnail(input)
-        } else {
-          const frame = await decodeFirstFramePng(input, signal)
-          thumbnail = await sharpThumbnail(frame)
-        }
-      } catch {
-        throw unsupported()
-      }
-      // Best-effort EXIF capture-date enrichment after a successful image
-      // decode; the helper swallows its own errors and never throws.
-      if (file.mediaIndexedAt == null && file.id) {
-        await recordCaptureDate(file, input)
-      }
-      return thumbnail
-    }
+    return await render(AbortSignal.any([disconnected, AbortSignal.timeout(15_000)]))
+  } finally {
+    running--
+  }
+}
 
+async function renderStill(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal, enrich: boolean) {
+  const mimeType = file.mimeType.toLowerCase()
+  const isHeic = heicMimeTypes.has(mimeType)
+  if (!isHeic && !sharpMimeTypes.has(mimeType)) throw unsupported()
+  // Both the declared size and the actual streamed bytes are capped.
+  if (file.sizeBytes > maxBytes) throw tooLarge()
+
+  return withRenderSlot(disconnected, async (signal) => {
+    const input = await readStillImage(file, signal).catch(error => {
+      if (error instanceof HttpError) throw error
+      throw unavailable()
+    })
+    if (signal.aborted) throw unavailable()
+    let thumbnail: Buffer
+    try {
+      const frame = isHeic ? await decodeFirstFramePng(input, signal, edge === 1536 ? edge : undefined) : input
+      thumbnail = await sharpThumbnail(frame, edge)
+    } catch {
+      throw unsupported()
+    }
+    if (signal.aborted) throw unavailable()
+    // Only core thumbnails can enrich capture dates. Worker reads neither
+    // write file metadata nor hand the source bytes to the disk cache.
+    if (enrich && file.mediaIndexedAt == null && file.id) await recordCaptureDate(file, input)
+    return thumbnail
+  })
+}
+
+export function createStillPreview(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal) {
+  return renderStill(file, edge, disconnected, false)
+}
+
+export async function createThumbnail(file: FileWithAccount, disconnected: AbortSignal) {
+  const mimeType = file.mimeType.toLowerCase()
+  if (sharpMimeTypes.has(mimeType) || heicMimeTypes.has(mimeType)) return renderStill(file, 384, disconnected, true)
+  if (!ffmpegVideoMimeTypes.has(mimeType)) {
+    throw new HttpError(415, 'THUMBNAIL_UNSUPPORTED', 'Unsupported media type.')
+  }
+
+  return withRenderSlot(disconnected, async (signal) => {
     const total = Number(file.sizeBytes)
     const input = await readVideoInput(file, total, signal).catch(error => {
       if (error instanceof HttpError) throw error
@@ -214,7 +235,5 @@ export async function createThumbnail(file: FileWithAccount, disconnected: Abort
     } catch {
       throw unsupported()
     }
-  } finally {
-    running--
-  }
+  })
 }

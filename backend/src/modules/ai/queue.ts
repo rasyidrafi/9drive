@@ -1,4 +1,6 @@
 import type { Queue } from 'bullmq'
+import { lookup } from 'node:dns/promises'
+import { AUTOMATION_OWNER_BATCH, listAutomationOwners, reconcileUploads } from './automation-service.js'
 import { reapExpiredJobLeases } from './job-service.js'
 
 // Never mirror individual leases in Redis. A committed MySQL row is the job;
@@ -37,12 +39,65 @@ export async function notifyQueue() {
   } catch { offline() }
 }
 
+let automationStarted = false
+function startAutomation() {
+  if (automationStarted) return
+  automationStarted = true
+  let after: string | undefined
+  let backlog = false
+  const run = async () => {
+    let delay = 5_000
+    try {
+      const owners = await listAutomationOwners(after)
+      for (const { userId } of owners) {
+        try {
+          const { queued, more } = await reconcileUploads(userId)
+          backlog ||= more
+          if (queued) void notifyQueue()
+        } catch {
+          console.warn('{"event":"ai_automation_owner_scan_failed"}')
+        }
+      }
+      if (owners.length === AUTOMATION_OWNER_BATCH) {
+        after = owners[owners.length - 1].userId
+        delay = 50
+      } else {
+        after = undefined
+        if (backlog) delay = 50
+        backlog = false
+      }
+    } catch {
+      console.warn('{"event":"ai_automation_scan_failed"}')
+    } finally {
+      setTimeout(() => void run(), delay).unref()
+    }
+  }
+  // MySQL is the durable upload signal. Redis failure (or its absence) must
+  // not stop reconciliation, and no scheduler work lies on the upload path.
+  setImmediate(() => void run()).unref()
+}
+
 export function startQueue() {
+  startAutomation()
   const host = process.env.AI_REDIS_HOST
   if (!host || queue) return
   const { Queue, QueueEvents, Worker } = require('bullmq') as typeof import('bullmq')
   const name = 'nine-drive-index-v1'
-  const connection = { host, port: 6379, connectTimeout: 2500 }
+  // BullMQ maintains four connections. Resolving a missing broker independently
+  // on every reconnect can occupy *all* default libuv threads and stall S3 DNS,
+  // file reads and image decoding. Share only in-flight lookups (no stale IPs).
+  const { default: StandaloneConnector } = require('ioredis/built/connectors/StandaloneConnector') as typeof import('ioredis/built/connectors/StandaloneConnector')
+  const resolveHost = () => lookup(host).finally(() => { resolving = undefined })
+  let resolving: ReturnType<typeof resolveHost> | undefined
+  class BrokerConnector extends StandaloneConnector {
+    constructor() { super({ port: 6379 }) }
+    override async connect(emit: Parameters<InstanceType<typeof StandaloneConnector>['connect']>[0]) {
+      const { address, family } = await (resolving ??= resolveHost())
+      this.options = { ...this.options, host: address, family }
+      return super.connect(emit)
+    }
+  }
+  const connection = { host, port: 6379, connectTimeout: 2500, Connector: BrokerConnector }
   const producer = new Queue(name, { connection: { ...connection, enableOfflineQueue: false, maxRetriesPerRequest: 1 }, streams: { events: { maxLen: 1000 } } })
   const events = new QueueEvents(name, { connection })
   const consumer = new Worker(name, async job => {

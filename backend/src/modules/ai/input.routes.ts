@@ -4,8 +4,8 @@ import type { AiJob, AiWorker, ConnectedAccount, File } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { cachedThumbnail } from '../files/thumbnail-cache.js'
-import { createThumbnail } from '../files/thumbnail.js'
+import { createStillPreview } from '../files/thumbnail.js'
+import { inputRendition, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { requireWorker, tokenHash } from './worker-auth.js'
 import { permits } from './tasks.js'
 
@@ -21,13 +21,11 @@ import { permits } from './tasks.js'
  * deactivation, file deletion or replacement during production all fail
  * closed. Every authorization mismatch returns one uniform generic 404.
  *
- * Only the shared 384px WebP thumbnail rendition is served (a re-encode,
- * so source metadata is not carried over); the original object is never
- * streamed. Responses are private and never reflect a filename, provider
- * identifier or internal detail. Client disconnect aborts production.
+ * Only the bounded WebP rendition selected by the leased task is served.
+ * Sources stay in memory and are re-encoded without metadata. Responses
+ * are private and never reflect a filename, provider identifier or internal
+ * detail. A client disconnect aborts reads and prevents delivery.
  */
-
-export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
 const jobIdSchema = z.uuid()
 
@@ -57,7 +55,7 @@ function hashesEqual(stored: string, presented: string): boolean {
 
 // Strict (case-sensitive) re-checks: MySQL collations may compare loosely,
 // so equality here is enforced in JS against the freshly loaded row.
-function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash: string, now: Date): boolean {
+function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash: string, now: Date): snapshot is LeaseSnapshot {
   if (!snapshot) return false
   const { job, file, worker: current } = snapshot
   if (!current) return false
@@ -81,7 +79,9 @@ function sameFileVersion(a: PreviewFile, b: PreviewFile): boolean {
   return a.id === b.id
     && a.userId === b.userId
     && a.connectedAccountId === b.connectedAccountId
+    && a.provider === b.provider
     && a.providerFileId === b.providerFileId
+    && a.checksum === b.checksum
     && a.mimeType.toLowerCase() === b.mimeType.toLowerCase()
     && String(a.sizeBytes) === String(b.sizeBytes)
     && a.updatedAt.getTime() === b.updatedAt.getTime()
@@ -113,19 +113,27 @@ async function handler(req: Request, res: Response, next: NextFunction): Promise
     const before = await loadLease(parsed.data)
     if (!leaseIsLive(before, worker, leaseHash, new Date())) return denyNotFound(res)
     if (controller.signal.aborted || res.destroyed) return
-    const file = before!.file
+    const { file, job } = before
+    const { edge } = inputRendition(job.task)
 
-    const preview = await cachedThumbnail(file, controller.signal, (signal) => createThumbnail(file, signal))
+    const rendered = await createStillPreview(file, edge, controller.signal).then(
+      preview => ({ ok: true, preview } as const),
+      error => ({ ok: false, error } as const),
+    )
     if (controller.signal.aborted || res.destroyed) return
-    if (!preview.length || preview.length > MAX_PREVIEW_BYTES || !isWebP(preview)) {
-      throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
-    }
 
     const after = await loadLease(parsed.data)
-    if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after!.file)) {
+    if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after.file)
+        || job.id !== after.job.id || job.attempt !== after.job.attempt || job.task !== after.job.task
+        || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision) {
       return denyNotFound(res)
     }
     if (controller.signal.aborted || res.destroyed) return
+    if (!rendered.ok) throw rendered.error
+    const { preview } = rendered
+    if (preview.length > MAX_PREVIEW_BYTES || !isWebP(preview)) {
+      throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+    }
 
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')

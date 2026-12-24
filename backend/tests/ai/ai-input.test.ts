@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { S3Client } from '@aws-sdk/client-s3'
 import type { Request, Response as ExpressResponse } from 'express'
 import sharp from 'sharp'
 
 // Isolated fixtures only: env is set before any app module is required,
-// Prisma and the S3 provider are stubbed, and THUMBNAIL_CACHE_DIR stays
-// unset so the shared thumbnail pipeline always produces in memory.
+// Prisma and the S3 provider are stubbed. AI production is in memory.
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -16,7 +16,8 @@ delete process.env.THUMBNAIL_CACHE_DIR
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')
-const { inputRouter, MAX_PREVIEW_BYTES } = require('../../src/modules/ai/input.routes.js')
+const { inputRouter } = require('../../src/modules/ai/input.routes.js')
+const { MAX_PREVIEW_BYTES } = require('../../src/modules/ai/input-rendition.js')
 const { issueToken, tokenHash } = require('../../src/modules/ai/worker-auth.js')
 
 const encrypted = encryptText('fixture')
@@ -89,14 +90,6 @@ function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
   }
 }
 
-function webpBytes(data = Buffer.alloc(20, 0x61)) {
-  const out = Buffer.from(data)
-  out.write('RIFF', 0, 'ascii')
-  out.writeUInt32LE(Math.max(out.length - 8, 0), 4)
-  out.write('WEBP', 8, 'ascii')
-  return out
-}
-
 // Serve the given context sequence from `prisma.aiJob.findFirst`; a live
 // worker session from `prisma.aiWorker.findFirst` (mirrors worker-auth).
 function stubDatabase(sequenceRows: any[]) {
@@ -110,9 +103,9 @@ function stubDatabase(sequenceRows: any[]) {
   return () => load
 }
 
-async function sourcePng() {
+async function sourcePng(width = 800, height = 400) {
   const exif = { DateTimeOriginal: ['2024:01:01 00:00:00'] }
-  return sharp({ create: { width: 800, height: 400, channels: 3, background: 'red' } })
+  return sharp({ create: { width, height, channels: 3, background: 'red' } })
     .withMetadata({ exif }).png().toBuffer()
 }
 
@@ -121,6 +114,7 @@ function get(options: {
   id?: string
   leaseToken?: string | null
   sessionToken?: string | null
+  query?: string
   onClose?: (res: any) => void
 } = {}) {
   const id = options.id ?? JOB_ID
@@ -149,7 +143,7 @@ function get(options: {
     }
     options.onClose?.(res)
     const req: any = {
-      method: 'GET', url: `/jobs/${id}/input`, params: { id }, headers,
+      method: 'GET', url: `/jobs/${id}/input${options.query ?? ''}`, params: { id }, headers,
       headersDistinct: { authorization: [headers.authorization] },
       header(name: string) { return headers[name.toLowerCase()] },
       get(name: string) { return headers[name.toLowerCase()] },
@@ -175,7 +169,7 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
   t.mock.method(S3Client.prototype, 'send', async () => ({
     Body: { transformToWebStream: () => new Response(source).body },
   }))
-  const result = await get()
+  const result = await get({ query: '?rendition=preview-1536&width=99999' })
   assert.equal(result.status, 200)
   assert.equal(result.headers['content-type'], 'image/webp')
   assert.equal(result.headers['cache-control'], 'private, no-store')
@@ -188,6 +182,38 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
   assert.ok(!String(result.body).includes('fixture-secret-name'))
   assert.ok(!String(result.body).includes('provider-file-1'))
   assert.equal(loads(), 2, 'lease checked before and after production')
+})
+
+test('OCR and face leases get detailed previews without upscaling or writing file metadata', async (t) => {
+  let source = await sourcePng(2000, 1000)
+  assert.ok((await sharp(source).metadata()).exif, 'source should include EXIF')
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(source).body },
+  }))
+  const writeFile = t.mock.fn(async () => ({ count: 1 }))
+  const original = prisma.file.updateMany
+  Reflect.set(prisma.file, 'updateMany', writeFile)
+  t.after(() => Reflect.set(prisma.file, 'updateMany', original))
+  for (const task of ['image.ocr', 'face.analysis']) {
+    const worker = makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] })
+    const loads = stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job: { task }, worker })])
+    const result = await get({ query: '?rendition=preview-384' })
+    assert.equal(result.status, 200, task)
+    assert.equal(result.headers['cache-control'], 'private, no-store')
+    const { format, width, height, exif, xmp, icc } = await sharp(result.body).metadata()
+    assert.deepEqual([format, width, height], ['webp', 1536, 768])
+    assert.deepEqual([exif, xmp, icc], [undefined, undefined, undefined])
+    assert.equal(loads(), 2)
+  }
+  source = await sourcePng(80, 40)
+  const result = await get()
+  assert.equal(result.status, 200)
+  const { width, height } = await sharp(result.body).metadata()
+  assert.deepEqual([width, height], [80, 40])
+  assert.equal(writeFile.mock.callCount(), 0)
 })
 
 test('missing, malformed or wrong lease and unknown job fail uniformly as 404', async (t) => {
@@ -281,6 +307,10 @@ test('re-checks after production: changes during production fail closed', async 
     { name: 'job completed', after: makeContext({ file, job: { status: 'completed' } }) },
     { name: 'file deleted', after: makeContext({ file: { ...file, status: 'deleted' } }) },
     { name: 'file replaced', after: makeContext({ file: { ...file, providerFileId: 'provider-file-2' } }) },
+    { name: 'checksum changed', after: makeContext({ file: { ...file, checksum: 'replacement' } }) },
+    { name: 'task changed despite a matching grant', after: makeContext({ file,
+      job: { task: 'image.ocr' }, worker: makeWorkerRow({ grants: [{ task: 'image.ocr', modelId: 'model-a', modelRevision: 'rev-1' }] }),
+    }) },
     { name: 'file touched', after: makeContext({ file: { ...file, updatedAt: new Date('2025-01-01T00:00:01.000Z') } }) },
     { name: 'session replaced', after: makeContext({ file, worker: makeWorkerRow({ sessionHash: tokenHash(issueToken()) }) }) },
     { name: 'context gone', after: null },
@@ -302,15 +332,21 @@ test('client disconnect during production sends nothing', async (t) => {
   stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
   let releaseSend!: () => void
   const gate = new Promise<void>((r) => { releaseSend = r })
-  t.mock.method(S3Client.prototype, 'send', async () => {
+  let startSend!: () => void
+  const started = new Promise<void>((r) => { startSend = r })
+  let providerSignal: AbortSignal | undefined
+  t.mock.method(S3Client.prototype, 'send', async (_command, options) => {
+    providerSignal = options.abortSignal
+    startSend()
     await gate
     return { Body: { transformToWebStream: () => new Response(source).body } }
   })
   let resRef: any
   const pending = get({ onClose: (res) => { resRef = res } })
-  for (let i = 0; i < 1000 && !resRef; i += 1) await new Promise((r) => setImmediate(r))
+  await started
   assert.ok(resRef)
   resRef._emitClose()
+  assert.equal(providerSignal?.aborted, true)
   releaseSend()
   const outcome = await Promise.race([
     pending.then((v) => ({ sent: true, v })),
@@ -320,19 +356,42 @@ test('client disconnect during production sends nothing', async (t) => {
   assert.equal(resRef.headersSent, false)
 })
 
-test('bounded output: oversized producer results are rejected, never served', async (t) => {
-  const source = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'red' } }).png().toBuffer()
+test('byte cap is enforced before provider access and when the provider ignores Range', async (t) => {
+  const limit = 16 * 1024 * 1024
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
-  // A noise image whose WebP exceeds the preview bound cannot pass the guard;
-  // assert the exported bound matches the cache entry bound and is finite.
-  assert.ok(Number.isSafeInteger(MAX_PREVIEW_BYTES) && MAX_PREVIEW_BYTES > 0)
+  const payload = Buffer.alloc(limit + 1)
+  const send = t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(payload).body },
+  }))
+  const task = 'image.ocr'
+  const worker = makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] })
+  const context = (sizeBytes: bigint) => makeContext({ file: makeFile({ sizeBytes }), job: { task }, worker })
+  stubDatabase([context(BigInt(payload.length))])
+  assert.equal((await get()).status, 413)
+  assert.equal(send.mock.callCount(), 0)
+  stubDatabase([context(1n)])
+  const result = await get()
+  assert.equal(result.status, 413)
+  assert.equal(result.body.code, 'THUMBNAIL_TOO_LARGE')
+  assert.equal(send.mock.callCount(), 1)
+})
+
+test('bounded output: oversized producer results are rejected, never served', async (t) => {
+  const source = await sharp(randomBytes(1536 * 1536 * 4), { raw: { width: 1536, height: 1536, channels: 4 } }).png().toBuffer()
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  const task = 'image.ocr'
+  stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job: { task },
+    worker: makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] }),
+  })])
+  assert.equal(MAX_PREVIEW_BYTES, 2 * 1024 * 1024)
   t.mock.method(S3Client.prototype, 'send', async () => ({
     Body: { transformToWebStream: () => new Response(source).body },
   }))
   const result = await get()
-  assert.equal(result.status, 200)
-  assert.ok((result.body as Buffer).length <= MAX_PREVIEW_BYTES)
+  assert.equal(result.status, 502)
+  assert.deepEqual(result.body, { code: 'AI_INPUT_UNAVAILABLE', message: 'Could not retrieve image.' })
 })

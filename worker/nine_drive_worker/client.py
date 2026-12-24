@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from . import Job
 
 TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
+RENDITIONS = ("preview-384", "preview-1536")
 MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
 TOKEN = re.compile(r"[a-zA-Z0-9_.~+/-]{1,1024}={0,2}")
 ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -245,11 +246,11 @@ class Client:
         if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
                 or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
-                or input_info.get("type") != "image" or input_info.get("rendition") != "preview-384"
+                or input_info.get("type") != "image" or input_info.get("rendition") not in RENDITIONS
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
         job = Job(job_id, grant.task, 1, grant.model_id, grant.model_revision, attempt,
-                  "preview-384", "image/webp")
+                  input_info["rendition"], "image/webp")
         return Lease(job, token, deadline(raw.get("leaseExpiresAt")))
 
     def _job_request(self, action, lease, *, method="POST", **kwargs):
@@ -266,9 +267,9 @@ class Client:
             raise ProtocolError
 
     def fail(self, lease, code, retryable):
-        if self._job_request("fail", lease, payload={"code": code, "retryable": retryable}).get("status") not in ("queued", "failed"):
+        if self._job_request("fail", lease, payload={"code": code, "retryable": retryable}).get("status") not in ("queued", "failed", "cancelled"):
             raise ProtocolError
 
     def release(self, lease):
-        if self._job_request("release", lease).get("status") not in ("queued", "failed"):
+        if self._job_request("release", lease).get("status") not in ("queued", "failed", "cancelled"):
             raise ProtocolError

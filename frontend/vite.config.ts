@@ -36,6 +36,9 @@ export default defineConfig(({ mode }) => ({
       '@admin-extension': path.resolve(__dirname, mode === 'ai'
         ? './src/modules/ai/settings-machine-learning.tsx'
         : './src/admin-extension.ts'),
+      '@file-image-tasks': path.resolve(__dirname, mode === 'ai'
+        ? './src/modules/ai/file-image-tasks.tsx'
+        : './src/file-image-tasks.ts'),
       '@': path.resolve(__dirname, './src'),
     },
   },

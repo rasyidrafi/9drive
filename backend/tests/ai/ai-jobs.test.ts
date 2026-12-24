@@ -87,6 +87,92 @@ test('claims and completions reject malformed requests before accessing the queu
   assert.equal(tx.mock.callCount(), 0)
 })
 
+test('claims advertise the rendition for the exact task grant and exclude revoked work', async () => {
+  const [{ prisma }] = await modules
+  const { claimJob } = await import('../../src/modules/ai/job-service.js')
+  const at = new Date()
+  const worker = { id: 'worker', userId: 'owner', status: 'active', maxConcurrency: 1,
+    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000), grants: [] } as unknown as AiWorker
+  for (const [task, rendition] of [
+    ['image.classification', 'preview-384'], ['image.embedding', 'preview-384'],
+    ['image.object_detection', 'preview-384'], ['image.caption', 'preview-384'],
+    ['image.ocr', 'preview-1536'], ['face.analysis', 'preview-1536'],
+  ]) {
+    const grant = { task, modelId: 'test', modelRevision: 'V1' }
+    worker.grants = [grant]
+    const tx = {
+      $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
+        const sql = 'sql' in query ? query.sql : query.join('?')
+        if (sql.includes('FROM ai_workers')) return [{ id: worker.id }]
+        if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
+        if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
+        if (sql.includes('FROM ai_jobs') && sql.includes("'leased'")) return []
+        if (sql.includes("'queued'")) {
+          assert.match(sql, /j\.automatic_revoked = FALSE/)
+          return [{ id: 'job' }]
+        }
+        throw new Error('Unexpected query')
+      },
+      aiWorker: { findUniqueOrThrow: async () => worker },
+      aiJob: { count: async () => 0, update: async () => ({ ...grant, id: 'job', attempt: 1 }) },
+    }
+    const original = prisma.$transaction
+    prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
+    try {
+      const claim = await claimJob(worker, new AbortController().signal)
+      assert.deepEqual(claim?.input, { type: 'image', rendition, mimeType: 'image/webp' })
+    } finally {
+      prisma.$transaction = original
+    }
+  }
+})
+
+test('revoked automatic leases cancel on release, failure or expiry but may still complete', async (t) => {
+  const [{ prisma }, , , { tokenHash }] = await modules
+  const { actOnLease, reapExpiredJobLeases } = await import('../../src/modules/ai/job-service.js')
+  const at = new Date()
+  const grant = { task: 'image.ocr' as const, modelId: 'test', modelRevision: 'V1' }
+  const worker = { id: 'worker', userId: 'owner', status: 'active', grants: [grant],
+    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000) } as unknown as AiWorker
+  const token = 'test-lease'
+  const job = { ...grant, id: 'job', userId: worker.userId, workerId: worker.id, fileId: 'file', attempt: 1,
+    status: 'leased', automaticRevoked: true, leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
+  const expired = { ...job, leaseExpiresAt: new Date(at.getTime() - 60_000) }
+  const update = t.mock.fn(async (_: unknown) => undefined)
+  const execute = t.mock.fn(async (_: unknown) => 1)
+  const tx = {
+    $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
+      const sql = 'sql' in query ? query.sql : query.join('?')
+      if (sql.includes('FROM ai_workers')) return [{ id: worker.id }]
+      if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
+      if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
+      if (sql.includes('FROM files')) return [{ id: job.fileId }]
+      if (sql.includes('SKIP LOCKED')) {
+        assert.match(sql, /j\.automatic_revoked AS automaticRevoked/)
+        return [expired]
+      }
+      if (sql.includes('FROM ai_jobs') && sql.includes('FOR UPDATE')) return [{ id: job.id }]
+      throw new Error('Unexpected query')
+    },
+    $executeRaw: execute,
+    aiWorker: { findUniqueOrThrow: async () => worker },
+    aiJob: { findFirst: async () => job, findUnique: async () => job, update },
+  }
+  const original = prisma.$transaction
+  prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
+  t.after(() => { prisma.$transaction = original })
+
+  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'release' }), { status: 'cancelled' })
+  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'fail', code: 'TEMPORARY', retryable: true }), { status: 'cancelled' })
+  assert.equal(await reapExpiredJobLeases(), 1)
+  assert.deepEqual(update.mock.calls.map(call => call.arguments[0]), [at, at, expired.leaseExpiresAt].map(availableAt => ({
+    where: { id: job.id },
+    data: { status: 'cancelled', availableAt, workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: null },
+  })))
+  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'complete', result: { task: job.task, json: '{"text":"result"}' } }), { status: 'completed' })
+  assert.equal(execute.mock.callCount(), 1)
+})
+
 // Opt in with a locally migrated, disposable MySQL 8 database named ai_job_test*.
 // Never use the app's ordinary DATABASE_URL for this test.
 test('MySQL leases: concurrent claims, ownership, expiry, retries and completion receipts', { skip: !testDatabase }, async (t) => {

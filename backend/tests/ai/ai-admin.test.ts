@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
+import { Prisma } from '@prisma/client'
 import express from 'express'
 
 Object.assign(process.env, {
@@ -26,6 +27,7 @@ type Row = Record<string, any>
 const workers = new Map<string, Row>()
 const files = new Map<string, Row>()
 const jobs = new Map<string, Row>()
+let beforeJobUpdate: ((where: Row) => void) | undefined
 
 function addWorker(over: Row = {}): Row {
   const row = {
@@ -48,6 +50,7 @@ function addJob(over: Row = {}): Row {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
     ...grant,
     status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), ...over,
+    automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
   }
   jobs.set(row.id, row)
   return row
@@ -60,7 +63,8 @@ function select(row: Row, fields: Row) {
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
-    if ((key === 'task' || key === 'id') && value.in) return value.in.includes(row[key])
+    if (value?.in) return value.in.includes(row[key])
+    if (value?.startsWith && typeof value === 'object') return row[key].startsWith(value.startsWith)
     if (key === 'file') {
       const file = files.get(row.fileId)
       return file !== undefined && matches(file, value)
@@ -125,11 +129,19 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         return select(Object.assign(row, data), fields)
       },
     },
+    file: {
+      findFirst: async ({ where, select: fields }: Row) => {
+        assert.equal(options.isolationLevel, 'RepeatableRead')
+        const [row] = find(files, where)
+        return row ? select(row, fields) : null
+      },
+    },
     aiJob: {
       findFirst: prisma.aiJob.findFirst,
       findMany: async ({ where, take, orderBy, select: fields }: Row) => {
         assert.equal(options.isolationLevel, 'RepeatableRead')
         if (fields.result) {
+          assert.equal(where.fileId, undefined)
           assert.equal(where.task, 'image.classification')
           return find(jobs, where).map(row => select(row, fields))
         }
@@ -157,11 +169,14 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         return { count }
       },
       updateMany: async ({ where, data }: Row) => {
+        assert.equal(options.isolationLevel, 'ReadCommitted')
+        beforeJobUpdate?.(where)
         const rows = find(jobs, where)
-        assert.ok(where.status === 'leased' ? workerLocks.has(where.workerId) : where.status === 'failed')
+        if (where.workerId) assert.ok(where.status === 'leased' && workerLocks.has(where.workerId))
+        else if (!where.fileId) assert.ok(where.file.userId && where.updatedAt instanceof Date)
         for (const row of rows) {
-          assert.ok(where.status === 'leased' || fileLocks.has(row.fileId))
-          Object.assign(row, data)
+          if ((data.status === 'queued' && !where.workerId) || where.fileId) assert.ok(fileLocks.has(row.fileId))
+          Object.assign(row, data, { updatedAt: new Date(row.updatedAt.getTime() + 1) })
         }
         return { count: rows.length }
       },
@@ -182,7 +197,7 @@ before(async () => {
   assert.ok(address && typeof address !== 'string')
   base = `http://127.0.0.1:${address.port}/system/ai`
 })
-beforeEach(() => { workers.clear(); files.clear(); jobs.clear() })
+beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); beforeJobUpdate = undefined })
 after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = adminToken) {
@@ -277,7 +292,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
   const mismatched = addJob({ fileId: addFile({ userId: other }).id, status: 'failed' })
   const failed = addJob({ status: 'failed', attempt: 3, workerId: worker.id, leaseHash: 'old-hash', errorCode: 'TEMPORARY' })
   const filtered = await call('GET', `/jobs?workerId=${worker.id}`)
-  assert.deepEqual(filtered.body.counts, { queued: 51, leased: 0, completed: 0, failed: 1 })
+  assert.deepEqual(filtered.body.counts, { queued: 51, leased: 0, completed: 0, failed: 1, cancelled: 0, deleted: 0 })
   assert.equal(filtered.body.jobs.length, 50)
   assert.equal(filtered.body.jobs[0].id, failed.id)
   assert.ok(filtered.body.jobs.every((job: Row) => job.id !== otherProfile.id))
@@ -323,6 +338,7 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   const first = addJob({ ...lease, workerId: worker.id, attempt: 1 })
   const exhausted = addJob({ ...lease, workerId: worker.id, attempt: 3 })
   const otherLease = addJob({ ...lease, workerId: peer.id, attempt: 1 })
+  const revokedAutomatic = addJob({ ...lease, workerId: worker.id, attempt: 1, automatic: true, automaticRevoked: true })
   const result = { labels: [{ label: 'still here', score: 0.5 }] }
   const complete = addJob({ ...lease, workerId: worker.id, status: 'completed', result })
   const patch = (status: string) => call('PATCH', `/workers/${worker.id}`, { status })
@@ -333,7 +349,8 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   assert.equal(first.status, 'queued')
   assert.equal(first.attempt, 1)
   assert.equal(exhausted.status, 'failed')
-  for (const job of [first, exhausted]) {
+  assert.equal(revokedAutomatic.status, 'cancelled')
+  for (const job of [first, exhausted, revokedAutomatic]) {
     assert.equal(job.workerId, null)
     assert.equal(job.leaseHash, null)
     assert.equal(job.leaseExpiresAt, null)
@@ -350,4 +367,135 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   assert.deepEqual((await call('GET', `/jobs/${complete.id}`)).body.job.result, result)
   assert.equal((await call('POST', `/jobs/${complete.id}/retry`)).status, 409)
   assert.equal((await call('POST', '/jobs', { grant, workerId: worker.id, fileIds: [first.fileId] })).status, 409)
+})
+
+test('per-image status includes six tasks and recent profiles without exposing any result or unrelated job', async () => {
+  const file = addFile()
+  const baseJob = { fileId: file.id }
+  const older = addJob({ ...baseJob, status: 'completed', result: { labels: [{ label: 'hidden', score: 1 }] }, updatedAt: new Date(1) })
+  const latest = addJob({ ...baseJob, status: 'queued', modelRevision: 'v2', updatedAt: new Date(2) })
+  const face = addJob({ ...baseJob, task: 'face.analysis', status: 'completed', result: { faces: ['hidden'] }, leaseHash: 'hidden' })
+  addJob({ ...baseJob, userId: other, task: 'image.ocr', status: 'completed' })
+  addJob({ ...baseJob, task: 'unsupported', status: 'completed' })
+  addJob({ task: 'image.caption', status: 'leased' })
+
+  const path = `/files/${file.id}/tasks`
+  const response = await call('GET', path)
+  assert.equal(response.status, 200)
+  assert.equal(response.cache, 'private, no-store')
+  assert.deepEqual(response.body.tasks.map(({ task }: Row) => task).sort(), [
+    'face.analysis', 'image.caption', 'image.classification', 'image.embedding', 'image.object_detection', 'image.ocr',
+  ])
+  const states = Object.fromEntries(response.body.tasks.map((row: Row) => [row.task, row]))
+  assert.equal(states['image.classification'].status, 'queued')
+  assert.deepEqual(states['image.classification'].jobs.map(({ id }: Row) => id), [latest.id, older.id])
+  assert.equal(states['face.analysis'].status, 'completed')
+  assert.equal(states['face.analysis'].jobs[0].id, face.id)
+  for (const task of ['image.caption', 'image.embedding', 'image.object_detection', 'image.ocr']) {
+    assert.deepEqual(states[task], { task, status: 'not_started', jobs: [] })
+  }
+  for (const row of response.body.tasks.flatMap(({ jobs }: Row) => jobs)) {
+    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'updatedAt'])
+  }
+  const empty = await call('GET', `/files/${addFile().id}/tasks`)
+  assert.equal(empty.status, 200)
+  assert.ok(empty.body.tasks.every((row: Row) => row.status === 'not_started' && !row.jobs.length))
+  for (const file of [addFile({ userId: other }), addFile({ status: 'deleted' }), addFile({ mimeType: 'video/mp4' }), { id: randomUUID() }]) {
+    assert.equal((await call('GET', `/files/${file.id}/tasks`)).status, 404)
+  }
+  assert.equal((await call('GET', '/files/invalid/tasks')).status, 400)
+  assert.equal((await call('GET', path, undefined, memberToken)).status, 403)
+})
+
+test('cancel and delete result retain deduplication tombstones and do not touch the original', async () => {
+  const worker = addWorker()
+  const queued = addJob({ automatic: true })
+  const leased = addJob({ status: 'leased' })
+  const original = addFile()
+  const completed = addJob({ fileId: original.id, status: 'completed', result: { labels: [{ label: 'discard', score: 1 }] },
+    workerId: worker.id, leaseHash: 'old-worker-replay', completedAt: new Date(), attempt: 2 })
+  assert.equal((await call('POST', `/jobs/${leased.id}/cancel`)).status, 409)
+  assert.equal((await call('DELETE', `/jobs/${queued.id}/result`)).status, 409)
+  assert.deepEqual((await call('POST', `/jobs/${queued.id}/cancel`)).body, { status: 'cancelled' })
+  const deletion = await Promise.all([0, 1].map(() => call('DELETE', `/jobs/${completed.id}/result`)))
+  assert.deepEqual(deletion.map(({ status }) => status).sort(), [200, 409])
+  assert.deepEqual(deletion.find(({ status }) => status === 200)?.body, { status: 'deleted' })
+  assert.equal(completed.completedAt, null)
+  assert.equal(completed.workerId, null)
+  assert.equal(completed.leaseHash, null)
+  assert.equal(completed.result, Prisma.DbNull)
+  assert.equal(files.get(original.id), original)
+  assert.equal(original.status, 'active')
+  assert.deepEqual((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [queued.fileId, completed.fileId] })).body, { queued: 0 })
+  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, grant })).body, { queued: 0, nextCursor: null })
+  assert.equal(queued.status, 'cancelled')
+  assert.equal(queued.automatic, true)
+  assert.equal(completed.status, 'deleted')
+  assert.equal((await call('GET', `/jobs/${completed.id}`)).body.job.result, null)
+  assert.deepEqual((await call('GET', '/jobs')).body.counts, { queued: 0, leased: 1, completed: 0, failed: 0, cancelled: 1, deleted: 1 })
+})
+
+test('reprocess requires per-action consent, resets terminal jobs as manual, and protects owner scope', async () => {
+  const face = addJob({ status: 'completed', task: 'face.analysis', attempt: 3, automatic: true, automaticRevoked: true,
+    result: { faces: ['hidden'] }, completedAt: new Date(), leaseHash: 'old', workerId: randomUUID() })
+  const path = `/jobs/${face.id}/reprocess`
+  for (const body of [undefined, {}, { consent: false, faceConsent: true }, { faceConsent: true }, { consent: true }]) {
+    assert.equal((await call('POST', path, body)).status, 400)
+  }
+  assert.equal(face.status, 'completed')
+  const responses = await Promise.all([0, 1].map(() => call('POST', path, { consent: true, faceConsent: true })))
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409])
+  assert.deepEqual(responses.find(({ status }) => status === 200)?.body, { queued: 1 })
+  assert.deepEqual(select(face, { status: true, attempt: true, result: true, completedAt: true, leaseHash: true,
+    workerId: true, automatic: true, automaticRevoked: true }), {
+    status: 'queued', attempt: 0, result: Prisma.DbNull, completedAt: null, leaseHash: null,
+    workerId: null, automatic: false, automaticRevoked: false,
+  })
+  for (const status of ['cancelled', 'deleted', 'failed']) {
+    const job = addJob({ status })
+    assert.equal((await call('POST', `/jobs/${job.id}/reprocess`, { consent: true })).status, 200)
+    assert.equal(job.status, 'queued')
+  }
+  const leased = addJob({ status: 'leased' })
+  assert.equal((await call('POST', `/jobs/${leased.id}/reprocess`, { consent: true })).status, 409)
+  const inactive = addJob({ status: 'completed', fileId: addFile({ status: 'deleted' }).id })
+  assert.equal((await call('POST', `/jobs/${inactive.id}/reprocess`, { consent: true })).status, 404)
+  for (const job of [addJob({ userId: other }), addJob({ fileId: addFile({ userId: other }).id })]) {
+    assert.equal((await call('POST', `/jobs/${job.id}/cancel`)).status, 404)
+    assert.equal((await call('POST', `/jobs/${job.id}/reprocess`, { consent: true })).status, 404)
+    assert.equal((await call('DELETE', `/jobs/${job.id}/result`)).status, 404)
+  }
+})
+
+test('manual enqueue and backfill adopt only matching queued automatic jobs; retry adopts failed jobs', async () => {
+  const worker = addWorker()
+  const automatic = { automatic: true, automaticRevoked: true }
+  const first = addJob(automatic)
+  const second = addJob(automatic)
+  const failed = addJob({ ...automatic, status: 'failed' })
+  const cancelled = addJob({ ...automatic, status: 'cancelled' })
+  const deleted = addJob({ ...automatic, status: 'deleted' })
+  const differentRevision = addJob({ ...automatic, modelRevision: 'v2', fileId: first.fileId })
+  assert.deepEqual((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [first.fileId] })).body, { queued: 0 })
+  assert.equal(first.automatic, false)
+  assert.equal(first.automaticRevoked, false)
+  assert.equal(second.automatic, true)
+  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, grant })).body, { queued: 0, nextCursor: null })
+  assert.equal(second.automatic, false)
+  assert.equal(second.automaticRevoked, false)
+  for (const untouched of [failed, cancelled, deleted, differentRevision]) assert.equal(untouched.automatic, true)
+  assert.equal((await call('POST', `/jobs/${failed.id}/retry`)).status, 200)
+  assert.equal(failed.automatic, false)
+  assert.equal(failed.automaticRevoked, false)
+})
+
+test('cancel cannot invalidate a lease acquired after the initial status read', async () => {
+  const job = addJob()
+  beforeJobUpdate = (where) => {
+    assert.equal(where.id, job.id)
+    Object.assign(job, { status: 'leased', leaseHash: 'new-lease', workerId: randomUUID() })
+  }
+  assert.equal((await call('POST', `/jobs/${job.id}/cancel`)).status, 409)
+  assert.equal(job.status, 'leased')
+  assert.equal(job.leaseHash, 'new-lease')
 })

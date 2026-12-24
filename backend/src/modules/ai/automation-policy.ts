@@ -1,0 +1,55 @@
+import { z } from 'zod'
+import { grantSchema, matchesGrant, tasks, type Grant, type Task } from './tasks.js'
+
+const taskSettings = z.strictObject({
+  task: grantSchema.shape.task,
+  enabled: z.boolean(),
+  modelId: z.union([grantSchema.shape.modelId, z.literal('')]),
+  modelRevision: z.union([grantSchema.shape.modelRevision, z.literal('')]),
+}).refine(row => !row.enabled || (row.modelId !== '' && row.modelRevision !== ''))
+
+export const taskSettingsSchema = z.array(taskSettings).length(tasks.length)
+  .refine(rows => new Set(rows.map(row => row.task)).size === tasks.length)
+
+export const policySchema = z.strictObject({
+  consent: z.boolean(), faceConsent: z.boolean(), tasks: taskSettingsSchema,
+})
+export type Policy = z.infer<typeof policySchema>
+
+export function defaultPolicy(): Policy {
+  return { consent: false, faceConsent: false, tasks: tasks.map(task => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
+}
+
+function effectiveGrants(policy: Policy) {
+  const grants = new Map<Task, Grant>()
+  if (policy.consent) for (const { enabled, ...grant } of policy.tasks) {
+    if (enabled && (grant.task !== 'face.analysis' || policy.faceConsent)) grants.set(grant.task, grant)
+  }
+  return grants
+}
+
+export function policyChanges(before: Policy, after: Policy) {
+  const previous = effectiveGrants(before)
+  const next = effectiveGrants(after)
+  const stopped: Task[] = []
+  const changed: Task[] = []
+  const started: Grant[] = []
+  for (const [task, grant] of previous) {
+    const target = next.get(task)
+    if (!target) stopped.push(task)
+    else if (!matchesGrant(grant, target)) changed.push(task)
+  }
+  for (const [task, grant] of next) {
+    const old = previous.get(task)
+    if (!old || !matchesGrant(old, grant)) started.push(grant)
+  }
+  return { stopped, changed, started }
+}
+
+type Window = { effectiveAfter: Date; effectiveUntil: Date | null }
+
+export function grantApplies(window: Window, uploadedAt: Date) {
+  // A same-millisecond upload never acquires new permission. When a model
+  // changes with consent still in place, that boundary belongs to the old one.
+  return uploadedAt > window.effectiveAfter && (!window.effectiveUntil || uploadedAt <= window.effectiveUntil)
+}

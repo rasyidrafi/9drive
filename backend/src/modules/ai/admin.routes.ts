@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
 import { grantSchema, grantsSchema } from './tasks.js'
-import { backfillJobs, createWorker, enqueueJobs, getJob, listJobs, listWorkers, retryJob, setWorkerStatus } from './admin-service.js'
+import {
+  backfillJobs, cancelJob, createWorker, deleteJobResult, enqueueJobs, getJob, listFileTasks, listJobs,
+  listWorkers, reprocessJob, retryJob, setWorkerStatus,
+} from './admin-service.js'
 
 const idSchema = z.uuid()
 const createWorkerSchema = z.strictObject({
@@ -18,6 +21,7 @@ const target = z.strictObject({ workerId: idSchema, grant: grantSchema, faceCons
 const enqueueSchema = target.safeExtend({ fileIds: z.array(idSchema).min(1).max(100) })
 const backfillSchema = target.safeExtend({ cursor: idSchema.optional() })
 const retrySchema = z.strictObject({ faceConsent: z.literal(true).optional() })
+const reprocessSchema = retrySchema.extend({ consent: z.literal(true) })
 const jobsQuerySchema = z.strictObject({ workerId: idSchema.optional() })
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -66,7 +70,24 @@ aiAdminRouter.get('/jobs/:id', async (req: AuthRequest, res) => {
   res.json({ job: await getJob(req.user!.id, parse(idSchema, req.params.id)) })
 })
 
+aiAdminRouter.get('/files/:fileId/tasks', async (req: AuthRequest, res) => {
+  res.json(await listFileTasks(req.user!.id, parse(idSchema, req.params.fileId)))
+})
+
 aiAdminRouter.post('/jobs/:id/retry', async (req: AuthRequest, res) => {
   const { faceConsent } = parse(retrySchema, req.body ?? {})
   res.json(await retryJob(req.user!.id, parse(idSchema, req.params.id), faceConsent))
+})
+
+aiAdminRouter.post('/jobs/:id/cancel', async (req: AuthRequest, res) => {
+  res.json(await cancelJob(req.user!.id, parse(idSchema, req.params.id)))
+})
+
+aiAdminRouter.post('/jobs/:id/reprocess', async (req: AuthRequest, res) => {
+  const { faceConsent } = parse(reprocessSchema, req.body)
+  res.json(await reprocessJob(req.user!.id, parse(idSchema, req.params.id), faceConsent))
+})
+
+aiAdminRouter.delete('/jobs/:id/result', async (req: AuthRequest, res) => {
+  res.json(await deleteJobResult(req.user!.id, parse(idSchema, req.params.id)))
 })

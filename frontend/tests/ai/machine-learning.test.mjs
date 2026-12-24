@@ -45,7 +45,7 @@ test('administration uses owner-scoped endpoints, keeps tokens out of URLs and u
     ['/system/ai/workers', 'POST', config],
     ['/system/ai/workers/worker%2Fid', 'PATCH', { status: 'paused' }],
     ['/system/ai/jobs', 'GET', undefined],
-    ['/system/ai/jobs/job%2Fid/retry', 'POST', undefined],
+    ['/system/ai/jobs/job%2Fid/retry', 'POST', {}],
     ['/system/ai/backfill', 'POST', { grant, workerId: 'worker-id' }],
     ['/system/ai/backfill', 'POST', { grant, workerId: 'worker-id', cursor: 'next-id' }],
   ])

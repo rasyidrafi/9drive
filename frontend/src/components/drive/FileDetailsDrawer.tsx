@@ -2,6 +2,7 @@ import { CalendarClock, Database, Folder, HardDrive, Mail, Tag } from 'lucide-re
 import { Dialog } from '@/components/ui/dialog'
 import { formatBytes, formatDate } from '@/lib/api'
 import type { FileItem } from '@/data/drive-data'
+import { FileImageTasks, isImageFile } from '@file-image-tasks'
 
 function DetailRow({ icon: Icon, label, value }: { icon: typeof Tag; label: string; value: string }) {
   return (
@@ -25,6 +26,7 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
         <DetailRow icon={Folder} label="Folder" value={file.folderName ?? 'My drive'} />
         <DetailRow icon={Tag} label="MIME type" value={file.mimeType ?? 'Unknown'} />
       </dl>
+      {open && file.id && isImageFile(file) && <div className="border-t border-line py-4"><FileImageTasks key={file.id} fileId={file.id} /></div>}
     </Dialog>
   )
 }
