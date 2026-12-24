@@ -9,13 +9,9 @@
 }
 
 .activity-log-heading h2 {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -.025em;
-}
-
-.activity-log-status:not(:empty) {
-  margin-top: 12px;
 }
 
 .activity-log-state {
@@ -65,10 +61,6 @@
 }
 
 @media (max-width: 540px) {
-  .activity-log-heading h2 {
-    font-size: 16px;
-  }
-
   .activity-log-entry {
     grid-template-columns: auto minmax(0, 1fr);
   }

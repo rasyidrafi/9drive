@@ -1,4 +1,12 @@
+html:has(.folio-masthead) {
+  --masthead-height: 52px;
+  scroll-padding-top: calc(var(--masthead-height) + 8px);
+}
 .folio-masthead {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--paper);
   --tab-color: #667064;
   --tab-active: #296044;
   --search-bg: #efeee4;
@@ -8,7 +16,17 @@
   --shortcut-bg: #faf8f0;
   color: var(--ink);
   border-bottom: 1px solid var(--line);
-  font-size: 14px;
+  font-size: 13px;
+}
+/* The paper stays opaque in browsers without blur and for reduced transparency. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .folio-masthead {
+      background: color-mix(in srgb, var(--paper) 80%, transparent);
+      -webkit-backdrop-filter: blur(16px) saturate(125%);
+      backdrop-filter: blur(16px) saturate(125%);
+    }
+  }
 }
 
 .dark .folio-masthead {
@@ -25,15 +43,15 @@
   display: flex;
   align-items: center;
 }
-.folio-bar { height: 76px; gap: clamp(14px, 2vw, 32px); }
+.folio-bar { height: calc(var(--masthead-height) - 1px); gap: clamp(12px, 2vw, 30px); }
 .folio-brand {
-  gap: 7px;
-  margin-right: 2.1vw;
-  font-size: 25px;
+  gap: 5px;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: -1.25px;
+  letter-spacing: -1px;
 }
-.folio-tabs { height: 100%; gap: clamp(15px, 2.6vw, 42px); }
+.folio-brand svg { width: 28px; height: 28px; }
+.folio-tabs { font-size: 14px; height: 100%; gap: clamp(12px, 2vw, 30px); }
 .folio-tabs a {
   position: relative;
   height: 100%;
@@ -45,7 +63,7 @@
 .folio-tabs a[aria-current] { font-weight: 600; }
 .folio-tabs a[aria-current]::after {
   content: '';
-  height: 3px;
+  height: 2px;
   background: var(--tab-active);
   position: absolute;
   bottom: -1px;
@@ -55,13 +73,13 @@
 .folio-search {
   position: relative;
   margin-left: auto;
-  gap: 9px;
-  width: clamp(194px, 23vw, 320px);
+  gap: 7px;
+  width: clamp(194px, 23vw, 300px);
   min-width: 0;
   border: 1px solid var(--search-border);
   border-radius: 22px;
-  padding: 0 12px;
-  height: 38px;
+  padding: 0 10px;
+  height: 32px;
   background: var(--search-bg);
   color: var(--search-color);
 }
@@ -83,7 +101,7 @@
   border: 1px solid var(--shortcut-border);
   border-radius: 5px;
   padding: 1px 6px;
-  font: 12px/16px Arial, sans-serif;
+  font: 12px/16px var(--ui);
   background: var(--shortcut-bg);
 }
 .folio-filter-toggle {
@@ -99,8 +117,8 @@
 }
 .folio-account { position: relative; }
 .folio-avatar {
-  width: 37px;
-  height: 37px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   justify-content: center;
   overflow: hidden;
@@ -151,22 +169,22 @@
   border-radius: 8px;
 }
 @media (max-width: 960px) {
-  .folio-brand { margin-right: 0; }
-  .folio-tabs { gap: 18px; }
-  .folio-bar { gap: 16px; }
+  .folio-tabs, .folio-bar { gap: 13px; }
+  .folio-tabs { font-size: 13px; }
 }
 @media (max-width: 760px) {
-  .folio-bar { position: relative; flex-wrap: wrap; reading-flow: flex-visual; height: auto; padding-top: 15px; gap: 10px 12px; }
-  .folio-brand { font-size: 22px; }
-  .folio-brand svg { width: 31px; height: 31px; }
+  html:has(.folio-masthead) { --masthead-height: 78px; }
+  .folio-bar { position: relative; flex-wrap: wrap; reading-flow: flex-visual; padding-top: 8px; gap: 0 10px; }
+  .folio-brand { font-size: 18px; }
+  .folio-brand svg { width: 25px; height: 25px; }
   .folio-search { position: static; flex: 1; width: auto; max-width: 300px; }
   .folio-search kbd { display: none; }
-  .folio-tabs { order: 4; width: 100%; height: 42px; gap: 0; justify-content: space-between; font-size: 13px; }
-  .folio-filters { top: 63px; }
+  .folio-tabs { order: 4; width: 100%; height: 37px; gap: 0; justify-content: space-between; font-size: 13px; }
+  .folio-filters { top: 46px; }
 }
 @media (max-width: 540px) {
   .folio-bar { column-gap: 8px; }
-  .folio-avatar { width: 33px; height: 33px; }
+  .folio-tabs { font-size: 12px; }
   .folio-brand { gap: 4px; }
   .folio-search { padding: 0 8px; gap: 5px; }
 }

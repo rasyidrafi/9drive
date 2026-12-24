@@ -1,3 +1,4 @@
+import { isFileDrag } from '@/lib/file-drop'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import { Braces, Gauge, History, LogOut, Moon, Settings, Sun } from 'lucide-react'
@@ -159,6 +160,23 @@ export function DriveLayout() {
       userRequest.cancel()
       summaryRequest.cancel()
       breakdownRequest.cancel()
+    }
+  }, [])
+
+  // Unhandled file drops must not navigate away from the app. Native file
+  // inputs and the upload dialog keep their own drop behavior.
+  useEffect(() => {
+    function preventNavigation(event: DragEvent) {
+      if (!isFileDrag(event.dataTransfer) || event.defaultPrevented) return
+      if (event.target instanceof HTMLInputElement && event.target.type === 'file') return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    }
+    window.addEventListener('dragover', preventNavigation)
+    window.addEventListener('drop', preventNavigation)
+    return () => {
+      window.removeEventListener('dragover', preventNavigation)
+      window.removeEventListener('drop', preventNavigation)
     }
   }, [])
 

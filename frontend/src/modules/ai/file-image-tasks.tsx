@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ScanFace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
@@ -108,10 +109,10 @@ export function FileImageTasks({ fileId }: { fileId: string }) {
         <h4 id="file-ai-tasks-title" className="font-semibold">Image tasks</h4>
         <p className="storage-meta">Status for all six tasks on this image. Results are not included in this view.</p>
       </div>
-      <Button type="button" size="sm" variant="outline" disabled={loading} onClick={reload}>{loading ? 'Loading…' : 'Refresh tasks'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh tasks</Button>
     </div>
     <StorageNotice feedback={feedback} />
-    {loading && !tasks && <p className="storage-meta" role="status">Loading image tasks…</p>}
+    {loading && !tasks && <Skeleton label="Loading image tasks…" />}
     {failed && <StorageNotice feedback={{ text: tasks ? 'Could not refresh image tasks. Showing the last known statuses.' : 'Could not load image tasks for this image.', error: true }} />}
     {tasks && <ul className="divide-y divide-line border-y border-line" aria-busy={loading}>
       {tasks.map((entry) => <li key={entry.task} className="space-y-2 py-3 [overflow-wrap:anywhere]">

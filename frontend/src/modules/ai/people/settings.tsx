@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -62,7 +63,7 @@ export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<
       </div>
     </div>
     <p className="storage-meta">People needs separate grouping consent and biometric face indexing. Turning off face indexing blocks grouping. Turning off grouping alone keeps People data until you delete it here.</p>
-    {busy && <p className="storage-meta" role="status">{phase === 'saving' ? 'Updating People…' : 'Checking People status…'}</p>}
+    {busy && (phase === 'saving' ? <p className="storage-meta" role="status">Updating People…</p> : <Skeleton count={1} label="Checking People status…" />)}
     {noticeText && <StorageNotice feedback={{ text: noticeText, error: notice === 'conflict' || notice === 'unconfirmed' }} />}
     {phase === 'failed' && <StorageNotice feedback={{ text: status ? 'Could not refresh People. Showing the last known status. Refresh successfully before making changes.' : 'Could not load People status. Try refreshing.', error: true }} />}
     {status && <>

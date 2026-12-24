@@ -28,13 +28,13 @@ The source of truth is `frontend/src/style.css`. Use semantic CSS variables or t
 
 Light paper is the default. Respect `9drive:theme` before first paint. Dark mode changes the paper and ink, not the file's actual photo, illustration or thumbnail. Use the stacked green/ochre 9 mark in `BrandLogo` and the PWA icons. Keep brand assets local.
 
-- Headline: Georgia, Times New Roman, serif; regular weight, `clamp(40px, 4.45vw, 62px)`, line height 1.12, tracking −.05em. Mobile 36px. Use serif sparingly, never for tools or dense metadata.
-- UI: Arial with system sans fallback, 14px. Section heading 18px semibold (16px mobile); file name 14–15px bold, metadata 12px. File names truncate visually only; preserve the complete name for accessibility, details and downloads.
+- Headline: Source Serif 4, Georgia, serif; weight 500, 32px, line height 1.12, tracking −.035em. Mobile 25px. Use serif sparingly, never for tools or dense metadata.
+- UI: Geist Sans with system sans fallback, 14px. Section heading 16px semibold; file name 14px medium, metadata 12px, buttons 13px semibold. Self-host both variable fonts. File names truncate visually only; preserve the complete name for accessibility, details and downloads.
 - A 1px rule separates surfaces. Radius: 6px small options, 10px controls, 12px covers, 14px menus and dialogs. Pills are for search. Shadows are subtle contact shadows, except elevated menus (`--shadow-menu`). Use Lucide outline icons around 16–18px. No emoji as controls.
 
 ## Layout and motion
 
-`.folio-container` is 90% wide, capped at 1280px. Masthead 76px; title margins 33px above and 27px below. Columns use `--gap: clamp(16px, 2.1vw, 34px)`; rows 24px. Use `minmax(0, 1fr)` and `min-width: 0` for flexible content.
+`.folio-container` is 90% wide, capped at 1280px. Sticky masthead 52px (78px with mobile tabs); use a translucent paper backdrop with 16px blur and a solid fallback. Title margins 17px above and 14px below (12px/8px mobile). Columns use `--gap: clamp(16px, 2.1vw, 34px)`; rows 24px. Use `minmax(0, 1fr)` and `min-width: 0` for flexible content.
 
 | Viewport | Container | Default folder / file columns | Adaptation |
 | --- | --- | --- | --- |
@@ -52,6 +52,8 @@ Paths below are relative to `frontend/src/`. Extend primitives rather than cloni
 - `layouts/DriveLayout.tsx` owns navigation, account and upload status, shared accounts and search. Register protected pages inside its route in `App.tsx`. Keep URL filters and folder IDs navigable with browser history.
 - `components/drive/PageHeader` owns title, description and actions. `components/ui/button` provides `default`, `outline`, `soft`, `ghost` and `danger`; choose `type="button"` for non-submit controls inside forms. `Input` needs a label, not only placeholder text. Use `ViewSwitch` for mutually exclusive icon choices, not for links.
 - `components/ui/dialog` is a controlled native modal. `ActionMenu` and `MenuItem` present short contextual commands, anchored on desktop and as a bottom sheet on small screens. Group destructive actions last. Keep Escape, focus containment and restoration intact. Never show shortcuts that do not work.
+- `components/ui/empty-state` pairs one decorative illustration with a short heading, explanation and optional action. Only show it after loading succeeds. Distinguish an empty collection from a filtered result; hide irrelevant sorting and density tools, not the filters needed to recover.
+- `UploadDropZone` accepts external file drops across the viewport in My drive and Gallery. Show the destination before release, preserve the open folder ID and automatic storage routing, and leave internal moves and modal uploads alone. Albums and Starred are not upload destinations.
 - `FolderVisual` draws layered folders with a back, paper inserts, a folded front and a small identifying mark. Respect the saved color and icon. `FolderGrid`, `FileGrid` and `FileTable` share interaction rules. A normal click opens; a checkbox selects. Preserve multiselect, contextual actions, keyboard operation and drag-to-folder. Show accurate counts only when available; unknown is not zero.
 - `FileCover` fills the aspect-ratio box supplied by the caller. Real image thumbnails take precedence. For unsupported media and documents, use type artwork and the real extension, not a fictional screenshot. `useStarredFiles` synchronizes account-wide favorites through `/library/stars`. Gallery Favorites is the media subset of Starred, not another independent collection. Device-local legacy IDs are imported per user; never discard the only copy on failure.
 - Use `apiFetch` for JSON and `apiBlob` for authenticated thumbnails. `useDriveListing` cancels stale reads and reloads the committed route. Keep fetchers stable. Distinguish loading, an empty library, no matches, failure and unavailable preview. Don't erase a usable list on a background failure. Never present demo content as personal data.

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Navigate, useOutletContext } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import type { DriveLayoutContext } from '@/layouts/DriveLayout'
@@ -42,7 +43,7 @@ export function usePeopleAccess(adminId: string | null | undefined): PeopleAcces
 }
 
 function LoadingPeople() {
-  return <p className="py-8" role="status">Loading People…</p>
+  return <Skeleton variant="people" page label="Loading People…" />
 }
 
 function PeopleRoute() {

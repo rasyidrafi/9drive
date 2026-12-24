@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AlertCircle, CheckCircle2, Download, RefreshCw, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -65,7 +66,7 @@ function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: 
       <div><h3>Google OAuth credentials</h3><p className="storage-meta">Optional. These credentials enable Google sign-in and Drive connections across this server.</p></div>
       {readError ? (
         <div className="storage-row"><StorageNotice feedback={{ text: readError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={() => { setReadError(''); setAttempt((value) => value + 1) }}>Retry Google settings</Button></div>
-      ) : !config ? <p className="storage-meta" role="status">Loading Google configuration…</p> : (
+      ) : !config ? <Skeleton label="Loading Google configuration…" /> : (
         <>
           <details className="storage-inset storage-meta">
             <summary className="font-semibold text-ink">Google setup guide</summary>
@@ -135,20 +136,19 @@ function SystemHealthSettings() {
         </div>
       </div>
 
+      {loading && !data ? <div id="system-health-status"><Skeleton label="Loading current health…" /></div> :
       <p className="storage-notice system-health-notice" role="status" id="system-health-status" aria-live="polite" data-tone={data?.status === 'degraded' ? 'bad' : undefined}>
-        {loading && !data ? <RefreshCw size={16} className="animate-spin" aria-hidden="true" /> : data
+        {data
           ? (data.status === 'ok' ? <CheckCircle2 size={16} aria-hidden="true" /> : <AlertCircle size={16} aria-hidden="true" />)
           : <CheckCircle2 size={16} aria-hidden="true" />}
         <span>
-          <strong>{loading && !data ? 'Checking current health…' : statusLabel}</strong>
+          <strong>{statusLabel}</strong>
           {` ${statusMessage}`}
           {checkedAt && !loading ? <> Last checked <time dateTime={checkedAt}>{formatDate(checkedAt)}</time>.</> : null}
         </span>
-      </p>
+      </p>}
 
       {error && <StorageNotice feedback={{ text: error, error: true }} />}
-
-      {loading && !data && <p className="storage-meta" role="status">Loading current health…</p>}
 
       {!data && !loading && !error && (
         <p className="storage-meta">No health snapshot yet. Choose “Check health” to read the server’s current state.</p>

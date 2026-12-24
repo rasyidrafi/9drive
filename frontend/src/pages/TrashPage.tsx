@@ -1,3 +1,4 @@
+import { EmptyState } from '@/components/ui/empty-state'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RotateCcw, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
@@ -126,7 +127,7 @@ export function TrashPage() {
             ? <ResourceState icon={Trash2} title="Could not load Trash" error onRetry={() => void listing.reload()} />
             : <>
               {listing.error && <ResourceNotice error>Could not refresh Trash. <button type="button" className="underline" onClick={() => void listing.reload()}>Try again</button></ResourceNotice>}
-              {files.length === 0 ? <ResourceState icon={Trash2} title="Trash is empty" description="Deleted files will appear here." />
+              {files.length === 0 ? <EmptyState illustration="trash" title="Trash is empty" description="Files you move to Trash will appear here." />
                 : <ul>{files.map((file) => <li key={file.id} className={`folio-resource-row folio-trash-row${selection.has(file.id) ? ' is-selected' : ''}`}>
                   <div>
                     <label className="folio-trash-control min-w-7 justify-center">

@@ -1,5 +1,9 @@
 const fileSearchKeys = ['folderId', 'q', 'kind', 'accountId', 'minSize', 'maxSize', 'startDate', 'endDate'] as const
 
+export function hasFileFilters(search: URLSearchParams) {
+  return fileSearchKeys.some(key => key !== 'folderId' && !!search.get(key)?.trim())
+}
+
 export function driveFilesPath(search: URLSearchParams) {
   const params = new URLSearchParams()
   for (const key of fileSearchKeys) {

@@ -1,8 +1,13 @@
+import { Toast, useToast } from '@/components/ui/toast'
+import { EmptyState } from '@/components/ui/empty-state'
+import { UploadDropZone } from '@/components/drive/UploadDropZone'
 import { ViewSwitch } from '@/components/ui/view-switch'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useStarredFiles } from '@/lib/use-starred-files'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent, type MouseEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { ArrowLeft, CheckCircle, ChevronDown, ClipboardPaste, Download, FolderInput, FolderPlus, LayoutGrid, List, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, CheckCircle, ClipboardPaste, Download, FolderInput, FolderPlus, LayoutGrid, List, Palette, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
+import { ToolbarSelect } from '@/components/ui/toolbar-select'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { EmptyAreaContextMenu } from '@/components/drive/EmptyAreaContextMenu'
@@ -16,7 +21,7 @@ import { defaultFolderColor, defaultFolderIconUrl, folderColorOptions, folderIco
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Input } from '@/components/ui/input'
 import { API_URL, apiBlob, apiFetch, formatBytes, formatDate } from '@/lib/api'
-import { createLatestDriveRequest, driveFilesPath } from '@/lib/drive-listing'
+import { createLatestDriveRequest, driveFilesPath, hasFileFilters } from '@/lib/drive-listing'
 import { createPlyr, ensurePlyr } from '@/lib/plyr'
 import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
 import { createShareDialog } from '@/lib/share-dialog'
@@ -46,12 +51,9 @@ function SortPicker({ label, choices, value, onChange }: {
   label: string; choices: string[]; value: string; onChange: (value: string) => void
 }) {
   return (
-    <label className="folio-picker">
-      {value}<ChevronDown size={15} />
-      <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
-        {choices.map((choice) => <option key={choice}>{choice}</option>)}
-      </select>
-    </label>
+    <ToolbarSelect aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
+      {choices.map((choice) => <option key={choice}>{choice}</option>)}
+    </ToolbarSelect>
   )
 }
 
@@ -103,23 +105,50 @@ async function fetchFolders(path: string, signal: AbortSignal) {
 function FolderAppearanceFields({ color, iconUrl, onColorChange, onIconChange }: { color: string; iconUrl: string; onColorChange: (color: string) => void; onIconChange: (iconUrl: string) => void }) {
   const normalizedColor = normalizeFolderColor(color)
   return (
-    <div className="grid gap-4">
-      <label className="grid gap-2 text-sm font-semibold">Folder Color<Input type="color" value={normalizedColor} onChange={(event) => onColorChange(event.target.value)} className="h-12 p-1" /></label>
-      <div className="flex flex-wrap gap-2">{folderColorOptions.map((option) => <button key={option} type="button" onClick={() => onColorChange(option)} className={normalizedColor === option ? 'h-8 w-8 rounded-lg border-2 border-blue-600' : 'h-8 w-8 rounded-lg border border-slate-200'} style={{ backgroundColor: option }} aria-label={`Use ${option} folder color`} />)}</div>
-      <div className="grid gap-2 text-sm font-semibold"><span>Folder Icon</span><div className="grid grid-cols-4 gap-2 sm:grid-cols-8">{folderIconOptions.map((option) => <button key={option.url} type="button" onClick={() => onIconChange(option.url)} className={iconUrl === option.url ? 'flex h-12 items-center justify-center rounded-xl border-2 border-blue-600 bg-blue-50 p-2' : 'flex h-12 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-2 hover:bg-slate-100'} title={option.label} aria-label={`Use ${option.label} icon`}><option.Icon aria-hidden="true" size={24} color={normalizedColor} /></button>)}</div></div>
+    <div className="grid min-w-0 gap-3">
+      <div role="group" aria-label="Folder color" className="flex flex-wrap items-center gap-2">
+        <span className="mr-auto text-sm font-semibold">Color</span>
+        {folderColorOptions.map(option => (
+          <button key={option} type="button" onClick={() => onColorChange(option)} aria-pressed={normalizedColor === option}
+            className="size-7 rounded-lg border border-line aria-pressed:ring-2 aria-pressed:ring-accent aria-pressed:ring-offset-1 aria-pressed:ring-offset-surface"
+            style={{ backgroundColor: option }} aria-label={`Use ${option} folder color`} />
+        ))}
+        <label className="relative grid size-7 place-items-center rounded-lg border border-edge focus-within:outline-2 focus-within:outline-focus" title="Custom color"
+          style={{ backgroundColor: folderColorOptions.includes(normalizedColor) ? undefined : normalizedColor }}>
+          <Palette size={16} aria-hidden="true" />
+          <input type="color" aria-label="Custom folder color" value={normalizedColor} onChange={event => onColorChange(event.target.value)} className="absolute inset-0 size-full cursor-pointer opacity-0" />
+        </label>
+      </div>
+      <div className="min-w-0">
+        <div className="mb-1 flex items-center justify-between gap-2 text-sm font-semibold">
+          Icon <span className="text-xs font-normal text-dim">{folderIconOptions.find(option => option.url === iconUrl)?.label}</span>
+        </div>
+        <div role="group" aria-label="Folder icon" className="folio-folder-icons">
+          {folderIconOptions.map(option => (
+            <button key={option.url} type="button" onClick={() => onIconChange(option.url)} aria-pressed={iconUrl === option.url}
+              className="grid h-9 min-w-0 place-items-center rounded-lg border border-line bg-inset hover:border-accent aria-pressed:border-accent aria-pressed:bg-selected"
+              title={option.label} aria-label={`Use ${option.label} icon`}>
+              <option.Icon aria-hidden="true" size={18} />
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   )
 }
 
 export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean }) {
   const { stars, loading: starsLoading, saving: starsSaving, error: starsError, reload: reloadStars, toggleStar } = useStarredFiles()
+  const navigate = useNavigate()
+  const { toast, notify } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
+  const filtered = hasFileFilters(searchParams)
   const activeFolderId = searchParams.get('folderId') || null
   const searchQuery = searchParams.get('q')?.trim() ?? ''
   const filesPath = useMemo(() => driveFilesPath(searchParams), [searchParams])
   const { data: listing = emptyFiles, error: filesError, pending: filesPending, reload: loadFiles } = useDriveListing(filesPath, fetchFiles, 'Failed to load files')
   const files = useMemo(() => starredOnly ? listing.filter(file => file.id && stars?.has(file.id)) : listing, [listing, starredOnly, stars])
-  const { data: allFolders = emptyFolders, error: foldersError, reload: loadFolders } = useDriveListing('/folders?all=1', fetchFolders, 'Failed to load folders')
+  const { data: allFolders = emptyFolders, pending: foldersPending, error: foldersError, reload: loadFolders } = useDriveListing('/folders?all=1', fetchFolders, 'Failed to load folders')
   const [uploadOpen, setUploadOpen] = useState(false)
   const [folderOpen, setFolderOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -163,7 +192,8 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   const [loading, setLoading] = useState(false)
   const [syncingDrive, setSyncingDrive] = useState(false)
   const [fileViewMode, setFileViewMode] = useState<FileViewMode>(getStoredFileViewMode)
-  const { uploadFiles } = useUpload()
+  const { uploadFiles, uploadProgress } = useUpload()
+  const uploading = uploadProgress.open && uploadProgress.status === 'uploading'
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('viewer')
@@ -174,7 +204,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   const previewVideoRef = useRef<HTMLVideoElement | null>(null)
   const [folderSizeScale, setFolderSizeScale] = useState<FolderSizeScale>(() => {
     const v = localStorage.getItem('9drive:folder-size')
-    return (v === 'xs' || v === 'sm' || v === 'md' || v === 'lg') ? v : 'md'
+    return (v === 'xs' || v === 'sm' || v === 'md' || v === 'lg') ? v : 'xs'
   })
   const { accounts: connectedAccounts } = useDriveLayoutActions()
   const [folderOrder, setFolderOrder] = useState('Name')
@@ -306,7 +336,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
 
   async function uploadFile(event: FormEvent) {
     event.preventDefault()
-    if (loading || selectedFiles.length === 0) return
+    if (uploading || loading || selectedFiles.length === 0) return
     setLoading(true)
     setMessage('')
 
@@ -564,19 +594,11 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
     if (!file?.id) return
     try {
       const data = await apiFetch<{ url: string | null }>(`/files/${file.id}/view-url`)
-      if (data.url) {
-        await navigator.clipboard.writeText(data.url)
-        setMessage('Google Drive link copied to clipboard!')
-        setTimeout(() => setMessage(''), 2500)
-      } else {
-        const shareData = await apiFetch<{ url: string }>(`/files/${file.id}/share`, { method: 'POST' })
-        await navigator.clipboard.writeText(shareData.url)
-        setMessage('Share link copied to clipboard!')
-        setTimeout(() => setMessage(''), 2500)
-      }
-    } catch (err: any) {
-      setMessage('Failed to copy link: ' + (err.message || err))
-      setTimeout(() => setMessage(''), 2500)
+      const url = data.url || (await apiFetch<{ url: string }>(`/files/${file.id}/share`, { method: 'POST' })).url
+      await navigator.clipboard.writeText(url)
+      notify(data.url ? 'Google Drive link copied' : 'Share link copied')
+    } catch {
+      notify('Could not copy the link. Try again or use Share link.', true)
     }
   }
 
@@ -602,10 +624,13 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
     if (activeFolderForMenu.providerFolderId) {
       url = `https://drive.google.com/open?id=${activeFolderForMenu.providerFolderId}`
     }
-    await navigator.clipboard.writeText(url)
-    setMessage('Folder link copied to clipboard!')
-    setTimeout(() => setMessage(''), 2500)
     setFolderContextMenu({ x: 0, y: 0, folder: null })
+    try {
+      await navigator.clipboard.writeText(url)
+      notify('Folder link copied')
+    } catch {
+      notify('Could not copy the folder link. Check clipboard permissions.', true)
+    }
   }
 
   async function sendInvite(event: FormEvent) {
@@ -712,30 +737,37 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
   const activeFolder = folderBreadcrumbs.at(-1)
   const allVisibleSelected = files.length > 0 && files.every((file) => file.id && selectedFileIds.has(file.id))
   const activePreviewKind = getPreviewKind(previewFile?.mimeType)
-  const starStatus = starsSaving ? 'Saving star…' : starsLoading ? 'Loading stars…' : !stars ? 'Stars unavailable' : undefined
+  const starStatus = starsSaving ? 'Saving star…' : starsLoading ? <Skeleton variant="inline" label="Loading stars…" /> : !stars ? 'Stars unavailable' : undefined
   const dialogAlert = dialogError ? <p role="alert" className="text-sm text-danger">{dialogError}</p> : null
   const fileCollection = {
     files: sortedFiles, selectedFileIds, onToggleFile: toggleFileSelection,
     onFileContextMenu: openContext, onOpen: openPreview,
   }
+  const syncAction = !starredOnly && connectedAccounts.some(account => account.provider === 'google_drive') && (
+    <Button variant="ghost" size="icon" title="Sync Google Drive" aria-label="Sync Google Drive" disabled={syncingDrive} onClick={syncGoogleDrive}>
+      <RefreshCw className={syncingDrive ? 'animate-spin' : undefined} />
+    </Button>
+  )
   const driveTools = (
     <span className="folio-drive-tools">
-      {!starredOnly && connectedAccounts.some(account => account.provider === 'google_drive') && <Button variant="ghost" size="icon" title="Sync Google Drive" aria-label="Sync Google Drive" disabled={syncingDrive} onClick={syncGoogleDrive}>
-        <RefreshCw className={syncingDrive ? 'animate-spin' : undefined} />
-      </Button>}
-      <label className="folio-picker" title="Folder and file size">
-        <Scaling size={15} />
-        <select aria-label="Folder and file size" value={folderSizeScale} onChange={(event) => changeFolderSize(event.target.value as FolderSizeScale)}>
-          <option value="xs">Extra small</option><option value="sm">Small</option>
-          <option value="md">Medium</option><option value="lg">Large</option>
-        </select>
-      </label>
+      {syncAction}
+      <ToolbarSelect aria-label="Folder and file size" icon={<Scaling size={16} />} value={folderSizeScale} onChange={(event) => changeFolderSize(event.target.value as FolderSizeScale)}>
+        <option value="xs">Extra small</option><option value="sm">Small</option>
+        <option value="md">Medium</option><option value="lg">Large</option>
+      </ToolbarSelect>
     </span>
   )
 
   return (
     <>
       <div onContextMenu={starredOnly ? undefined : openEmptyContextMenu} className="min-h-[620px] w-full min-w-0">
+      {toast}
+      <UploadDropZone
+        key={activeFolderId}
+        folderId={activeFolderId}
+        destination={['My drive', ...folderBreadcrumbs.map(folder => folder.name)].join(' / ')}
+        blocked={starredOnly ? 'Open My drive or a folder to upload files.' : activeFolderId && !activeFolder ? 'Open an available folder before uploading.' : undefined}
+      />
       {!starredOnly && activeFolderId && (
         <nav className="folio-path" aria-label="Folder path">
           <button onClick={closeFolder}><ArrowLeft size={15} />My drive</button>
@@ -744,10 +776,11 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           ))}
         </nav>
       )}
-      <PageHeader title={starredOnly ? 'Starred' : activeFolder?.name ?? (searchQuery ? 'Search results' : 'My drive')} description={starredOnly ? 'Starred files in your 9Drive account.' : undefined} actions={!starredOnly &&
+      <PageHeader title={starredOnly ? 'Starred' : activeFolder?.name ?? (searchQuery ? 'Search results' : 'My drive')} description={starredOnly && files.length ? 'Starred files in your 9Drive account.' : undefined} actions={!starredOnly &&
         <>
-          <Button variant="outline" className="folio-new max-[760px]:h-[37px]" aria-label="New folder" onClick={() => setFolderOpen(true)}><FolderPlus size={18} /><span>New folder</span></Button>
-          <Button className="max-[760px]:h-[37px]" disabled={loading} onClick={() => setUploadOpen(true)}><Upload size={18} />Upload</Button>
+          {!files.length && !folders.length && syncAction}
+          <Button variant="outline" className="folio-new h-[34px] px-3 text-[13px]" aria-label="New folder" onClick={() => setFolderOpen(true)}><FolderPlus size={18} /><span>New folder</span></Button>
+          <Button className="h-[34px] px-3 text-[13px]" disabled={loading} onClick={() => setUploadOpen(true)}><Upload size={18} />Upload</Button>
         </>
       } />
       {message ? <p role="status" className="mt-3 rounded-xl bg-inset p-3 text-sm text-ink">{message}</p> : null}
@@ -761,6 +794,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
         <Button size="sm" variant="outline" onClick={reloadStars}>Retry stars</Button>
       </div>}
       {starsSaving && <p role="status" className="mt-3 text-sm text-dim">Saving star…</p>}
+      {foldersPending && !starredOnly && <Skeleton variant="folders" scale={folderSizeScale} label="Loading folders…" />}
       {folders.length > 0 && (
         <section>
           <div className="folio-section">
@@ -773,7 +807,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           <FolderGrid items={folders} counts={folderCounts} sizeScale={folderSizeScale} onFolderMenu={openFolderMenu} onFolderOpen={openFolder} onDropItem={handleDropItem} />
         </section>
       )}
-      <div className="folio-section">
+      {files.length > 0 && <div className="folio-section">
         <h2>{!starredOnly && filesPath === '/files' && fileOrder === 'Newest first' ? 'Recent files' : 'Files'}</h2>
         <div className="folio-tools">
           {!folders.length && driveTools}
@@ -783,7 +817,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
             { value: 'list', label: 'Show files as list', icon: List },
           ]} />
         </div>
-      </div>
+      </div>}
       {(selectedFileIds.size > 0 || (fileViewMode === 'list' && files.length > 0)) && (
         <div className="folio-selection">
           <label><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisibleFiles} />Select all</label>
@@ -798,9 +832,23 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       )}
       {cutFolder ? <p className="mt-3 rounded-xl bg-inset p-3 text-sm font-semibold text-ink"><ClipboardPaste className="mr-2 inline h-4 w-4" />Cut folder: {cutFolder.name}. Press Ctrl+V (⌘V on Mac) or right-click an empty area to paste here.</p> : null}
       {files.length === 0 ? (
-        filesPending || (starredOnly && !stars && starsLoading) ? <p role="status" className="mt-4 text-sm text-dim">{starredOnly ? 'Loading starred files…' : 'Loading files…'}</p>
+        filesPending || (starredOnly && !stars && starsLoading) ? <Skeleton variant={fileViewMode === 'grid' ? 'files' : 'rows'} scale={folderSizeScale} label={starredOnly ? 'Loading starred files…' : 'Loading files…'} />
         : filesError || (starredOnly && starsError) ? null
-        : <p className="mt-4 text-sm text-dim">{starredOnly && !stars ? 'Stars are unavailable.' : searchQuery ? `No ${starredOnly ? 'starred ' : ''}files found for "${searchQuery}".` : starredOnly ? 'Open a file menu in My drive to add a star.' : activeFolder ? 'No files in this folder yet.' : 'Upload a file to get started. You can connect storage in Settings.'}</p>
+        : starredOnly && !stars ? <p role="alert" className="mt-4 text-sm text-danger">Stars are unavailable.</p>
+        : !starredOnly && foldersPending ? null
+        : <div className="border-t border-line">
+          {filtered ? <EmptyState illustration="search"
+            title={searchQuery ? `No matches for “${searchQuery}”` : 'No matching files'}
+            description="Try a different name or clear your search filters."
+            action={<Button type="button" onClick={() => setSearchParams(activeFolderId ? { folderId: activeFolderId } : {})}>Clear search</Button>} />
+          : starredOnly ? <EmptyState illustration="starred" title="Nothing starred yet"
+            description="Choose “Add star” from a file’s menu to keep it here."
+            action={<Button type="button" onClick={() => navigate('/all-files')}>Browse files</Button>} />
+          : <EmptyState illustration="folder"
+            title={folders.length || foldersError ? 'No files here yet' : activeFolderId ? 'This folder is empty' : 'Your drive is empty'}
+            description="Upload a file or create a subfolder to get started."
+            action={<Button type="button" disabled={loading || uploading} onClick={() => setUploadOpen(true)}><Upload aria-hidden="true" />Upload files</Button>} />}
+        </div>
       ) : fileViewMode === 'grid' ? (
         <FileGrid {...fileCollection} sizeScale={folderSizeScale} />
       ) : (
@@ -836,20 +884,20 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       <FolderContextMenu x={folderContextMenu.x} y={folderContextMenu.y} folder={folderContextMenu.folder} onClose={() => setFolderContextMenu({ x: 0, y: 0, folder: null })} onCut={() => cutSelectedFolder(activeFolderForMenu)} onRename={() => { setDialogError(''); setFolderRenameValue(activeFolderForMenu?.name ?? ''); setFolderRenameColor(normalizeFolderColor(activeFolderForMenu?.color)); setFolderRenameIconUrl(activeFolderForMenu?.iconUrl ?? defaultFolderIconUrl); setFolderRenameOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} onInvite={inviteToFolder} onCopyLink={copyFolderLink} onDelete={() => { setDialogError(''); setFolderDeleteOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} />
       <FileDetailsDrawer open={detailOpen} file={activeFile} onClose={() => setDetailOpen(false)} />
 
-      <Dialog open={uploadOpen} title="Upload files" description="Upload to your connected storage." onClose={() => setUploadOpen(false)}>
-        <form onSubmit={uploadFile} className="grid gap-4">
-          <label onDragEnter={handleUploadDrag} onDragOver={handleUploadDrag} onDragLeave={handleUploadDrag} onDrop={handleUploadDrag} className={`grid cursor-pointer gap-3 rounded-2xl border-2 border-dashed p-4 text-center transition focus-within:outline-2 focus-within:outline-focus sm:p-6 ${isUploadDragging ? 'border-accent bg-selected' : 'border-edge bg-inset hover:border-accent'}`}>
-            <Upload className="mx-auto h-8 w-8 text-dim" />
+      <Dialog open={uploadOpen} title="Upload files" className="folio-compact-dialog" onClose={() => setUploadOpen(false)}>
+        <form onSubmit={uploadFile} className="grid min-w-0 grid-cols-1 gap-3">
+          <label onDragEnter={handleUploadDrag} onDragOver={handleUploadDrag} onDragLeave={handleUploadDrag} onDrop={handleUploadDrag} className={`relative grid min-w-0 cursor-pointer gap-1 rounded-xl border border-dashed p-3 text-center transition focus-within:outline-2 focus-within:outline-focus ${isUploadDragging ? 'border-accent bg-selected' : 'border-edge bg-inset hover:border-accent'}`}>
+            <Upload className="mx-auto size-6 text-dim" />
             <span className="text-sm font-semibold">Drop files here or browse</span>
-            <Input type="file" className="sr-only" multiple onChange={(event) => {
+            <input type="file" className="sr-only" multiple onChange={(event) => {
               selectUploadFiles(event.currentTarget.files)
               event.currentTarget.value = ''
             }} />
           </label>
-          <label className="grid gap-2 text-sm font-semibold">
-            Target Storage Account
+          <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">
+            Storage account
             <select
-              className="h-11 rounded-xl border border-slate-200 px-3 text-sm bg-white"
+              className="h-10 w-full min-w-0 max-w-full rounded-[10px] border border-edge bg-surface px-3 text-sm font-normal"
               value={selectedTargetAccountId}
               onChange={(event) => setSelectedTargetAccountId(event.target.value)}
             >
@@ -861,16 +909,16 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
               ))}
             </select>
           </label>
-          {activeFolderId ? <p className="rounded-xl bg-inset p-3 text-sm text-dim">Uploading to: <b>{activeFolder?.name ?? 'Current folder'}</b></p> : <label className="grid gap-2 text-sm font-semibold">Virtual Folder<select className="h-11 rounded-xl border border-slate-200 px-3 text-sm bg-white" value={uploadFolderId} onChange={(event) => setUploadFolderId(event.target.value)}><option value="">No folder</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>}
-          {selectedFiles.length > 0 ? <div className="grid max-h-56 gap-2 overflow-y-auto rounded-xl bg-slate-50 p-3 text-sm text-slate-600"><div className="flex items-center justify-between gap-3"><span className="font-bold text-slate-950">{selectedFiles.length} selected</span><span className="shrink-0">{formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0))}</span></div>{selectedFiles.map((file, index) => <div key={`${file.name}-${file.size}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-white px-3 py-2"><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span><span className="shrink-0 text-xs text-slate-500">{formatBytes(file.size)}</span><button type="button" className="shrink-0 text-slate-500 hover:text-red-600" onClick={() => removeUploadFile(index)} aria-label={`Remove ${file.name}`}><X className="h-4 w-4" /></button></div>)}</div> : null}
-          <div className="grid gap-3 sm:flex sm:justify-end"><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button><Button disabled={loading || selectedFiles.length === 0}>{loading ? 'Uploading...' : `Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}</Button></div>
+          {activeFolderId ? <p className="rounded-xl bg-inset p-3 text-sm text-dim [overflow-wrap:anywhere]">Uploading to: <b>{activeFolder?.name ?? 'Current folder'}</b></p> : <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">Destination<select className="h-10 w-full min-w-0 max-w-full rounded-[10px] border border-edge bg-surface px-3 text-sm font-normal" value={uploadFolderId} onChange={(event) => setUploadFolderId(event.target.value)}><option value="">My drive</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>}
+          {selectedFiles.length > 0 ? <div className="grid max-h-[min(23dvh,10rem)] min-w-0 grid-cols-1 gap-2 overflow-y-auto rounded-xl bg-inset p-2 text-sm text-dim"><div className="flex items-center justify-between gap-3"><span className="font-bold text-slate-950">{selectedFiles.length} selected</span><span className="shrink-0">{formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0))}</span></div>{selectedFiles.map((file, index) => <div key={`${file.name}-${file.size}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-white px-3 py-2"><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span><span className="shrink-0 text-xs text-slate-500">{formatBytes(file.size)}</span><button type="button" className="shrink-0 text-slate-500 hover:text-red-600" onClick={() => removeUploadFile(index)} aria-label={`Remove ${file.name}`}><X className="h-4 w-4" /></button></div>)}</div> : null}
+          <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button><Button disabled={uploading || loading || selectedFiles.length === 0}>{loading ? 'Uploading...' : `Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}</Button></div>
         </form>
       </Dialog>
-       <Dialog open={folderOpen} title="New Folder" description="Create a virtual folder for organizing files." onClose={() => setFolderOpen(false)}>
-        <form onSubmit={createFolder} className="grid gap-4">
-          <label className="grid gap-2 text-sm font-semibold">Folder Name<Input value={folderName} onChange={(event) => setFolderName(event.target.value)} placeholder="Project Assets" required /></label>
+      <Dialog open={folderOpen} title="New folder" className="folio-compact-dialog" onClose={() => setFolderOpen(false)}>
+        <form onSubmit={createFolder} className="grid min-w-0 grid-cols-1 gap-3">
+          <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">Folder name<Input value={folderName} onChange={(event) => setFolderName(event.target.value)} placeholder="Project Assets" required /></label>
           <FolderAppearanceFields color={folderColor} iconUrl={folderIconUrl} onColorChange={setFolderColor} onIconChange={setFolderIconUrl} />
-          <div className="grid gap-3 pt-2 sm:flex sm:justify-end"><Button type="button" variant="outline" onClick={() => setFolderOpen(false)}>Cancel</Button><Button>Create Folder</Button></div>
+          <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setFolderOpen(false)}>Cancel</Button><Button>Create folder</Button></div>
         </form>
       </Dialog>
       <Dialog open={renameOpen} title="Rename file" description={activeFile?.name} onClose={() => { if (!dialogPending) setRenameOpen(false) }}>
@@ -905,7 +953,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
             <Button variant="outline" disabled={sharing?.makingPublic} onClick={share.close}>Close</Button>
             {sharing?.url && <Button onClick={() => void share.copy(sharing)}>{sharing.copied ? <CheckCircle className="h-4 w-4" /> : null}{sharing.copied ? 'Copied!' : 'Copy Link'}</Button>}
           </div>
-          {sharing?.copied && <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">Share link copied to clipboard.</p>}
+          {sharing?.copied && <Toast message="Share link copied" />}
           {sharing?.error && <p role="alert" className="text-sm text-danger">{sharing.error}</p>}
 
           {sharing?.url && sharing.file.accountProvider === providerLabel('google_drive') && (
@@ -933,7 +981,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
           )}
         </div>
       </Dialog>
-      <Dialog open={folderRenameOpen} title="Rename Folder" description={activeFolderForMenu?.name ?? ''} onClose={() => { if (!dialogPending) setFolderRenameOpen(false) }}><form onSubmit={renameFolder} className="grid gap-4"><label className="grid gap-2 text-sm font-semibold">Folder name<Input value={folderRenameValue} onChange={(event) => setFolderRenameValue(event.target.value)} required /></label><FolderAppearanceFields color={folderRenameColor} iconUrl={folderRenameIconUrl} onColorChange={setFolderRenameColor} onIconChange={setFolderRenameIconUrl} />{dialogAlert}<div className="flex justify-end gap-3"><Button type="button" variant="outline" disabled={dialogPending} onClick={() => setFolderRenameOpen(false)}>Cancel</Button><Button disabled={dialogPending}>Rename</Button></div></form></Dialog>
+      <Dialog open={folderRenameOpen} className="folio-compact-dialog" title="Rename folder" description={activeFolderForMenu?.name ?? ''} onClose={() => { if (!dialogPending) setFolderRenameOpen(false) }}><form onSubmit={renameFolder} className="grid gap-4"><label className="grid gap-2 text-sm font-semibold">Folder name<Input value={folderRenameValue} onChange={(event) => setFolderRenameValue(event.target.value)} required /></label><FolderAppearanceFields color={folderRenameColor} iconUrl={folderRenameIconUrl} onColorChange={setFolderRenameColor} onIconChange={setFolderRenameIconUrl} />{dialogAlert}<div className="flex justify-end gap-3"><Button type="button" variant="outline" disabled={dialogPending} onClick={() => setFolderRenameOpen(false)}>Cancel</Button><Button disabled={dialogPending}>Rename</Button></div></form></Dialog>
       <Dialog open={folderDeleteOpen} title="Delete Folder" description={`Delete folder ${activeFolderForMenu?.name ?? ''} and its subfolders? Files inside move to Trash, where you can restore them.`} onClose={() => { if (!dialogPending) setFolderDeleteOpen(false) }}><div className="grid gap-4">{dialogAlert}<div className="flex justify-end gap-3"><Button variant="outline" disabled={dialogPending} onClick={() => setFolderDeleteOpen(false)}>Cancel</Button><Button variant="danger" disabled={dialogPending} onClick={deleteFolder}>Delete</Button></div></div></Dialog>
       <Dialog open={inviteOpen} title="Invite Member" description={`Share ${inviteTargetType === 'file' ? (activeFile?.name ?? 'file') : (activeFolderForMenu?.name ?? 'folder')} with a team member.`} onClose={() => setInviteOpen(false)}>
         <form onSubmit={sendInvite} className="grid gap-4">
@@ -945,7 +993,7 @@ export function AllFilesPage({ starredOnly = false }: { starredOnly?: boolean })
       </Dialog>
       <Dialog open={Boolean(previewFile)} title="File Preview" description={previewFile?.name ?? ''} onClose={closePreview} className="overflow-hidden sm:max-w-[95vw] xl:max-w-[1400px]">
         <div className="flex h-[72dvh] w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 sm:h-[80vh]">
-          {previewLoading ? <div className="p-6 text-center text-sm font-semibold text-slate-500">Loading preview...</div> : null}
+          {previewLoading && <Skeleton variant="preview" label="Loading preview…" />}
           {previewError ? <div className="p-6 text-center text-sm text-red-600">{previewError}</div> : null}
           {!previewLoading && !previewError && activePreviewKind === 'image' && previewUrl ? <img src={previewUrl} alt={previewFile?.name ?? 'File preview'} className="max-h-full max-w-full object-contain" onError={() => setPreviewError('Failed to load preview.')} /> : null}
           {!previewLoading && !previewError && activePreviewKind === 'video' && previewUrl ? <div className="shared-video-shell"><video ref={previewVideoRef} controls playsInline preload="metadata" onError={() => setPreviewError('Failed to load preview.')}><source src={previewUrl} type={previewFile?.mimeType} /></video></div> : null}

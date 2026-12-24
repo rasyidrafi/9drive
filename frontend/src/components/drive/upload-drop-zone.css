@@ -1,0 +1,49 @@
+.folio-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  display: grid;
+  padding: clamp(12px, 2vw, 28px);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(6px);
+}
+.folio-drop[data-blocked=true] { color: var(--danger); }
+.folio-drop-target {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  gap: 14px;
+  text-align: center;
+  padding: 12px;
+  border: 2px dashed currentColor;
+  border-radius: 14px;
+}
+.folio-drop strong { font: 500 clamp(24px, 3vw, 34px)/1.15 var(--display); letter-spacing: -.035em; }
+.folio-drop span { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; color: var(--ink); font-weight: 600; }
+.folio-drop span svg { flex: none; }
+.folio-drop small { font-size: 13px; color: var(--dim); }
+@media (prefers-reduced-transparency: reduce) {
+  .folio-drop { background: var(--paper); backdrop-filter: none; }
+}
+.folio-drop-error {
+  position: fixed;
+  z-index: 45;
+  inset: calc(var(--masthead-height, 52px) + 12px) 0 auto;
+  width: min(92%, 480px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  color: var(--danger);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-menu);
+}
+.folio-drop-error button { padding: 7px; }

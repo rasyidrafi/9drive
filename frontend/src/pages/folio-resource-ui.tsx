@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { AlertCircle, Check, FileImage, FileText, FileVideo, Folder, LoaderCircle, type LucideIcon } from 'lucide-react'
+import { AlertCircle, Check, FileImage, FileText, FileVideo, Folder, type LucideIcon } from 'lucide-react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { getPreviewKind } from '@/lib/preview'
 import { cn } from '@/lib/utils'
@@ -31,9 +32,10 @@ export function ResourceNotice({ error, children }: { error?: boolean; children:
 export function ResourceState({ icon: Icon, title, description, pending, error, onRetry }: {
   icon: LucideIcon; title: string; description?: string; pending?: boolean; error?: boolean; onRetry?: () => void
 }) {
+  if (pending) return <Skeleton label={title} />
   return <div className="folio-resource-state">
-    <div role={error ? 'alert' : pending ? 'status' : undefined}>
-      {pending ? <LoaderCircle className="animate-spin" size={26} aria-hidden="true" /> : <Icon size={26} aria-hidden="true" />}
+    <div role={error ? 'alert' : undefined}>
+      <Icon size={26} aria-hidden="true" />
       <p className="font-semibold">{title}</p>
       {description && <p className="text-sm text-dim">{description}</p>}
     </div>

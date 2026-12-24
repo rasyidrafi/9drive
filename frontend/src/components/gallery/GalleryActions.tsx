@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { FolderMinus, FolderPlus, Pencil, Plus, RotateCw, Star, StarOff, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -260,7 +261,7 @@ export function GalleryActions({ selected, albumId, onAlbumChange, onClear, onRe
             <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
           ))}
         </select>
-        {albumsLoading && <span className="gallery-actions-hint" role="status">Loading albums…</span>}
+        {albumsLoading && <Skeleton variant="inline" label="Loading albums…" />}
         {albumsError && (
           <>
             <span className="gallery-actions-hint" role="alert">{albumsError}</span>

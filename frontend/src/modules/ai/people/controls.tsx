@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -60,7 +61,7 @@ function PersonChooser({ exclude, selected, onSelect }: {
         }} />
         Search hidden people instead
       </label>
-      {!current && <p role="status" className="text-sm text-dim">Loading people…</p>}
+      {!current && <Skeleton label="Loading people…" />}
       {current && !page && (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-danger">Couldn’t load people.</p>

@@ -1,3 +1,4 @@
+import { useToast } from '@/components/ui/toast'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, Link2, Link2Off, Mail, UserMinus, Users } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
@@ -73,6 +74,7 @@ export function SharedPage() {
   const [working, setWorking] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+  const { toast, notify } = useToast()
   const [manualCopy, setManualCopy] = useState<string | null>(null)
 
   useEffect(() => {
@@ -89,7 +91,7 @@ export function SharedPage() {
     setNotice('')
     try {
       await navigator.clipboard.writeText(url)
-      setNotice('Public link copied.')
+      notify('Public link copied')
     } catch {
       setManualCopy(url)
     }
@@ -143,6 +145,7 @@ export function SharedPage() {
   return (
     <>
       <PageHeader title="Shared" description="Manage who can access your files and see what others have shared with you." />
+      {toast}
       {notice && <ResourceNotice>{notice}</ResourceNotice>}
 
       <SharedSection id="shared-public-links" title="Public links" description="Anyone with an active link can view and download its file.">

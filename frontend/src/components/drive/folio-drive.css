@@ -1,21 +1,17 @@
 .folio-section, .folio-path, .folio-path button, .folio-tools, .folio-drive-tools,
-.folio-picker, .folio-selection, .folio-selection label, .folio-details {
+.folio-selection, .folio-selection label, .folio-details {
   display: flex;
   align-items: center;
   gap: 9px;
 }
 .folio-section { justify-content: space-between; min-height: 32px; flex-wrap: wrap; }
-.folio-section h2 { font-size: 18px; font-weight: 600; letter-spacing: -.45px; }
+.folio-section h2 { font-size: 16px; font-weight: 600; letter-spacing: -.45px; }
 .folio-path, .folio-selection { flex-wrap: wrap; margin-top: 15px; font-size: 13px; color: var(--dim); }
 .folio-path button { overflow-wrap: anywhere; text-align: left; }
 .folio-path button:hover { text-decoration: underline; }
 .folio-tools { gap: 14px; color: var(--dim); }
 .folio-drive-tools { gap: 2px; }
-.folio-drive-tools :is(button, label) { width: 30px; height: 30px; justify-content: center; padding: 0; color: inherit; }
-.folio-picker { position: relative; font-size: 13px; padding: 6px 4px; border-radius: 6px; }
-.folio-picker:hover { color: var(--ink); }
-.folio-picker:focus-within { outline: 2px solid var(--ink); }
-.folio-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.folio-drive-tools button { width: 30px; height: 30px; justify-content: center; padding: 0; color: inherit; }
 .folio-tools button svg, .folio-shortcuts button svg { width: 16px; height: 16px; }
 
 .folio-folders, .folio-files {
@@ -41,7 +37,7 @@
 .folio-folders .folio-details { padding: 11px 26px 0 4px; }
 .folio-name { min-width: 0; flex: 1; }
 .folio-name b, .folio-name small { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.folio-name b { font-size: 14.5px; letter-spacing: -.18px; line-height: 21px; }
+.folio-name b { font-size: 14px; font-weight: 500; letter-spacing: -.18px; line-height: 21px; }
 .folio-name small { font-size: 12px; color: var(--dim); line-height: 20px; }
 .folio-item .folio-more { position: absolute; bottom: 14px; right: -3px; width: 28px; height: 28px; padding: 0; color: var(--dim); }
 .folio-item .folio-more svg { width: 19px; height: 19px; stroke-width: 3; }
@@ -79,7 +75,6 @@
   .folio-files[data-scale=sm] { --columns: 4; }
   .folio-files { --columns: 3; }
   .folio-files[data-scale=lg] { --columns: 2; }
-  .folio-name b { font-size: 14px; }
 }
 @media (max-width: 760px) {
   .folio-folders[data-scale] { --columns: 3; }
@@ -95,8 +90,6 @@
 @media (max-width: 540px) {
   .folio-actions .folio-new { width: 37px; padding: 0; }
   .folio-new span { display: none; }
-  .folio-section h2 { font-size: 16px; }
-  .folio-picker { font-size: 12px; gap: 5px; }
   .folio-folders {
     display: flex;
     gap: 16px;
@@ -105,7 +98,6 @@
     margin: 0 -4.5vw 12px;
     padding: 14px 4.5vw;
     scroll-padding-inline: 4.5vw;
-    scrollbar-width: none;
   }
   .folio-folders .folio-item { flex: 0 0 41%; scroll-snap-align: start; }
   .folio-folders[data-scale=xs] .folio-item { flex-basis: 30%; }
@@ -123,4 +115,26 @@
   .folio-list .folio-thumb { width: 60px; }
   .folio-list .folio-open { gap: 8px; }
   .folio-list .folio-select { margin-right: 8px; }
+}
+
+/* Bound intrinsic widths from native selects and long filenames inside grid forms. */
+.folio-compact-dialog { max-height: calc(100dvh - 24px); padding: 18px; }
+.folio-compact-dialog > div + div { margin-top: 12px; }
+.folio-compact-dialog form { grid-template-columns: minmax(0, 1fr); }
+.folio-compact-dialog form > :last-child { position: sticky; bottom: 0; background: var(--surface); }
+.folio-compact-dialog form > :last-child button { height: 36px; }
+.folio-compact-dialog { scroll-padding-block: 8px 54px; }
+.folio-folder-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(34px, 1fr));
+  gap: 6px;
+  padding: 5px;
+  max-height: 130px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 5px;
+}
+@media (max-width: 400px), (max-height: 480px) {
+  .folio-compact-dialog { padding: 12px; }
+  .folio-folder-icons { max-height: 88px; }
 }

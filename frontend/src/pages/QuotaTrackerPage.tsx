@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ArrowDown, ArrowUp, Link2, RefreshCw, Settings2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '@/components/drive/PageHeader'
@@ -168,7 +169,7 @@ export function QuotaTrackerPage() {
         </div>
         {error && <StorageNotice feedback={{ text: error, error: true }} />}
         <StorageNotice feedback={feedback} />
-        {accounts === null ? (loading && <p className="storage-meta" role="status">Loading connected storage…</p>) : accounts.length === 0 ? (
+        {accounts === null ? (loading && <Skeleton label="Loading connected storage…" />) : accounts.length === 0 ? (
           <div className="storage-panel storage-stack">
             <div className="storage-identity"><ProviderBadge provider="" /><div><h3>No connected storage yet</h3><p className="storage-muted">Connect an S3-compatible bucket or, if enabled on this server, Google Drive.</p></div></div>
           </div>
@@ -195,7 +196,7 @@ export function QuotaTrackerPage() {
         <div className="storage-section-head"><h2 id="quota-routing">Upload routing</h2><p className="storage-muted">Applies to new uploads when you don’t choose a destination.</p></div>
         <div className="storage-panel storage-stack">
           {policyError && <div className="storage-row"><StorageNotice feedback={{ text: policyError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={loadPolicy} disabled={policyLoading || savingPolicy}>Retry routing</Button></div>}
-          {!policy && policyLoading && <p className="storage-meta" role="status">Loading routing preferences…</p>}
+          {!policy && policyLoading && <Skeleton count={1} label="Loading routing preferences…" />}
           {policy && <>
             <div className="storage-controls"><div className="storage-field"><label htmlFor="quota-routing-mode">Routing mode</label><select id="quota-routing-mode" value={policy.mode} aria-describedby="quota-routing-description" disabled={savingPolicy || policyLoading} onChange={(event) => void savePolicy({ ...policy, mode: event.target.value as RoutingMode })}>
               <option value="most_available">Most available</option><option value="round_robin">Round robin</option><option value="priority">Priority order</option>

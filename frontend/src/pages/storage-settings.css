@@ -3,7 +3,7 @@
   min-width: 0;
 }
 .storage-page :where(h2, h3, p, dd), .storage-dialog :where(p, code) { overflow-wrap: anywhere; }
-.storage-page h2 { font-size: 18px; font-weight: 700; letter-spacing: -.025em; }
+.storage-page h2 { font-size: 16px; font-weight: 600; letter-spacing: -.025em; }
 .storage-page h3 { font-size: 15px; font-weight: 700; }
 .storage-page > section + section { margin-top: 32px; }
 .storage-section-head { margin-bottom: 13px; }
@@ -129,7 +129,6 @@
 .storage-log pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 
 @media (max-width: 760px) {
-  .storage-page h2 { font-size: 16px; }
   .storage-page > section + section { margin-top: 25px; }
   .storage-columns { grid-template-columns: minmax(0, 1fr); }
 }

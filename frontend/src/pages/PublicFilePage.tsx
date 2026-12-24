@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useParams } from 'react-router-dom'
 import { Download, ExternalLink, FileText, Link2, Link2Off } from 'lucide-react'
 import { BrandLogo } from '@/components/drive/BrandLogo'
@@ -59,7 +60,7 @@ function FilePreview({ file, previewUrl, downloadUrl, embed }: {
     {kind === 'image'
       ? <img src={previewUrl} alt={file.name} referrerPolicy="no-referrer" onLoad={() => setStatus('ready')} onError={() => setStatus('error')} />
       : <video controls playsInline preload="metadata" src={previewUrl} aria-label={file.name} onLoadedMetadata={() => setStatus('ready')} onError={() => setStatus('error')} />}
-    {status === 'loading' && <p role="status" className="folio-public-loading">Loading preview…</p>}
+    {status === 'loading' && <div className="folio-public-loading"><Skeleton variant="preview" label="Loading preview…" /></div>}
   </div>
 }
 

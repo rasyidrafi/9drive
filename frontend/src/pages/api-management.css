@@ -14,7 +14,7 @@
 }
 
 .api-section-heading h2 {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -.025em;
 }
@@ -141,10 +141,6 @@
 }
 
 @media (max-width: 540px) {
-  .api-section-heading h2 {
-    font-size: 16px;
-  }
-
   .api-key-row {
     grid-template-columns: auto minmax(0, 1fr);
   }

@@ -13,7 +13,7 @@
 }
 
 .folio-resource-heading h2 {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -.025em;
 }
@@ -53,7 +53,7 @@
 
 .folio-resource-name {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -168,7 +168,6 @@
 }
 
 @media (max-width: 760px) {
-  .folio-resource-heading h2 { font-size: 16px; }
   .folio-trash-row { grid-template-columns: minmax(0, 1fr) auto; }
   .folio-trash-row > .folio-resource-meta { grid-row: 2; padding-inline-start: 36px; }
   .folio-trash-row > .folio-resource-actions { grid-column: 2; grid-row: 1 / 3; }

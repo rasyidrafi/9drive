@@ -1,0 +1,18 @@
+import type { ComponentProps, ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
+
+type ToolbarSelectProps = Omit<ComponentProps<'select'>, 'multiple' | 'size' | 'className'> & {
+  'aria-label': string
+  value: string
+  icon?: ReactNode
+}
+
+/** Keep the real select as the focus target and anchor for its popup. */
+export function ToolbarSelect({ icon, ...props }: ToolbarSelectProps) {
+  return (
+    <span className="folio-toolbar-select" title={props['aria-label']}>
+      <span aria-hidden="true">{icon ?? <>{props.value}<ChevronDown size={16} /></>}</span>
+      <select {...props} />
+    </span>
+  )
+}

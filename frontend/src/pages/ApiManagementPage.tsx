@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AlertCircle, BookOpen, Clipboard, Eye, EyeOff, KeyRound, Plus, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -186,7 +187,7 @@ export function ApiManagementPage() {
           <p className="mt-1 text-sm text-dim">Upload only. Keys can’t read or manage your files.</p>
 
           <p className="sr-only" role="status">{revocationStatus}</p>
-          {loadingKeys && <p className="api-key-state text-dim" role="status">Loading API keys…</p>}
+          {loadingKeys && !apiKeys && <Skeleton label="Loading API keys…" />}
           {loadError && (
             <div className="api-key-state grid justify-items-start gap-3">
               <p className="flex items-center gap-2 text-danger" role="alert"><AlertCircle size={17} aria-hidden="true" />Could not load API keys.</p>

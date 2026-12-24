@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { flushSync } from 'react-dom'
 import { ScanFace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -90,7 +91,7 @@ function AutomaticPolicyPanel({ snapshot, onSaved }: { snapshot: ReturnType<type
       <h4 id="ml-policy-title" className="font-semibold">Automatic processing for new uploads</h4>
       <p className="storage-meta">Images are available immediately. Model changes apply to future uploads only. Disabling a task cancels its queued automatic jobs. Work already claimed may finish. Manual jobs and saved results are kept.</p>
     </div>
-    {loading && !data && <p className="storage-meta" role="status">Loading automatic processing settings…</p>}
+    {loading && !data && <Skeleton label="Loading automatic processing settings…" />}
     {failed && <div className="storage-row"><StorageNotice feedback={{ text: data ? 'Could not refresh automatic processing. Showing the last known settings — saving is paused until a refresh succeeds.' : 'Could not load automatic processing settings.', error: true }} /><Button type="button" variant="outline" size="sm" disabled={loading} onClick={reload}>{loading ? 'Retrying…' : 'Retry'}</Button></div>}
     <StorageNotice feedback={feedback} />
     {draft && <form className="storage-stack" autoComplete="off" onSubmit={save}>
@@ -333,7 +334,7 @@ function TryImage({ target, onClose, onFinished }: { target: Target; onClose: ()
   return <Dialog open title="Try one image" className="storage-dialog" onClose={() => { if (!saving) onClose() }}
     description={`Workers matching ${describe(target.grant)} can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`}>
     <div className="storage-stack">
-      {loading ? <p role="status">Loading recent images…</p> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
+      {loading ? <Skeleton count={1} label="Loading recent images…" /> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
         ? <p>No images available.</p> : <label className="storage-field">Recent Gallery image
           <select value={fileId} disabled={saving || Boolean(feedback)} onChange={event => { setFileId(event.target.value); setFaceConsent(false) }}>
             <option value="">Choose one image</option>
@@ -492,9 +493,9 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
   return <div className="storage-stack">
     <div className="storage-row">
       <div className="storage-min"><h4 className="font-semibold">Image jobs</h4><p className="storage-meta">Reprocessing clears the previous result and uses the original task, model and revision. Deleting a result keeps the image. Only classification labels are shown.</p></div>
-      <Button type="button" size="sm" variant="outline" disabled={loading} onClick={reload}>{loading ? 'Loading jobs…' : 'Refresh jobs'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh jobs</Button>
     </div>
-    {loading && !data && <p className="storage-meta" role="status">Loading image jobs…</p>}
+    {loading && !data && <Skeleton label="Loading image jobs…" />}
     {failed && <StorageNotice feedback={{ text: data ? 'Could not refresh image jobs. Showing the last results.' : 'Could not load image jobs.', error: true }} />}
     <StorageNotice feedback={feedback} />
     {data && <div className="storage-stack" aria-busy={loading}>
@@ -599,11 +600,11 @@ export function AdminExtension() {
       <div className="storage-row">
         <div className="storage-min"><h4 className="font-semibold">My workers</h4><p className="storage-meta">Workers are private to your account. Only register workers you control and trust.</p></div>
         <div className="storage-actions">
-          <Button type="button" variant="outline" size="sm" disabled={workers.loading || Boolean(changing)} onClick={workers.reload}>{workers.loading ? 'Loading workers…' : 'Refresh workers'}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={workers.loading || Boolean(changing)} aria-busy={workers.loading} onClick={workers.reload}>Refresh workers</Button>
           <Button type="button" size="sm" disabled={workers.loading || workers.failed || Boolean(changing)} onClick={() => setRegister(true)}>Register worker</Button>
         </div>
       </div>
-      {workers.loading && !workers.data && <p className="storage-meta" role="status">Loading your workers…</p>}
+      {workers.loading && !workers.data && <Skeleton label="Loading your workers…" />}
       {workers.failed && <StorageNotice feedback={{ text: workers.data ? 'Could not refresh your workers. Showing the last known statuses.' : 'Could not load your workers.', error: true }} />}
       {!revoke && <StorageNotice feedback={feedback} />}
       {workers.data && <WorkerList workers={workers.data.workers} changing={changing} disabled={workers.loading || workers.failed || Boolean(changing)} onAction={(worker, action) => {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AlertCircle, Download, FilePenLine, FolderPlus, History, Move, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -65,7 +66,8 @@ export function ActivityLogPage() {
           <p className="text-xs text-dim">Up to 100 events</p>
         </div>
 
-        <p className="activity-log-status text-sm text-dim" role="status">{loading ? (logs ? 'Refreshing activity…' : 'Loading activity…') : ''}</p>
+        {loading && !logs && <Skeleton count={5} label="Loading activity…" />}
+        {loading && logs && <Skeleton variant="inline" label="Refreshing activity…" />}
         {error && (
           <div className="activity-log-state flex items-start gap-2 text-danger" role="alert">
             <AlertCircle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />

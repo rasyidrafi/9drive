@@ -9,7 +9,7 @@ type Props = {
   file: FileItem | null
   onClose: () => void
   starred: boolean
-  starStatus?: string
+  starStatus?: React.ReactNode
   onToggleStar: () => void
   onView: () => void
   onDownload: () => void

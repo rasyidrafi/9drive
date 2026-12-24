@@ -1,8 +1,11 @@
+import { EmptyState } from '@/components/ui/empty-state'
+import { UploadDropZone } from '@/components/drive/UploadDropZone'
 import { useSearchParams } from 'react-router-dom'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronLeft, ChevronRight, Grid2X2, Grid3X3, Images, Search, Star, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, ChevronLeft, ChevronRight, Grid2X2, Grid3X3, Upload, Search, Star, X } from 'lucide-react'
 import { FileCover } from '@/components/drive/FileCover'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -37,6 +40,7 @@ export function GalleryPage() {
   const [query, setQuery] = useState('')
   const [albumId, setAlbumId] = useState<string | undefined>(undefined)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const mediaPicker = useRef<HTMLInputElement>(null)
   const activeTabRef = useRef<HTMLButtonElement>(null)
   const term = useDeferredValue(query)
 
@@ -117,6 +121,8 @@ export function GalleryPage() {
           )}
         </label>
       )} />
+      <UploadDropZone key={albumId} folderId={null} destination="My drive · Gallery" mediaPicker={mediaPicker}
+        blocked={albumId ? 'Choose All albums before uploading. Uploads go to My drive.' : undefined} />
       <div className="gallery-tools">
         <div className="gallery-tabs" role="group" aria-label="Gallery view">
           {tabs.map((view) => (
@@ -133,11 +139,11 @@ export function GalleryPage() {
             </button>
           ))}
         </div>
-        <div className="gallery-options">
+        {(files.length > 0 || feed.loading) && <div className="gallery-options">
           {!error && (
             <span role="status">
               {feed.loading && !files.length
-                ? 'Loading…'
+                ? <Skeleton variant="inline" label="Loading item count…" />
                 : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
             </span>
           )}
@@ -160,11 +166,11 @@ export function GalleryPage() {
               { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
             ]}
           />
-        </div>
+        </div>}
       </div>
 
       <GalleryActions selected={selected} albumId={albumId} onAlbumChange={handleAlbumChange} onClear={clearSelection} onRefresh={reload} onMutation={feed.reconcile} />
-      <div className="gallery-selection-bar" aria-live="polite">
+      {files.length > 0 && <div className="gallery-selection-bar" aria-live="polite">
         {selectedIds.size > 0 ? (
           <>
             <span>
@@ -175,36 +181,30 @@ export function GalleryPage() {
         ) : (
           <span className="gallery-selection-hint">Select up to {GALLERY_SELECTION_LIMIT} items with the checkboxes.</span>
         )}
-      </div>
+      </div>}
       {feed.loading && !files.length ? (
-        <div className="gallery-message" role="status">Loading gallery…</div>
+        <Skeleton variant="gallery" compact={compact} label="Loading gallery…" />
       ) : !files.length && error ? (
         <div className="gallery-message" role="alert">
           <p>{error}</p>
           <Button type="button" variant="outline" onClick={reload}>Try again</Button>
         </div>
+      ) : !files.length && term.trim() ? (
+        <EmptyState illustration="search" title={`No matches for “${term.trim()}”`}
+          description="Try a different filename or date."
+          action={<Button type="button" onClick={() => setQuery('')}>Clear filters</Button>} />
+      ) : !files.length && albumId ? (
+        <EmptyState illustration="gallery" title="No matching items in this album"
+          description="Choose another album or browse your whole gallery."
+          action={<Button type="button" onClick={() => handleAlbumChange()}>Show all albums</Button>} />
+      ) : !files.length && tab === 'Favorites' ? (
+        <EmptyState illustration="starred" title="No favorites yet"
+          description="Star a photo or video to keep it here."
+          action={<Button type="button" onClick={() => chooseTab('All')}>Browse gallery</Button>} />
       ) : !files.length ? (
-        <div className="gallery-message">
-          <Images size={32} aria-hidden="true" />
-          {tab === 'Favorites' ? (
-            <>
-              <p>No favorite photos or videos yet. Favorite items from the gallery and they'll collect here.</p>
-              {albumId && <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>}
-            </>
-          ) : albumId ? (
-            <>
-              <p>No matching photos or videos in this album.</p>
-              <Button type="button" variant="outline" onClick={() => setAlbumId(undefined)}>Show all albums</Button>
-            </>
-          ) : term.trim() ? (
-            <>
-              <p>No matching photos or videos.</p>
-              <Button type="button" variant="outline" onClick={() => setQuery('')}>Clear filters</Button>
-            </>
-          ) : (
-            <p>Photos and videos you add to My drive will appear here.</p>
-          )}
-        </div>
+        <EmptyState illustration="gallery" title={tab === 'All' ? 'No photos or videos yet' : `No ${tab.toLowerCase()} yet`}
+          description="Photos and videos you upload to My drive will appear here."
+          action={<Button type="button" onClick={() => mediaPicker.current?.click()}><Upload aria-hidden="true" />Upload media</Button>} />
       ) : (
         <GalleryTimeline
           data={data}
@@ -358,7 +358,8 @@ function GalleryTimeline({
       const row = timelineItemRow(layout, index)
       const rawTop = -canvas.getBoundingClientRect().top
       const top = timelineVirtualTop(layout, rawTop, viewport.height)
-      const margin = layout.metrics.headingHeight + 8
+      const masthead = document.querySelector('.folio-masthead')?.getBoundingClientRect().height ?? 0
+      const margin = masthead + layout.metrics.headingHeight + 8
       const desiredTop = row.top < top + margin ? row.top - margin
         : Math.max(top, row.top + layout.rowHeight - viewport.height + 6)
       if (desiredTop !== top) {
@@ -517,13 +518,12 @@ function GalleryTimeline({
       {hasMore || feed.error || moreFocused ? (
         <div className="gallery-message">
           {feed.error && <p role="alert">Couldn't load more photos or videos. The items above are unchanged.</p>}
-          {loadingMore && <span role="status" className="sr-only">Loading more items…</span>}
           <Button type="button" variant={hasMore || feed.error ? 'outline' : 'ghost'}
             aria-disabled={busy || (!hasMore && !feed.error) || undefined}
             tabIndex={hasMore || feed.error ? undefined : -1}
             onFocus={() => setMoreFocused(true)} onBlur={() => setMoreFocused(false)}
             onClick={() => { if (!busy) { if (hasMore) loadMore(); else if (feed.error) feed.reload() } }}>
-            {loadingMore ? 'Loading more…' : feed.error ? 'Try again' : hasMore ? 'Show more' : 'End of gallery'}
+            {loadingMore ? <Skeleton variant="inline" label="Loading more…" /> : feed.error ? 'Try again' : hasMore ? 'Show more' : 'End of gallery'}
           </Button>
         </div>
       ) : <p className="gallery-end" role="status">End of gallery</p>}
@@ -647,7 +647,7 @@ function Preview({ item: { file, video } }: { item: TimelineItem }) {
   if (failed) return <ReducedPreview id={file.id} name={file.name} />
   return (
     <>
-      {!ready && <p role="status">Loading preview…</p>}
+      {!ready && <Skeleton variant="preview" label="Loading preview…" />}
       {url && (video
         ? <video src={url} controls playsInline preload="metadata" aria-label={file.name} onLoadedMetadata={() => setReady(true)} onError={() => setFailed(true)} />
         : <img src={url} alt={file.name} referrerPolicy="no-referrer" onLoad={() => setReady(true)} onError={() => setFailed(true)} />)}
@@ -674,7 +674,7 @@ function ReducedPreview({ id, name }: { id: string; name: string }) {
       if (url) URL.revokeObjectURL(url)
     }
   }, [id])
-  if (source === null) return <p role="status">Loading thumbnail…</p>
+  if (source === null) return <Skeleton variant="preview" label="Loading thumbnail…" />
   if (!source) return <p role="alert">Unable to preview this file.</p>
   return <>
     <img src={source} alt={name} onError={() => setSource('')} />

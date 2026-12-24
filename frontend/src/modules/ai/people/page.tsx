@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Link } from 'react-router-dom'
 import {
   ArrowLeft, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Images, LoaderCircle, RefreshCw,
@@ -382,7 +383,7 @@ export default function PeoplePage() {
 
   if (!allowed && !unavailable) {
     return <div className="people-page"><PageHeader title="People" />{statusBanners}
-      {statusLoading && <p role="status">Checking People status…</p>}
+      {statusLoading && <Skeleton count={1} label="Checking People status…" />}
     </div>
   }
   if (unavailable) {
@@ -440,7 +441,7 @@ export default function PeoplePage() {
         )}
       />
 
-      {statusLoading && !status && <p role="status" className="mb-5 text-sm text-dim">Checking People status…</p>}
+      {statusLoading && !status && <Skeleton variant="people" label="Checking People status…" />}
       {statusBanners}
 
       {notice && (
@@ -482,7 +483,7 @@ export default function PeoplePage() {
           )}
 
           {facesLoading && faces.length === 0 ? (
-            <p role="status" className="py-10 text-center text-sm text-dim">Loading photos…</p>
+            <Skeleton variant="gallery" label="Loading photos…" />
           ) : facesError && faces.length === 0 ? (
             <div role="alert" className="grid justify-items-center gap-3 py-10 text-center">
               <p className="text-sm text-danger">Couldn’t load this person’s photos.</p>
@@ -587,7 +588,7 @@ export default function PeoplePage() {
             <>
               <h2 className="mb-4 text-lg font-semibold text-ink">{hidden ? 'Hidden people' : 'People'}</h2>
               {peopleLoading && !peopleLoaded ? (
-                <p role="status" className="py-14 text-center text-sm text-dim">Loading people…</p>
+                <Skeleton variant="people" label="Loading people…" />
               ) : peopleError && people.length === 0 ? (
                 <div role="alert" className="grid justify-items-center gap-3 py-14 text-center">
                   <p className="text-sm text-danger">Couldn’t load people right now.</p>
@@ -667,7 +668,7 @@ export default function PeoplePage() {
                 </section>
               )}
               {facesLoading && faces.length === 0 ? (
-                <p role="status" className="py-14 text-center text-sm text-dim">Loading faces…</p>
+                <Skeleton variant="people" label="Loading faces…" />
               ) : facesError && faces.length === 0 ? (
                 <div role="alert" className="grid justify-items-center gap-3 py-14 text-center">
                   <p className="text-sm text-danger">Couldn’t load faces right now.</p>
@@ -855,7 +856,7 @@ function ViewerPreview({ fileId, alt }: { fileId: string; alt: string }) {
   if (failed) return <ReducedPhotoPreview fileId={fileId} alt={alt} />
   return (
     <>
-      {!ready && <p role="status" className="p-6 text-sm text-dim">Loading preview…</p>}
+      {!ready && <Skeleton variant="preview" label="Loading preview…" />}
       {url && (
         <img src={url} alt={alt} referrerPolicy="no-referrer" className="max-h-[62dvh] max-w-full object-contain"
           onLoad={() => setReady(true)} onError={() => setFailed(true)} />
@@ -882,7 +883,7 @@ function ReducedPhotoPreview({ fileId, alt }: { fileId: string; alt: string }) {
     }
   }, [fileId])
 
-  if (src === null) return <p role="status" className="p-6 text-sm text-dim">Loading thumbnail…</p>
+  if (src === null) return <Skeleton variant="preview" label="Loading thumbnail…" />
   if (!src) return <p role="alert" className="p-6 text-sm text-danger">Unable to preview this photo.</p>
   return (
     <span className="relative block">

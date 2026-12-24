@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import './media.css';
+@import './components/ui/select.css';
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Folio. Semantic colors change together, including inside dialogs. */
@@ -19,7 +20,8 @@
   --focus: #a46b29;
   --danger: #a33828;
   --gap: clamp(16px, 2.1vw, 34px);
-  --display: Georgia, 'Times New Roman', serif;
+  --ui: 'Geist Variable', Arial, ui-sans-serif, sans-serif;
+  --display: 'Source Serif 4 Variable', Georgia, 'Times New Roman', serif;
   --shadow-paper: 0 2px 3px #4137140b;
   --shadow-menu: 0 12px 35px #26361e23;
 }
@@ -41,7 +43,7 @@
   --shadow-menu: 0 12px 35px #080e0a4d;
 }
 @theme inline {
-  --font-sans: Arial, ui-sans-serif, sans-serif;
+  --font-sans: var(--ui);
   --font-display: var(--display);
   --color-paper: var(--paper);
   --color-surface: var(--surface);
@@ -57,13 +59,34 @@
   --color-danger: var(--danger);
 }
 @layer base {
-  html { background: var(--paper); color: var(--ink); font: 100%/1.5 Arial, ui-sans-serif, sans-serif; -webkit-font-smoothing: antialiased; }
+  html { background: var(--paper); color: var(--ink); font: 100%/1.5 var(--ui); -webkit-font-smoothing: antialiased; }
   body { min-width: 320px; font-size: 14px; }
   button:not(:disabled), select, summary { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   input { accent-color: var(--primary); }
   select, textarea, option { background-color: var(--surface); color: var(--ink); }
   ::selection { background: var(--selected); color: var(--ink); }
+
+  /* Keep native scrolling and let high-contrast mode own the controls. */
+  @media (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      ::-webkit-scrollbar { width: 12px; height: 12px; }
+      ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+      ::-webkit-scrollbar-thumb {
+        background: var(--dim) padding-box;
+        border: 3px solid transparent;
+        border-radius: 10px;
+      }
+      ::-webkit-scrollbar-thumb:hover { background-color: var(--accent); }
+      ::-webkit-scrollbar-thumb:active { background-color: var(--ink); }
+    }
+    /* Non-auto standard properties override the detailed styling in Chromium. */
+    @supports not selector(::-webkit-scrollbar) {
+      :root { scrollbar-color: var(--dim) transparent; }
+      * { scrollbar-width: thin; }
+    }
+  }
+
   /* Palette bridge for utility-based secondary screens. Never override the color of descendants. */
   :root {
     --color-slate-50: var(--inset); --color-slate-100: var(--inset); --color-slate-200: var(--line);
@@ -87,20 +110,19 @@
   html:has(dialog[open]) { overflow: hidden; }
   .folio-container { width: 90%; max-width: 1280px; margin-inline: auto; min-width: 0; }
   main.folio-container { padding-bottom: 60px; }
-  .folio-hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 33px 0 27px; }
-  .folio-title { font: 400 clamp(40px, 4.45vw, 62px)/1.12 var(--display); letter-spacing: -.05em; overflow-wrap: anywhere; }
-  .folio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 11px; max-width: 100%; }
+  .folio-hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 17px 0 14px; }
+  .folio-title { font: 500 32px/1.12 var(--display); letter-spacing: -.035em; overflow-wrap: anywhere; }
+  .folio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
   .folio-switch { display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--line); border-radius: 9px; padding: 2px; background: var(--inset); }
-  .folio-actions button > svg { width: 18px; height: 18px; }
+  .folio-actions button > svg { width: 16px; height: 16px; }
   .file-selected { background-color: var(--selected); border-color: var(--accent); }
   @media (max-width: 960px) {
     .folio-container { width: 92%; }
-    .folio-hero { margin: 28px 0 23px; }
   }
   @media (max-width: 760px) {
-    .folio-hero { margin: 24px 0 18px; }
-    .folio-title { font-size: 36px; }
-    .folio-actions { gap: 8px; }
+    .folio-hero { margin: 12px 0 8px; gap: 8px; }
+    .folio-title { font-size: 25px; }
+    .folio-actions { gap: 6px; }
   }
   @media (max-width: 540px) { .folio-container { width: 91%; } }
 }

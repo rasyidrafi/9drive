@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ArrowRight, Database, Link2, RefreshCw, Unplug } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
@@ -164,7 +165,7 @@ export function SettingsPage() {
             <h3>Connected accounts</h3>
             {error && <div className="storage-row"><StorageNotice feedback={{ text: error, error: true }} /><Button type="button" variant="outline" size="sm" onClick={refresh} disabled={loading}>Retry accounts</Button></div>}
             <StorageNotice feedback={storageFeedback} />
-            {accounts === null ? (loading && <p className="storage-meta" role="status">Loading connected storage…</p>) : selected ? (
+            {accounts === null ? (loading && <Skeleton label="Loading connected storage…" />) : selected ? (
               <>
                 <div className="storage-controls"><div className="storage-field"><label htmlFor="settings-storage-account">Account</label><select id="settings-storage-account" value={selected.id} onChange={(event) => { setAccountId(event.target.value); setStorageFeedback(null) }}>
                   {accounts.map((account) => <option key={account.id} value={account.id}>{accountName(account)} · {providerLabel(account.provider)}</option>)}
