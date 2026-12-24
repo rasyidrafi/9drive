@@ -29,7 +29,7 @@ export function VectorIndexPanel({ settings }: { settings: ReturnType<typeof cre
 
   if (phase === 'disabled') return null
 
-  return <section className="storage-stack border-t border-line pt-4" aria-labelledby="ml-vector-title">
+  return <section className="storage-stack" aria-labelledby="ml-vector-title">
     <div className="storage-row gap-y-2">
       <div className="storage-min">
         <h4 id="ml-vector-title" tabIndex={-1} className="font-semibold">Similarity indexing</h4>

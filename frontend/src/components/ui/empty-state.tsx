@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from 'react'
-import { Image, Search, Star, Trash2, Share2, Users, ScanFace } from 'lucide-react'
+import { Image, Search, Star, Trash2, Share2, Users, ScanFace, Server, ListChecks, Tags } from 'lucide-react'
 import './empty-state.css'
 
-const icons = { gallery: Image, search: Search, starred: Star, trash: Trash2, shared: Share2, people: Users, indexing: ScanFace }
+const icons = { gallery: Image, search: Search, starred: Star, trash: Trash2, shared: Share2, people: Users, indexing: ScanFace, workers: Server, jobs: ListChecks, labels: Tags }
 type Illustration = 'folder' | keyof typeof icons
 
 type EmptyStateProps = {
@@ -51,6 +51,18 @@ function Artwork({ kind }: { kind: Illustration }) {
       </>}
     </svg>
   )
+}
+
+export function CompactEmptyState({ illustration, title, description }: Omit<EmptyStateProps, 'action' | 'description'> & { description?: string }) {
+  const Icon = illustration === 'folder' ? null : icons[illustration]
+  if (!description && Icon) return <div role="status" className="flex items-center gap-2 text-[13px] text-dim">
+    <Icon size={15} aria-hidden="true" />{title}
+  </div>
+  return <div role="status" className="flex flex-col items-center px-3 py-5 text-center text-balance [&>svg]:mb-2 [&>svg]:h-14 [&>svg]:w-20">
+    <Artwork kind={illustration} />
+    <strong className="font-semibold">{title}</strong>
+    {description && <p className="mt-1 max-w-sm text-[13px] text-dim">{description}</p>}
+  </div>
 }
 
 export function EmptyState({ illustration, title, description, action }: EmptyStateProps) {
