@@ -1,0 +1,2652 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "9Drive External Image-Classification Worker API",
+    "version": "1.0.0",
+    "summary": "Pull-based worker protocol v1: enrollment, short sessions, leased jobs, private 384px preview input, and strict label results.",
+    "description": "## Scope and isolation\nAn admin enrolls a worker owned by that admin; jobs are enqueued only for files owned by that admin. A worker may only claim, read input for, complete, renew, release, or fail jobs leased to itself for its exact model profile. There is no cross-owner or cross-worker access: foreign or nonexistent resources are indistinguishable (404).\n\n## Mounts\n- Admin (human JWT, `requireAuth` + `requireAdmin`): internally `/system/ai`, externally `/api/system/ai`. This document uses the external paths `/api/system/ai/...`.\n- Worker (worker session bearer): internally `/worker/v1`, externally `/api/worker/v1`. This document uses the external paths `/api/worker/v1/...`.\n- Internal/test base override for the SDK (explicit unsafe opt-in only): `http://frontend/api/worker/v1`. The server never supplies base URLs; redirects are not followed by the worker client.\n\n## Conventions\n- All JSON fields are camelCase. Errors are `{code, message}` with stable codes; raw server errors, tokens, files, and credentials are never returned.\n- `modelId`/`modelRevision` pairing is exact and case-sensitive. A worker created for one profile only ever receives jobs for that profile.\n- Lease TTL is 120s. Expired leases are reclaimable on demand (even at the attempt cap, which needs an explicit admin retry). Max 3 attempts per job.\n- One live worker session per worker: issuing a new session supersedes the previous one. Enrollment tokens expire after 15m; worker sessions expire after 15m.\n- Enrollment, credential, session, and lease secrets are stored server-side only as hashes. Clients must treat every issued token as a password: keep it in memory/env, never in argv, logs, or committed files.\n\nSee the companion `PROTOCOL.md` in this directory for the full trust model, lease lifecycle, retry/backoff rules, and worked examples.",
+    "contact": {
+      "name": "9Drive maintainers"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://drive.example.com",
+      "description": "Production (external, via Tailscale/nginx). Prefixes: /api/system/ai and /api/worker/v1."
+    },
+    {
+      "url": "http://frontend",
+      "description": "Internal Docker test only — SDK requires explicit unsafe opt-in. Prefix: /api/worker/v1."
+    }
+  ],
+  "tags": [
+    {
+      "name": "Admin — Workers",
+      "description": "Human admin endpoints for enrolling and managing workers. Requires the existing human JWT with admin role."
+    },
+    {
+      "name": "Admin — Jobs",
+      "description": "Human admin endpoints for enqueueing and inspecting jobs for the admin's own files."
+    },
+    {
+      "name": "Worker — Enrollment & Session",
+      "description": "Unauthenticated enrollment with a one-time enrollment token, then credential-to-session exchange, then heartbeat."
+    },
+    {
+      "name": "Worker — Jobs",
+      "description": "Session-authenticated pull/lease workflow. Every per-job call also requires the X-Lease-Token header."
+    }
+  ],
+  "security": [
+    {
+      "workerSession": []
+    }
+  ],
+  "paths": {
+    "/api/system/ai/workers": {
+      "get": {
+        "tags": [
+          "Admin — Workers"
+        ],
+        "operationId": "listAiWorkers",
+        "summary": "List the admin's workers",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workers owned by the calling admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerListResponse"
+                },
+                "example": {
+                  "workers": [
+                    {
+                      "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                      "name": "lab-gpu-1",
+                      "modelId": "clip/vit-b-32",
+                      "modelRevision": "r2024-06-01",
+                      "status": "active",
+                      "lastSeenAt": "2026-12-24T10:00:00Z",
+                      "createdAt": "2026-12-24T09:00:00Z",
+                      "maxConcurrency": 2,
+                      "enrollmentExpiresAt": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Admin — Workers"
+        ],
+        "operationId": "createAiWorker",
+        "summary": "Enroll a new worker (returns a one-time enrollment token)",
+        "description": "Creates a pending worker for the calling admin and returns the enrollment token **once**. The token expires after 15 minutes and only its hash is stored. Share it with the worker host over a private channel; never log it.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkerRequest"
+              },
+              "example": {
+                "name": "lab-gpu-1",
+                "modelId": "clip/vit-b-32",
+                "modelRevision": "r2024-06-01",
+                "maxConcurrency": 2
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Worker created; enrollment token shown once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWorkerResponse"
+                },
+                "example": {
+                  "worker": {
+                    "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                    "name": "lab-gpu-1",
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01",
+                    "status": "pending",
+                    "lastSeenAt": null,
+                    "createdAt": "2026-12-24T09:00:00Z",
+                    "maxConcurrency": 2,
+                    "enrollmentExpiresAt": "2026-12-24T09:15:00Z"
+                  },
+                  "enrollmentToken": "enroll_<opaque-secret-shown-once>"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (e.g. name, model profile, or maxConcurrency out of range).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "maxConcurrency: must be between 1 and 8."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/workers/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkerId"
+        }
+      ],
+      "patch": {
+        "tags": [
+          "Admin — Workers"
+        ],
+        "operationId": "updateAiWorkerStatus",
+        "summary": "Activate, pause, or revoke a worker",
+        "description": "Allowed transitions: `pending -> active` (via successful enrollment/registration, not this endpoint), `active <-> paused`, `active|paused -> revoked`. There is no reactivation of a revoked or pending worker here. Pausing or revoking releases that worker's outstanding leases without accepting stale completions, and irreversibly invalidates its credential and session. Completed results are never deleted.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchWorkerRequest"
+              },
+              "example": {
+                "status": "paused"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerResponse"
+                },
+                "example": {
+                  "worker": {
+                    "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                    "name": "lab-gpu-1",
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01",
+                    "status": "paused",
+                    "lastSeenAt": "2026-12-24T10:00:00Z",
+                    "createdAt": "2026-12-24T09:00:00Z",
+                    "maxConcurrency": 2,
+                    "enrollmentExpiresAt": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid status or worker ID."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Worker state conflicts with this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/jobs": {
+      "post": {
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "operationId": "enqueueAiJobs",
+        "summary": "Enqueue jobs for owned image files (exact worker profile)",
+        "description": "Enqueues up to 100 owned, active image files for the given worker's exact model profile. Idempotent per `(fileId, task, modelId, modelRevision)`: already-enqueued files are skipped, not duplicated. Returns the number newly queued. Triggers a best-effort queue wakeup server-side; correctness never depends on Redis.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnqueueJobsRequest"
+              },
+              "example": {
+                "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                "fileIds": [
+                  "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted; `queued` counts newly created jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnqueueJobsResponse"
+                },
+                "example": {
+                  "queued": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (empty/oversized fileIds, or workerId missing).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "fileIds: must contain between 1 and 100 items."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Worker state conflicts with this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "operationId": "listAiJobs",
+        "summary": "List jobs (newest 50 by update time) with status counts",
+        "description": "The `workerId` query parameter is optional; when given it narrows results to that worker's exact model profile (still scoped to the calling admin's files). Returns aggregate counts plus the newest 50 jobs, each including its stored result labels when completed. Never returns media URLs.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workerId",
+            "in": "query",
+            "required": false,
+            "description": "Optional worker whose model profile narrows the listing. Omit to list all of the admin's jobs.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Counts and newest 50 jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                },
+                "example": {
+                  "counts": {
+                    "queued": 3,
+                    "leased": 1,
+                    "completed": 42,
+                    "failed": 2
+                  },
+                  "jobs": [
+                    {
+                      "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                      "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                      "status": "completed",
+                      "attempt": 1,
+                      "modelId": "clip/vit-b-32",
+                      "modelRevision": "r2024-06-01",
+                      "errorCode": null,
+                      "updatedAt": "2026-12-24T10:05:00Z",
+                      "result": {
+                        "labels": [
+                          {
+                            "label": "cat",
+                            "score": 0.93
+                          },
+                          {
+                            "label": "indoor",
+                            "score": 0.21
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/backfill": {
+      "post": {
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "operationId": "backfillAiJobs",
+        "summary": "Enqueue one keyset batch (100) of owned images for a worker",
+        "description": "Enqueues a single ID-keyset batch of up to 100 owned, active image files for the worker's exact profile. Repeat with the returned `nextCursor` until it is `null`. Already-enqueued files are skipped by the unique constraint, so re-running a batch is safe.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackfillRequest"
+              },
+              "example": {
+                "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Batch accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackfillResponse"
+                },
+                "example": {
+                  "queued": 100,
+                  "nextCursor": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "workerId: required."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Worker state conflicts with this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/jobs/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "operationId": "getAiJob",
+        "summary": "Get one job by id",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                },
+                "example": {
+                  "job": {
+                    "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                    "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                    "status": "leased",
+                    "attempt": 1,
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01",
+                    "errorCode": null,
+                    "updatedAt": "2026-12-24T10:01:00Z",
+                    "result": null
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/jobs/{id}/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "operationId": "retryAiJob",
+        "summary": "Requeue a failed job (admin only)",
+        "description": "Valid only for `failed` jobs: resets the job to `queued` with a fresh attempt budget. Completed jobs are never touched; completed results are preserved.",
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job requeued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryJobResponse"
+                },
+                "example": {
+                  "queued": 1
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Job is not in `failed` state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "AI_JOB_NOT_FAILED",
+                  "message": "Only failed jobs can be retried."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/register": {
+      "post": {
+        "tags": [
+          "Worker — Enrollment & Session"
+        ],
+        "operationId": "registerWorker",
+        "summary": "Register with a one-time enrollment token; returns a long-lived credential",
+        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `modelId`/`modelRevision`/`protocolVersion` must exactly match the enrollment; a mismatch is rejected. On success the worker becomes enrollable/active for sessions and the credential is shown **once** (only its hash is stored).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              },
+              "example": {
+                "enrollmentToken": "enroll_<opaque-secret>",
+                "protocolVersion": 1,
+                "capabilities": [
+                  "image.classification"
+                ],
+                "modelId": "clip/vit-b-32",
+                "modelRevision": "r2024-06-01"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered; store the credential privately.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                },
+                "example": {
+                  "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+                  "credential": "cred_<opaque-secret-shown-once>"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid registration syntax, protocol version or capability.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "capabilities: must include image.classification."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, already used enrollment token or mismatch with the approved profile.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "WORKER_AUTH_INVALID",
+                  "message": "Enrollment token is invalid or expired."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/session": {
+      "post": {
+        "tags": [
+          "Worker — Enrollment & Session"
+        ],
+        "operationId": "createWorkerSession",
+        "summary": "Exchange the long-lived credential for a 15-minute session token",
+        "description": "Requires `Authorization: Bearer <credential>`. Issues a short session (15m). Only one live session exists per worker: a new session supersedes the previous one, whose calls then fail with 401.",
+        "security": [
+          {
+            "workerCredential": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                },
+                "example": {
+                  "accessToken": "sess_<opaque-secret>",
+                  "expiresAt": "2026-12-24T10:15:00Z",
+                  "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Credential missing, invalid, revoked, or owning admin inactive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "AUTH_INVALID_TOKEN",
+                  "message": "Invalid token."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/heartbeat": {
+      "post": {
+        "tags": [
+          "Worker — Enrollment & Session"
+        ],
+        "operationId": "workerHeartbeat",
+        "summary": "Heartbeat for a live worker session",
+        "description": "Requires a valid session bearer. Refreshes `lastSeenAt` and confirms the worker (and its owner) is still active. Does not extend the session expiry — start a new session before it lapses.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Worker is active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatResponse"
+                },
+                "example": {
+                  "status": "active"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Session missing, expired, superseded, or revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "AUTH_SESSION_EXPIRED",
+                  "message": "Session expired."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/claim": {
+      "post": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "claimWorkerJob",
+        "summary": "Atomically claim one leased job (long-poll up to 20s)",
+        "description": "Session-authenticated. Atomically leases at most one job matching the worker's exact profile, respecting `maxConcurrency` including simultaneous claims. Expired leases under the attempt cap (max 3) are reclaimable on demand. With `waitSeconds > 0` the server long-polls (Redis/BullMQ wakeup is optional; a standalone request always works). Claim also requires the session bearer; the returned `leaseToken` must be sent as `X-Lease-Token` on every per-job call. Returns `{job: null}` when nothing is available rather than an error.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              },
+              "example": {
+                "waitSeconds": 20
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Job claimed, or {job:null} if no matching work is available or this worker is at capacity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimResponse"
+                },
+                "example": {
+                  "job": {
+                    "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                    "task": "image.classification",
+                    "schemaVersion": 1,
+                    "modelId": "clip/vit-b-32",
+                    "modelRevision": "r2024-06-01",
+                    "attempt": 1,
+                    "leaseToken": "lease_<opaque-secret>",
+                    "leaseExpiresAt": "2026-12-24T10:02:00Z",
+                    "input": {
+                      "type": "image",
+                      "rendition": "preview-384",
+                      "mimeType": "image/webp"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "waitSeconds out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "waitSeconds: must be between 0 and 20."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Session invalid/expired/superseded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "AUTH_INVALID_TOKEN",
+                  "message": "Invalid token."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/{id}/renew": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "renewWorkerJobLease",
+        "summary": "Extend the lease by another 120s",
+        "description": "Requires session bearer + `X-Lease-Token`. Only the live lease holder may renew, and only before expiry. Renewing resets the expiry to now + 120s.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LeaseTokenHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lease extended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewResponse"
+                },
+                "example": {
+                  "leaseExpiresAt": "2026-12-24T10:04:00Z"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Job not found, not owned by this worker, or lease unknown (foreign resources are indistinguishable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "Resource not found."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Lease stale, expired, already completed/failed, or held under a superseded lease.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INVALID_LEASE",
+                  "message": "Lease is no longer valid."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/{id}/release": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "releaseWorkerJobLease",
+        "summary": "Voluntarily release a lease back to the queue",
+        "description": "Requires session bearer + `X-Lease-Token`. Releases the lease so the job becomes claimable after backoff (or terminally failed if the attempt cap is exhausted). Does not count as a failure.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LeaseTokenHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lease released.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseResponse"
+                },
+                "example": {
+                  "status": "queued"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Job not found or not owned by this worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "Resource not found."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Lease stale/expired or job already terminal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INVALID_LEASE",
+                  "message": "Lease is no longer valid."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/{id}/fail": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "failWorkerJob",
+        "summary": "Report a per-job failure with an allowlisted code",
+        "description": "Requires session bearer + `X-Lease-Token`. The worker reports only an allowlisted `code` and whether it is retryable — never raw errors, payloads, or tokens. Retryable failures (subject to the attempt cap and exponential backoff) return to `queued`; non-retryable or cap-exhausted failures become `failed`.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LeaseTokenHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailJobRequest"
+              },
+              "example": {
+                "code": "TEMPORARY",
+                "retryable": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Outcome recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailJobResponse"
+                },
+                "example": {
+                  "status": "queued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid code/retryable combination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "code: must be one of UNSUPPORTED, INVALID_INPUT, TEMPORARY, INFERENCE_FAILED."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Job not found or not owned by this worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "Resource not found."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Lease stale/expired or job already terminal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INVALID_LEASE",
+                  "message": "Lease is no longer valid."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/{id}/complete": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "completeWorkerJob",
+        "summary": "Submit the strict label result for a leased job",
+        "description": "Requires session bearer + `X-Lease-Token`. Stores only `{labels:[{label,score}]}` (1..64 distinct labels, trimmed printable 1..80 chars, scores 0..1, no extra fields, no case-folded duplicates). An identical retry of an already-accepted completion from the same lease is idempotent (200 again); a stale or foreign lease is rejected (409/404) and never overwrites a stored result.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LeaseTokenHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteJobRequest"
+              },
+              "example": {
+                "schemaVersion": 1,
+                "result": {
+                  "labels": [
+                    {
+                      "label": "cat",
+                      "score": 0.93
+                    },
+                    {
+                      "label": "indoor",
+                      "score": 0.21
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result stored (or identical replay acknowledged).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteJobResponse"
+                },
+                "example": {
+                  "status": "completed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Result validation failed (label count/distinctness/score/extra fields).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "result.labels: duplicate label."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Job not found or not owned by this worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "Resource not found."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Lease stale/expired, superseded, or a different result was already stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INVALID_LEASE",
+                  "message": "Lease is no longer valid."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/v1/jobs/{id}/input": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/JobId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Worker — Jobs"
+        ],
+        "operationId": "getWorkerJobInput",
+        "summary": "Fetch the private 384px WebP preview for a leased job",
+        "description": "Requires session bearer + `X-Lease-Token`. Returns **only** the metadata-stripped 384px WebP preview rendition — never the original file, never a media/share URL, and never a cacheable shared response (`Cache-Control: private, no-store`). The live lease (owner/worker/status/hash/expiry) and the file's active owner are re-checked before and after rendering. Handle client disconnects gracefully; partial bytes must be discarded.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LeaseTokenHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "384px WebP preview bytes (private, no-store).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Must be private/no-store; previews are never shared-cached.",
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              },
+              "Content-Type": {
+                "description": "Always image/webp for this rendition.",
+                "schema": {
+                  "type": "string",
+                  "example": "image/webp"
+                }
+              }
+            },
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Missing or inactive input, expired lease or failed ownership check.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "Resource not found."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "message": "Internal server error."
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Image cannot be rendered as a bounded preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Image cannot be rendered as a bounded preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Image cannot be rendered as a bounded preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Image cannot be rendered as a bounded preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "humanAdmin": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Existing human access token. Admin routes additionally require the admin role (requireAuth + requireAdmin). Worker/credential tokens are never accepted here."
+      },
+      "workerCredential": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Long-lived worker credential returned once by POST /register. Used only to open a session. Never log; only its hash is stored server-side."
+      },
+      "workerSession": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Short-lived (15m) worker session access token from POST /session. One live session per worker. Verified on every request together with worker + owner active status."
+      }
+    },
+    "parameters": {
+      "WorkerId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Worker UUID.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "JobId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Job UUID.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "LeaseTokenHeader": {
+        "name": "X-Lease-Token",
+        "in": "header",
+        "required": true,
+        "description": "Lease token issued by claim. Required (with the session bearer) on every per-job worker call: input, renew, release, fail, complete.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque bearer token. Shown once; only its hash is stored server-side. Never log."
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing, invalid, expired, or superseded bearer token.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "example": {
+              "code": "AUTH_INVALID_TOKEN",
+              "message": "Invalid token."
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Authenticated human is not an active admin.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "example": {
+              "code": "ADMIN_REQUIRED",
+              "message": "Administrator access required."
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Resource not found (or not owned by the caller — foreign resources are indistinguishable).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "example": {
+              "code": "NOT_FOUND",
+              "message": "Resource not found."
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable machine-readable error code. Safe to log and branch on."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable, credential-free message. Never contains raw errors, tokens, or file data."
+          }
+        },
+        "example": {
+          "code": "NOT_FOUND",
+          "message": "Resource not found."
+        }
+      },
+      "WorkerStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "active",
+          "paused",
+          "revoked"
+        ],
+        "description": "pending: enrolled, not yet registered. active: may hold sessions/leases. paused: leases released, no new claims. revoked: terminal; credential/session irreversibly invalid."
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "leased",
+          "completed",
+          "failed"
+        ]
+      },
+      "Worker": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "modelId",
+          "modelRevision",
+          "status",
+          "lastSeenAt",
+          "createdAt",
+          "maxConcurrency",
+          "enrollmentExpiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Trimmed display name, 1..80 chars."
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
+          },
+          "modelRevision": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "lastSeenAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last session-authenticated activity, or null before first contact."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "maxConcurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "enrollmentExpiresAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the one-time enrollment token expires (15m after creation); null once registered/irrelevant."
+          }
+        },
+        "example": {
+          "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          "name": "lab-gpu-1",
+          "modelId": "clip/vit-b-32",
+          "modelRevision": "r2024-06-01",
+          "status": "active",
+          "lastSeenAt": "2026-12-24T10:00:00Z",
+          "createdAt": "2026-12-24T09:00:00Z",
+          "maxConcurrency": 2,
+          "enrollmentExpiresAt": null
+        }
+      },
+      "WorkerListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workers"
+        ],
+        "properties": {
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Worker"
+            }
+          }
+        }
+      },
+      "CreateWorkerRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "modelId",
+          "modelRevision",
+          "maxConcurrency"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Trimmed to 1..80 chars."
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
+          },
+          "modelRevision": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          },
+          "maxConcurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          }
+        },
+        "example": {
+          "name": "lab-gpu-1",
+          "modelId": "clip/vit-b-32",
+          "modelRevision": "r2024-06-01",
+          "maxConcurrency": 2
+        }
+      },
+      "CreateWorkerResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "worker",
+          "enrollmentToken"
+        ],
+        "properties": {
+          "worker": {
+            "$ref": "#/components/schemas/Worker"
+          },
+          "enrollmentToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One-time enrollment token, valid 15 minutes. Shown once; only its hash is stored. Treat as a password."
+          }
+        },
+        "example": {
+          "worker": {
+            "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+            "name": "lab-gpu-1",
+            "modelId": "clip/vit-b-32",
+            "modelRevision": "r2024-06-01",
+            "status": "pending",
+            "lastSeenAt": null,
+            "createdAt": "2026-12-24T09:00:00Z",
+            "maxConcurrency": 2,
+            "enrollmentExpiresAt": "2026-12-24T09:15:00Z"
+          },
+          "enrollmentToken": "enroll_<opaque-secret-shown-once>"
+        }
+      },
+      "PatchWorkerRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "paused",
+              "revoked"
+            ],
+            "description": "Target status. Revoked is terminal and irreversible; pending workers cannot be activated here (registration activates them)."
+          }
+        },
+        "example": {
+          "status": "paused"
+        }
+      },
+      "WorkerResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "worker"
+        ],
+        "properties": {
+          "worker": {
+            "$ref": "#/components/schemas/Worker"
+          }
+        }
+      },
+      "EnqueueJobsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workerId",
+          "fileIds"
+        ],
+        "properties": {
+          "workerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fileIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Owned active image file IDs. Foreign/ineligible IDs are skipped, not leaked."
+          }
+        },
+        "example": {
+          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          "fileIds": [
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+          ]
+        }
+      },
+      "EnqueueJobsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queued"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of newly queued jobs (already-queued/existing are not double-counted)."
+          }
+        },
+        "example": {
+          "queued": 1
+        }
+      },
+      "BackfillRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workerId"
+        ],
+        "properties": {
+          "workerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque ID-keyset cursor from the previous batch. Omit for the first batch."
+          }
+        },
+        "example": {
+          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+        }
+      },
+      "BackfillResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queued",
+          "nextCursor"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass as `cursor` for the next batch; null when exhausted."
+          }
+        },
+        "example": {
+          "queued": 100,
+          "nextCursor": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        }
+      },
+      "JobCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queued",
+          "leased",
+          "completed",
+          "failed"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "leased": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "example": {
+          "queued": 3,
+          "leased": 1,
+          "completed": 42,
+          "failed": 2
+        }
+      },
+      "LabelScore": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "score"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Trimmed, printable, 1..80 chars. Distinct case-insensitively; enforced server-side (schema alone cannot express case-folded uniqueness)."
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "example": {
+          "label": "cat",
+          "score": 0.93
+        }
+      },
+      "ClassificationResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "labels"
+        ],
+        "properties": {
+          "labels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/LabelScore"
+            },
+            "description": "1..64 distinct labels (case-folded distinctness enforced server-side)."
+          }
+        },
+        "example": {
+          "labels": [
+            {
+              "label": "cat",
+              "score": 0.93
+            },
+            {
+              "label": "indoor",
+              "score": 0.21
+            }
+          ]
+        }
+      },
+      "AdminJob": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "fileId",
+          "status",
+          "attempt",
+          "modelId",
+          "modelRevision",
+          "errorCode",
+          "updatedAt",
+          "result"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "description": "Attempts consumed (claim count). Cap is 3; expired leases at the cap stay failed/queued-retryable only via admin retry."
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
+          },
+          "modelRevision": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          },
+          "errorCode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "UNSUPPORTED",
+                  "INVALID_INPUT",
+                  "TEMPORARY",
+                  "INFERENCE_FAILED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowlisted failure code from the last fail call, or null."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassificationResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored `{labels:[...]}` when completed; otherwise null. No media URLs are ever included."
+          }
+        },
+        "example": {
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+          "status": "completed",
+          "attempt": 1,
+          "modelId": "clip/vit-b-32",
+          "modelRevision": "r2024-06-01",
+          "errorCode": null,
+          "updatedAt": "2026-12-24T10:05:00Z",
+          "result": {
+            "labels": [
+              {
+                "label": "cat",
+                "score": 0.93
+              },
+              {
+                "label": "indoor",
+                "score": 0.21
+              }
+            ]
+          }
+        }
+      },
+      "JobListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "counts",
+          "jobs"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
+          },
+          "jobs": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/AdminJob"
+            },
+            "description": "Newest 50 jobs by updatedAt."
+          }
+        }
+      },
+      "JobResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job"
+        ],
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/AdminJob"
+          }
+        }
+      },
+      "RetryJobResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queued"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          }
+        },
+        "example": {
+          "queued": 1
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enrollmentToken",
+          "protocolVersion",
+          "capabilities",
+          "modelId",
+          "modelRevision"
+        ],
+        "properties": {
+          "enrollmentToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque bearer token. Shown once; only its hash is stored server-side. Never log."
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "capabilities": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "image.classification"
+              ]
+            },
+            "description": "Must include image.classification for v1."
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
+          },
+          "modelRevision": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          }
+        },
+        "example": {
+          "enrollmentToken": "enroll_<opaque-secret>",
+          "protocolVersion": 1,
+          "capabilities": [
+            "image.classification"
+          ],
+          "modelId": "clip/vit-b-32",
+          "modelRevision": "r2024-06-01"
+        }
+      },
+      "RegisterResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workerId",
+          "credential"
+        ],
+        "properties": {
+          "workerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "credential": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Long-lived worker credential. Shown once; only its hash is stored. Use only to open sessions."
+          }
+        },
+        "example": {
+          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          "credential": "cred_<opaque-secret-shown-once>"
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accessToken",
+          "expiresAt",
+          "workerId"
+        ],
+        "properties": {
+          "accessToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque bearer token. Shown once; only its hash is stored server-side. Never log."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workerId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "example": {
+          "accessToken": "sess_<opaque-secret>",
+          "expiresAt": "2026-12-24T10:15:00Z",
+          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+        }
+      },
+      "HeartbeatResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active"
+            ]
+          }
+        },
+        "example": {
+          "status": "active"
+        }
+      },
+      "ClaimRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "waitSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "default": 0,
+            "description": "Long-poll window. 0 = return immediately. Best-effort wakeup only; correctness does not depend on Redis."
+          }
+        },
+        "example": {
+          "waitSeconds": 20
+        }
+      },
+      "JobInputRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "rendition",
+          "mimeType"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "image"
+            ]
+          },
+          "rendition": {
+            "type": "string",
+            "enum": [
+              "preview-384"
+            ]
+          },
+          "mimeType": {
+            "type": "string",
+            "enum": [
+              "image/webp"
+            ]
+          }
+        },
+        "example": {
+          "type": "image",
+          "rendition": "preview-384",
+          "mimeType": "image/webp"
+        }
+      },
+      "ClaimedJob": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "task",
+          "schemaVersion",
+          "modelId",
+          "modelRevision",
+          "attempt",
+          "leaseToken",
+          "leaseExpiresAt",
+          "input"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task": {
+            "type": "string",
+            "enum": [
+              "image.classification"
+            ]
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "modelId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model identifier. Max 96 chars (1 + up to 95)."
+          },
+          "modelRevision": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Send as X-Lease-Token on all per-job calls. Only its hash is stored."
+          },
+          "leaseExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "input": {
+            "$ref": "#/components/schemas/JobInputRef"
+          }
+        },
+        "example": {
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "task": "image.classification",
+          "schemaVersion": 1,
+          "modelId": "clip/vit-b-32",
+          "modelRevision": "r2024-06-01",
+          "attempt": 1,
+          "leaseToken": "lease_<opaque-secret>",
+          "leaseExpiresAt": "2026-12-24T10:02:00Z",
+          "input": {
+            "type": "image",
+            "rendition": "preview-384",
+            "mimeType": "image/webp"
+          }
+        }
+      },
+      "ClaimResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job"
+        ],
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimedJob"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when no job is available within the wait window (not an error)."
+          }
+        }
+      },
+      "RenewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "leaseExpiresAt"
+        ],
+        "properties": {
+          "leaseExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "example": {
+          "leaseExpiresAt": "2026-12-24T10:04:00Z"
+        }
+      },
+      "ReleaseResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "failed"
+            ]
+          }
+        },
+        "example": {
+          "status": "queued"
+        }
+      },
+      "FailCode": {
+        "type": "string",
+        "enum": [
+          "UNSUPPORTED",
+          "INVALID_INPUT",
+          "TEMPORARY",
+          "INFERENCE_FAILED"
+        ],
+        "description": "Allowlisted worker failure codes. Workers must never send raw exception text."
+      },
+      "FailJobRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/FailCode"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "example": {
+          "code": "TEMPORARY",
+          "retryable": true
+        }
+      },
+      "FailJobResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "failed"
+            ]
+          }
+        },
+        "example": {
+          "status": "queued"
+        }
+      },
+      "CompleteJobRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "result"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "result": {
+            "$ref": "#/components/schemas/ClassificationResult"
+          }
+        },
+        "example": {
+          "schemaVersion": 1,
+          "result": {
+            "labels": [
+              {
+                "label": "cat",
+                "score": 0.93
+              },
+              {
+                "label": "indoor",
+                "score": 0.21
+              }
+            ]
+          }
+        }
+      },
+      "CompleteJobResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ]
+          }
+        },
+        "example": {
+          "status": "completed"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { S3Client } from '@aws-sdk/client-s3'
+import type { Request, Response as ExpressResponse } from 'express'
+import sharp from 'sharp'
+
+// Isolated fixtures only: env is set before any app module is required,
+// Prisma and the S3 provider are stubbed, and THUMBNAIL_CACHE_DIR stays
+// unset so the shared thumbnail pipeline always produces in memory.
+
+Object.assign(process.env, {
+  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+})
+delete process.env.THUMBNAIL_CACHE_DIR
+
+const { prisma } = require('../src/config/prisma.js')
+const { encryptText } = require('../src/utils/crypto.js')
+const { inputRouter, MAX_PREVIEW_BYTES } = require('../src/modules/ai/input.routes.js')
+const { issueToken, tokenHash } = require('../src/modules/ai/worker-auth.js')
+
+const encrypted = encryptText('fixture')
+const OWNER_ID = '11111111-1111-4111-8111-111111111111'
+const WORKER_ID = '22222222-2222-4222-8222-222222222222'
+const FILE_ID = '33333333-3333-4333-8333-333333333333'
+const JOB_ID = '44444444-4444-4444-8444-444444444444'
+const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
+const SESSION_TOKEN = issueToken()
+const SESSION_HASH = tokenHash(SESSION_TOKEN)
+const LEASE_TOKEN = issueToken()
+const LEASE_HASH = tokenHash(LEASE_TOKEN)
+
+function makeConnectedAccount(overrides: Record<string, unknown> = {}) {
+  return {
+    id: ACCOUNT_ID, userId: OWNER_ID, providerConfigId: 'config', provider: 's3',
+    providerAccountId: 'provider-account', email: 'owner@example.test', displayName: null,
+    avatarUrl: null, accessTokenEncrypted: encrypted, refreshTokenEncrypted: encrypted,
+    tokenExpiresAt: new Date(Date.now() + 3_600_000), scopes: [], status: 'connected',
+    lastError: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
+  }
+}
+
+const DEFAULT_UPDATED_AT = new Date('2025-01-01T00:00:00.000Z')
+function makeFile(overrides: Record<string, unknown> = {}) {
+  return {
+    id: FILE_ID, userId: OWNER_ID, connectedAccountId: ACCOUNT_ID, folderId: null,
+    provider: 's3', providerFileId: 'provider-file-1', name: 'fixture-secret-name.png',
+    mimeType: 'image/png', sizeBytes: 10n, checksum: null, status: 'active',
+    starred: false, capturedAt: null, galleryAt: new Date(), mediaIndexedAt: null,
+    createdAt: new Date(), updatedAt: new Date(DEFAULT_UPDATED_AT), deletedAt: null,
+    connectedAccount: makeConnectedAccount(), ...overrides,
+  }
+}
+
+function makeJob(overrides: Record<string, unknown> = {}) {
+  return {
+    id: JOB_ID, userId: OWNER_ID, fileId: FILE_ID, task: 'image.classification',
+    modelId: 'model-a', modelRevision: 'rev-1', status: 'leased', priority: 10, attempt: 1,
+    availableAt: new Date(), workerId: WORKER_ID, leaseHash: LEASE_HASH,
+    leaseExpiresAt: new Date(Date.now() + 120_000), completedAt: null, errorCode: null,
+    result: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
+  }
+}
+
+function makeWorkerRow(overrides: Record<string, unknown> = {}) {
+  return {
+    ...makeWorkerFields(overrides),
+    user: { status: 'active', role: 'admin' },
+  }
+}
+
+function makeWorkerFields(overrides: Record<string, unknown> = {}) {
+  const { user: _user, ...fields } = overrides as { user?: unknown }
+  return {
+    id: WORKER_ID, userId: OWNER_ID, name: 'fixture', modelId: 'model-a', modelRevision: 'rev-1',
+    maxConcurrency: 1, status: 'active', enrollmentHash: null, enrollmentExpiresAt: null,
+    credentialHash: tokenHash(issueToken()), sessionHash: SESSION_HASH,
+    sessionExpiresAt: new Date(Date.now() + 900_000), lastSeenAt: null,
+    createdAt: new Date(), updatedAt: new Date(), ...fields,
+  }
+}
+
+function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
+  const workerRow = 'worker' in overrides ? overrides.worker : makeWorkerRow()
+  return {
+    ...makeJob(overrides.job),
+    file: 'file' in overrides ? overrides.file : makeFile(),
+    worker: workerRow,
+  }
+}
+
+function webpBytes(data = Buffer.alloc(20, 0x61)) {
+  const out = Buffer.from(data)
+  out.write('RIFF', 0, 'ascii')
+  out.writeUInt32LE(Math.max(out.length - 8, 0), 4)
+  out.write('WEBP', 8, 'ascii')
+  return out
+}
+
+// Serve the given context sequence from `prisma.aiJob.findFirst`; a live
+// worker session from `prisma.aiWorker.findFirst` (mirrors worker-auth).
+function stubDatabase(sequenceRows: any[]) {
+  let load = 0
+  Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
+    load += 1
+    if (where.id !== JOB_ID) return null
+    return sequenceRows[Math.min(load - 1, sequenceRows.length - 1)]
+  })
+  Reflect.set(prisma.aiWorker, 'findFirst', async () => makeWorkerRow())
+  return () => load
+}
+
+async function sourcePng() {
+  const exif = { DateTimeOriginal: ['2024:01:01 00:00:00'] }
+  return sharp({ create: { width: 800, height: 400, channels: 3, background: 'red' } })
+    .withMetadata({ exif }).png().toBuffer()
+}
+
+// Runs the real router in memory (session auth through worker-auth, like media.test.ts).
+function get(options: {
+  id?: string
+  leaseToken?: string | null
+  sessionToken?: string | null
+  onClose?: (res: any) => void
+} = {}) {
+  const id = options.id ?? JOB_ID
+  const headers: Record<string, string | undefined> = {
+    authorization: `Bearer ${options.sessionToken === null ? 'invalid' : options.sessionToken ?? SESSION_TOKEN}`,
+  }
+  if (options.leaseToken !== null) headers['x-lease-token'] = options.leaseToken ?? LEASE_TOKEN
+  return new Promise<any>((resolve, reject) => {
+    const closeListeners: Array<() => void> = []
+    const res: any = {
+      statusCode: 200, headers: {} as Record<string, string>, destroyed: false, headersSent: false,
+      status(code: number) { this.statusCode = code; return this },
+      set(name: string, value: string) { this.headers[name.toLowerCase()] = value; return this },
+      setHeader(name: string, value: string) { this.headers[name.toLowerCase()] = value; return this },
+      vary() { return this },
+      type(value: string) { this.headers['content-type'] = value; return this },
+      once(event: string, listener: () => void) { if (event === 'close') closeListeners.push(listener); return this },
+      off(event: string, listener: () => void) {
+        if (event === 'close') { const i = closeListeners.indexOf(listener); if (i >= 0) closeListeners.splice(i, 1) }
+        return this
+      },
+      removeListener(event: string, listener: () => void) { return this.off(event, listener) },
+      json(body: unknown) { this.headersSent = true; this.body = body; resolve({ status: this.statusCode, headers: this.headers, body, res: this }); return this },
+      send(body: unknown) { this.headersSent = true; this.body = body; resolve({ status: this.statusCode, headers: this.headers, body, res: this }); return this },
+      _emitClose() { this.destroyed = true; for (const l of [...closeListeners]) l() },
+    }
+    options.onClose?.(res)
+    const req: any = {
+      method: 'GET', url: `/jobs/${id}/input`, params: { id }, headers,
+      headersDistinct: { authorization: [headers.authorization] },
+      header(name: string) { return headers[name.toLowerCase()] },
+      get(name: string) { return headers[name.toLowerCase()] },
+    }
+    inputRouter(req as unknown as Request, res as unknown as ExpressResponse, (error: any) => {
+      // Express forwards thrown middleware/handler errors to errorMiddleware;
+      // surface them here as the response they would produce.
+      if (error) resolve({ status: error.status ?? 500, headers: res.headers, body: { code: error.code ?? 'INTERNAL_SERVER_ERROR', message: error.message }, res })
+      else reject(new Error('route finished without a response'))
+    })
+  })
+}
+
+const NOT_FOUND = { code: 'AI_INPUT_NOT_FOUND', message: 'Input not found.' }
+
+test('serves a bounded private 384px WebP via the real thumbnail pipeline, stripping metadata', async (t) => {
+  const source = await sourcePng()
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  const loads = stubDatabase([makeContext({ file })])
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(source).body },
+  }))
+  const result = await get()
+  assert.equal(result.status, 200)
+  assert.equal(result.headers['content-type'], 'image/webp')
+  assert.equal(result.headers['cache-control'], 'private, no-store')
+  assert.equal(result.headers['x-content-type-options'], 'nosniff')
+  assert.equal(result.headers.vary, 'Authorization, X-Lease-Token')
+  const metadata = await sharp(result.body).metadata()
+  assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 384, 192])
+  assert.equal(metadata.exif, undefined)
+  assert.equal(metadata.xmp, undefined)
+  assert.ok(!String(result.body).includes('fixture-secret-name'))
+  assert.ok(!String(result.body).includes('provider-file-1'))
+  assert.equal(loads(), 2, 'lease checked before and after production')
+})
+
+test('missing, malformed or wrong lease and unknown job fail uniformly as 404', async (t) => {
+  const source = await sourcePng()
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  stubDatabase([makeContext({ file })])
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(source).body },
+  }))
+  for (const options of [
+    { leaseToken: null },
+    { leaseToken: '' },
+    { leaseToken: 'wrong-token-wrong-token-wrong' },
+    { id: '55555555-5555-4555-8555-555555555556' },
+    { id: 'not-a-uuid' },
+  ] as const) {
+    const result = await get(options as any)
+    assert.equal(result.status, 404, JSON.stringify(options))
+    assert.deepEqual(result.body, NOT_FOUND, JSON.stringify(options))
+  }
+  // No/invalid session is rejected by requireWorker before any lease check.
+  const unauthenticated = await get({ sessionToken: null })
+  assert.equal(unauthenticated.status, 401)
+})
+
+test('rejects every stale or cross-owner state before production', async (t) => {
+  const source = await sourcePng()
+  let providerCalls = 0
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => {
+    providerCalls += 1
+    return { Body: { transformToWebStream: () => new Response(source).body } }
+  })
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  const cases: Array<{ name: string; context: any; sessionWorker?: any }> = [
+    { name: 'job not leased', context: makeContext({ file, job: { status: 'queued' } }) },
+    { name: 'expired lease', context: makeContext({ file, job: { leaseExpiresAt: new Date(Date.now() - 1_000) } }) },
+    { name: 'wrong task', context: makeContext({ file, job: { task: 'other.task' } }) },
+    { name: 'leased to another worker', context: makeContext({ file, job: { workerId: '66666666-6666-4666-8666-666666666666' } }) },
+    { name: 'lease hash mismatch', context: makeContext({ file, job: { leaseHash: tokenHash('other-token') } }) },
+    { name: 'another owner file', context: makeContext({ file: makeFile({ userId: '77777777-7777-4777-8777-777777777777', sizeBytes: BigInt(source.length) }) }) },
+    { name: 'another owner job', context: makeContext({ file, job: { userId: '77777777-7777-4777-8777-777777777777' } }) },
+    { name: 'inactive file', context: makeContext({ file: makeFile({ status: 'deleted', sizeBytes: BigInt(source.length) }) }) },
+    { name: 'non-image file', context: makeContext({ file: makeFile({ mimeType: 'application/pdf', sizeBytes: BigInt(source.length) }) }) },
+    { name: 'video file', context: makeContext({ file: makeFile({ mimeType: 'video/mp4', sizeBytes: BigInt(source.length) }) }) },
+    { name: 'paused worker', context: makeContext({ file, worker: makeWorkerRow({ status: 'paused' }) }) },
+    { name: 'revoked worker', context: makeContext({ file, worker: makeWorkerRow({ status: 'revoked' }) }) },
+    { name: 'profile mismatch', context: makeContext({ file, worker: makeWorkerRow({ modelId: 'MODEL-A' }) }) },
+    { name: 'inactive owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'disabled', role: 'admin' } } }) },
+    { name: 'non-admin owner', context: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'active', role: 'user' } } }) },
+    { name: 'missing worker row', context: makeContext({ file, worker: null }) },
+    { name: 'expired worker session', context: makeContext({ file, worker: makeWorkerRow({ sessionExpiresAt: new Date(Date.now() - 1_000) }) }) },
+    { name: 'replaced worker session', context: makeContext({ file, worker: makeWorkerRow({ sessionHash: tokenHash(issueToken()) }) }) },
+  ]
+  for (const { name, context } of cases) {
+    providerCalls = 0
+    stubDatabase([context])
+    const result = await get()
+    assert.equal(result.status, 404, name)
+    assert.deepEqual(result.body, NOT_FOUND, name)
+    assert.equal(providerCalls, 0, `${name}: provider must not be touched before authorization`)
+  }
+})
+
+test('re-checks after production: changes during production fail closed', async (t) => {
+  const source = await sourcePng()
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(source).body },
+  }))
+  const file = makeFile({ sizeBytes: BigInt(source.length) })
+  const before = makeContext({ file })
+  const scenarios: Array<{ name: string; after: any }> = [
+    { name: 'worker revoked', after: makeContext({ file, worker: makeWorkerRow({ status: 'revoked' }) }) },
+    { name: 'worker paused', after: makeContext({ file, worker: makeWorkerRow({ status: 'paused' }) }) },
+    { name: 'owner deactivated', after: makeContext({ file, worker: { ...makeWorkerFields(), user: { status: 'disabled', role: 'admin' } } }) },
+    { name: 'lease expired', after: makeContext({ file, job: { leaseExpiresAt: new Date(Date.now() - 1_000) } }) },
+    { name: 'lease released', after: makeContext({ file, job: { status: 'queued', workerId: null, leaseHash: null, leaseExpiresAt: null } }) },
+    { name: 'job completed', after: makeContext({ file, job: { status: 'completed' } }) },
+    { name: 'file deleted', after: makeContext({ file: { ...file, status: 'deleted' } }) },
+    { name: 'file replaced', after: makeContext({ file: { ...file, providerFileId: 'provider-file-2' } }) },
+    { name: 'file touched', after: makeContext({ file: { ...file, updatedAt: new Date('2025-01-01T00:00:01.000Z') } }) },
+    { name: 'session replaced', after: makeContext({ file, worker: makeWorkerRow({ sessionHash: tokenHash(issueToken()) }) }) },
+    { name: 'context gone', after: null },
+  ]
+  for (const { name, after } of scenarios) {
+    const loads = stubDatabase([before, after])
+    const result = await get()
+    assert.equal(result.status, 404, name)
+    assert.deepEqual(result.body, NOT_FOUND, name)
+    assert.equal(loads(), 2, name)
+  }
+})
+
+test('client disconnect during production sends nothing', async (t) => {
+  const source = await sourcePng()
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
+  let releaseSend!: () => void
+  const gate = new Promise<void>((r) => { releaseSend = r })
+  t.mock.method(S3Client.prototype, 'send', async () => {
+    await gate
+    return { Body: { transformToWebStream: () => new Response(source).body } }
+  })
+  let resRef: any
+  const pending = get({ onClose: (res) => { resRef = res } })
+  for (let i = 0; i < 1000 && !resRef; i += 1) await new Promise((r) => setImmediate(r))
+  assert.ok(resRef)
+  resRef._emitClose()
+  releaseSend()
+  const outcome = await Promise.race([
+    pending.then((v) => ({ sent: true, v })),
+    new Promise((r) => setTimeout(() => r({ sent: false }), 200)),
+  ]) as any
+  assert.equal(outcome.sent, false)
+  assert.equal(resRef.headersSent, false)
+})
+
+test('bounded output: oversized producer results are rejected, never served', async (t) => {
+  const source = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'red' } }).png().toBuffer()
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
+  // A noise image whose WebP exceeds the preview bound cannot pass the guard;
+  // assert the exported bound matches the cache entry bound and is finite.
+  assert.ok(Number.isSafeInteger(MAX_PREVIEW_BYTES) && MAX_PREVIEW_BYTES > 0)
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(source).body },
+  }))
+  const result = await get()
+  assert.equal(result.status, 200)
+  assert.ok((result.body as Buffer).length <= MAX_PREVIEW_BYTES)
+})

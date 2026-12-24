@@ -1,0 +1,207 @@
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from nine_drive_worker import Job, PluginError
+from nine_drive_worker.client import ApiError, Client, Config, Credential, Lease, WorkerError
+from nine_drive_worker.credentials import enroll, open_credential
+from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
+
+
+WORKER = "9245ccdf-af3c-4d53-900a-84d3244b03f0"
+JOB = "fb885c72-c2a9-4634-b26c-28606181e8ee"
+PREFIX = "/api/worker/v1"
+WEBP = b"RIFF\x04\x00\x00\x00WEBP"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def expiry(seconds):
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+class MockApi(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, data):
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "image/webp" if isinstance(data, bytes) else "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.do_POST()
+
+    def do_POST(self):
+        path = self.path.removeprefix(PREFIX)
+        length = int(self.headers.get("Content-Length", 0))
+        payload = json.loads(self.rfile.read(length)) if length else None
+        self.server.calls.append((path, self.headers.get("Authorization"), self.headers.get("X-Lease-Token"), payload))
+        if self.server.redirect and path == "/register":
+            self.send_response(307)
+            self.send_header("Location", "/must-not-follow")
+            self.end_headers()
+        elif path == "/register":
+            self.reply(201, {"workerId": WORKER, "credential": "test-credential"})
+        elif path == "/session":
+            self.server.sessions += 1
+            self.reply(200, {"workerId": WORKER, "accessToken": f"session-{self.server.sessions}", "expiresAt": expiry(900)})
+        elif path == "/heartbeat":
+            self.reply(200, {"status": "active"})
+        elif path == "/jobs/claim":
+            self.reply(200, {"job": {
+                "id": JOB, "task": "image.classification", "schemaVersion": 1,
+                "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
+                "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
+                "input": {"type": "image", "rendition": "preview-384", "mimeType": "image/webp",
+                          "url": "http://not-a-worker.invalid"},
+            }})
+        elif path == f"/jobs/{JOB}/input":
+            if self.headers.get("Authorization") == "Bearer session-1":
+                self.reply(401, {"error": "sensitive upstream diagnostic"})
+            else:
+                self.reply(200, WEBP)
+        elif path == f"/jobs/{JOB}/complete":
+            self.reply(200, {"status": "completed"})
+        else:
+            self.reply(404, {"error": "unexpected request"})
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), MockApi)
+        self.server.calls = []
+        self.server.sessions = 0
+        self.server.redirect = False
+        loop = Thread(target=self.server.serve_forever, daemon=True)
+        loop.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(loop.join)
+        self.addCleanup(self.server.shutdown)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "private" / "credential.json"
+        self.url = f"http://127.0.0.1:{self.server.server_port}{PREFIX}"
+        self.config = Config(self.url, "test-model", "V1")
+
+    def cli(self, *args, token=None, allow_http="1"):
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "NINE_DRIVE_WORKER_URL": self.url,
+               "NINE_DRIVE_ALLOW_HTTP": allow_http, "NINE_DRIVE_MODEL_ID": "test-model",
+               "NINE_DRIVE_MODEL_REVISION": "V1", "NINE_DRIVE_CREDENTIAL_FILE": str(self.path)}
+        return subprocess.run([sys.executable, "-m", "nine_drive_worker", *args], env=env,
+                              input=token or "", capture_output=True, text=True, timeout=5)
+
+    def test_register_and_process_with_session_refresh(self):
+        registered = self.cli("register", token="one-time-token\n")
+        self.assertEqual(registered.returncode, 0, registered.stderr)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("one-time-token", self.path.read_text())
+        result = self.cli("run", "--once", "--plugin", "synthetic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "job completed")
+        self.assertNotIn("sensitive upstream diagnostic", result.stdout + result.stderr)
+        self.assertEqual(self.server.sessions, 2)
+        self.assertEqual(self.server.calls[0], ("/register", None, None, {
+            "enrollmentToken": "one-time-token", "protocolVersion": 1,
+            "capabilities": ["image.classification"], "modelId": "test-model", "modelRevision": "V1",
+        }))
+        self.assertIn(("/jobs/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
+        self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
+            "schemaVersion": 1, "result": {"labels": [{"label": "synthetic", "score": 1.0}]},
+        }))
+
+    def test_reject_http_without_opt_in_and_do_not_follow_redirects(self):
+        result = self.cli("register", token="one-time-token\n", allow_http="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.server.calls, [])
+        self.server.redirect = True
+        result = self.cli("register", token="one-time-token\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("one-time-token", result.stdout + result.stderr)
+        self.assertEqual([call[0] for call in self.server.calls], ["/register"])
+        self.assertFalse(self.path.exists())
+
+    def test_credential_binding_and_exclusive_use(self):
+        enroll(Client(self.config), self.path, "one-time-token")
+        with self.assertRaisesRegex(WorkerError, "refusing to overwrite"):
+            enroll(Client(self.config), self.path, "one-time-token")
+        with open_credential(self.path, self.config) as credential:
+            self.assertNotIn("test-credential", repr(credential))
+            with self.assertRaisesRegex(WorkerError, "already in use"), open_credential(self.path, self.config):
+                self.fail("credential in use was accepted")
+        with self.assertRaisesRegex(WorkerError, "different endpoint"), open_credential(
+            self.path, Config(self.url + "/different", "test-model", "V1")
+        ):
+            self.fail("credential bound to a different endpoint was accepted")
+        link = self.path.with_name("link")
+        link.symlink_to(self.path)
+        with self.assertRaises(WorkerError), open_credential(link, self.config):
+            self.fail("credential symlink was accepted")
+        self.path.chmod(0o644)
+        with self.assertRaisesRegex(WorkerError, "private regular file"), open_credential(self.path, self.config):
+            self.fail("insecure credential permissions were accepted")
+
+    def test_lease_renews_while_plugin_is_running(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        client.heartbeat()
+        client.claim(0)
+        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp"),
+                      "test-lease", time.monotonic() + 120)
+        plugin_started, renewed_during_plugin = Event(), Event()
+
+        def renew(_):
+            if plugin_started.is_set():
+                renewed_during_plugin.set()
+            return time.monotonic() + 120
+
+        def plugin(preview, job):
+            plugin_started.set()
+            self.assertTrue(renewed_during_plugin.wait(2))
+            self.assertEqual(preview, WEBP)
+            self.assertFalse(hasattr(job, "lease_token"))
+            return {"labels": [{"label": "example", "score": 0}]}
+
+        with patch.object(client, "renew", side_effect=renew), patch("nine_drive_worker.runner.RENEW_INTERVAL", 0.01):
+            self.assertEqual(process_job(client, lease, plugin), "job completed")
+
+    def test_result_validation(self):
+        self.assertEqual(validate_result({"labels": [{"label": " tree ", "score": 0.8}]}),
+                         {"labels": [{"label": "tree", "score": 0.8}]})
+        for labels in ([], [{"label": "a", "score": float("nan")}], [{"label": "a", "score": True}],
+                       [{"label": "a", "score": 1}, {"label": "A", "score": 0.8}],
+                       [{"label": "a", "score": 1, "extra": 2}],
+                       [{"label": "Ａ", "score": 1}, {"label": "a", "score": 1}]):
+            with self.subTest(labels=labels), self.assertRaises(PluginError):
+                validate_result({"labels": labels})
+
+    def test_lost_lease_discards_plugin_result(self):
+        client = Mock()
+        client.preview.return_value = WEBP
+        client.renew.side_effect = ApiError(409)
+        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp"),
+                      "test-lease", time.monotonic() + 120)
+        keeper = LeaseKeeper(client, lease)
+
+        def plugin(preview, job):
+            self.assertTrue(keeper._lost.wait(2))
+            return {"labels": [{"label": "example", "score": 0}]}
+
+        with (patch("nine_drive_worker.runner.RENEW_INTERVAL", 0.01),
+              patch("nine_drive_worker.runner.LeaseKeeper", return_value=keeper)):
+            self.assertEqual(process_job(client, lease, plugin), "lease lost")
+        client.complete.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

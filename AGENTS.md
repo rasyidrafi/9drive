@@ -259,6 +259,12 @@ Docker notes:
 - Frontend build arg `VITE_API_URL` is embedded at build time.
 - Rebuild frontend when `VITE_API_URL` changes.
 
+## External classifier protocol
+
+- The opt-in worker plane is mounted at `/worker/v1`, and owner-admin controls at `/system/ai`. Add `/api` through nginx. Keep the [v1 contract](contracts/worker/v1/PROTOCOL.md), Python SDK and CLI compatible.
+- A worker only sees jobs in its owner/model/revision pool and the bounded WebP of a live lease. Never send file paths, originals, signed storage URLs, admin tokens or database access to workers. Check worker, lease and owner before and after preparing a preview. No automatic indexing or external processing without explicit consent.
+- MySQL owns job state, including idempotent completion. BullMQ is optional. `e2e/run.sh` exercises a separate Python worker, issuer/consumer isolation, concurrent leases, recovery and broker loss. `scripts/verify.sh` requires Python 3.10+ in addition to Node/FFmpeg.
+
 ## Production hardening
 
 - `/health` is liveness; public `/ready` is a bounded database probe. `/system/health` is admin-only. Record route patterns and opaque request IDs, never raw URLs, provider exceptions or credentials.

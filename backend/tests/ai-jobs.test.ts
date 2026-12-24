@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { test, type TestContext } from 'node:test'
+import type { AiWorker } from '@prisma/client'
+import express from 'express'
+
+const testDatabase = process.env.AI_JOB_TEST_DATABASE_URL
+if (testDatabase) {
+  const url = new URL(testDatabase)
+  assert.equal(url.protocol, 'mysql:')
+  assert(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+  assert.match(url.pathname, /^\/ai_job_test\w*$/)
+  assert.equal(url.search, '', 'Database URL options may override the local connection')
+}
+// Set the test URL before any Prisma imports; node --test isolates this file.
+process.env.DATABASE_URL = testDatabase ?? 'mysql://unused:unused@127.0.0.1:1/ai_job_test'
+
+const modules = Promise.all([
+  import('../src/config/prisma.js'), import('../src/middleware/error.middleware.js'),
+  import('../src/modules/ai/job.routes.js'), import('../src/modules/ai/worker-auth.js'),
+])
+
+async function serveJobs(t: TestContext) {
+  const [, { errorMiddleware }, { jobRouter }] = await modules
+  const app = express()
+  app.use(express.json())
+  app.use('/worker/v1', jobRouter)
+  app.post('/worker/v1/register', (_req, res) => { res.sendStatus(204) })
+  app.use(errorMiddleware)
+
+  const server = app.listen(0, '127.0.0.1')
+  const closed = once(server, 'close')
+  t.after(async () => {
+    server.close()
+    await closed
+  })
+  await once(server, 'listening')
+  const { port } = server.address() as AddressInfo
+  return async (path: string, session?: string, body?: unknown, lease?: string) => {
+    const headers = new Headers()
+    if (session) headers.set('Authorization', `Bearer ${session}`)
+    if (body !== undefined) headers.set('Content-Type', 'application/json')
+    if (lease) headers.set('X-Lease-Token', lease)
+    const res = await fetch(`http://127.0.0.1:${port}/worker/v1${path}`, {
+      method: 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    })
+    return { status: res.status, json: res.status === 204 ? null : await res.json() }
+  }
+}
+
+test('job routes require a session without intercepting unrelated worker routes', async (t) => {
+  const post = await serveJobs(t)
+  assert.equal((await post('/jobs/claim')).status, 401)
+  assert.equal((await post('/register')).status, 204)
+})
+
+test('claims and completions reject malformed requests before accessing the queue', async (t) => {
+  const [{ prisma }, , , { issueToken, tokenHash }] = await modules
+  const session = issueToken()
+  const find = prisma.aiWorker.findFirst
+  const transaction = prisma.$transaction
+  t.after(() => {
+    prisma.aiWorker.findFirst = find
+    prisma.$transaction = transaction
+  })
+  prisma.aiWorker.findFirst = (async () => ({
+    status: 'active', sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
+    user: { status: 'active', role: 'admin' },
+  })) as unknown as typeof find
+  const post = await serveJobs(t)
+  const tx = t.mock.fn(async () => { throw new Error('Unexpected transaction') })
+  prisma.$transaction = tx
+  const claim = '/jobs/claim'
+  const job = `/jobs/${randomUUID()}`
+  const result = { labels: [{ label: 'Test', score: 0.5 }] }
+  assert.equal((await post(claim, session, { waitSeconds: 21 })).status, 400)
+  assert.equal((await post(claim, session, { waitSeconds: 0.5 })).status, 400)
+  assert.equal((await post(claim, session, { waitSeconds: 1, userId: randomUUID() })).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 2, result }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result: {
+    labels: [{ label: 'Test', score: 1 }, { label: ' test ', score: 0 }],
+  } }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result })).status, 409)
+  assert.equal(tx.mock.callCount(), 0)
+})
+
+// Opt in with a locally migrated, disposable MySQL 8 database named ai_job_test*.
+// Never use the app's ordinary DATABASE_URL for this test.
+test('MySQL leases: concurrent claims, ownership, expiry, retries and completion receipts', { skip: !testDatabase }, async (t) => {
+  const [{ prisma }, , , { issueToken, tokenHash }] = await modules
+  t.after(() => prisma.$disconnect())
+  const post = await serveJobs(t)
+
+  async function owner(ctx: TestContext) {
+    const id = randomUUID()
+    const user = await prisma.user.create({ data: { id, name: 'Synthetic worker owner', email: `${id}@example.invalid`,
+      passwordHash: 'unused', role: 'admin' } })
+    ctx.after(async () => { await prisma.user.delete({ where: { id: user.id } }) })
+    const account = await prisma.connectedAccount.create({ data: { userId: id,
+      provider: 's3', providerAccountId: id, email: user.email, scopes: [] } })
+    return { userId: user.id, accountId: account.id }
+  }
+
+  async function worker(userId: string, modelId = 'SpecModel') {
+    const session = issueToken()
+    const row = await prisma.aiWorker.create({ data: {
+      userId, name: 'Synthetic worker', modelId, modelRevision: 'R1', maxConcurrency: 1, status: 'active',
+      sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
+    } })
+    return { session, row }
+  }
+
+  async function job(owned: Awaited<ReturnType<typeof owner>>, profile: AiWorker, {
+    priority = 10, status = 'active', mimeType = 'image/png', modelId = profile.modelId,
+  } = {}) {
+    const file = await prisma.file.create({ data: { userId: owned.userId, connectedAccountId: owned.accountId,
+      provider: 's3', providerFileId: randomUUID(), name: 'synthetic.png', mimeType, sizeBytes: 1, status } })
+    return prisma.aiJob.create({ data: { userId: profile.userId, fileId: file.id, modelId,
+      modelRevision: profile.modelRevision, priority, availableAt: new Date('2000-01-01') } })
+  }
+
+  await t.test('serializes a worker, excludes ineligible jobs, and prevents double claims across workers', async (ctx) => {
+    const u = await owner(ctx)
+    const otherOwner = await owner(ctx)
+    const [a, b, c] = await Promise.all([worker(u.userId), worker(u.userId), worker(u.userId)])
+    const best = await job(u, a.row, { priority: 2 })
+    const second = await job(u, a.row, { priority: 3 })
+    const third = await job(u, a.row, { priority: 4 })
+    await job(u, a.row, { priority: 0, modelId: 'specmodel' })
+    await job(u, a.row, { priority: 0, status: 'deleted' })
+    await job(u, a.row, { priority: 0, mimeType: 'text/plain' })
+    await job(otherOwner, a.row, { priority: 0 })
+
+    const attempts = await Promise.all(Array.from({ length: 6 }, () => post('/jobs/claim', a.session)))
+    assert(attempts.every(({ status }) => status === 200))
+    const claimed = attempts.flatMap(({ json }) => json.job ? [json.job] : [])
+    assert.deepEqual(claimed.map(({ id }) => id), [best.id])
+    const lease = claimed[0]
+    assert.equal(lease.attempt, 1)
+    assert.deepEqual(lease.input, { type: 'image', rendition: 'preview-384', mimeType: 'image/webp' })
+
+    const competitors = await Promise.all([post('/jobs/claim', b.session), post('/jobs/claim', c.session)])
+    assert(competitors.every(({ status }) => status === 200))
+    assert.deepEqual(new Set(competitors.map(({ json }) => json.job?.id)), new Set([second.id, third.id]))
+    assert.equal((await post(`/jobs/${best.id}/renew`, b.session, undefined, lease.leaseToken)).status, 404)
+    const renewed = await post(`/jobs/${best.id}/renew`, a.session, undefined, lease.leaseToken)
+    assert.equal(renewed.status, 200)
+    assert(Date.parse(renewed.json.leaseExpiresAt) >= Date.parse(lease.leaseExpiresAt))
+
+    const complete = `/jobs/${best.id}/complete`
+    const result = { labels: [{ label: 'Synthetic', score: 0.8 }] }
+    const body = { result, schemaVersion: 1 }
+    const responses = await Promise.all([post(complete, a.session, body, lease.leaseToken),
+      post(complete, a.session, body, lease.leaseToken)])
+    assert.deepEqual(responses, Array.from({ length: 2 }, () => ({ status: 200, json: { status: 'completed' } })))
+    assert.equal((await post(complete, a.session, body, issueToken())).status, 409)
+    assert.equal((await post(complete, a.session, { ...body, result: { labels: [{ label: 'Changed', score: 0.9 }] } },
+      lease.leaseToken)).status, 409)
+    const saved = await prisma.aiJob.findUniqueOrThrow({ where: { id: best.id } })
+    assert.deepEqual(saved.result, result)
+    assert.equal(saved.leaseHash, tokenHash(lease.leaseToken))
+    assert.equal(saved.leaseExpiresAt, null)
+  })
+
+  await t.test('reclaims stale leases, applies retry backoff and fails an expired third attempt', async (ctx) => {
+    const u = await owner(ctx)
+    const a = await worker(u.userId)
+    const b = await worker(u.userId)
+    const pending = await job(u, a.row)
+    const where = { id: pending.id }
+    const first = (await post('/jobs/claim', a.session)).json.job
+    assert.equal(first.id, pending.id)
+    await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date(Date.now() - 2_000) } })
+    // Recovery starts the delay at lease expiry, even when a different worker notices it.
+    assert.deepEqual((await post('/jobs/claim', b.session)).json, { job: null })
+    const recovered = await prisma.aiJob.findUniqueOrThrow({ where })
+    assert.equal(recovered.status, 'queued')
+    assert.equal(recovered.errorCode, 'LEASE_EXPIRED')
+    assert.equal(recovered.leaseHash, null)
+    await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
+    const second = (await post('/jobs/claim', b.session)).json.job
+    assert.equal(second.attempt, 2)
+    assert.notEqual(second.leaseToken, first.leaseToken)
+    assert.equal((await post(`/jobs/${pending.id}/complete`, a.session,
+      { schemaVersion: 1, result: { labels: [{ label: 'Stale', score: 1 }] } }, first.leaseToken)).status, 404)
+
+    const beforeFailure = Date.now()
+    assert.deepEqual((await post(`/jobs/${pending.id}/fail`, b.session,
+      { code: 'TEMPORARY', retryable: true }, second.leaseToken)).json, { status: 'queued' })
+    const deferred = await prisma.aiJob.findUniqueOrThrow({ where })
+    assert(deferred.availableAt.getTime() >= beforeFailure + 9_000)
+    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
+    const third = (await post('/jobs/claim', a.session)).json.job
+    assert.equal(third.attempt, 3)
+    await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date('2000-01-01') } })
+    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    const failed = await prisma.aiJob.findUniqueOrThrow({ where })
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.attempt, 3)
+    assert.equal(failed.workerId, null)
+    assert.equal(failed.errorCode, 'LEASE_EXPIRED')
+  })
+
+  await t.test('long-polls MySQL without a wakeup and releases leases without reporting a failure', async (ctx) => {
+    const u = await owner(ctx)
+    const a = await worker(u.userId)
+    const waiting = post('/jobs/claim', a.session, { waitSeconds: 3 })
+    const pending = await job(u, a.row)
+    const lease = (await waiting).json.job
+    assert.equal(lease.id, pending.id)
+    const where = { id: pending.id }
+    assert.deepEqual((await post(`/jobs/${pending.id}/release`, a.session, undefined, lease.leaseToken)).json,
+      { status: 'queued' })
+    const released = await prisma.aiJob.findUniqueOrThrow({ where })
+    assert.equal(released.errorCode, null)
+    assert.equal(released.attempt, 1)
+    assert.equal(released.leaseHash, null)
+    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+  })
+})

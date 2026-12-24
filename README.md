@@ -364,6 +364,14 @@ pm2 restart 9drive-backend
 
 </details>
 
+## External image classification workers
+
+An administrator can enable processing for **their own images only**. There is no automatic upload hook. On a migrated server go to **Settings → Administration → Machine learning**, register a worker with a model ID and revision, then enroll it from the worker host within 15 minutes. Use the [worker quick start](worker/README.md) and [HTTP protocol](contracts/worker/v1/PROTOCOL.md) or [OpenAPI contract](contracts/worker/v1/openapi.json). Start with a test image. Previews leave the server when an authorized worker pulls a job; only use trusted hosts. All active workers for the same owner and exact model/revision can process queued jobs.
+
+Workers only need outbound HTTPS to your 9Drive origin (`/api/worker/v1` behind nginx). No SSH server, new DNS name, inbound worker port, provider key, MySQL or Redis access is needed. Tailscale still requires an ACL allowing this connection. Only a private WebP of up to 384 px is delivered. Unsupported/oversize inputs can fail. Results are per-model label/score lists, not annotations written to the original. Pausing or revoking stops future access; it cannot erase a preview already delivered. Permanently deleting a file cascades its jobs and results.
+
+MySQL holds the durable queue and results. Claims recover expired leases even without Redis. For optional cross-process wakeups and proactive expiry maintenance, set `AI_REDIS_HOST=ai-redis` and use `docker compose --profile ai up -d --build` in the application Compose checkout. Keep the `ai` profile active when managing the optional broker. Redis has a private internal network, no published port and no persistent media or job payloads. If disabled, leave `AI_REDIS_HOST` unset. After a crash a lease lasts at most 120 seconds from its last renewal; expired jobs can remain marked leased until a matching claim or maintenance pass. Retries after 5s and 10s are bounded to three attempts. Backfill is resumable while the page is open; starting over is safe because a file/profile pair is unique.
+
 ## Resuming browser uploads
 
 S3-compatible uploads over 16 MiB use multipart transfers (normally 8 MiB per part). The provider must support creating, uploading, completing and aborting multipart uploads and listing unfinished uploads for cleanup. Smaller S3 uploads retry as a whole; Google Drive continues using 5 MiB chunks.
@@ -374,7 +382,7 @@ After a connection failure choose **Retry**. After a reload, sign in with the sa
 
 Use `GET /health` for liveness and `/ready` for database readiness (HTTP 503 on failure, one-second probe deadline). Through the frontend proxy prefix these paths with `/api`. Administrators can open **Settings → Administration → System health** and choose **Check health**. `/system/health` reports per-process counters, recent redacted server errors with request IDs and a cached summary of up to 500 recently updated connected accounts. Quota data older than 15 minutes is stale; the check does not contact storage providers. Counters and recent errors reset on restart. This is not an external alerting service.
 
-Application CI runs on hosted runners. To reproduce it, use `scripts/verify.sh` in a clean checkout with Node 24, npm and FFmpeg (it reinstalls dependencies). With Docker Compose v2, `e2e/run.sh` builds isolated Chromium, MySQL and emulated S3 fixtures and removes them after testing. Run `backend/benchmarks/run-gallery-benchmark.sh` separately for the synthetic 100,000-item MySQL benchmark. No production accounts or data are needed.
+Application CI runs on hosted runners. To reproduce it, use `scripts/verify.sh` in a clean checkout with Node 24, npm, Python 3.10+ and FFmpeg (it reinstalls dependencies). With Docker Compose v2, `e2e/run.sh` builds isolated Chromium, MySQL and emulated S3 fixtures and removes them after testing. Run `backend/benchmarks/run-gallery-benchmark.sh` separately for the synthetic 100,000-item MySQL benchmark. No production accounts or data are needed.
 
 ## Upload API
 

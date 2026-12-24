@@ -1,0 +1,5 @@
+**
+!nine_drive_worker/
+!nine_drive_worker/*.py
+!examples/
+!examples/palette.py

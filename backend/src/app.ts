@@ -20,11 +20,23 @@ import { operationsRouter } from './modules/operations/operations.routes.js'
 import { observeRequests } from './modules/operations/operations.tracker.js'
 import { systemRouter } from './modules/system/system.routes.js'
 
+import { aiAdminRouter } from './modules/ai/admin.routes.js'
+import { workerAuthRouter } from './modules/ai/worker-auth.js'
+import { inputRouter } from './modules/ai/input.routes.js'
+import { jobRouter } from './modules/ai/job.routes.js'
+
 export const app = express()
 app.set('trust proxy', true)
 
 app.use(observeRequests)
 app.use(cors({ origin: env.FRONTEND_URL }))
+// Keep enrollment, credentials, leases and analysis private, including errors.
+app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  next()
+}, express.json({ limit: '64kb', inflate: false }))
+app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
+app.use('/system/ai', aiAdminRouter)
 app.use(express.json({ limit: '1mb' }))
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }))

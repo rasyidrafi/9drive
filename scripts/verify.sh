@@ -18,3 +18,7 @@ command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.'
   npm run build
   npm test
 )
+(
+  cd worker
+  python3 -B -m unittest discover -s tests
+)

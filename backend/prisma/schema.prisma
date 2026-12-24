@@ -32,6 +32,7 @@ model User {
   uploadRoutingPolicy UploadRoutingPolicy?
   apiKeys       ApiKey[]
   albums           Album[]
+  aiWorkers        AiWorker[]
 
   @@map("users")
 }
@@ -231,11 +232,13 @@ model File {
   shares             FileShare[]
   previewTokens      FilePreviewToken[]
   albumFiles         AlbumFile[]
+  aiJobs             AiJob[]
 
   @@index([userId])
   @@index([userId, status, createdAt])
   @@index([userId, status, folderId, createdAt])
   @@index([userId, status, galleryAt, id])
+  @@index([userId, status, id])
   @@index([userId, status, starred])
   @@index([connectedAccountId])
   @@index([folderId])
@@ -394,4 +397,58 @@ model AlbumFile {
   @@index([fileId])
   @@index([albumId, createdAt])
   @@map("album_files")
+}
+
+model AiWorker {
+  id                  String    @id @default(uuid()) @db.Char(36)
+  userId              String    @map("user_id") @db.Char(36)
+  name                String    @db.VarChar(80)
+  modelId             String    @map("model_id") @db.VarChar(96)
+  modelRevision       String    @map("model_revision") @db.VarChar(96)
+  maxConcurrency      Int       @default(1) @map("max_concurrency")
+  status              String    @default("pending") @db.VarChar(16)
+  enrollmentHash      String?   @unique @map("enrollment_hash") @db.Char(64)
+  enrollmentExpiresAt DateTime? @map("enrollment_expires_at")
+  credentialHash      String?   @unique @map("credential_hash") @db.Char(64)
+  sessionHash         String?   @unique @map("session_hash") @db.Char(64)
+  sessionExpiresAt    DateTime? @map("session_expires_at")
+  lastSeenAt          DateTime? @map("last_seen_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs                AiJob[]
+
+  @@index([userId, createdAt])
+  @@map("ai_workers")
+}
+
+model AiJob {
+  id             String    @id @default(uuid()) @db.Char(36)
+  userId         String    @map("user_id") @db.Char(36)
+  fileId         String    @map("file_id") @db.Char(36)
+  task           String    @default("image.classification") @db.VarChar(48)
+  modelId        String    @map("model_id") @db.VarChar(96)
+  modelRevision  String    @map("model_revision") @db.VarChar(96)
+  status         String    @default("queued") @db.VarChar(16)
+  priority       Int       @default(10)
+  attempt        Int       @default(0)
+  availableAt    DateTime  @default(now()) @map("available_at")
+  workerId       String?   @map("worker_id") @db.Char(36)
+  leaseHash      String?   @map("lease_hash") @db.Char(64)
+  leaseExpiresAt DateTime? @map("lease_expires_at")
+  completedAt    DateTime? @map("completed_at")
+  errorCode      String?   @map("error_code") @db.VarChar(48)
+  result         Json?
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  worker         AiWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
+  file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, task, modelId, modelRevision])
+  @@index([userId, task, modelId, modelRevision, status, priority, availableAt, id], map: "ai_job_claim_idx")
+  @@index([workerId, status, leaseExpiresAt])
+  @@index([status, leaseExpiresAt])
+  @@index([userId, updatedAt])
+  @@index([userId, modelId, modelRevision, updatedAt], map: "ai_job_profile_idx")
+  @@map("ai_jobs")
 }

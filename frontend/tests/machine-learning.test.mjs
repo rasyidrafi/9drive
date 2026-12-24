@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions } from '../src/pages/machine-learning.ts'
+
+const validDraft = { name: ' Home worker ', modelId: 'Owner/Model_A', modelRevision: 'v1.2-rc', maxConcurrency: '4' }
+const config = { ...validDraft, name: 'Home worker', maxConcurrency: 4 }
+const noDelay = async () => {}
+
+test('worker setup validates limits and preserves the exact model pairing', () => {
+  assert.deepEqual(validateWorkerDraft(validDraft), config)
+  for (const draft of [
+    { name: '   ' }, { name: 'x'.repeat(81) }, { modelId: 'Model A' },
+    { modelId: '/Model' }, { modelRevision: 'x'.repeat(97) }, { modelRevision: 'rev?1' },
+    { maxConcurrency: '' }, { maxConcurrency: '4.5' }, { maxConcurrency: '0' }, { maxConcurrency: '9' },
+  ]) assert.equal(typeof validateWorkerDraft({ ...validDraft, ...draft }), 'string')
+})
+
+test('worker actions do not allow bypassing enrollment or undoing revocation', () => {
+  assert.deepEqual(workerActions('pending'), ['revoked'])
+  assert.deepEqual(workerActions('active'), ['paused', 'revoked'])
+  assert.deepEqual(workerActions('paused'), ['active', 'revoked'])
+  assert.deepEqual(workerActions('revoked'), [])
+})
+
+test('administration uses owner-scoped endpoints, keeps tokens out of URLs and uses no-store for enrollment', async () => {
+  const calls = []
+  const api = createMachineLearningApi(async (path, options) => {
+    calls.push([path, options])
+    return path.endsWith('/workers') && options.method === 'POST' ? { worker: {}, enrollmentToken: 'synthetic-token' } : {}
+  })
+  const { signal } = new AbortController()
+  assert.equal(calls.length, 0)
+  await api.workers(signal)
+  assert.equal((await api.register(config, signal)).enrollmentToken, 'synthetic-token')
+  await api.changeWorker('worker/id', 'paused')
+  await api.jobs(signal)
+  await api.retry('job/id')
+  await api.backfill('worker-id', undefined, signal)
+  await api.backfill('worker-id', 'next-id', signal)
+  assert.deepEqual(calls.map(([url, options]) => [url, options.method ?? 'GET', options.body && JSON.parse(options.body)]), [
+    ['/system/ai/workers', 'GET', undefined],
+    ['/system/ai/workers', 'POST', config],
+    ['/system/ai/workers/worker%2Fid', 'PATCH', { status: 'paused' }],
+    ['/system/ai/jobs', 'GET', undefined],
+    ['/system/ai/jobs/job%2Fid/retry', 'POST', undefined],
+    ['/system/ai/backfill', 'POST', { workerId: 'worker-id' }],
+    ['/system/ai/backfill', 'POST', { workerId: 'worker-id', cursor: 'next-id' }],
+  ])
+  assert.equal(calls[1][1].cache, 'no-store')
+  assert.equal(calls[1][1].signal, signal)
+  assert.equal(JSON.stringify(calls).includes('synthetic-token'), false)
+})
+
+test('backfill does nothing without consent and follows cursors even across empty batches', async () => {
+  const calls = []
+  const batches = [
+    { queued: 100, nextCursor: 'batch-1' },
+    { queued: 0, nextCursor: 'batch-2' },
+    { queued: 9, nextCursor: null },
+  ]
+  const runner = createBackfillRunner(async (workerId, cursor) => {
+    calls.push([workerId, cursor])
+    return batches.shift()
+  }, noDelay)
+  runner.subscribe(() => {})
+  await runner.run('worker-a', false)
+  await runner.run('', true)
+  assert.deepEqual(calls, [])
+  assert.equal(runner.getSnapshot().phase, 'idle')
+  await runner.run('worker-a', true)
+  await runner.run('worker-a', true)
+  assert.deepEqual(calls, [['worker-a', undefined], ['worker-a', 'batch-1'], ['worker-a', 'batch-2']])
+  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', workerId: 'worker-a', queued: 109, batches: 3 })
+})
+
+test('pause drains the current batch only; resume is confirmed and bound to the original worker', async () => {
+  const pending = Promise.withResolvers()
+  const calls = []
+  const runner = createBackfillRunner((workerId, cursor, signal) => {
+    calls.push({ workerId, cursor, signal })
+    return calls.length === 1 ? pending.promise : Promise.resolve({ queued: 4, nextCursor: null })
+  }, noDelay)
+  const run = runner.run('worker-a', true)
+  await runner.run('worker-a', true)
+  runner.pause()
+  assert.equal(runner.getSnapshot().phase, 'pausing')
+  assert.equal(calls[0].signal.aborted, false)
+  pending.resolve({ queued: 42, nextCursor: 'confirmed-id' })
+  await run
+  assert.equal(calls.length, 1)
+  assert.deepEqual(runner.getSnapshot(), { phase: 'paused', workerId: 'worker-a', queued: 42, batches: 1 })
+  await runner.run('worker-a', false)
+  await runner.run('worker-b', true)
+  assert.equal(calls.length, 1)
+  await runner.run('worker-a', true)
+  assert.equal(calls[1].cursor, 'confirmed-id')
+  assert.equal(runner.getSnapshot().queued, 46)
+  runner.reset()
+  await runner.run('worker-b', true)
+  assert.equal(calls[2].cursor, undefined)
+  assert.equal(calls[2].workerId, 'worker-b')
+})
+
+test('failed or invalid batches retain the last confirmed cursor without exposing response details', async () => {
+  const cursors = []
+  const runner = createBackfillRunner(async (_, cursor) => {
+    cursors.push(cursor)
+    if (cursors.length === 1) return { queued: 5, nextCursor: 'confirmed-id' }
+    if (cursors.length === 2) throw new Error('raw backend detail')
+    if (cursors.length === 3) return { queued: 3, nextCursor: 'confirmed-id' }
+    if (cursors.length === 4) return { queued: 101, nextCursor: 'unexpected-id' }
+    return { queued: 7, nextCursor: null }
+  }, noDelay)
+  const failed = { phase: 'failed', workerId: 'worker', queued: 5, batches: 1 }
+  for (let i = 0; i < 3; i++) {
+    await runner.run('worker', true)
+    assert.deepEqual(runner.getSnapshot(), failed)
+  }
+  await runner.run('worker', true)
+  assert.deepEqual(cursors, [undefined, 'confirmed-id', 'confirmed-id', 'confirmed-id', 'confirmed-id'])
+  assert.equal(runner.getSnapshot().queued, 12)
+})
+
+test('leaving Settings aborts the request and ignores a stale response', async () => {
+  const pending = Promise.withResolvers()
+  let signal
+  let calls = 0
+  const runner = createBackfillRunner((_, __, currentSignal) => {
+    calls++
+    signal = currentSignal
+    return pending.promise
+  }, noDelay)
+  const run = runner.run('worker', true)
+  runner.cancel()
+  assert.equal(signal.aborted, true)
+  pending.resolve({ queued: 10, nextCursor: 'unused' })
+  await run
+  assert.equal(calls, 1)
+  assert.deepEqual(runner.getSnapshot(), { phase: 'idle', workerId: null, queued: 0, batches: 0 })
+})

@@ -5,8 +5,8 @@ import { chromium } from 'playwright-core'
 // Test-only Compose service names. There is deliberately no configurable base URL.
 const origin = 'http://frontend'
 const bucket = 'e2e-' + randomUUID()
-const password = randomUUID()
-const email = `${randomUUID()}@example.invalid`
+const password = process.env.FIXTURE_PASSWORD || randomUUID()
+const email = 'owner@example.invalid'
 const register = address => request('/auth/register', null, 'POST', { email: address, name: 'Test', password }, 201)
 async function request(path, token, method = 'GET', data, status = 200) {
   const response = await fetch(`${origin}/api${path}`, {
@@ -24,6 +24,7 @@ await request('/connected-accounts/s3', owner, 'POST', {
   forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
 }, 201)
 await request('/system/health', other, 'GET', null, 403)
+await request('/system/ai/workers', other, 'GET', null, 403)
 const report = await request('/system/health', owner)
 assert.equal(report.database, 'ok')
 assert.equal(report.storage.connected, 1)
@@ -113,6 +114,36 @@ try {
   assert.equal((await request('/files/batch', owner, 'DELETE', {fileIds})).deleted, 1)
   assert.equal((await request('/gallery', owner)).files.length, 0)
   assert.equal((await request('/files/batch/restore', owner, 'POST', {fileIds})).restored, 1)
+  await page.goto(origin + '/settings')
+  await page.getByRole('heading', { name: 'Machine learning' }).waitFor()
+  await page.getByRole('button', { name: 'Register worker' }).click()
+  const registration = page.getByRole('dialog', { name: 'Register worker' })
+  await registration.getByLabel('Worker name').fill('Browser fixture')
+  await registration.getByLabel('Model ID').fill('fixture/ui')
+  await registration.getByLabel('Model revision').fill('test-1')
+  await registration.getByRole('button', { name: 'Register worker' }).click()
+  const tokenDialog = page.getByRole('dialog', { name: 'One-time enrollment token' })
+  await tokenDialog.getByRole('button', { name: 'Reveal token' }).click()
+  const enrollmentToken = await tokenDialog.getByLabel('Enrollment token').inputValue()
+  assert.ok(enrollmentToken.length > 32)
+  await tokenDialog.getByRole('button', { name: 'Done' }).click()
+  await page.getByText('Browser fixture', { exact: false }).first().waitFor()
+  assert.equal(await page.getByLabel('Enrollment token').count(), 0)
+  assert.equal((await request('/system/ai/jobs', owner)).jobs.length, 0)
+  const { workerId } = await request('/worker/v1/register', null, 'POST', {
+    enrollmentToken, protocolVersion: 1, capabilities: ['image.classification'], modelId: 'fixture/ui', modelRevision: 'test-1',
+  }, 201)
+  await page.getByRole('button', { name: 'Refresh workers' }).click()
+  const profile = page.getByLabel('Worker profile')
+  await profile.selectOption(workerId)
+  await page.getByRole('button', { name: 'Try one image' }).click()
+  const trial = page.getByRole('dialog', { name: 'Try one image' })
+  await trial.getByLabel('Recent Gallery image').selectOption(fileIds[0])
+  await trial.getByRole('button', { name: 'Queue one preview' }).click()
+  await trial.getByText(/One image queued/).waitFor()
+  await trial.getByRole('button', { name: 'Done' }).click()
+  assert.equal((await request(`/system/ai/jobs?workerId=${workerId}`, owner)).counts.queued, 1)
+  console.log('OK: admin enrollment does not auto-index; UI queues a single image after explicit selection')
   assert.deepEqual(errors, [])
   console.log('OK: browser Gallery, thumbnail, preview, albums, favorites, account isolation and Trash')
 } finally {
