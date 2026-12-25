@@ -7,9 +7,79 @@ import { enqueueInTransaction } from '../media/queue.js'
 
 const googleDriveFolderMimeType = 'application/vnd.google-apps.folder'
 const appFolderName = '9drive'
+const tokenRefreshWindowMs = 60_000
+const appFolderCacheTtlMs = 5 * 60_000
+
+type RefreshedGoogleToken = { accessTokenEncrypted: string; tokenExpiresAt: Date }
+
+// Cache keys include both the owner and the credential identity so refreshed
+// tokens and discovered folders can never leak across accounts or reconnects.
+const googleTokenCache = new Map<string, RefreshedGoogleToken>()
+const googleTokenRefreshInFlight = new Map<string, Promise<RefreshedGoogleToken | null>>()
+const googleAppFolderCache = new Map<string, { folderId: string; expiresAt: number }>()
+const googleAppFolderInFlight = new Map<string, Promise<string>>()
+
+function googleCredentialScope(account: ConnectedAccount) {
+  return JSON.stringify([
+    account.userId,
+    account.id,
+    account.providerConfigId,
+    account.providerAccountId,
+    account.refreshTokenEncrypted,
+  ])
+}
 
 export function createOAuthClient(config: ProviderConfig) {
   return new google.auth.OAuth2(decryptText(config.clientIdEncrypted), decryptText(config.clientSecretEncrypted), config.redirectUri)
+}
+
+function isPrismaNotFound(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'P2025'
+}
+
+async function refreshGoogleToken(account: ConnectedAccount, client: ReturnType<typeof createOAuthClient>, scope: string) {
+  const result = await client.refreshAccessToken()
+  const credentials = result.credentials
+  if (!credentials.access_token) return null
+
+  const accessTokenEncrypted = encryptText(credentials.access_token)
+  const tokenExpiresAt = new Date(credentials.expiry_date ?? Date.now() + 3600_000)
+  let saved: RefreshedGoogleToken
+
+  try {
+    await prisma.connectedAccount.update({
+      // Only persist if neither the owner nor the credential changed while refreshing.
+      where: {
+        id: account.id,
+        userId: account.userId,
+        providerConfigId: account.providerConfigId,
+        refreshTokenEncrypted: account.refreshTokenEncrypted,
+        accessTokenEncrypted: account.accessTokenEncrypted,
+        tokenExpiresAt: account.tokenExpiresAt,
+      },
+      data: { accessTokenEncrypted, tokenExpiresAt },
+    })
+    saved = { accessTokenEncrypted, tokenExpiresAt }
+  } catch (error) {
+    if (!isPrismaNotFound(error)) throw error
+    const current = await prisma.connectedAccount.findUnique({
+      where: { id: account.id },
+      select: { userId: true, providerConfigId: true, refreshTokenEncrypted: true, accessTokenEncrypted: true, tokenExpiresAt: true },
+    })
+    if (!current || current.userId !== account.userId || current.providerConfigId !== account.providerConfigId
+        || current.refreshTokenEncrypted !== account.refreshTokenEncrypted
+        || !current.accessTokenEncrypted || !current.tokenExpiresAt
+        || current.tokenExpiresAt.getTime() <= Date.now() + tokenRefreshWindowMs) {
+      throw new Error('Google account credentials changed during token refresh.')
+    }
+    saved = { accessTokenEncrypted: current.accessTokenEncrypted, tokenExpiresAt: current.tokenExpiresAt }
+  }
+
+  for (const [key, cached] of googleTokenCache) {
+    if (cached.tokenExpiresAt.getTime() <= Date.now()) googleTokenCache.delete(key)
+  }
+  googleTokenCache.set(scope, saved)
+  return saved
 }
 
 export async function getAuthedGoogleClient(account: ConnectedAccount) {
@@ -17,24 +87,49 @@ export async function getAuthedGoogleClient(account: ConnectedAccount) {
   if (!account.providerConfigId) throw new Error('Google provider config is missing.')
   const config = await prisma.providerConfig.findUniqueOrThrow({ where: { id: account.providerConfigId } })
   const client = createOAuthClient(config)
+  const accessTokenEncrypted = account.accessTokenEncrypted
+  const refreshToken = decryptText(account.refreshTokenEncrypted)
+  const tokenExpiresAt = account.tokenExpiresAt.getTime()
   client.setCredentials({
-    access_token: decryptText(account.accessTokenEncrypted),
-    refresh_token: decryptText(account.refreshTokenEncrypted),
-    expiry_date: account.tokenExpiresAt.getTime(),
+    access_token: decryptText(accessTokenEncrypted),
+    refresh_token: refreshToken,
+    expiry_date: tokenExpiresAt,
   })
 
-  if (account.tokenExpiresAt.getTime() < Date.now() + 60_000) {
-    const result = await client.refreshAccessToken()
-    const credentials = result.credentials
-    if (credentials.access_token) {
-      await prisma.connectedAccount.update({
-        where: { id: account.id },
-        data: {
-          accessTokenEncrypted: encryptText(credentials.access_token),
-          tokenExpiresAt: new Date(credentials.expiry_date ?? Date.now() + 3600_000),
-        },
+  if (tokenExpiresAt < Date.now() + tokenRefreshWindowMs) {
+    const scope = googleCredentialScope(account)
+    const cached = googleTokenCache.get(scope)
+    if (cached && cached.tokenExpiresAt.getTime() > Date.now() + tokenRefreshWindowMs && cached.tokenExpiresAt.getTime() > tokenExpiresAt) {
+      // A caller may still hold the pre-refresh account snapshot. Reuse the
+      // newer token instead of refreshing the same credential again.
+      client.setCredentials({
+        access_token: decryptText(cached.accessTokenEncrypted),
+        refresh_token: refreshToken,
+        expiry_date: cached.tokenExpiresAt.getTime(),
       })
-      client.setCredentials(credentials)
+      return client
+    }
+    if (cached) googleTokenCache.delete(scope)
+
+    let pending = googleTokenRefreshInFlight.get(scope)
+    if (!pending) {
+      pending = (async () => {
+        try {
+          return await refreshGoogleToken(account, client, scope)
+        } finally {
+          if (googleTokenRefreshInFlight.get(scope) === pending) googleTokenRefreshInFlight.delete(scope)
+        }
+      })()
+      googleTokenRefreshInFlight.set(scope, pending)
+    }
+
+    const refreshed = await pending
+    if (refreshed) {
+      client.setCredentials({
+        access_token: decryptText(refreshed.accessTokenEncrypted),
+        refresh_token: refreshToken,
+        expiry_date: refreshed.tokenExpiresAt.getTime(),
+      })
     }
   }
 
@@ -73,23 +168,45 @@ function escapeDriveQueryValue(value: string) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 }
 
-export async function ensureGoogleAppFolder(account: ConnectedAccount) {
-  const auth = await getAuthedGoogleClient(account)
-  const drive = google.drive({ version: 'v3', auth })
-  const queryName = escapeDriveQueryValue(appFolderName)
-  const existing = await drive.files.list({
-    q: `name = '${queryName}' and mimeType = '${googleDriveFolderMimeType}' and 'root' in parents and trashed = false`,
-    spaces: 'drive',
-    fields: 'files(id,name)',
-    pageSize: 1,
-  })
-  const folderId = existing.data.files?.[0]?.id ?? (await drive.files.create({
-    requestBody: { name: appFolderName, mimeType: googleDriveFolderMimeType, parents: ['root'] },
-    fields: 'id',
-  })).data.id
+export async function ensureGoogleAppFolder(account: ConnectedAccount, explicitParentId?: string | null) {
+  // Uploads into an explicit folder do not need the app folder at all.
+  if (explicitParentId) return explicitParentId
 
-  if (!folderId) throw new Error('Failed to create Google Drive app folder.')
-  return folderId
+  const scope = googleCredentialScope(account)
+  const cached = googleAppFolderCache.get(scope)
+  if (cached) {
+    if (cached.expiresAt > Date.now()) return cached.folderId
+    googleAppFolderCache.delete(scope)
+  }
+
+  let pending = googleAppFolderInFlight.get(scope)
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const auth = await getAuthedGoogleClient(account)
+        const drive = google.drive({ version: 'v3', auth })
+        const queryName = escapeDriveQueryValue(appFolderName)
+        const existing = await drive.files.list({
+          q: `name = '${queryName}' and mimeType = '${googleDriveFolderMimeType}' and 'root' in parents and trashed = false`,
+          spaces: 'drive',
+          fields: 'files(id,name)',
+          pageSize: 1,
+        })
+        const folderId = existing.data.files?.[0]?.id ?? (await drive.files.create({
+          requestBody: { name: appFolderName, mimeType: googleDriveFolderMimeType, parents: ['root'] },
+          fields: 'id',
+        })).data.id
+
+        if (!folderId) throw new Error('Failed to create Google Drive app folder.')
+        googleAppFolderCache.set(scope, { folderId, expiresAt: Date.now() + appFolderCacheTtlMs })
+        return folderId
+      } finally {
+        if (googleAppFolderInFlight.get(scope) === pending) googleAppFolderInFlight.delete(scope)
+      }
+    })()
+    googleAppFolderInFlight.set(scope, pending)
+  }
+  return pending
 }
 
 // Moves a file out of a Drive folder the app no longer tracks, so sync can still find it.

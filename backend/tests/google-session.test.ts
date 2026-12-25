@@ -8,14 +8,14 @@ const { prisma } = require('../src/config/prisma.js')
 const { commitGoogleSession } = require('../src/modules/uploads/google-session.js')
 
 test('a recovered Google completion is published once, never without metadata', async () => {
-  const session = { id: 'session', userId: 'owner', folderId: 'folder', fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 42n }
+  const session = { id: 'session', userId: 'owner', folderId: 'folder', fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 42n, status: 'google_busy', s3UpdatedAt: new Date() }
   let file: any = null
   let writes = 0
   Reflect.set(prisma, '$transaction', async (run: Function) => run({
     uploadSession: { updateMany: async ({ where }: any) => {
-      assert.deepEqual(where, { id: 'session', userId: 'owner', targetConnectedAccountId: 'account', status: { not: 'completed' } })
+      assert.deepEqual(where, { id: 'session', userId: 'owner', targetConnectedAccountId: 'account', status: 'google_busy', s3UpdatedAt: session.s3UpdatedAt })
       return { count: file ? 0 : 1 }
-    } },
+    }, findFirst: async () => ({ status: file ? 'completed' : 'google_busy' }) },
     file: {
       findFirst: async ({ where }: any) => {
         assert.deepEqual(where, { userId: 'owner', connectedAccountId: 'account', provider: 'google_drive', providerFileId: 'object' })

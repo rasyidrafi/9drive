@@ -11,6 +11,7 @@ import { getGravatarUrl } from '@/lib/gravatar'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import { peopleRoute, usePeopleAccess, type PeopleAccess } from '@people-extension'
 import { DriveSearch } from './DriveSearch'
+import { useUploadActions } from '@/context/UploadContext'
 import { UploadStatus } from './UploadStatus'
 import './DriveLayout.css'
 
@@ -133,7 +134,17 @@ export function DriveLayout() {
     previousStorageAccountKey.current = storageAccountKey
   }, [storageAccountKey, reloadAccounts])
 
+  const uploads = useUploadActions()
+  const [loggingOut, setLoggingOut] = useState(false)
   async function logout() {
+    if (loggingOut) return
+    const pending = uploads.hasPendingUploads()
+    if (pending && !window.confirm('Stop remaining uploads and log out? Files already uploaded will stay in your drive.')) return
+    setLoggingOut(true)
+    if (pending) {
+      // Don't strand a user in an authenticated session if storage is offline.
+      await uploads.cancelAllUploads().catch(() => undefined)
+    }
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => undefined)
     clearAuthSession()
     navigate('/login')
@@ -244,7 +255,7 @@ export function DriveLayout() {
                 ))}
                 <button onClick={toggleTheme}>{dark ? <Sun /> : <Moon />}Switch to {dark ? 'light' : 'dark'} theme</button>
                 {storage && <WorkspaceInfo storage={storage} breakdown={breakdown} />}
-                <button onClick={logout}><LogOut />Log out</button>
+                <button disabled={loggingOut} onClick={logout}><LogOut />Log out</button>
               </div>
             )}
           </div>

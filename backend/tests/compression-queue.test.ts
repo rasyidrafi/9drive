@@ -74,6 +74,7 @@ function memoryDb() {
     if (where.targetConnectedAccountId !== undefined && session.targetConnectedAccountId !== where.targetConnectedAccountId) return false
     if (typeof where.status === 'string' && session.status !== where.status) return false
     if (where.status?.not && session.status === where.status.not) return false
+    if (where.s3UpdatedAt !== undefined && session.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return false
     return true
   }
 
@@ -123,6 +124,7 @@ function memoryDb() {
       },
     },
     uploadSession: {
+      findFirst: async ({ where }: any) => [...sessions.values()].find(session => matchesSession(session, where)) ?? null,
       updateMany: async ({ where, data }: any) => {
         let count = 0
         for (const [id, session] of sessions) {
@@ -453,7 +455,7 @@ test('upload publication queues automatic compression atomically but replays do 
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
   const session = {
     id: 'session-1', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'uploading',
+    fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
   }
   fixture.sessions.set(session.id, { ...session })
 
@@ -490,7 +492,7 @@ test('upload publication queues automatic compression atomically but replays do 
   }))
   const raceSession = {
     id: 'session-2', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'synced.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'uploading',
+    fileName: 'synced.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
   }
   fixture.sessions.set(raceSession.id, { ...raceSession })
   const raced = await commitGoogleSession(raceSession as any, 'account', Response.json({
@@ -506,13 +508,13 @@ test('upload publication queues automatic compression atomically but replays do 
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
   const failedSession = {
     id: 'session-3', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'large.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'uploading',
+    fileName: 'large.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
   }
   fixture.sessions.set(failedSession.id, { ...failedSession })
   await assert.rejects(commitGoogleSession(failedSession as any, 'account', Response.json({
     id: 'atomic-provider', name: 'large.jpg', mimeType: 'image/jpeg', md5Checksum: 'atomic-md5',
   })), /injected delay failure/)
   assert.equal([...fixture.files.values()].filter(file => file.providerFileId === 'atomic-provider').length, 0)
-  assert.equal(fixture.sessions.get(failedSession.id)!.status, 'uploading')
+  assert.equal(fixture.sessions.get(failedSession.id)!.status, 'google_busy')
   assert.equal([...fixture.jobs.values()].filter(job => job.fileId === 'atomic-provider').length, 0)
 })

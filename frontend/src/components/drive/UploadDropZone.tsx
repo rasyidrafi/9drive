@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { CloudUpload, Folder, X } from 'lucide-react'
-import { useUpload } from '@/context/UploadContext'
+import { useUploadActions } from '@/context/UploadContext'
 import { containsDirectory, fileSelectionError, listenForFileDrops } from '@/lib/file-drop'
 import './upload-drop-zone.css'
 
@@ -14,11 +14,10 @@ type Props = {
 
 // Listen outside the content column so the masthead and page margins work too.
 export function UploadDropZone({ folderId, destination, blocked, mediaPicker }: Props) {
-  const { uploadFiles, uploadProgress } = useUpload()
+  const { uploadFiles } = useUploadActions()
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
-  const busy = uploadProgress.open && uploadProgress.status === 'uploading'
-  const reason = blocked || (busy ? 'Wait for the current upload to finish.' : '')
+  const reason = blocked
 
   async function start(files: File[]) {
     const issue = reason || fileSelectionError(files, !!mediaPicker)

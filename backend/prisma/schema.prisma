@@ -333,6 +333,7 @@ model UploadSession {
   s3PartSize               Int?              @map("s3_part_size")
   s3Offset                 BigInt            @default(0) @map("s3_offset")
   s3Parts                  Json?             @map("s3_parts")
+  cancelRequestedAt        DateTime?         @map("cancel_requested_at")
   s3UpdatedAt              DateTime?         @map("s3_updated_at")
   googleSessionUri         String?           @map("google_session_uri") @db.Text
   errorMessage             String?           @map("error_message") @db.Text
@@ -345,6 +346,7 @@ model UploadSession {
   @@index([userId])
   @@index([folderId])
   @@index([status, s3UpdatedAt])
+  @@index([cancelRequestedAt, id])
   @@index([targetConnectedAccountId, status])
   @@map("upload_sessions")
 }

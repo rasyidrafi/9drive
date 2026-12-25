@@ -1,12 +1,15 @@
 import { chooseAccount, eligibleAccounts } from './routing-policy.js'
-import { commitGoogleSession } from './google-session.js'
-import type { UploadSession } from '@prisma/client'
-import { receiveS3Session } from './s3-session.js'
+import { isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
+import { finishGoogleUpload, googleDeadline, googleLease, googleQuery, googleToken, releaseGoogleSession } from './google-session.js'
+import { receiveS3Session, recoverS3Session } from './s3-session.js'
+import { requestUploadCancellation } from './upload-cancellation.js'
+import { UPLOAD_CANCEL_PENDING } from './upload-state.js'
 import {
-  abortS3Multipart, getS3MultipartProgress, initS3Multipart, receiveS3MultipartPart,
+  getS3MultipartProgress, initS3Multipart, receiveS3MultipartPart,
   recordS3Usage, reserveS3Space, s3SpaceHolds, S3_MULTIPART_THRESHOLD,
 } from './s3-multipart.js'
-import { uploadCaptureFields, uploadMimeType } from './upload-media.js'
+import { prepareFormUpload, type FormUploadBody } from './form-upload-stream.js'
+import { deleteFormS3Object, uploadFormS3Object } from './form-s3-upload.js'
 import Busboy from 'busboy'
 import type { NextFunction, Response } from 'express'
 import { Router } from 'express'
@@ -19,7 +22,7 @@ import { prisma } from '../../config/prisma.js'
 import { uploadPublication } from './publication.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient, syncGoogleQuota } from '../google/google.service.js'
-import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota, uploadS3Object } from '../s3/s3.service.js'
+import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota } from '../s3/s3.service.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { enqueueInTransaction } from '../media/queue.js'
@@ -49,35 +52,26 @@ async function selectAccount(userId: string, sizeBytes: bigint, reservedBytesByA
   })
 
   const accounts = await loadAccounts()
-  const staleBefore = Date.now() - 5 * 60_000
-  const stale = accounts.filter(({ provider, storageAccount, s3StorageConfig }) => {
-    if (provider === 's3') {
-      // Uncapped S3 buckets don't need a LIST to decide whether an upload fits.
-      if (s3StorageConfig?.status !== 'active' || s3StorageConfig.quotaBytes === null) return false
-      if (storageAccount?.totalBytes !== s3StorageConfig.quotaBytes || storageAccount.availableBytes === null) return true
-    }
-    return !storageAccount?.lastSyncedAt || storageAccount.lastSyncedAt.getTime() < staleBefore
-  })
-  await Promise.allSettled(stale.map(async (account) => {
-    try {
-      if (account.provider === 's3') {
-        await syncS3Quota(account.id)
-      } else {
-        await syncGoogleQuota(account.id)
+  const { accounts: scanned } = await refreshStaleQuotas(accounts, {
+    scan: async (account) => {
+      try {
+        if (account.provider === 's3') {
+          await syncS3Quota(account.id)
+        } else {
+          await syncGoogleQuota(account.id)
+        }
+      } catch {
+        console.warn('[upload] quota sync failed')
+        await prisma.connectedAccount.update({
+          where: { id: account.id },
+          data: { lastError: 'Quota sync failed' }
+        }).catch(() => undefined)
       }
-    } catch {
-      console.warn('[upload] quota sync failed')
-      await prisma.connectedAccount.update({
-        where: { id: account.id },
-        data: { lastError: 'Quota sync failed' }
-      }).catch(() => undefined)
-    }
-  }))
-
-  const fresh = stale.length ? await loadAccounts() : accounts
-  const cappedS3Ids = fresh.filter(({ provider, s3StorageConfig }) =>
-    provider === 's3' && s3StorageConfig?.status === 'active' && s3StorageConfig.quotaBytes !== null,
-  ).map(({ id }) => id)
+    },
+    reload: loadAccounts,
+  })
+  const fresh = scanned.length ? scanned : accounts
+  const cappedS3Ids = fresh.filter(isCappedS3Account).map(({ id }) => id)
   const holds = cappedS3Ids.length ? await prisma.uploadSession.groupBy({
     by: ['targetConnectedAccountId'], where: { targetConnectedAccountId: { in: cappedS3Ids }, ...s3SpaceHolds() }, _sum: { sizeBytes: true },
   }) : []
@@ -116,6 +110,11 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
     const completed: Array<Record<string, unknown>> = []
     const failed: Array<{ fileName: string; code: string; message: string }> = []
     const pendingUploads: Array<Promise<void>> = []
+    const requestAbort = new AbortController()
+    // Busboy can emit another file as soon as the previous part has been read,
+    // even while its provider upload is still in flight. Keep one active file
+    // per request to bound both inline buffers and provider multipart queues.
+    let uploadTail = Promise.resolve()
     let uploadsFinalized: Promise<void> | undefined
     const finalizeUploads = () => uploadsFinalized ??= Promise.allSettled(pendingUploads).then(() => {
       // Refresh once per uncapped account, even when parsing ended unsuccessfully.
@@ -125,6 +124,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
     const fail = async (status: number, code: string, message: string) => {
       if (responded) return
       responded = true
+      requestAbort.abort(new Error('Upload request rejected.'))
       req.unpipe(busboy)
       req.resume()
       busboy.destroy()
@@ -141,11 +141,21 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
       return { fieldName, sizeBytes, fileName: fields.fileName || info.filename, mimeType: fields.mimeType || info.mimeType || 'application/octet-stream', folderId: fields.folderId }
     }
 
-    const uploadOne = async (fieldName: string, fileStream: Readable, info: { filename: string; mimeType: string }, fileDone: Promise<void>) => {
-      const meta = metaForFile(fieldName, info)
+    const uploadOne = async (fileStream: Readable, info: { filename: string; mimeType: string }, fileDone: Promise<void>, meta: UploadMeta | null | undefined) => {
       const fileName = meta?.fileName || info.filename
-      let s3FormHoldId: string | undefined
+      let sessionId: string | undefined
+      let reservedAccountId: string | undefined
+      let provisionalFileId: string | undefined
+      let cleanupProvider: (() => Promise<unknown>) | undefined
+      let refreshAfterCleanupFailure: (() => void) | undefined
+      let prepared: FormUploadBody | undefined
+      let published = false
+      const abort = new AbortController()
+      const onRequestAbort = () => { abort.abort(requestAbort.signal.reason); prepared?.stop() }
+      requestAbort.signal.addEventListener('abort', onRequestAbort, { once: true })
       try {
+        if (requestAbort.signal.aborted) onRequestAbort()
+        abort.signal.throwIfAborted()
         fileStream.on('limit', () => console.warn('[upload] file stream size limit reached'))
         if (!meta?.sizeBytes || meta.sizeBytes <= 0n) {
           fileStream.resume()
@@ -168,64 +178,62 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
         }
 
         const account = await selectAccount(req.user!.id, meta.sizeBytes, reservedBytesByAccount, targetAccountId)
+        abort.signal.throwIfAborted()
         if (!account) {
           fileStream.resume()
           failed.push({ fileName, code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE', message: 'No connected storage account has enough space for this upload.' })
           return
         }
-        if (account.provider !== 's3') reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) + meta.sizeBytes)
+        if (account.provider !== 's3') {
+          reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) + meta.sizeBytes)
+          reservedAccountId = account.id
+        }
         const config = account.provider === 's3' ? await getS3ConfigForAccount(account.id, req.user!.id) : null
         const capped = config !== null && config.quotaBytes !== null
         const session = await reserveS3Space(account.id, config?.quotaBytes ?? null, meta.sizeBytes, tx => tx.uploadSession.create({ data: {
           userId: req.user!.id, targetConnectedAccountId: account.id, folderId, fileName, mimeType: meta.mimeType,
           sizeBytes: meta.sizeBytes, status: capped ? 's3_form' : 'uploading', ...(capped ? { s3UpdatedAt: new Date() } : {}),
         } }))
-        if (capped) s3FormHoldId = session.id
-        const chunks: Buffer[] = []
-        fileStream.on('data', (chunk: Buffer) => {
-          chunks.push(chunk)
-        })
-        try {
-          await fileDone
-        } catch (error) {
-          if (account.provider !== 's3') reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) - meta.sizeBytes)
-          throw error
-        }
-        const fileBuffer = Buffer.concat(chunks)
-        const streamedBytes = BigInt(fileBuffer.length)
-        if (streamedBytes !== meta.sizeBytes) {
-          if (account.provider !== 's3') reservedBytesByAccount.set(account.id, (reservedBytesByAccount.get(account.id) ?? 0n) - meta.sizeBytes)
-          const tooLarge = streamedBytes > maxUploadBytes
-          const code = tooLarge ? 'UPLOAD_TOO_LARGE' : 'UPLOAD_SIZE_MISMATCH'
-          const message = tooLarge ? 'File exceeds max upload size.' : 'Streamed byte count did not match declared size.'
-          await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'failed', errorMessage: message } })
-          failed.push({ fileName, code, message })
-          return
-        }
-
-        const mimeType = uploadMimeType(meta.mimeType, fileBuffer)
-        const captureFields = await uploadCaptureFields(mimeType, fileBuffer)
+        sessionId = session.id
+        abort.signal.throwIfAborted()
+        prepared = await prepareFormUpload(fileStream, meta.sizeBytes, maxUploadBytes, meta.mimeType)
+        // googleapis pipes its media stream through intermediates without
+        // forwarding stream errors. Abort its HTTP request explicitly.
+        prepared.body.once('error', error => abort.abort(error))
+        if (prepared.body.errored) throw prepared.validationError() ?? prepared.body.errored
+        abort.signal.throwIfAborted()
+        const { mimeType, captureFields } = prepared
         let providerFileId = ''
         let uploadedName = fileName
         let uploadedMimeType = mimeType
         if (config) {
+          refreshAfterCleanupFailure = () => { s3AccountsToSync.add(account.id) }
           const provisionalFile = await prisma.file.create({
             data: { ...captureFields, userId: req.user!.id, connectedAccountId: account.id, folderId, provider: 's3', providerFileId: 'pending', name: fileName, mimeType, sizeBytes: meta.sizeBytes, status: 'uploading' },
           })
+          provisionalFileId = provisionalFile.id
           providerFileId = buildS3ObjectKey(config, req.user!.id, provisionalFile.id, fileName)
-          await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), mimeType)
+          cleanupProvider = () => deleteFormS3Object(config, providerFileId)
+          await uploadFormS3Object(config, providerFileId, prepared.body, mimeType, meta.sizeBytes, abort.signal)
+          prepared.assertValidated()
+          await fileDone
+          abort.signal.throwIfAborted()
           const file = await prisma.$transaction(async tx => {
+            abort.signal.throwIfAborted()
             if (capped) await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
             const file = await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
             await enqueueInTransaction(tx, file, 50)
             await enqueueAutomaticInTransaction(tx, file)
+            abort.signal.throwIfAborted()
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return file
           })
+          published = true
           if (capped) syncS3Quota(account.id).catch(() => undefined)
           else s3AccountsToSync.add(account.id)
           completed.push(fileDto(file))
         } else {
+          refreshAfterCleanupFailure = () => syncQuotaInBackground(account.id)
           const auth = await getAuthedGoogleClient(account)
           const drive = google.drive({ version: 'v3', auth })
           const appFolderId = await ensureGoogleAppFolder(account)
@@ -238,30 +246,48 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           }
           const uploaded = await drive.files.create({
             requestBody: { name: fileName, parents: [targetParentId] },
-            media: { mimeType, body: Readable.from(fileBuffer) },
+            media: { mimeType, body: prepared.body },
             fields: 'id,name,mimeType,size,md5Checksum',
-          })
+          }, { signal: abort.signal })
           providerFileId = uploaded.data.id ?? ''
+          if (providerFileId) cleanupProvider = () => drive.files.delete({ fileId: providerFileId })
+          prepared.assertValidated()
+          await fileDone
+          abort.signal.throwIfAborted()
           uploadedName = uploaded.data.name ?? fileName
           uploadedMimeType = uploaded.data.mimeType ?? mimeType
           const file = await prisma.$transaction(async tx => {
+            abort.signal.throwIfAborted()
             const published = await tx.file.create({ data: {
               ...captureFields, ...await uploadPublication(tx), userId: req.user!.id, connectedAccountId: account.id,
               folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
             } })
             await enqueueInTransaction(tx, published, 50)
             await enqueueAutomaticInTransaction(tx, published)
+            abort.signal.throwIfAborted()
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return published
           })
+          published = true
           completed.push(fileDto(file))
           syncQuotaInBackground(account.id)
         }
       } catch (error) {
+        prepared?.stop()
         fileStream.resume()
-        if (s3FormHoldId) await prisma.uploadSession.updateMany({ where: { id: s3FormHoldId, status: 's3_form' }, data: { status: 'failed' } }).catch(() => undefined)
+        const failure = prepared?.validationError() ?? error
+        if (!published && cleanupProvider) await cleanupProvider().catch(() => {
+          console.warn('[upload] provider cleanup failed')
+          refreshAfterCleanupFailure?.()
+        })
+        if (!published && provisionalFileId) await prisma.file.deleteMany({ where: { id: provisionalFileId, status: 'uploading' } }).catch(() => undefined)
+        if (!published && reservedAccountId && meta) reservedBytesByAccount.set(reservedAccountId, (reservedBytesByAccount.get(reservedAccountId) ?? 0n) - meta.sizeBytes)
+        if (sessionId && !published) await prisma.uploadSession.updateMany({ where: { id: sessionId, status: { in: ['s3_form', 'uploading'] } }, data: { status: 'failed', errorMessage: failure instanceof Error ? failure.message : 'Upload failed' } }).catch(() => undefined)
         console.warn('[upload] file upload failed')
-        failed.push({ fileName, code: error instanceof HttpError ? error.code : 'UPLOAD_FAILED', message: error instanceof Error ? error.message : 'Upload failed' })
+        failed.push({ fileName, code: failure instanceof HttpError ? failure.code : 'UPLOAD_FAILED', message: failure instanceof Error ? failure.message : 'Upload failed' })
+        await fileDone.catch(() => undefined)
+      } finally {
+        requestAbort.signal.removeEventListener('abort', onRequestAbort)
       }
     }
 
@@ -287,7 +313,10 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
         fileStream.resume()
         return
       }
-      pendingUploads.push(uploadOne(name, fileStream, info, fileDone))
+      const meta = metaForFile(name, info)
+      const task = uploadTail.then(() => uploadOne(fileStream, info, fileDone, meta))
+      uploadTail = task
+      pendingUploads.push(task)
     })
 
     busboy.on('error', (error) => {
@@ -311,9 +340,19 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
     })
 
     req.once('close', () => {
-      if (!req.complete && !busboy.destroyed) {
+      if (!req.complete) {
         responded = true
-        busboy.destroy(new Error('Upload request aborted.'))
+        requestAbort.abort(new Error('Upload request aborted.'))
+        if (!busboy.destroyed) busboy.destroy(new Error('Upload request aborted.'))
+      }
+    })
+    res.once?.('close', () => {
+      if (!res.writableFinished) {
+        responded = true
+        requestAbort.abort(new Error('Upload response closed.'))
+        req.unpipe(busboy)
+        req.resume()
+        if (!busboy.destroyed) busboy.destroy(new Error('Upload response closed.'))
       }
     })
     req.pipe(busboy)
@@ -342,13 +381,11 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
     if (sizeBytes > BigInt(env.MAX_UPLOAD_BYTES)) return res.status(400).json({ code: 'UPLOAD_TOO_LARGE', message: 'File exceeds max upload size.' })
 
     const folderId = body.folderId || null
-    let targetAccountId = body.targetAccountId
-    if (folderId) {
-      const folderRecord = await prisma.folder.findFirstOrThrow({ where: { id: folderId, userId: req.user!.id, deletedAt: null } })
-      if (folderRecord.connectedAccountId) {
-        targetAccountId = folderRecord.connectedAccountId
-      }
-    }
+    const folder = folderId ? await prisma.folder.findFirstOrThrow({
+      where: { id: folderId, userId: req.user!.id, deletedAt: null },
+      select: { connectedAccountId: true, providerFolderId: true },
+    }) : null
+    const targetAccountId = folder?.connectedAccountId || body.targetAccountId
 
     const account = await selectAccount(req.user!.id, sizeBytes, undefined, targetAccountId)
     if (!account) return res.status(400).json({ code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE', message: 'No connected storage account has enough space.' })
@@ -373,14 +410,7 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
     }
 
     const auth = await getAuthedGoogleClient(account)
-    const appFolderId = await ensureGoogleAppFolder(account)
-    let targetParentId = appFolderId
-    if (folderId) {
-      const folderRecord = await prisma.folder.findFirst({ where: { id: folderId, userId: req.user!.id } })
-      if (folderRecord?.providerFolderId) {
-        targetParentId = folderRecord.providerFolderId
-      }
-    }
+    const targetParentId = await ensureGoogleAppFolder(account, folder?.providerFolderId)
 
     // Initiate Google Drive Resumable Session
     const headers = new Headers()
@@ -426,13 +456,27 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
   }
 })
 
-async function finishGoogleUpload(session: UploadSession, accountId: string, response: globalThis.Response) {
-  const { file, first } = await commitGoogleSession(session, accountId, response)
-  if (first) {
-    syncQuotaInBackground(accountId)
-    await createAuditLog(session.userId, 'UPLOAD_FILE', 'file', file.id, { name: file.name, size: file.sizeBytes.toString() })
-  }
-  return file
+const uploadBusy = () => new HttpError(409, 'UPLOAD_SESSION_BUSY', 'This upload is busy. Retry or query status.')
+const sendCancelPending = (res: Response, retryAfter = 30) => res.set('Retry-After', String(retryAfter)).status(409).json({
+  code: UPLOAD_CANCEL_PENDING, message: 'Cancellation is pending provider confirmation.',
+})
+
+// Stop incomplete bodies promptly. Once all bytes arrived, let storage settle
+// independently of whether the browser is still listening for the response.
+function requestDisconnectSignal(req: AuthRequest, res: Response) {
+  const controller = new AbortController()
+  const aborted = () => { if (!req.complete) controller.abort() }
+  const requestClosed = () => { if (!req.complete) aborted() }
+  const responseClosed = () => { if (!res.writableEnded && !req.complete) aborted() }
+  req.once('aborted', aborted)
+  req.once('close', requestClosed)
+  res.once('close', responseClosed)
+  if ((req.destroyed || res.destroyed) && !req.complete) aborted()
+  return { signal: controller.signal, cleanup: () => {
+    req.off('aborted', aborted)
+    req.off('close', requestClosed)
+    res.off('close', responseClosed)
+  } }
 }
 
 // 2. Query/Resume resumable status
@@ -442,50 +486,44 @@ uploadRouter.get('/resumable/status/:id', requireAuth, async (req: AuthRequest, 
       where: { id: String(req.params.id), userId: req.user!.id }
     })
 
+    if (session.status === 'completed') {
+      return res.json({ status: 'completed', offset: session.sizeBytes.toString() })
+    }
+    if (session.cancelRequestedAt) return sendCancelPending(res)
     if (session.s3PartSize != null) {
       return getS3MultipartProgress(session).then(result => res.json(result)).catch(next)
     }
 
-    if (session.status === 'completed') {
-      return res.json({ status: 'completed', offset: session.sizeBytes.toString() })
-    }
-
-    if (!session.googleSessionUri || !session.targetConnectedAccountId) {
+    if (!session.googleSessionUri) {
+      if (session.status === 's3_sending') {
+        const status = await recoverS3Session(session, false)
+        return res.json({ status, offset: status === 'completed' ? String(session.sizeBytes) : '0' })
+      }
       return res.json({ status: 'uploading', offset: '0' })
     }
-
-    const account = await prisma.connectedAccount.findFirstOrThrow({
-      where: { id: session.targetConnectedAccountId, userId: req.user!.id }
-    })
-    const auth = await getAuthedGoogleClient(account)
-    const token = await auth.getAccessToken()
-
-    // Query Google Drive for uploaded offset
-    const queryHeaders = new Headers()
-    queryHeaders.set('Authorization', `Bearer ${token.token}`)
-    queryHeaders.set('Content-Range', `bytes */${session.sizeBytes}`)
-
-    const queryRes = await fetch(session.googleSessionUri, {
-      method: 'PUT',
-      headers: queryHeaders
-    })
-
-    if (queryRes.status === 308) {
-      const range = queryRes.headers.get('range')
-      if (range) {
-        // e.g. bytes=0-1048575
-        const parts = range.split('-')
-        const lastByte = BigInt(parts[1])
-        return res.json({ status: 'uploading', offset: (lastByte + 1n).toString() })
+    const locked = await googleLease(session)
+    if (locked === 'completed') return res.json({ status: 'completed', offset: String(session.sizeBytes) })
+    if (locked === 'canceled') return res.json({ status: 'failed', offset: '0' })
+    let finished = false
+    try {
+      const { account, authorization } = await googleToken(locked)
+      const queryRes = await googleQuery(locked, authorization, googleDeadline(locked))
+      if (queryRes.status === 308) {
+        const range = queryRes.headers.get('range')?.match(/^bytes=0-(\d+)$/i)
+        return res.json({ status: 'uploading', offset: range ? String(BigInt(range[1]) + 1n) : '0' })
       }
-    } else if (queryRes.ok) {
-      await finishGoogleUpload(session, account.id, queryRes)
-      return res.json({ status: 'completed', offset: session.sizeBytes.toString() })
+      if (queryRes.ok) {
+        await finishGoogleUpload(locked, account.id, queryRes)
+        finished = true
+        return res.json({ status: 'completed', offset: session.sizeBytes.toString() })
+      }
+      if ([404, 410, 499].includes(queryRes.status)) return res.json({ status: 'failed', offset: '0' })
+      throw new HttpError(502, 'UPLOAD_STATUS_FAILED', 'Could not query the storage provider.')
+    } finally {
+      if (!finished) await releaseGoogleSession(locked).catch(() => undefined)
     }
-
-    return res.json({ status: 'uploading', offset: '0' })
   } catch (error) {
-    return res.json({ status: 'failed', offset: '0' })
+    return next(error)
   }
 })
 
@@ -513,65 +551,77 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
       return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'Range does not match the upload session.' })
     }
     if (session.status === 'completed') {
-      if (session.s3PartSize != null) req.resume()
+      req.resume()
       return res.json({ status: 'completed', offset: String(totalBytes) })
     }
+    if (session.cancelRequestedAt) { req.resume(); return sendCancelPending(res) }
     if (!session.targetConnectedAccountId) return res.status(409).json({ code: 'ACCOUNT_DISCONNECTED', message: 'Storage was disconnected.' })
     const account = await prisma.connectedAccount.findFirstOrThrow({
       where: { id: session.targetConnectedAccountId, userId: req.user!.id, status: 'connected' }
     })
     if (account.provider === 's3') {
-      if (session.s3PartSize != null) {
-        try {
-          const result = await receiveS3MultipartPart(req, session, startByte, endByte)
+      const disconnect = requestDisconnectSignal(req, res)
+      try {
+        if (session.s3PartSize != null) {
+          const result = await receiveS3MultipartPart(req, session, startByte, endByte, disconnect.signal)
           if (result.code) return res.status(409).json({ ...result, message: result.code === 'UPLOAD_SESSION_BUSY' ? 'This upload is busy. Retry or query status.' : 'Retry from the supplied upload offset.' })
           return res.json(result)
-        } finally {
-          // A replay or a rejected part may not have consumed any of the body.
-          req.resume()
         }
+        if (startByte !== 0n || endByte + 1n !== totalBytes) {
+          return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'S3 requires a complete file in one request.' })
+        }
+        const file = await receiveS3Session(req, session, account.id, disconnect.signal)
+        return res.status(201).json({ status: 'completed', file: fileDto(file) })
+      } finally {
+        disconnect.cleanup()
+        req.resume()
       }
-      if (startByte !== 0n || endByte + 1n !== totalBytes) {
-        return res.status(400).json({ code: 'INVALID_CONTENT_RANGE', message: 'S3 requires a complete file in one request.' })
-      }
-      const file = await receiveS3Session(req, session, account.id)
-      await createAuditLog(req.user!.id, 'UPLOAD_FILE', 'file', file.id, { name: file.name, size: file.sizeBytes.toString() })
-      return res.status(201).json({ status: 'completed', file: fileDto(file) })
     }
     if (!session.googleSessionUri) return res.status(400).json({ code: 'INVALID_UPLOAD_SESSION', message: 'Upload session unavailable.' })
-    const auth = await getAuthedGoogleClient(account)
-    const token = await auth.getAccessToken()
-
-    // Stream chunk body from client to Google Drive resumable URI
-    const putHeaders = new Headers()
-    putHeaders.set('Authorization', `Bearer ${token.token}`)
-    putHeaders.set('Content-Range', rangeHeader)
-    putHeaders.set('Content-Length', (endByte - startByte + 1n).toString())
-
-    const putRes = await fetch(session.googleSessionUri, {
-      method: 'PUT',
-      headers: putHeaders,
-      body: req as any,
-      duplex: 'half'
-    } as any)
-
-    if (putRes.status === 308) {
-      const acknowledged = putRes.headers.get('range')?.match(/^bytes=0-(\d+)$/i)
-      return res.json({ status: 'uploading', offset: acknowledged ? String(BigInt(acknowledged[1]) + 1n) : '0' })
+    const locked = await googleLease(session)
+    if (locked === 'completed') { req.resume(); return res.json({ status: 'completed', offset: String(totalBytes) }) }
+    if (locked === 'canceled') { req.resume(); throw new HttpError(409, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.') }
+    const disconnect = requestDisconnectSignal(req, res)
+    let releaseLease = true
+    try {
+      const auth = await getAuthedGoogleClient(account)
+      const token = await auth.getAccessToken()
+      const interrupt = new AbortController()
+      const signal = AbortSignal.any([googleDeadline(locked), disconnect.signal, interrupt.signal])
+      if (signal.aborted) throw uploadBusy()
+      // After dispatch, an interrupted connection is ambiguous: Google may
+      // still commit. Keep the fence until status can safely reconcile it.
+      releaseLease = false
+      const bodyDone = finished(req, { cleanup: true, signal })
+      const [putRes] = await Promise.all([fetch(locked.googleSessionUri!, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token.token}`, 'Content-Range': rangeHeader, 'Content-Length': (endByte - startByte + 1n).toString() },
+        body: req as any, duplex: 'half', signal,
+      } as any), bodyDone]).catch(error => { interrupt.abort(); throw error })
+      if (putRes.status === 308) {
+        releaseLease = true
+        const acknowledged = putRes.headers.get('range')?.match(/^bytes=0-(\d+)$/i)
+        return res.json({ status: 'uploading', offset: acknowledged ? String(BigInt(acknowledged[1]) + 1n) : '0' })
+      }
+      if (putRes.ok) {
+        try {
+          const existingFile = await finishGoogleUpload(locked, account.id, putRes)
+          return res.status(201).json({ status: 'completed', file: fileDto(existingFile) })
+        } catch (error) {
+          // A complete provider response has settled, even if metadata parsing
+          // or publication failed; status can safely reconcile it now.
+          releaseLease = true
+          throw error
+        }
+      }
+      // Timeouts, throttling and server failures can follow an accepted write.
+      releaseLease = putRes.status < 500 && ![408, 429].includes(putRes.status)
+      return res.status(putRes.status).json({ code: 'UPLOAD_FAILED', message: 'Storage provider rejected the upload chunk.' })
+    } finally {
+      disconnect.cleanup()
+      req.resume()
+      if (releaseLease) await releaseGoogleSession(locked).catch(() => undefined)
     }
-
-    if (putRes.ok) {
-      const existingFile = await finishGoogleUpload(session, account.id, putRes)
-      return res.status(201).json({ status: 'completed', file: fileDto(existingFile) })
-    }
-
-    const errorMsg = await putRes.text()
-    await prisma.uploadSession.update({
-      where: { id: session.id },
-      data: { status: 'failed', errorMessage: errorMsg }
-    })
-
-    return res.status(putRes.status).json({ code: 'UPLOAD_FAILED', message: errorMsg })
   } catch (error) {
     return next(error)
   }
@@ -580,8 +630,10 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
 uploadRouter.delete('/resumable/:id', requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const session = await prisma.uploadSession.findFirst({ where: { id: String(req.params.id), userId: req.user!.id } })
-    if (session && session.s3PartSize != null) await abortS3Multipart(session)
-    return res.sendStatus(204)
+    if (!session) return res.json({ status: 'canceled' })
+    const result = await requestUploadCancellation(session)
+    if (result.status === 'pending') return sendCancelPending(res, result.retryAfter)
+    return res.json(result)
   } catch (error) {
     return next(error)
   }

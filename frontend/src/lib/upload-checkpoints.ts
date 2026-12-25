@@ -49,7 +49,13 @@ function editCheckpoints(owner: string, edit: (entries: UploadCheckpoint[]) => U
 }
 
 export function pruneUploadCheckpoints(owner: string | null) {
-  if (owner) editCheckpoints(owner, entries => entries)
+  if (!owner) return
+  const prune = () => editCheckpoints(owner, entries => entries)
+  // Serialize this read/modify/write with saves and removals from other tabs.
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (locks?.request) {
+    void locks.request(`9drive:upload-checkpoints:${encodeURIComponent(owner)}`, prune).catch(() => {})
+  } else prune()
 }
 
 export function saveUploadCheckpoint(owner: string, entry: Omit<UploadCheckpoint, 'expiresAt'>) {
@@ -64,11 +70,25 @@ export function removeUploadCheckpoint(owner: string | null, sessionId: string) 
 
 export async function fingerprintUpload(
   owner: string, file: File, mimeType: string, folderId: string | null, targetAccountId: string | null,
-  shouldStop: () => boolean,
+  shouldStop: () => boolean, signal?: AbortSignal,
 ) {
   try {
     const crypto = globalThis.crypto?.subtle
-    if (!crypto) return undefined
+    if (!crypto || signal?.aborted || shouldStop()) return undefined
+
+    // WebCrypto and Blob reads cannot themselves be interrupted. Stop waiting
+    // for them on cancellation, and never start another slice or publish a digest.
+    const cancellable = <T>(operation: Promise<T>) => {
+      if (!signal) return operation
+      return new Promise<T>((resolve, reject) => {
+        if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+        const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('Aborted', 'AbortError')) }
+        signal.addEventListener('abort', abort, { once: true })
+        void operation.then(value => { signal.removeEventListener('abort', abort); resolve(value) }, error => {
+          signal.removeEventListener('abort', abort); reject(error)
+        })
+      })
+    }
 
     // Hash every byte, not samples or just metadata. Fixed slices bound memory even
     // for multi-GiB browser files; only the final digest is ever written to storage.
@@ -76,13 +96,16 @@ export async function fingerprintUpload(
     const metadata = new TextEncoder().encode(JSON.stringify([
       owner, folderId, targetAccountId, file.name, mimeType, file.size,
     ]))
-    digests.set(new Uint8Array(await crypto.digest('SHA-256', metadata)))
+    digests.set(new Uint8Array(await cancellable(crypto.digest('SHA-256', metadata))))
     for (let offset = 0, index = 1; offset < file.size; offset += HASH_SLICE_SIZE, index++) {
-      if (shouldStop()) return undefined
-      const bytes = await file.slice(offset, offset + HASH_SLICE_SIZE).arrayBuffer()
-      digests.set(new Uint8Array(await crypto.digest('SHA-256', bytes)), index * 32)
+      if (signal?.aborted || shouldStop()) return undefined
+      const bytes = await cancellable(file.slice(offset, offset + HASH_SLICE_SIZE).arrayBuffer())
+      if (signal?.aborted || shouldStop()) return undefined
+      digests.set(new Uint8Array(await cancellable(crypto.digest('SHA-256', bytes))), index * 32)
     }
-    const digest = await crypto.digest('SHA-256', digests)
+    if (signal?.aborted || shouldStop()) return undefined
+    const digest = await cancellable(crypto.digest('SHA-256', digests))
+    if (signal?.aborted || shouldStop()) return undefined
     return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
   } catch {
     // Insecure contexts and files the browser can no longer read cannot be checkpointed.

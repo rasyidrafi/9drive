@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { File, MediaJob } from '@prisma/client'
 import { Readable } from 'node:stream'
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -12,7 +12,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
 const { taskFor, enqueueInTransaction, runMediaQueueBatch } = require('../src/modules/media/queue.js') as typeof import('../src/modules/media/queue.js')
 const { commitGoogleSession } = require('../src/modules/uploads/google-session.js') as typeof import('../src/modules/uploads/google-session.js')
-const { receiveS3Session } = require('../src/modules/uploads/s3-session.js') as typeof import('../src/modules/uploads/s3-session.js')
+const { receiveS3Session, recoverS3Session } = require('../src/modules/uploads/s3-session.js') as typeof import('../src/modules/uploads/s3-session.js')
 const { syncGoogleAppFolderFiles } = require('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { google } = require('googleapis') as typeof import('googleapis')
@@ -179,7 +179,7 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
 test('Google upload publishes its automatic job in the same transaction and retries after failure', async t => {
   const { db, jobs, setFailure } = memoryDb()
   let committed: File | null = null
-  const session = { id: 'session', userId: 'owner', folderId: null, fileName: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n }
+  const session = { id: 'session', userId: 'owner', folderId: null, fileName: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, status: 'google_busy', s3UpdatedAt: new Date() }
   replace(t, prisma, '$transaction', async (run: Function) => {
     let pending: File | null = null
     const tx = {
@@ -210,32 +210,37 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   const { db, jobs, setFailure } = memoryDb()
   const secret = encryptText('fixture')
   const session = { id: 's3-id', userId: 'owner', targetConnectedAccountId: 'account', sizeBytes: 6n,
-    fileName: 'video.mp4', mimeType: 'video/mp4', folderId: null, status: 's3_ready' }
-  let state = 's3_ready'
+    fileName: 'video.mp4', mimeType: 'video/mp4', folderId: null, status: 's3_ready', s3UpdatedAt: null as Date | null }
+  let row = { ...session }
   let committed: File | null = null
   let puts = 0
   replace(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
-    bucket: 'bucket', prefix: 'drive', quotaBytes: null, region: 'us-east-1', accessKeyIdEncrypted: secret, secretAccessKeyEncrypted: secret,
+    connectedAccountId: 'account', bucket: 'bucket', prefix: 'drive', quotaBytes: null, region: 'us-east-1', accessKeyIdEncrypted: secret, secretAccessKeyEncrypted: secret,
   }))
+  replace(t, prisma.auditLog, 'create', async () => ({}))
   replace(t, prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
-    if (state !== where.status) return { count: 0 }
-    state = data.status
+    if (row.status !== where.status || row.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return { count: 0 }
+    row = { ...row, ...data }
     return { count: 1 }
   })
   replace(t, prisma, '$transaction', async (run: Function) => {
     let pending: File | null = null
-    let nextState = state
+    let next = row
     const result = await run({
       ...db,
       storageAccount: { updateMany: async () => ({ count: 1 }) },
       file: { create: async ({ data }: any) => { pending = file('s3-id', { ...data, checksum: null, status: 'active', deletedAt: null }); return pending } },
-      uploadSession: { update: async ({ data }: any) => { nextState = data.status } },
+      uploadSession: { updateMany: async ({ where, data }: any) => {
+        if (next.status !== where.status || next.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return { count: 0 }
+        next = { ...next, ...data }; return { count: 1 }
+      } },
     })
     if (pending) committed = pending
-    state = nextState
+    row = next
     return result
   })
-  t.mock.method(S3Client.prototype, 'send', async (command: PutObjectCommand) => {
+  t.mock.method(S3Client.prototype, 'send', async (command: PutObjectCommand | HeadObjectCommand) => {
+    if (command instanceof HeadObjectCommand) return { ContentLength: 6, ContentType: 'video/mp4', Metadata: { '9drive-upload-session': 's3-id' } }
     assert.ok(command instanceof PutObjectCommand)
     puts++
     for await (const _chunk of command.input.Body as Readable) { /* drain */ }
@@ -244,13 +249,13 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   const request = () => Object.assign(Readable.from([Buffer.from('sample')]), { headers: { 'content-length': '6' } })
   setFailure('s3-id')
   await assert.rejects(receiveS3Session(request() as any, session as any, 'account'), /injected/)
-  assert.equal(state, 's3_ready')
+  assert.equal(row.status, 's3_sending')
   assert.equal(committed, null)
   assert.equal(jobs.size, 0)
   setFailure(null)
-  await receiveS3Session(request() as any, session as any, 'account')
-  assert.equal(puts, 2)
-  assert.equal(state, 'completed')
+  assert.equal(await recoverS3Session(row as any, false), 'completed')
+  assert.equal(puts, 1)
+  assert.equal(row.status, 'completed')
   assert.ok(committed)
   assert.equal([...jobs.values()][0].task, 'video.thumbnail')
   assert.equal([...jobs.values()][0].priority, 50)

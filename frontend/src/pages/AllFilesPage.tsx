@@ -33,7 +33,7 @@ import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
 import { createShareDialog } from '@/lib/share-dialog'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import type { FileItem, FolderItem } from '@/data/drive-data'
-import { useUpload } from '@/context/UploadContext'
+import { useUploadActions } from '@/context/UploadContext'
 import { useDriveLayoutActions } from '@/layouts/DriveLayout'
 
 type BackendFile = { thumbnailVersion: string; id: string; name: string; mimeType: string; sizeBytes: string; createdAt: string; folderId?: string | null; connectedAccount?: { email: string; provider: string }; folder?: { id: string; name: string } | null }
@@ -200,8 +200,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const [gridRevision, setGridRevision] = useState(0)
   const [syncingDrive, setSyncingDrive] = useState(false)
   const [fileViewMode, setFileViewMode] = useState<FileViewMode>(getStoredFileViewMode)
-  const { uploadFiles, uploadProgress } = useUpload()
-  const uploading = uploadProgress.open && uploadProgress.status === 'uploading'
+  const { uploadFiles } = useUploadActions()
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('viewer')
@@ -306,8 +305,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
 
   async function uploadFile(event: FormEvent) {
     event.preventDefault()
-    if (uploading || loading || selectedFiles.length === 0) return
-    setLoading(true)
+    if (loading || selectedFiles.length === 0) return
     setMessage('')
 
     const uploadingFiles = [...selectedFiles]
@@ -323,8 +321,6 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
       await uploadFiles(uploadingFiles, targetFolderId, targetAccountId)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Failed to start upload')
-    } finally {
-      setLoading(false)
     }
   }
 
@@ -864,7 +860,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
           : <EmptyState illustration="folder"
             title={folders.length || foldersError ? 'No files here yet' : activeFolderId ? 'This folder is empty' : 'Your drive is empty'}
             description="Upload a file or create a subfolder to get started."
-            action={<Button type="button" disabled={loading || uploading} onClick={() => setUploadOpen(true)}><Upload aria-hidden="true" />Upload files</Button>} />}
+            action={<Button type="button" disabled={loading} onClick={() => setUploadOpen(true)}><Upload aria-hidden="true" />Upload files</Button>} />}
         </div>
       ) : fileViewMode === 'grid' ? (
         <FileGrid key={gridRevision} {...fileCollection} sizeScale={folderSizeScale} />
@@ -944,7 +940,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
           </label>
           {activeFolderId ? <p className="rounded-xl bg-inset p-3 text-sm text-dim [overflow-wrap:anywhere]">Uploading to: <b>{activeFolder?.name ?? 'Current folder'}</b></p> : <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">Destination<select className="h-10 w-full min-w-0 max-w-full rounded-[10px] border border-edge bg-surface px-3 text-sm font-normal" value={uploadFolderId} onChange={(event) => setUploadFolderId(event.target.value)}><option value="">My drive</option>{allFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>}
           {selectedFiles.length > 0 ? <div className="grid max-h-[min(23dvh,10rem)] min-w-0 grid-cols-1 gap-2 overflow-y-auto rounded-xl bg-inset p-2 text-sm text-dim"><div className="flex items-center justify-between gap-3"><span className="font-bold text-slate-950">{selectedFiles.length} selected</span><span className="shrink-0">{formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0))}</span></div>{selectedFiles.map((file, index) => <div key={`${file.name}-${file.size}-${index}`} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-white px-3 py-2"><span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span><span className="shrink-0 text-xs text-slate-500">{formatBytes(file.size)}</span><button type="button" className="shrink-0 text-slate-500 hover:text-red-600" onClick={() => removeUploadFile(index)} aria-label={`Remove ${file.name}`}><X className="h-4 w-4" /></button></div>)}</div> : null}
-          <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button><Button disabled={uploading || loading || selectedFiles.length === 0}>{loading ? 'Uploading...' : `Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}</Button></div>
+          <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button><Button disabled={loading || selectedFiles.length === 0}>{loading ? 'Uploading...' : `Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}</Button></div>
         </form>
       </Dialog>
       <Dialog open={folderOpen} title="New folder" className="folio-compact-dialog" onClose={() => setFolderOpen(false)}>

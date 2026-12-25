@@ -16,6 +16,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { abortS3Multipart, getS3MultipartProgress, initS3Multipart, receiveS3MultipartPart, s3MultipartPartSize } =
   require('../src/modules/uploads/s3-multipart.js') as typeof import('../src/modules/uploads/s3-multipart.js')
+const { requestUploadCancellation } = require('../src/modules/uploads/upload-cancellation.js') as typeof import('../src/modules/uploads/upload-cancellation.js')
 
 const part = 8n * 1024n * 1024n
 const size = 2n * part + 37n
@@ -37,7 +38,7 @@ function deferred() {
   return { promise: new Promise<void>(done => { resolve = done }), resolve }
 }
 
-type DBWhere = { id: string; userId?: string; status?: string; s3Offset?: bigint; s3UpdatedAt?: Date | null }
+type DBWhere = { id: string; userId?: string; status?: string; s3Offset?: bigint; s3UpdatedAt?: Date | null; cancelRequestedAt?: Date | null }
 
 function fixture(t: TestContext, quotaBytes: bigint | null = null) {
   const sessions = new Map<string, UploadSession>()
@@ -47,6 +48,7 @@ function fixture(t: TestContext, quotaBytes: bigint | null = null) {
     const row = sessions.get(where.id)
     if (!row || (where.userId !== undefined && row.userId !== where.userId) || (where.status !== undefined && row.status !== where.status) ||
       (where.s3Offset !== undefined && row.s3Offset !== where.s3Offset) ||
+      (where.cancelRequestedAt !== undefined && (row.cancelRequestedAt ?? null) !== where.cancelRequestedAt) ||
       (where.s3UpdatedAt !== undefined && row.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime())) return undefined
     return row
   }
@@ -60,7 +62,7 @@ function fixture(t: TestContext, quotaBytes: bigint | null = null) {
     return { ...config, quotaBytes }
   })
   mock(prisma.uploadSession, 'create', async ({ data }: { data: UploadSession }) => {
-    const row = { s3Offset: 0n, s3UploadId: null, ...data } as UploadSession
+    const row = { s3Offset: 0n, s3UploadId: null, cancelRequestedAt: null, ...data } as UploadSession
     sessions.set(row.id, row)
     return { ...row }
   })
@@ -225,6 +227,7 @@ test('recovers an expired write lease and finalizes exactly once after lost comp
   assert.equal(row().s3Offset, 2n * part)
   assert.equal(files.size, 0)
   state.failCommit = false
+  // HEAD confirmed that S3 settled, so DB rollback can be reconciled now.
   assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
   assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
   assert.equal(files.size, 1)
@@ -255,21 +258,82 @@ test('capped multipart sessions reserve across requests and abort releases the h
   assert.deepEqual(calls, ['create', 'abort', 'create'])
 })
 
+test('cancellation reports completed when S3 completion won, even if abort returned success', async t => {
+  const { sessions, files, state } = fixture(t)
+  let key = ''
+  let id = ''
+  const commands: string[] = []
+  t.mock.method(S3Client.prototype, 'send', async (command: CreateMultipartUploadCommand | AbortMultipartUploadCommand | HeadObjectCommand) => {
+    if (command instanceof CreateMultipartUploadCommand) {
+      key = command.input.Key!
+      id = command.input.Metadata!['9drive-upload-session']
+      return { UploadId: 'already-completed' }
+    }
+    if (command instanceof AbortMultipartUploadCommand) { commands.push('abort'); return {} }
+    assert.ok(command instanceof HeadObjectCommand)
+    commands.push('head')
+    return { ContentLength: Number(size), Metadata: { '9drive-upload-session': id } }
+  })
+  const { sessionId } = await initS3Multipart(input, 'account')
+  const current = sessions.get(sessionId)!
+  sessions.set(sessionId, { ...current, s3Parts: { key, etags: ['a', 'b', 'c'] }, s3Offset: 2n * part })
+  assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
+  assert.deepEqual(commands, ['abort', 'head'])
+  assert.equal(files.size, 1)
+  assert.equal(sessions.get(sessionId)?.status, 'completed')
+  assert.equal(state.audits, 1)
+  assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
+})
+
+test('multipart pending cancellation does not fence a fully received final part from publishing', async t => {
+  const { sessions, files } = fixture(t)
+  const inFlight = deferred()
+  const finish = deferred()
+  t.mock.method(S3Client.prototype, 'send', async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
+    if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'provider' }
+    if (command instanceof UploadPartCommand) {
+      for await (const _chunk of command.input.Body as Readable) { /* drain */ }
+      if (command.input.PartNumber === 3) { inFlight.resolve(); await finish.promise }
+      return { ETag: 'etag' }
+    }
+    assert.ok(command instanceof CompleteMultipartUploadCommand)
+    return {}
+  })
+  const { sessionId } = await initS3Multipart(input, 'account')
+  const row = () => sessions.get(sessionId)!
+  await receiveS3MultipartPart(request(part), row(), 0n, part - 1n)
+  await receiveS3MultipartPart(request(part), row(), part, 2n * part - 1n)
+  const final = receiveS3MultipartPart(request(37n), row(), 2n * part, size - 1n)
+  await inFlight.promise
+  assert.equal((await requestUploadCancellation(row())).status, 'pending')
+  assert.ok(row().cancelRequestedAt instanceof Date)
+  finish.resolve()
+  assert.equal((await final).status, 'completed')
+  assert.equal(row().cancelRequestedAt, null)
+  assert.equal(files.size, 1)
+})
+
 test('expiry discovers a lost CreateMultipartUpload response without aborting another key', async t => {
   const { sessions } = fixture(t)
   const ids: string[] = []
+  let found = true
   t.mock.method(S3Client.prototype, 'send', async (command: CreateMultipartUploadCommand | ListMultipartUploadsCommand | AbortMultipartUploadCommand) => {
     if (command instanceof CreateMultipartUploadCommand) throw new Error('connection lost')
     if (command instanceof ListMultipartUploadsCommand) {
       const key = command.input.Prefix
-      return { Uploads: [{ Key: key, UploadId: 'orphan' }, { Key: `${key}-other`, UploadId: 'other' }] }
+      return { Uploads: [...(found ? [{ Key: key, UploadId: 'orphan' }] : []), { Key: `${key}-other`, UploadId: 'other' }] }
     }
     assert.ok(command instanceof AbortMultipartUploadCommand)
     ids.push(command.input.UploadId!)
+    found = false
     return {}
   })
   await assert.rejects(initS3Multipart(input, 'account'), { code: 'S3_MULTIPART_FAILED' })
   assert.deepEqual(ids, ['orphan'])
+  assert.equal(sessions.size, 1, 'retain the key until expiry can check again after the create deadline')
+  const [row] = sessions.values()
+  sessions.set(row.id, { ...row, s3UpdatedAt: new Date(0) })
+  assert.equal(await abortS3Multipart(sessions.get(row.id)!), 'canceled')
   assert.equal(sessions.size, 0)
 })
 
@@ -295,10 +359,9 @@ test('status, chunk and abort routes do not act on another owner’s multipart s
       Promise.resolve(handler(req, res, reject)).catch(reject)
     })
   }
-  const status = await call('/resumable/status/:id')
-  assert.deepEqual(status.body, { status: 'failed', offset: '0' })
+  await assert.rejects(call('/resumable/status/:id'), /No session/)
   await assert.rejects(call('/resumable/chunk/:id'), /No session/)
-  assert.deepEqual(await call('/resumable/:id'), { statusCode: 204 })
+  assert.deepEqual(await call('/resumable/:id'), { statusCode: 200, body: { status: 'canceled' } })
   assert.equal(send.mock.callCount(), 1)
   assert.equal(sessions.get(sessionId)?.s3UploadId, 'owner-only')
 })

@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { Readable } from 'node:stream'
+import { test } from 'node:test'
+import { prepareFormUpload } from '../src/modules/uploads/form-upload-stream.js'
+
+const mib = 1024 * 1024
+const large = 17 * mib + 31
+const chunkSize = 64 * 1024
+
+function source(size: number, onChunk: () => void = () => {}) {
+  return Readable.from((async function* () {
+    for (let offset = 0; offset < size; offset += chunkSize) {
+      onChunk()
+      yield Buffer.alloc(Math.min(chunkSize, size - offset), 0x61)
+    }
+  })(), { objectMode: false, highWaterMark: chunkSize })
+}
+
+test('large form bodies stream with backpressure and retain all bytes', async () => {
+  let produced = 0
+  const upload = await prepareFormUpload(source(large, () => produced++), BigInt(large), BigInt(large), 'text/plain')
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.ok(produced < 10, `read ${produced} chunks without a consumer`)
+  const hash = createHash('sha256')
+  let actual = 0
+  for await (const chunk of upload.body) { actual += chunk.length; hash.update(chunk) }
+  upload.assertValidated()
+  assert.equal(actual, large)
+  assert.equal(hash.digest('hex'), createHash('sha256').update(Buffer.alloc(large, 0x61)).digest('hex'))
+})
+
+test('large uploads hold the last byte until the boundary and reject short or overlong input', async () => {
+  for (const [actual, max, code] of [
+    [large - 1, large, 'UPLOAD_SIZE_MISMATCH'],
+    [large + 1, large + 10, 'UPLOAD_SIZE_MISMATCH'],
+    [large + 1, large, 'UPLOAD_TOO_LARGE'],
+  ] as const) {
+    const upload = await prepareFormUpload(source(actual), BigInt(large), BigInt(max), 'text/plain')
+    let forwarded = 0
+    await assert.rejects(async () => {
+      for await (const chunk of upload.body) forwarded += chunk.length
+    }, { code })
+    // Destroying on validation failure may discard a final queued chunk, but
+    // it must never deliver the complete declared body to the provider.
+    assert.ok(forwarded <= Math.min(actual, large - 1))
+    assert.equal((upload.validationError() as { code?: string })?.code, code)
+  }
+})
+
+test('small uploads reject extra data without retaining it and sniff camera MIME', async () => {
+  const extra = await assert.rejects(prepareFormUpload(source(large), 3n, BigInt(large), 'text/plain'), { code: 'UPLOAD_SIZE_MISMATCH' })
+  assert.equal(extra, undefined)
+  const header = Buffer.from('00000018667479706176696600000000', 'hex')
+  const upload = await prepareFormUpload(Readable.from([header]), BigInt(header.length), BigInt(header.length), 'application/octet-stream')
+  assert.equal(upload.mimeType, 'image/avif')
+  const chunks: Buffer[] = []
+  for await (const chunk of upload.body) chunks.push(chunk)
+  assert.deepEqual(Buffer.concat(chunks), header)
+})
+
+test('large camera files are sniffed from a fragmented prefix without buffering the body', async () => {
+  const header = Buffer.from('00000018667479706176696600000000', 'hex')
+  const input = Readable.from((async function* () {
+    yield header.subarray(0, 3)
+    yield header.subarray(3, 10)
+    yield header.subarray(10)
+    for (let left = large - header.length; left > 0; left -= chunkSize) yield Buffer.alloc(Math.min(left, chunkSize))
+  })(), { objectMode: false, highWaterMark: chunkSize })
+  const upload = await prepareFormUpload(input, BigInt(large), BigInt(large), 'application/octet-stream')
+  assert.equal(upload.mimeType, 'image/avif')
+  let bytes = 0
+  for await (const chunk of upload.body) bytes += chunk.length
+  upload.assertValidated()
+  assert.equal(bytes, large)
+})
+
+test('empty, destroyed and errored inputs terminate without hanging', async () => {
+  await assert.rejects(prepareFormUpload(Readable.from([]), BigInt(large), BigInt(large), 'text/plain'), { code: 'UPLOAD_SIZE_MISMATCH' })
+  const tiny = await prepareFormUpload(Readable.from([Buffer.from('abc')]), BigInt(large), BigInt(large), 'text/plain')
+  await assert.rejects(async () => { for await (const _chunk of tiny.body) { /* drain */ } }, { code: 'UPLOAD_SIZE_MISMATCH' })
+  const destroyed = new Readable({ read() {} })
+  destroyed.destroy()
+  await assert.rejects(prepareFormUpload(destroyed, BigInt(large), BigInt(large), 'text/plain'), /closed prematurely/)
+  const failed = Readable.from((async function* () {
+    yield Buffer.alloc(chunkSize)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    throw new Error('incomplete multipart body')
+  })(), { objectMode: false, highWaterMark: chunkSize })
+  const upload = await prepareFormUpload(failed, BigInt(large), BigInt(large), 'text/plain')
+  await assert.rejects(async () => { for await (const _chunk of upload.body) { /* drain */ } }, /incomplete multipart body/)
+})

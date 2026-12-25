@@ -10,17 +10,17 @@ import { prisma } from '../../config/prisma.js'
 import { uploadPublication } from './publication.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
-import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import { buildS3ObjectKey, acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { enqueueAutomaticInTransaction } from '../compression/queue.js'
+import { UPLOAD_LEASE_MS } from './upload-state.js'
 
 const MiB = 1024n * 1024n
 export const S3_MULTIPART_THRESHOLD = 16n * MiB
 const MAX_PARTS = 10_000n
 const MAX_SIZE = 5n * 1024n * 1024n * MiB // Also compatible with S3 providers implementing the traditional 5 TiB limit.
 const OPERATION_MS = 10 * 60_000
-const LEASE_MS = 15 * 60_000
-const LEGACY_HOLD_MS = 24 * 60 * 60_000
+const SINGLE_WRITE_HOLD_MS = 24 * 60 * 60_000
 const metadataKey = '9drive-upload-session'
 
 type Manifest = { key: string; etags: string[] }
@@ -37,7 +37,9 @@ export function s3MultipartPartSize(size: bigint) {
 export function s3SpaceHolds(): Prisma.UploadSessionWhereInput {
   return { OR: [
     { status: { in: ['s3_multipart', 's3_busy'] } },
-    { status: { in: ['s3_sending', 's3_form'] }, s3UpdatedAt: { gte: new Date(Date.now() - LEGACY_HOLD_MS) } },
+    // A disconnected provider may already hold the object. Reserve its bytes until reconciliation.
+    { status: 's3_sending', cancelRequestedAt: { not: null } },
+    { status: { in: ['s3_sending', 's3_form'] }, s3UpdatedAt: { gte: new Date(Date.now() - SINGLE_WRITE_HOLD_MS) } },
   ] }
 }
 
@@ -83,7 +85,7 @@ function nextTimestamp(previous: Date | null) {
 }
 
 function freshBusy(session: UploadSession) {
-  return session.status === 's3_busy' && (session.s3UpdatedAt?.getTime() ?? 0) > Date.now() - LEASE_MS
+  return session.status === 's3_busy' && (session.s3UpdatedAt?.getTime() ?? 0) > Date.now() - UPLOAD_LEASE_MS
 }
 
 const busyError = () => new HttpError(409, 'UPLOAD_SESSION_BUSY', 'A request is already working on this upload.')
@@ -148,7 +150,7 @@ export async function initS3Multipart(data: Pick<UploadSession, 'userId' | 'fold
   }))
   // Create is not idempotent. If its only response is lost, cleanup can look up
   // the unique key instead of leaving duplicate multipart uploads behind.
-  const client = createS3Client(config, { maxAttempts: 1 })
+  const { client, release: releaseClient } = acquireS3Client(config, { maxAttempts: 1 })
   let uploadId: string | undefined
   try {
     const result = await client.send(new CreateMultipartUploadCommand({
@@ -169,26 +171,31 @@ export async function initS3Multipart(data: Pick<UploadSession, 'userId' | 'fold
     if (current === null || (current?.status === 's3_busy' && current.s3UploadId === null && current.s3UpdatedAt?.getTime() === session.s3UpdatedAt?.getTime())) {
       try {
         const signal = AbortSignal.timeout(30_000)
+        let certain = Boolean(uploadId)
         if (uploadId) await abortProviderUpload(client, config.bucket, key, uploadId, signal)
         else {
           // Definitive rejection did not open an upload. Otherwise try discovering the ID.
           const status = (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode
-          if (!status || ![400, 401, 403, 404].includes(status)) await cleanUnknownUpload(client, config.bucket, key, signal)
+          certain = Boolean(status && [400, 401, 403, 404].includes(status))
+          if (!certain) await cleanUnknownUpload(client, config.bucket, key, signal)
         }
-        await prisma.uploadSession.deleteMany({ where: snapshot(session) })
+        // A lost Create response can arrive at S3 after our LIST. Retain the
+        // unique key for the expiry sweep to repeat cleanup after the deadline.
+        if (certain) await prisma.uploadSession.deleteMany({ where: snapshot(session) })
       } catch { /* Keep the reservation and key for expiry to retry cleanup. */ }
     }
     throw upstreamError()
   } finally {
-    client.destroy()
+    releaseClient()
   }
 }
 
-async function claim(session: UploadSession) {
+async function claim(session: UploadSession, allowCancelPending = false) {
   if (freshBusy(session) || !['s3_multipart', 's3_busy'].includes(session.status)) return null
+  if (!allowCancelPending && session.cancelRequestedAt) return null
   const token = nextTimestamp(session.s3UpdatedAt)
   const { count } = await prisma.uploadSession.updateMany({
-    where: snapshot(session), data: { status: 's3_busy', s3UpdatedAt: token },
+    where: { ...snapshot(session), cancelRequestedAt: session.cancelRequestedAt ?? null }, data: { status: 's3_busy', s3UpdatedAt: token },
   })
   return count ? { ...session, status: 's3_busy', s3UpdatedAt: token } : null
 }
@@ -225,7 +232,7 @@ async function publish(session: UploadSession, config: Config, key: string) {
     await recordS3Usage(tx, config.connectedAccountId, config.quotaBytes, session.sizeBytes)
     const changed = await tx.uploadSession.updateMany({
       where: snapshot(session), data: {
-        status: 'completed', s3Offset: session.sizeBytes, completedAt: new Date(), s3UpdatedAt: nextTimestamp(session.s3UpdatedAt),
+        status: 'completed', cancelRequestedAt: null, s3Offset: session.sizeBytes, completedAt: new Date(), s3UpdatedAt: nextTimestamp(session.s3UpdatedAt),
         s3UploadId: null, s3Parts: Prisma.DbNull,
       },
     })
@@ -259,16 +266,24 @@ async function finalize(session: UploadSession, manifest: Manifest, config: Conf
       throw upstreamError()
     }
   }
-  return publish(session, config, manifest.key)
+  try {
+    return await publish(session, config, manifest.key)
+  } catch (error) {
+    // Complete (or HEAD reconciliation) confirmed the object, so the remote
+    // operation has settled. Permit an immediate publication retry.
+    await release(session).catch(() => undefined)
+    throw error
+  }
 }
 
-async function withS3Upload<T>(session: UploadSession, work: (config: Config, client: S3Client, abortSignal: AbortSignal) => Promise<T>) {
+async function withS3Upload<T>(session: UploadSession, work: (config: Config, client: S3Client, abortSignal: AbortSignal) => Promise<T>, requestSignal?: AbortSignal) {
   if (!session.targetConnectedAccountId) throw new HttpError(409, 'ACCOUNT_DISCONNECTED', 'Storage was disconnected.')
   const config = await getS3ConfigForAccount(session.targetConnectedAccountId, session.userId)
-  const client = createS3Client(config)
+  const { client, release: releaseClient } = acquireS3Client(config)
   // Set a deadline shorter than the persisted lease. A process crash lets a
   // later request reclaim the lease and replay the same part ordinal.
-  const signal = AbortSignal.timeout(Math.max(1, session.s3UpdatedAt!.getTime() + OPERATION_MS - Date.now()))
+  const deadline = AbortSignal.timeout(Math.max(1, session.s3UpdatedAt!.getTime() + OPERATION_MS - Date.now()))
+  const signal = requestSignal ? AbortSignal.any([deadline, requestSignal]) : deadline
   try {
     if (session.s3UpdatedAt!.getTime() + OPERATION_MS <= Date.now()) throw busyError()
     return await work(config, client, signal)
@@ -276,7 +291,7 @@ async function withS3Upload<T>(session: UploadSession, work: (config: Config, cl
     if (error instanceof HttpError) throw error
     throw upstreamError()
   } finally {
-    client.destroy()
+    releaseClient()
   }
 }
 
@@ -287,14 +302,20 @@ export async function getS3MultipartProgress(session: UploadSession): Promise<S3
   if (!session.s3UploadId || !finalPartRecorded(session, manifest)) return progress(session)
   const locked = await claim(session)
   if (!locked) return progress(await reload(session))
+  // If the provider outcome is uncertain, retain the fence for later
+  // reconciliation. A failure before dispatch is immediately retryable.
+  let started = false
   try {
-    return await withS3Upload(locked, (config, client, signal) => finalize(locked, manifest, config, client, signal))
+    return await withS3Upload(locked, (config, client, signal) => {
+      started = true
+      return finalize(locked, manifest, config, client, signal)
+    })
   } finally {
-    await release(locked).catch(() => undefined)
+    if (!started) await release(locked).catch(() => undefined)
   }
 }
 
-export async function receiveS3MultipartPart(req: Request, session: UploadSession, start: bigint, end: bigint): Promise<S3ChunkResult> {
+export async function receiveS3MultipartPart(req: Request, session: UploadSession, start: bigint, end: bigint, requestSignal?: AbortSignal): Promise<S3ChunkResult> {
   if (session.status === 'completed') return progress(session)
   const size = BigInt(session.s3PartSize!)
   const next = start + size < session.sizeBytes ? start + size : session.sizeBytes
@@ -313,19 +334,29 @@ export async function receiveS3MultipartPart(req: Request, session: UploadSessio
     const latest = await reload(session)
     return latest.status === 'completed' || start < latest.s3Offset ? progress(latest) : { ...progress(latest), code: 'UPLOAD_SESSION_BUSY' }
   }
+  let releaseLease = true
   try {
     const manifest = manifestOf(locked)
     return await withS3Upload(locked, async (config, client, abortSignal) => {
-      if (finalPartRecorded(locked, manifest)) return finalize(locked, manifest, config, client, abortSignal)
+      if (finalPartRecorded(locked, manifest)) {
+        releaseLease = false
+        return finalize(locked, manifest, config, client, abortSignal)
+      }
       const partNumber = Number(start / size) + 1
-      const bodyDone = finished(req, { cleanup: true, signal: abortSignal })
+      const interrupt = new AbortController()
+      const signal = AbortSignal.any([abortSignal, interrupt.signal])
+      const bodyDone = finished(req, { cleanup: true, signal })
       // The HTTP parser enforces Content-Length. Sending the request stream
       // through the SDK uses backpressure instead of allocating an entire part.
+      // Once bytes are sent, a lost connection does not prove S3 stopped
+      // processing them. Preserve the lease until it expires on uncertainty.
+      releaseLease = false
       const uploaded = client.send(new UploadPartCommand({
         Bucket: config.bucket, Key: manifest.key, UploadId: locked.s3UploadId!, PartNumber: partNumber,
         Body: req, ContentLength: Number(length),
-      }), { abortSignal })
+      }), { abortSignal: signal })
       const [result] = await Promise.all([uploaded, bodyDone]).catch(error => {
+        interrupt.abort()
         if (s3Error(error, 'NoSuchUpload')) throw expiredError()
         if (req.destroyed && !req.complete) throw new HttpError(400, 'UPLOAD_SIZE_MISMATCH', 'Incomplete multipart chunk.')
         throw error
@@ -334,42 +365,66 @@ export async function receiveS3MultipartPart(req: Request, session: UploadSessio
       const updated: Manifest = { ...manifest, etags: [...manifest.etags, result.ETag] }
       if (next < session.sizeBytes) {
         if (!await release(locked, next, updated)) throw busyError()
+        releaseLease = false
         return progress({ ...locked, s3Offset: next })
       }
       // Persist the final ETag first, but advertise the final chunk's start until
       // the object and the File record are committed. Either GET or PUT can finish.
       const saved = await prisma.uploadSession.updateMany({ where: snapshot(locked), data: { s3Parts: updated } })
       if (!saved.count) throw busyError()
-      return finalize(locked, updated, config, client, abortSignal)
-    })
+      const completed = await finalize(locked, updated, config, client, abortSignal)
+      releaseLease = false
+      return completed
+    }, requestSignal)
   } finally {
-    await release(locked).catch(() => undefined)
+    if (releaseLease) await release(locked).catch(() => undefined)
   }
 }
 
-export async function abortS3Multipart(session: UploadSession): Promise<void> {
-  if (session.status === 'completed') return
-  const locked = await claim(session)
-  if (!locked) throw busyError()
+export async function abortS3Multipart(session: UploadSession): Promise<'completed' | 'canceled'> {
+  if (session.status === 'completed') return 'completed'
+  const locked = await claim(session, true)
+  if (!locked) {
+    const latest = await prisma.uploadSession.findFirst({ where: scoped(session) })
+    if (!latest) return 'canceled'
+    if (latest.status === 'completed') return 'completed'
+    throw busyError()
+  }
+  let done = false
+  let providerPending = false
   try {
     if (locked.targetConnectedAccountId) {
       const manifest = manifestOf(locked)
-      await withS3Upload(locked, async (config, client, signal) => {
+      const completed = await withS3Upload(locked, async (config, client, signal) => {
         if (locked.s3UploadId) {
-          const aborted = await abortProviderUpload(client, config.bucket, manifest.key, locked.s3UploadId, signal)
-          if (!aborted && finalPartRecorded(locked, manifest) && await objectMatches(client, config.bucket, manifest.key, locked, signal)) {
+          providerPending = true
+          await abortProviderUpload(client, config.bucket, manifest.key, locked.s3UploadId, signal)
+          providerPending = false
+          if (finalPartRecorded(locked, manifest) && await objectMatches(client, config.bucket, manifest.key, locked, signal)) {
             // Completion beat cancellation before the process could commit it.
             await publish(locked, config, manifest.key)
+            return true
           }
         } else {
+          providerPending = true
           await cleanUnknownUpload(client, config.bucket, manifest.key, signal)
+          providerPending = false
         }
+        return false
       })
+      if (completed) { done = true; return 'completed' }
+    } else {
+      // Without credentials we cannot know whether completion won or abort the
+      // provider-side multipart upload. Keep its recovery information.
+      throw new HttpError(409, 'ACCOUNT_DISCONNECTED', 'Storage was disconnected.')
     }
-    await prisma.uploadSession.deleteMany({ where: snapshot(locked) })
+    const deleted = await prisma.uploadSession.deleteMany({ where: snapshot(locked) })
+    if (!deleted.count) throw busyError()
+    done = true
+    return 'canceled'
   } finally {
     // On provider/DB failure keep the original inactivity date so the expiry
     // worker can retry on its next sweep, not after another full upload TTL.
-    await prisma.uploadSession.updateMany({ where: snapshot(locked), data: { status: session.status, s3UpdatedAt: session.s3UpdatedAt } }).catch(() => undefined)
+    if (!done && !providerPending) await prisma.uploadSession.updateMany({ where: snapshot(locked), data: { status: session.status, s3UpdatedAt: session.s3UpdatedAt } }).catch(() => undefined)
   }
 }
