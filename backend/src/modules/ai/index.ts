@@ -1,3 +1,4 @@
+import { startCloudScheduler } from './builtins.js'
 import express from 'express'
 import { aiAdminRouter } from './admin.routes.js'
 import { automationRouter } from './automation.js'
@@ -22,6 +23,7 @@ export function start() {
   // Classification taxonomy is cold-start seeded; loads also self-heal an empty table.
   void ensureDefaultTaxonomy().catch(() => {})
   startQueue()
+  if (process.env.AI_CLOUD_CLOCK !== 'external') startCloudScheduler()
   if (vectors) startSync(vectors)
   if (people) startPeople(people)
 }

@@ -156,8 +156,10 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       findMany: async ({ where, take, orderBy, select: fields }: Row) => {
         assert.equal(options.isolationLevel, 'RepeatableRead')
         if (fields.result) {
-          assert.equal(where.fileId, undefined)
-          assert.equal(where.task, 'image.classification')
+          if (where.fileId) {
+            assert.equal(where.userId, owner)
+            assert.equal(where.status, 'completed')
+          } else assert.equal(where.task, 'image.classification')
           return find(jobs, where).map(row => select(row, fields))
         }
         assert.deepEqual(orderBy, [{ updatedAt: 'desc' }, { id: 'desc' }])
@@ -221,7 +223,7 @@ async function call(method: string, path: string, data?: unknown, token: string 
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
   })
-  return { status: response.status, body: await response.json() as any, cache: response.headers.get('cache-control') }
+  return { status: response.status, body: response.status === 204 ? null : await response.json() as any, cache: response.headers.get('cache-control') }
 }
 
 test('admin routes reject anonymous, worker credential and non-admin requests', async () => {
@@ -550,4 +552,83 @@ test('cancel cannot invalidate a lease acquired after the initial status read', 
   assert.equal((await call('POST', `/jobs/${job.id}/cancel`)).status, 409)
   assert.equal(job.status, 'leased')
   assert.equal(job.leaseHash, 'new-lease')
+})
+
+test('built-in toggle is scoped, protects managed rows and leaves cloud and external workers alone', async () => {
+  const builtin = addWorker({ managedKey: 'local:image.classification' })
+  const cloud = addWorker({ managedKey: 'cloud' })
+  const external = addWorker({ managedKey: null })
+  const foreign = addWorker({ managedKey: 'local:image.classification', userId: other })
+  assert.equal((await call('PATCH', '/builtins', { enabled: false }, memberToken)).status, 403)
+  assert.equal((await call('PATCH', `/workers/${builtin.id}`, { status: 'revoked' })).status, 404)
+  assert.equal((await call('PATCH', '/builtins', { task: grant.task, enabled: false })).status, 204)
+  assert.equal(builtin.status, 'paused')
+  assert.equal(builtin.sessionHash, null)
+  assert.deepEqual([cloud.status, external.status, foreign.status], ['active', 'active', 'active'])
+  assert.deepEqual((await call('GET', '/workers?external=true')).body.workers.map((w: Row) => w.id), [external.id])
+})
+
+test('only an administrator can schedule cloud processing; API keys are encrypted and never returned', async t => {
+  const settings = { provider: 'google', modelId: 'gemini-decision-2', cron: '0 2 * * *', apiKey: 'demo-cloud-secret-only' }
+  const path = '/builtins/cloud'
+  assert.equal((await call('PUT', path, settings, memberToken)).status, 403)
+  assert.equal((await call('PUT', path, { ...settings, cron: '* * * * *' })).status, 400)
+  assert.equal((await call('PUT', path, { ...settings, baseUrl: 'https://example.org' })).status, 400)
+  let row: Row = {}
+  for (const key of ['upsert', 'findMany', 'updateMany']) {
+    const original = Reflect.get(prisma.aiWorker, key)
+    t.after(() => { Reflect.set(prisma.aiWorker, key, original) })
+  }
+  Reflect.set(prisma.aiWorker, 'upsert', async ({ create }: Row) => { row = create })
+  Reflect.set(prisma.aiWorker, 'findMany', async () => [row])
+  assert.equal((await call('PUT', path, settings)).status, 204)
+  assert.equal(row.userId, owner)
+  assert.equal(row.managedKey, 'cloud')
+  assert.ok(row.cloudConfig && !JSON.stringify(row).includes(settings.apiKey))
+  const response = await call('GET', '/builtins')
+  assert.equal(response.body.cloud.modelId, settings.modelId)
+  assert.ok(!JSON.stringify(response.body).includes(settings.apiKey))
+  Reflect.set(prisma.aiWorker, 'updateMany', async ({ where, data }: Row) => {
+    assert.deepEqual(where, { userId: owner, managedKey: 'cloud' })
+    assert.equal(data.cloudConfig, null)
+    assert.equal(data.sessionHash, null)
+    assert.equal(data.status, 'paused')
+  })
+  assert.equal((await call('DELETE', path)).status, 204)
+})
+
+test('local scheduler observes UTC slots and never treats unknown schedules as due', async () => {
+  const { due } = await import('../../src/modules/ai/builtins.js')
+  const sunday = new Date('2026-12-27T02:00:32Z')
+  assert.ok(due('0 2 * * 0', sunday))
+  assert.ok(due('0 * * * *', sunday))
+  assert.ok(!due('0 */6 * * *', sunday))
+  assert.ok(!due('0 2 * * *', new Date('2026-12-27T02:01:00Z')))
+  assert.ok(!due('* * * * *', sunday))
+})
+
+test('file results are private read-only summaries without biometric or embedding vectors', async () => {
+  const fileId = addFile().id
+  const path = `/files/${fileId}/results`
+  const outputs = {
+    'image.classification': { taxonomyVersion: 1, labels: [{ label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.81 }] }] },
+    'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo' },
+    'image.object_detection': { objects: [{ label: 'cat', score: 0.4, box: [0, 0, 1, 1] }] },
+    'image.embedding': { vector: [0.125, 0.875] },
+    'face.analysis': { faces: [{ box: [0, 0, 1, 1], score: 0.7, vector: [0.125, 0.875] }] },
+  }
+  for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, status: 'completed' })
+  addJob({ task: 'image.ocr', fileId, status: 'failed', result: { text: 'secret' } })
+  addJob({ task: 'image.ocr', status: 'completed', result: { text: 'secret' } })
+  assert.equal((await call('GET', path, undefined, memberToken)).status, 403)
+  assert.equal((await call('GET', `/files/${addFile({ userId: other }).id}/results`)).status, 404)
+  const response = await call('GET', path)
+  assert.equal(response.status, 200)
+  assert.doesNotMatch(JSON.stringify(response.body), /vector|secret|0\.875/)
+  for (const row of response.body.tasks) {
+    const output = row.jobs.find((job: Row) => job.status === 'completed').output
+    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1 },
+      'image.classification': { labels: outputs['image.classification'].labels } }
+    assert.deepEqual(output, expected[row.task])
+  }
 })

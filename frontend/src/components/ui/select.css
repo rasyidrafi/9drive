@@ -49,6 +49,37 @@
       white-space: normal;
       overflow-wrap: anywhere;
     }
+    select optgroup {
+      padding: 7px 6px 2px;
+      color: var(--dim);
+      font: 600 11px/1.6 var(--ui);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+    select optgroup + optgroup {
+      margin-top: 4px;
+      border-top: 1px solid var(--line);
+    }
+    select:not([multiple], [size]) optgroup option {
+      color: var(--ink);
+      font: 400 14px/1.4 var(--ui);
+      letter-spacing: normal;
+      text-transform: none;
+      margin-top: 2px;
+      padding-inline-start: 12px;
+    }
+    select:not([multiple], [size]) optgroup option:checked { color: var(--accent); font-weight: 600; }
+    select:not([multiple], [size]) optgroup option:disabled { color: var(--dim); }
+    select option[data-builtin]::after {
+      content: 'Built-in';
+      color: var(--accent);
+      background: var(--selected);
+      border: 1px solid var(--edge);
+      border-radius: 5px;
+      font: 600 11px/1.5 var(--ui);
+      white-space: nowrap;
+      padding-inline: 6px;
+    }
     option::checkmark { order: 1; margin-inline-start: auto; color: var(--accent); }
     option:enabled:hover { background: var(--inset); }
     option:checked { color: var(--accent); background: var(--selected); font-weight: 600; }

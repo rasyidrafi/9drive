@@ -1,10 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { API_URL, apiBlob, apiFetch } from '@/lib/api'
 import { constrainPan, filmstripIndices } from '@/lib/media-viewer'
 import { saveDownload } from '@/lib/save-download'
 import { useToast } from '@/components/ui/toast'
 import { FileCover } from './FileCover'
+import { FileDetails } from './FileDetailsDrawer'
+import type { DetailBox } from '@/lib/detail-box'
 import './media-viewer.css'
 
 type Media = { id: string; name: string; mimeType?: string }
@@ -32,6 +34,19 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const [downloading, setDownloading] = useState(false)
   const { toast, notify } = useToast()
   const file = fileAt(index)
+  const [details, setDetails] = useState(false)
+  const [overlay, setOverlay] = useState<{ id: string; boxes: DetailBox[] }>()
+  const onBoxes = useCallback((boxes: DetailBox[]) => setOverlay({ id: file.id, boxes }), [file.id])
+  const info = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLElement>(null)
+  const panelId = useId()
+  function closeDetails() {
+    setDetails(false)
+    info.current?.focus()
+  }
+  useLayoutEffect(() => {
+    if (details && panel.current) panel.current.scrollTop = 0
+  }, [details, file.id])
   const last = index === count - 1
   const multiple = count > 1 || hasMore
   const [scale, setScale] = useState({ id: file.id, value: 1 })
@@ -99,8 +114,8 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   }
 
   return (
-    <dialog ref={dialog} aria-labelledby={title} className="media-viewer"
-      onCancel={event => { event.preventDefault(); close() }}
+    <dialog ref={dialog} aria-labelledby={title} className="media-viewer" data-details={details}
+      onCancel={event => { event.preventDefault(); if (details) closeDetails(); else close() }}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.target instanceof HTMLVideoElement || event.altKey || event.metaKey || event.ctrlKey) return
@@ -124,6 +139,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
             <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => resize(zoom - .5)}><ZoomOut size={18} /></button>
             <button type="button" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => resize(zoom + .5)}><ZoomIn size={18} /></button>
           </>}
+          <button type="button" ref={info} aria-label="File details" title="File details" aria-expanded={details} aria-controls={panelId} onClick={() => setDetails(!details)}><Info size={18} /></button>
           <button type="button" aria-label="Download" disabled={downloading} onClick={download}><Download size={18} /></button>
           {document.fullscreenEnabled && <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>
             {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
@@ -131,7 +147,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-label="Close preview" onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage key={file.id} file={file} zoom={zoom} resize={resize} step={delta => choose(index + delta)} />
+      <MediaStage boxes={details && overlay?.id === file.id ? overlay.boxes : []} key={file.id} file={file} zoom={zoom} resize={resize} step={delta => choose(index + delta)} />
       {multiple && <>
         <button type="button" className="media-prev" aria-label="Previous item" disabled={!index} onClick={() => choose(index - 1)}><ChevronLeft /></button>
         <button type="button" className="media-next" aria-label="Next item" disabled={last && !hasMore} onClick={() => choose(index + 1)}><ChevronRight /></button>
@@ -148,12 +164,20 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
         </div>}
         <span>{index + 1} / {count}{hasMore ? '+' : ''}</span>
       </div>
+      {details && <aside ref={panel} id={panelId} className="media-details bg-surface text-ink" aria-label="File details">
+        <div className="flex items-center justify-between py-3">
+          <h3 className="font-semibold text-base">File details</h3>
+          <button type="button" aria-label="Close details" className="rounded-md p-2 hover:bg-inset" onClick={closeDetails}><X size={17}/></button>
+        </div>
+        <FileDetails file={file} onBoxes={onBoxes} />
+      </aside>}
       {toast}
     </dialog>
   )
 }
 
-function MediaStage({ file, zoom, resize, step }: {
+function MediaStage({ file, zoom, resize, step, boxes }: {
+  boxes: DetailBox[]
   file: Media; zoom: number; resize: (zoom: number) => void; step: (delta: number) => void
 }) {
   const [source, setSource] = useState('')
@@ -245,6 +269,11 @@ function MediaStage({ file, zoom, resize, step }: {
               if (zoom === 1 && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1)
               else if (Math.hypot(dx, dy) < 6) resize(zoom === 1 ? 2 : 1)
             }} />)}
+        {ready && image.current && boxes.length > 0 && <svg className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true"
+          viewBox={`0 0 ${image.current.naturalWidth} ${image.current.naturalHeight}`} style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
+          {boxes.map(({ box: [left, top, right, bottom] }, i) => <rect key={i} x={`${left * 100}%`} y={`${top * 100}%`}
+            width={`${(right - left) * 100}%`} height={`${(bottom - top) * 100}%`} stroke="#99edb9" strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />)}
+        </svg>}
         {ready && (reduced || zoom > 1) && <span className="media-info" role="status">
           {reduced ? 'Thumbnail only · Original preview unavailable' : `${Math.round(zoom * 100)}%`}
         </span>}

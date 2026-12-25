@@ -1,0 +1,31 @@
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .ml-run-select::picker(select) {
+    max-width: 92vw;
+    max-height: min(32rem, 75dvh);
+  }
+  .ml-run-select option[data-worker-badge] {
+    justify-content: space-between;
+    min-height: 44px;
+    gap: 6px;
+  }
+  .ml-run-select option[data-worker-badge]::checkmark { display: none; }
+  .ml-run-select option[data-worker-badge]::after {
+    content: attr(data-worker-badge);
+    flex: 0 1 auto;
+    max-width: 60%;
+    margin-inline-start: auto;
+    border-radius: 6px;
+    padding: 4px 8px;
+    background: var(--selected);
+    color: var(--accent);
+    font: 500 12px/1.4 var(--ui);
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+  .ml-run-select option:checked::after { background: var(--surface); }
+  .ml-run-select option:disabled::after { color: var(--dim); background: var(--inset); }
+  @media (max-width: 540px) {
+    .ml-run-select option[data-worker-badge] { flex-direction: column; align-items: start; }
+    .ml-run-select option[data-worker-badge]::after { margin: 0; max-width: 100%; text-align: left; }
+  }
+}

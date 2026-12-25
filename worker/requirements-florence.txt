@@ -1,0 +1,8 @@
+# Optional CPU generative captioning plugin for the 9Drive external worker.
+# Pinned for CPython 3.12. Core SDK remains stdlib-only; install these into an
+# isolated venv, not the system Python. Quantized ONNX Runtime only, no ML
+# training/inference framework dependency.
+onnxruntime==1.32.0
+numpy==2.5.5
+pillow==13.0.0
+tokenizers==0.22.2

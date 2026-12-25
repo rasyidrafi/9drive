@@ -105,12 +105,13 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
     const tx = {
       $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
         const sql = 'sql' in query ? query.sql : query.join('?')
-        if (sql.includes('FROM ai_workers')) return [{ id: worker.id }]
+        if (sql.includes('SELECT id FROM ai_workers')) return [{ id: worker.id }]
         if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
         if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
         if (sql.includes('FROM ai_jobs') && sql.includes("'leased'")) return []
         if (sql.includes("'queued'")) {
           assert.match(sql, /j\.automatic_revoked = FALSE/)
+          assert.match(sql, /c\.user_id = j\.user_id AND c\.managed_key = 'cloud'/)
           // Candidate now carries the queue profile so the claim binder can
           // prefer an exact grant and fall back per-task for agnostic tasks.
           return [{ id: 'job', task: grant.task, modelId: grant.modelId, modelRevision: grant.modelRevision }]
@@ -219,6 +220,24 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
       task: 'image.classification', modelRevision: 'R1', priority, taxonomyVersion: 1,
       availableAt: new Date('2000-01-01') } })
   }
+
+  await t.test('scheduled cloud routing excludes local claims until the schedule is removed', async ctx => {
+    const owned = await owner(ctx)
+    const local = await worker(owned.userId)
+    const cloud = await worker(owned.userId, 'CloudModel')
+    const where = { id: cloud.row.id }
+    await prisma.aiWorker.update({ where, data: { managedKey: 'cloud', cloudConfig: 'opaque' } })
+    const queued = await job(owned, local.row)
+    const { claimJob } = await import('../../src/modules/ai/job-service.js')
+    const signal = new AbortController().signal
+    assert.equal(await claimJob(local.row, signal), null)
+    const lease = await claimJob(cloud.row, signal)
+    assert.equal(lease?.id, queued.id)
+    assert.equal(lease?.modelId, 'CloudModel')
+    await prisma.aiWorker.update({ where, data: { status: 'paused', cloudConfig: null, sessionHash: null } })
+    const next = await job(owned, local.row)
+    assert.equal((await claimJob(local.row, signal))?.id, next.id)
+  })
 
   await t.test('People: concurrent scans, stale decisions, reordered slots, empty results and withdrawal', async ctx => {
     const { userId, accountId } = await owner(ctx)

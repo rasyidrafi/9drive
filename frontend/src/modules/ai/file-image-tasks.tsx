@@ -1,20 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bone, LoadingRegion } from '@/components/ui/skeleton'
-import { ScanFace } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { useEffect, useState } from 'react'
+import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, ScanFace, Layers, Shapes, Captions } from 'lucide-react'
 import { apiFetch, formatDate } from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
-import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
-import {
-  createMachineLearningApi, faceDisclosure, jobActions, jobStatusLabels, mergeFileTasks, taskNames, workerErrorText,
-  describeJob, jobModelText, reprocessDescription, reprocessedFeedback,
-  type ImageJob, type JobStatus, type Task,
-} from './machine-learning'
-
-const api = createMachineLearningApi(apiFetch)
-const jobActionLabels = { retry: 'Retry', cancel: 'Cancel', reprocess: 'Reprocess', deleteResult: 'Delete result' } as const
-type JobActionKey = keyof typeof jobActionLabels
-type ConfirmState = { job: ImageJob; action: JobActionKey } | null
+import type { ImageTaskProps, DetailBox } from '@/lib/detail-box'
+import { jobStatusLabels, jobModelText, taskNames, workerErrorText, type ClassificationLabel, type ImageJob, type FileTaskStatus, type Task } from './machine-learning'
 
 export function isImageFile(file: { mimeType?: string | null; kind?: string | null } | null | undefined): boolean {
   if (getStoredUser()?.role !== 'admin') return false
@@ -23,154 +12,92 @@ export function isImageFile(file: { mimeType?: string | null; kind?: string | nu
   return file?.kind === 'image'
 }
 
-function loadTasks(signal: AbortSignal, fileId: string) {
-  return api.fileTasks(fileId, signal)
-}
+type Output = { labels: ClassificationLabel[] } | { caption: string } | { text: string } |
+  { objects: DetailBox[] } | { faceCount: number } | { dimensions: number }
+type DisplayJob = Omit<ImageJob, 'result'> & { output: Output | null }
+type Row = { task: Task; status: FileTaskStatus; jobs: DisplayJob[] }
+const icons = { 'image.classification': Tags, 'image.ocr': ScanText, 'image.caption': Captions,
+  'image.object_detection': Shapes, 'image.embedding': Layers, 'face.analysis': ScanFace }
+const order = Object.keys(icons) as Task[]
+const percent = (score: number) => score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })
 
-export function FileImageTasks({ fileId }: { fileId: string }) {
-  const [tasks, setTasks] = useState<ReturnType<typeof mergeFileTasks> | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [failed, setFailed] = useState(false)
-  const [revision, setRevision] = useState(0)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const [confirm, setConfirm] = useState<ConfirmState>(null)
-  const [confirmConsent, setConfirmConsent] = useState(false)
-  const [faceConfirm, setFaceConfirm] = useState(false)
-  const requestRef = useRef(0)
-
-  const reload = useCallback(() => {
-    setLoading(true)
-    setFailed(false)
-    setRevision((value) => value + 1)
-  }, [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const request = ++requestRef.current
-    void loadTasks(controller.signal, fileId).then((value) => {
-      if (controller.signal.aborted || request !== requestRef.current) return
-      setTasks(mergeFileTasks(value.tasks))
-    }).catch(() => {
-      if (!controller.signal.aborted && request === requestRef.current) setFailed(true)
-    }).finally(() => {
-      if (!controller.signal.aborted && request === requestRef.current) setLoading(false)
-    })
-    return () => controller.abort()
-  }, [fileId, revision])
-
-  function openConfirm(job: ImageJob, action: JobActionKey) {
-    if (busyId) return
-    setFeedback(null)
-    setConfirmConsent(false)
-    setFaceConfirm(false)
-    setConfirm({ job, action })
+function Ocr({ text }: { text: string }) {
+  const [feedback, setFeedback] = useState('')
+  async function copy() {
+    try { await navigator.clipboard.writeText(text); setFeedback('Copied') }
+    catch { setFeedback('Select the text to copy it manually.') }
   }
-
-  function closeConfirm() {
-    if (busyId) return
-    setConfirm(null)
-    setConfirmConsent(false)
-    setFaceConfirm(false)
-  }
-
-  async function runConfirm() {
-    if (!confirm || busyId) return
-    const { job, action } = confirm
-    if (action === 'reprocess' && !confirmConsent) return
-    if ((action === 'reprocess' || action === 'retry') && job.task === 'face.analysis' && !faceConfirm) return
-    setBusyId(job.id)
-    setFeedback(null)
-    try {
-      if (action === 'retry') {
-        await api.retry(job.id, job.task === 'face.analysis' ? true : undefined)
-        setFeedback({ text: 'Job queued for retry.' })
-      } else if (action === 'cancel') {
-        await api.cancelJob(job.id)
-        setFeedback({ text: 'Queued job cancelled. It will not be processed.' })
-      } else if (action === 'reprocess') {
-        await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined })
-        setFeedback({ text: reprocessedFeedback(job) })
-      } else {
-        await api.deleteResult(job.id)
-        setFeedback({ text: 'AI result deleted. The image itself was kept.' })
-      }
-      setConfirm(null)
-      setConfirmConsent(false)
-      setFaceConfirm(false)
-      reload()
-    } catch {
-      setFeedback({ text: 'That action could not be completed. Refresh to check the current status before trying again.', error: true })
-    } finally { setBusyId(null) }
-  }
-
-  return <div className="storage-stack" aria-labelledby="file-ai-tasks-title">
-    <div className="storage-row">
-      <div className="storage-min">
-        <h4 id="file-ai-tasks-title" className="font-semibold">Image tasks</h4>
-        <p className="storage-meta">Status for all six tasks on this image. Results are not included in this view.</p>
-      </div>
-      <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh tasks</Button>
-    </div>
-    <StorageNotice feedback={feedback} />
-    {loading && !tasks && <LoadingRegion label="Loading image tasks…" className="divide-y divide-line border-y border-line">
-      {Array.from({ length: 6 }, (_, i) => <div key={i} className="space-y-2 py-3"><Bone w={155} h={21} /><Bone w="60%" h={16} /></div>)}
-    </LoadingRegion>}
-    {failed && <StorageNotice feedback={{ text: tasks ? 'Could not refresh image tasks. Showing the last known statuses.' : 'Could not load image tasks for this image.', error: true }} />}
-    {tasks && <ul className="divide-y divide-line border-y border-line" aria-busy={loading}>
-      {tasks.map((entry) => <li key={entry.task} className="space-y-2 py-3 [overflow-wrap:anywhere]">
-        <p className="font-semibold">
-          {entry.task === 'face.analysis' ? <><ScanFace size={15} aria-hidden="true" className="mr-1 inline" />{taskNames[entry.task]}</> : taskNames[entry.task]}
-          {' · '}<span className="font-normal">{jobStatusLabels[entry.status]}</span>
-        </p>
-        {entry.jobs.length ? <ul className="space-y-2">
-          {entry.jobs.map((job) => <li key={job.id} className="storage-stack">
-            <p className="storage-meta">{jobModelText(job)} · Attempts: {job.attempt} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></p>
-            {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
-            {job.status === 'cancelled' && <p className="storage-meta">No further processing is scheduled.</p>}
-            {job.status === 'deleted' && <p className="storage-meta">AI result deleted; image kept.</p>}
-            <JobRowButtons job={job} disabled={loading} busy={busyId === job.id} onAction={openConfirm} />
-          </li>)}
-        </ul> : <p className="storage-meta">Not started for this image.</p>}
-      </li>)}
-    </ul>}
-    {confirm && <div className="storage-inset storage-stack" role="group" aria-label={`${jobActionLabels[confirm.action]} confirmation`}>
-      <p className="font-semibold">{jobActionLabels[confirm.action]} {taskNames[confirm.job.task]}?</p>
-      <p className="storage-meta">
-        {confirm.action === 'cancel' ? 'A queued job will be cancelled and will not run.'
-          : confirm.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.'
-          : reprocessDescription(confirm.job)}
-      </p>
-      <p className="storage-meta">{describeJob(confirm.job)}</p>
-      {confirm.action === 'reprocess' && <label className="storage-check items-start">
-        <input type="checkbox" checked={confirmConsent} disabled={Boolean(busyId)} onChange={(event) => setConfirmConsent(event.target.checked)} />
-        <span>I explicitly want to reprocess this job. Its previous result will be replaced when the new run completes.</span>
-      </label>}
-      {(confirm.action === 'reprocess' || confirm.action === 'retry') && confirm.job.task === 'face.analysis' && <label className="storage-check items-start">
-        <input type="checkbox" checked={faceConfirm} disabled={Boolean(busyId) || (confirm.action === 'reprocess' && !confirmConsent)} onChange={(event) => setFaceConfirm(event.target.checked)} />
-        <span>{confirm.action === 'retry' ? 'I allow face analysis on this private image preview again.' : 'I consent to face analysis for this reprocessing.'} {faceDisclosure}</span>
-      </label>}
-      <div className="storage-actions storage-actions--end">
-        <Button type="button" variant="outline" disabled={Boolean(busyId)} onClick={closeConfirm}>Cancel</Button>
-        <Button type="button" variant={confirm.action === 'deleteResult' ? 'danger' : 'default'}
-          disabled={Boolean(busyId) || (confirm.action === 'reprocess' && !confirmConsent) || ((confirm.action === 'reprocess' || confirm.action === 'retry') && confirm.job.task === 'face.analysis' && !faceConfirm)}
-          onClick={() => void runConfirm()}>{busyId ? 'Working…' : jobActionLabels[confirm.action]}</Button>
-      </div>
-    </div>}
+  if (!text) return <p>No text detected.</p>
+  return <div className="rounded-lg bg-inset p-3">
+    <button className="float-right ml-2 p-1" type="button" aria-label="Copy recognized text" title="Copy text" onClick={copy}><Copy size={16} /></button>
+    <p dir="auto" className="whitespace-pre-wrap select-text">{text}</p>
+    {feedback && <p className="mt-1 text-xs text-dim" role="status">{feedback}</p>}
   </div>
 }
 
-function JobRowButtons({ job, disabled, busy, onAction }: {
-  job: ImageJob
-  disabled: boolean
-  busy: boolean
-  onAction: (job: ImageJob, action: JobActionKey) => void
-}) {
-  const actions = jobActions(job.status as JobStatus)
-  if (!actions.length) return null
-  return <div className="storage-actions">
-    {actions.map((action) => <Button key={action} type="button" size="sm" variant={action === 'deleteResult' ? 'danger' : 'outline'}
-      aria-label={`${jobActionLabels[action]}: ${taskNames[job.task as Task]}`}
-      disabled={disabled || busy} onClick={() => onAction(job, action)}>{busy ? 'Working…' : jobActionLabels[action]}</Button>)}
+function Result({ output, onBoxes }: { output: Output; onBoxes?: ImageTaskProps['onBoxes'] }) {
+  const [showing, show] = useState(false)
+  useEffect(() => {
+    if (!showing || !onBoxes || !('objects' in output)) return
+    onBoxes(output.objects)
+    return () => onBoxes([])
+  }, [showing, output, onBoxes])
+  if ('text' in output) return <Ocr text={output.text} />
+  if ('caption' in output) return <p dir="auto" className="select-text">{output.caption}</p>
+  if ('dimensions' in output) return <p>{output.dimensions} dimensions · Image embedding generated</p>
+  if ('faceCount' in output) return <p>{output.faceCount === 0 ? 'No faces detected' : `${output.faceCount} ${output.faceCount === 1 ? 'face' : 'faces'} detected`}</p>
+  if ('labels' in output) return <ul className="flex flex-wrap gap-1.5">
+    {output.labels.map(root => <li key={root.label} className="rounded-md bg-selected px-2 py-1 text-accent">
+      <span className="font-medium">{root.label}</span> {percent(root.score)}
+      {root.children?.map(child => <div key={child.label} className="text-xs">› {child.label} {percent(child.score)}</div>)}
+    </li>)}
+  </ul>
+  if (!output.objects.length) return <p>No objects detected.</p>
+  return <><ul>{output.objects.map((object, index) => <li key={index}>{object.label} · {percent(object.score)}</li>)}</ul>
+    {onBoxes && <button type="button" className="text-accent underline" aria-pressed={showing} onClick={() => show(!showing)}>{showing ? 'Hide boxes' : 'Show on image'}</button>}
+  </>
+}
+
+export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
+  const [expanded, setExpanded] = useState<Partial<Record<Task, boolean>>>({})
+  const [rows, setRows] = useState<Row[]>([])
+  const [revision, refresh] = useState(0)
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    setStatus('loading')
+    void apiFetch<{ tasks: Row[] }>(`/system/ai/files/${encodeURIComponent(fileId)}/results`, { signal, cache: 'no-store' })
+      .then(data => {
+        if (signal.aborted) return
+        setRows([...data.tasks].sort((a,b) => order.indexOf(a.task) - order.indexOf(b.task)))
+        setStatus('ready')
+      }).catch(() => { if (!signal.aborted) setStatus('failed') })
+    return () => controller.abort()
+  }, [fileId, revision])
+  return <div className="text-[13px] [overflow-wrap:anywhere]">
+    <div className="flex items-center justify-between py-2 text-xs text-dim">
+      <span role="status">{status === 'loading' ? 'Loading results…' : status === 'failed' ? 'Could not load results.' : `${rows.filter(r => r.status === 'completed').length} of ${rows.length} tasks completed`}</span>
+      <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" disabled={status === 'loading'} onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></button>
+    </div>
+    {status === 'ready' && rows.map(({ task, status: state, jobs }) => {
+      const Icon = icons[task]
+      const open = expanded[task] ?? (state === 'completed' && (task === 'image.classification' || task === 'image.ocr'))
+      return <section key={task} className="border-t border-line">
+        <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left"
+          onClick={() => setExpanded(previous => ({ ...previous, [task]: !open }))}>
+          <Icon size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">{taskNames[task]}</span>
+          {state === 'completed' ? <Check aria-label="Completed" size={15} className="text-accent"/> : <span className="text-xs text-dim">{jobStatusLabels[state]}</span>}
+          <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
+        </button>
+        {open && !jobs.length && <p className="pb-3 pl-6 text-dim">No results yet.</p>}
+        {open && jobs.map(job => <div key={job.id} className="space-y-2 pb-3 pl-6">
+          {job.output ? <Result output={job.output} onBoxes={onBoxes}/> : <p>{job.status === 'failed' ? workerErrorText(job.errorCode) : job.status === 'completed' ? 'Result unavailable.' : jobStatusLabels[job.status]}</p>}
+          <details className="text-xs text-dim"><summary className="cursor-pointer">{jobModelText(job)} · {jobStatusLabels[job.status]}</summary>
+            <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}{task === 'image.classification' && ` · Taxonomy v${job.taxonomyVersion}`}</p>
+          </details>
+        </div>)}
+      </section>
+    })}
   </div>
 }

@@ -1,0 +1,7 @@
+# CPU-only PP-OCRv6 Small + RTMDet-S runtime for nine_drive_worker.detection.
+# Pinned for CPython 3.12 (temp uv venv); ONNX Runtime CPU only, no ML framework.
+onnxruntime==1.32.0
+numpy==2.5.5
+pillow==13.0.0
+opencv-python-headless==5.1.0.95
+pyclipper==1.4.0

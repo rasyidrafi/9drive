@@ -199,3 +199,9 @@ test('apiFetch retains the HTTP status of a missing optional endpoint', async (t
   t.mock.method(globalThis, 'fetch', () => Response.json({ message: 'Not found' }, { status: 404 }))
   await assert.rejects(apiFetch('/optional'), { message: 'Not found', status: 404 })
 })
+
+test('apiFetch resolves 204 mutation responses without parsing an empty JSON body', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => new Response(null, { status: 204 }))
+  assert.equal(await apiFetch('/system/ai/builtins', { method: 'PATCH', body: JSON.stringify({ enabled: true }) }), undefined)
+  assert.equal(fetch.mock.callCount(), 1)
+})

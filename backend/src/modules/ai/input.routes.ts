@@ -59,7 +59,7 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash
   if (!snapshot) return false
   const { job, file, worker: current } = snapshot
   if (!current) return false
-  if (job.status !== 'leased') return false
+  if (job.status !== 'leased' || (worker.managedKey === 'cloud' && job.automaticRevoked)) return false
   if (job.workerId !== worker.id || current.id !== worker.id) return false
   if (job.userId !== worker.userId || current.userId !== worker.userId) return false
   if (current.status !== 'active' || current.user.status !== 'active' || current.user.role !== 'admin') return false
@@ -98,6 +98,35 @@ function denyNotFound(res: Response): void {
   res.status(404).json({ code: 'AI_INPUT_NOT_FOUND', message: 'Input not found.' })
 }
 
+export async function leasedPreview(worker: AiWorker, id: string, leaseHash: string, signal: AbortSignal) {
+  const before = await loadLease(id)
+  if (!leaseIsLive(before, worker, leaseHash, new Date())) return null
+  if (signal.aborted) return
+  const { file, job } = before
+  const { edge } = inputRendition(job.task)
+
+  const rendered = await createStillPreview(file, edge, signal).then(
+    preview => ({ ok: true, preview } as const),
+    error => ({ ok: false, error } as const),
+  )
+  if (signal.aborted) return
+
+  const after = await loadLease(id)
+  if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after.file)
+      || job.id !== after.job.id || job.attempt !== after.job.attempt || job.task !== after.job.task
+      || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision
+      || job.executionModelId !== after.job.executionModelId || job.executionModelRevision !== after.job.executionModelRevision) {
+    return null
+  }
+  if (signal.aborted) return
+  if (!rendered.ok) throw rendered.error
+  const { preview } = rendered
+  if (preview.length > MAX_PREVIEW_BYTES || !isWebP(preview)) {
+    throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+  }
+  return preview
+}
+
 async function handler(req: Request, res: Response, next: NextFunction): Promise<void> {
   const controller = new AbortController()
   const onClose = () => controller.abort()
@@ -110,32 +139,8 @@ async function handler(req: Request, res: Response, next: NextFunction): Promise
     const worker = req.aiWorker
     const leaseHash = tokenHash(leaseToken)
 
-    const before = await loadLease(parsed.data)
-    if (!leaseIsLive(before, worker, leaseHash, new Date())) return denyNotFound(res)
-    if (controller.signal.aborted || res.destroyed) return
-    const { file, job } = before
-    const { edge } = inputRendition(job.task)
-
-    const rendered = await createStillPreview(file, edge, controller.signal).then(
-      preview => ({ ok: true, preview } as const),
-      error => ({ ok: false, error } as const),
-    )
-    if (controller.signal.aborted || res.destroyed) return
-
-    const after = await loadLease(parsed.data)
-    if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after.file)
-        || job.id !== after.job.id || job.attempt !== after.job.attempt || job.task !== after.job.task
-        || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision
-        || job.executionModelId !== after.job.executionModelId || job.executionModelRevision !== after.job.executionModelRevision) {
-      return denyNotFound(res)
-    }
-    if (controller.signal.aborted || res.destroyed) return
-    if (!rendered.ok) throw rendered.error
-    const { preview } = rendered
-    if (preview.length > MAX_PREVIEW_BYTES || !isWebP(preview)) {
-      throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
-    }
-
+    const preview = await leasedPreview(worker, parsed.data, leaseHash, controller.signal)
+    if (!preview) return denyNotFound(res)
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')
     res.set('Vary', 'Authorization, X-Lease-Token')

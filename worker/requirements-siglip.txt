@@ -1,0 +1,6 @@
+# CPU-only SigLIP 2 Base patch16-224 runtime for nine_drive_worker.siglip.
+# Pin resolved for CPython 3.12 (uv temp venv); no torch.
+onnxruntime==1.32.0
+pillow==13.0.0
+numpy==2.5.5
+tokenizers==0.22.2

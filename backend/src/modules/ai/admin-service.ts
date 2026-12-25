@@ -3,7 +3,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { notifyQueue } from './queue.js'
 import { enrollmentGrantsSchema } from './enrollment.js'
-import { isModelAgnostic, matchesGrant, queueProfile, tasks, type Grant, type modelAgnosticTasks } from './tasks.js'
+import { isModelAgnostic, matchesGrant, queueProfile, resultSchema, tasks, type Grant, type modelAgnosticTasks } from './tasks.js'
 import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
@@ -12,7 +12,7 @@ const BACKFILL_SIZE = 100
 const ENROLLMENT_MS = 15 * 60_000
 
 const workerSelect = {
-  id: true, name: true, status: true, grants: true,
+  id: true, name: true, status: true, grants: true, managedKey: true,
   lastSeenAt: true, createdAt: true, maxConcurrency: true, enrollmentExpiresAt: true,
 } satisfies Prisma.AiWorkerSelect
 
@@ -33,7 +33,8 @@ type WorkerStatus = 'active' | 'paused' | 'revoked'
 type JobRow = Prisma.AiJobGetPayload<{ select: typeof jobSelect }>
 
 function publicWorker(worker: Prisma.AiWorkerGetPayload<{ select: typeof workerSelect }>) {
-  return { ...worker, grants: enrollmentGrantsSchema.parse(worker.grants) }
+  const { managedKey: _managed, ...rest } = worker
+  return { ...rest, grants: enrollmentGrantsSchema.parse(worker.grants) }
 }
 
 function publicJob(job: JobRow) {
@@ -96,8 +97,8 @@ async function lockWorker(tx: Prisma.TransactionClient, userId: string, id: stri
   return ownedWorker(tx, userId, rows[0].id)
 }
 
-export async function listWorkers(userId: string) {
-  const rows = await prisma.aiWorker.findMany({ where: { userId }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+export async function listWorkers(userId: string, externalOnly = false) {
+  const rows = await prisma.aiWorker.findMany({ where: { userId, ...(externalOnly ? { managedKey: null } : {}) }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
   return rows.map(publicWorker)
 }
 
@@ -113,9 +114,10 @@ export async function createWorker(userId: string, input: { name: string; maxCon
   return { worker: publicWorker(worker), enrollmentToken }
 }
 
-export async function setWorkerStatus(userId: string, id: string, status: WorkerStatus) {
+export async function setWorkerStatus(userId: string, id: string, status: WorkerStatus, managed = false) {
   const { worker, released } = await writeTransaction(async (tx) => {
     const before = await lockWorker(tx, userId, id)
+    if (Boolean(before.managedKey) !== managed || before.managedKey === 'cloud') throw workerNotFound()
     if (before.status === status) return { worker: before, released: 0 }
     if (before.status === 'revoked' || (before.status === 'pending' && status !== 'revoked')) {
       throw new HttpError(409, 'AI_WORKER_STATUS_CONFLICT', 'Worker cannot change to that status.')
@@ -248,19 +250,41 @@ export async function getJob(userId: string, id: string) {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
-export function listFileTasks(userId: string, fileId: string) {
+// Never serialize raw model output: allowlist display fields, especially for biometric data.
+function displayResult(task: string, value: unknown) {
+  const parsed = resultSchema.safeParse(value)
+  if (!parsed.success || parsed.data.task !== task) return null
+  const result = JSON.parse(parsed.data.json)
+  switch (task) {
+    case 'image.classification': return { labels: result.labels }
+    case 'image.caption': return { caption: result.caption }
+    case 'image.ocr': return { text: result.text }
+    case 'image.object_detection': return { objects: result.objects }
+    case 'image.embedding': return { dimensions: result.vector.length }
+    case 'face.analysis': return { faceCount: result.faces.length }
+    default: return null
+  }
+}
+
+export function listFileTasks(userId: string, fileId: string, includeResults = false) {
   return prisma.$transaction(async (tx) => {
     const file = await tx.file.findFirst({
       where: { id: fileId, userId, status: 'active', mimeType: { startsWith: 'image/' } }, select: { id: true },
     })
     if (!file) throw new HttpError(404, 'FILE_NOT_FOUND', 'Image not found.')
 
-    // Per-image monitoring needs only metadata. Do not select any result JSON.
+    // Keep the status endpoint metadata-only. Only the dedicated results view reads output.
     const rows = await tx.aiJob.findMany({
       where: { ...ownedJobs(userId), fileId: file.id }, select: jobSelect, orderBy: newestJobFirst,
     })
+    const results = includeResults ? await tx.aiJob.findMany({
+      where: { ...ownedJobs(userId), fileId: file.id, status: 'completed' },
+      select: { id: true, task: true, result: true },
+    }) : []
+    const outputs = new Map(results.map(row => [row.id, displayResult(row.task, row.result)]))
     return { tasks: tasks.map(task => {
-      const jobs = rows.filter(job => job.task === task).map(publicJob)
+      const jobs = rows.filter(job => job.task === task).map(job => includeResults
+        ? { ...publicJob(job), output: outputs.get(job.id) ?? null } : publicJob(job))
       return { task, status: jobs[0]?.status ?? 'not_started', jobs }
     }) }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })

@@ -227,7 +227,7 @@ export function taskIsAvailable(task: Task, workers: readonly ImageWorker[] | nu
 /** Exact-model tasks only: a preset just fills the existing modelId/modelRevision draft fields —
  *  the server still stores and matches plain strings, so Custom remains fully equivalent. */
 export type ExactModelTask = 'image.embedding' | 'face.analysis'
-export type ModelPreset = { value: string; label: string; modelId: string; modelRevision: string; meta: string; note?: string; warn?: string }
+export type ModelPreset = { builtin?: boolean; value: string; label: string; modelId: string; modelRevision: string; meta: string; note?: string; warn?: string }
 export const CUSTOM_MODEL_PRESET = '__custom'
 
 // First entry per task is this repo's proven CPU example (worker/examples/real_models/grants.json).
@@ -265,12 +265,270 @@ export function presetSelectValue(task: ExactModelTask, modelId: string, modelRe
     ?? (modelId.trim() || modelRevision.trim() ? CUSTOM_MODEL_PRESET : '')
 }
 
+export type RunChoice = { task: Task; badge: string; target?: Target; detail?: string }
+
+/** Manual jobs use the saved vector space, never an arbitrary connected worker's first grant. */
+export function runChoices(workers: readonly ImageWorker[], policy: AiPolicy | null, builtins: Builtins, now = Date.now()): RunChoice[] {
+  const connected = workers.filter(w => w.status === 'active' && w.lastSeenAt && Date.parse(w.lastSeenAt) > now - 120_000)
+  return taskOrder.map((task): RunChoice => {
+    const cloud = task === 'image.classification' && builtins.cloud
+    if (cloud) {
+      const name = cloud.modelName || findCloudModel(builtins.cloudModels, cloud.provider, cloud.modelId)?.modelName || cloud.modelId
+      return { task, target: { grant: { task: 'image.classification' } }, badge: `1 Worker Available (${name})`,
+        detail: `Scheduled cloud processing: previews will be sent to ${cloud.baseUrl || cloudProviderLabel(cloud.provider)} at the next scheduled run.` }
+    }
+    const any = isModelAgnosticTask(task)
+    const saved = policy?.tasks.find(row => row.task === task)
+    const id = saved?.modelId, revision = saved?.modelRevision
+    const matches = connected.flatMap(worker => {
+      const local = builtins.local.find(w => w.workerId === worker.id)
+      if (local && (!local.enabled || !local.online)) return []
+      const grant = worker.grants.find(g => g.task === task && (any || (id && revision && g.modelId === id && g.modelRevision === revision)))
+      return grant ? [{ worker, grant, local }] : []
+    })
+    const count = matches.length
+    const first = matches[0]
+    const name = any ? first?.local?.modelName || first?.grant.modelId || first?.worker.name
+      : policyPresets(task, builtins.local).find(p => p.modelId === id && p.modelRevision === revision)?.label || id
+    const badge = any ? `${count} Worker${count === 1 ? '' : 's'} Available${count === 1 ? ` (${name})` : ''}`
+      : `${count} Worker${count === 1 ? '' : 's'} Match${name ? ` (${name})` : ''}`
+    if (!first) return { task, badge }
+    return { task, badge, target: any ? { grant: { task } } : { workerId: first.worker.id, grant: first.grant },
+      detail: any ? undefined : `${id} · ${revision}` }
+  })
+}
+
 export function jobPath(id: string, action: string): string {
   return `${root}/jobs/${encodeURIComponent(id)}/${action}`
 }
 
 export function fileTasksPath(fileId: string): string {
   return `${root}/files/${encodeURIComponent(fileId)}/tasks`
+}
+
+export type BuiltinWorker = {
+  task: string
+  modelId: string
+  modelRevision: string
+  modelName: string
+  enabled: boolean
+  online: boolean
+  workerId: string
+}
+
+/** A live grant takes precedence over a catalogue entry with the same vector space. */
+export function policyPresets(task: ExactModelTask, local: readonly BuiltinWorker[] = []): readonly ModelPreset[] {
+  const active = local.find(worker => worker.enabled && worker.task === task)
+  if (!active) return modelPresets[task]
+  const { modelId, modelRevision, modelName } = active
+  return [{ value: `local:${active.workerId}`, label: modelName, modelId, modelRevision, builtin: true,
+    meta: 'Model ID and revision are set by the built-in worker.' },
+    ...modelPresets[task].filter(p => p.modelId !== modelId || p.modelRevision !== modelRevision)]
+}
+
+export function registeredForTask(task: Task, workers: readonly ImageWorker[]) {
+  return workers.filter(w => (w.status === 'active' || w.status === 'paused') && w.grants.some(g => g.task === task))
+}
+
+export type CloudModel = {
+  provider: string
+  modelId: string
+  modelName: string
+  fields: string[]
+  notice?: string
+}
+
+export type CloudConfig = {
+  provider: string
+  modelId: string
+  modelName?: string
+  baseUrl?: string
+  accountId?: string
+  cron: string
+  lastRun?: string | null
+  error?: string | null
+}
+
+export type Builtins = {
+  local: BuiltinWorker[]
+  cloudModels: CloudModel[]
+  cloud: CloudConfig | null
+}
+
+export type CloudConfigInput = {
+  provider: string
+  modelId: string
+  apiKey: string
+  accountId?: string
+  modelName?: string
+  baseUrl?: string
+  cron: string
+}
+
+export const cloudCronPresets = [
+  { value: '0 2 * * *', label: 'Daily at 02:00' },
+  { value: '0 * * * *', label: 'Every hour' },
+  { value: '0 */6 * * *', label: 'Every 6 hours' },
+  { value: '0 2 * * 0', label: 'Sundays at 02:00' },
+] as const
+
+export const defaultCloudCron = '0 2 * * *'
+
+const cloudProviderAliases: Record<string, string> = {
+  google: 'google', googlegemini: 'google', gemini: 'google', decisionsapi: 'google',
+  cloudflare: 'cloudflare', cloudflareworkersai: 'cloudflare', workersai: 'cloudflare',
+  liquid: 'liquid', liquidai: 'liquid',
+  typesafe: 'typesafe', typesafeai: 'typesafe',
+  nace: 'nace',
+  custom: 'custom', customendpoint: 'custom',
+}
+
+function normalizedProvider(provider: string) {
+  return provider.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+export function cloudProviderKey(provider: string): string {
+  const normalized = normalizedProvider(provider)
+  return cloudProviderAliases[normalized] ?? normalized
+}
+
+export function cloudProviderLabel(provider: string): string {
+  switch (cloudProviderKey(provider)) {
+    case 'google': return 'Google'
+    case 'cloudflare': return 'Cloudflare'
+    case 'liquid': return 'Liquid'
+    case 'typesafe': return 'TypeSafe'
+    case 'nace': return 'Nace'
+    case 'custom': return 'Custom'
+    default: return provider.trim() || 'Provider'
+  }
+}
+
+const cloudProviderDescriptions: Record<string, string> = {
+  google: 'Decisions API · Image blocks with MIME type and base64 data.',
+  cloudflare: 'Workers AI · Enter your Cloudflare account ID and an API token with Workers AI access.',
+  liquid: 'System One · Image data URLs in images[].',
+  typesafe: 'System One · The adapter includes the experimental image header automatically.',
+  nace: 'System One · Nace retired Drex Max v1.1 and now serves those requests with v2.',
+  custom: 'System One · POST /v1/systemone with Bearer auth, state, questions and images[] as data URLs.',
+}
+
+export function cloudProviderDescription(provider: string): string {
+  return cloudProviderDescriptions[cloudProviderKey(provider)] ?? 'Scheduled classification in the cloud.'
+}
+
+export function isRetiredCloudModel(model: Pick<CloudModel, 'modelName' | 'notice'> | null | undefined): boolean {
+  return Boolean(model && (/retired/i.test(model.modelName) || /retired/i.test(model.notice ?? '')))
+}
+
+export function cloudModelNotice(model: CloudModel): string | undefined {
+  if (model.notice) return model.notice
+  if (/retired/i.test(model.modelName)) return 'This model is retired. Select a current model to continue.'
+  return undefined
+}
+
+export function cloudModelKey(model: Pick<CloudModel, 'provider' | 'modelId'>): string {
+  return `${cloudProviderKey(model.provider)}:${model.modelId}`
+}
+
+export function findCloudModel(models: readonly CloudModel[], provider: string, modelId: string): CloudModel | undefined {
+  return models.find(model => model.provider === provider && model.modelId === modelId)
+    ?? models.find(model => cloudProviderKey(model.provider) === cloudProviderKey(provider) && model.modelId === modelId)
+}
+
+/** Required extra inputs from the server, with provider safety requirements filled in. */
+export function cloudModelFields(model: Pick<CloudModel, 'provider' | 'fields'> | null | undefined): string[] {
+  if (!model) return []
+  const fields = Array.isArray(model.fields) ? [...new Set(model.fields.filter((field): field is string => typeof field === 'string' && field !== ''))] : []
+  const key = cloudProviderKey(model.provider)
+  if (key === 'cloudflare' && !fields.includes('accountId')) fields.push('accountId')
+  if (key === 'custom') {
+    for (const field of ['baseUrl', 'modelId', 'modelName']) if (!fields.includes(field)) fields.push(field)
+  }
+  return fields
+}
+
+export function cloudFieldKey(field: string, provider: string): string {
+  return cloudProviderKey(provider) === 'cloudflare' && field === 'accountId' ? 'Cloudflare Account ID' : field
+}
+
+export function cloudFieldLabel(field: string, provider: string): string {
+  if (field === 'accountId') return cloudProviderKey(provider) === 'cloudflare' ? 'Cloudflare Account ID' : 'Account ID'
+  switch (field) {
+    case 'baseUrl': return 'Base URL'
+    case 'modelId': return 'Model ID'
+    case 'modelName': return 'Model name'
+    default: return field.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/^./, char => char.toUpperCase())
+  }
+}
+
+export function cloudCredentialLabel(provider: string): string {
+  return cloudProviderKey(provider) === 'cloudflare' ? 'API token' : 'API key'
+}
+
+export type CloudDraftValues = {
+  apiKey: string
+  cron: string
+  fields: Record<string, string>
+}
+
+const cloudModelIdPattern = /^[A-Za-z0-9@][A-Za-z0-9@._:/-]{0,159}$/
+const cloudAccountIdPattern = /^[A-Za-z0-9_-]{1,128}$/
+const cloudControlChars = /[\u0000-\u001f\u007f]/
+const cloudCredentialChars = /[\u0000-\u0020\u007f]/
+
+function validCloudBaseUrl(value: string): boolean {
+  let url: URL
+  try { url = new URL(value) } catch { return false }
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.search || url.hash) return false
+  const host = url.hostname.toLowerCase().replace(/^\.+|\.+$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]') return false
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) return false
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return false
+  return true
+}
+
+/** Validate the cloud form and build the PUT /builtins/cloud payload. Stored keys are never included or reused. */
+export function buildCloudConfig(model: CloudModel | null | undefined, values: CloudDraftValues): CloudConfigInput | string {
+  if (!model) return 'Choose a cloud decision model.'
+  if (isRetiredCloudModel(model)) return 'This model is retired. Select another model to continue.'
+  const credential = cloudCredentialLabel(model.provider)
+  const apiKey = values.apiKey.trim()
+  if (!apiKey) return `Enter ${credential === 'API token' ? 'an API token' : 'an API key'}.`
+  if (apiKey.length > 4096 || cloudCredentialChars.test(apiKey)) return `${credential} contains invalid characters.`
+  const cron = values.cron.trim()
+  if (!cron || !cloudCronPresets.some(preset => preset.value === cron)) return 'Choose a local UTC schedule.'
+  const required = cloudModelFields(model)
+  const inputs: Record<string, string> = {}
+  for (const field of required) {
+    if (field === 'apiKey' || field === 'provider' || field === 'cron') continue
+    const value = (values.fields[field] ?? '').trim()
+    if (!value) return `${cloudFieldLabel(field, model.provider)} is required.`
+    if (field === 'baseUrl' && !validCloudBaseUrl(value)) return 'Enter a public HTTPS Base URL without credentials, query, or fragment.'
+    if (field === 'accountId' && !cloudAccountIdPattern.test(value)) return 'Account ID can use letters, numbers, underscores, and hyphens.'
+    if (field === 'modelName' && (value.length > 120 || cloudControlChars.test(value))) return 'Model name is invalid.'
+    inputs[field] = value
+  }
+  const modelId = required.includes('modelId') ? inputs.modelId : model.modelId
+  if (!modelId?.trim()) return 'Model ID is required.'
+  if (!cloudModelIdPattern.test(modelId.trim())) return 'Model ID contains invalid characters.'
+  const payload: CloudConfigInput = {
+    provider: model.provider,
+    modelId: modelId.trim(),
+    apiKey,
+    cron,
+  }
+  if (required.includes('accountId')) payload.accountId = inputs.accountId
+  if (required.includes('modelName')) payload.modelName = inputs.modelName
+  if (required.includes('baseUrl')) payload.baseUrl = inputs.baseUrl
+  return payload
+}
+
+function builtinPatchBody(taskOrInput: string | undefined | { task?: string; enabled: boolean }, enabledArg?: boolean) {
+  if (typeof taskOrInput === 'object' && taskOrInput !== null) {
+    return JSON.stringify(taskOrInput.task === undefined ? { enabled: taskOrInput.enabled } : { task: taskOrInput.task, enabled: taskOrInput.enabled })
+  }
+  return JSON.stringify(taskOrInput === undefined || taskOrInput === null ? { enabled: Boolean(enabledArg) } : { task: taskOrInput, enabled: Boolean(enabledArg) })
 }
 
 const consentBody = (consent: { consent: true; faceConsent?: true }) => JSON.stringify(consent)
@@ -283,8 +541,22 @@ function targetBody(target: Target) {
 }
 
 export function createMachineLearningApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
+  const setBuiltin = (taskOrInput: string | undefined | { task?: string; enabled: boolean }, enabledArg?: boolean) =>
+    fetchJson<void>(`${root}/builtins`, { method: 'PATCH', body: builtinPatchBody(taskOrInput, enabledArg) })
+  const saveCloud = (input: CloudConfigInput) => fetchJson<void>(`${root}/builtins/cloud`, {
+    method: 'PUT', body: JSON.stringify(input),
+  })
+  const deleteCloud = () => fetchJson<void>(`${root}/builtins/cloud`, { method: 'DELETE' })
   return {
-    workers: (signal: AbortSignal) => fetchJson<{ workers: ImageWorker[] }>(`${root}/workers`, { signal, cache: 'no-store' }),
+    workers: (signal: AbortSignal, external = false) => fetchJson<{ workers: ImageWorker[] }>(`${root}/workers${external ? '?external=true' : ''}`, { signal, cache: 'no-store' }),
+    externalWorkers: (signal: AbortSignal) => fetchJson<{ workers: ImageWorker[] }>(`${root}/workers?external=true`, { signal, cache: 'no-store' }),
+    builtins: (signal: AbortSignal) => fetchJson<Builtins>(`${root}/builtins`, { signal, cache: 'no-store' }),
+    setBuiltin,
+    updateBuiltin: setBuiltin,
+    toggleBuiltin: setBuiltin,
+    saveCloud,
+    setCloud: saveCloud,
+    deleteCloud,
     register: (config: WorkerConfig, signal: AbortSignal) => fetchJson<{ worker: ImageWorker; enrollmentToken: string }>(`${root}/workers`, {
       method: 'POST', cache: 'no-store', body: JSON.stringify(config), signal,
     }),

@@ -96,7 +96,10 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
 }
 
 export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
-  return (await request(path, options)).json() as Promise<T>
+  const response = await request(path, options)
+  // Mutation endpoints such as built-in worker updates answer with 204 and no JSON body.
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
 }
 
 export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {

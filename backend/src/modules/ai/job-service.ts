@@ -129,10 +129,17 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
     })
     if (active >= worker.maxConcurrency || signal.aborted) return null
 
+    // With explicit cloud consent the scheduled worker exclusively owns classification.
+    const route = worker.managedKey === 'cloud' ? Prisma.empty : Prisma.sql`
+      AND (j.task <> 'image.classification' OR NOT EXISTS (
+        SELECT 1 FROM ai_workers c WHERE c.user_id = j.user_id AND c.managed_key = 'cloud'
+          AND c.status = 'active' AND c.cloud_config IS NOT NULL
+      ))`
     const [candidate] = await tx.$queryRaw<(IdRow & { task: string; modelId: string; modelRevision: string })[]>(Prisma.sql`
       SELECT j.id, j.task, j.model_id AS modelId, j.model_revision AS modelRevision FROM ai_jobs j
       STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
       WHERE ${claimableProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
+        ${route}
         AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
         AND f.status = 'active' AND f.mime_type LIKE 'image/%'
       ORDER BY j.priority, j.available_at, j.id LIMIT 1

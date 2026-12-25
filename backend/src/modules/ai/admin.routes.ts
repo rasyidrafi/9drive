@@ -1,3 +1,4 @@
+import { builtinRouter } from './builtins.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
@@ -44,8 +45,10 @@ aiAdminRouter.use(requireAuth, requireAdmin, (_req, res, next) => {
   next()
 })
 
+aiAdminRouter.use('/builtins', builtinRouter)
+
 aiAdminRouter.get('/workers', async (req: AuthRequest, res) => {
-  res.json({ workers: await listWorkers(req.user!.id) })
+  res.json({ workers: await listWorkers(req.user!.id, req.query.external === 'true') })
 })
 
 aiAdminRouter.post('/workers', async (req: AuthRequest, res) => {
@@ -76,6 +79,10 @@ aiAdminRouter.get('/jobs', async (req: AuthRequest, res) => {
 
 aiAdminRouter.get('/jobs/:id', async (req: AuthRequest, res) => {
   res.json({ job: await getJob(req.user!.id, parse(idSchema, req.params.id)) })
+})
+
+aiAdminRouter.get('/files/:fileId/results', async (req: AuthRequest, res) => {
+  res.json(await listFileTasks(req.user!.id, parse(idSchema, req.params.fileId), true))
 })
 
 aiAdminRouter.get('/files/:fileId/tasks', async (req: AuthRequest, res) => {

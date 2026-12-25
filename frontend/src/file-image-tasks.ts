@@ -3,6 +3,6 @@ export function isImageFile(_file: { mimeType?: string | null; kind?: string | n
   return false
 }
 
-export function FileImageTasks(_props: { fileId: string }) {
+export function FileImageTasks(_props: import('@/lib/detail-box').ImageTaskProps) {
   return null
 }
