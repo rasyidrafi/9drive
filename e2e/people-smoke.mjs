@@ -367,7 +367,7 @@ async function stageSetup() {
     b2: await fileByName(B, 'vector-b2.png'),
   }
 
-  // People grouping is opt-in and separate from Phase 2/3 consent.
+  // People grouping is opt-in and separate from inference and indexing consent.
   assert.equal((await pStatus(A)).enabled, false, 'people grouping must default to off for the primary owner')
   assert.equal((await pStatus(B)).enabled, false, 'people grouping must default to off for the second owner')
   console.log('OK: people grouping defaults to off for both fixture owners')
@@ -375,7 +375,7 @@ async function stageSetup() {
   await pPolicy(A, true, (await pStatus(A)).revision)
   const enabledA = await pStatus(A)
   assert.equal(enabledA.enabled, true, 'people grouping did not enable for the primary owner')
-  assert.equal(enabledA.indexing, true, 'status.indexing must reflect the enabled Phase 3 face policy')
+  assert.equal(enabledA.indexing, true, 'status.indexing must reflect the enabled face indexing policy')
   console.log('OK: primary owner enabled people grouping over the indexed faces')
 
   // Existing indexed faces become grouping observations. Whether automatic

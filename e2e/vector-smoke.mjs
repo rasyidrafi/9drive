@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 
-// Synthetic Phase 3 E2E (dimension 3, model "fixture", revisions v1/v2).
+// Synthetic vector index E2E (dimension 3, model "fixture", revisions v1/v2).
 // Stages: setup (Qdrant up) -> offline (Qdrant stopped) -> recover
 // (restarted, data kept) -> rebuilt (data volume emptied, restarted).
 // Cross-stage state is deterministic "vector-*.png" filenames only; job and

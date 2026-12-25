@@ -79,7 +79,7 @@ def _need(path: Path) -> Path:
 def _load_image(preview: bytes):
     """Decode a preview WebP exactly like the server sends it.
 
-    Core may send preview-384 (the Phase 2/E2E default) or preview-1536
+    Core may send preview-384 or preview-1536
     (newer high-detail rendition for OCR/face). Accept either via Pillow
     with a generous decompression cap; handlers downscale as needed. An
     animated WebP is rejected (no single still preview)."""

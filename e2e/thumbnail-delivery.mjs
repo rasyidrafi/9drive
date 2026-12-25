@@ -11,7 +11,7 @@ function assertWebp(bytes) {
   assert.equal(bytes.subarray(8, 12).toString(), 'WEBP')
 }
 
-export async function checkThumbnailPhase2({ page, origin, owner, other, file }) {
+export async function checkThumbnailDelivery({ page, origin, owner, other, file }) {
   const version = file.thumbnailVersion
   assert.equal(typeof version, 'string')
   assert.ok(version.length > 0)

@@ -114,7 +114,7 @@ SELECT COUNT(*) FROM ai_jobs WHERE status = 'queued'
 SQL
 )" = $'7\n1'
 echo 'OK: MySQL retained all six validated outputs including private vectors and exact OCR whitespace'
-worker_test phase2
+worker_test automation
 # No API response exposes private outputs. Verify persistence and denial by
 # joining the fixture uploads to their jobs, without printing values or IDs.
 verified=$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
@@ -145,11 +145,11 @@ SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
     AND j.execution_model_id = 'fixture/auto-5' AND j.execution_model_revision = 'auto-v5'
     AND j.result->>'$.caption' = 'Synthetic preview'
   ELSE FALSE END
-FROM ai_jobs j JOIN files f ON f.id = j.file_id WHERE f.name = 'phase2-automatic.png' ORDER BY j.task;
-SELECT 'denied-and-deleted', COUNT(*) = 1 AND SUM(f.name = 'phase2-selective.png' AND j.task = 'image.classification'
+FROM ai_jobs j JOIN files f ON f.id = j.file_id WHERE f.name = 'automation-all-tasks.png' ORDER BY j.task;
+SELECT 'denied-and-deleted', COUNT(*) = 1 AND SUM(f.name = 'automation-selective.png' AND j.task = 'image.classification'
   AND j.status = 'deleted' AND j.result IS NULL AND j.model_id = '' AND j.model_revision = '') = 1
 FROM ai_jobs j JOIN files f ON f.id = j.file_id
-WHERE f.name IN ('phase2-selective.png', 'phase2-no-consent.png', 'phase2-not-image.bin');
+WHERE f.name IN ('automation-selective.png', 'automation-no-consent.png', 'automation-not-image.bin');
 SQL
 )
 printf '%s\n' "$verified"
@@ -172,7 +172,7 @@ worker_test enroll | compose run --rm --no-deps -T --entrypoint sh classifier -e
   python -m nine_drive_worker run --once --plugin palette:classify
 '
 worker_test verify
-# Deliberately start Qdrant only AFTER the ordinary Phase 2 outage tests.
+# Deliberately start Qdrant only AFTER the upload automation outage tests.
 if [[ ${1:-} == vector* ]]; then
   compose up -d --no-deps qdrant
 fi

@@ -99,7 +99,7 @@ grants.push({ ...grants[1], modelId: 'fixture/multi-alt', modelRevision: 'v7' })
 const autoGrants = tasks.map((task, i) => ({ task, modelId: `fixture/auto-${i}`, modelRevision: `auto-v${i}` }))
 const originalWidth = 1800
 const originalHeight = 1200
-const marker = 'phase2-private-source-metadata'
+const marker = 'automation-private-source-metadata'
 
 function fixturePng() {
   const pngChunk = (type, bytes) => {
@@ -204,7 +204,7 @@ const synthetic = {
   'image.caption': { caption: 'Synthetic preview' },
 }
 
-async function phase2() {
+async function uploadAutomation() {
   const png = fixturePng()
   const worker = await onboard('Automatic image tasks', autoGrants)
   const token = worker.token
@@ -237,13 +237,13 @@ async function phase2() {
   assert.equal(defaultPolicy.videoFaceEnabled, false)
   await manage('/policy', { consent: false, faceConsent: false, tasks: defaultPolicy.tasks }, 400, undefined, 'PUT')
   await putPolicy(false, true, tasks)
-  const noConsent = await uploadFixture('phase2-no-consent.png', png)
+  const noConsent = await uploadFixture('automation-no-consent.png', png)
   await waitForQueued(noConsent, [])
   assert.equal(await claim(token), null)
 
   const classification = tasks[0]
   await putPolicy(true, false, [classification, 'face.analysis'])
-  const partial = await uploadFixture('phase2-selective.png', png)
+  const partial = await uploadFixture('automation-selective.png', png)
   const [{ id: lifecycleId }] = (await waitForQueued(partial, [classification]))[classification].jobs
   const lifecyclePath = `/jobs/${lifecycleId}`
   const readLifecycle = async status => {
@@ -294,7 +294,7 @@ async function phase2() {
 
   // Two distinct frames, with only automatic classification eligible.
   const gif = Buffer.from('R0lGODlhAQABAIAAAExpcf8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFHgAAACwAAAAAAQABAAACAkwBACH5BAVGAAAALAAAAAABAAEAgExpcQAA/wICTAEAOw==', 'base64')
-  const animation = await uploadFixture('phase2-animation.gif', gif, 'image/gif')
+  const animation = await uploadFixture('automation-animation.gif', gif, 'image/gif')
   const animatedRows = await waitForQueued(animation, [classification])
   const animatedJob = await claim(token)
   assert.equal(animatedJob.id, animatedRows[classification].jobs[0].id)
@@ -312,8 +312,8 @@ async function phase2() {
   // jobs even though no worker has claimed anything and no classification exists.
   await putPolicy(true, true, tasks)
   await manage(`/workers/${worker.worker.id}`, { status: 'paused' }, 200, undefined, 'PATCH')
-  const all = await uploadFixture('phase2-automatic.png', png)
-  const nonImage = await uploadFixture('phase2-not-image.bin', Buffer.from('synthetic non-image'), 'application/octet-stream')
+  const all = await uploadFixture('automation-all-tasks.png', png)
+  const nonImage = await uploadFixture('automation-not-image.bin', Buffer.from('synthetic non-image'), 'application/octet-stream')
   const queued = await waitForQueued(all, tasks)
   await manage(`/workers/${worker.worker.id}`, { status: 'active' }, 200, undefined, 'PATCH')
   const { accessToken } = await work('/session', worker.credential, {})
@@ -557,8 +557,8 @@ if (stage === 'visual') {
     { label: 'plant', score: 1, children: [{ label: 'foliage and grass', score: 1 }] },
   ] })
   console.log('OK: external Python classifier recovered a lost lease without Redis and identified the green preview')
-} else if (stage === 'phase2') {
-  await phase2()
+} else if (stage === 'automation') {
+  await uploadAutomation()
 } else {
   const model = { ...profile, modelId: 'fixture/A' }
   const a = await onboard('Worker A', model)
@@ -567,7 +567,7 @@ if (stage === 'visual') {
   assert.equal((await manage('/jobs', enqueue, 202)).queued, 1)
   assert.equal((await manage('/jobs', enqueue, 202)).queued, 0)
   // Legacy explicit queue is blank for classification; the alternate-model
-  // claim is covered deterministically in phase2(), not raced here.
+  // claim is covered deterministically in uploadAutomation(), not raced here.
   const queuedClassification = (await manage('/jobs?workerId=' + a.worker.id)).jobs
     .find(j => j.task === model.task && j.fileId === enqueue.fileIds[0])
   assertQueued(queuedClassification, model.task)

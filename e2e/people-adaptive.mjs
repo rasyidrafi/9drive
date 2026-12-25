@@ -47,7 +47,7 @@ async function reviewCandidate(paging = false) {
   } finally { await browser.close() }
 }
 
-// Run after the Phase 3 rebuild/count checks so this can change source data.
+// Run after the vector index rebuild/count checks so this can change source data.
 export async function adaptive({ A, call, until, makeWorker, runJob, upload, fileByName, faceResult,
   reprocess, claimJob, completeJob, deleteResult, putPolicy }) {
   const api = (path, data, expected, method) => call(`/system/ai/people${path}`, A, data, expected, undefined, method)
