@@ -96,10 +96,6 @@ test('administration wires Processing tabs and Workers/Jobs filters through navi
     "CompressionJobsAdmin",
   ]) assert.ok(administration.includes(expected), `administration expected ${expected}`)
   assert.doesNotMatch(administration, /Machine learning|Media processing'/)
-  for (const expected of [
-    'parseSettingsHash',
-    'resolveSettingsSection',
-    'aiAdminSection',
-    'settings-subnav',
-  ]) assert.ok(settingsPage.includes(expected), `SettingsPage expected ${expected}`)
+  assert.match(settingsPage, /resolveSettingsSection/)
+  assert.doesNotMatch(settingsPage, /settings-subnav|processingHash|filteredHash/)
 })
