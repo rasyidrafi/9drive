@@ -55,6 +55,76 @@ def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
+_NODE_ID = re.compile(r"[a-z][a-z0-9_]{0,35}")
+
+
+def _parse_taxonomy(doc):
+    """Validate one taxonomy document from GET /taxonomy.
+
+    Mirrors the server's structural contract (types.ts) closely enough for a
+    plugin to map model output onto master labels: literal caps, unique IDs,
+    at most one terminal root with no children, every concrete root lists its
+    ``other_<id>`` escape child, and the worst-case node budget fits. Anything
+    else is a protocol error — never cache a half-valid catalogue."""
+    def fail():
+        raise ProtocolError
+
+    if type(doc) is not dict or doc.keys() != {"version", "maxRoots", "maxChildrenPerRoot", "maxNodesPerImage", "roots"}:
+        fail()
+    version, max_roots = doc["version"], doc["maxRoots"]
+    max_children, max_nodes, roots = doc["maxChildrenPerRoot"], doc["maxNodesPerImage"], doc["roots"]
+    if (type(version) is not int or not 1 <= version <= 1_000_000
+            or max_roots != 12 or type(max_roots) is not int
+            or max_children != 4 or type(max_children) is not int
+            or max_nodes != 64 or type(max_nodes) is not int
+            or type(roots) is not list or not 1 <= len(roots) <= 12):
+        fail()
+    root_ids, terminals, clean_roots = set(), 0, []
+    for root in roots:
+        if type(root) is not dict or not set(root) <= {"id", "label", "requiresChild", "terminal", "children"} \
+                or not {"id", "label", "requiresChild", "children"} <= set(root):
+            fail()
+        rid, label = root["id"], root["label"]
+        requires, children = root["requiresChild"], root["children"]
+        terminal = root.get("terminal", False)
+        if (not isinstance(rid, str) or not _NODE_ID.fullmatch(rid) or rid in root_ids
+                or type(label) is not str or not 1 <= len(label.strip()) <= 80 or label != label.strip()
+                or type(requires) is not bool or type(terminal) is not bool
+                or type(children) is not list or len(children) > 32):
+            fail()
+        root_ids.add(rid)
+        child_ids, clean_children = set(), []
+        for child in children:
+            if type(child) is not dict or child.keys() != {"id", "label"}:
+                fail()
+            cid, clabel = child["id"], child["label"]
+            if (not isinstance(cid, str) or not _NODE_ID.fullmatch(cid) or cid in child_ids
+                    or type(clabel) is not str or not 1 <= len(clabel.strip()) <= 80 or clabel != clabel.strip()):
+                fail()
+            child_ids.add(cid)
+            clean_children.append({"id": cid, "label": clabel})
+        if terminal:
+            terminals += 1
+            if terminals > 1 or clean_children or requires:
+                fail()
+        else:
+            if not clean_children or f"other_{rid}" not in child_ids:
+                fail()
+        clean = {"id": rid, "label": label, "requiresChild": requires, "children": clean_children}
+        if terminal:
+            clean["terminal"] = True
+        clean_roots.append(clean)
+    concrete = len(clean_roots) - terminals
+    if len(clean_roots) + concrete * max_children > max_nodes:
+        fail()
+    return {"version": version, "maxRoots": max_roots, "maxChildrenPerRoot": max_children,
+            "maxNodesPerImage": max_nodes, "roots": clean_roots}
+
+
+def taxonomy_root_labels(doc):
+    return [root["label"] for root in doc["roots"]]
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class Grant:
     task: str
@@ -153,6 +223,9 @@ class Client:
         self.credential = credential
         self._session = None
         self._session_lock = Lock()
+        self._taxonomy_lock = Lock()
+        self._taxonomy_current = None
+        self._taxonomies = {}
 
     def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10, image=False):
         headers = {"Accept": "image/webp" if image else "application/json"}
@@ -230,6 +303,34 @@ class Client:
         if self._authorized("POST", "/heartbeat").get("status") != "active":
             raise ProtocolError
 
+    def taxonomy(self, refresh=False):
+        """Current classification taxonomy document (worker-readable catalogue).
+
+        Cached per process; completions are validated against the version
+        pinned on each claimed job, so a newer catalogue never reinterprets a
+        queued or leased job. Pass ``refresh=True`` to re-read the current
+        version after a claim pins a newer one."""
+        with self._taxonomy_lock:
+            if self._taxonomy_current is not None and not refresh:
+                return self._taxonomy_current
+            doc = _parse_taxonomy(self._authorized("GET", "/taxonomy").get("taxonomy"))
+            self._taxonomy_current = doc
+            self._taxonomies[doc["version"]] = doc
+            return doc
+
+    def taxonomy_for(self, version):
+        """Return a cached catalogue for ``version`` or refresh the current one.
+
+        The worker API exposes only the current catalogue; an older version
+        pinned on a queued job cannot be fetched here. In that case return
+        ``None`` and let the server remain the final validation authority."""
+        with self._taxonomy_lock:
+            doc = self._taxonomies.get(version)
+        if doc is not None:
+            return doc
+        current = self.taxonomy(refresh=True)
+        return current if current["version"] == version else None
+
     def claim(self, wait_seconds):
         response = self._authorized("POST", "/jobs/claim", payload={"waitSeconds": wait_seconds},
                                     timeout=wait_seconds + 10)
@@ -243,6 +344,14 @@ class Client:
         job_id, token = raw.get("id"), raw.get("leaseToken")
         attempt, input_info = raw.get("attempt"), raw.get("input")
         grant = Grant(raw.get("task"), raw.get("modelId"), raw.get("modelRevision"))
+        # taxonomyVersion is present only for classification and pins the
+        # catalogue version the completion must be validated against.
+        taxonomy_version = raw.get("taxonomyVersion")
+        if grant.task == "image.classification":
+            if type(taxonomy_version) is not int or taxonomy_version < 1:
+                raise ProtocolError
+        elif taxonomy_version is not None:
+            raise ProtocolError
         if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
                 or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
@@ -250,7 +359,7 @@ class Client:
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
         job = Job(job_id, grant.task, 1, grant.model_id, grant.model_revision, attempt,
-                  input_info["rendition"], "image/webp")
+                  input_info["rendition"], "image/webp", taxonomy_version)
         return Lease(job, token, deadline(raw.get("leaseExpiresAt")))
 
     def _job_request(self, action, lease, *, method="POST", **kwargs):

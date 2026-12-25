@@ -22,6 +22,22 @@ JOB = "fb885c72-c2a9-4634-b26c-28606181e8ee"
 PREFIX = "/api/worker/v1"
 WEBP = b"RIFF\x04\x00\x00\x00WEBP"
 ROOT = Path(__file__).resolve().parents[1]
+TEST_TAXONOMY = {
+    "version": 1,
+    "maxRoots": 12,
+    "maxChildrenPerRoot": 4,
+    "maxNodesPerImage": 64,
+    "roots": [
+        {"id": "animal", "label": "animal", "requiresChild": True, "children": [
+            {"id": "dog", "label": "dog"}, {"id": "cat", "label": "cat"},
+            {"id": "other_animal", "label": "other animal"},
+        ]},
+        {"id": "plant", "label": "plant", "requiresChild": False, "children": [
+            {"id": "tree", "label": "tree"}, {"id": "other_plant", "label": "other plant"},
+        ]},
+        {"id": "other", "label": "other", "requiresChild": False, "terminal": True, "children": []},
+    ],
+}
 
 
 def expiry(seconds):
@@ -59,14 +75,19 @@ class MockApi(BaseHTTPRequestHandler):
             self.reply(200, {"workerId": WORKER, "accessToken": f"session-{self.server.sessions}", "expiresAt": expiry(900)})
         elif path == "/heartbeat":
             self.reply(200, {"status": "active"})
+        elif path == "/taxonomy":
+            self.reply(200, {"taxonomy": self.server.taxonomy})
         elif path == "/jobs/claim":
-            self.reply(200, {"job": {
+            job = {
                 "id": JOB, "task": self.server.task, "schemaVersion": 1,
                 "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
                 "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
                 "input": {"type": "image", "rendition": self.server.rendition, "mimeType": "image/webp",
                           "url": "http://not-a-worker.invalid"},
-            }})
+            }
+            if self.server.task == "image.classification":
+                job["taxonomyVersion"] = 1
+            self.reply(200, {"job": job})
         elif path == f"/jobs/{JOB}/input":
             if self.headers.get("Authorization") == "Bearer session-1":
                 self.reply(401, {"error": "sensitive upstream diagnostic"})
@@ -88,6 +109,7 @@ class WorkerTests(unittest.TestCase):
         self.server.redirect = False
         self.server.task = "image.classification"
         self.server.rendition = "preview-384"
+        self.server.taxonomy = TEST_TAXONOMY
         loop = Thread(target=self.server.serve_forever, daemon=True)
         loop.start()
         self.addCleanup(self.server.server_close)
@@ -121,8 +143,9 @@ class WorkerTests(unittest.TestCase):
         }))
         self.assertIn(("/jobs/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
         self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
-            "schemaVersion": 1, "result": {"labels": [{"label": "synthetic", "score": 1.0}]},
+            "schemaVersion": 1, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
         }))
+        self.assertIn(("/taxonomy", "Bearer session-2", None, None), self.server.calls)
 
     def test_reject_http_without_opt_in_and_do_not_follow_redirects(self):
         result = self.cli("register", token="one-time-token\n", allow_http="0")
@@ -181,7 +204,7 @@ class WorkerTests(unittest.TestCase):
         client = Client(self.config, Credential(WORKER, "test-credential"))
         client.heartbeat()
         client.claim(0)
-        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp"),
+        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 1),
                       "test-lease", time.monotonic() + 120)
         plugin_started, renewed_during_plugin = Event(), Event()
 
@@ -195,20 +218,62 @@ class WorkerTests(unittest.TestCase):
             self.assertTrue(renewed_during_plugin.wait(2))
             self.assertEqual(preview, WEBP)
             self.assertFalse(hasattr(job, "lease_token"))
-            return {"labels": [{"label": "example", "score": 0}]}
+            self.assertEqual(job._taxonomy["version"], 1)
+            return {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 0}]}
 
         with patch.object(client, "renew", side_effect=renew), patch("nine_drive_worker.runner.RENEW_INTERVAL", 0.01):
             self.assertEqual(process_job(client, lease, plugin), "job completed")
 
     def test_result_validation(self):
-        self.assertEqual(validate_result({"labels": [{"label": " tree ", "score": 0.8}]}, "image.classification"),
-                         {"labels": [{"label": "tree", "score": 0.8}]})
-        for labels in ([], [{"label": "a", "score": float("nan")}], [{"label": "a", "score": True}],
-                       [{"label": "a", "score": 1}, {"label": "A", "score": 0.8}],
-                       [{"label": "a", "score": 1, "extra": 2}],
-                       [{"label": "Ａ", "score": 1}, {"label": "a", "score": 1}]):
-            with self.subTest(labels=labels), self.assertRaises(PluginError):
-                validate_result({"labels": labels}, "image.classification")
+        valid = {"taxonomyVersion": 1, "labels": [
+            {"label": "animal", "score": 0.8, "children": [{"label": "cat", "score": 0.7}]},
+        ]}
+        self.assertEqual(validate_result(valid, "image.classification"), valid)
+        flat = {"labels": [{"label": "tree", "score": 0.8}]}
+        for bad in (
+            flat,
+            [], {"taxonomyVersion": 1, "labels": []},
+            {"taxonomyVersion": 0, "labels": [{"label": "other", "score": 1}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": float("nan")}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": True}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1, "extra": 2}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1}, {"label": "Animal", "score": 0.8}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1,
+                                                "children": [{"label": "cat", "score": 1}, {"label": "dog", "score": 1},
+                                                             {"label": "bird", "score": 1}, {"label": "insect", "score": 1},
+                                                             {"label": "other animal", "score": 1}]}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1,
+                                                "children": [{"label": "cat", "score": 1}, {"label": "Cat", "score": 0.5}]}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1,
+                                                "children": [{"label": "cat", "score": 1, "extra": 1}]}]},
+        ):
+            with self.subTest(result=bad), self.assertRaises(PluginError):
+                validate_result(bad, "image.classification")
+
+        job = Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 1,
+                  _taxonomy=TEST_TAXONOMY)
+        for good in (
+            valid,
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 0.9,
+                                                "children": [{"label": "other animal", "score": 0.5}]}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "plant", "score": 0.5}]},
+        ):
+            self.assertEqual(validate_result(good, "image.classification", job), good)
+        for bad in (
+            {"taxonomyVersion": 2, "labels": [{"label": "other", "score": 1}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "spaceship", "score": 1}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1, "children": []}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 1,
+                                                "children": [{"label": "tree", "score": 1}]}]},
+            {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1}, {"label": "plant", "score": 0.5}]},
+        ):
+            with self.subTest(result=bad), self.assertRaises(PluginError):
+                validate_result(bad, "image.classification", job)
+        pinned = Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 2)
+        with self.assertRaises(PluginError):
+            validate_result(valid, "image.classification", pinned)
 
     def test_task_specific_plugin_results(self):
         detection = {"box": [0, 0, 0.5, 1], "score": 0.7}
@@ -230,6 +295,47 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaises(PluginError):
                 validate_result({"faces": [face]}, "face.analysis")
 
+    def test_classification_attaches_catalog_and_rejects_semantic_mismatch(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        lease = client.claim(0)
+        seen = {}
+
+        def plugin(preview, job):
+            seen["doc"] = job._taxonomy
+            return {"taxonomyVersion": 1, "labels": [
+                {"label": "animal", "score": 0.9, "children": [{"label": "cat", "score": 0.8}]},
+            ]}
+
+        self.assertEqual(process_job(client, lease, plugin), "job completed")
+        self.assertEqual(seen["doc"]["version"], 1)
+        self.assertEqual(self.server.calls[-1][0], f"/jobs/{JOB}/complete")
+
+        # Catalogue fetch is cached across jobs.
+        taxonomy_calls = [call for call in self.server.calls if call[0] == "/taxonomy"]
+        self.assertEqual(len(taxonomy_calls), 1)
+
+        lease = client.claim(0)
+        bad = Mock(return_value={"taxonomyVersion": 1, "labels": [{"label": "animal", "score": 0.9}]})
+        self.assertEqual(process_job(client, lease, bad), "job failed")
+        self.assertEqual(self.server.calls[-1][0], f"/jobs/{JOB}/fail")
+        self.assertEqual(self.server.calls[-1][3], {"code": "INFERENCE_FAILED", "retryable": False})
+
+    def test_taxonomy_validation_and_cache(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        doc = client.taxonomy()
+        self.assertEqual(doc, TEST_TAXONOMY)
+        self.assertIs(client.taxonomy(), doc)
+        self.assertIs(client.taxonomy_for(1), doc)
+        self.assertEqual(len([call for call in self.server.calls if call[0] == "/taxonomy"]), 1)
+        self.server.taxonomy = {**TEST_TAXONOMY, "version": 2}
+        self.assertIs(client.taxonomy_for(1), doc)
+        self.assertEqual(client.taxonomy_for(2)["version"], 2)
+        self.assertEqual(client.taxonomy()["version"], 2)
+        self.assertIsNone(client.taxonomy_for(3))
+        self.server.taxonomy = {"version": 1, "roots": []}
+        with self.assertRaises(ProtocolError):
+            client.taxonomy(refresh=True)
+
     def test_exact_grant_set(self):
         grants = self.config.grant_payload + [{"task": "image.ocr", "modelId": "ocr", "modelRevision": "v2"}]
         self.assertEqual(parse_grants(json.dumps(grants)), parse_grants(json.dumps(grants[::-1])))
@@ -241,13 +347,13 @@ class WorkerTests(unittest.TestCase):
         client = Mock()
         client.preview.return_value = WEBP
         client.renew.side_effect = ApiError(409)
-        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp"),
+        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 1),
                       "test-lease", time.monotonic() + 120)
         keeper = LeaseKeeper(client, lease)
 
         def plugin(preview, job):
             self.assertTrue(keeper._lost.wait(2))
-            return {"labels": [{"label": "example", "score": 0}]}
+            return {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 0}]}
 
         with (patch("nine_drive_worker.runner.RENEW_INTERVAL", 0.01),
               patch("nine_drive_worker.runner.LeaseKeeper", return_value=keeper)):

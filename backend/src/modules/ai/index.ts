@@ -13,9 +13,14 @@ import { peopleConfig } from './people/config.js'
 import { peopleRouter } from './people/routes.js'
 import { startPeople } from './people/sync.js'
 
+import { ensureDefaultTaxonomy } from './taxonomy/repository.js'
+import { taxonomyAdminRouter, taxonomyWorkerRouter } from './taxonomy/routes.js'
+
 const vectors = vectorConfig()
 const people = peopleConfig(vectors)
 export function start() {
+  // Classification taxonomy is cold-start seeded; loads also self-heal an empty table.
+  void ensureDefaultTaxonomy().catch(() => {})
   startQueue()
   if (vectors) startSync(vectors)
   if (people) startPeople(people)
@@ -30,8 +35,8 @@ export function mount(app: express.Express) {
   // Up to 16 faces × 512 finite components, including JSON decimal overhead.
   app.post('/worker/v1/jobs/:id/complete', express.json({ limit: '256kb', inflate: false }))
   app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
-  app.use('/worker/v1', workerAuthRouter, inputRouter, jobRouter)
+  app.use('/worker/v1', workerAuthRouter, taxonomyWorkerRouter(), inputRouter, jobRouter)
   if (vectors) app.use('/system/ai/vector', vectorRouter(vectors))
   if (people) app.use('/system/ai/people', peopleRouter(people))
-  app.use('/system/ai', automationRouter, aiAdminRouter)
+  app.use('/system/ai', taxonomyAdminRouter(), automationRouter, aiAdminRouter)
 }

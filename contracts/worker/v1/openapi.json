@@ -1648,6 +1648,159 @@
           }
         }
       }
+    },
+    "/api/worker/v1/taxonomy": {
+      "get": {
+        "tags": [
+          "Worker — Catalogue"
+        ],
+        "operationId": "getWorkerTaxonomy",
+        "summary": "Get the current classification taxonomy (max depth 2)",
+        "description": "Session-authenticated. Returns {taxonomy} for the highest stored version. Classification claims pin this version; completions are validated against the pinned snapshot.",
+        "security": [
+          {
+            "workerSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxonomyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Taxonomy version not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/taxonomy": {
+      "get": {
+        "tags": [
+          "Admin — Catalogue"
+        ],
+        "operationId": "getAdminTaxonomy",
+        "summary": "Get the current (or pinned) classification taxonomy",
+        "description": "Human JWT admin. Optional ?version=<int> returns that exact immutable version; without it returns current (highest).",
+        "security": [
+          {
+            "humanJwt": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Exact taxonomy version to read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxonomyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Taxonomy version not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/taxonomy/versions": {
+      "get": {
+        "tags": [
+          "Admin — Catalogue"
+        ],
+        "operationId": "listTaxonomyVersions",
+        "summary": "List stored taxonomy versions",
+        "description": "Human JWT admin. Returns {versions:[...]} ascending.",
+        "security": [
+          {
+            "humanJwt": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxonomyVersionsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Taxonomy version not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2340,39 +2493,102 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "children": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/components/schemas/LabelScoreLeaf"
+          },
+          "description": "Emitted children (maxChildrenPerRoot). Omit or empty when the root does not require a child. Leaves carry no children of their own."
+        }
+        },
+        "example": {
+          "label": "animal",
+          "score": 0.91,
+          "children": [
+            {
+              "label": "dog",
+              "score": 0.84
+            }
+          ]
+        }
+      },
+      "LabelScoreLeaf": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "score"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Must equal a master child label of the parent root in the pinned taxonomy version (case-sensitive)."
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
           }
         },
         "example": {
-          "label": "cat",
-          "score": 0.93
+          "label": "dog",
+          "score": 0.84
         }
       },
       "ClassificationResult": {
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "taxonomyVersion",
           "labels"
         ],
         "properties": {
+          "taxonomyVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Must equal the job's pinned taxonomyVersion from claim. Validated server-side against that exact version."
+          },
           "labels": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 64,
+            "maxItems": 12,
             "items": {
               "$ref": "#/components/schemas/LabelScore"
             },
-            "description": "1..64 distinct labels (case-folded distinctness enforced server-side)."
+            "description": "1..12 roots (maxRoots). Total nodes (roots + emitted children) <= 64. Root/child labels must equal the master labels for the pinned version (case-sensitive). Roots with requiresChild=true must emit >=1 child; the terminal fallback root is exclusive."
           }
         },
         "example": {
+          "taxonomyVersion": 1,
           "labels": [
             {
-              "label": "cat",
-              "score": 0.93
+              "label": "animal",
+              "score": 0.91,
+              "children": [
+                {
+                  "label": "dog",
+                  "score": 0.84
+                }
+              ]
             },
             {
-              "label": "indoor",
-              "score": 0.21
+              "label": "person",
+              "score": 0.86
+            },
+            {
+              "label": "landscape",
+              "score": 0.52,
+              "children": [
+                {
+                  "label": "park or garden",
+                  "score": 0.4
+                }
+              ]
             }
           ]
         }
@@ -2727,6 +2943,11 @@
             "maxLength": 96,
             "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
           },
+          "taxonomyVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Pinned classification taxonomy version. Present only when task is image.classification. Fetch GET /worker/v1/taxonomy; completions are validated against this snapshot."
+          },
           "attempt": {
             "type": "integer",
             "minimum": 1,
@@ -2979,6 +3200,154 @@
           }
         },
         "description": "Whitespace is retained. Limit is measured in UTF-16 units."
+      },
+      "TaxonomyChild": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,35}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        }
+      },
+      "TaxonomyRoot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "requiresChild",
+          "children"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,35}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "requiresChild": {
+            "type": "boolean",
+            "description": "When true, an emitted root must carry >=1 child."
+          },
+          "terminal": {
+            "type": "boolean",
+            "description": "The single fallback root (e.g. other). Exclusive: reported alone, never with children."
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxonomyChild"
+            }
+          }
+        }
+      },
+      "TaxonomyDocument": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "maxRoots",
+          "maxChildrenPerRoot",
+          "maxNodesPerImage",
+          "roots"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxRoots": {
+            "type": "integer",
+            "const": 12
+          },
+          "maxChildrenPerRoot": {
+            "type": "integer",
+            "const": 4
+          },
+          "maxNodesPerImage": {
+            "type": "integer",
+            "const": 64
+          },
+          "roots": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "$ref": "#/components/schemas/TaxonomyRoot"
+            }
+          }
+        },
+        "example": {
+          "version": 1,
+          "maxRoots": 12,
+          "maxChildrenPerRoot": 4,
+          "maxNodesPerImage": 64,
+          "roots": [
+            {
+              "id": "animal",
+              "label": "animal",
+              "requiresChild": true,
+              "children": [
+                {
+                  "id": "dog",
+                  "label": "dog"
+                },
+                {
+                  "id": "other_animal",
+                  "label": "other animal"
+                }
+              ]
+            },
+            {
+              "id": "other",
+              "label": "other",
+              "requiresChild": false,
+              "terminal": true,
+              "children": []
+            }
+          ]
+        }
+      },
+      "TaxonomyResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "taxonomy"
+        ],
+        "properties": {
+          "taxonomy": {
+            "$ref": "#/components/schemas/TaxonomyDocument"
+          }
+        }
+      },
+      "TaxonomyVersionsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        }
       },
       "CaptionResult": {
         "type": "object",

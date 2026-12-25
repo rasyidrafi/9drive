@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 import { defaultPolicy, policySchema, type Policy } from '../../src/modules/ai/automation-policy.js'
+import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -110,6 +111,12 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         findFirst: async ({ where }: Row) => windows.filter(row => row.userId === where.userId).sort((a, b) => a.effectiveAfter - b.effectiveAfter)[0],
         findMany: async ({ where }: Row) => windows.filter(row => row.userId === where.userId && row.effectiveAfter < where.effectiveAfter.lt &&
           (row.effectiveUntil === null || row.effectiveUntil >= where.OR[1].effectiveUntil.gte)),
+      },
+      aiLabelTaxonomy: {
+        findFirst: async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }),
+        findUnique: async ({ where }: Row) => where.version === DEFAULT_TAXONOMY_V1.version
+          ? { version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 } : null,
+        createMany: async () => ({ count: 0 }),
       },
       aiJob: {
         createMany: async ({ data, skipDuplicates }: Row) => {

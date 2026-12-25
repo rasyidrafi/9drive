@@ -41,6 +41,9 @@ export type ImageWorker = {
 
 export type JobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'cancelled' | 'deleted'
 export type FileTaskStatus = JobStatus | 'not_started'
+export type ClassificationChild = { label: string; score: number }
+export type ClassificationLabel = { label: string; score: number; children?: ClassificationChild[] }
+export type ClassificationResult = { taxonomyVersion: number; labels: ClassificationLabel[] }
 export type ImageJob = {
   task: Task
   id: string
@@ -49,12 +52,17 @@ export type ImageJob = {
   attempt: number
   modelId: string
   modelRevision: string
+  taxonomyVersion: number
   errorCode: string | null
   updatedAt: string
-  result: { labels: { label: string; score: number }[] } | null
+  result: ClassificationResult | null
 }
 
 export type ImageJobs = { counts: Record<JobStatus, number>; jobs: ImageJob[] }
+/** Total classification labels shown in the hierarchical result (roots + children). */
+export function classificationNodeCount(result: Pick<ClassificationResult, 'labels'>): number {
+  return result.labels.reduce((count, root) => count + 1 + (root.children?.length ?? 0), 0)
+}
 export type FileTask = { task: Task; status: FileTaskStatus; jobs: ImageJob[] }
 export type FileTasks = { tasks: FileTask[] }
 export type AiPolicyTask = { task: Task; enabled: boolean; modelId: string; modelRevision: string }

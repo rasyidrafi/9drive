@@ -64,6 +64,8 @@ Rules:
 | `POST /backfill` | `{workerId?, grant, cursor?, faceConsent?}` | `202 {queued, nextCursor}` (one batch of 100, ID keyset) |
 | `GET /jobs?workerId=` | `workerId` optional (filters by worker capabilities) | `{counts:{queued,leased,completed,failed}, jobs[≤50 newest]}` |
 | `GET /jobs/{id}` | — | `{job}` |
+| `GET /taxonomy?version=` | `version` optional (admin only; defaults to current/highest) | `{taxonomy}` — immutable catalogue document |
+| `GET /taxonomy/versions` | — | `{versions:[…]}` ascending |
 | `POST /jobs/{id}/retry` | failed jobs only; `{faceConsent:true}` required for face analysis | `200 {queued: 1}` |
 
 An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevision}`. Revoke and enroll again to change them. Queue routing, including retries of previously queued jobs, depends on the task:
@@ -84,7 +86,7 @@ Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 `modelId`/`modelRevision` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$` (case-sensitive).
 `POST /jobs` enqueues only owned, active images. Enqueue/backfill deduplicate by file and task for open jobs, and additionally by model and revision for pinned jobs.
 `Worker = {id, name, grants, status, lastSeenAt, createdAt, maxConcurrency, enrollmentExpiresAt}` with `status ∈ pending|active|paused|revoked`.
-`AdminJob = {id, fileId, task, status, attempt, modelId, modelRevision, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {labels:[…]} | null`.
+`AdminJob = {id, fileId, task, status, attempt, modelId, modelRevision, taxonomyVersion, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {taxonomyVersion, labels:[…]} | null` (only classification results are returned; `taxonomyVersion` is provenance, and non-classification results stay `null`).
 
 ## 5. Worker API (`/api/worker/v1`)
 
@@ -95,6 +97,7 @@ Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 | `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:1, grants}` | `201 {workerId, credential}` |
 | `POST /session` | `Bearer <credential>` | — | `200 {accessToken, expiresAt, workerId}` |
 | `POST /heartbeat` | `Bearer <session>` | — | `200 {status:"active"}` |
+| `GET /taxonomy` | `Bearer <session>` | — | `200 {taxonomy}` (current/highest version) |
 
 Supply one concrete grant per enrollment entry, ignoring order. For task-only approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Malformed registration, incorrect protocol version, or grants → `400`. A used/expired token → `401`.
 Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open a new session before 15m elapse; a superseded/expired session fails every call with `401`.
@@ -110,7 +113,7 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
 | `POST /jobs/{id}/complete` `{schemaVersion:1, result}` | `200 {status:"completed"}` | §7 |
 
-`ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`.
+`ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
 The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition. Upgrade OCR and face workers that accept only `preview-384` before deploying a server that advertises `preview-1536`.
 `{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Lease-Token`.
 
@@ -137,7 +140,7 @@ Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB
 
 | `task` | Inner `result` | Limits |
 |---|---|---|
-| `image.classification` | `{labels:[{label,score}]}` | 1..64, distinct ignoring case and compatibility normalization |
+| `image.classification` | `{taxonomyVersion, labels:[{label,score,children?:[{label,score}]}]}` | pinned-version hierarchy, see §7.1 |
 | `image.embedding` | `{vector:[number,…]}` | 1..2048 components |
 | `face.analysis` | `{faces:[{box,score,vector}]}` | 0..16 detections; each requires a biometric embedding of 1..512 finite numbers; no identities or attributes |
 | `image.object_detection` | `{objects:[{box,score,label}]}` | 0..64 detections |
@@ -148,7 +151,15 @@ MySQL `ai_jobs.result` stores the full validated inner object for every task. Em
 
 Malformed or wrong-task results return 400 without closing a valid lease. Replaying the same validated result on the same lease succeeds. A changed valid result returns 409 without overwriting the original.
 
-Example: `{"labels":[{"label":"cat","score":0.93},{"label":"indoor","score":0.21}]}` sent as `{"schemaVersion":1,"result":{…}}`.
+Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":1,"result":{…}}`.
+
+### 7.1 Classification taxonomy (pinned per job)
+
+Classification uses a server-owned, versioned catalogue (`GET /api/worker/v1/taxonomy` for workers, `GET /api/system/ai/taxonomy[?version=]` for admins). The document is depth-2 only: up to 12 roots, each with catalogue children. Every job pins the current version at creation (`taxonomyVersion` on the job and in `ClaimedJob`); claim never re-pins. The completion is validated against **that snapshot** — versions are immutable once stored, so a later catalogue change never reinterprets queued, in-flight, or stored results. There is no flat/legacy classification shape: the hierarchical form above is the only contract.
+
+- `label` values must equal the master labels for the pinned version exactly (case-sensitive). Root/child unknowns, wrong-version payloads, duplicates (case-folded per level), >4 emitted children per root, >12 roots, or >64 total nodes (roots + emitted children) → `400` without closing the lease.
+- A root with `requiresChild: true` must emit ≥1 child; every such root lists an `other_<id>` escape child for “present but nothing specific fits”. The single terminal root (`other`) is exclusive: reported alone, with no children.
+- Scores are per-node presence probabilities (multi-label; they need not sum to 1). Children are emitted only up to `maxChildrenPerRoot`; the server never truncates silently — over-budget payloads are rejected for the worker to prioritise and resubmit.
 
 **Failure** — worker sends only an allowlisted code + `retryable` flag, never raw errors:
 

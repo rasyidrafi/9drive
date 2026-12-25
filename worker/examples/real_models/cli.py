@@ -63,10 +63,11 @@ def main() -> int:
         _, model_id, revision = KEY_FOR_TASK[task]
         preview = (fixture / FIXTURE_FOR_TASK[task]).read_bytes()
         job = Job(id="offline-fixture", task=task, schema_version=1, model_id=model_id,
-                  model_revision=revision, attempt=1, rendition="preview-384", mime_type="image/webp")
+                  model_revision=revision, attempt=1, rendition="preview-384", mime_type="image/webp",
+                  taxonomy_version=1 if task == "image.classification" else None)
         try:
             result = real_models.process(preview, job)
-            validated = validate_result(result, task)
+            validated = validate_result(result, task, job)
         except Exception as exc:  # PluginError or SDK validation error
             failures += 1
             print(json.dumps({"task": task, "error": type(exc).__name__, "detail": str(exc)[:300]}))

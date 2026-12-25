@@ -108,7 +108,7 @@ Redis was stopped. The three WebP fixtures were uploaded with separate policies
 for cat, face and text. The API re-rendered the previews. SQL assertions on
 completed automatic jobs in `ai_jobs.result` verified:
 
-- classification: `labels[0].label` contains `cat`
+- classification: `labels[0].label` is `animal` with a `cat` child
 - embedding: `vector` length 512
 - detection: first object labeled `cat`
 - face: first face `vector` length 128

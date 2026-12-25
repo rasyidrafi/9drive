@@ -4,6 +4,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { notifyQueue } from './queue.js'
 import { enrollmentGrantsSchema } from './enrollment.js'
 import { isModelAgnostic, matchesGrant, queueProfile, tasks, type Grant, type modelAgnosticTasks } from './tasks.js'
+import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
 const MAX_ATTEMPTS = 3
@@ -17,7 +18,7 @@ const workerSelect = {
 
 const jobSelect = {
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
-  executionModelId: true, executionModelRevision: true,
+  executionModelId: true, executionModelRevision: true, taxonomyVersion: true,
   errorCode: true, updatedAt: true, task: true,
 } satisfies Prisma.AiJobSelect
 
@@ -172,6 +173,8 @@ async function enqueue(
   batchSize: number,
 ) {
   const profile = 'workerId' in target ? queueProfile(target.grant) : { task: target.grant.task, modelId: '', modelRevision: '' }
+  // Pin the taxonomy version at creation; claim never re-pins (see job-service).
+  const taxonomyVersion = (await loadCurrentTaxonomy()).version
   const result = await writeTransaction(async (tx) => {
     if ('workerId' in target) {
       const worker = await lockWorker(tx, userId, target.workerId)
@@ -182,7 +185,7 @@ async function enqueue(
     const rows = await selectFiles(tx)
     const files = rows.slice(0, batchSize)
     const { count: queued } = files.length ? await tx.aiJob.createMany({
-      data: files.map(({ id: fileId }) => ({ userId, fileId, ...profile })),
+      data: files.map(({ id: fileId }) => ({ userId, fileId, ...profile, taxonomyVersion })),
       skipDuplicates: true,
     }) : { count: 0 }
     if (files.length) await tx.aiJob.updateMany({

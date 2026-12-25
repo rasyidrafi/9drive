@@ -36,7 +36,7 @@ From another working directory, set `PYTHONPATH` to the absolute path to `worker
 PYTHONPATH="$PWD:$PWD/examples" python -m nine_drive_worker run --plugin local_tasks:process
 ```
 
-`--once` makes one immediate claim after authentication and heartbeat. It exits 0 for a completed job or an empty queue, and nonzero for failure or lost lease. The explicitly selected `synthetic` plugin returns a task-specific fixture (the label `synthetic` for classification); it is for disposable test data only and never runs by default:
+`--once` makes one immediate claim after authentication and heartbeat. It exits 0 for a completed job or an empty queue, and nonzero for failure or lost lease. The explicitly selected `synthetic` plugin returns a task-specific fixture (for classification, the terminal `other` fallback alone); it is for disposable test data only and never runs by default:
 
 ```sh
 python -m nine_drive_worker run --once --plugin synthetic
@@ -46,13 +46,19 @@ For isolated container integration tests only, set `NINE_DRIVE_WORKER_URL=http:/
 
 ## Plugin contract
 
-Provide a trusted synchronous Python `module:function` on `PYTHONPATH`. See [`examples/local_tasks.py`](examples/local_tasks.py) for an adapter to a local model. The function receives `preview: bytes` (a WebP up to 2 MiB) and an immutable `nine_drive_worker.Job` (`id`, `task`, `schema_version`, `model_id`, `model_revision`, `attempt`, `rendition`, `mime_type`). The server supplies `preview-1536` for OCR and face analysis, and `preview-384` for other tasks. The number is the maximum longer edge, not the actual size; inputs are never upscaled. Read `job.rendition` rather than assuming a size, and upgrade workers that only support `preview-384` before enabling the higher rendition. The plugin receives no credentials or lease tokens. Dispatch on `(job.task, job.model_id, job.model_revision)` and return the inner JSON result, e.g. for `image.classification`:
+Provide a trusted synchronous Python `module:function` on `PYTHONPATH`. See [`examples/local_tasks.py`](examples/local_tasks.py) for an adapter to a local model. The function receives `preview: bytes` (a WebP up to 2 MiB) and an immutable `nine_drive_worker.Job` (`id`, `task`, `schema_version`, `model_id`, `model_revision`, `attempt`, `rendition`, `mime_type`, `taxonomy_version`). `taxonomy_version` is set only for `image.classification` and pins the immutable catalogue version the result must use. The server supplies `preview-1536` for OCR and face analysis, and `preview-384` for other tasks. The number is the maximum longer edge, not the actual size; inputs are never upscaled. Read `job.rendition` rather than assuming a size, and upgrade workers that only support `preview-384` before enabling the higher rendition. The plugin receives no credentials or lease tokens. Dispatch on `(job.task, job.model_id, job.model_revision)` and return the inner JSON result, e.g. for `image.classification`:
 
 ```python
-{"labels": [{"label": "tree", "score": 0.94}]}
+{
+    "taxonomyVersion": 1,
+    "labels": [
+        {"label": "animal", "score": 0.91, "children": [{"label": "cat", "score": 0.84}]},
+        {"label": "person", "score": 0.86},
+    ],
+}
 ```
 
-For classification provide 1–64 distinct labels (case-insensitive), each trimmed, printable, and at most 80 characters, with finite scores from 0 to 1. Do not add fields. Raise `nine_drive_worker.PluginError("TEMPORARY")` for a recoverable failure; `UNSUPPORTED`, `INVALID_INPUT`, and `INFERENCE_FAILED` are terminal. Unhandled plugin exceptions are reported without details. Plugins execute in the worker process and are **not sandboxed**. Use local inference code you trust; do not persist, log, or send preview data elsewhere.
+Classification always uses the depth-2 taxonomy shape, validated against the job's pinned version (see [protocol §7.1](../contracts/worker/v1/PROTOCOL.md#71-classification-taxonomy-pinned-per-job)): 1–12 roots, at most 4 children per root, at most 64 total nodes, exact master labels from that catalogue, and case-folded duplicates rejected per level. A root with `requiresChild` must emit at least one child; the single terminal `other` root is exclusive and childless. Labels are trimmed, printable, NFC, and at most 80 UTF-16 units; scores are finite 0..1 presence scores. Do not add fields. The server remains the final validator; the SDK rejects taxonomy-independent shape errors and, when the worker endpoint's current catalogue matches the pinned version, semantic errors locally. SDK users can read the current catalogue with `Client.taxonomy()`; plugins must not assume a newer catalogue reinterprets older queued jobs. Raise `nine_drive_worker.PluginError("TEMPORARY")` for a recoverable failure; `UNSUPPORTED`, `INVALID_INPUT`, and `INFERENCE_FAILED` are terminal. Unhandled plugin exceptions are reported without details. Plugins execute in the worker process and are **not sandboxed**. Use local inference code you trust; do not persist, log, or send preview data elsewhere.
 
 ## Docker and tests
 
@@ -73,7 +79,7 @@ Run the SDK tests with `python -m unittest discover -s tests` from `worker/`. Th
 
 ## Verify the connection with a CPU classifier
 
-The `palette` Docker target includes a small Pillow plugin that measures color proportions in a downsampled preview. Its scores are fractions of the sample, **not** semantic confidence. It does not identify people or objects and needs no downloaded model. In Settings register a worker with task `image.classification`, model ID `example/palette`, revision `v1`, concurrency `1`. On the worker host, in Bash from `worker/`, replace `drive.example.com` with your server:
+The `palette` Docker target includes a small Pillow plugin that measures color proportions in a downsampled preview and maps obvious colors conservatively onto taxonomy v1 labels (`other` otherwise). Its scores are fractions of the sample, **not** semantic confidence. It does not identify people or objects and needs no downloaded model. In Settings register a worker with task `image.classification`, model ID `example/palette`, revision `v1`, concurrency `1`. On the worker host, in Bash from `worker/`, replace `drive.example.com` with your server:
 
 ```bash
 set +x

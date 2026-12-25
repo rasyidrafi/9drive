@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions, modelPresets, findModelPreset, presetSelectValue, validatePolicyDraft } from '../../src/modules/ai/machine-learning.ts'
+import { classificationNodeCount, createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions, modelPresets, findModelPreset, presetSelectValue, validatePolicyDraft } from '../../src/modules/ai/machine-learning.ts'
 
 const grant = { task: 'image.embedding', modelId: 'Owner/Model_A', modelRevision: 'v1.2-rc' }
 const target = workerId => ({ workerId, grant })
@@ -213,4 +213,13 @@ test('a preset-filled policy validates exactly like the same custom strings', ()
   assert.deepEqual(result.tasks.find(t => t.task === 'image.embedding'), base.tasks[1])
   assert.deepEqual(result.tasks.find(t => t.task === 'face.analysis'), base.tasks[5])
   assert.equal(result.faceConsent, true)
+})
+
+test('hierarchical classification counts roots and children for the labels summary', () => {
+  assert.equal(classificationNodeCount({ labels: [] }), 0)
+  assert.equal(classificationNodeCount({ labels: [
+    { label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.8 }, { label: 'other animal', score: 0.1 }] },
+    { label: 'person', score: 0.5 },
+    { label: 'other', score: 0.1 },
+  ] }), 5)
 })

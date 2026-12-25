@@ -1,10 +1,25 @@
-"""Small CPU-only reference plugin: classifies colors, not objects or people."""
+"""Small CPU-only reference plugin: measures colors, not objects or people.
+
+Its output is mapped onto the fixed taxonomy v1 labels only so the worker
+smoke test can exercise a valid hierarchical classification response. The
+scores are still color proportions, never semantic confidence.
+"""
 from collections import Counter
 from colorsys import rgb_to_hsv
 from io import BytesIO
 
 from PIL import Image, UnidentifiedImageError
 from nine_drive_worker import Job, PluginError
+
+# Conservative colour stand-ins for taxonomy v1. Colours without an obvious
+# visual category use the exclusive terminal fallback instead of guessing.
+_COLOR_TO_TAXONOMY_V1 = {
+    'green': ('plant', 'foliage and grass'),
+    'cyan': ('landscape', 'river, lake, or waterfall'),
+    'blue': ('landscape', 'river, lake, or waterfall'),
+    'pink': ('plant', 'flower'),
+    'purple': ('plant', 'flower'),
+}
 
 
 def _color(pixel):
@@ -23,6 +38,8 @@ def _color(pixel):
 def classify(preview: bytes, job: Job) -> dict:
     if (job.task, job.model_id, job.model_revision) != ('image.classification', 'example/palette', 'v1'):
         raise PluginError('UNSUPPORTED')
+    if job.taxonomy_version != 1:
+        raise PluginError('UNSUPPORTED')
     try:
         with Image.open(BytesIO(preview), formats=['WEBP']) as image:
             if max(image.size) > 384 or image.is_animated:
@@ -31,4 +48,10 @@ def classify(preview: bytes, job: Job) -> dict:
             colors = Counter(_color(sample.getpixel((x, y))) for y in range(32) for x in range(32))
     except (OSError, UnidentifiedImageError, ValueError, Image.DecompressionBombError):
         raise PluginError('INVALID_INPUT') from None
-    return {'labels': [{'label': color, 'score': count / 1024} for color, count in colors.most_common(5)]}
+    color, count = colors.most_common(1)[0]
+    score = count / 1024
+    root, child = _COLOR_TO_TAXONOMY_V1.get(color, ('other', None))
+    entry = {'label': root, 'score': score}
+    if child is not None:
+        entry['children'] = [{'label': child, 'score': score}]
+    return {'taxonomyVersion': 1, 'labels': [entry]}

@@ -169,7 +169,7 @@ async function waitForQueued(fileId, expectedTasks) {
 }
 
 const synthetic = {
-  'image.classification': { labels: [{ label: 'synthetic', score: 1 }] },
+  'image.classification': { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] },
   'image.embedding': { vector: Array.from({ length: 1536 }, (_, i) => 1 / (i + 1)) },
   'face.analysis': { faces: Array.from({ length: 8 }, (_, j) => ({
     box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector: Array.from({ length: 512 }, (_, i) => 1 / (i + j + 1)),
@@ -449,7 +449,9 @@ if (stage === 'vector-enable') {
   const job = jobs.find(j => j.task === profile.task && j.modelId === profile.modelId)
   assert.equal(job.status, 'completed')
   assert.equal(job.attempt, 2)
-  assert.deepEqual(job.result, { labels: [{ label: 'green', score: 1 }] })
+  assert.deepEqual(job.result, { taxonomyVersion: 1, labels: [
+    { label: 'plant', score: 1, children: [{ label: 'foliage and grass', score: 1 }] },
+  ] })
   console.log('OK: external Python classifier recovered a lost lease without Redis and identified the green preview')
 } else if (stage === 'phase2') {
   await phase2()
@@ -480,7 +482,7 @@ if (stage === 'vector-enable') {
   const second = await claim(other.token)
   assert.equal(second.id, first.id)
   assert.equal(second.attempt, 2)
-  const completed = { schemaVersion: 1, result: { labels: [{ label: 'fixture', score: 0.9 }] } }
+  const completed = { schemaVersion: 1, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.9 }] } }
   await work(`${path}/complete`, other.token, completed, [404, 409], first.leaseToken)
   await work(`${path}/complete`, other.token, { ...completed, raw: 'no' }, 400, second.leaseToken)
   await work(`${path}/complete`, other.token, { schemaVersion: 1, result: { caption: 'wrong task' } }, 400, second.leaseToken)

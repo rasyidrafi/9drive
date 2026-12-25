@@ -19,7 +19,7 @@ All `modelId`/`modelRevision` values match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$`
 
 | Task | modelId / modelRevision | Model (public weights) | Handler notes |
 |---|---|---|---|
-| `image.classification` | `opencv-zoo/mobilenetv2` / `2022apr-fp32` | OpenCV Zoo MobileNetV2 ONNX fp32 | top-5 ImageNet-1k, softmax scores |
+| `image.classification` | `opencv-zoo/mobilenetv2` / `2022apr-fp32` | OpenCV Zoo MobileNetV2 ONNX fp32 | top-5 ImageNet-1k folded into the taxonomy v1 hierarchy (e.g. `animal` → `cat`) |
 | `image.embedding` | `xenova/clip-vit-base-patch32` / `quantized-6b7c52` | CLIP ViT-B/32 ONNX int8 vision | 512-d, L2-normalized |
 | `image.object_detection` | `opencv-zoo/yolox-s` / `2022nov-fp32` | OpenCV Zoo YOLOX-S ONNX fp32 | COCO-80, NMS 0.35/0.5, normalized boxes |
 | `face.analysis` | `opencv-zoo/yunet-sface` / `2023mar-2021dec` | YuNet detector + SFace recognizer ONNX | box+score+128-d vector per face (protocol max 512) |
@@ -35,7 +35,7 @@ Both engines read the same fixture text (see `EVIDENCE.md`).
 
 | Preview (`fixture/`) | Source | Expected |
 |---|---|---|
-| `cat-preview-384.webp` | Wikimedia Commons `Cat03.jpg` (Fir0002, GFDL/CC BY-SA) | classification ≈ Egyptian cat; detection ≈ cat; caption ≈ cat sentence |
+| `cat-preview-384.webp` | Wikimedia Commons `Cat03.jpg` (Fir0002, GFDL/CC BY-SA) | classification ≈ `animal` → `cat`; detection ≈ cat; caption ≈ cat sentence |
 | `face-preview-384.webp` | Wikimedia Commons `Albert_Einstein_Head.jpg` (public domain) | 1 face |
 | `text-preview-384.webp` | rendered locally (DejaVu Sans Bold) | `HELLO 9DRIVE` / `REAL MODEL TEST` |
 

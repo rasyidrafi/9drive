@@ -1,6 +1,6 @@
 """Public interface for trusted 9Drive image worker plugins."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 __all__ = ["Job", "PluginError"]
 
@@ -15,6 +15,14 @@ class Job:
     attempt: int
     rendition: str
     mime_type: str
+    # Pinned classification taxonomy version; present only for
+    # image.classification (None for every other task). The plugin must
+    # complete classification against exactly this catalogue version.
+    taxonomy_version: int | None = None
+    # Runner-attached immutable catalogue matching taxonomy_version, when the
+    # server's current catalogue is that version. Private: plugins should treat
+    # master labels as opaque server-owned values; read-only metadata only.
+    _taxonomy: dict | None = field(default=None, repr=False, compare=False)
 
 
 class PluginError(Exception):

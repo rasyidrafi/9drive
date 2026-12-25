@@ -2,6 +2,8 @@ import { Prisma, type AiWorker } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { inputRendition } from './input-rendition.js'
+import { loadTaxonomy } from './taxonomy/repository.js'
+import { validateAgainstTaxonomy, type HierarchicalClassification } from './taxonomy/validate-result.js'
 import { grantsSchema, isModelAgnostic, matchesGrant, permitsExecution, type Completion } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
@@ -145,6 +147,9 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
       (isModelAgnostic(candidate.task) ? grants.find(grant => grant.task === candidate.task) : undefined)
     if (!bound) throw invalidLease()
 
+    // Jobs pin the taxonomy version at creation (enqueue/automation). Claim
+    // never re-pins: the completion must validate against the version the job
+    // was created under, even if the catalogue advanced while it queued.
     const leaseToken = issueToken()
     const leaseExpiresAt = plusMs(await databaseTime(tx), LEASE_MS)
     const leased = await tx.aiJob.update({
@@ -155,7 +160,7 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
         executionModelId: bound.modelId, executionModelRevision: bound.modelRevision,
       },
       select: { id: true, attempt: true, task: true, modelId: true, modelRevision: true,
-        executionModelId: true, executionModelRevision: true },
+        executionModelId: true, executionModelRevision: true, taxonomyVersion: true },
     })
     if (!permitsExecution(worker, leased)) throw invalidLease()
     return {
@@ -164,6 +169,9 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
       task: leased.task,
       modelId: bound.modelId,
       modelRevision: bound.modelRevision,
+      // Only classification jobs carry a taxonomy pin; every other task must
+      // not expose one on the worker wire (the SDK rejects it as a protocol error).
+      ...(leased.task === 'image.classification' ? { taxonomyVersion: leased.taxonomyVersion } : {}),
       schemaVersion: 1,
       leaseToken,
       leaseExpiresAt: leaseExpiresAt.toISOString(),
@@ -197,6 +205,18 @@ export function actOnLease(authenticated: AiWorker, id: string, rawToken: string
     const live = job.status === 'leased' && job.leaseExpiresAt && job.leaseExpiresAt > now
     if (action.kind === 'complete') {
       if (action.result.task !== job.task) throw new HttpError(400, 'VALIDATION_ERROR', 'Result does not match job task.')
+      // Classification completions must validate against the taxonomy version
+      // pinned at claim time for this job.
+      if (job.task === 'image.classification') {
+        let parsed: unknown
+        try { parsed = JSON.parse(action.result.json) } catch { parsed = null }
+        const doc = await loadTaxonomy(job.taxonomyVersion, tx)
+        try {
+          validateAgainstTaxonomy(doc, parsed as HierarchicalClassification)
+        } catch {
+          throw new HttpError(400, 'VALIDATION_ERROR', 'Result does not match job task.')
+        }
+      }
       // Bind validated JSON as text in both paths. Prisma's Json round trip can
       // change the last digit of a float, breaking replay for long vectors.
       const { json } = action.result

@@ -11,7 +11,7 @@ contracts/worker/v1/PROTOCOL.md section 7. It never logs, persists, or sends
 preview bytes or results anywhere; previews/results live only in memory.
 
 Models (all public, weights only, no untrusted code execution):
-  image.classification  OpenCV Zoo MobileNetV2 ONNX (fp32)          -> top-5 ImageNet labels
+  image.classification  OpenCV Zoo MobileNetV2 ONNX (fp32)          -> top-5 ImageNet labels mapped to taxonomy v1
   image.embedding       Xenova CLIP ViT-B/32 ONNX quantized vision  -> 512-d unit vector
   image.object_detection OpenCV Zoo YOLOX-S ONNX (fp32)             -> COCO boxes (NMS)
   face.analysis         OpenCV Zoo YuNet (detect) + SFace (embed)   -> faces with 128-d vectors
@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 import unicodedata
 from io import BytesIO
@@ -111,6 +112,281 @@ def _softmax(logits):
 # --- MobileNetV2 classification -------------------------------------------
 # ImageNet-1K class names from the OpenCV Zoo mobilenet.py LABELS_IMAGENET_1K
 # table (vendored in models/imagenet1k_labels.txt by setup_models.py).
+#
+# The classifier emits the server's taxonomy v1 hierarchy. ImageNet-1K is a
+# flat 1000-class list, so the top five labels are mapped through conservative
+# keyword buckets onto the exact master labels in taxonomy/seed.ts. Anything
+# without a confident bucket is ignored (or falls back to the exclusive
+# terminal ``other`` when nothing mapped). This mapping is specific to
+# taxonomy v1; process() rejects other pinned versions as UNSUPPORTED.
+
+_TAXONOMY_V1_REQUIRES_CHILD = {
+    "animal": "other animal",
+    "food": "other food",
+    "document": "other document",
+    "vehicle": "other vehicle",
+}
+
+_TAXONOMY_V1_RULES = (
+    ("person", None, (
+        "person", "man", "woman", "boy", "girl", "bride", "groom", "diver",
+        "scuba diver", "ballplayer", "baseball player",
+    )),
+    ("animal", "insect", (
+        "beetle", "butterfly", "moth", "dragonfly", "damselfly", "grasshopper", "cricket",
+        "cockroach", "mantis", "cicada", "fly", "firefly", "housefly", "bee", "ant",
+        "termite", "weevil", "ladybug", "lacewing", "mayfly", "stonefly", "caddisfly",
+        "scorpion", "spider", "tarantula", "tick", "centipede", "millipede", "worm",
+        "nematode", "flatworm", "snail", "slug", "crab", "lobster", "crayfish", "shrimp",
+        "isopod", "barnacle", "jellyfish", "sea anemone", "coral", "starfish", "sea urchin",
+        "sea cucumber", "caterpillar", "earthworm",
+    )),
+    ("animal", "cat", (
+        "cat", "kitten", "tabby", "lynx", "cougar", "leopard", "jaguar", "lion", "tiger",
+        "cheetah", "panther", "puma", "ocelot", "serval", "caracal", "wildcat",
+    )),
+    ("animal", "dog", (
+        "dog", "puppy", "retriever", "terrier", "spaniel", "poodle", "collie", "hound",
+        "dalmatian", "schnauzer", "chihuahua", "pug", "malamute", "husky", "samoyed",
+        "keeshond", "groenendael", "malinois", "kelpie", "borzoi", "saluki", "whippet",
+        "deerhound", "bloodhound", "dhole", "dingo", "basenji", "leonberg", "newfoundland",
+        "pyrenees", "eskimo dog",
+    )),
+    ("animal", "bird", (
+        "bird", "hen", "cock", "rooster", "chick", "ostrich", "robin", "jay", "magpie",
+        "chickadee", "crane", "owl", "vulture", "eagle", "hawk", "kite", "albatross", "gull",
+        "pelican", "penguin", "duck", "goose", "swan", "flamingo", "heron", "egret",
+        "stork", "ibis", "spoonbill", "parrot", "macaw", "cockatoo", "lorikeet", "peacock",
+        "quail", "partridge", "grouse", "turkey", "hummingbird", "kingfisher", "woodpecker",
+        "finch", "sparrow", "swallow", "warbler", "oriole", "bunting", "tanager", "toucan",
+        "hornbill", "bird of paradise", "bald eagle", "black swan", "white stork",
+    )),
+    ("animal", "fish and aquatic animals", (
+        "fish", "shark", "ray", "stingray", "salmon", "goldfish", "puffer", "eel", "tench",
+        "barracouta", "coho", "anemonefish", "clownfish", "great white shark", "hammerhead",
+        "tiger shark", "electric ray", "snorkel", "diving",
+    )),
+    ("animal", "horse and farm animals", (
+        "horse", "pony", "stallion", "mare", "ox", "cow", "bull", "bison", "buffalo", "sheep",
+        "ram", "goat", "ibex", "pig", "hog", "boar", "llama", "alpaca", "camel", "donkey",
+        "mule", "yak", "water buffalo", "sorrel", "zebra",
+    )),
+    ("animal", "wild animal", (
+        "fox", "wolf", "coyote", "jackal", "hyena", "bear", "elephant", "giraffe", "deer",
+        "elk", "moose", "antelope", "gazelle", "impala", "hartebeest", "monkey", "ape",
+        "gorilla", "chimpanzee", "orangutan", "gibbon", "baboon", "macaque", "lemur",
+        "marmoset", "squirrel", "rabbit", "hare", "cottontail", "angora", "hamster",
+        "guinea pig", "porcupine", "beaver", "marmot", "platypus", "koala", "wombat",
+        "badger", "otter", "skunk", "weasel", "mink", "polecat", "ferret", "mongoose",
+        "meerkat", "armadillo", "sloth", "anteater", "pangolin", "hyrax", "dugong", "sea cow",
+        "bat", "humpback", "rorqual", "grey whale", "killer whale", "sea lion", "walrus",
+        "chow", "chameleon", "iguana", "gecko", "lizard", "python", "cobra", "boa",
+        "turtle", "terrapin", "alligator", "crocodile", "salamander", "newt", "axolotl",
+        "frog", "toad", "bullfrog", "tailed frog", "tree frog", "dung beetle", "rhinoceros",
+        "hippopotamus", "rat", "mouse", "gerbil", "bandicoot", "wombat", "echidna",
+    )),
+    ("plant", "tree", ("tree", "oak", "pine", "palm", "yew", "redwood", "sequoia", "cypress",
+                       "fir", "beech", "birch", "elm", "willow", "acacia", "baobab", "bamboo",
+                       "banyan", "maple", "chestnut", "buckeye", "pinecone", "acorn")),
+    ("plant", "flower", ("flower", "daisy", "rose", "tulip", "orchid", "poppy", "sunflower",
+                          "dandelion", "primrose", "geranium", "hibiscus", "lotus", "rapeseed",
+                          "lady's slipper", "marigold", "zinnia", "petunia", "carnation",
+                          "passionflower", "thistle", "cornflower", "bellflower")),
+    ("plant", "foliage and grass", ("foliage", "leaf", "grass", "fern", "moss", "vine", "ivy",
+                                     "clover", "weed", "shrub", "bush")),
+    ("plant", "fruit or vegetable plant", ("fruit or vegetable plant", "vegetable plant")),
+    ("plant", "houseplant", ("potted plant", "houseplant", "flowerpot")),
+    ("plant", "other plant", ("plant", "fungus", "mushroom", "agaric", "bolete", "gyromitra",
+                               "coral fungus", "stinkhorn", "earthstar", "cactus", "succulent",
+                               "algae", "seaweed", "kelp")),
+    ("food", "dish or meal", (
+        "pizza", "cheeseburger", "hamburger", "burger", "hotdog", "hot dog", "sandwich",
+        "bagel", "pretzel", "bun", "loaf", "bread", "dough", "carbonara", "spaghetti",
+        "lasagna", "pasta", "meatloaf", "stew", "soup", "consomme", "hot pot", "burrito",
+        "taco", "trifle", "potpie",
+    )),
+    ("food", "fruit", (
+        "banana", "orange", "lemon", "fig", "pineapple", "jackfruit", "custard apple",
+        "pomegranate", "strawberry", "granny smith", "apple",
+    )),
+    ("food", "vegetable", (
+        "broccoli", "cauliflower", "cabbage", "artichoke", "zucchini", "cucumber",
+        "bell pepper", "mushroom", "squash", "acorn squash", "cardoon", "rapeseed", "ear",
+        "corn",
+    )),
+    ("food", "drink", (
+        "espresso", "coffee", "eggnog", "red wine", "wine", "beer", "cocktail", "curacao",
+        "drink", "milk", "cream", "water bottle", "pop bottle", "beer bottle", "wine bottle",
+        "eggnog", "tea", "juice", "soda",
+    )),
+    ("food", "dessert or snack", (
+        "ice cream", "ice lolly", "dessert", "cake", "cheesecake", "cupcake", "pudding",
+        "mousse", "chocolate sauce", "trifle", "doughnut", "donut", "cookie", "candy",
+        "pretzel", "chips", "popcorn",
+    )),
+    ("food", "packaged food", ("packaged food", "carton", "packet", "jar", "tin", "canned")),
+    ("food", "other food", ("food", "cheese", "butter", "egg", "omelet", "guacamole", "salsa",
+                             "soup", "sauce", "oil", "vinegar", "seasoning", "spice", "flour")),
+    ("document", "letter or paperwork", ("letter", "paperwork", "notebook", "envelope")),
+    ("document", "receipt or invoice", ("receipt", "invoice")),
+    ("document", "book or newspaper page", ("book", "comic book", "book jacket", "newspaper",
+                                            "crossword puzzle", "binder")),
+    ("document", "form", ("form",)),
+    ("document", "sign, poster, or label", ("sign", "poster", "label", "menu", "street sign",
+                                            "traffic sign", "price tag")),
+    ("document", "other document", ("document", "documentation", "folder", "file")),
+    ("screenshot", "app or phone UI", ("app", "phone ui", "application")),
+    ("screenshot", "chat or social media", ("chat", "social media")),
+    ("screenshot", "web page", ("web site", "website", "web page")),
+    ("screenshot", "desktop or window", ("desktop", "window", "window screen")),
+    ("screenshot", "code or terminal", ("code", "terminal")),
+    ("screenshot", "game screen", ("game screen", "video game", "screen")),
+    ("screenshot", "other screen content", ("monitor", "display")),
+    ("vehicle", "car", ("car", "cab", "jeep", "limousine", "convertible", "sports car", "minivan",
+                         "station wagon", "beach wagon", "ambulance", "police van", "taxi")),
+    ("vehicle", "motorcycle", ("motorcycle", "moped", "motor scooter", "scooter")),
+    ("vehicle", "bicycle", ("bicycle", "bike", "tricycle", "unicycle", "mountain bike")),
+    ("vehicle", "bus or truck", ("bus", "school bus", "minibus", "trolleybus", "truck",
+                                  "garbage truck", "fire engine", "pickup", "tow truck",
+                                  "trailer truck", "moving van", "snowplow", "tractor",
+                                  "harvester", "thresher")),
+    ("vehicle", "train", ("train", "locomotive", "passenger car", "freight car", "tram",
+                           "streetcar", "trolley", "electric locomotive", "steam locomotive")),
+    ("vehicle", "boat or ship", ("boat", "ship", "liner", "container ship", "motorboat",
+                                  "speedboat", "lifeboat", "canoe", "kayak", "catamaran",
+                                  "trimaran", "sailboat", "yacht", "schooner", "pirate",
+                                  "submarine", "barge", "gondola", "ferry")),
+    ("vehicle", "aircraft", ("aircraft", "airplane", "airliner", "airship", "balloon", "spaceship",
+                              "warplane", "helicopter", "glider", "seaplane", "jet", "fighter",
+                              "wing")),
+    ("vehicle", "other vehicle", ("vehicle", "cart", "sled", "sleigh", "wheelbarrow")),
+    ("landscape", "mountain or hill", ("alp", "mountain", "cliff", "valley", "volcano",
+                                        "promontory", "hillside", "ridge", "geyser", "mesa")),
+    ("landscape", "beach or coast", ("seashore", "beach", "coast", "lakeside", "lakeshore",
+                                      "sandbar", "coral reef", "reef")),
+    ("landscape", "forest", ("forest", "rainforest", "jungle", "woodland", "grove")),
+    ("landscape", "park or garden", ("park", "garden", "lawn", "orchard", "vineyard", "meadow")),
+    ("landscape", "river, lake, or waterfall", ("river", "stream", "waterfall", "lake", "pond",
+                                                 "swamp", "marsh", "glacier", "hot spring", "spring")),
+    ("landscape", "field or farmland", ("field", "farmland", "hay", "pasture", "cropland")),
+    ("landscape", "other landscape", ("landscape", "desert", "tundra", "steppe", "plateau")),
+    ("building", "house", ("house", "cottage", "log cabin", "cabin", "bungalow", "hut",
+                            "mobile home", "boathouse", "barn")),
+    ("building", "city building", ("skyscraper", "office building", "cityscape", "town",
+                                    "village", "storefront", "bakery", "barbershop", "bookshop",
+                                    "butcher shop", "confectionery", "grocery store", "shoe shop",
+                                    "tobacco shop", "toyshop", "restaurant", "cinema", "mall",
+                                    "hotel")),
+    ("building", "landmark or monument", ("castle", "palace", "church", "mosque", "monastery",
+                                            "library", "dome", "obelisk", "monument", "memorial",
+                                            "arch", "bridge", "viaduct", "dam", "pier", "dock",
+                                            "lighthouse", "tower", "windmill", "fountain", "gazebo",
+                                            "stupa", "totem pole", "megalith", "triumphal arch")),
+    ("building", "street or urban scene", ("street", "city", "urban", "crosswalk", "sidewalk",
+                                             "traffic light", "parking meter", "street sign")),
+    ("building", "architecture detail", ("roof", "thatched roof", "tile roof", "door", "window",
+                                           "column", "pillar", "stairs", "staircase", "balcony")),
+    ("building", "construction site", ("construction", "crane", "scaffolding", "excavator",
+                                         "bulldozer", "cement mixer")),
+    ("building", "other building", ("building", "greenhouse", "planetarium", "hospital", "jail",
+                                     "prison", "palace")),
+    ("interior", "living area", ("living room", "living area", "couch", "sofa", "fireplace")),
+    ("interior", "bedroom", ("bedroom", "bed", "bunk bed", "four-poster", "pillow", "quilt")),
+    ("interior", "kitchen", ("kitchen", "stove", "oven", "microwave", "refrigerator",
+                              "dishwasher", "sink", "dining table", "table", "counter")),
+    ("interior", "bathroom", ("bathroom", "bathtub", "toilet", "toilet seat", "washbasin",
+                               "shower", "shower curtain", "shower cap", "towel")),
+    ("interior", "workspace or office", ("desk", "office", "workspace", "bookcase", "file cabinet",
+                                           "china cabinet", "cabinet", "wardrobe", "chest", "chiffonier")),
+    ("interior", "commercial interior", ("store", "shop", "restaurant interior", "bar", "cafe")),
+    ("interior", "other interior", ("interior", "room", "ceiling", "wall", "floor")),
+    ("everyday object", "furniture", ("chair", "table", "couch", "sofa", "bed", "cabinet", "desk",
+                                       "bookcase", "wardrobe", "chest", "bench", "stool", "mirror",
+                                       "lamp", "chandelier", "clock")),
+    ("everyday object", "clothing and accessories", ("jersey", "sweatshirt", "cardigan", "suit",
+                                                      "kimono", "abaya", "gown", "cloak", "poncho",
+                                                      "t-shirt", "bikini", "maillot", "miniskirt",
+                                                      "sarong", "jean", "overall", "hoodie", "vest",
+                                                      "sock", "wig", "sunglasses", "mask", "helmet",
+                                                      "boot", "shoe", "sandal", "clog", "loafer",
+                                                      "necklace", "tie", "apron", "hat", "cap",
+                                                      "uniform", "brassiere", "overskirt", "skirt",
+                                                      "dress")),
+    ("everyday object", "electronics", ("computer", "laptop", "notebook computer", "desktop computer",
+                                         "monitor", "screen", "television", "tv", "keyboard",
+                                         "mouse", "modem", "printer", "photocopier", "radio",
+                                         "cassette", "cassette player", "tape player", "cd player",
+                                         "ipod", "cellular telephone", "cell phone", "telephone",
+                                         "pay-phone", "dial telephone", "remote control", "joystick",
+                                         "calculator", "headphone", "microphone", "loudspeaker",
+                                         "camera", "projector", "oscilloscope", "disk", "hard disc")),
+    ("everyday object", "toy or game", ("toy", "ball", "teddy", "doll", "puzzle", "game",
+                                         "chessboard", "dice", "kite", "soccer ball", "basketball",
+                                         "baseball", "tennis ball", "golf ball", "volleyball",
+                                         "ping-pong ball", "rugby ball", "football helmet")),
+    ("everyday object", "tool or equipment", ("tool", "hammer", "saw", "chainsaw", "axe", "shovel",
+                                               "broom", "mop", "bucket", "ladder", "pliers",
+                                               "screwdriver", "drill", "wrench", "scissors",
+                                               "knife", "fork", "spoon", "brush", "rope", "chain",
+                                               "padlock", "key", "lock", "mousetrap", "oil filter",
+                                               "muzzle", "neck brace", "crutch", "stethoscope")),
+    ("everyday object", "product or packaging", ("bottle", "jar", "carton", "packet", "bag", "purse",
+                                                  "backpack", "suitcase", "box", "crate", "barrel",
+                                                  "drum", "can", "tin", "plastic bag", "pill bottle",
+                                                  "soap dispenser", "lotion", "perfume", "vase")),
+    ("everyday object", "artwork", ("painting", "sculpture", "statue", "vase", "mosaic", "tapestry",
+                                     "stained glass", "comic book", "book jacket")),
+    ("everyday object", "other object", ("object", "umbrella", "candle", "basket", "watering can",
+                                          "bottle opener", "corkscrew", "opener", "scale", "thermometer",
+                                          "tripod", "umbrella", "fan", "heater", "toaster", "blender",
+                                          "plate", "bowl", "cup", "mug", "pot", "pan", "kettle")),
+)
+
+
+def _taxonomy_v1_label(label):
+    """Map one ImageNet label to ``(root, child|None)`` in taxonomy v1, or None."""
+    text = label.lower()
+    word = lambda value: re.search(r"(?<![a-z])" + re.escape(value) + r"(?![a-z])", text) is not None
+    for root, child, keywords in _TAXONOMY_V1_RULES:
+        if any(word(keyword) for keyword in keywords):
+            return root, child
+    return None
+
+
+def _taxonomy_v1_result(rows):
+    """Fold a list of ``(ImageNet label, probability)`` into taxonomy v1."""
+    roots = {}
+    unknown = 0.0
+    for label, probability in rows:
+        mapped = _taxonomy_v1_label(label)
+        if mapped is None:
+            unknown += probability
+            continue
+        root, child = mapped
+        bucket = roots.setdefault(root, {"score": 0.0, "children": {}})
+        bucket["score"] += probability
+        if child is not None:
+            bucket["children"][child] = bucket["children"].get(child, 0.0) + probability
+    if not roots:
+        return {"taxonomyVersion": 1, "labels": [
+            {"label": "other", "score": min(1.0, max(0.0, unknown))},
+        ]}
+    labels = []
+    for root_label, bucket in sorted(roots.items(), key=lambda item: -item[1]["score"]):
+        score = min(1.0, max(0.0, bucket["score"]))
+        children = sorted(bucket["children"].items(), key=lambda item: -item[1])[:4]
+        if root_label in _TAXONOMY_V1_REQUIRES_CHILD and not children:
+            children = [(_TAXONOMY_V1_REQUIRES_CHILD[root_label], score)]
+        entry = {"label": root_label, "score": score}
+        if children:
+            entry["children"] = [
+                {"label": child, "score": min(1.0, max(0.0, child_score))}
+                for child, child_score in children
+            ]
+        labels.append(entry)
+    return {"taxonomyVersion": 1, "labels": labels}
+
+
 def _mobilenet():
     if "mobilenet" not in _cache:
         import cv2
@@ -136,7 +412,8 @@ def _classify(rgb) -> dict:
     net.setInput(blob.transpose(2, 0, 1)[None].astype(np.float32))
     probs = _softmax(net.forward()[0])
     top = np.argsort(probs)[::-1][:5]
-    return {"labels": [{"label": labels[int(i)], "score": float(probs[i])} for i in top]}
+    rows = [(labels[int(i)], float(probs[i])) for i in top]
+    return _taxonomy_v1_result(rows)
 
 
 # --- CLIP (embedding + caption retrieval) ---------------------------------
@@ -378,6 +655,8 @@ def _ocr(rgb) -> dict:
 # --- Plugin entry point ------------------------------------------------------
 def process(preview: bytes, job: Job) -> dict:
     key = (job.task, job.model_id, job.model_revision)
+    if key == CLASSIFICATION_KEY and job.taxonomy_version != 1:
+        raise PluginError("UNSUPPORTED")
     handler = {
         CLASSIFICATION_KEY: _classify,
         EMBEDDING_KEY: _embed,

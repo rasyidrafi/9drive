@@ -33,7 +33,8 @@ FIXTURE = HERE / "fixture"
 
 def _job(key):
     return Job(id="test", task=key[0], schema_version=1, model_id=key[1],
-               model_revision=key[2], attempt=1, rendition="preview-384", mime_type="image/webp")
+               model_revision=key[2], attempt=1, rendition="preview-384", mime_type="image/webp",
+               taxonomy_version=1 if key[0] == "image.classification" else None)
 
 
 def _preview(name):
@@ -47,12 +48,26 @@ def _have(*rels):
 @unittest.skipUnless(_have("image_classification_mobilenetv2_2022apr.onnx", "imagenet1k_labels.txt"),
                      "MobileNet weights not downloaded (run setup_models.py)")
 class ClassificationTests(unittest.TestCase):
-    def test_top_label_is_a_cat(self):
-        result = real_models.process(_preview("cat-preview-384.webp"), _job(real_models.CLASSIFICATION_KEY))
-        validated = validate_result(result, "image.classification")
+    def test_top_result_maps_to_animal_cat(self):
+        job = _job(real_models.CLASSIFICATION_KEY)
+        result = real_models.process(_preview("cat-preview-384.webp"), job)
+        validated = validate_result(result, "image.classification", job)
+        self.assertEqual(validated["taxonomyVersion"], 1)
         top = validated["labels"][0]
-        self.assertIn("cat", top["label"])
+        self.assertEqual(top["label"], "animal")
         self.assertTrue(0.1 < top["score"] <= 1.0)
+        cat = next(child["label"] for child in top.get("children", []) if child["label"] == "cat")
+        self.assertEqual(cat, "cat")
+        self.assertTrue(0.1 < top["children"][0]["score"] <= 1.0)
+
+    def test_rejects_other_taxonomy_version(self):
+        job = _job(real_models.CLASSIFICATION_KEY)
+        job = Job(id=job.id, task=job.task, schema_version=job.schema_version, model_id=job.model_id,
+                  model_revision=job.model_revision, attempt=job.attempt, rendition=job.rendition,
+                  mime_type=job.mime_type, taxonomy_version=2)
+        with self.assertRaises(PluginError) as ctx:
+            real_models.process(_preview("cat-preview-384.webp"), job)
+        self.assertEqual(ctx.exception.code, "UNSUPPORTED")
 
 
 @unittest.skipUnless(_have("clip/onnx/vision_model_quantized.onnx", "clip/onnx/text_model_quantized.onnx",
@@ -96,6 +111,11 @@ class FaceTests(unittest.TestCase):
         self.assertGreater(face["score"], 0.5)
 
 
+def _have_tesseract():
+    import shutil
+    return shutil.which("tesseract") is not None
+
+
 @unittest.skipUnless(bool(os.environ.get("NINE_DRIVE_TESSERACT_BIN")) or _have_tesseract(),
                      "Tesseract binary not available")
 class OcrTests(unittest.TestCase):
@@ -104,11 +124,6 @@ class OcrTests(unittest.TestCase):
         validate_result(result, "image.ocr")
         self.assertIn("HELLO 9DRIVE", result["text"])
         self.assertIn("REAL MODEL TEST", result["text"])
-
-
-def _have_tesseract():
-    import shutil
-    return shutil.which("tesseract") is not None
 
 
 @unittest.skipUnless(_have("text_detection_en_ppocrv3_2023may.onnx", "text_recognition_CRNN_EN_2021sep.onnx"),

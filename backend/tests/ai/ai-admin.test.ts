@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
 import { Prisma } from '@prisma/client'
 import express from 'express'
+import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -50,7 +51,7 @@ function addJob(over: Row = {}): Row {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
     // Agnostic classification queues on the '' key; exact tasks stay concrete.
     ...(over.task === 'face.analysis' || over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
-    executionModelId: null, executionModelRevision: null,
+    executionModelId: null, executionModelRevision: null, taxonomyVersion: 1,
     status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), ...over,
     automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
   }
@@ -94,6 +95,12 @@ Reflect.set(prisma.aiJob, 'findFirst', async ({ where, select: fields }: Row) =>
   const [row] = find(jobs, where)
   return row ? select(row, fields) : null
 })
+// Taxonomy catalogue reads go through the global client (not the enqueue tx);
+// serve seed v1 like MySQL would on a deployed instance.
+Reflect.set(prisma.aiLabelTaxonomy, 'findFirst', async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }))
+Reflect.set(prisma.aiLabelTaxonomy, 'findUnique', async ({ where }: Row) => where.version === DEFAULT_TAXONOMY_V1.version
+  ? { version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 } : null)
+Reflect.set(prisma.aiLabelTaxonomy, 'createMany', async () => ({ count: 0 }))
 
 // In-memory stand-in for predicate/response tests. Track locking reads within a
 // transaction, and make conditional writes atomic, without an external database.
@@ -137,6 +144,12 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         const [row] = find(files, where)
         return row ? select(row, fields) : null
       },
+    },
+    aiLabelTaxonomy: {
+      findFirst: async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }),
+      findUnique: async ({ where }: Row) => where.version === DEFAULT_TAXONOMY_V1.version
+        ? { version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 } : null,
+      createMany: async () => ({ count: 0 }),
     },
     aiJob: {
       findFirst: prisma.aiJob.findFirst,
@@ -274,7 +287,7 @@ test('backfill advances by file ID despite duplicates and a removed cursor file'
   const imageIds = Array.from({ length: 101 }, (_, i) => `12345678-abcd-4000-8000-${String(i).padStart(12, '0')}`)
   for (const id of imageIds.slice().reverse()) addFile({ id })
   addFile({ userId: other })
-  addJob({ fileId: imageIds[0], task: 'image.classification', modelId: '', modelRevision: '', status: 'completed', result: { labels: [{ label: 'keep', score: 1 }] } })
+  addJob({ fileId: imageIds[0], task: 'image.classification', modelId: '', modelRevision: '', status: 'completed', result: { taxonomyVersion: 1, labels: [{ label: 'person', score: 1 }] } })
   const first = await call('POST', '/backfill', { grant, workerId: worker.id })
   assert.equal(first.status, 202)
   assert.deepEqual(first.body, { queued: 99, nextCursor: imageIds[99] })
@@ -283,7 +296,7 @@ test('backfill advances by file ID despite duplicates and a removed cursor file'
   const second = await call('POST', '/backfill', { grant, workerId: worker.id, cursor: first.body.nextCursor })
   assert.deepEqual(second.body, { queued: 1, nextCursor: null })
   assert.deepEqual((await call('POST', '/backfill', { grant, workerId: worker.id, cursor: imageIds[100] })).body, { queued: 0, nextCursor: null })
-  assert.equal([...jobs.values()].find((job) => job.fileId === imageIds[0])!.result.labels[0].label, 'keep')
+  assert.equal([...jobs.values()].find((job) => job.fileId === imageIds[0])!.result.labels[0].label, 'person')
 })
 
 test('job list counts all matching jobs but returns only the newest 50; detail and retry cannot cross owners', async () => {
@@ -311,7 +324,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
     assert.equal((await call('POST', `/jobs/${job.id}/retry`)).status, 404)
   }
   const detail = await call('GET', `/jobs/${failed.id}`)
-  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'updatedAt'])
+  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   const retried = await Promise.all([call('POST', `/jobs/${failed.id}/retry`), call('POST', `/jobs/${failed.id}/retry`)])
   assert.deepEqual(retried.map((response) => response.status).sort(), [200, 409])
   assert.deepEqual(retried.find((response) => response.status === 200)!.body, { queued: 1 })
@@ -346,7 +359,7 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   const exhausted = addJob({ ...lease, workerId: worker.id, attempt: 3 })
   const otherLease = addJob({ ...lease, workerId: peer.id, attempt: 1 })
   const revokedAutomatic = addJob({ ...lease, workerId: worker.id, attempt: 1, automatic: true, automaticRevoked: true })
-  const result = { labels: [{ label: 'still here', score: 0.5 }] }
+  const result = { taxonomyVersion: 1, labels: [{ label: 'person', score: 0.5 }] }
   const complete = addJob({ ...lease, workerId: worker.id, status: 'completed', result })
   const patch = (status: string) => call('PATCH', `/workers/${worker.id}`, { status })
   assert.equal((await patch('paused')).body.worker.status, 'paused')
@@ -379,7 +392,7 @@ test('pause and revoke invalidate sessions and held leases without touching comp
 test('per-image status includes six tasks and recent profiles without exposing any result or unrelated job', async () => {
   const file = addFile()
   const baseJob = { fileId: file.id }
-  const older = addJob({ ...baseJob, status: 'completed', result: { labels: [{ label: 'hidden', score: 1 }] }, updatedAt: new Date(1) })
+  const older = addJob({ ...baseJob, status: 'completed', result: { taxonomyVersion: 1, labels: [{ label: 'person', score: 1 }] }, updatedAt: new Date(1) })
   const latest = addJob({ ...baseJob, status: 'queued', modelRevision: 'v2', updatedAt: new Date(2) })
   const face = addJob({ ...baseJob, task: 'face.analysis', status: 'completed', result: { faces: ['hidden'] }, leaseHash: 'hidden' })
   addJob({ ...baseJob, userId: other, task: 'image.ocr', status: 'completed' })
@@ -402,7 +415,7 @@ test('per-image status includes six tasks and recent profiles without exposing a
     assert.deepEqual(states[task], { task, status: 'not_started', jobs: [] })
   }
   for (const row of response.body.tasks.flatMap(({ jobs }: Row) => jobs)) {
-    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'updatedAt'])
+    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   }
   const empty = await call('GET', `/files/${addFile().id}/tasks`)
   assert.equal(empty.status, 200)
@@ -419,7 +432,7 @@ test('cancel and delete result retain deduplication tombstones and do not touch 
   const queued = addJob({ automatic: true })
   const leased = addJob({ status: 'leased' })
   const original = addFile()
-  const completed = addJob({ fileId: original.id, status: 'completed', result: { labels: [{ label: 'discard', score: 1 }] },
+  const completed = addJob({ fileId: original.id, status: 'completed', result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] },
     workerId: worker.id, leaseHash: 'old-worker-replay', completedAt: new Date(), attempt: 2 })
   assert.equal((await call('POST', `/jobs/${leased.id}/cancel`)).status, 409)
   assert.equal((await call('DELETE', `/jobs/${queued.id}/result`)).status, 409)

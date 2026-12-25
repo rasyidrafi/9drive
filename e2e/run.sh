@@ -77,7 +77,8 @@ test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uro
 SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
   (task = 'image.classification' AND model_id = '' AND model_revision = ''
     AND execution_model_id = 'fixture/multi-0' AND execution_model_revision = 'v0'
-    AND result->>'$.labels[0].label' = 'synthetic') OR
+    AND result->>'$.taxonomyVersion' = '1'
+    AND result->>'$.labels[0].label' = 'other' AND result->>'$.labels[0].score' = 1) OR
   (task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v1'
     AND execution_model_id = 'fixture/multi-1' AND execution_model_revision = 'v1'
     AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
@@ -113,7 +114,8 @@ verified=$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -
 SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
   WHEN 'image.classification' THEN j.model_id = '' AND j.model_revision = ''
     AND j.execution_model_id = 'fixture/alt-classifier' AND j.execution_model_revision = 'wrong'
-    AND j.result->>'$.labels[0].label' = 'synthetic' AND j.result->>'$.labels[0].score' = 1
+    AND j.result->>'$.taxonomyVersion' = '1' AND JSON_LENGTH(j.result->'$.labels') = 1
+    AND j.result->>'$.labels[0].label' = 'other' AND j.result->>'$.labels[0].score' = 1
   WHEN 'image.embedding' THEN j.model_id = 'fixture/auto-1' AND j.model_revision = 'auto-v1'
     AND j.execution_model_id = 'fixture/auto-1' AND j.execution_model_revision = 'auto-v1'
     AND JSON_LENGTH(j.result->'$.vector') = 1536 AND j.result->>'$.vector[1]' = '0.5'
@@ -181,7 +183,9 @@ if [[ ${1:-} == real || ${1:-} == vector-real ]]; then
   test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
 SELECT COUNT(DISTINCT j.task) FROM ai_jobs j JOIN files f ON f.id=j.file_id
 WHERE f.name IN ('real-cat.webp','real-face.webp','real-text.webp') AND j.status='completed' AND j.automatic AND CASE j.task
-  WHEN 'image.classification' THEN LOWER(j.result->>'$.labels[0].label') LIKE '%cat%'
+  WHEN 'image.classification' THEN j.result->>'$.taxonomyVersion' = '1'
+    AND j.result->>'$.labels[0].label' = 'animal'
+    AND JSON_SEARCH(j.result, 'one', 'cat') IS NOT NULL
   WHEN 'image.embedding' THEN JSON_LENGTH(j.result->'$.vector')=512
   WHEN 'face.analysis' THEN JSON_LENGTH(j.result->'$.faces[0].vector')=128
   WHEN 'image.object_detection' THEN j.result->>'$.objects[0].label'='cat'

@@ -1,5 +1,6 @@
 """Single-slot image worker loop with background lease renewal."""
 
+from dataclasses import replace
 import importlib
 import math
 import re
@@ -16,15 +17,36 @@ RENEW_INTERVAL = 30
 
 
 def _synthetic(preview, job):
-    # Deliberately not image classification. Never selected implicitly.
+    # Deliberately synthetic fixtures, never selected implicitly.
     if job.task == "image.embedding":
         return {"vector": [1 / (i + 1) for i in range(1536)]}
     if job.task == "face.analysis":
         # A multi-face fixture large enough to exercise the completion body cap.
         return {"faces": [{"box": [0.1, 0.2, 0.5, 0.7], "score": 0.9,
                            "vector": [1 / (i + j + 1) for i in range(512)]} for j in range(8)]}
+    if job.task == "image.classification":
+        version = getattr(job, "taxonomy_version", None)
+        if type(version) is not int or version < 1:
+            raise PluginError("INFERENCE_FAILED")
+        doc = getattr(job, "_taxonomy", None)
+        label = None
+        if isinstance(doc, dict) and doc.get("version") == version:
+            # Prefer the exclusive terminal fallback when the catalogue has one;
+            # otherwise a concrete root (with its escape child when required).
+            terminal = next((r for r in doc.get("roots", []) if r.get("terminal")), None)
+            if terminal is not None:
+                label = terminal["label"]
+            else:
+                for root in doc.get("roots", []):
+                    if not root.get("requiresChild"):
+                        label = root["label"]
+                        break
+        if label is None:
+            label = "other" if version == 1 else None
+        if label is None:
+            raise PluginError("INFERENCE_FAILED")
+        return {"taxonomyVersion": version, "labels": [{"label": label, "score": 1.0}]}
     return {
-        "image.classification": {"labels": [{"label": "synthetic", "score": 1.0}]},
         "image.object_detection": {"objects": [{"label": "fixture", "box": [0, 0.1, 1, 0.8], "score": 0.7}]},
         "image.ocr": {"text": "  synthetic\nline two  "},
         "image.caption": {"caption": "Synthetic preview"},
@@ -55,9 +77,19 @@ def _vector(value, maximum):
         raise PluginError("INFERENCE_FAILED")
 
 
-def validate_result(result, task):
+def validate_result(result, task, job=None):
+    """Validate one plugin result.
+
+    ``job`` is required for classification: it supplies the taxonomy version
+    pinned at claim time and, when a catalogue document is attached by the
+    runner (``job._taxonomy`` — never part of the public Job surface), the
+    semantic check against that exact version. Without a catalogue the SDK
+    still enforces every taxonomy-independent rule (shape, budgets,
+    duplicates, label hygiene) and the pinned-version equality; the server
+    remains the final authority and rejects a wrong-version payload with 400
+    without closing the lease."""
     if task == "image.classification":
-        return _labels(result)
+        return _classification(result, job)
     field = {"image.embedding": "vector", "face.analysis": "faces", "image.object_detection": "objects",
              "image.ocr": "text", "image.caption": "caption"}.get(task)
     if not field or type(result) is not dict or result.keys() != {field}:
@@ -83,38 +115,151 @@ def validate_result(result, task):
                     or not _number(item["score"]) or not 0 <= item["score"] <= 1):
                 raise PluginError("INFERENCE_FAILED")
             if field == "objects":
-                _labels({"labels": [{"label": item["label"], "score": item["score"]}]})
+                _label_value(item["label"], item["score"])
             else:
                 _vector(item["vector"], 512)
     return result
 
 
+def _label_value(label, score):
+    """One trimmed printable label + finite 0..1 score; returns (label, folded)."""
+    if type(label) is not str or type(score) not in (int, float) or not 0 <= score <= 1 or not math.isfinite(score):
+        raise PluginError("INFERENCE_FAILED")
+    label = unicodedata.normalize("NFC", label).strip()
+    if (any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in label)
+            or not 1 <= len(label.encode("utf-16-le")) // 2 <= 80):
+        raise PluginError("INFERENCE_FAILED")
+    return label, unicodedata.normalize("NFKC", label).lower()
+
+
 def _labels(result):
+    """Flat labels — retained only for object-detection label hygiene."""
     if type(result) is not dict or result.keys() != {"labels"}:
         raise PluginError("INFERENCE_FAILED")
     labels = result["labels"]
     if type(labels) is not list or not 1 <= len(labels) <= 64:
         raise PluginError("INFERENCE_FAILED")
-    normalized = []
-    seen = set()
+    normalized, seen = [], set()
     for item in labels:
         if type(item) is not dict or item.keys() != {"label", "score"}:
             raise PluginError("INFERENCE_FAILED")
-        label, score = item["label"], item["score"]
-        if type(label) is not str or type(score) not in (int, float) or not 0 <= score <= 1 or not math.isfinite(score):
-            raise PluginError("INFERENCE_FAILED")
-        label = unicodedata.normalize("NFC", label).strip()
-        folded = unicodedata.normalize("NFKC", label).lower()
-        if (any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in label)
-                or not 1 <= len(label.encode("utf-16-le")) // 2 <= 80 or folded in seen):
+        label, folded = _label_value(item["label"], item["score"])
+        if folded in seen:
             raise PluginError("INFERENCE_FAILED")
         seen.add(folded)
-        normalized.append({"label": label, "score": score})
+        normalized.append({"label": label, "score": item["score"]})
     return {"labels": normalized}
+
+
+def _classification(result, job):
+    """Hierarchical taxonomy result: {taxonomyVersion, labels:[root…]}.
+
+    Taxonomy-independent rules always run (exact shape, 1..12 roots, ≤4
+    children per root, ≤64 total nodes, per-level case-folded duplicates).
+    When the runner attached the pinned catalogue (``job._taxonomy``), the
+    full semantic check runs too: master labels only (case-sensitive),
+    requiresChild roots emit ≥1 child, and the terminal fallback stands
+    alone. The payload's taxonomyVersion must equal the version pinned on
+    the claimed job whenever the job carries one."""
+    if type(result) is not dict or result.keys() != {"taxonomyVersion", "labels"}:
+        raise PluginError("INFERENCE_FAILED")
+    version = result["taxonomyVersion"]
+    if type(version) is not int or version < 1:
+        raise PluginError("INFERENCE_FAILED")
+    pinned = getattr(job, "taxonomy_version", None)
+    doc = getattr(job, "_taxonomy", None) if job is not None else None
+    if doc is not None:
+        if version != doc["version"]:
+            raise PluginError("INFERENCE_FAILED")
+    elif pinned is not None and version != pinned:
+        raise PluginError("INFERENCE_FAILED")
+    labels = result["labels"]
+    max_roots = doc["maxRoots"] if doc else 12
+    max_children = doc["maxChildrenPerRoot"] if doc else 4
+    max_nodes = doc["maxNodesPerImage"] if doc else 64
+    if type(labels) is not list or not 1 <= len(labels) <= max_roots:
+        raise PluginError("INFERENCE_FAILED")
+    roots_by_label = {r["label"]: r for r in doc["roots"]} if doc else None
+    terminal_label = next((r["label"] for r in doc["roots"] if r.get("terminal")), None) if doc else None
+    normalized, seen_roots, total = [], set(), 0
+    for item in labels:
+        if type(item) is not dict or not set(item) <= {"label", "score", "children"} \
+                or not {"label", "score"} <= set(item):
+            raise PluginError("INFERENCE_FAILED")
+        label, folded = _label_value(item["label"], item["score"])
+        if folded in seen_roots:
+            raise PluginError("INFERENCE_FAILED")
+        seen_roots.add(folded)
+        total += 1
+        children = item.get("children", [])
+        if type(children) is not list or len(children) > max_children:
+            raise PluginError("INFERENCE_FAILED")
+        root_node = roots_by_label.get(label) if roots_by_label else None
+        if doc is not None and root_node is None:
+            raise PluginError("INFERENCE_FAILED")
+        child_labels = {c["label"] for c in root_node["children"]} if root_node else None
+        clean_children, seen_children = [], set()
+        for child in children:
+            if type(child) is not dict or child.keys() != {"label", "score"}:
+                raise PluginError("INFERENCE_FAILED")
+            clabel, cfolded = _label_value(child["label"], child["score"])
+            if cfolded in seen_children:
+                raise PluginError("INFERENCE_FAILED")
+            seen_children.add(cfolded)
+            if child_labels is not None and clabel not in child_labels:
+                raise PluginError("INFERENCE_FAILED")
+            total += 1
+            clean_children.append({"label": clabel, "score": child["score"]})
+        if root_node is not None:
+            if root_node["requiresChild"] and not clean_children:
+                raise PluginError("INFERENCE_FAILED")
+            if root_node.get("terminal") and clean_children:
+                raise PluginError("INFERENCE_FAILED")
+        entry = {"label": label, "score": item["score"]}
+        if clean_children:
+            entry["children"] = clean_children
+        elif "children" in item:
+            entry["children"] = []
+        normalized.append(entry)
+    if total > max_nodes:
+        raise PluginError("INFERENCE_FAILED")
+    if terminal_label is not None and len(normalized) > 1 \
+            and any(e["label"] == terminal_label for e in normalized):
+        raise PluginError("INFERENCE_FAILED")
+    return {"taxonomyVersion": version, "labels": normalized}
 
 
 def _transient(error):
     return isinstance(error, TransportError) or isinstance(error, ApiError) and error.transient
+
+
+def _with_taxonomy(client, job):
+    """Attach the pinned catalogue to a classification job when available.
+
+    The worker API serves the current catalogue only; when a queued job pins
+    an older version the SDK keeps validating every taxonomy-independent rule
+    and leaves semantic validation to the server. A transient catalogue fetch
+    failure must not turn an otherwise runnable job into a failure."""
+    if job.task != "image.classification":
+        return job
+    version = getattr(job, "taxonomy_version", None)
+    if type(version) is not int or version < 1:
+        return job
+    doc = getattr(job, "_taxonomy", None)
+    if isinstance(doc, dict) and doc.get("version") == version:
+        return job
+    try:
+        getter = getattr(client, "taxonomy_for", None)
+        if callable(getter):
+            doc = getter(version)
+        else:
+            getter = getattr(client, "taxonomy", None)
+            doc = getter() if callable(getter) else None
+    except WorkerError:
+        doc = None
+    if isinstance(doc, dict) and doc.get("version") == version:
+        return replace(job, _taxonomy=doc)
+    return job
 
 
 class LeaseKeeper:
@@ -189,7 +334,8 @@ def process_job(client, lease, plugin):
         if keeper.lost:
             return "lease lost"
         try:
-            result = validate_result(plugin(preview, lease.job), lease.job.task)
+            job = _with_taxonomy(client, lease.job)
+            result = validate_result(plugin(preview, job), job.task, job)
         except PluginError as error:
             code = getattr(error, "code", None)
             if type(code) is not str or code not in (

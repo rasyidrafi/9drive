@@ -463,6 +463,7 @@ model AiJob {
   modelRevision  String    @map("model_revision") @db.VarChar(96)
   executionModelId       String? @map("execution_model_id") @db.VarChar(96)
   executionModelRevision String? @map("execution_model_revision") @db.VarChar(96)
+  taxonomyVersion        Int     @map("taxonomy_version")
   status         String    @default("queued") @db.VarChar(16)
   automatic      Boolean   @default(false)
   automaticRevoked Boolean @default(false) @map("automatic_revoked")
@@ -491,6 +492,14 @@ model AiJob {
   @@index([userId, automatic, status, task], map: "ai_job_auto_revoke_idx")
   @@index([userId, modelId, modelRevision, updatedAt], map: "ai_job_profile_idx")
   @@map("ai_jobs")
+}
+
+model AiLabelTaxonomy {
+  version   Int      @id
+  document  Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("ai_label_taxonomies")
 }
 
 model AiVectorPolicy {

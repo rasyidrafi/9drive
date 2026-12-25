@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { defaultPolicy, grantApplies, policyChanges, taskSettingsSchema, type Policy } from './automation-policy.js'
+import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { queueProfile } from './tasks.js'
 
 type Tx = Prisma.TransactionClient
@@ -116,12 +117,14 @@ export function reconcileUploads(userId: string) {
       },
       select: { task: true, modelId: true, modelRevision: true, effectiveAfter: true, effectiveUntil: true },
     })
+    // Pin the taxonomy version at creation; claim never re-pins (see job-service).
+    const taxonomyVersion = (await loadCurrentTaxonomy(tx)).version
     const jobs: Prisma.AiJobCreateManyInput[] = []
     for (const file of files) {
       if (!file.mimeType.toLowerCase().startsWith('image/')) continue
       for (const { task, modelId, modelRevision, ...window } of grants) {
         if (grantApplies(window, file.uploadedAt)) jobs.push({
-          userId, fileId: file.id, ...queueProfile({ task, modelId, modelRevision }), automatic: true,
+          userId, fileId: file.id, ...queueProfile({ task, modelId, modelRevision }), automatic: true, taxonomyVersion,
         })
       }
     }

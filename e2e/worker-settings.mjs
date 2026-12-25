@@ -81,7 +81,7 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   assert.equal(await face.isChecked(), false)
   await face.check()
   await ml.getByRole('link', { name: 'Jobs' }).click()
-  assert.ok(await save.isHidden())
+  await save.waitFor({ state: 'hidden' })
   await ml.getByRole('link', { name: 'New uploads' }).click()
   assert.ok(await face.isChecked())
   async function saveAndRead() {

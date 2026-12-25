@@ -10,7 +10,7 @@ import { CompactEmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { apiFetch, formatDate } from '@/lib/api'
 import {
-  createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions,
+  classificationNodeCount, createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions,
   taskNames, taskOrder, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
   isPolicyDirty, policyDraft, validatePolicyDraft, isModelAgnosticTask, isExactTarget, describeGrant,
   describeJob, jobModelText, reprocessDescription, reprocessedFeedback, taskIsAvailable,
@@ -595,10 +595,18 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
             </div>
             {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
             {job.task === 'image.classification' && job.status === 'completed' && (job.result?.labels?.length ? <details className="storage-meta">
-              <summary className="cursor-pointer font-semibold text-ink">View labels ({job.result.labels.length})</summary>
+              <summary className="cursor-pointer font-semibold text-ink">View labels ({classificationNodeCount(job.result)})</summary>
               <ul className="mt-1 list-disc pl-5">
-                {job.result.labels.map(({ label, score }) => <li key={label}>{label} · {score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })}</li>)}
+                {job.result.labels.map(({ label, score, children }) => <li key={label}>
+                  {label} · {score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })}
+                  {children?.length ? <ul className="mt-0.5 list-[circle] pl-5">
+                    {children.map((child) => <li key={child.label}>
+                      {child.label} · {child.score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })}
+                    </li>)}
+                  </ul> : null}
+                </li>)}
               </ul>
+              <p className="mt-1">Taxonomy v{job.taxonomyVersion ?? job.result.taxonomyVersion}</p>
             </details> : <CompactEmptyState illustration="labels" title="No labels returned" />)}
           </li>)}
         </ul>
