@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, type RefObject } from 'react'
 
 export type ThumbnailAction = 'frame' | 'position' | 'restore'
 export type ThumbnailFrame = { timestampMs: number; src?: string }
@@ -32,6 +32,7 @@ function framePreview(video: HTMLVideoElement): string | undefined {
 /** Track the last presented frame, not just the playback clock. Never seek the video to capture it. */
 export function useThumbnailActions(
   videoRef: RefObject<HTMLVideoElement | null>, onAction: ThumbnailActionHandler | undefined, sourceKey: string,
+  captureRef?: RefObject<(() => boolean) | null>,
 ): ((action: ThumbnailAction) => void) | undefined {
   const presented = useRef<PresentedFrame | null>(null)
   const enabled = !!onAction
@@ -95,5 +96,11 @@ export function useThumbnailActions(
     const timestampMs = Math.max(0, Math.min(chosen, lastMs))
     onAction('frame', { timestampMs, src: framePreview(video) })
   }, [onAction, videoRef])
+  useImperativeHandle(captureRef, () => () => {
+    const video = videoRef.current
+    if (!enabled || !video || video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime)) return false
+    act('frame')
+    return true
+  }, [act, enabled, videoRef])
   return enabled ? act : undefined
 }

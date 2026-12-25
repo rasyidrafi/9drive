@@ -21,6 +21,7 @@ export type VideoPlayerProps = {
   accountId?: string
   directUrl?: string
   /** A picked frame includes its timestamp and, when canvas access succeeds, a data URL preview. */
+  captureRef?: React.RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
 }
 
@@ -38,6 +39,7 @@ type EngineProps = {
   settings: Settings; hlsRef: React.RefObject<Hls | null>; nativeRef: React.RefObject<HTMLVideoElement | null>
   onReady: () => void; onProgress: () => void; onPause: () => void; onEnded: () => void; onSettings: () => void
   onError: (code?: number) => void; onQualities: () => void
+  captureRef?: React.RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
 }
 
@@ -130,7 +132,7 @@ const MediaControls = lazy(() => import('./MediaControls'))
 
 function Playback(props: EngineProps & { fallback?: boolean }) {
   const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback } = props
-  const thumbnailAction = useThumbnailActions(nativeRef, props.onThumbnailAction, `${kind}:${url}`)
+  const thumbnailAction = useThumbnailActions(nativeRef, props.onThumbnailAction, `${kind}:${url}`, props.captureRef)
   const [levels, setLevels] = useState<Quality[]>([])
   const [quality, setQuality] = useState(-1)
   const fail = useEffectEvent((code: number) => props.onError(code))
@@ -231,7 +233,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   return <PlayerSession key={identity} {...props} />
 }
 
-function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUrl, driveUrl, onRefresh, onNext, onPrevious, storyboard, onThumbnailAction }: VideoPlayerProps) {
+function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUrl, driveUrl, onRefresh, onNext, onPrevious, storyboard, onThumbnailAction, captureRef }: VideoPlayerProps) {
   const [settings, setSettings] = useState(() => readVideoSettings(accountId))
   const [prepared, setPrepared] = useState<string>()
   const [processing, setProcessing] = useState(false)
@@ -532,7 +534,7 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     </select></label>}
   </>
   const engine: EngineProps = {
-    navigation, tools, subtitleTools, loop, onThumbnailAction,
+    navigation, tools, subtitleTools, loop, onThumbnailAction, captureRef,
     url: currentUrl, kind, captions, poster: resolveVideoAsset(poster, posterOrigin, base), title, storyboard: storyboardUrl, downloadUrl: base,
     saveBandwidth: effective === 'bandwidth', settings, hlsRef: hlsEngine, nativeRef: native, onReady: ready, onProgress: progress, onPause: paused,
     onEnded: () => { if (revision === revisionRef.current) saveProgress(true) },

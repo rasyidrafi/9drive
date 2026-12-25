@@ -6,12 +6,12 @@ import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 
 const VideoPlayer = lazy(() => import('./VideoPlayer'))
 
-function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction }: SharedVideoProps) {
+function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction, captureRef }: SharedVideoProps) {
   const [url, setUrl] = useState(src)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const native = useRef<HTMLVideoElement>(null)
-  const thumbnailAction = useThumbnailActions(native, onThumbnailAction, JSON.stringify([url, attempt]))
+  const thumbnailAction = useThumbnailActions(native, onThumbnailAction, JSON.stringify([url, attempt]), captureRef)
   useEffect(() => setUrl(src), [src])
   async function retry() {
     try {

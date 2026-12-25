@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { Check, Monitor, MoveHorizontal, MoveVertical, RotateCcw, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import './thumbnail-editor.css'
 
 type ThumbnailEditorProps = {
-  src: string
+  src?: string
+  message?: ReactNode
   initialX: number
   initialY: number
   timestampMs?: number
@@ -35,7 +36,7 @@ function formatFrameTime(timestampMs: number) {
 }
 
 /** The workspace and preview panel share the viewer grid. */
-export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel, onSave }: ThumbnailEditorProps) {
+export function ThumbnailEditor({ src, message, initialX, initialY, timestampMs, onCancel, onSave }: ThumbnailEditorProps) {
   const art = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
   const savingRef = useRef(false)
@@ -68,6 +69,7 @@ export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel
   }, [src, timestampMs, initialX, initialY])
 
   const size = image?.src === src ? image : null
+  const loading = !message && !size && !imageFailed
   const ratio = previews.find(item => item.id === preview)!.ratio
   const imageRatio = size ? size.width / size.height : 1
   // The visible part of an object-fit: cover image, in source-image units.
@@ -161,7 +163,7 @@ export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel
 
   return (
     <div className="thumbnail-editor" role="group" aria-labelledby={titleId} onKeyDown={event => event.stopPropagation()}>
-      <div className="thumbnail-editor-workspace">
+      {src && !message && <div className="thumbnail-editor-workspace" hidden={!size}>
         <div
           ref={art}
           className="thumbnail-editor-art"
@@ -206,48 +208,55 @@ export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel
             {canMoveX ? <MoveHorizontal size={26} /> : canMoveY ? <MoveVertical size={26} /> : null}
           </div>}
         </div>
-        {!size && !imageFailed && <p className="thumbnail-editor-loading" role="status">Loading image…</p>}
-        {imageFailed && <p className="thumbnail-editor-loading" role="alert">Could not load the image. Cancel and try again.</p>}
-      </div>
+      </div>}
       <aside className="media-details thumbnail-editor-aside bg-surface text-ink" aria-labelledby={titleId}>
         <div className="thumbnail-editor-heading">
           <h2 id={titleId}>Thumbnail preview</h2>
           <button type="button" className="rounded-md p-2 hover:bg-inset" aria-label="Close thumbnail editor" disabled={saving} onClick={onCancel}><X size={17} /></button>
         </div>
-        <p id={instructionsId} className="thumbnail-editor-hint">
-          {adjustable
-            ? `Drag the frame ${direction}, or use the arrow keys. Hold Shift for larger steps. Select a preview to match its frame.`
-            : size ? 'This image fits the selected preview. Select another preview to adjust its frame.' : 'Select a preview to match its frame.'}
-        </p>
-        {timestampMs !== undefined && <p className="thumbnail-editor-hint">
-          {Number.isFinite(timestampMs) ? `New video frame at ${formatFrameTime(timestampMs)}.` : 'New video frame.'}
-        </p>}
-        <span id={positionId} className="thumbnail-editor-sr-only" aria-live="polite">
-          Horizontal position {Math.round(position.x * 100)}%, vertical position {Math.round(position.y * 100)}%.
-        </span>
-        <div className="thumbnail-editor-previews">
-          {previews.map(({ id, label, ratio: previewRatio, Icon }) => <button
-            type="button"
-            key={id}
-            className="thumbnail-editor-preview"
-            aria-pressed={preview === id}
-            disabled={saving}
-            onClick={() => setPreview(id)}
-          >
-            <span className="thumbnail-editor-device"><span><Icon size={15} aria-hidden="true" />{label}</span><span>{previewRatio}:1</span></span>
-            <img src={src} alt="" draggable={false} style={{ aspectRatio: `${previewRatio} / 1`, objectPosition }} />
-          </button>)}
-        </div>
-        {saveError && <p className="thumbnail-editor-error" role="alert">{saveError}</p>}
-        <footer className="thumbnail-editor-footer">
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setPosition({ x: 0.5, y: 0.5 })}>
-            <RotateCcw size={14} aria-hidden="true" /> Reset
-          </Button>
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
-          <Button type="button" size="sm" disabled={saving || !size || imageFailed} onClick={() => void save()}>
-            <Check size={15} aria-hidden="true" /> {saving ? 'Saving…' : 'Save position'}
-          </Button>
-        </footer>
+        {message ?? <>
+          {loading && <div role="status" className="thumbnail-editor-skeleton">
+            <span className="sr-only">Loading thumbnail preview…</span>
+            <span className="skeleton-bone h-3" />
+            <span className="skeleton-bone h-3 w-3/4" />
+          </div>}
+          {imageFailed && <p className="text-sm text-danger" role="alert">Could not load the image. Cancel and try again.</p>}
+          <p hidden={!size} id={instructionsId} className="thumbnail-editor-hint">
+            {adjustable
+              ? `Drag the frame ${direction}, or use the arrow keys. Hold Shift for larger steps. Select a preview to match its frame.`
+              : size ? 'This image fits the selected preview. Select another preview to adjust its frame.' : 'Select a preview to match its frame.'}
+          </p>
+          {timestampMs !== undefined && <p className="thumbnail-editor-hint">
+            {Number.isFinite(timestampMs) ? `New video frame at ${formatFrameTime(timestampMs)}.` : 'New video frame.'}
+          </p>}
+          <span id={positionId} className="thumbnail-editor-sr-only" aria-live="polite">
+            Horizontal position {Math.round(position.x * 100)}%, vertical position {Math.round(position.y * 100)}%.
+          </span>
+          <div className="thumbnail-editor-previews">
+            {previews.map(({ id, label, ratio: previewRatio, Icon }) => <button
+              type="button"
+              key={id}
+              className="thumbnail-editor-preview"
+              aria-pressed={preview === id}
+              disabled={saving || !size}
+              onClick={() => setPreview(id)}
+            >
+              <span className="thumbnail-editor-device"><span><Icon size={15} aria-hidden="true" />{label}</span><span>{previewRatio}:1</span></span>
+              {size ? <img src={src} alt="" draggable={false} style={{ aspectRatio: `${previewRatio} / 1`, objectPosition }} />
+                : <span aria-hidden="true" className="skeleton-bone" style={{ aspectRatio: `${previewRatio} / 1` }} />}
+            </button>)}
+          </div>
+          {saveError && <p className="thumbnail-editor-error" role="alert">{saveError}</p>}
+          <footer className="thumbnail-editor-footer">
+            <Button type="button" variant="ghost" size="sm" disabled={saving || !size} onClick={() => setPosition({ x: 0.5, y: 0.5 })}>
+              <RotateCcw size={14} aria-hidden="true" /> Reset
+            </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
+            <Button type="button" size="sm" disabled={saving || !size || imageFailed} onClick={() => void save()}>
+              <Check size={15} aria-hidden="true" /> {saving ? 'Saving…' : 'Save position'}
+            </Button>
+          </footer>
+        </>}
       </aside>
     </div>
   )

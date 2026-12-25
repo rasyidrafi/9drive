@@ -64,6 +64,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const [editing, setEditing] = useState<ThumbnailRequest & { key: string }>()
   useEffect(() => { setEditing(undefined) }, [mediaKey])
   const editingNow = editing?.key === mediaKey
+  const captureRef = useRef<(() => boolean) | null>(null)
   const cropButton = useRef<HTMLButtonElement>(null)
   const [savingThumbnail, setSavingThumbnail] = useState(false)
   const closeEditor = useCallback(() => {
@@ -104,6 +105,12 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const [scale, setScale] = useState({ id: mediaKey, value: 1 })
   const zoom = scale.id === mediaKey ? scale.value : 1
   const video = file.mimeType?.startsWith('video/')
+  const cropLabel = video ? 'Use current frame as thumbnail' : 'Reposition thumbnail'
+  function toggleCrop() {
+    if (editingNow) closeEditor()
+    else if (!video) editThumbnail('position')
+    else if (!captureRef.current?.()) report('Wait for the video frame to load, then try again.', true)
+  }
   function resize(value: number) {
     setScale({ id: mediaKey, value: Math.max(1, Math.min(4, value)) })
   }
@@ -227,8 +234,8 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
             <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => resize(zoom - .5)}><ZoomOut size={18} /></button>
             <button type="button" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => resize(zoom + .5)}><ZoomIn size={18} /></button>
           </>}
-          <button type="button" ref={cropButton} aria-label="Reposition thumbnail" title="Reposition thumbnail"
-            aria-expanded={editingNow} disabled={savingThumbnail} onClick={() => editingNow ? closeEditor() : editThumbnail('position')}>
+          <button type="button" ref={cropButton} aria-label={cropLabel} title={cropLabel}
+            aria-expanded={editingNow} disabled={savingThumbnail} onClick={toggleCrop}>
             <Crop size={18} />
           </button>
           <button type="button" ref={info} disabled={savingThumbnail} aria-label="File details" title="File details" aria-expanded={details && !editingNow} aria-controls={panelId} onClick={() => {
@@ -241,7 +248,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-label="Close preview" disabled={savingThumbnail} onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage edit={editingNow ? editing : undefined} closeEditor={closeEditor} report={report} onSaving={setSavingThumbnail}
+      <MediaStage captureRef={captureRef} edit={editingNow ? editing : undefined} closeEditor={closeEditor} report={report} onSaving={setSavingThumbnail}
         onThumbnailAction={editThumbnail} boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
         step={delta => choose(index + delta)} canPrevious={index > 0} canNext={!last || !!hasMore} />
       {multiple && !editingNow && <>
@@ -272,7 +279,8 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   )
 }
 
-function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onThumbnailAction, edit, closeEditor, report, onSaving }: {
+function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onThumbnailAction, edit, closeEditor, report, onSaving, captureRef }: {
+  captureRef: React.RefObject<(() => boolean) | null>
   edit?: ThumbnailRequest
   closeEditor: () => void
   report: (message: string, error?: boolean) => void
@@ -488,7 +496,7 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onT
         {video ? <>
           {(!access || !initialVideo) && thumb && <img className="media-video-poster" data-visible={thumbReady} src={thumb} alt="" referrerPolicy="no-referrer"
             onLoad={() => setThumbReady(true)} onError={() => { setThumb(''); setThumbReady(false) }} />}
-          {access && initialVideo && <SharedVideoPlayer onThumbnailAction={onThumbnailAction} src={access.url} hls={initialVideo.hls} poster={(manifestSources.poster ?? thumb) || undefined}
+          {access && initialVideo && <SharedVideoPlayer captureRef={captureRef} onThumbnailAction={onThumbnailAction} src={access.url} hls={initialVideo.hls} poster={(manifestSources.poster ?? thumb) || undefined}
             storyboard={manifestSources.storyboard} title={file.name} resumeKey={`${file.id}:${access.version}`}
             accountId={accountId} driveUrl={access.driveUrl} directUrl={initialVideo.remux ?? access.directUrl} onRefresh={refresh}
             onPrevious={canPrevious ? () => step(-1) : undefined} onNext={canNext ? () => step(1) : undefined} />}

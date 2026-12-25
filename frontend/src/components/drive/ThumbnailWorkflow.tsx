@@ -24,7 +24,7 @@ function Message({ title, children, cancel, confirm }: {
 }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  return <aside aria-label={title} className="media-details thumbnail-message bg-surface text-ink text-sm">
+  return <div className="text-sm">
     <h3 className="font-semibold">{title}</h3>
     <p className="mt-2 text-dim">{children}</p>
     {failed && <p role="alert" className="mt-2 text-danger">Could not save the thumbnail. Try again.</p>}
@@ -36,7 +36,7 @@ function Message({ title, children, cancel, confirm }: {
           try { await confirm.run() } catch { setFailed(true); setBusy(false) }
         }}>{busy ? 'Saving…' : confirm.text}</button>}
     </div>
-  </aside>
+  </div>
 }
 
 export function ThumbnailWorkflow({ fileId, action, frame, close, report, imageSrc, onSaving }: Props) {
@@ -84,16 +84,22 @@ export function ThumbnailWorkflow({ fileId, action, frame, close, report, imageS
       if (!signal.aborted) close()
     } finally { if (!signal.aborted) onSaving(false) }
   }
-  if (error || !current) return <Message title="Thumbnail" cancel={close}>{error || 'Loading thumbnail…'}</Message>
-  if (action === 'restore') return <Message title="Restore automatic thumbnail?" cancel={close}
-    confirm={{ text: 'Restore', run: () => save(.5, .5) }}>
-    This discards your selected frame and resets the thumbnail position to the center.
-  </Message>
-  if (!src && frame) return <Message title="Use this frame as thumbnail?" cancel={close}
-    confirm={{ text: 'Save frame', run: () => save(current.x, current.y) }}>
-    The browser cannot preview this frame. The server will extract it at {(frame.timestampMs / 1000).toFixed(3)} seconds. You can reposition it afterward.
-  </Message>
-  if (!src) return <Message title="Frame unavailable" cancel={close}>Wait for the video to load and try again.</Message>
-  return <ThumbnailEditor src={src} initialX={current.x} initialY={current.y} timestampMs={frame?.timestampMs}
-    onCancel={close} onSave={save} />
+  let message: ReactNode
+  if (error) message = <Message title="Thumbnail unavailable" cancel={close}>{error}</Message>
+  else if (current && action === 'restore') {
+    message = <Message title="Restore automatic thumbnail?" cancel={close}
+      confirm={{ text: 'Restore', run: () => save(.5, .5) }}>
+      This discards your selected frame and resets the thumbnail position to the center.
+    </Message>
+  } else if (current && !src && frame) {
+    message = <Message title="Use this frame as thumbnail?" cancel={close}
+      confirm={{ text: 'Save frame', run: () => save(current.x, current.y) }}>
+      The browser cannot preview this frame. The server will extract it at {(frame.timestampMs / 1000).toFixed(3)} seconds. You can reposition it afterward.
+    </Message>
+  } else if (current && !src) {
+    message = <Message title="Frame unavailable" cancel={close}>Wait for the video to load and try again.</Message>
+  }
+  // Keep the same drawer for the entire edit, including fetch, decode and error states.
+  return <ThumbnailEditor src={current ? src : undefined} initialX={current?.x ?? .5} initialY={current?.y ?? .5}
+    timestampMs={frame?.timestampMs} message={message} onCancel={close} onSave={save} />
 }
