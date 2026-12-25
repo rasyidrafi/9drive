@@ -13,8 +13,9 @@ WORKDIR /app
 # the backend so all services use the same Sharp/FFmpeg and credential wrappers.
 RUN addgroup -S -g 10001 media \
   && adduser -S -D -H -u 10001 -G media media \
-  && mkdir -p /var/lib/9drive \
-  && chmod 0755 /var/lib/9drive
+  && mkdir -p /var/lib/9drive /var/lib/9drive/renditions \
+  && chmod 0755 /var/lib/9drive \
+  && chmod 0750 /var/lib/9drive/renditions
 
 COPY package*.json ./
 COPY prisma ./prisma
@@ -24,11 +25,16 @@ RUN npm ci
 # Bounded media decoding for thumbnail workers and optional AI previews (see
 # src/modules/media-frames/still.ts). Alpine's ffmpeg ships the HEVC,
 # AV1 (dav1d/aom), VP8/VP9 and H.264 decoders thumbnails need; it is only
-# ever invoked on in-memory pipe input with strict whitelists.
+# invoked with strict input whitelists. Rendition
+# workers share this image and additionally require ffprobe plus CPU H.264/AAC
+# encoding; GPU selection is an optional runtime override with CPU fallback.
 RUN apk add --no-cache ffmpeg \
   && ffmpeg -version >/dev/null \
+  && ffprobe -version >/dev/null \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
-  && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d'
+  && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d' \
+  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 ' \
+  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac '
 
 COPY --from=video-build /9drive-video /usr/local/bin/9drive-video
 RUN ldd /usr/local/bin/9drive-video >/dev/null

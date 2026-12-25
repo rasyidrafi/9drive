@@ -318,6 +318,7 @@ export async function streamS3File(file: FileWithAccount, range: string | undefi
   } catch (error) {
     if (abort.signal.aborted && error instanceof Error && (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE')) return
     if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 416) {
+      if (!res.headersSent) res.setHeader('Content-Range', `bytes */${file.sizeBytes}`)
       throw new HttpError(416, 'S3_RANGE_NOT_SATISFIABLE', 'The requested range is not satisfiable.')
     }
     throw error

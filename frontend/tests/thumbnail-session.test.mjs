@@ -71,12 +71,18 @@ test('session boundaries cancel active leases and propagate changes without iden
   const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
   const { watchThumbnailSession, discardThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
   const { acquireThumbnail, getThumbnailCacheStats } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  const { acquireMedium, getMediumCacheStats } = await vite.ssrLoadModule('/src/lib/medium-cache.ts')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Promise(() => {})
+  t.after(() => { globalThis.fetch = originalFetch })
   stop = watchThumbnailSession()
   auth.setAuthSession(token('owner'), 'refresh', { id: 'owner' })
   const pending = id => acquireThumbnail(`/files/${id}/thumbnail?v=version`, 'visible').ready
   const a = pending('secret'), b = pending('other')
+  const medium = acquireMedium('/files/secret/medium?v=version', 'visible').ready
   discardThumbnails(['secret'])
   await assert.rejects(a, { name: 'AbortError' })
+  await assert.rejects(medium, { name: 'AbortError' })
   assert.equal(getThumbnailCacheStats().activeReferences, 1)
   assert.deepEqual(messages, ['library-changed'])
   channel.onmessage({ data: 'library-changed' })
@@ -92,4 +98,5 @@ test('session boundaries cancel active leases and propagate changes without iden
   browser.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
   assert.equal(reloads, 2)
   assert.equal(getThumbnailCacheStats().activeReferences, 0)
+  assert.equal(getMediumCacheStats().activeReferences, 0)
 })

@@ -12,6 +12,27 @@ import { watchThumbnailSession } from './lib/thumbnail-session'
 const stopThumbnails = watchThumbnailSession()
 if (import.meta.hot) import.meta.hot.dispose(stopThumbnails)
 
+let stopMediaMetrics: (() => void) | undefined
+let mediaMetricsDisposed = false
+const mediaMetricsOptIn = (() => {
+  try {
+    if (import.meta.env.VITE_MEDIA_METRICS === '1' || import.meta.env.VITE_MEDIA_METRICS === 'true') return true
+    const stored = localStorage.getItem('9drive:media-metrics')
+    if (stored === '1' || stored === 'true' || stored === 'on') return true
+    const flag = new URLSearchParams(location.search).get('media-metrics')
+    return flag !== null && flag !== '0' && flag !== 'false'
+  } catch { return false }
+})()
+if (mediaMetricsOptIn) {
+  void import('./lib/media-metrics').then(({ watchMediaMetrics }) => {
+    if (!mediaMetricsDisposed) stopMediaMetrics = watchMediaMetrics()
+  }).catch(() => {})
+}
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  mediaMetricsDisposed = true
+  stopMediaMetrics?.()
+})
+
 const stopOverlay = watchWindowOverlay()
 if (import.meta.hot) import.meta.hot.dispose(stopOverlay)
 

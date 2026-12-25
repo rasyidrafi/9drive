@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
-import { API_URL, apiBlob, apiFetch } from '@/lib/api'
+import { apiBlob } from '@/lib/api'
 import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
-import { thumbnailPath } from '@/lib/thumbnail-policy'
+import { thumbnailPath, thumbnailReuse } from '@/lib/thumbnail-policy'
+import { acquireMedium, mediumPath } from '@/lib/medium-cache'
+import { requestPreviewAccess, type PreviewAccess } from '@/lib/media-access'
+import { useInitialVideoSources, useMediaManifest, type MediaManifest } from '@/lib/media-manifest'
+import { getStoredUser, onSessionChange } from '@/lib/auth'
 import { constrainPan, filmstripIndices } from '@/lib/media-viewer'
 import { saveDownload } from '@/lib/save-download'
 import { useToast } from '@/components/ui/toast'
 import { FileCover } from './FileCover'
 import { FileDetails } from './FileDetailsDrawer'
+import { SharedVideoPlayer } from './SharedVideoPlayer'
 import type { DetailBox } from '@/lib/detail-box'
 import './media-viewer.css'
 
@@ -128,6 +133,18 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
     }
     return () => { for (const lease of leases) lease.release() }
   }, [prefetchKey])
+  // Only the immediate neighbour in the current direction is eligible, and
+  // videos never cause speculative body or playback-token requests.
+  const adjacentIndex = index + direction
+  const adjacent = adjacentIndex >= 0 && adjacentIndex < count ? fileAt(adjacentIndex) : undefined
+  const mediumPrefetch = thumbnailReuse && adjacent?.thumbnailVersion && adjacent.mimeType?.startsWith('image/')
+    ? mediumPath(adjacent) : ''
+  useEffect(() => {
+    if (!mediumPrefetch) return
+    const lease = acquireMedium(mediumPrefetch, 'prefetch')
+    void lease.invalidated.then(() => lease.release())
+    return () => lease.release()
+  }, [mediumPrefetch])
 
   async function favorite() {
     if (saving || starred === undefined) return
@@ -160,7 +177,8 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
       onCancel={event => { event.preventDefault(); if (details) closeDetails(); else close() }}
       onKeyDown={event => {
         event.stopPropagation()
-        if (event.target instanceof HTMLVideoElement || event.altKey || event.metaKey || event.ctrlKey) return
+        if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], [data-media-player]')) return
+        if (event.altKey || event.metaKey || event.ctrlKey) return
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault()
           choose(index + (event.key === 'ArrowLeft' ? -1 : 1))
@@ -189,7 +207,8 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-label="Close preview" onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize} step={delta => choose(index + delta)} />
+      <MediaStage boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
+        step={delta => choose(index + delta)} canPrevious={index > 0} canNext={!last || !!hasMore} />
       {multiple && <>
         <button type="button" className="media-prev" aria-label="Previous item" disabled={!index} onClick={() => choose(index - 1)}><ChevronLeft /></button>
         <button type="button" className="media-next" aria-label="Next item" disabled={last && !hasMore} onClick={() => choose(index + 1)}><ChevronRight /></button>
@@ -218,110 +237,155 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   )
 }
 
-function MediaStage({ file, zoom, resize, step, boxes }: {
+function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
   boxes: DetailBox[]
   file: Media; zoom: number; resize: (zoom: number) => void; step: (delta: number) => void
+  canNext: boolean; canPrevious: boolean
 }) {
-  const [source, setSource] = useState('')
-  const [ready, setReady] = useState(false)
-  const [reduced, setReduced] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const video = !!file.mimeType?.startsWith('video/')
+  const thumbnail = thumbnailPath(file)
+  const medium = mediumPath(file)
+  const [thumb, setThumb] = useState('')
+  const [thumbReady, setThumbReady] = useState(false)
+  const [preview, setPreview] = useState('')
+  const [previewReady, setPreviewReady] = useState(false)
+  const [mediumFailed, setMediumFailed] = useState(false)
+  const [wantOriginal, setWantOriginal] = useState(false)
+  const [access, setAccess] = useState<PreviewAccess>()
+  const [accessFailed, setAccessFailed] = useState(false)
+  const [originalReady, setOriginalReady] = useState(false)
+  const [originalFailed, setOriginalFailed] = useState(false)
+  const [invalidated, setInvalidated] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const image = useRef<HTMLImageElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const ambient = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
-  const video = !reduced && file.mimeType?.startsWith('video/')
-  const path = `/files/${encodeURIComponent(file.id)}`
-  const thumbnail = thumbnailPath(file)
+  const controllers = useRef(new Set<AbortController>())
+  const stopped = useRef(false)
+  const paintedRank = useRef(0)
+  const manifest = useMediaManifest(video ? access?.url : undefined)
+  const manifestSources = manifest as Partial<MediaManifest>
+  const initialVideo = useInitialVideoSources(video ? access?.url : undefined, manifest)
 
+  const invalidate = useCallback(() => {
+    stopped.current = true
+    for (const controller of controllers.current) controller.abort()
+    image.current?.removeAttribute('src')
+    stage.current?.querySelectorAll('img, iframe').forEach(element => element.removeAttribute('src'))
+    stage.current?.querySelectorAll('video').forEach(element => {
+      try { element.pause() } catch { /* Already detached. */ }
+      element.removeAttribute('src')
+      try { element.load() } catch { /* Already detached. */ }
+    })
+    ambient.current?.getContext('2d')?.clearRect(0, 0, 72, 48)
+    setThumb(''); setPreview(''); setAccess(undefined); setInvalidated(true)
+  }, [])
   useEffect(() => {
-    if (reduced) return
-    const controller = new AbortController()
-    const { signal } = controller
-    let active = true
-    async function load() {
-      try {
-        const token = await apiFetch<{ path?: string; url: string }>(`${path}/preview-token`, { method: 'POST', signal })
-        if (active && !signal.aborted) setSource(`${API_URL}${token.path ?? new URL(token.url).pathname}`)
-      } catch {
-        if (!active || signal.aborted) return
-        setReady(false)
-        setSource('')
-        setReduced(true)
-      }
+    stopped.current = false
+    const unsubscribe = onSessionChange(invalidate)
+    return () => {
+      stopped.current = true
+      unsubscribe()
+      for (const controller of controllers.current) controller.abort()
+      controllers.current.clear()
     }
-    void load()
-    return () => { active = false; controller.abort() }
-  }, [path, reduced])
+  }, [invalidate])
 
+  // Take the visible thumbnail lease immediately, independently of the
+  // medium image or playback token. A warm lease paints before first frame.
   useLayoutEffect(() => {
-    if (!reduced || failed) return
+    if (invalidated) return
     let active = true
-    let invalidated = false
-    let lease: ThumbnailLease | undefined
-    try {
-      lease = acquireThumbnail(thumbnail, 'visible')
-    } catch {
-      setSource('')
-      setFailed(true)
-      return
-    }
+    let delivered = false
+    let lease: ThumbnailLease
+    try { lease = acquireThumbnail(thumbnail, 'visible') } catch { return }
     const current = lease
     void current.invalidated.then(() => {
       if (!active) return
-      invalidated = true
-      active = false
-      image.current?.removeAttribute('src')
-      ambient.current?.getContext('2d')?.clearRect(0, 0, 72, 48)
-      setReady(false)
-      setSource('')
-      setFailed(true)
+      setThumb(''); setThumbReady(false)
+      if (delivered) invalidate()
       current.release()
     })
     if (current.url) {
-      // Warm reduced thumbnail: present it before the first paint.
-      setSource(current.url)
-      setReady(true)
-      void current.ready.then(
-        () => undefined,
-        () => {
-          if (!active || invalidated) return
-          setReady(false)
-          setSource('')
-          setFailed(true)
-        },
-      )
-    } else {
-      setSource('')
-      void current.ready.then(
-        url => {
-          if (!active || invalidated || current.url !== url) return
-          setSource(url)
-        },
-        () => {
-          if (!active || invalidated) return
-          setReady(false)
-          setSource('')
-          setFailed(true)
-        },
-      )
+      delivered = true
+      setThumb(current.url); setThumbReady(true)
     }
-    return () => {
-      active = false
-      if (!invalidated) current.release()
-    }
-  }, [thumbnail, reduced, failed])
+    void current.ready.then(url => {
+      if (!active || current.url !== url) return
+      delivered = true
+      setThumb(url)
+    }, error => {
+      if (active && (error?.name === 'AbortError' || error?.code === 'THUMBNAIL_VERSION_STALE' || error?.status === 409)) invalidate()
+    })
+    return () => { active = false; current.release() }
+  }, [thumbnail, invalidated, invalidate])
 
-  function fallback() {
-    setReady(false)
-    setSource('')
-    if (reduced) setFailed(true)
-    else setReduced(true)
+  useLayoutEffect(() => {
+    if (video || invalidated || mediumFailed) return
+    let active = true
+    let delivered = false
+    let lease: ThumbnailLease
+    try { lease = acquireMedium(medium, 'visible') } catch { setMediumFailed(true); return }
+    const current = lease
+    void current.invalidated.then(() => {
+      if (!active) return
+      setPreview(''); setPreviewReady(false)
+      if (delivered) invalidate()
+      current.release()
+    })
+    if (current.url) {
+      delivered = true
+      setPreview(current.url); setPreviewReady(true)
+    }
+    void current.ready.then(url => {
+      if (!active || current.url !== url) return
+      delivered = true
+      setPreview(url)
+    }, error => {
+      if (!active) return
+      if (error?.name === 'AbortError' || error?.code === 'THUMBNAIL_VERSION_STALE' || error?.status === 409) invalidate()
+      else setMediumFailed(true)
+    })
+    return () => { active = false; current.release() }
+  }, [medium, video, invalidated, mediumFailed, invalidate])
+
+  useEffect(() => { if (zoom > 1) setWantOriginal(true) }, [zoom])
+  const needOriginal = video || wantOriginal || mediumFailed
+  useEffect(() => {
+    if (!needOriginal || invalidated) return
+    const controller = new AbortController()
+    controllers.current.add(controller)
+    void requestPreviewAccess(file.id, controller.signal).then(result => {
+      if (!controller.signal.aborted && !stopped.current) { setAccess(result); setAccessFailed(false) }
+    }, () => {
+      if (!controller.signal.aborted && !stopped.current) setAccessFailed(true)
+    }).finally(() => controllers.current.delete(controller))
+    return () => { controller.abort(); controllers.current.delete(controller) }
+  }, [file.id, needOriginal, invalidated, attempt])
+
+  const refresh = useCallback(async () => {
+    if (stopped.current) throw new Error('Preview closed')
+    const controller = new AbortController()
+    controllers.current.add(controller)
+    try {
+      const fresh = await requestPreviewAccess(file.id, controller.signal)
+      if (stopped.current || controller.signal.aborted) throw new Error('Preview closed')
+      if (fresh.version !== access?.version) throw new Error('The file has been replaced. Reopen it to continue.')
+      return fresh.url
+    } finally { controllers.current.delete(controller) }
+  }, [file.id, access?.version])
+
+  function retry() {
+    setWantOriginal(true); setAccess(undefined); setAccessFailed(false)
+    setOriginalReady(false); setOriginalFailed(false); setAttempt(value => value + 1)
   }
   function clamp(x: number, y: number) {
     const img = image.current
     if (img) setPan(constrainPan(img.clientWidth, img.clientHeight, img.naturalWidth, img.naturalHeight, zoom, x, y))
   }
+  const rank = originalReady ? 3 : previewReady ? 2 : thumbReady ? 1 : 0
   useLayoutEffect(() => {
     const img = image.current
     if (!img) return
@@ -329,49 +393,79 @@ function MediaStage({ file, zoom, resize, step, boxes }: {
     observer.observe(img)
     if (zoom === 1) setPan({ x: 0, y: 0 })
     return () => observer.disconnect()
-  }, [zoom, ready])
+  }, [zoom, rank])
 
+  function layer(src: string, layerRank: number, loaded: boolean) {
+    if (!src) return null
+    function failed(img: HTMLImageElement) {
+      if (stopped.current || !img.isConnected || img.getAttribute('src') !== src) return
+      if (layerRank === 1) { setThumb(''); setThumbReady(false) }
+      else if (layerRank === 2) { setPreview(''); setPreviewReady(false); setMediumFailed(true) }
+      else { setOriginalReady(false); setOriginalFailed(true) }
+    }
+    return <img key={layerRank} ref={element => { if (element && layerRank === rank) image.current = element }}
+      className="media-image-layer" data-visible={loaded && layerRank === rank} data-current={layerRank === rank}
+      src={src} alt={layerRank === rank ? file.name : ''} aria-hidden={layerRank !== rank} draggable={false}
+      referrerPolicy="no-referrer" decoding="async" style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}
+      onLoad={async event => {
+        const img = event.currentTarget
+        const expected = img.getAttribute('src')
+        try { await img.decode() } catch { failed(img); return }
+        if (stopped.current || !img.isConnected || img.getAttribute('src') !== expected) return
+        if (layerRank >= paintedRank.current) {
+          paintedRank.current = layerRank
+          ambient.current?.getContext('2d')?.drawImage(img, 0, 0, 72, 48)
+        }
+        if (layerRank === 1) setThumbReady(true)
+        else if (layerRank === 2) setPreviewReady(true)
+        else { setOriginalReady(true); setOriginalFailed(false) }
+      }} onError={event => failed(event.currentTarget)}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return
+        event.currentTarget.setPointerCapture(event.pointerId)
+        drag.current = { x: event.clientX, y: event.clientY, left: pan.x, top: pan.y }
+      }} onPointerMove={event => {
+        const start = drag.current
+        if (start && event.isPrimary && zoom > 1) clamp(start.left + event.clientX - start.x, start.top + event.clientY - start.y)
+      }} onPointerCancel={() => { drag.current = null }} onPointerUp={event => {
+        const start = drag.current
+        if (!start || !event.isPrimary) return
+        drag.current = null
+        const dx = event.clientX - start.x, dy = event.clientY - start.y
+        if (zoom === 1 && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1)
+        else if (Math.hypot(dx, dy) < 6) resize(zoom === 1 ? 2 : 1)
+      }} />
+  }
+
+  let accountId: string | undefined
+  try { accountId = getStoredUser()?.id } catch { /* unavailable outside a private session */ }
   return <>
     {!video && <canvas ref={ambient} width={72} height={48} className="media-ambient" aria-hidden="true" />}
-    <div className="media-stage" data-ready={ready} data-zoomed={zoom > 1}>
-      {failed ? <p role="alert">Unable to preview this file. Try downloading it instead.</p> : <>
-        {!ready && <div className="media-placeholder" role="status"><span className="sr-only">Loading preview…</span></div>}
-        {source && (video ? <video src={source} controls playsInline preload="metadata" aria-label={file.name} onLoadedMetadata={() => setReady(true)} onError={fallback} />
-          : <img ref={image} src={source} alt={file.name} draggable={false} referrerPolicy="no-referrer" decoding="async"
-            onLoad={async event => {
-              const img = event.currentTarget
-              await img.decode().catch(() => undefined)
-              if (image.current !== img) return
-              // Sample the displayed image; never request a second original for the backdrop.
-              ambient.current?.getContext('2d')?.drawImage(img, 0, 0, 72, 48)
-              setReady(true)
-            }} onError={fallback} style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}
-            onPointerDown={event => {
-              if (!event.isPrimary || event.button !== 0) return
-              event.currentTarget.setPointerCapture(event.pointerId)
-              drag.current = { x: event.clientX, y: event.clientY, left: pan.x, top: pan.y }
-            }}
-            onPointerMove={event => {
-              const start = drag.current
-              if (start && event.isPrimary && zoom > 1) clamp(start.left + event.clientX - start.x, start.top + event.clientY - start.y)
-            }}
-            onPointerCancel={() => { drag.current = null }}
-            onPointerUp={event => {
-              const start = drag.current
-              if (!start || !event.isPrimary) return
-              drag.current = null
-              const dx = event.clientX - start.x, dy = event.clientY - start.y
-              if (zoom === 1 && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1)
-              else if (Math.hypot(dx, dy) < 6) resize(zoom === 1 ? 2 : 1)
-            }} />)}
-        {ready && image.current && boxes.length > 0 && <svg className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true"
-          viewBox={`0 0 ${image.current.naturalWidth} ${image.current.naturalHeight}`} style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
-          {boxes.map(({ box: [left, top, right, bottom] }, i) => <rect key={i} x={`${left * 100}%`} y={`${top * 100}%`}
-            width={`${(right - left) * 100}%`} height={`${(bottom - top) * 100}%`} stroke="#99edb9" strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />)}
-        </svg>}
-        {ready && (reduced || zoom > 1) && <span className="media-info" role="status">
-          {reduced ? 'Thumbnail only · Original preview unavailable' : `${Math.round(zoom * 100)}%`}
-        </span>}
+    <div ref={stage} className="media-stage" data-ready={!!rank || (video && !!access && !!initialVideo)} data-zoomed={zoom > 1}>
+      {invalidated ? <p role="alert">This preview is no longer available. Close and reopen it to try again.</p> : <>
+        {!rank && !(video && access && initialVideo) && !accessFailed && <div className="media-placeholder" role="status"><span className="sr-only">Loading preview…</span></div>}
+        {video ? <>
+          {(!access || !initialVideo) && thumb && <img className="media-video-poster" data-visible={thumbReady} src={thumb} alt="" referrerPolicy="no-referrer"
+            onLoad={() => setThumbReady(true)} onError={() => { setThumb(''); setThumbReady(false) }} />}
+          {access && initialVideo && <SharedVideoPlayer src={access.url} hls={initialVideo.hls} poster={(manifestSources.poster ?? thumb) || undefined}
+            storyboard={manifestSources.storyboard} title={file.name} resumeKey={`${file.id}:${access.version}`}
+            accountId={accountId} driveUrl={access.driveUrl} directUrl={initialVideo.remux ?? access.directUrl} onRefresh={refresh}
+            onPrevious={canPrevious ? () => step(-1) : undefined} onNext={canNext ? () => step(1) : undefined} />}
+        </> : <>
+          {layer(thumb, 1, thumbReady)}
+          {layer(preview, 2, previewReady)}
+          {layer(access?.url ?? '', 3, originalReady)}
+          {rank > 0 && image.current && boxes.length > 0 && <svg className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true"
+            viewBox={`0 0 ${image.current.naturalWidth} ${image.current.naturalHeight}`} style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
+            {boxes.map(({ box: [left, top, right, bottom] }, i) => <rect key={i} x={`${left * 100}%`} y={`${top * 100}%`}
+              width={`${(right - left) * 100}%`} height={`${(bottom - top) * 100}%`} stroke="#99edb9" strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />)}
+          </svg>}
+          {rank > 0 && <div className="media-info">
+            {zoom > 1 && <span>{Math.round(zoom * 100)}% </span>}
+            {!wantOriginal && !mediumFailed && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
+          </div>}
+        </>}
+        {(accessFailed || originalFailed) && <div className="media-error" role="alert">Unable to {video ? 'open video' : 'load original preview'}. <button type="button" onClick={retry}>Retry</button></div>}
       </>}
     </div>
   </>

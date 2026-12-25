@@ -482,8 +482,8 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     setContextMenu({ x: 0, y: 0, file: null })
     void previewRequest.run(
       async (signal) => {
-        const data = await apiFetch<{ path?: string; url: string }>(`/files/${file.id}/preview-token`, { method: 'POST', signal })
-        return `${API_URL}${data.path ?? new URL(data.url).pathname}`
+        const data = await apiFetch<{ path: string }>(`/files/${file.id}/preview-token`, { method: 'POST', signal })
+        return `${API_URL}${data.path}`
       },
       (url) => {
         setPreviewUrl(url)

@@ -30,6 +30,9 @@ export default defineConfig(({ mode }) => ({
         // Precache only the static application shell. Never add runtime caching
         // for authenticated API, thumbnail or other private media responses.
         globPatterns: ['**/*.{js,css,html,svg,ico,png,webp,woff2}'],
+        // Streaming already needs a network. Do not download player chunks
+        // on service-worker install for users who only browse images.
+        globIgnores: ['assets/{hls,MediaControls,VideoPlayer}-*'],
         runtimeCaching: [],
         navigateFallbackDenylist: [
           /^\/(api|auth|connected-accounts|files|folders|health|invites|library|media-worker|provider-configs|public|ready|storage|system|uploads|worker)(\/|$)/,

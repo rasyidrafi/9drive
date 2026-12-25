@@ -32,6 +32,13 @@ services:
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
+      # Private derived previews shared with the two single-flight workers.
+      RENDITION_ROOT: /var/lib/9drive/renditions
+      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
+      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      S3_DIRECT_PLAYBACK_ENABLED: ${S3_DIRECT_PLAYBACK_ENABLED:-false}
+      S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST: ${S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST:-}
+      S3_DIRECT_PLAYBACK_TTL_SECONDS: ${S3_DIRECT_PLAYBACK_TTL_SECONDS:-300}
       # Phase 2 HTTP delivery switch; independent of client reuse and AI.
       THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
@@ -54,6 +61,7 @@ services:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
       - compression_secrets:/var/lib/9drive/compression-secrets
+      - rendition_outputs:/var/lib/9drive/renditions
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
 
@@ -123,6 +131,100 @@ services:
     volumes:
       - compression_secrets:/var/lib/9drive/compression-secrets:ro
 
+  rendition-image-worker:
+    build:
+      context: ./backend
+      # Rendition workers share the core backend image with FFmpeg/ffprobe.
+      args:
+        AI_ENABLED: "false"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["node", "dist/modules/renditions/worker.js", "image"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 1g
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+          pids: 128
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
+      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      RENDITION_ROOT: /var/lib/9drive/renditions
+      RENDITION_IMAGE_BACKFILL: ${RENDITION_IMAGE_BACKFILL:-false}
+      RENDITION_METRICS: ${RENDITION_METRICS:-false}
+      RENDITION_ACCOUNT_MAX_BYTES: ${RENDITION_ACCOUNT_MAX_BYTES:-0}
+      RENDITION_CACHE_MAX_BYTES: ${RENDITION_CACHE_MAX_BYTES:-21474836480}
+      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
+      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - rendition_outputs:/var/lib/9drive/renditions
+
+  rendition-video-worker:
+    build:
+      context: ./backend
+      # The video worker shares the core backend image with FFmpeg/ffprobe.
+      args:
+        AI_ENABLED: "false"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["node", "dist/modules/renditions/worker.js", "video"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2.0
+    mem_limit: 4g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+          pids: 128
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
+      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      RENDITION_ROOT: /var/lib/9drive/renditions
+      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
+      # Optional NVENC selection with CPU fallback; default is empty/CPU.
+      RENDITION_GPU: ${RENDITION_GPU:-}
+      RENDITION_METRICS: ${RENDITION_METRICS:-false}
+      RENDITION_ACCOUNT_MAX_BYTES: ${RENDITION_ACCOUNT_MAX_BYTES:-0}
+      RENDITION_CACHE_MAX_BYTES: ${RENDITION_CACHE_MAX_BYTES:-21474836480}
+      # Video ladder heights; values must be in 360,480,720,1080.
+      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - rendition_outputs:/var/lib/9drive/renditions
+
   frontend:
     build:
       context: ./frontend
@@ -140,6 +242,10 @@ services:
         condition: service_started
       compression-worker:
         condition: service_started
+      rendition-image-worker:
+        condition: service_started
+      rendition-video-worker:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
       interval: 30s
@@ -152,4 +258,5 @@ volumes:
   media_outputs:
   media_secrets:
   compression_secrets:
+  rendition_outputs:
   mysql_data:

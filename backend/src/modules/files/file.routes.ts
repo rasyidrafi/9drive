@@ -8,6 +8,9 @@ import { hashToken, randomToken } from '../../utils/crypto.js'
 import { getAuthedGoogleClient, moveGoogleFileToAppFolder, syncGoogleAppFolderFiles, syncGoogleQuota } from '../google/google.service.js'
 import { deleteS3Object, syncS3Quota, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { streamProviderFile } from './stream-file.js'
+import { issuePreview, resolvePreview } from '../renditions/session.js'
+import { deliverMedia, deliverMedium } from '../renditions/delivery.js'
+import { directPlaybackUrl } from '../renditions/direct.js'
 import { fileDto } from './file-dto.js'
 import { assertThumbnailVersion, getThumbnail, lookupThumbnail, matchesThumbnailETag, thumbnailETag } from '../media/delivery.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
@@ -20,18 +23,15 @@ import { createAuditLog } from '../../utils/audit.js'
 
 export const fileRouter = Router()
 
-fileRouter.get('/preview/:token', async (req, res, next) => {
-  try {
-    const token = String(req.params.token)
-    const preview = await prisma.filePreviewToken.findFirst({
-      where: { tokenHash: hashToken(token), expiresAt: { gt: new Date() } },
-      include: { file: { include: { connectedAccount: true } } },
-    })
-    if (!preview || preview.file.status !== 'active') return res.status(404).json({ code: 'PREVIEW_NOT_FOUND', message: 'Preview token not found.' })
-    return streamProviderFile(preview.file, req.headers.range, res, { disposition: 'inline' })
-  } catch (error) {
-    return next(error)
-  }
+fileRouter.get('/preview/:token', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store')
+  const file = await resolvePreview(req.params.token)
+  return streamProviderFile(file, req.headers.range, res, { disposition: 'inline' })
+})
+
+fileRouter.get('/preview/:token/*asset', async (req, res) => {
+  const file = await resolvePreview(req.params.token)
+  return deliverMedia(file, req.params.asset, res)
 })
 
 // Set this before auth too: an expired session or denied file must never turn
@@ -43,6 +43,20 @@ fileRouter.use('/:id/thumbnail', (_req, res, next) => {
 })
 
 fileRouter.use(requireAuth)
+
+fileRouter.get('/:id/medium', async (req: AuthRequest, res) => {
+  res.set('Cache-Control', 'private, no-store').vary('Authorization')
+  const file = await prisma.file.findFirst({ where: {
+    id: String(req.params.id), userId: req.user!.id, status: 'active', deletedAt: null,
+    mimeType: { startsWith: 'image/' }, connectedAccount: { status: 'connected' },
+  } })
+  if (!file) return res.status(404).end()
+  if (req.query.v !== undefined) {
+    if (typeof req.query.v !== 'string') return res.status(400).end()
+    assertThumbnailVersion(file, req.query.v)
+  }
+  return deliverMedium(file, res)
+})
 
 fileRouter.get('/', async (req: AuthRequest, res, next) => {
   try {
@@ -366,11 +380,12 @@ fileRouter.delete('/:id/share', async (req: AuthRequest, res, next) => {
 fileRouter.post('/:id/preview-token', async (req: AuthRequest, res, next) => {
   try {
     const fileId = String(req.params.id)
-    const file = await prisma.file.findFirstOrThrow({ where: { id: fileId, userId: req.user!.id, status: 'active' } })
-    const token = randomToken(32)
-    await prisma.filePreviewToken.create({ data: { fileId: file.id, userId: req.user!.id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 10 * 60_000) } })
-    const path = `/files/preview/${token}`
-    return res.status(201).json({ path, url: `${req.protocol}://${req.get('host')}${path}` })
+    const file = await prisma.file.findFirstOrThrow({ where: { id: fileId, userId: req.user!.id, status: 'active', deletedAt: null, connectedAccount: { status: 'connected' } } })
+    const video = file.mimeType.startsWith('video/')
+    const driveUrl = video && file.provider === 'google_drive'
+      ? `https://drive.google.com/file/d/${encodeURIComponent(file.providerFileId)}/preview` : undefined
+    const directUrl = video && file.provider === 's3' ? await directPlaybackUrl(file) : undefined
+    return res.status(201).set('Cache-Control', 'no-store').json({ ...issuePreview(file, req.user!.sessionId), driveUrl, directUrl })
   } catch (error) {
     return next(error)
   }

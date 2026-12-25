@@ -74,7 +74,6 @@ async function replace(job: Job) {
     if (!stage.count) conflict()
     const replacement = { providerFileId: output.id, mimeType: output.mimeType, sizeBytes: output.size, checksum: output.checksum }
     const version = sourceVersion({ ...file, ...replacement })
-    await tx.filePreviewToken.deleteMany({ where: { fileId: file.id } })
     await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
       mediaIndexedAt: null } })

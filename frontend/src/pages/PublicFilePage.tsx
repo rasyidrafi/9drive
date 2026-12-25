@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Bone, Skeleton } from '@/components/ui/skeleton'
 import { useParams } from 'react-router-dom'
 import { Download, ExternalLink, FileText, Link2, Link2Off } from 'lucide-react'
 import { BrandLogo } from '@/components/drive/BrandLogo'
 import { PageHeader } from '@/components/drive/PageHeader'
+import { SharedVideoPlayer } from '@/components/drive/SharedVideoPlayer'
 import { Button } from '@/components/ui/button'
 import { API_URL, apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
+import { useInitialVideoSources, useMediaManifest, type MediaManifest } from '@/lib/media-manifest'
+import { constrainPan } from '@/lib/media-viewer'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import { ResourceState } from './folio-resource-ui'
 import './folio-public-file.css'
@@ -23,6 +26,83 @@ function DownloadLink({ url }: { url: string }) {
   return <a className="folio-public-action is-primary" href={url} download referrerPolicy="no-referrer">
     <Download size={17} aria-hidden="true" />Download
   </a>
+}
+
+function PublicImage({ file, previewUrl }: { file: PublicFile; previewUrl: string }) {
+  const manifest = useMediaManifest(previewUrl)
+  const sources = manifest as Partial<MediaManifest>
+  const [wantOriginal, setWantOriginal] = useState(false)
+  const [mediumFailed, setMediumFailed] = useState(false)
+  const [originalFailed, setOriginalFailed] = useState(false)
+  const [ready, setReady] = useState({ poster: '', medium: '', original: '' })
+  const [attempt, setAttempt] = useState(0)
+  const [zoom, setZoom] = useState(1)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const active = useRef(true)
+  const image = useRef<HTMLImageElement>(null)
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+  useEffect(() => { active.current = true; return () => { active.current = false } }, [])
+  useEffect(() => { if (zoom > 1) setWantOriginal(true); else setPan({ x: 0, y: 0 }) }, [zoom])
+
+  const poster = sources.poster ?? ''
+  const medium = !mediumFailed ? sources.image ?? '' : ''
+  const terminal = ['ready', 'failed', 'original', 'unavailable'].includes(manifest.state)
+  const original = wantOriginal || mediumFailed || (terminal && !medium) ? previewUrl : ''
+  const rank = original && ready.original === original ? 3 : medium && ready.medium === medium ? 2 : poster && ready.poster === poster ? 1 : 0
+  function layer(src: string, name: 'poster' | 'medium' | 'original', layerRank: number) {
+    if (!src) return null
+    function failed(img: HTMLImageElement) {
+      if (!active.current || !img.isConnected || img.getAttribute('src') !== src) return
+      if (name === 'medium') setMediumFailed(true)
+      else if (name === 'original') setOriginalFailed(true)
+    }
+    return <img key={`${name}:${attempt}`} className="folio-public-image-layer" data-visible={rank === layerRank} data-current={rank === layerRank}
+      ref={element => { if (element && rank === layerRank) image.current = element }} src={src}
+      alt={rank === layerRank ? file.name : ''} aria-hidden={rank !== layerRank} draggable={false} decoding="async" referrerPolicy="no-referrer"
+      style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}
+      onLoad={async event => {
+        const img = event.currentTarget, expected = img.getAttribute('src')
+        try { await img.decode() } catch { failed(img); return }
+        if (!active.current || !img.isConnected || img.getAttribute('src') !== expected) return
+        setReady(value => ({ ...value, [name]: src }))
+        if (name === 'original') setOriginalFailed(false)
+      }} onError={event => failed(event.currentTarget)}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0 || zoom <= 1) return
+        event.currentTarget.setPointerCapture(event.pointerId)
+        drag.current = { x: event.clientX, y: event.clientY, left: pan.x, top: pan.y }
+      }} onPointerMove={event => {
+        const start = drag.current, img = image.current
+        if (start && img && event.isPrimary) setPan(constrainPan(img.clientWidth, img.clientHeight, img.naturalWidth, img.naturalHeight, zoom,
+          start.left + event.clientX - start.x, start.top + event.clientY - start.y))
+      }} onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }} />
+  }
+  return <div className="folio-public-media folio-public-image">
+    {layer(poster, 'poster', 1)}
+    {layer(medium, 'medium', 2)}
+    {layer(original, 'original', 3)}
+    {!rank && !originalFailed && <div className="folio-public-loading"><Skeleton variant="preview" label="Loading preview…" /></div>}
+    <div className="folio-public-image-tools" role="group" aria-label="Image preview controls">
+      <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - .5))}>−</button>
+      <span>{Math.round(zoom * 100)}%</span>
+      <button type="button" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => setZoom(value => Math.min(4, value + .5))}>+</button>
+      {!original && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
+    </div>
+    {originalFailed && <div className="folio-public-image-error" role="alert">Unable to load original preview. <button type="button" onClick={() => {
+      setOriginalFailed(false); setAttempt(value => value + 1)
+    }}>Retry</button></div>}
+  </div>
+}
+
+function PublicVideo({ file, previewUrl }: { file: PublicFile; previewUrl: string }) {
+  const manifest = useMediaManifest(previewUrl)
+  const sources = manifest as Partial<MediaManifest>
+  const initial = useInitialVideoSources(previewUrl, manifest)
+  return <div className="folio-public-media">
+    {initial ? <SharedVideoPlayer src={previewUrl} title={file.name} hls={initial.hls} directUrl={initial.remux} poster={sources.poster} storyboard={sources.storyboard} />
+      : sources.poster ? <img src={sources.poster} alt="" referrerPolicy="no-referrer" />
+        : <div className="folio-public-loading"><Skeleton variant="preview" label="Loading video…" /></div>}
+  </div>
 }
 
 function FilePreview({ file, previewUrl, downloadUrl, embed }: {
@@ -56,12 +136,7 @@ function FilePreview({ file, previewUrl, downloadUrl, embed }: {
     return <iframe className="folio-public-document" src={src} title={file.name} referrerPolicy="no-referrer" onError={() => setStatus('error')} />
   }
 
-  return <div className="folio-public-media">
-    {kind === 'image'
-      ? <img src={previewUrl} alt={file.name} referrerPolicy="no-referrer" onLoad={() => setStatus('ready')} onError={() => setStatus('error')} />
-      : <video controls playsInline preload="metadata" src={previewUrl} aria-label={file.name} onLoadedMetadata={() => setStatus('ready')} onError={() => setStatus('error')} />}
-    {status === 'loading' && <div className="folio-public-loading"><Skeleton variant="preview" label="Loading preview…" /></div>}
-  </div>
+  return kind === 'image' ? <PublicImage file={file} previewUrl={previewUrl} /> : <PublicVideo file={file} previewUrl={previewUrl} />
 }
 
 function PublicFileView({ token, embed }: { token: string; embed: boolean }) {

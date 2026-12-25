@@ -1,0 +1,58 @@
+# Extra services for media-run.sh only. All data and credentials are disposable.
+services:
+  backend:
+    environment:
+      RENDITION_ROOT: /var/lib/9drive/renditions
+    volumes:
+      - rendition_outputs:/var/lib/9drive/renditions
+
+  rendition-image:
+    build: ../backend
+    depends_on:
+      backend: {condition: service_healthy}
+    entrypoint: [node, dist/modules/renditions/worker.js, image]
+    read_only: true
+    tmpfs: ['/tmp:size=512m,mode=1777']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 1g
+    pids_limit: 128
+    environment: &rendition-environment
+      DATABASE_URL: mysql://root:disposable-test-only@mysql:3306/isolated
+      JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
+      TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
+      FRONTEND_URL: http://frontend
+      RENDITION_ROOT: /var/lib/9drive/renditions
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - rendition_outputs:/var/lib/9drive/renditions
+
+  rendition-video:
+    build: ../backend
+    depends_on:
+      backend: {condition: service_healthy}
+    entrypoint: [node, dist/modules/renditions/worker.js, video]
+    read_only: true
+    tmpfs: ['/tmp:size=2g,mode=1777']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2.0
+    mem_limit: 4g
+    pids_limit: 128
+    environment: *rendition-environment
+    volumes:
+      - rendition_outputs:/var/lib/9drive/renditions
+
+  media-browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.media-browser
+    depends_on:
+      frontend: {condition: service_healthy}
+    shm_size: 256mb
+
+volumes:
+  rendition_outputs:

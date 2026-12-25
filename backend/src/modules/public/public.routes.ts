@@ -3,15 +3,21 @@ import { prisma } from '../../config/prisma.js'
 import { hashToken } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { streamProviderFile } from '../files/stream-file.js'
+import { deliverMedia } from '../renditions/delivery.js'
+import { getThumbnail } from '../media/delivery.js'
 
 export const publicRouter = Router()
 
 async function findSharedFile(token: string) {
   const share = await prisma.fileShare.findFirst({
-    where: { enabled: true, AND: [{ OR: [{ token }, { tokenHash: hashToken(token) }] }, { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }] },
+    where: {
+      tokenHash: hashToken(token), enabled: true, user: { status: 'active' },
+      file: { connectedAccount: { status: 'connected' } },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+    },
     include: { file: { include: { connectedAccount: true } } },
   })
-  if (!share || share.file.status !== 'active') throw new HttpError(404, 'SHARED_FILE_NOT_FOUND', 'Shared file not found.')
+  if (!share || share.file.status !== 'active' || share.file.deletedAt) throw new HttpError(404, 'SHARED_FILE_NOT_FOUND', 'Shared file not found.')
   return share.file
 }
 
@@ -31,6 +37,21 @@ publicRouter.get('/files/:token/download', async (req, res, next) => {
   } catch (error) {
     return next(error)
   }
+})
+
+publicRouter.use('/files/:token/preview', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  next()
+})
+
+publicRouter.get('/files/:token/preview/*asset', async (req, res) => {
+  const file = await findSharedFile(req.params.token)
+  if (req.params.asset.length === 1 && req.params.asset[0] === 'thumbnail') {
+    const thumbnail = await getThumbnail(file)
+    if (!thumbnail) return res.status(202).set('Retry-After', '2').end()
+    return res.type('image/webp').send(thumbnail)
+  }
+  return deliverMedia(file, req.params.asset, res, 'thumbnail')
 })
 
 publicRouter.get('/files/:token/preview', async (req, res, next) => {

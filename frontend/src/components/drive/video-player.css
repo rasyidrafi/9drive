@@ -1,0 +1,46 @@
+.folio-video {
+  --media-accent-color: var(--accent);
+  display: flex;
+  flex-direction: column;
+  width: 100%; height: 100%; min-width: 0; min-height: 0;
+  color: var(--ink); background: #101813;
+}
+.folio-video-screen { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.folio-video-media, .folio-video-native { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.folio-video .video-skin.folio-video-media { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; }
+.folio-video-actions {
+  position: absolute; z-index: 2; top: 10px; right: 10px; display: flex; align-items: center;
+  border-radius: 8px; background: #101813cf; color: white; color-scheme: dark; font-size: 13px;
+}
+.folio-video-actions :is(a, select) { display: inline-flex; padding: 8px; color: inherit; }
+.folio-video-actions select { background: transparent; }
+.folio-video-actions option { background: #101813; }
+.folio-video-media:has(.media-controls[data-hidden]) .folio-video-actions:not(:focus-within) { opacity: 0; pointer-events: none; }
+.media-viewer .media-stage .folio-video :is(video, img) { opacity: 1; }
+.folio-video-loading { position: absolute; inset: 0; display: grid; place-items: center; color: #f5f5f5; }
+.folio-video-loading img { width: 100%; height: 100%; object-fit: contain; }
+.folio-video-tools {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px;
+  flex: none; padding: 6px; background: var(--surface); color: var(--ink); font: 500 12px/1.4 var(--ui, sans-serif);
+}
+.folio-video-tools:empty { display: none; }
+.folio-video-tools label { display: inline-flex; align-items: center; gap: 5px; }
+.folio-video :is(button, select, a) { cursor: pointer; }
+.folio-video-tools :is(button, select), .folio-video-message :is(button, a), .folio-video-drive button {
+  min-height: 32px; padding: 4px 9px; border: 1px solid var(--edge); border-radius: 6px;
+  background: var(--surface); color: var(--ink); font: inherit;
+}
+.folio-video-tools :is(button, select):hover, .folio-video-message :is(button, a):hover, .folio-video-drive button:hover { background: var(--inset); }
+.folio-video :is(button, select, a):focus-visible, .folio-video [data-focus] { outline: 2px solid var(--focus); outline-offset: 2px; }
+.folio-video-message {
+  position: absolute; inset: 0; z-index: 5; display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
+  gap: 8px; padding: 16px; background: #101813eb; color: #f5f5f5; text-align: center;
+}
+.folio-video-message p { flex-basis: 100%; }
+.folio-video-message a { text-decoration: none; }
+.folio-video-drive { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; height: 100%; padding-bottom: 6px; color: #f5f5f5; font-size: 12px; }
+.folio-video-drive iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
+.folio-video-drive p { text-align: center; padding-inline: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .folio-video *, .folio-video *::before, .folio-video *::after { animation-duration: .01ms; transition-duration: .01ms; }
+}

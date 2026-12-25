@@ -1,0 +1,6 @@
+FROM node:22-alpine
+RUN apk add --no-cache chromium font-dejavu ffmpeg
+WORKDIR /suite
+RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 mysql2@3.16.0
+COPY media-preview.mjs ./
+CMD ["node", "--test", "media-preview.mjs"]

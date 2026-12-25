@@ -24,6 +24,9 @@ type CacheOptions = {
   schedule: (path: string, priority: Priority) => ScheduledThumbnail
   reuse: boolean
   canReuse: () => boolean
+  // Medium images use the same lease/invalidation machinery, but never share
+  // entries with thumbnails and have their own much smaller resident budget.
+  endpoint?: 'thumbnail' | 'medium'
   maxBytes?: number
   maxEntries?: number
   profileEdge?: number
@@ -78,8 +81,8 @@ type Identity = { fileId: string; version: string | null }
 
 // Only this exact, versioned file endpoint can be resident/shared. In
 // particular, face paths, unversioned paths and arbitrary URLs never are.
-function identity(path: string): Identity | null {
-  const match = /^\/files\/([^/?#]+)\/thumbnail(?:\?([^#]*))?$/.exec(path)
+function identity(path: string, endpoint: 'thumbnail' | 'medium'): Identity | null {
+  const match = new RegExp(`^/files/([^/?#]+)/${endpoint}(?:\\?([^#]*))?$`).exec(path)
   if (!match) return null
   try {
     const fileId = decodeURIComponent(match[1])
@@ -311,7 +314,7 @@ export function createThumbnailCache(options: CacheOptions) {
 
   function acquire(path: string, priority: Priority): ThumbnailLease {
     counts.acquisitions++
-    const id = identity(path)
+    const id = identity(path, options.endpoint ?? 'thumbnail')
     if (id?.version) {
       // A newly observed revision invalidates older resident and in-flight
       // work for this file; late completions cannot repopulate the cache.

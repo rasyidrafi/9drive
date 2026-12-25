@@ -1,4 +1,4 @@
-import { clearAuthSession, getAccessToken, getRefreshToken, setAccessToken } from '@/lib/auth'
+import { clearAuthSession, getAccessToken, getRefreshToken, setAccessToken } from './auth'
 
 const isProd = import.meta.env.PROD
 const rawApiUrl = import.meta.env.VITE_API_URL

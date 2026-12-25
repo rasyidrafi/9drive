@@ -1,0 +1,536 @@
+import assert from 'node:assert/strict'
+import { createHmac, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { crc32, deflateSync } from 'node:zlib'
+import mysql from 'mysql2/promise'
+import { chromium } from 'playwright-core'
+
+// Hard-coded service names/credentials prevent this suite from targeting a real
+// deployment. It must run only inside the disposable media-run.sh network.
+const origin = 'http://frontend'
+const api = `${origin}/api`
+const password = randomUUID()
+const ownerEmail = `${randomUUID()}@example.invalid`
+const fixtureSecret = 'disposable-fixture-only-no-real-data-allowed'
+const state = {}
+const waitMs = 180_000
+
+async function json(path, token, method = 'GET', body, status = 200) {
+  const response = await fetch(`${api}${path}`, {
+    method,
+    headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  })
+  // Do not include paths here: some contain bearer capabilities.
+  assert.equal(response.status, status, `${method} API returned HTTP ${response.status}, expected ${status}`)
+  return status === 204 ? null : response.json()
+}
+
+function apiUrl(path) {
+  const url = new URL(path, origin)
+  assert.equal(url.origin, origin, 'fixture URL must remain on the test frontend')
+  if (!url.pathname.startsWith('/api/')) url.pathname = '/api' + url.pathname
+  return url.href
+}
+
+async function previewUrl(fileId) {
+  const result = await json(`/files/${fileId}/preview-token`, state.owner, 'POST', undefined, 201)
+  assert.equal(typeof result.path, 'string', 'private preview must return a path')
+  return apiUrl(result.path)
+}
+
+async function share(fileId) {
+  const result = await json(`/files/${fileId}/share`, state.owner, 'POST', undefined, 201)
+  const page = new URL(result.url)
+  assert.equal(page.origin, origin)
+  assert.match(page.pathname, /^\/public\/files\/[^/]+$/)
+  return { id: result.shareId, page: page.href, preview: apiUrl(page.pathname + '/preview') }
+}
+
+function relativeResource(preview, value, label) {
+  assert.equal(typeof value, 'string', `${label} must be a relative path`)
+  assert.ok(value && !value.startsWith('/') && !value.startsWith('//') && !/^[a-z][a-z\d+.-]*:/i.test(value), `${label} must be relative`)
+  const base = new URL(preview + '/')
+  const url = new URL(value, base)
+  assert.equal(url.origin, base.origin, `${label} must be same-origin`)
+  assert.ok(url.pathname.startsWith(base.pathname), `${label} must stay in its preview scope`)
+  return url.href
+}
+
+function childResource(preview, parent, value, label) {
+  const base = new URL(preview + '/')
+  const url = new URL(value, parent)
+  assert.equal(url.origin, base.origin, `${label} must be same-origin`)
+  assert.ok(url.pathname.startsWith(base.pathname), `${label} must stay in its preview scope`)
+  return url.href
+}
+
+async function get(url, headers = {}) {
+  assert.equal(new URL(url).origin, origin, 'refusing to send a request outside the fixture network')
+  return fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(30_000) })
+}
+
+async function waitFor(fn, label, timeout = waitMs) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    const result = await fn()
+    if (result) return result
+    await delay(500)
+  }
+  assert.fail(`timed out waiting for ${label}`)
+}
+
+async function manifest(preview, required) {
+  return waitFor(async () => {
+    const response = await get(preview + '/media.json')
+    assert.equal(response.status, 200, 'media manifest must be available')
+    assert.equal(mediaType(response), 'application/json', 'manifest Content-Type')
+    const value = await response.json()
+    assert.ok(['ready', 'failed', 'pending', 'original'].includes(value.state), 'unknown rendition state')
+    assert.notEqual(value.state, 'failed', 'rendition worker reported failure')
+    if (value.state !== 'ready') return null
+    const url = relativeResource(preview, value[required], required)
+    return { value, url }
+  }, `${required} rendition`)
+}
+
+function mediaType(response) { return (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() }
+function isWebp(bytes) { return bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' }
+
+async function bytes(url, acceptedTypes, label) {
+  const response = await get(url)
+  assert.equal(response.status, 200, `${label} HTTP status`)
+  assert.ok(acceptedTypes.includes(mediaType(response)), `${label} Content-Type: ${mediaType(response)}`)
+  assert.match(response.headers.get('cache-control') || '', /\b(?:private|no-store)\b/i, `${label} must not enter a shared cache`)
+  const body = Buffer.from(await response.arrayBuffer())
+  assert.ok(body.length, `${label} is empty`)
+  return body
+}
+
+async function checkRanges(url, full, label) {
+  const end = full.length - 1
+  assert.ok(end >= 128, `${label} fixture is too small`)
+  for (const [range, start, stop] of [
+    ['bytes=0-127', 0, 127],
+    ['bytes=128-', 128, end],
+    ['bytes=-64', end - 63, end],
+  ]) {
+    const response = await get(url, { Range: range })
+    assert.equal(response.status, 206, `${label} ${range} must be partial, not a mislabeled full body`)
+    assert.ok(['video/mp4', 'video/iso.segment'].includes(mediaType(response)), `${label} range Content-Type`)
+    assert.equal(response.headers.get('content-range'), `bytes ${start}-${stop}/${full.length}`, `${label} Content-Range`)
+    const part = Buffer.from(await response.arrayBuffer())
+    assert.equal(Number(response.headers.get('content-length')), stop - start + 1, `${label} Content-Length`)
+    assert.ok(part.equals(full.subarray(start, stop + 1)), `${label} range bytes differ from the original`)
+  }
+  const response = await get(url, { Range: `bytes=${full.length + 100}-` })
+  assert.equal(response.status, 416, `${label} unsatisfiable range`)
+  // RFC 9110 recommends but does not require Content-Range on 416. If the
+  // provider supplies one, it must be accurate; a 200 or 206 is never valid.
+  const unsatisfiedRange = response.headers.get('content-range')
+  if (unsatisfiedRange !== null) assert.equal(unsatisfiedRange, `bytes */${full.length}`, `${label} unsatisfiable Content-Range`)
+  await response.arrayBuffer()
+}
+
+async function deny(url, label, headers = {}, method = 'GET') {
+  assert.equal(new URL(url).origin, origin)
+  const response = await fetch(url, { method, headers: { 'Cache-Control': 'no-cache', ...headers },
+    redirect: 'manual', signal: AbortSignal.timeout(30_000) })
+  assert.ok([401, 403, 404, 410].includes(response.status), `${label} must be denied (HTTP ${response.status})`)
+  await response.arrayBuffer()
+}
+
+function png() {
+  const chunk = (tag, body) => {
+    const result = Buffer.alloc(body.length + 12)
+    result.writeUInt32BE(body.length)
+    result.write(tag, 4)
+    body.copy(result, 8)
+    result.writeUInt32BE(crc32(result.subarray(4, -4)), result.length - 4)
+    return result
+  }
+  const width = 2000, height = 1200
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width); header.writeUInt32BE(height, 4)
+  header[8] = 8; header[9] = 2
+  const stride = 1 + width * 3
+  const pixels = Buffer.alloc(stride * height)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const p = y * stride + 1 + x * 3
+    pixels[p] = x < width / 2 ? 220 : 20
+    pixels[p + 1] = y < height / 2 ? 35 : 190
+    pixels[p + 2] = 75
+  }
+  // Uncompressed IDAT makes the source much larger than the normal WebP
+  // rendition and guarantees it exceeds the 1600px preview profile.
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels, { level: 0 })), chunk('IEND', Buffer.alloc(0))])
+}
+
+async function makeFixtures() {
+  const dir = await mkdtemp(join(tmpdir(), 'media-e2e-'))
+  try {
+    const video = join(dir, 'fixture.mp4')
+    const direct = join(dir, 'direct.mp4')
+    // Synthetic silent MP4/MPEG-4 Part 2 requires an H.264 HLS rendition;
+    // compatible H.264 would intentionally take the direct/original path.
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=15',
+      '-t', '10', '-an', '-c:v', 'mpeg4', '-threads', '2', '-q:v', '4',
+      '-pix_fmt', 'yuv420p', '-g', '30', '-sc_threshold', '0', '-movflags', '+faststart', video], { timeout: 120_000 })
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
+      '-t', '10', '-an', '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-crf', '22',
+      '-pix_fmt', 'yuv420p', '-g', '30', '-sc_threshold', '0', '-movflags', '+faststart', direct], { timeout: 120_000 })
+    return { image: png(), video: await readFile(video), direct: await readFile(direct) }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
+async function upload(page, name, mimeType, buffer) {
+  await page.getByRole('button', { name: 'Upload', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Upload files' })
+  await dialog.locator('input[type=file]').setInputFiles({ name, mimeType, buffer })
+  await dialog.getByRole('button', { name: 'Upload', exact: true }).click()
+  await page.getByRole('button', { name: `Open ${name} menu` }).waitFor({ timeout: 120_000 })
+}
+
+async function checkMedium(page, data) {
+  const decoded = await page.evaluate(async data => {
+    const blob = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/webp' })
+    const image = await createImageBitmap(blob)
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width; canvas.height = image.height
+    const context = canvas.getContext('2d')
+    context.drawImage(image, 0, 0)
+    const first = Array.from(context.getImageData(100, 100, 1, 1).data)
+    const last = Array.from(context.getImageData(image.width - 100, image.height - 100, 1, 1).data)
+    const result = { width: image.width, height: image.height, first, last }
+    image.close()
+    return result
+  }, data.toString('base64'))
+  assert.deepEqual([decoded.width, decoded.height], [1600, 960])
+  assert.ok(decoded.first[0] > 150 && decoded.first[1] < 80, 'preview must contain the red top-left of the fixture')
+  assert.ok(decoded.last[0] < 80 && decoded.last[1] > 140, 'preview must contain the green bottom-right of the fixture')
+}
+
+async function visibleImage(page, selector) {
+  await waitFor(() => page.evaluate(selector => {
+    const image = document.querySelector(selector)
+    return !!image && image.complete && image.naturalWidth === 1600 && image.naturalHeight === 960
+  }, selector), 'decoded 1600px image in the viewer', 40_000)
+}
+
+async function verifyVideo(page, selector, label) {
+  const video = page.locator(selector)
+  await video.waitFor({ state: 'visible', timeout: 30_000 })
+  assert.ok(await video.evaluate(element => !!element.closest('.video-skin')?.querySelector('.media-play-button')), `${label} must mount the enhanced controls`)
+  const presented = () => video.evaluate(element => new Promise((resolve, reject) => {
+    if (!element.requestVideoFrameCallback) return reject(new Error('requestVideoFrameCallback is required to verify presentation'))
+    const timer = setTimeout(() => reject(new Error('video frame was not presented')), 15_000)
+    element.requestVideoFrameCallback(() => { clearTimeout(timer); resolve() })
+  }))
+  await video.evaluate(element => { element.muted = true })
+  await page.locator('.video-skin .media-play-button:visible').first().click({ timeout: 15_000 })
+  try {
+    await waitFor(() => video.evaluate(element => element.videoWidth > 0 && element.readyState >= 2 && element.currentTime > 0.2), `${label} first rendered frame`, 40_000)
+  } catch (error) {
+    // State only; never print currentSrc, which can be a bearer URL.
+    const details = await video.evaluate(element => ({ paused: element.paused, ended: element.ended,
+      time: element.currentTime, duration: element.duration, readyState: element.readyState,
+      networkState: element.networkState, width: element.videoWidth, mediaError: element.error?.code ?? null }))
+    throw new Error(`${label} did not start: ${JSON.stringify(details)}`, { cause: error })
+  }
+  await presented()
+  const before = await video.evaluate(element => element.currentTime)
+  await video.evaluate(element => { element.currentTime = 6 })
+  await waitFor(() => video.evaluate(element => !element.seeking && element.readyState >= 2 && element.currentTime >= 5.8), `${label} seek`, 40_000)
+  assert.ok(before < 5, `${label} must seek rather than naturally advance`)
+  const after = await video.evaluate(element => element.currentTime)
+  await waitFor(() => video.evaluate((element, after) => !element.paused && element.currentTime > after + 0.2, after), `${label} playback after seek`, 15_000)
+  await presented()
+}
+
+const playlistTypes = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl']
+const segmentTypes = ['video/mp4', 'video/iso.segment']
+async function inspectHls(preview) {
+  const info = await manifest(preview, 'hls')
+  const master = (await bytes(info.url, playlistTypes, 'HLS master')).toString('utf8')
+  assert.match(master, /^#EXTM3U/m)
+  assert.match(master, /^#EXT-X-STREAM-INF:/m)
+  const variants = master.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+  assert.ok(variants.length, 'master must reference a variant')
+  const resources = [preview, preview + '/media.json', info.url]
+  if (info.value.poster) resources.push(relativeResource(preview, info.value.poster, 'poster'))
+  let firstSegment
+  for (const name of variants) {
+    const variant = childResource(preview, info.url, name, 'variant')
+    resources.push(variant)
+    const list = (await bytes(variant, playlistTypes, 'HLS variant')).toString('utf8')
+    assert.match(list, /^#EXTM3U/m)
+    assert.match(list, /^#EXT-X-ENDLIST/m, 'VOD playlist must be complete')
+    const map = list.match(/^#EXT-X-MAP:.*\bURI="([^"]+)"/m)
+    assert.ok(map, 'fragmented MP4 playlist must contain an initialization resource')
+    const init = childResource(preview, variant, map[1], 'HLS init')
+    await bytes(init, segmentTypes, 'HLS init')
+    resources.push(init)
+    const segments = list.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+    assert.ok(segments.length >= 2, 'fixture must span multiple HLS segments')
+    for (const name of segments) {
+      const url = childResource(preview, variant, name, 'HLS segment')
+      const data = await bytes(url, segmentTypes, 'HLS segment')
+      resources.push(url)
+      firstSegment ??= { url, data }
+    }
+  }
+  if (info.value.poster) {
+    const poster = await bytes(relativeResource(preview, info.value.poster, 'poster'), ['image/webp'], 'video poster')
+    assert.ok(isWebp(poster))
+  }
+  return { resources, firstSegment }
+}
+
+before(async () => {
+  state.fixtures = await makeFixtures()
+  const bucket = 'media-e2e-' + randomUUID()
+  assert.equal((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
+  const register = address => json('/auth/register', null, 'POST', { email: address, name: 'Media fixture', password }, 201)
+  state.owner = (await register(ownerEmail)).accessToken
+  state.other = (await register(`${randomUUID()}@example.invalid`)).accessToken
+  await json('/connected-accounts/s3', state.owner, 'POST', {
+    name: 'Isolated media fixture', endpoint: 'http://s3:5000', bucket, region: 'us-east-1',
+    forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
+  }, 201)
+  state.db = await mysql.createConnection({ host: 'mysql', user: 'root', password: 'disposable-test-only', database: 'isolated' })
+  state.browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true,
+    args: ['--no-sandbox', `--unsafely-treat-insecure-origin-as-secure=${origin}`] })
+  state.ownerContext = await state.browser.newContext({ serviceWorkers: 'block' })
+  state.page = await state.ownerContext.newPage()
+  state.pageErrors = []
+  state.page.on('pageerror', error => state.pageErrors.push(error.name))
+  state.page.setDefaultTimeout(20_000)
+  await state.page.goto(origin + '/login')
+  await state.page.getByLabel('Email', { exact: true }).fill(ownerEmail)
+  await state.page.getByLabel('Password', { exact: true }).fill(password)
+  await state.page.getByRole('button', { name: 'Login', exact: true }).click()
+  await state.page.waitForURL('**/all-files')
+  await upload(state.page, 'media-e2e.png', 'image/png', state.fixtures.image)
+  await upload(state.page, 'media-e2e.mp4', 'video/mp4', state.fixtures.video)
+  await upload(state.page, 'media-direct.mp4', 'video/mp4', state.fixtures.direct)
+  const files = (await json('/files', state.owner)).files
+  state.image = files.find(file => file.name === 'media-e2e.png')
+  state.video = files.find(file => file.name === 'media-e2e.mp4')
+  state.direct = files.find(file => file.name === 'media-direct.mp4')
+  assert.ok(state.image && state.video && state.direct, 'all browser uploads must be published')
+  state.imagePrivate = await previewUrl(state.image.id)
+  state.videoPrivate = await previewUrl(state.video.id)
+  state.directPrivate = await previewUrl(state.direct.id)
+  state.imageShare = await share(state.image.id)
+  state.videoShare = await share(state.video.id)
+  state.directShare = await share(state.direct.id)
+  state.publicContext = await state.browser.newContext({ serviceWorkers: 'block' })
+  state.publicPage = await state.publicContext.newPage()
+  state.publicPage.on('pageerror', error => state.pageErrors.push(error.name))
+  state.publicPage.setDefaultTimeout(20_000)
+}, { timeout: 240_000 })
+
+after(async () => {
+  await state.browser?.close()
+  await state.db?.end()
+  assert.deepEqual(state.pageErrors ?? [], [], 'browser must not raise uncaught page errors')
+})
+
+test('private medium is authorized, decoded WebP and matches the manifest', { timeout: 220_000 }, async () => {
+  const medium = `${api}/files/${state.image.id}/medium`
+  await deny(medium, 'anonymous medium')
+  await deny(medium, 'cross-account medium', { Authorization: `Bearer ${state.other}` })
+  await deny(`${api}/files/${state.image.id}/preview-token`, 'cross-account preview token', { Authorization: `Bearer ${state.other}` }, 'POST')
+  const initial = await get(medium, { Authorization: `Bearer ${state.owner}` })
+  assert.ok([200, 202].includes(initial.status), 'cold medium must be WebP or 202 pending')
+  if (initial.status === 200) {
+    assert.equal(mediaType(initial), 'image/webp')
+    assert.ok(isWebp(Buffer.from(await initial.arrayBuffer())))
+  } else {
+    await initial.arrayBuffer()
+  }
+  const info = await manifest(state.imagePrivate, 'image')
+  const direct = await waitFor(async () => {
+    const response = await get(medium, { Authorization: `Bearer ${state.owner}` })
+    if (response.status === 202) { await response.arrayBuffer(); return null }
+    assert.equal(response.status, 200, 'medium must return WebP or 202 pending')
+    assert.equal(mediaType(response), 'image/webp')
+    assert.match(response.headers.get('cache-control') || '', /\b(?:private|no-store)\b/i, 'medium must not enter a shared cache')
+    return Buffer.from(await response.arrayBuffer())
+  }, 'authenticated medium')
+  const viaPreview = await bytes(info.url, ['image/webp'], 'private image rendition')
+  assert.ok(isWebp(direct) && isWebp(viaPreview), 'both image paths must return actual WebP')
+  assert.ok(direct.equals(viaPreview), 'authenticated medium and capability must serve the same rendition')
+  await checkMedium(state.page, direct)
+  await checkMedium(state.page, viaPreview)
+  assert.ok(viaPreview.length < state.fixtures.image.length, 'medium should transfer fewer bytes than this large original')
+})
+
+test('private and anonymous public viewers display a ready medium without fetching the original', { timeout: 180_000 }, async () => {
+  const publicImage = await manifest(state.imageShare.preview, 'image')
+  const output = await bytes(publicImage.url, ['image/webp'], 'public image rendition')
+  await checkMedium(state.page, output)
+  await state.page.goto(origin + '/gallery')
+  const tile = state.page.getByRole('button', { name: 'Preview photo: media-e2e.png' })
+  await tile.locator('.private-thumbnail[data-ready="true"] img').waitFor({ timeout: 60_000 })
+  let originals = 0
+  const privateOriginal = request => {
+    if (/\/api\/files\/preview\/[^/]+$/.test(new URL(request.url()).pathname)) originals++
+  }
+  state.page.on('request', privateOriginal)
+  try {
+    await tile.click()
+    await visibleImage(state.page, 'dialog img[alt="media-e2e.png"]')
+    assert.equal(originals, 0, 'opening a ready private medium must not request the original')
+    await state.page.keyboard.press('Escape')
+  } finally { state.page.off('request', privateOriginal) }
+  let publicOriginals = 0
+  const publicOriginal = request => {
+    if (/\/api\/public\/files\/[^/]+\/preview$/.test(new URL(request.url()).pathname)) publicOriginals++
+  }
+  state.publicPage.on('request', publicOriginal)
+  try {
+    await state.publicPage.goto(state.imageShare.page)
+    await visibleImage(state.publicPage, 'img[alt="media-e2e.png"]')
+    assert.equal(publicOriginals, 0, 'opening a ready public medium must not request the original')
+  } finally { state.publicPage.off('request', publicOriginal) }
+})
+
+test('private and public original video support bounded, open, suffix and unsatisfiable ranges', { timeout: 90_000 }, async () => {
+  await checkRanges(state.videoPrivate, state.fixtures.video, 'private original')
+  await checkRanges(state.videoShare.preview, state.fixtures.video, 'public original')
+  await checkRanges(state.directPrivate, state.fixtures.direct, 'private compatible original')
+  await checkRanges(state.directShare.preview, state.fixtures.direct, 'public compatible original')
+})
+
+test('compatible direct video plays and seeks in the private viewer', { timeout: 120_000 }, async () => {
+  await state.page.goto(origin + '/gallery')
+  await state.page.getByRole('button', { name: 'Preview video: media-direct.mp4' }).click()
+  await verifyVideo(state.page, 'dialog video', 'private direct video')
+  await state.page.keyboard.press('Escape')
+})
+
+test('compatible direct video plays and seeks in the public viewer', { timeout: 120_000 }, async () => {
+  await state.publicPage.goto(state.directShare.page)
+  await verifyVideo(state.publicPage, 'video', 'public direct video')
+})
+
+test('private and public HLS playlists, init and all segments are accessible and byte-ranged', { timeout: 240_000 }, async () => {
+  const privateHls = await inspectHls(state.videoPrivate)
+  const publicHls = await inspectHls(state.videoShare.preview)
+  await checkRanges(privateHls.firstSegment.url, privateHls.firstSegment.data, 'private HLS segment')
+  await checkRanges(publicHls.firstSegment.url, publicHls.firstSegment.data, 'public HLS segment')
+})
+
+test('private and anonymous public video play a frame, seek, and continue with warm HLS', { timeout: 180_000 }, async () => {
+  await inspectHls(state.videoPrivate)
+  await state.page.goto(origin + '/gallery')
+  let privateHlsRequests = 0
+  const privateRequests = request => { if (/\.m3u8(?:\?|$)/.test(request.url())) privateHlsRequests++ }
+  state.page.on('request', privateRequests)
+  try {
+    await state.page.getByRole('button', { name: 'Preview video: media-e2e.mp4' }).click()
+    await verifyVideo(state.page, 'dialog video', 'private video')
+    assert.ok(await state.page.locator('dialog select[aria-label="Video quality"] option').count() >= 3, 'Auto and both HLS tiers are selectable')
+    const quality = state.page.locator('dialog select[aria-label="Video quality"]')
+    await quality.selectOption({ label: '480p' })
+    assert.notEqual(await quality.inputValue(), '-1')
+    await quality.selectOption({ label: 'Auto' })
+    assert.ok(privateHlsRequests > 0, 'warm private Auto playback should request HLS')
+    await state.page.keyboard.press('Escape')
+  } finally { state.page.off('request', privateRequests) }
+  let publicHlsRequests = 0
+  const publicRequests = request => { if (/\.m3u8(?:\?|$)/.test(request.url())) publicHlsRequests++ }
+  state.publicPage.on('request', publicRequests)
+  try {
+    await state.publicPage.goto(state.videoShare.page)
+    await verifyVideo(state.publicPage, 'video', 'public video')
+    assert.ok(publicHlsRequests > 0, 'warm public Auto playback should request HLS')
+  } finally { state.publicPage.off('request', publicRequests) }
+})
+
+test('scheduled private renewal restores the paused HLS position with a new capability', { timeout: 90_000 }, async () => {
+  const page = state.page
+  await page.goto(origin + '/gallery')
+  // Trigger only the renewal timer early; do not fake media time, JWT expiry,
+  // provider traffic or the browser's native playback events.
+  await page.evaluate(() => {
+    const schedule = window.setTimeout.bind(window)
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 9 * 60_000) window.renewNow = () => fn(...args)
+      return schedule(fn, ms, ...args)
+    }
+  })
+  await page.getByRole('button', { name: 'Preview video: media-e2e.mp4' }).click()
+  await verifyVideo(page, 'dialog video', 'renewable HLS')
+  const pausedAt = await page.locator('dialog video').evaluate(video => {
+    video.pause(); window.beforeRenewal = video; return video.currentTime
+  })
+  const renewed = page.waitForResponse(response => response.url().endsWith('/preview-token') && response.status() === 201)
+  await page.evaluate(() => window.renewNow())
+  await renewed
+  await page.waitForFunction(time => {
+    const video = document.querySelector('dialog video')
+    return video && video !== window.beforeRenewal && video.paused && !video.seeking &&
+      video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.5
+  }, pausedAt, { timeout: 30_000 })
+  await page.keyboard.press('Escape')
+})
+
+test('revoking an image share denies the original, manifest and already-discovered rendition', { timeout: 220_000 }, async () => {
+  const image = await manifest(state.imageShare.preview, 'image')
+  await json(`/files/${state.image.id}/share`, state.owner, 'DELETE')
+  for (const url of [state.imageShare.preview, state.imageShare.preview + '/media.json', image.url]) await deny(url, 'revoked image resource')
+})
+
+test('an expired video share denies its original, manifest, playlists, init, segments and poster', { timeout: 240_000 }, async () => {
+  const hls = await inspectHls(state.videoShare.preview)
+  const [result] = await state.db.execute('UPDATE file_shares SET expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE WHERE id = ?', [state.videoShare.id])
+  assert.equal(result.affectedRows, 1, 'expire only the fixture share')
+  for (const url of hls.resources) await deny(url, 'expired share resource')
+})
+
+test('revoking a new video share also denies previously discovered HLS children', { timeout: 240_000 }, async () => {
+  const fresh = await share(state.video.id)
+  const hls = await inspectHls(fresh.preview)
+  await json(`/files/${state.video.id}/share`, state.owner, 'DELETE')
+  for (const url of hls.resources) await deny(url, 'revoked share resource')
+})
+
+test('expired private capabilities fail, an owner can renew, and deleting the file revokes every child', { timeout: 240_000 }, async () => {
+  // The isolated fixture currently uses HS256 preview JWTs. Re-signing the
+  // same claims with the known *test-only* secret lets us exercise a genuinely
+  // expired, correctly signed token without changing the host clock or waiting
+  // ten minutes. A future-dated control proves the signature is valid.
+  const live = new URL(state.videoPrivate)
+  const token = live.pathname.split('/').pop()
+  const [header, payload] = token.split('.')
+  assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'HS256', 'update expiry fixture if the preview token format changes')
+  const claims = JSON.parse(Buffer.from(payload, 'base64url'))
+  const key = createHmac('sha256', fixtureSecret).update('9drive:preview:v1').digest()
+  function withExpiry(exp) {
+    const body = Buffer.from(JSON.stringify({ ...claims, exp })).toString('base64url')
+    const unsigned = `${header}.${body}`
+    const signed = unsigned + '.' + createHmac('sha256', key).update(unsigned).digest('base64url')
+    const url = new URL(live)
+    url.pathname = live.pathname.slice(0, live.pathname.lastIndexOf('/') + 1) + signed
+    return url.href
+  }
+  const good = withExpiry(Math.floor(Date.now() / 1000) + 120)
+  const expired = withExpiry(Math.floor(Date.now() / 1000) - 120)
+  const hls = await inspectHls(good)
+  for (const url of hls.resources) await deny(url.replace(good, expired), 'expired private resource')
+  const renewed = await previewUrl(state.video.id)
+  const renewedHls = await inspectHls(renewed)
+  await json(`/files/${state.video.id}`, state.owner, 'DELETE')
+  for (const url of renewedHls.resources) await deny(url, 'deleted-file private resource')
+  const response = await fetch(`${api}/files/${state.video.id}/preview-token`, { method: 'POST', headers: { Authorization: `Bearer ${state.owner}` } })
+  assert.ok([403, 404, 410].includes(response.status), 'deleted file must not renew')
+})

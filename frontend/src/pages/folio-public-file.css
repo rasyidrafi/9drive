@@ -99,6 +99,25 @@
 
 .folio-public-document { background: var(--surface); }
 
+.folio-public-image { overflow: hidden; }
+.folio-public-image .folio-public-image-layer {
+  position: absolute; inset: 0; opacity: 0; pointer-events: none;
+  transition: opacity .18s; user-select: none; touch-action: none;
+}
+.folio-public-image .folio-public-image-layer[data-visible=true] { opacity: 1; }
+.folio-public-image .folio-public-image-layer[data-current=true] { pointer-events: auto; }
+.folio-public-image-tools, .folio-public-image-error {
+  position: absolute; z-index: 2; padding: 6px 10px; border-radius: 8px;
+  background: #090b0be8; color: white; font-size: 13px;
+}
+.folio-public-image-tools { bottom: 12px; display: flex; align-items: center; gap: 10px; }
+.folio-public-image-tools button { min-width: 24px; min-height: 28px; }
+.folio-public-image-tools button:disabled { opacity: .45; }
+.folio-public-image-error { bottom: 56px; }
+.folio-public-image-error button { text-decoration: underline; }
+.folio-public-image :focus-visible { outline: 2px solid #f4bb70; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .folio-public-image .folio-public-image-layer { transition: none; } }
+
 .folio-public-loading {
   position: absolute;
   inset: 12px;

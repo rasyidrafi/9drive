@@ -155,6 +155,29 @@ test('shares in-flight work, promotes it, and retains a decoded URL through the 
   assert.equal(h.cache.stats().residentBytes, 0)
 })
 
+test('medium leases coalesce, promote, respect their budget and invalidate on replacement', async () => {
+  const h = harness({ endpoint: 'medium', maxEntries: 1 })
+  const file = version => `/files/a/medium?v=${version}`
+  const speculative = h.cache.acquire(file('v1'), 'prefetch')
+  const visible = h.cache.acquire(file('v1'), 'visible')
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.requests[0].promotions, 1)
+  await h.respond(0)
+  const oldUrl = await visible.ready
+  assert.equal(await speculative.ready, oldUrl)
+  speculative.release()
+  const replacement = h.cache.acquire(file('v2'), 'visible')
+  await visible.invalidated
+  assert.equal(visible.url, null)
+  assert.ok(h.revoked.includes(oldUrl))
+  await h.respond(1)
+  await replacement.ready
+  replacement.release()
+  assert.equal(h.cache.stats().residentEntries, 1)
+  h.cache.clear()
+  assert.equal(h.cache.stats().residentBytes, 0)
+})
+
 test('a released subscriber is rejected without cancelling another; last release cancels once', async () => {
   const h = harness()
   const first = h.cache.acquire(path('file'), 'prefetch')
