@@ -416,7 +416,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
   // Keep an active backfill running when switching sections, but don't fetch workers before first use.
   const hash = useLocation().hash.slice(1)
   const parsed = parseSettingsHash(hash)
-  const tab: ProcessingTab = parsed?.tab ?? 'thumbnails'
+  const tab: ProcessingTab = adminSection ? parsed?.tab ?? 'thumbnails' : 'thumbnails'
   const filter: AdminFilter = parsed?.filter ?? 'all'
   const aiAvailable = Boolean(adminSection)
   const processingTabs = processingTabsFor(aiAvailable)
@@ -433,7 +433,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
     : null
   return <>
     <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
-    {active === 'processing' && <section className="storage-stack">
+    {active === 'processing' && <section className="storage-stack processing-view">
       <h3 className="font-semibold">Processing</h3>
       <p className="storage-meta">Choose what runs automatically on new files.</p>
       <nav aria-label="Processing" className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
@@ -443,7 +443,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
       <div hidden={tab !== 'thumbnails'}><MediaProcessing /></div>
 
     </section>}
-    {active === 'workers' && <section className="storage-stack">
+    {active === 'workers' && <section className="storage-stack processing-view">
       <h3 className="font-semibold">Workers</h3>
       <p className="storage-meta">Manage where processing runs.</p>
       <FilterTabs section="workers" value={effectiveFilter} available={filters} />
@@ -451,7 +451,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
       <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'compression'}><CompressionWorkersAdmin /></div>
 
     </section>}
-    {active === 'jobs' && <section className="storage-stack">
+    {active === 'jobs' && <section className="storage-stack processing-view">
       <h3 className="font-semibold">Jobs</h3>
       <p className="storage-meta">Track progress and retry failed tasks.</p>
       <FilterTabs section="jobs" value={effectiveFilter} available={filters} />
@@ -459,7 +459,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
       <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'compression'}><CompressionJobsAdmin /></div>
 
     </section>}
-    {visitedAi && <div hidden={!extensionOpen}><AdminExtension panel={extensionPanel} /></div>}
+    {visitedAi && <div className="processing-extension" hidden={!extensionOpen || !extensionPanel}><AdminExtension panel={extensionPanel} /></div>}
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
     <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>
     <div hidden={active !== 'database'}><DatabaseSettings /></div>

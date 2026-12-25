@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { Film, Image as ImageIcon, Database, AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { CompactEmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch, formatBytes } from '@/lib/api'
@@ -317,7 +316,7 @@ export function MediaWorkers() {
     <div className="storage-row">
       <div className="settings-media-heading">
         <h4 className="font-semibold">Thumbnail workers</h4>
-        <p className="storage-meta">Built-in and external thumbnail workers, routing and online status.</p>
+        <p className="storage-meta">Built-in and external thumbnail workers.</p>
       </div>
       <RefreshButton loading={loading} onClick={() => void refresh()} />
     </div>
@@ -345,11 +344,9 @@ export function MediaWorkers() {
         </dl>
       </div>
 
-      <form className="settings-media-section storage-stack" onSubmit={saveRouting} aria-labelledby="media-routing-title">
-        <div className="settings-media-heading">
-          <h4 id="media-routing-title" className="font-semibold">Thumbnail routing</h4>
-          <p className="storage-meta">Choose how each thumbnail task picks a worker. AI processing keeps its own worker grants and never inherits these routes.</p>
-        </div>
+      <details className="settings-media-section">
+        <summary id="media-routing-title" className="font-semibold cursor-pointer">Thumbnail routing{routingDirty ? ' · Unsaved changes' : ''}</summary>
+        <form className="storage-stack mt-3" onSubmit={saveRouting} aria-labelledby="media-routing-title">
         {routing && <div className="storage-columns">
           <label className="storage-field" htmlFor="media-image-routing">Image thumbnail routing
             <select id="media-image-routing" value={routing.imageRouting} disabled={savingRouting || readBlocked}
@@ -357,7 +354,7 @@ export function MediaWorkers() {
               {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
             </select>
             <span className="storage-meta" id="media-image-routing-help">{routingDescription(routing.imageRouting)}</span>
-            {!data.policy.imageEnabled && <span className="storage-meta">Automatic image thumbnails are off in Media processing.</span>}
+            {!data.policy.imageEnabled && <span className="storage-meta">Automatic image thumbnails are off in Processing.</span>}
           </label>
           <label className="storage-field" htmlFor="media-video-routing">Video thumbnail routing
             <select id="media-video-routing" value={routing.videoRouting} disabled={savingRouting || readBlocked}
@@ -365,7 +362,7 @@ export function MediaWorkers() {
               {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
             </select>
             <span className="storage-meta" id="media-video-routing-help">{routingDescription(routing.videoRouting)}</span>
-            {!data.policy.videoEnabled && <span className="storage-meta">Automatic video thumbnails are off in Media processing.</span>}
+            {!data.policy.videoEnabled && <span className="storage-meta">Automatic video thumbnails are off in Processing.</span>}
           </label>
         </div>}
         <StorageNotice feedback={routingFeedback} />
@@ -373,13 +370,14 @@ export function MediaWorkers() {
           <Button type="button" variant="outline" disabled={savingRouting || readBlocked} onClick={resetRouting}>Reset changes</Button>
           <Button type="submit" disabled={savingRouting || readBlocked}>{savingRouting ? 'Saving…' : 'Save routing'}</Button>
         </div>}
-      </form>
+        </form>
+      </details>
 
       <div className="settings-media-section" aria-labelledby="media-external-title">
         <div className="storage-row">
           <div className="settings-media-heading">
             <h4 id="media-external-title" className="font-semibold">External workers</h4>
-            <p className="storage-meta">Registered workers are separate from AI workers and only receive the thumbnail tasks you approve.</p>
+            <p className="storage-meta">Only approved thumbnail tasks are shared.</p>
           </div>
           <Button type="button" size="sm" disabled={workerActionsDisabled} onClick={openRegister}>
             <Plus size={16} aria-hidden="true" />Register worker
@@ -387,7 +385,7 @@ export function MediaWorkers() {
         </div>
         <StorageNotice feedback={workerFeedback} />
         {data.workers.length === 0
-          ? <CompactEmptyState illustration="workers" title="No external workers registered" description="Register a trusted worker to generate thumbnails off this server." />
+          ? <p className="storage-meta">No external workers registered</p>
           : <ul className="settings-media-list" aria-label="External media workers">
             {data.workers.map((worker) => <li key={worker.id}>
               <div className="storage-row">
@@ -534,17 +532,13 @@ export function MediaJobs() {
 
   return <section className="storage-stack settings-media" aria-label="Media jobs">
     <div className="storage-row">
-      <p className="storage-meta">Recent thumbnail jobs show management metadata only.</p>
+      <h3 className="font-semibold">Thumbnail jobs</h3>
       <RefreshButton loading={loading} onClick={() => void refresh()} />
     </div>
     {loading && !data && <WorkersLoading />}
     <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
     {data && <div className="storage-stack" aria-busy={loading}>
       <div className="settings-media-section">
-        <div className="settings-media-heading">
-          <h3 className="font-semibold">Media jobs</h3>
-          <p className="storage-meta">Recent thumbnail jobs show management metadata only.</p>
-        </div>
         {countEntries.length > 0 && <dl className="settings-media-counts" aria-label="Media job counts">
           {countEntries.map((entry) => <div key={entry.status}>
             <dt className="storage-meta">{entry.label}</dt>
@@ -552,7 +546,7 @@ export function MediaJobs() {
           </div>)}
         </dl>}
         {data.jobs.length === 0
-          ? <CompactEmptyState illustration="jobs" title="No media jobs yet" description="Thumbnail jobs appear here after uploads, imports or backfill." />
+          ? <p className="storage-meta">No thumbnail jobs yet</p>
           : <ul className="settings-media-jobs" aria-label="Recent media jobs">
             {data.jobs.map((job) => <li key={job.id} className="settings-media-job" data-file-id={job.fileId}>
               <div className="settings-media-job-head">
@@ -569,7 +563,7 @@ export function MediaJobs() {
             </li>)}
           </ul>}
       </div>
-      <div className="settings-media-section storage-row" aria-labelledby="media-retry-title">
+      {failedCount > 0 && <div className="settings-media-section storage-row" aria-labelledby="media-retry-title">
         <div className="settings-media-heading">
           <h4 id="media-retry-title" className="font-semibold">Retry failed jobs</h4>
           <p className="storage-meta">{failedCount > 0
@@ -579,7 +573,7 @@ export function MediaJobs() {
         <Button type="button" variant="outline" disabled={failedCount === 0 || busy || readBlocked} onClick={() => void retryFailed()}>
           {busy ? 'Retrying…' : 'Retry failed jobs'}
         </Button>
-      </div>
+      </div>}
       <StorageNotice feedback={retryFeedback} />
     </div>}
     <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>
@@ -659,7 +653,7 @@ export function MediaProcessing() {
 
   return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
     <div className="storage-row">
-      <p className="storage-meta">Automatic thumbnail generation, server storage and library backfill.</p>
+      <h4 id="media-automation-title" className="font-semibold">New uploads &amp; imports</h4>
       <RefreshButton loading={loading} onClick={() => void refresh()} />
     </div>
 
@@ -668,29 +662,21 @@ export function MediaProcessing() {
 
     {data && <div className="storage-stack" aria-busy={loading}>
       <form className="settings-media-section storage-stack" onSubmit={saveAutomation} aria-labelledby="media-automation-title">
-        <div className="settings-media-heading">
-          <h4 id="media-automation-title" className="font-semibold">Automatic generation</h4>
-          <p className="storage-meta">Generate thumbnails for new uploads and imports. Image and video processing are enabled separately; AI processing is configured under AI features and does not follow these settings.</p>
-        </div>
-        {automation && <fieldset className="storage-stack" disabled={savingAutomation || readBlocked}>
-          <label className="storage-check items-start">
-            <input type="checkbox" checked={automation.imageEnabled}
+        {automation && <fieldset className="policy-rows" disabled={savingAutomation || readBlocked}>
+          <label className="policy-row">
+            <ImageIcon size={18} aria-hidden="true" />
+            <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
+            <input type="checkbox" role="switch" className="policy-switch" checked={automation.imageEnabled}
               onChange={(event) => { setAutomationFeedback(null); setAutomationDraft({ ...automation, imageEnabled: event.target.checked }) }} />
-            <span>
-              <strong className="block font-semibold">Image thumbnails</strong>
-              <span className="storage-meta block">Generate 384 px WebP previews for new images automatically.</span>
-            </span>
           </label>
-          <label className="storage-check items-start">
-            <input type="checkbox" checked={automation.videoEnabled}
+          <label className="policy-row">
+            <Film size={18} aria-hidden="true" />
+            <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
+            <input type="checkbox" role="switch" className="policy-switch" checked={automation.videoEnabled}
               onChange={(event) => { setAutomationFeedback(null); setAutomationDraft({ ...automation, videoEnabled: event.target.checked }) }} />
-            <span>
-              <strong className="block font-semibold">Video thumbnails</strong>
-              <span className="storage-meta block">Extract a representative frame as a 384 px WebP preview for new videos automatically.</span>
-            </span>
           </label>
         </fieldset>}
-        <p className="storage-meta">Media profile 1 · up to 384 px, aspect preserved, WebP quality 75. Originals are never modified. Turning a type off does not delete existing thumbnails.</p>
+        <p className="storage-meta">384 px WebP previews · Originals stay unchanged.</p>
         {turningOff && <p className="storage-meta">Turning off automatic generation stops queuing new jobs for that type. Queued jobs may finish, and existing thumbnails stay available.</p>}
         <StorageNotice feedback={automationFeedback} />
         {automationDirty && <div className="storage-actions storage-actions--end">
@@ -699,36 +685,24 @@ export function MediaProcessing() {
         </div>}
       </form>
 
-      <div className="settings-media-section" aria-labelledby="media-storage-title">
+      <div className="settings-media-section storage-row" aria-labelledby="media-backfill-title">
         <div className="settings-media-heading">
-          <h4 id="media-storage-title" className="font-semibold">Storage</h4>
-          <p className="storage-meta">Derived thumbnails are stored on the server separately from originals.</p>
+          <h4 id="media-backfill-title" className="font-semibold">Existing library</h4>
+          <p className="storage-meta">Generate missing previews for images and videos.</p>
         </div>
-        <dl className="settings-media-facts" aria-label="Media storage">
-          <div><dt>Generated thumbnails</dt><dd>{formatBytes(data.outputBytes)}</dd></div>
-          <div><dt>Output profile</dt><dd>Profile 1 · 384 px WebP, quality 75</dd></div>
-        </dl>
-        <p className="storage-meta">Only WebP thumbnails are stored here. Original files stay in connected storage, and cached thumbnails can be regenerated.</p>
+        <Button type="button" size="sm" disabled={data.policy.backfillActive || actionsDisabled} onClick={() => void startBackfill()}>
+          {busy === 'backfill' ? 'Starting…' : data.policy.backfillActive ? 'Generating…' : 'Generate missing'}
+        </Button>
       </div>
-
-      <div className="settings-media-section" aria-labelledby="media-backfill-title">
-        <div className="storage-row">
-          <div className="settings-media-heading">
-            <h4 id="media-backfill-title" className="font-semibold">Backfill existing library</h4>
-            <p className="storage-meta">Queue missing thumbnails for existing images and videos in bounded, resumable batches. Visible misses and new uploads are prioritized ahead of backfill.</p>
-          </div>
-          <span className="settings-media-badge" data-status={data.policy.backfillActive ? 'active' : undefined}>
-            {data.policy.backfillActive ? 'Backfill active' : 'Idle'}
-          </span>
+      <StorageNotice feedback={backfillFeedback} />
+      <div aria-labelledby="media-storage-title">
+        <h4 id="media-storage-title" className="font-semibold">Storage</h4>
+        <div className="policy-row">
+          <Database size={18} aria-hidden="true" />
+          <span>Thumbnail cache<span className="storage-meta block">Stored on this server</span></span>
+          <span>{formatBytes(data.outputBytes)}</span>
         </div>
-        <div className="storage-actions">
-          <Button type="button" disabled={data.policy.backfillActive || actionsDisabled} onClick={() => void startBackfill()}>
-            {busy === 'backfill' ? 'Starting…' : data.policy.backfillActive ? 'Backfill is running' : 'Start backfill'}
-          </Button>
-        </div>
-        <StorageNotice feedback={backfillFeedback} />
       </div>
-
     </div>}
     <div className="flex gap-5 flex-wrap">
       <Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link>

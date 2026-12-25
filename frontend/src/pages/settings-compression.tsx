@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { Film, HardDrive, Image as ImageIcon, Minimize2, AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { CompactEmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch, formatBytes } from '@/lib/api'
@@ -473,7 +472,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
     <div className="storage-row">
       <div className="settings-compression-heading">
         <h3 id="settings-compression-title">Compression</h3>
-        <p className="storage-meta">Your compression policy, savings and review queue. Replacing an original keeps the file ID, folders, shares and favorites.{data ? ` ${formatBytes(data.savedBytes)} saved so far.` : ''}</p>
+        <p className="storage-meta">Save space on your uploads.</p>
       </div>
       <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore || Boolean(bulkAction)} aria-busy={loading}>
         <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
@@ -498,46 +497,45 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
 
     {data && <div className="storage-stack" aria-busy={loading}>
       <form className="settings-compression-section storage-stack" onSubmit={savePolicy} aria-labelledby="compression-policy-title">
-        <div className="settings-compression-heading">
-          <h4 id="compression-policy-title" className="font-semibold">Automatic compression</h4>
-          <p className="storage-meta">New uploads strictly larger than the threshold are processed automatically. Existing files and provider sync remain manual.</p>
-        </div>
-        {draft && <fieldset className="storage-stack" disabled={savingPolicy || readBlocked}>
-          <label className="storage-check items-start">
-            <input type="checkbox" checked={draft.automatic}
+        <h4 id="compression-policy-title" className="font-semibold">New uploads</h4>
+        {draft && <fieldset className="policy-rows" disabled={savingPolicy || readBlocked}>
+          <label className="policy-row">
+            <Minimize2 aria-hidden="true" size={18} />
+            <span>Automatic compression<span className="storage-meta block">Only files larger than the limits below.</span></span>
+            <input type="checkbox" role="switch" className="policy-switch" checked={draft.automatic}
               onChange={(event) => { setPolicyFeedback(null); setDraft({ ...draft, automatic: event.target.checked }) }} />
-            <span>
-              <strong className="block font-semibold">Automatically compress new uploads</strong>
-              <span className="storage-meta block">Only files strictly larger than the configured threshold are queued. Off by default.</span>
-            </span>
           </label>
-          <div className="storage-columns">
-            <label className="storage-field">Image threshold (MiB)
+          <label className="policy-row">
+            <ImageIcon aria-hidden="true" size={18} /><span>Images<span className="storage-meta block">Larger than</span></span>
+            <span className="policy-limit">
               <Input inputMode="numeric" pattern="[0-9]+" value={draft.imageMiB}
                 onChange={(event) => { setPolicyFeedback(null); setDraft({ ...draft, imageMiB: event.target.value }) }} />
-              <span className="storage-meta">Default 5 MiB. Applies to image compression.</span>
-            </label>
-            <label className="storage-field">Video threshold (MiB)
+              MiB
+            </span>
+          </label>
+          <label className="policy-row">
+            <Film aria-hidden="true" size={18} /><span>Videos<span className="storage-meta block">Larger than</span></span>
+            <span className="policy-limit">
               <Input inputMode="numeric" pattern="[0-9]+" value={draft.videoMiB}
                 onChange={(event) => { setPolicyFeedback(null); setDraft({ ...draft, videoMiB: event.target.value }) }} />
-              <span className="storage-meta">Default 100 MiB. Applies to video compression.</span>
-            </label>
-          </div>
-          <label className="storage-field">Compression mode
+              MiB
+            </span>
+          </label>
+          <label className="policy-mode">After compression
             <select value={draft.mode}
               onChange={(event) => { setPolicyFeedback(null); setDraft({ ...draft, mode: event.target.value as CompressionMode }) }}>
               <option value="review">Review before replacing</option>
               <option value="replace">Replace automatically</option>
             </select>
             <span className="storage-meta">{draft.mode === 'review'
-              ? 'Staged outputs wait for your review for seven days. Originals are deleted only when you approve a replacement.'
+              ? 'Review within seven days. Originals stay until you approve.'
               : 'Verified outputs replace originals automatically.'}</span>
           </label>
           {draft.mode === 'replace' && <div className="settings-compression-warning" role="note">
             <AlertTriangle size={17} aria-hidden="true" />
             <p>Automatic replacement permanently deletes originals after verification. This cannot be undone.</p>
           </div>}
-          <p className="storage-meta">Policy changes apply to future jobs only. Existing jobs keep the mode captured when they were queued, and changing this setting never approves a job waiting for review.</p>
+          {policyChanged && <p className="storage-meta">Changes apply to future jobs only.</p>}
         </fieldset>}
         <StorageNotice feedback={policyFeedback} />
         {policyChanged && <div className="storage-actions storage-actions--end">
@@ -547,22 +545,21 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
       </form>
 
       <section className="settings-compression-section storage-stack" aria-labelledby="compression-jobs-title">
-        <div className="storage-row">
-          <div className="settings-compression-heading">
-            <h4 id="compression-jobs-title" className="font-semibold">History</h4>
-            <p className="storage-meta">Your compression jobs and staged outputs. Review jobs wait seven days before their output is discarded automatically.</p>
-          </div>
+        <div className="policy-row">
+          <HardDrive aria-hidden="true" size={18} /><span>{formatBytes(data.savedBytes)} saved<span className="storage-meta block">From completed replacements</span></span>
         </div>
-        <p className="storage-meta" role="status">{formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown · {visibleReviewIds.length.toLocaleString()} waiting for review on this page.</p>
+        <div className="storage-row">
+          <h4 id="compression-jobs-title" className="font-semibold">History</h4>
         <div className="settings-compression-toolbar">
-          <label className="storage-field settings-compression-filter">Status
+          <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
             <select value={statusFilter} disabled={Boolean(bulkAction)} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
               <option value="">All statuses</option>
               {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabels[status]}</option>)}
             </select>
           </label>
         </div>
-        <p className="storage-meta">Logical savings counts bytes saved by completed replacements and is separate from provider quota and background cleanup.</p>
+        </div>
+        {visibleReviewIds.length > 0 && <p className="storage-meta" role="status">{visibleReviewIds.length.toLocaleString()} waiting for review on this page. Unapproved copies expire after seven days.</p>}
         <StorageNotice feedback={jobFeedback} />
         {data.jobs.some((job) => job.status === 'review') && <div className="settings-compression-bulk" role="group" aria-label="Bulk review actions">
           <label className="storage-check">
@@ -584,9 +581,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
             <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
           </LoadingRegion>
           : data.jobs.length === 0
-            ? <CompactEmptyState illustration="jobs"
-              title={statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}
-              description={statusFilter ? 'Try another status or refresh.' : 'Compression jobs appear here after automatic processing or manual requests from Files.'} />
+            ? <p className="storage-meta">{statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}</p>
             : <ul className="settings-compression-jobs" aria-label="Compression jobs">
               {data.jobs.map((job) => {
                 const review = job.status === 'review'
@@ -816,7 +811,7 @@ export function CompressionWorkersAdmin() {
     <div className="storage-row">
       <div className="settings-compression-heading">
         <h3 className="font-semibold">Compression workers</h3>
-        <p className="storage-meta">Built-in and external compression workers for this account. External workers receive lease-scoped access to original content, never storage credentials.</p>
+        <p className="storage-meta">Workers for your account.</p>
       </div>
       <div className="storage-actions">
         <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading} aria-busy={loading}>
@@ -844,7 +839,7 @@ export function CompressionWorkersAdmin() {
       <p className="storage-meta">When no matching worker is online, jobs wait without consuming an attempt. Built-in video support may be disabled until configured.</p>
       <StorageNotice feedback={workerFeedback} />
       {data.workers.length === 0
-        ? <CompactEmptyState illustration="workers" title="No compression workers available" description="Jobs wait until a matching built-in or external worker is online." />
+        ? <p className="storage-meta">No compression workers available</p>
         : <ul className="settings-compression-workers" aria-label="Compression workers">
           {data.workers.map((worker) => {
             const actions = compressionWorkerActions(worker)
@@ -1067,7 +1062,7 @@ export function CompressionJobsAdmin() {
     <div className="storage-row">
       <div className="settings-compression-heading">
         <h3 className="font-semibold">Compression jobs</h3>
-        <p className="storage-meta">Monitoring and retry for compression jobs on this account. Approving replacements stays in your Compression settings.</p>
+        <p className="storage-meta">Your account only. Review replacements in Compression.</p>
       </div>
       <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore} aria-busy={loading}>
         <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
@@ -1080,7 +1075,7 @@ export function CompressionJobsAdmin() {
     {data ? <div className="storage-stack" aria-busy={loading}>
       <p className="storage-meta" role="status">{formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown.</p>
       <div className="settings-compression-toolbar">
-        <label className="storage-field settings-compression-filter">Status
+        <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
           <select value={statusFilter} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
             <option value="">All statuses</option>
             {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabels[status]}</option>)}
@@ -1093,9 +1088,7 @@ export function CompressionJobsAdmin() {
           <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
         </LoadingRegion>
         : data.jobs.length === 0
-          ? <CompactEmptyState illustration="jobs"
-            title={statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}
-            description={statusFilter ? 'Try another status or refresh.' : 'Compression jobs appear here after automatic processing or manual requests from Files.'} />
+          ? <p className="storage-meta">{statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}</p>
           : <ul className="settings-compression-jobs" aria-label="Compression jobs">
             {data.jobs.map((job) => {
               const savings = compressionSavings(job.originalBytes, job.outputBytes)

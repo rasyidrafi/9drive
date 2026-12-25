@@ -220,3 +220,47 @@
   .quota-page .storage-actions { gap: 4px; }
   .quota-page .storage-check { font-size: 12px; gap: 5px; }
 }
+
+/* Processing policies use compact controls aligned with the end of each row. */
+.storage-page :is(.processing-view > h3, #settings-compression-title) { font-size: 18px; font-weight: 600; }
+.processing-view > .storage-meta { margin-top: -10px; }
+.processing-extension { margin-top: 16px; }
+.policy-rows { min-width: 0; }
+.policy-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 12px 0;
+  gap: 12px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
+}
+.policy-row > svg { color: var(--accent); }
+.policy-row .storage-meta, .policy-mode .storage-meta { font-size: 12px; font-weight: 400; margin-top: 3px; }
+.policy-limit { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
+.policy-limit input { width: 7ch; min-width: 76px; height: 34px; text-align: right; color: var(--ink); padding-inline: 8px; }
+.policy-mode { display: grid; justify-items: start; gap: 7px; font-weight: 600; padding-block: 16px 6px; }
+.policy-mode select, .settings-compression .settings-compression-filter select {
+  border: 1px solid var(--edge); background-color: var(--surface); border-radius: 8px;
+  min-height: 34px; max-width: 100%; font-size: 13px; font-weight: 400; padding: 5px 10px;
+}
+.settings-media .settings-media-section.storage-row { display: flex; }
+.settings-content input.policy-switch {
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--edge);
+  cursor: pointer;
+}
+.settings-content input.policy-switch::before { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; background: white; }
+.settings-content input.policy-switch:checked { background: var(--primary); }
+.settings-content input.policy-switch:checked::before { transform: translateX(16px); }
+.settings-content input.policy-switch:disabled { opacity: .55; cursor: default; }
+.settings-content input.policy-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+@media (forced-colors: active) {
+  .settings-content input.policy-switch { appearance: auto; }
+  .settings-content input.policy-switch::before { display: none; }
+}

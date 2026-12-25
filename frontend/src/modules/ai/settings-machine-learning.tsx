@@ -185,10 +185,13 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
                     <span className="storage-meta block">{description}</span>
                     {row.enabled && status && <span className="block text-xs text-accent">{status}</span>}
                   </span>
-                  <input type="checkbox" aria-label={taskNames[row.task]} checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
+                  <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
                 </label>
                 {anyModel && row.enabled && workers && <RegisteredWorkers task={row.task} workers={workers} builtins={builtins} />}
                 {!anyModel && row.enabled && <div className="storage-stack px-3 pb-3 sm:pl-9">
+                  <details>
+                    <summary className="cursor-pointer text-accent text-[13px] font-medium">Advanced model settings</summary>
+                    <div className="storage-stack mt-3">
                   <label className="storage-field">
                     <span className="flex items-center gap-2">Model preset {preset?.builtin && <BuiltinBadge />}</span>
                     <select value={selectedPreset} onChange={event => {
@@ -217,6 +220,8 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
                     <label className="storage-field">Default model ID<Input readOnly={preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
                     <label className="storage-field">Default model revision<Input readOnly={preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
                   </div>
+                    </div>
+                  </details>
                   {preset?.warn && <p className="storage-notice" role="status"><span>{preset.warn}</span></p>}
                   {face && <label className="storage-check">
                     <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
