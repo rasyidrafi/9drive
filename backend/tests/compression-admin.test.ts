@@ -15,7 +15,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../src/utils/jwt.js')
 const { HttpError } = require('../src/utils/http-error.js') as typeof import('../src/utils/http-error.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
-const { compressionRouter, createCompressionRouter } = require('../src/modules/compression/admin.js') as typeof import('../src/modules/compression/admin.js')
+const { compressionRouter, createCompressionRouter } = require('../src/modules/compression/admin.routes.js') as typeof import('../src/modules/compression/admin.routes.js')
 
 type Row = Record<string, any>
 type WorkerRow = { id: string; name: string; tasks: string[]; online: boolean; paused: boolean; [key: string]: any }

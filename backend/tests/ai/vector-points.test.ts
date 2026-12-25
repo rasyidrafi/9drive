@@ -12,7 +12,7 @@ const source: Source = {
 }
 const detection = { frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector: [4, 3] }
 
-test('spaces use exact Phase 2 profiles and dimension-bound collection names', () => {
+test('spaces use exact worker profiles and dimension-bound collection names', () => {
   assert.match(imageSpace.collection, /^nine_vector_[a-f0-9]{64}$/)
   const [reordered] = parseSpaces([{ dimension: 2, modelRevision: 'V1', task: 'image.embedding', modelId: 'org/model' }])
   assert.equal(reordered.collection, imageSpace.collection)

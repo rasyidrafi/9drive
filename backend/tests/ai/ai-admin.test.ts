@@ -661,7 +661,7 @@ test('only an administrator can schedule cloud processing; API keys are encrypte
 })
 
 test('local scheduler observes UTC slots and never treats unknown schedules as due', async () => {
-  const { due } = await import('../../src/modules/ai/builtins.js')
+  const { due } = await import('../../src/modules/ai/cloud-scheduler.js')
   const sunday = new Date('2026-12-27T02:00:32Z')
   assert.ok(due('0 2 * * 0', sunday))
   assert.ok(due('0 * * * *', sunday))

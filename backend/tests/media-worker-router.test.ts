@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import express from 'express'
 import sharp from 'sharp'
-import type { WorkerRouterDeps } from '../src/modules/media/worker.js'
+import type { WorkerRouterDeps } from '../src/modules/media/worker.routes.js'
 import type { MediaClaim } from '../src/modules/media/types.js'
 
 Object.assign(process.env, {
@@ -15,7 +15,7 @@ Object.assign(process.env, {
 
 const {
   createWorkerRouter, MAX_CAPACITY, MAX_FORMATS, MAX_RESULT_BYTES, SUPPORTED_FORMATS,
-} = require('../src/modules/media/worker.js') as typeof import('../src/modules/media/worker.js')
+} = require('../src/modules/media/worker.routes.js') as typeof import('../src/modules/media/worker.routes.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 const { HttpError } = require('../src/utils/http-error.js') as typeof import('../src/utils/http-error.js')
 const { MEDIA_FORMATS } = require('../src/modules/media-renderer/renderer.js') as typeof import('../src/modules/media-renderer/renderer.js')

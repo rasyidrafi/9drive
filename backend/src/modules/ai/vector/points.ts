@@ -4,7 +4,7 @@ import { grantSchema, resultSchema } from '../tasks.js'
 import type { Point, Source, Space } from './types.js'
 
 const collectionPrefix = 'nine_vector_'
-// Match the Phase 2 ceilings for the two vector result schemas.
+// Match the result size limits for the two vector result schemas.
 const maxDimension = { 'image.embedding': 2048, 'face.analysis': 512 } as const
 const spaceSchema = grantSchema.extend({
   task: z.enum(['image.embedding', 'face.analysis']),
@@ -79,7 +79,7 @@ export function derivePoints(space: Space, source: Source): Point[] {
   const parsed = resultSchema.safeParse(source.result)
   if (!parsed.success || parsed.data.task !== task) throw new Error('Invalid vector result')
 
-  // Phase 2 serializes the strictly parsed object in schema field order rather
+  // The result validator serializes the strictly parsed object in schema field order rather
   // than MySQL's object key order. Face and vector array order stays significant.
   const { json } = parsed.data
   const fingerprint = sha256(JSON.stringify([jobId, ownerId, fileId, ...profileTuple(source), dimension, json]))

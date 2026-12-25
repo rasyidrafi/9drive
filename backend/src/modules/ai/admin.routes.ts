@@ -1,4 +1,4 @@
-import { builtinRouter } from './builtins.js'
+import { builtinRouter } from './builtins.routes.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import { requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'

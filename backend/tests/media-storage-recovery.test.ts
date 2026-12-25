@@ -17,7 +17,7 @@ const { readOutput, publish, cleanupOutputs } = require('../src/modules/media/st
 const { getThumbnail } = require('../src/modules/media/delivery.js') as typeof import('../src/modules/media/delivery.js')
 
 async function rootDirectory(t: any) {
-  const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-phase2-'))
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-recovery-'))
   const saved = process.env.MEDIA_OUTPUT_DIR
   process.env.MEDIA_OUTPUT_DIR = dir
   t.after(async () => {

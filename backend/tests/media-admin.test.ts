@@ -13,7 +13,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 const { requireAdmin, requireAuth } = require('../src/middleware/auth.middleware.js') as typeof import('../src/middleware/auth.middleware.js')
-const { adminRouter } = require('../src/modules/media/admin.js') as typeof import('../src/modules/media/admin.js')
+const { adminRouter } = require('../src/modules/media/admin.routes.js') as typeof import('../src/modules/media/admin.routes.js')
 const { heartbeat } = require('../src/modules/media/auth.js') as typeof import('../src/modules/media/auth.js')
 
 const owner = randomUUID()

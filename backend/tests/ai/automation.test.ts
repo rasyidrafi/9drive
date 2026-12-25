@@ -10,7 +10,7 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 const { prisma } = require('../../src/config/prisma.js') as typeof import('../../src/config/prisma.js')
-const { automationRouter } = require('../../src/modules/ai/automation.js') as typeof import('../../src/modules/ai/automation.js')
+const { automationRouter } = require('../../src/modules/ai/automation.routes.js') as typeof import('../../src/modules/ai/automation.routes.js')
 const { readPolicy, replacePolicy, reconcileUploads } = require('../../src/modules/ai/automation-service.js') as typeof import('../../src/modules/ai/automation-service.js')
 const { signAccessToken } = require('../../src/utils/jwt.js') as typeof import('../../src/utils/jwt.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')

@@ -26,7 +26,7 @@ test('real MySQL postpones a fenced storage failure without spending an attempt'
     import('../src/config/prisma.js'), import('../src/modules/media/version.js'), import('../src/modules/media/types.js'),
     import('../src/modules/media/storage.js'), import('../src/modules/media/scheduler.js'),
   ])
-  const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-phase2-mysql-'))
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-recovery-mysql-'))
   const saved = process.env.MEDIA_OUTPUT_DIR
   process.env.MEDIA_OUTPUT_DIR = dir
   const user = await prisma.user.create({ data: {
