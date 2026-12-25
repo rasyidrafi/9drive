@@ -14,7 +14,7 @@ const { HttpError } = require('../src/utils/http-error.js')
 const { fileRouter } = require('../src/modules/files/file.routes.js')
 const { galleryRouter } = require('../src/modules/gallery/gallery.routes.js')
 const { libraryRouter } = require('../src/modules/library/library.routes.js')
-const { thumbnailVersion } = require('../src/modules/media/version.js')
+const { sourceVersion, thumbnailVersion } = require('../src/modules/media/version.js')
 const token = signAccessToken({ sub: 'owner', sid: 'session' })
 
 function call(router: any, method: string, url: string, body?: unknown, authenticated = true) {
@@ -71,8 +71,12 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   })
   Reflect.set(prisma, '$queryRaw', async (query: any) => {
     const sql = String(query.sql).replace(/\s+/g, ' ')
+    assert.match(sql, /thumbnailOverrideVersion/)
+    assert.match(sql, /thumbnailOverrideSource/)
     if (sql.startsWith(' SELECT files.id AS id') || sql.startsWith('SELECT files.id AS id')) {
       assert.equal(query.values[0], 'owner')
+      assert.match(sql, /thumbnailPositionX/)
+      assert.match(sql, /thumbnailPositionY/)
       return file.status === 'active' ? [file] : []
     }
     coverQueries++
@@ -93,8 +97,8 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   let albums = (await call(libraryRouter, 'GET', '/albums')).body
   assert.equal(gallery.files[0].thumbnailVersion, original)
   assert.deepEqual(albums.albums, [
-    { id: 'trip', name: 'Trip', count: 1, coverFileId: 'photo', coverThumbnailVersion: original },
-    { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailVersion: null },
+    { id: 'trip', name: 'Trip', count: 1, coverFileId: 'photo', coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: original },
+    { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null },
   ])
   assert.equal(coverQueries, 1, 'one batched cover query, not one query per album')
   for (const response of [gallery, albums]) {
@@ -106,6 +110,29 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   file.starred = true
   file.capturedAt = new Date('2025-01-01')
   assert.equal((await call(galleryRouter, 'GET', '/')).body.files[0].thumbnailVersion, original)
+
+  file.thumbnailOverrideSource = sourceVersion(file)
+  file.thumbnailOverrideVersion = 'a'.repeat(64)
+  file.thumbnailPositionX = 0.25
+  file.thumbnailPositionY = 0.75
+  const manual = thumbnailVersion(file)
+  assert.notEqual(manual, original)
+  for (const result of [(await call(fileRouter, 'GET', '/')).body.files[0],
+    (await call(fileRouter, 'GET', '/photo')).body.file,
+    (await call(fileRouter, 'GET', '/shared-links')).body.shares[0].file,
+    (await call(galleryRouter, 'GET', '/')).body.files[0]]) {
+    assert.equal(result.thumbnailVersion, manual)
+    assert.equal(result.thumbnailPositionX, 0.25)
+    assert.equal(result.thumbnailPositionY, 0.75)
+    assert.ok(!('thumbnailOverrideVersion' in result))
+    assert.ok(!('thumbnailOverrideSource' in result))
+  }
+  const cover = (await call(libraryRouter, 'GET', '/albums')).body.albums[0]
+  assert.equal(cover.coverThumbnailVersion, manual)
+  assert.equal(cover.coverThumbnailPositionX, .25)
+  assert.equal(cover.coverThumbnailPositionY, .75)
+  file.thumbnailPositionX = 0.8
+  assert.equal((await call(galleryRouter, 'GET', '/')).body.files[0].thumbnailVersion, manual)
 
   file.checksum = 'replacement-same-size'
   const replacement = thumbnailVersion(file)
@@ -120,5 +147,5 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   assert.equal((await call(fileRouter, 'GET', '/trash')).body.files[0].thumbnailVersion, replacement)
   assert.deepEqual((await call(galleryRouter, 'GET', '/')).body.files, [])
   assert.deepEqual((await call(libraryRouter, 'GET', '/albums')).body.albums[0],
-    { id: 'trip', name: 'Trip', count: 0, coverFileId: null, coverThumbnailVersion: null })
+    { id: 'trip', name: 'Trip', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null })
 })

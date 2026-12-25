@@ -1,6 +1,8 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentPropsWithRef, type ErrorInfo, type ReactNode } from 'react'
 import { mediaManifestUrl, pollMediaManifest } from '../../lib/media-manifest'
 import type Hls from 'hls.js'
+import { Check } from 'lucide-react'
+import { thumbnailActionLabels, useThumbnailActions, type ThumbnailActionHandler } from './video-thumbnail'
 import './video-player.css'
 
 export type VideoPlayerProps = {
@@ -18,6 +20,8 @@ export type VideoPlayerProps = {
   storyboard?: string
   accountId?: string
   directUrl?: string
+  /** A picked frame includes its timestamp and, when canvas access succeeds, a data URL preview. */
+  onThumbnailAction?: ThumbnailActionHandler
 }
 
 type Preference = 'auto' | 'bandwidth' | 'original' | 'drive'
@@ -27,13 +31,14 @@ type Settings = { preference: Preference; volume: number; muted: boolean; rate: 
 type Quality = { height: number; width: number; bitrate: number | null }
 type Snapshot = { time: number; playing: boolean; quality?: Quality }
 type EngineProps = {
-  tools: ReactNode; subtitleTools: ReactNode
+  navigation: ReactNode; tools: ReactNode; subtitleTools: ReactNode
   loop: boolean
   captions?: string
   url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl: string; saveBandwidth: boolean
   settings: Settings; hlsRef: React.RefObject<Hls | null>; nativeRef: React.RefObject<HTMLVideoElement | null>
   onReady: () => void; onProgress: () => void; onPause: () => void; onEnded: () => void; onSettings: () => void
   onError: (code?: number) => void; onQualities: () => void
+  onThumbnailAction?: ThumbnailActionHandler
 }
 
 const defaults: Settings = { preference: 'auto', volume: 1, muted: false, rate: 1 }
@@ -125,6 +130,7 @@ const MediaControls = lazy(() => import('./MediaControls'))
 
 function Playback(props: EngineProps & { fallback?: boolean }) {
   const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback } = props
+  const thumbnailAction = useThumbnailActions(nativeRef, props.onThumbnailAction, `${kind}:${url}`)
   const [levels, setLevels] = useState<Quality[]>([])
   const [quality, setQuality] = useState(-1)
   const fail = useEffectEvent((code: number) => props.onError(code))
@@ -193,10 +199,13 @@ function Playback(props: EngineProps & { fallback?: boolean }) {
   }
   if (fallback) return <div className="folio-video-fallback">
     <video {...video} />
-    <div className="folio-video-tools">{props.subtitleTools}{props.tools}</div>
+    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}
+      {thumbnailAction && thumbnailActionLabels.map(([action, label]) =>
+        <button type="button" key={action} onClick={() => thumbnailAction(action)}>{label}</button>)}
+    </div>
   </div>
   return <MediaControls downloadUrl={props.downloadUrl} title={props.title} video={video}
-    subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate}>
+    subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}>
     {levels.length > 0 && <label>Quality <select aria-label="Video quality" value={quality} onChange={event => {
       const index = Number(event.currentTarget.value)
       if (hlsRef.current) hlsRef.current.nextLevel = index
@@ -222,7 +231,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   return <PlayerSession key={identity} {...props} />
 }
 
-function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUrl, driveUrl, onRefresh, onNext, onPrevious, storyboard }: VideoPlayerProps) {
+function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUrl, driveUrl, onRefresh, onNext, onPrevious, storyboard, onThumbnailAction }: VideoPlayerProps) {
   const [settings, setSettings] = useState(() => readVideoSettings(accountId))
   const [prepared, setPrepared] = useState<string>()
   const [processing, setProcessing] = useState(false)
@@ -502,13 +511,15 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     <button type="button" onClick={() => captionInput.current?.click()}>{captions ? 'Replace subtitles' : 'Add subtitles'}</button>
     {captionError && <span role="alert">Choose a .vtt file up to 2 MiB.</span>}
   </>
-  const tools = <>
-    {!showDrive && <label>Loop video
-      <input type="checkbox" className="size-4 cursor-pointer accent-[#a4d1ad]" checked={loop}
-        onChange={event => setLoop(event.currentTarget.checked)} />
-    </label>}
+  const navigation = <>
     {onPrevious && <button type="button" onClick={onPrevious}>Previous</button>}
     {onNext && <button type="button" onClick={onNext}>Next</button>}
+  </>
+  const tools = <>
+    {!showDrive && <button type="button" role="checkbox" aria-checked={loop} className="folio-video-loop"
+      onClick={() => setLoop(value => !value)}>
+      Loop video <span aria-hidden="true">{loop && <Check size={15} />}</span>
+    </button>}
     {embed && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
     {(hls || embed || directUrl) && <label>Source <select value={choice} onChange={event => choose(event.currentTarget.value as SourceChoice)}>
       <option value="auto">Auto</option><option value="player">9Drive player</option>
@@ -521,7 +532,7 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     </select></label>}
   </>
   const engine: EngineProps = {
-    tools, subtitleTools, loop,
+    navigation, tools, subtitleTools, loop, onThumbnailAction,
     url: currentUrl, kind, captions, poster: resolveVideoAsset(poster, posterOrigin, base), title, storyboard: storyboardUrl, downloadUrl: base,
     saveBandwidth: effective === 'bandwidth', settings, hlsRef: hlsEngine, nativeRef: native, onReady: ready, onProgress: progress, onPause: paused,
     onEnded: () => { if (revision === revisionRef.current) saveProgress(true) },
@@ -531,7 +542,21 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
   const nativeEngine = kind === 'hls' && typeof document !== 'undefined' && !document.createElement('video').canPlayType('application/vnd.apple.mpegurl')
     ? { ...engine, url: base, kind: 'proxy' as const, onError: (code?: number) => void failed(code, 'proxy') } : engine
 
-  return <section className="folio-video" aria-label={`Video player: ${title}`} onKeyDown={event => event.stopPropagation()}>
+  return <section className="folio-video" aria-label={`Video player: ${title}`} onKeyDown={event => {
+    // The viewer isolates player keys, but Video.js dismisses its context menu
+    // with a document-level Escape listener. Deliver that one key there first.
+    const target = event.target as Element
+    if (event.key === 'Escape' && target.closest?.('.media-context-menu-popup')) {
+      const doc = target.ownerDocument
+      const KeyboardEvent = doc.defaultView?.KeyboardEvent
+      if (KeyboardEvent) {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        doc.dispatchEvent(escape)
+        if (escape.defaultPrevented) event.preventDefault()
+      }
+    }
+    event.stopPropagation()
+  }}>
     <div className="folio-video-screen">
       {showDrive ? <div className="folio-video-drive">
         <iframe src={embed} title={`Google Drive player: ${title}`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" />
@@ -552,6 +577,6 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
           <a href={base} download={title} referrerPolicy="no-referrer">Download original</a></>}
       </div>}
     </div>
-    {showDrive && <div className="folio-video-tools">{tools}</div>}
+    {showDrive && <div className="folio-video-tools">{navigation}{tools}</div>}
   </section>
 }

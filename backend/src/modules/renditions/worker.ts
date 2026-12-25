@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ConnectedAccount, File } from '@prisma/client'
 import { runImageBackfillBatch } from './backfill.js'
 import { cleanupRenditions } from './cleanup.js'
+import { claimManualFrame, processManualFrame } from './manual-frame-queue.js'
 import { ensureRoot, jobDirectory, loadJob, maxInputBytes, readJson, readManifest, releaseSlot, renditionKind, renditionRoot, renditionVersion, setting, syncDirectory, writeJsonAtomic, type Job, type Manifest, type OutputNames, type RenditionKind } from './queue.js'
 
 type SourceFile = File & { connectedAccount: ConnectedAccount }
@@ -313,6 +314,7 @@ export async function runRenditionWorker(kind: RenditionKind, shutdown: AbortSig
     const [db, { stageSource }, { renderImage }, { renderVideo, directFromPrefix }, { renderStoryboard }] = await Promise.all([
       import('../../config/prisma.js'), import('./source.js'), import('./image.js'), import('./video.js'), import('./storyboard.js'),
     ])
+    const manual = kind === 'video' ? await import('./manual-frame.js') : undefined
     prisma = db.prisma
     const database = prisma
     const deps: WorkerDependencies = {
@@ -328,6 +330,18 @@ export async function runRenditionWorker(kind: RenditionKind, shutdown: AbortSig
         if (now - lastCleanup >= setting('RENDITION_CLEANUP_INTERVAL_MS', 5 * 60_000, 1000, 24 * 60 * 60_000)) {
           await cleanupRenditions(root, kind); lastCleanup = now
         }
+        let manualProcessed = false
+        if (manual) {
+          const claim = await claimManualFrame(database)
+          if (claim) {
+            manualProcessed = true
+            if (!await processManualFrame(root, database, claim, { stageSource, renderManualFrame: manual.renderManualFrame, ownsLock: held.owns }, localStop.signal)) {
+              console.error('[renditions] cancelled manual frame did not stop; terminating worker')
+              process.exit(1)
+            }
+          }
+        }
+        // Give ordinary rendition jobs a turn even under sustained manual load.
         const job = await nextRenditionJob(root, kind)
         if (job) {
           if (!await processRenditionJob(root, job, deps, localStop.signal)) {
@@ -338,7 +352,7 @@ export async function runRenditionWorker(kind: RenditionKind, shutdown: AbortSig
           }
         } else if (kind === 'image' && now - lastBackfill >= setting('RENDITION_BACKFILL_INTERVAL_MS', 30_000, 1000, 24 * 60 * 60_000)) {
           await runImageBackfillBatch(root, database); lastBackfill = now
-        } else await sleep(setting('RENDITION_POLL_MS', 2000, 100, 60_000), undefined, { signal: localStop.signal }).catch(() => {})
+        } else if (!manualProcessed) await sleep(setting('RENDITION_POLL_MS', 2000, 100, 60_000), undefined, { signal: localStop.signal }).catch(() => {})
       } catch {
         if (!localStop.signal.aborted) {
           // A filesystem failure before the normal job try/finally may have

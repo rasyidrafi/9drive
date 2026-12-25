@@ -13,7 +13,16 @@ import type { GalleryFile } from '@/lib/gallery'
 import { AlbumCover } from './AlbumCover'
 import './GalleryActions.css'
 
-export type GalleryAlbum = { coverFileId: string | null; coverThumbnailVersion: string | null; id: string; name: string; count: number }
+export type GalleryAlbum = {
+  coverFileId: string | null
+  coverThumbnailVersion: string | null
+  /** Normalized focal point of the cover file; older payloads omit it. */
+  coverThumbnailPositionX?: number | null
+  coverThumbnailPositionY?: number | null
+  id: string
+  name: string
+  count: number
+}
 
 /** Selected files may carry the server `starred` flag; older payloads omit it. */
 export type GalleryActionsSelectedFile = GalleryFile & { starred?: boolean }

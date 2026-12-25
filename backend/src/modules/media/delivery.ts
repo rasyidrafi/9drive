@@ -5,20 +5,23 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { enqueue, taskFor } from './queue.js'
 import { readOutput } from './storage.js'
-import { mediaSourceSelect, sourceVersion, thumbnailVersion, type MediaSource, type QueueSource } from './version.js'
+import {
+  activeThumbnailOverride, sourceVersion, thumbnailSourceSelect, thumbnailVersion,
+  type QueueSource, type ThumbnailSource,
+} from './version.js'
 
 function staleThumbnail(): HttpError {
   return new HttpError(409, 'THUMBNAIL_VERSION_STALE', 'Thumbnail version is stale.')
 }
 
-export function assertThumbnailVersion(file: MediaSource, version: string): void {
+export function assertThumbnailVersion(file: ThumbnailSource, version: string): void {
   if (thumbnailVersion(file) !== version) throw staleThumbnail()
 }
 
 // The rendition identity alone is not a strong validator: a repaired output
 // can have different bytes for the same source and profile. Include both the
 // owner-scoped version and the actual bytes that will be sent.
-export function thumbnailETag(file: MediaSource, data: Buffer): string {
+export function thumbnailETag(file: ThumbnailSource, data: Buffer): string {
   const digest = createHash('sha256')
     .update('9drive-thumbnail-etag-v1\0')
     .update(thumbnailVersion(file))
@@ -51,17 +54,17 @@ export function matchesThumbnailETag(header: string | undefined, etag: string, w
 // Reading the durable output or enqueuing a job can take long enough for the
 // file to be trashed, transferred or replaced. Fence both ready and pending
 // responses against a fresh owner/active-state and rendition-identity read.
-async function assertCurrent(file: MediaSource, key: string): Promise<void> {
+export async function assertThumbnailCurrent(file: ThumbnailSource): Promise<void> {
   const current = await prisma.file.findUnique({
     where: { id: file.id, userId: file.userId, status: 'active', deletedAt: null },
-    select: mediaSourceSelect,
+    select: thumbnailSourceSelect,
   })
   if (!current) throw new HttpError(404, 'NOT_FOUND', 'Resource not found.')
-  if (sourceVersion(current) !== key) throw staleThumbnail()
+  if (thumbnailVersion(current) !== thumbnailVersion(file)) throw staleThumbnail()
 }
 
 type JobSnapshot = Pick<MediaJob, 'status' | 'outputKey' | 'priority' | 'updatedAt'>
-type Lookup = QueueSource & {
+type Lookup = QueueSource & ThumbnailSource & {
   jobStatus: string | null; jobTask: string | null; jobSource: string | null
   outputKey: string | null; priority: number | null; updatedAt: Date | null
 }
@@ -74,6 +77,7 @@ export async function lookupThumbnail(userId: string, fileId: string) {
     SELECT f.id, f.user_id AS userId, f.provider, f.connected_account_id AS connectedAccountId,
            f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes,
            f.mime_type AS mimeType, f.status, f.deleted_at AS deletedAt,
+           f.thumbnailOverrideVersion, f.thumbnailOverrideSource,
            j.task AS jobTask, j.sourceVersion AS jobSource, j.status AS jobStatus,
            j.outputKey, j.priority, j.updatedAt
     FROM files f LEFT JOIN media_jobs j ON j.fileId = f.id AND j.userId = f.user_id
@@ -89,7 +93,35 @@ export async function lookupThumbnail(userId: string, fileId: string) {
 }
 
 // Only call this with an owner-authorized, active file. Never render on the API thread.
-export async function getThumbnail(file: QueueSource, snapshot?: JobSnapshot | null): Promise<Buffer | null> {
+async function readOverride(file: ThumbnailSource, kind: 'thumbnail' | 'poster'): Promise<Buffer> {
+  const version = activeThumbnailOverride(file)
+  if (!version) throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
+  // Query the exact immutable identity; do not read a newer/older row merely
+  // because it has the same fileId. Position-only changes do not touch it.
+  const where = { fileId: file.id, version }
+  const bytes = kind === 'thumbnail'
+    ? (await prisma.thumbnailOverride.findUnique({ where, select: { thumbnail: true } }))?.thumbnail
+    : (await prisma.thumbnailOverride.findUnique({ where, select: { poster: true } }))?.poster
+  await assertThumbnailCurrent(file)
+  // A partially published/corrupt override must not silently fall back to an
+  // automatic output under the manual version's cache identity.
+  if (!bytes?.length) throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
+  return Buffer.from(bytes)
+}
+
+/** Only call after authorizing the active file and its preview capability. */
+export async function getOverridePoster(file: QueueSource & ThumbnailSource, version: string): Promise<Buffer> {
+  assertThumbnailVersion(file, version)
+  if (!file.mimeType.toLowerCase().startsWith('video/') || !activeThumbnailOverride(file)) {
+    throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Poster unavailable.')
+  }
+  return readOverride(file, 'poster')
+}
+
+export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<Buffer | null> {
+  // The manual-frame worker accepts more video containers than the automatic
+  // thumbnail worker, so an active manual image comes before task dispatch.
+  if (activeThumbnailOverride(file)) return readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(415, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
   const key = { fileId: file.id, task, sourceVersion: sourceVersion(file), profileVersion }
@@ -100,20 +132,27 @@ export async function getThumbnail(file: QueueSource, snapshot?: JobSnapshot | n
   if (job?.status === 'completed' && job.outputKey) {
     const data = await readOutput(job.outputKey)
     if (data) {
-      await assertCurrent(file, key.sourceVersion)
+      await assertThumbnailCurrent(file)
       return data
     }
   }
-  if (job?.status === 'failed') throw new HttpError(422, 'MEDIA_FAILED', 'Thumbnail generation failed.')
+  if (job?.status === 'failed') {
+    await assertThumbnailCurrent(file)
+    throw new HttpError(422, 'MEDIA_FAILED', 'Thumbnail generation failed.')
+  }
   if (job?.status === 'queued' && job.priority >= 100) {
     const policy = await prisma.mediaPolicy.findUnique({ where: { userId: file.userId } })
     if (policy && !(task === 'image.thumbnail' ? policy.imageEnabled : policy.videoEnabled)) {
+      await assertThumbnailCurrent(file)
       throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
     }
   } else if (job?.status !== 'leased') {
     const queued = await enqueue(file, 100, job?.status === 'completed' ? job : undefined)
-    if (!queued) throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
+    if (!queued) {
+      await assertThumbnailCurrent(file)
+      throw new HttpError(404, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
+    }
   }
-  await assertCurrent(file, key.sourceVersion)
+  await assertThumbnailCurrent(file)
   return null
 }

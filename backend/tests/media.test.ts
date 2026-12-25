@@ -38,7 +38,7 @@ test('media spans folders, scoped to the owner and combined with search', async 
     return [file]
   })
   assert.deepEqual(await get('/', { kind: 'media', q: ' trip ' }), {
-    files: [{ ...file, sizeBytes: '42', thumbnailVersion: thumbnailVersion(file) }],
+    files: [{ ...file, sizeBytes: '42', thumbnailPositionX: 0.5, thumbnailPositionY: 0.5, thumbnailVersion: thumbnailVersion(file) }],
   })
 })
 

@@ -49,7 +49,9 @@ publicRouter.get('/files/:token/preview/*asset', async (req, res) => {
   if (req.params.asset.length === 1 && req.params.asset[0] === 'thumbnail') {
     const thumbnail = await getThumbnail(file)
     if (!thumbnail) return res.status(202).set('Retry-After', '2').end()
-    return res.type('image/webp').send(thumbnail)
+    // Even no-store responses can be converted to 304 by Express send().
+    // Shared thumbnails must always reflect the current authorized version.
+    return res.type('image/webp').set('Content-Length', String(thumbnail.length)).end(thumbnail)
   }
   return deliverMedia(file, req.params.asset, res, 'thumbnail')
 })

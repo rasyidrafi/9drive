@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProp
 import { createPortal } from 'react-dom'
 import { VideoPlayer, VideoSkin, Video, usePlayer } from '@videojs/react/video'
 import '@videojs/react/video/skin.css'
-import { Captions, Download, Settings } from 'lucide-react'
+import { Captions, Crop, Download, ImagePlus, RotateCcw, Settings } from 'lucide-react'
+import { thumbnailActionLabels, type ThumbnailAction } from './video-thumbnail'
 
 type Panel = 'Subtitles' | 'Settings'
 
@@ -38,12 +39,14 @@ function SubtitleTracks({ video }: { video: HTMLVideoElement | null }) {
 }
 
 /** Keep Video.js in charge of playback, gestures, thumbnails and control visibility. */
-export default function MediaControls({ video, title, downloadUrl, children, subtitleTools, nativeRef, rate }: {
+export default function MediaControls({ video, title, downloadUrl, children, subtitleTools, nativeRef, rate, onThumbnailAction }: {
   video: ComponentPropsWithRef<'video'>; title: string; downloadUrl: string; children: ReactNode
   subtitleTools: ReactNode; nativeRef: RefObject<HTMLVideoElement | null>; rate: number
+  onThumbnailAction?: (action: ThumbnailAction) => void
 }) {
   const [panel, setPanel] = useState<Panel | null>(null)
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null)
+  const [contextMenu, setContextMenu] = useState<HTMLElement | null>(null)
   const buttons = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
@@ -53,6 +56,30 @@ export default function MediaControls({ video, title, downloadUrl, children, sub
   useLayoutEffect(() => {
     setToolbar(nativeRef.current?.closest('.video-skin')?.querySelector<HTMLElement>('.video-controls-primary') ?? null)
   }, [nativeRef])
+
+  // The packaged skin has no menu slot. Authored role=menuitem buttons placed in
+  // its menu are registered by Video.js for keyboard navigation and dismissal.
+  useLayoutEffect(() => {
+    if (!onThumbnailAction) { setContextMenu(null); return }
+    const skin = nativeRef.current?.closest('.video-skin')
+    if (!skin) return
+    let observer: MutationObserver | undefined
+    const findMenu = () => {
+      const menu = skin.querySelector<HTMLElement>('.media-context-menu-content[role="menu"]')
+      if (!menu) return
+      setContextMenu(menu)
+      observer?.disconnect()
+    }
+    findMenu()
+    if (!skin.querySelector('.media-context-menu-content[role="menu"]')) {
+      const Observer = skin.ownerDocument.defaultView?.MutationObserver
+      if (Observer) {
+        observer = new Observer(findMenu)
+        observer.observe(skin, { childList: true, subtree: true })
+      }
+    }
+    return () => { observer?.disconnect(); setContextMenu(null) }
+  }, [nativeRef, !!onThumbnailAction])
 
   useEffect(() => {
     if (!panel) return
@@ -85,14 +112,38 @@ export default function MediaControls({ video, title, downloadUrl, children, sub
         aria-expanded={panel === name} aria-controls={id} onClick={event => {
           trigger.current = event.currentTarget
           setPanel(panel === name ? null : name)
-        }}><Icon size={19} /></button>
+        }}><Icon className="media-button-icon" aria-hidden="true" /></button>
     })}
   </div>
+  const icons = { frame: ImagePlus, position: Crop, restore: RotateCcw }
+  function forwardMenuKey(event: React.KeyboardEvent<HTMLButtonElement>) {
+    // Portal events follow the React tree, not the DOM tree containing Video.js's
+    // MenuContent. Forward navigation to that content so its registered items
+    // retain the skin's arrow keys, type-ahead, activation and Escape handling.
+    const KeyboardEvent = contextMenu?.ownerDocument.defaultView?.KeyboardEvent
+    if (!contextMenu || !KeyboardEvent) return
+    event.stopPropagation()
+    const forwarded = new KeyboardEvent('keydown', {
+      key: event.key, code: event.code, bubbles: true, cancelable: true,
+      ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey,
+      repeat: event.repeat,
+    })
+    if (!contextMenu.dispatchEvent(forwarded)) event.preventDefault()
+  }
   return <VideoPlayer>
     <VideoSkin className="folio-video-media" aria-label={title}>
       <Video {...video} />
       {toolbar ? createPortal(actions, toolbar) : actions}
-      <div ref={popup} id={id} className="folio-video-popup" hidden={!panel} role="group" aria-label={panel ?? undefined}>
+      {contextMenu && onThumbnailAction && createPortal(<>
+        <div role="separator" className="media-menu-separator media-context-menu-separator" />
+        {thumbnailActionLabels.map(([action, label]) => {
+          const Icon = icons[action]
+          return <button key={action} type="button" role="menuitem" className="media-menu-item media-context-menu-item"
+            onKeyDown={forwardMenuKey} onClick={() => onThumbnailAction(action)}><Icon className="media-context-menu-icon" aria-hidden="true" />{label}</button>
+        })}
+      </>, contextMenu)}
+      <div ref={popup} id={id} className="folio-video-popup" hidden={!panel} role="group" aria-label={panel ?? undefined}
+        onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
         <strong>{panel}</strong>
         <div hidden={panel !== 'Settings'}>
           <label>Playback speed <select value={rate} onChange={event => {
@@ -103,6 +154,13 @@ export default function MediaControls({ video, title, downloadUrl, children, sub
           </select></label>
           <AudioTracks />
           {children}
+          {onThumbnailAction && <div className="folio-video-thumbnail-actions">
+            {thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => {
+              setPanel(null)
+              trigger.current?.focus({ preventScroll: true })
+              onThumbnailAction(action)
+            }}>{label}</button>)}
+          </div>}
           <a href={downloadUrl} download={title} referrerPolicy="no-referrer">Download original <Download size={16} /></a>
         </div>
         <div hidden={panel !== 'Subtitles'}>

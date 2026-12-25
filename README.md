@@ -106,6 +106,12 @@ New supported S3 and multipart image uploads are dated from EXIF when available.
 
 Compose provisions a media worker for image and video thumbnails. The backend stores validated WebP derivatives under `MEDIA_OUTPUT_DIR` on a private persistent volume. Only the authenticated owner of an active file can read a thumbnail. A missing derivative promotes a background job and returns HTTP 202; disabled or unsupported formats use type artwork. Never expose the volume publicly. The built-in worker samples composited animation frames and seeks video keyframes using a bounded, pipe-only libav helper. It ranks previews locally and publishes one static WebP. External workers choose their own poster; no second renderer checks its visual quality. No AI models or provider credentials are needed.
 
+**Thumbnail editing.** In a private photo or video preview, choose **Reposition thumbnail** in the top toolbar. Drag the frame or use the arrow keys (Shift for larger steps). Desktop and mobile preview the same normalized position with different tile ratios. **Reset** centers the frame; **Cancel** leaves the stored position unchanged. Only the displayed portion of the thumbnail changes, not the original file or the cached WebP.
+
+For video, pause on a frame and use **Use this frame as thumbnail** in the right-click menu or playback settings. The preview is local when the browser allows canvas access. The server receives only the timestamp and position. The video rendition worker stages the original, extracts the frame, then publishes the 384px thumbnail and 1280px poster (maximum edges) together. Until publication, including on failure, the last successful choice remains available. **Restore automatic thumbnail** cancels a pending choice, clears the override and centers the automatic thumbnail. Shared viewers see the resulting poster but cannot edit it. Google Drive embeds cannot supply the current frame; switch to the 9Drive player first.
+
+Apply migration `20270105000000_thumbnail_settings` before starting the rebuilt API and video rendition worker. Frame extraction requires a running video rendition worker with `RENDITION_ROOT` and access to the original. Active manual derivatives are stored in MySQL (`thumbnail_overrides`), separately from the automatic media cache. Include them in database capacity planning and backups. The owner-only `GET` and `PUT /files/:id/thumbnail-settings` use `x` and `y` in [0, 1]. Omit `timestampMs` to reposition, send a nonnegative millisecond value to enqueue a frame, or send `null` to restore. Poll GET for `pending`, `ready`, or `failed`.
+
 Compose builds the helper automatically. For a local Linux worker or backend tests, install FFmpeg (including ffprobe), a C compiler, pkg-config and development headers for libavformat, libavcodec, libavutil and libswscale. From `backend/`, run `sh native/build.sh "$PWD/node_modules/.bin/9drive-video"` after `npm ci`; npm scripts add that directory to `PATH`. The sampler under `src/modules/media-frames/` exposes ordered low-resolution RGBA frames and normalized presentation positions independently of poster encoding. It does not run inference or change AI inputs.
 
 The timeline renders only nearby rows, even when a single day contains thousands of photos. Deep refreshes normally recheck up to 480 items and reuse the rest. Changes on another device outside that window can require reopening Gallery. Loaded metadata still grows with scroll depth.
@@ -476,7 +482,7 @@ Vite bakes `VITE_API_URL` into the build. Rebuild the frontend, or with Docker r
 
 ## Security
 
-- Uploads stream through the backend straight to Google Drive or S3. Original uploads are not staged on server disk. Generated thumbnails use the private persistent volume described above.
+- Uploads stream through the backend straight to Google Drive or S3. Original uploads are not staged on server disk. Automatic thumbnails use the private persistent volume described above; selected video frames are stored in MySQL.
 - Google tokens and S3 credentials are encrypted in MySQL. App refresh tokens, API keys, preview tokens, and auth-handoff tokens are stored only as hashes.
 - CORS only allows `FRONTEND_URL`.
 - Never commit `.env` files or share `TOKEN_ENCRYPTION_KEY`, `JWT_ACCESS_SECRET`, `RECAPTCHA_SECRET_KEY`, OAuth client secrets, or raw share links you want to keep private.

@@ -113,14 +113,14 @@ export async function pollMediaManifest(previewUrl: string, signal: AbortSignal,
   if (!signal.aborted) onUpdate({ ...previous, state: 'failed' })
 }
 
-export function useMediaManifest(previewUrl?: string): ManifestResult {
+export function useMediaManifest(previewUrl?: string, posterVersion?: string | null): ManifestResult {
   const [current, setCurrent] = useState<{ url: string; result: ManifestResult }>()
   useEffect(() => {
     if (!previewUrl) return
     const controller = new AbortController()
     void pollMediaManifest(previewUrl, controller.signal, result => setCurrent({ url: previewUrl, result }))
     return () => controller.abort()
-  }, [previewUrl])
+  }, [previewUrl, posterVersion])
   return current && current.url === previewUrl ? current.result : { state: 'loading' }
 }
 

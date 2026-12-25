@@ -1,13 +1,17 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import './shared-video.css'
+import './video-player.css'
 import type { VideoPlayerProps as SharedVideoProps } from './VideoPlayer'
+import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 
 const VideoPlayer = lazy(() => import('./VideoPlayer'))
 
-function NativeFallback({ src, poster, title, onRefresh }: SharedVideoProps) {
+function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction }: SharedVideoProps) {
   const [url, setUrl] = useState(src)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const native = useRef<HTMLVideoElement>(null)
+  const thumbnailAction = useThumbnailActions(native, onThumbnailAction, JSON.stringify([url, attempt]))
   useEffect(() => setUrl(src), [src])
   async function retry() {
     try {
@@ -17,8 +21,11 @@ function NativeFallback({ src, poster, title, onRefresh }: SharedVideoProps) {
     } catch { setFailed(true) }
   }
   return <div className="shared-video-fallback">
-    <video key={attempt} src={url} poster={poster} controls playsInline preload="metadata"
+    <video ref={native} key={attempt} src={url} poster={poster} controls playsInline preload="metadata"
       aria-label={title} onError={() => setFailed(true)} />
+    {thumbnailAction && <div className="folio-video-tools">
+      {thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => thumbnailAction(action)}>{label}</button>)}
+    </div>}
     {failed && <div className="shared-video-error" role="alert">Unable to play this video. <button type="button" onClick={() => void retry()}>Retry</button></div>}
   </div>
 }

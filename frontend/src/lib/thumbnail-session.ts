@@ -1,5 +1,6 @@
 import { clearThumbnails, invalidateThumbnail } from './thumbnail-cache'
 import { clearMediumImages, invalidateMediumImage } from './medium-cache'
+import { clearThumbnailPresentations } from './thumbnail-presentation'
 import { bindThumbnailSession } from './thumbnail-policy'
 import { isSessionStorageChange, onSessionChange } from './auth'
 
@@ -8,14 +9,17 @@ let channel: BroadcastChannel | undefined
 // Never send credentials, paths or file IDs to other tabs. Re-read the
 // current listing in those tabs since a visible tile may have disappeared.
 export function discardThumbnails(ids?: readonly string[]) {
-  if (ids) ids.forEach(id => { invalidateThumbnail(id); invalidateMediumImage(id) })
-  else clearMediaCaches()
+  if (ids) {
+    ids.forEach(id => { invalidateThumbnail(id); invalidateMediumImage(id) })
+    clearThumbnailPresentations(ids)
+  } else clearMediaCaches()
   channel?.postMessage('library-changed')
 }
 
 function clearMediaCaches() {
   clearThumbnails()
   clearMediumImages()
+  clearThumbnailPresentations()
 }
 
 export function watchThumbnailSession() {

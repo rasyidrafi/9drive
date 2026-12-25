@@ -31,7 +31,7 @@ function aborted(signal: AbortSignal): void {
 // Bounded output, no shell or stdin, and always reap the child before cleanup
 // or GPU fallback. Never include ffmpeg stderr (which can contain paths) in an
 // error returned to the caller.
-async function run(program: 'ffmpeg' | 'ffprobe', args: string[], signal: AbortSignal, timeout: number): Promise<{ code: number | null; output: string }> {
+export async function runVideoTool(program: 'ffmpeg' | 'ffprobe', args: string[], signal: AbortSignal, timeout: number, maxOutput = MAX_REPORT): Promise<{ code: number | null; output: Buffer }> {
   aborted(signal)
   return new Promise((resolveRun, reject) => {
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' }
@@ -52,7 +52,7 @@ async function run(program: 'ffmpeg' | 'ffprobe', args: string[], signal: AbortS
     child.stderr.on('error', e => { error = e; kill() })
     child.stdout.on('data', (part: Buffer) => {
       stdout += part.length
-      if (stdout > MAX_REPORT) { overflow = true; kill() } else chunks.push(part)
+      if (stdout > maxOutput) { overflow = true; kill() } else chunks.push(part)
     })
     child.stderr.on('data', (part: Buffer) => {
       stderr += part.length
@@ -65,12 +65,12 @@ async function run(program: 'ffmpeg' | 'ffprobe', args: string[], signal: AbortS
       if (error) return reject(error)
       if (timedOut) return reject(new Error(`${program} timed out`))
       if (overflow) return reject(new Error(`${program} report exceeded limit`))
-      resolveRun({ code, output: Buffer.concat(chunks).toString('utf8') })
+      resolveRun({ code, output: Buffer.concat(chunks) })
     })
   })
 }
 
-const inputOptions = (input: string) => [
+export const videoInputOptions = (input: string) => [
   '-protocol_whitelist', 'file,pipe', '-format_whitelist', INPUT_FORMATS,
   '-max_alloc', String(64 * 1024 * 1024), '-max_streams', '16',
   '-probesize', '5000000', '-analyzeduration', '10000000',
@@ -80,11 +80,11 @@ const inputOptions = (input: string) => [
 async function probe(input: string, signal: AbortSignal, hls = false): Promise<Probe> {
   const options = hls
     ? ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'hls,mov', '-max_streams', '16', '-i', input]
-    : inputOptions(input)
-  const result = await run('ffprobe', ['-v', 'error', ...options, '-show_streams', '-show_format',
+    : videoInputOptions(input)
+  const result = await runVideoTool('ffprobe', ['-v', 'error', ...options, '-show_streams', '-show_format',
     ...(hls ? ['-show_data'] : []), '-of', 'json'], signal, PROBE_TIMEOUT)
   if (result.code !== 0) throw new Error('video probe failed')
-  try { return JSON.parse(result.output) as Probe } catch { throw new Error('invalid video probe report') }
+  try { return JSON.parse(result.output.toString('utf8')) as Probe } catch { throw new Error('invalid video probe report') }
 }
 
 function object(value: unknown): ObjectValue {
@@ -140,6 +140,10 @@ function sourceInfo(report: Probe, size: number): Source {
   const measured = number(format.bit_rate)
   const bitrate = Number.isFinite(measured) && measured > 0 ? measured : size * 8 / duration
   return { video, audio, duration, width, height, bitrate, fps: frameRate(video.avg_frame_rate), mp4, compatible: videoCompatible && audioCompatible }
+}
+
+export async function inspectVideo(input: string, size: number, signal: AbortSignal) {
+  return sourceInfo(await probe(input, signal), size)
 }
 
 function configuredTiers(): number[] {
@@ -199,8 +203,8 @@ async function poster(input: string, path: string, source: Source, signal: Abort
   const sar = 'if(gt(sar,0),sar,1)'
   const factor = `min(1,min(1280/max(iw*${sar},ih),1/${sar}))`
   const scale = `scale=w='max(2,trunc(iw*${sar}*${factor}/2)*2)':h='max(2,trunc(ih*${factor}/2)*2)',setsar=1`
-  const render = (time: string) => run('ffmpeg', ['-nostdin', '-y', '-v', 'error', '-filter_threads', '1',
-    ...inputOptions(input), '-ss', time, '-map', `0:${streamIndex(source.video)}`, '-frames:v', '1', '-vf', scale,
+  const render = (time: string) => runVideoTool('ffmpeg', ['-nostdin', '-y', '-v', 'error', '-filter_threads', '1',
+    ...videoInputOptions(input), '-ss', time, '-map', `0:${streamIndex(source.video)}`, '-frames:v', '1', '-vf', scale,
     '-map_metadata', '-1', '-c:v', 'libwebp', '-threads:v', '1', '-quality', '80', '-f', 'image2', path], signal, PROBE_TIMEOUT)
   const first = await render(seek)
   // A one-frame clip can have no frame at the preferred timestamp.
@@ -220,7 +224,7 @@ async function poster(input: string, path: string, source: Source, signal: Abort
 
 async function remux(input: string, path: string, source: Source, signal: AbortSignal): Promise<void> {
   const maps = ['-map', `0:${streamIndex(source.video)}`, ...(source.audio ? ['-map', `0:${streamIndex(source.audio)}`] : [])]
-  const result = await run('ffmpeg', ['-nostdin', '-y', '-v', 'error', ...inputOptions(input), ...maps,
+  const result = await runVideoTool('ffmpeg', ['-nostdin', '-y', '-v', 'error', ...videoInputOptions(input), ...maps,
     '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', path], signal, ENCODE_TIMEOUT)
   if (result.code !== 0) throw new Error('video remux failed')
   const size = await nonempty(path)
@@ -237,7 +241,7 @@ async function encodeVariant(input: string, dir: string, height: number, source:
   const bitrate = tierBitrate(height)
   const scale = `scale=w='max(2,trunc(iw*min(1,${height}/ih)/2)*2)':h='max(2,trunc(ih*min(1,${height}/ih)/2)*2)'`
   const args = ['-nostdin', '-y', '-v', 'error', '-filter_threads', '1', '-filter_complex_threads', '1',
-    ...inputOptions(input), '-map', `0:${streamIndex(source.video)}`,
+    ...videoInputOptions(input), '-map', `0:${streamIndex(source.video)}`,
     ...(source.audio ? ['-map', `0:${streamIndex(source.audio)}`] : []),
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', scale, '-pix_fmt', 'yuv420p',
     '-c:v', gpu ? 'h264_nvenc' : 'libx264', '-preset', gpu ? 'p4' : 'veryfast', '-threads:v', '2',
@@ -248,7 +252,7 @@ async function encodeVariant(input: string, dir: string, height: number, source:
     '-fps_mode', 'passthrough', '-t', (source.duration + 0.5).toFixed(3), '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod',
     '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4', '-hls_flags', 'independent_segments',
     '-start_number', '1', '-hls_segment_filename', join(dir, 'segment-%04d.m4s'), join(dir, 'playlist.m3u8')]
-  return (await run('ffmpeg', args, signal, ENCODE_TIMEOUT)).code === 0
+  return (await runVideoTool('ffmpeg', args, signal, ENCODE_TIMEOUT)).code === 0
 }
 
 async function validateVariant(dir: string, height: number, source: Source, signal: AbortSignal): Promise<Variant> {
@@ -392,7 +396,7 @@ export async function renderVideo(input: string, outputDir: string, signal: Abor
       inputRelative.startsWith(`hls${sep}`)) throw new Error('video input overlaps rendition output')
   const before = await lstat(input, { bigint: true })
   if (!before.isFile() || before.size <= 0n || before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('invalid video input')
-  const source = sourceInfo(await probe(input, signal), Number(before.size))
+  const source = await inspectVideo(input, Number(before.size), signal)
   const needsRemux = source.compatible && (!source.mp4 || !await fastStart(input, Number(before.size)))
   const needsHls = !source.compatible || Math.max(source.width, source.height) >= 3840 ||
     (source.duration > 30 && source.bitrate > 4_000_000)

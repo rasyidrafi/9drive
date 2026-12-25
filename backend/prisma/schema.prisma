@@ -214,6 +214,10 @@ model StorageAccount {
 model File {
   compressionJobs CompressionJob[]
   compressedVersion String? @db.Char(64)
+  thumbnailPositionX Float @default(0.5)
+  thumbnailPositionY Float @default(0.5)
+  thumbnailOverrideVersion String? @db.Char(64)
+  thumbnailOverrideSource String? @db.Char(64)
   id                 String           @id @default(uuid()) @db.Char(36)
   userId             String           @map("user_id") @db.Char(36)
   connectedAccountId String           @map("connected_account_id") @db.Char(36)
@@ -241,6 +245,7 @@ model File {
   albumFiles         AlbumFile[]
   mediaJobs          MediaJob[]
   aiJobs             AiJob[]
+  thumbnailOverride  ThumbnailOverride?
 
   @@index([userId])
   @@index([userId, status, createdAt])
@@ -253,6 +258,33 @@ model File {
   @@index([folderId])
   @@index([providerFileId])
   @@map("files")
+}
+
+// Active bytes and the latest requested frame share a row, but pending work
+// never replaces the active representation until publication succeeds.
+model ThumbnailOverride {
+  fileId             String   @id @db.Char(36)
+  file               File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  thumbnail          Bytes?   @db.MediumBlob
+  poster             Bytes?   @db.MediumBlob
+  version            String?  @db.Char(64)
+  timestampMs        Float?
+  requestId          String?  @db.Char(64)
+  requestSource      String?  @db.Char(64)
+  requestTimestampMs Float?
+  requestX           Float?
+  requestY           Float?
+  requestStatus      String?  @db.VarChar(16)
+  attempts           Int      @default(0)
+  availableAt        DateTime @default(now())
+  claimToken         String?  @db.Char(64)
+  claimExpiresAt     DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([requestStatus, availableAt])
+  @@index([requestStatus, claimExpiresAt])
+  @@map("thumbnail_overrides")
 }
 
 model FileShare {

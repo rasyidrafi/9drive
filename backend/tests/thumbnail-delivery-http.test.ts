@@ -18,7 +18,7 @@ const { signAccessToken } = require('../src/utils/jwt.js')
 const { HttpError } = require('../src/utils/http-error.js')
 const { fileRouter } = require('../src/modules/files/file.routes.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
-const { thumbnailVersion } = require('../src/modules/media/version.js')
+const { sourceVersion, thumbnailVersion } = require('../src/modules/media/version.js')
 
 // Use the real Express router, authentication, conditional response handling
 // and durable-output reader, with isolated DB/provider boundaries.
@@ -33,6 +33,7 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     session: Reflect.get(prisma.userSession, 'findUnique'),
     file: Reflect.get(prisma, '$queryRaw'),
     current: Reflect.get(prisma.file, 'findUnique'),
+    override: Reflect.get(prisma.thumbnailOverride, 'findUnique'),
     job: Reflect.get(prisma.mediaJob, 'findUnique'),
     transaction: Reflect.get(prisma, '$transaction'),
   }
@@ -52,11 +53,15 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     id: 'photo', userId: 'owner', provider: 's3', connectedAccountId: 'account',
     providerFileId: 'private-key', checksum: 'source-1', sizeBytes: 100n,
     mimeType: 'image/png', status: 'active', deletedAt: null, name: 'image.png',
+    thumbnailOverrideVersion: null as string | null, thumbnailOverrideSource: null as string | null,
+    thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
   }
   let current = { ...initial }
   let job: any
   let jobReads = 0
   let onJobRead: (() => void) | undefined
+  let override: { fileId: string; version: string; thumbnail: Buffer } | null
+  let onOverrideRead: (() => void) | undefined
   let revoked = false
   let repairs = 0
   const reset = () => {
@@ -64,6 +69,8 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     job = { id: 'job1', userId: 'owner', status: 'completed', outputKey: outputA, priority: 100, updatedAt: new Date() }
     jobReads = 0
     onJobRead = undefined
+    override = null
+    onOverrideRead = undefined
     revoked = false
     repairs = 0
     delete process.env.THUMBNAIL_REVALIDATION
@@ -82,6 +89,11 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     return [{ ...current, jobSource: 'older-revision' }]
   })
   Reflect.set(prisma.file, 'findUnique', async ({ where }: any) => accessible(where) ? { ...current } : null)
+  Reflect.set(prisma.thumbnailOverride, 'findUnique', async ({ where }: any) => {
+    const result = override?.fileId === where.fileId && override.version === where.version ? { ...override } : null
+    onOverrideRead?.()
+    return result
+  })
   Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }: any) => {
     assert.equal(where.userId, current.userId)
     jobReads++
@@ -118,6 +130,7 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     Reflect.set(prisma.userSession, 'findUnique', original.session)
     Reflect.set(prisma, '$queryRaw', original.file)
     Reflect.set(prisma.file, 'findUnique', original.current)
+    Reflect.set(prisma.thumbnailOverride, 'findUnique', original.override)
     Reflect.set(prisma.mediaJob, 'findUnique', original.job)
     Reflect.set(prisma, '$transaction', original.transaction)
     if (savedDir === undefined) delete process.env.MEDIA_OUTPUT_DIR
@@ -273,5 +286,91 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
       assert.equal(response.headers.get('cache-control'), 'private, no-store')
     }
     assert.equal(jobReads, 0)
+  })
+
+  await t.test('manual bytes supersede jobs, are source-bound and get their own cache identity', async () => {
+    reset()
+    const oldUrl = versionUrl()
+    const old = await request(oldUrl)
+    const oldTag = old.headers.get('etag')!
+    current.thumbnailOverrideSource = sourceVersion(current)
+    current.thumbnailOverrideVersion = 'a'.repeat(64)
+    override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    job.status = 'failed'
+    jobReads = 0
+    const stale = await request(oldUrl, { 'If-None-Match': oldTag })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.headers.get('cache-control'), 'private, no-store')
+    const url = versionUrl()
+    const result = await request(url, { 'If-None-Match': oldTag })
+    assert.equal(result.status, 200)
+    assert.notEqual(result.headers.get('etag'), oldTag)
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), bodyB)
+    assert.equal(jobReads, 0, 'manual output bypasses automatic job state')
+    const tag = result.headers.get('etag')!
+    current.thumbnailPositionX = 0.8
+    assert.equal((await request(url, { 'If-None-Match': tag })).status, 304)
+
+    // A stale/missing row never delivers bytes under the wrong identity and
+    // cannot fall through to an automatic representation under that version.
+    override.version = 'b'.repeat(64)
+    assert.equal((await request(url, { 'If-None-Match': tag })).status, 404)
+    override.version = current.thumbnailOverrideVersion
+    current.checksum = 'new-source'
+    job.status = 'completed'
+    assert.equal((await request(url)).status, 409)
+    assert.deepEqual(Buffer.from(await (await request(versionUrl())).arrayBuffer()), bodyA)
+    current.checksum = initial.checksum
+    current.thumbnailOverrideVersion = null
+    current.thumbnailOverrideSource = null
+    assert.equal((await request(url)).status, 409)
+    assert.deepEqual(Buffer.from(await (await request(versionUrl())).arrayBuffer()), bodyA)
+  })
+
+  await t.test('publication, removal, source change and owner loss fence in-flight reads', async () => {
+    reset()
+    const automatic = versionUrl()
+    onJobRead = () => {
+      current.thumbnailOverrideSource = sourceVersion(current)
+      current.thumbnailOverrideVersion = 'a'.repeat(64)
+      override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    }
+    assert.equal((await request(automatic)).status, 409)
+    reset()
+    job.status = 'failed'
+    onJobRead = () => {
+      current.thumbnailOverrideSource = sourceVersion(current)
+      current.thumbnailOverrideVersion = 'a'.repeat(64)
+      override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    }
+    assert.equal((await request(automatic)).status, 409, 'an automatic failure cannot mask a concurrently published override')
+    onJobRead = undefined
+    const manual = versionUrl()
+    onOverrideRead = () => { current.thumbnailOverrideVersion = 'b'.repeat(64) }
+    assert.equal((await request(manual)).status, 409)
+    current.thumbnailOverrideVersion = 'a'.repeat(64)
+    onOverrideRead = () => { current.thumbnailOverrideVersion = null }
+    assert.equal((await request(manual)).status, 409)
+    current.thumbnailOverrideVersion = 'a'.repeat(64)
+    onOverrideRead = () => { current.checksum = 'replacement' }
+    assert.equal((await request(manual)).status, 409)
+    current.checksum = initial.checksum
+    onOverrideRead = () => { current.userId = 'other-owner' }
+    assert.equal((await request(manual)).status, 404)
+    current.userId = initial.userId
+    onOverrideRead = () => { current.status = 'deleted' }
+    assert.equal((await request(manual)).status, 404)
+  })
+
+  await t.test('manual frames work for rendition video formats without an automatic thumbnail task', async () => {
+    reset()
+    current.mimeType = 'video/x-matroska'
+    assert.equal((await request(versionUrl())).status, 415)
+    current.thumbnailOverrideSource = sourceVersion(current)
+    current.thumbnailOverrideVersion = 'a'.repeat(64)
+    override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    const result = await request(versionUrl())
+    assert.equal(result.status, 200)
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), bodyB)
   })
 })

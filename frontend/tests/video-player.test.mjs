@@ -24,7 +24,7 @@ before(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: [{ find: /^hls\.js$/, replacement: mock }, { find: /^@videojs\/react\/video$/, replacement: fileURLToPath(new URL('./fixtures/videojs.mock.tsx', import.meta.url)) }] },
-    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
   ;({ default: VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, bandwidthCapIndex } =
     await vite.ssrLoadModule('/src/components/drive/VideoPlayer.tsx'))
@@ -70,6 +70,48 @@ async function select(label, value) {
   await act(async () => control.dispatchEvent(new window.Event('change', { bubbles: true })))
 }
 
+async function addContextMenu() {
+  // The lightweight skin mock omits the packaged skin's kept-mounted menu.
+  const menu = document.createElement('div')
+  menu.className = 'media-context-menu-content'
+  menu.setAttribute('role', 'menu')
+  await act(async () => { container.querySelector('.video-skin').append(menu); await delay() })
+  return menu
+}
+function thumbnailButtons(scope) {
+  return [...scope.querySelectorAll('button')].filter(node => /thumbnail/i.test(node.textContent))
+}
+function mockFrameCallbacks() {
+  const proto = window.HTMLVideoElement.prototype
+  const request = proto.requestVideoFrameCallback, cancel = proto.cancelVideoFrameCallback
+  const requests = []
+  proto.requestVideoFrameCallback = function (callback) {
+    const entry = { video: this, callback, id: requests.length + 1 }
+    requests.push(entry)
+    return entry.id
+  }
+  proto.cancelVideoFrameCallback = function (id) {
+    const entry = requests.find(item => item.id === id)
+    if (entry) entry.cancelled = true
+  }
+  return {
+    requests,
+    present(element, mediaTime, age = 0) {
+      const entry = requests.find(item => item.video === element && !item.used && !item.cancelled)
+      assert.ok(entry, 'a video frame callback is pending')
+      entry.used = true
+      entry.callback(performance.now() - age, { mediaTime })
+    },
+    restore() { proto.requestVideoFrameCallback = request; proto.cancelVideoFrameCallback = cancel },
+  }
+}
+function mockPause(element) {
+  element.pause = function () {
+    this.pauseCount = (this.pauseCount ?? 0) + 1
+    Object.defineProperty(this, 'paused', { configurable: true, value: true })
+  }
+}
+
 test('resolves relative and capability-prefixed assets without rebasing unrelated URLs', () => {
   assert.equal(resolveVideoAsset('hls/master.m3u8', '/api/preview/old', '/api/preview/new'), '/api/preview/new/hls/master.m3u8')
   assert.equal(resolveVideoAsset('/api/preview/old/hls/master.m3u8', '/api/preview/old', '/api/preview/new'), '/api/preview/new/hls/master.m3u8')
@@ -104,7 +146,9 @@ test('prefers HLS, lazily supplies the local HLS engine, and downloads the origi
 })
 
 test('places subtitle and settings controls in the player toolbar and restores focus on Escape', async () => {
-  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner' })
+  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner', onPrevious() {}, onNext() {} })
+  assert.doesNotMatch(container.querySelector('.folio-video-popup').textContent, /Previous|Next/)
+  assert.equal(container.querySelectorAll('.folio-video-actions .media-button-icon').length, 2)
   assert.equal(container.querySelector('.folio-video-tools'), null)
   const toolbar = container.querySelector('.video-controls-primary')
   const settings = toolbar.querySelector('[aria-label="Settings"]')
@@ -122,13 +166,138 @@ test('places subtitle and settings controls in the player toolbar and restores f
   assert.equal(document.activeElement, subtitles)
 })
 
+test('adds thumbnail commands to Video.js context menu and Settings only when enabled', async () => {
+  const calls = []
+  const props = { src: '/preview/movie', title: 'Movie.mp4' }
+  await render(props)
+  const menu = await addContextMenu()
+  const settings = container.querySelector('[aria-label="Settings"]')
+  await act(async () => settings.click())
+  assert.equal(thumbnailButtons(container).length, 0)
+  await rerender({ ...props, onThumbnailAction: (...args) => calls.push(args) })
+  const popup = container.querySelector('.folio-video-popup')
+  assert.deepEqual(thumbnailButtons(menu).map(item => item.textContent), [
+    'Use this frame as thumbnail', 'Reposition thumbnail', 'Restore automatic thumbnail',
+  ])
+  assert.ok(thumbnailButtons(menu).every(item => item.getAttribute('role') === 'menuitem'))
+  assert.equal(thumbnailButtons(popup).length, 3)
+  await act(async () => thumbnailButtons(menu)[1].click())
+  await act(async () => thumbnailButtons(popup)[2].click())
+  assert.deepEqual(calls, [['position'], ['restore']])
+  assert.equal(popup.hidden, true)
+  assert.equal(document.activeElement, settings)
+  await rerender(props)
+  assert.equal(thumbnailButtons(container).length, 0)
+})
+
+test('picks the presented frame, pauses, and supplies a bounded canvas preview', async () => {
+  const frames = mockFrameCallbacks()
+  const proto = window.HTMLCanvasElement.prototype
+  const getContext = proto.getContext, toDataURL = proto.toDataURL
+  const calls = [], draws = []
+  proto.getContext = function () { return { drawImage: (...args) => draws.push({ canvas: this, args }) } }
+  proto.toDataURL = () => 'data:image/jpeg;base64,preview'
+  try {
+    await render({ src: '/preview/movie', title: 'Movie.mp4', onThumbnailAction: (...args) => calls.push(args) })
+    const element = video()
+    position(10.5, false)
+    mockPause(element)
+    Object.defineProperties(element, {
+      readyState: { configurable: true, value: 2 }, videoWidth: { configurable: true, value: 3840 }, videoHeight: { configurable: true, value: 2160 },
+    })
+    frames.present(element, 10.457)
+    const menu = await addContextMenu()
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.equal(element.pauseCount, 1)
+    assert.deepEqual(calls, [['frame', { timestampMs: 10457, src: 'data:image/jpeg;base64,preview' }]])
+    assert.equal(draws.length, 1)
+    assert.deepEqual([draws[0].canvas.width, draws[0].canvas.height], [1280, 720])
+    assert.equal(draws[0].args[0], element)
+  } finally { frames.restore(); proto.getContext = getContext; proto.toDataURL = toDataURL }
+})
+
+test('the mobile Settings frame command pauses and returns the fallback timestamp', async () => {
+  const calls = []
+  await render({ src: '/preview/movie', title: 'Movie.mp4', onThumbnailAction: (...args) => calls.push(args) })
+  position(8.375, false)
+  mockPause(video())
+  const settings = container.querySelector('[aria-label="Settings"]')
+  await act(async () => settings.click())
+  const popup = container.querySelector('.folio-video-popup')
+  await act(async () => thumbnailButtons(popup)[0].click())
+  assert.equal(popup.hidden, true)
+  assert.equal(video().pauseCount, 1)
+  assert.deepEqual(calls, [['frame', { timestampMs: 8375, src: undefined }]])
+})
+
+test('falls back after seeks and stale frame callbacks, including CORS-tainted video', async () => {
+  const frames = mockFrameCallbacks()
+  const proto = window.HTMLCanvasElement.prototype
+  const getContext = proto.getContext, toDataURL = proto.toDataURL
+  const calls = []
+  let draws = 0
+  proto.getContext = () => ({ drawImage() { draws++ } })
+  proto.toDataURL = () => { throw new window.DOMException('Tainted', 'SecurityError') }
+  try {
+    await render({ src: '/preview/movie', title: 'Movie.mp4', onThumbnailAction: (...args) => calls.push(args) })
+    const element = video()
+    position(14.04, false)
+    mockPause(element)
+    Object.defineProperties(element, {
+      readyState: { configurable: true, value: 2 }, videoWidth: { configurable: true, value: 100 }, videoHeight: { configurable: true, value: 100 },
+    })
+    const menu = await addContextMenu()
+    frames.present(element, 14.001, 500)
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls.pop(), ['frame', { timestampMs: 14040, src: undefined }])
+
+    // A paused frame stays valid; seeking invalidates it even if playback is paused.
+    position(15.04, true)
+    frames.present(element, 15.001, 2000)
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls.pop(), ['frame', { timestampMs: 15001, src: undefined }])
+    const oldRequest = frames.requests.find(item => item.video === element && !item.used && !item.cancelled)
+    await act(async () => element.dispatchEvent(new window.Event('seeking')))
+    assert.equal(oldRequest.cancelled, true)
+    position(42.25, true)
+    // A callback already queued before the seek cannot describe its new frame.
+    oldRequest.callback(performance.now(), { mediaTime: 15.001 })
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls.pop(), ['frame', { timestampMs: 42250, src: undefined }])
+    frames.present(element, 42.208)
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls.pop(), ['frame', { timestampMs: 42208, src: undefined }])
+    position(77.125, true)
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true })
+    const previousDraws = draws
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls.pop(), ['frame', { timestampMs: 77125, src: undefined }])
+    assert.equal(draws, previousDraws) // Do not preview a frame from an unfinished seek.
+  } finally { frames.restore(); proto.getContext = getContext; proto.toDataURL = toDataURL }
+})
+
+test('never exposes thumbnail actions on the external Google player', async () => {
+  const calls = []
+  await render({ src: '/preview/movie', title: 'Movie.mp4', driveUrl: 'https://drive.google.com/file/d/abc/preview', onThumbnailAction: (...args) => calls.push(args) })
+  await select('Source', 'drive')
+  assert.ok(container.querySelector('iframe'))
+  assert.equal(thumbnailButtons(container).length, 0)
+  assert.equal(container.querySelector('.media-context-menu-content'), null)
+  assert.deepEqual(calls, [])
+  await act(async () => [...container.querySelectorAll('button')].find(node => node.textContent === 'Play with 9Drive').click())
+  assert.equal(thumbnailButtons(container).length, 3)
+})
+
 test('loop toggles native repeat without restarting playback and survives source changes', async () => {
   await render({ src: '/preview/movie', title: 'Movie.mp4', hls: 'master.m3u8' })
   const original = video()
   assert.equal(original.loop, false)
   const toggle = async () => {
     await act(async () => container.querySelector('.folio-video-actions [aria-label="Settings"]').click())
-    await act(async () => container.querySelector('.folio-video-popup input[type=checkbox]').click())
+    const row = container.querySelector('.folio-video-popup [role=checkbox]')
+    await act(async () => row.click())
+    assert.equal(row.getAttribute('aria-checked'), String(video().loop))
+    assert.equal(container.querySelector('.folio-video-popup').hidden, false)
   }
   await toggle()
   assert.equal(video(), original)
@@ -266,4 +435,132 @@ test('uses browser controls if the enhanced player fails', async () => {
     assert.ok(video?.controls)
     assert.equal(video.getAttribute('src'), '/preview/a') // JSDOM does not support native HLS.
   } finally { console.error = originalError; window.__failSkin = false }
+})
+
+test('provides thumbnail actions in the native fallback without frame callback support', async () => {
+  window.__failSkin = true
+  const originalError = console.error
+  console.error = () => {}
+  const calls = []
+  try {
+    await render({ src: '/preview/a', title: 'a.mp4', onThumbnailAction: (...args) => calls.push(args) })
+    position(17.321, false)
+    mockPause(video())
+    const actions = thumbnailButtons(container)
+    assert.equal(actions.length, 3)
+    await act(async () => actions[0].click())
+    await act(async () => actions[1].click())
+    assert.equal(video().pauseCount, 1)
+    assert.deepEqual(calls, [['frame', { timestampMs: 17321, src: undefined }], ['position']])
+  } finally { console.error = originalError; window.__failSkin = false }
+})
+
+test('cancels frame observation when the player source is replaced', async () => {
+  const frames = mockFrameCallbacks()
+  try {
+    const calls = []
+    await render({ src: '/preview/a', hls: 'master.m3u8', title: 'a.mp4', onThumbnailAction: (...args) => calls.push(args) })
+    const oldVideo = video()
+    position(5, false)
+    const pending = frames.requests.find(item => item.video === oldVideo)
+    await select('Source', 'original')
+    assert.notEqual(video(), oldVideo)
+    assert.equal(pending.cancelled, true)
+    // A late callback from the retired element must not overwrite the new position.
+    pending.callback(performance.now(), { mediaTime: 99 })
+    position(25.5, true)
+    mockPause(video())
+    const menu = await addContextMenu()
+    await act(async () => thumbnailButtons(menu)[0].click())
+    assert.deepEqual(calls, [['frame', { timestampMs: 25500, src: undefined }]])
+  } finally { frames.restore() }
+})
+
+test('the real Video.js context menu registers and keyboard-activates thumbnail items', async () => {
+  const saved = new Map()
+  const setGlobal = (key, value) => {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  for (const key of ['Element', 'Node', 'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'AbortController', 'AbortSignal', 'navigator']) {
+    setGlobal(key, window[key])
+  }
+  setGlobal('getComputedStyle', window.getComputedStyle.bind(window))
+  setGlobal('requestAnimationFrame', callback => setTimeout(() => callback(performance.now()), 0))
+  setGlobal('cancelAnimationFrame', clearTimeout)
+  setGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const matchMedia = window.matchMedia
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  // JSDOM exposes arrays instead of browser AudioTrackList/TextTrackList event targets.
+  const media = window.HTMLMediaElement.prototype
+  const audioTracks = Object.getOwnPropertyDescriptor(media, 'audioTracks')
+  const textTracks = Object.getOwnPropertyDescriptor(media, 'textTracks')
+  Object.defineProperty(media, 'audioTracks', { configurable: true, get: () => undefined })
+  Object.defineProperty(media, 'textTracks', { configurable: true, get: () => undefined })
+  let realVite, realRoot, realContainer
+  try {
+    realVite = await createServer({
+      configFile: false, envFile: false,
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
+    })
+    const { default: RealVideoPlayer } = await realVite.ssrLoadModule('/src/components/drive/VideoPlayer.tsx')
+    realContainer = document.createElement('div')
+    document.body.append(realContainer)
+    realRoot = createRoot(realContainer)
+    const calls = []
+    await act(async () => realRoot.render(createElement(RealVideoPlayer, {
+      src: '/preview/movie', title: 'Movie.mp4', onThumbnailAction: (...args) => calls.push(args),
+    })))
+    for (let i = 0; i < 100 && !realContainer.querySelector('.media-context-menu-content button[role="menuitem"]'); i++) await act(delay)
+    await act(delay) // Video.js discovers authored items with a MutationObserver.
+    const skin = realContainer.querySelector('.video-skin')
+    const menu = realContainer.querySelector('.media-context-menu-content')
+    const items = thumbnailButtons(menu)
+    assert.equal(items.length, 3)
+    assert.ok(items.every(item => item.hasAttribute('data-item')))
+    assert.ok(menu.querySelector('[role="menuitemcheckbox"]')) // Existing player controls remain.
+    await act(async () => {
+      skin.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 20 }))
+      await delay()
+    })
+    assert.equal(realContainer.querySelector('.media-context-menu-popup').hidden, false)
+    await act(async () => {
+      items[0].focus()
+      items[0].dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }))
+    })
+    assert.equal(document.activeElement, items[1])
+    await act(async () => {
+      items[1].dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }))
+    })
+    assert.deepEqual(calls, [['position']])
+    for (let i = 0; i < 10 && !realContainer.querySelector('.media-context-menu-popup').hidden; i++) await act(delay)
+    assert.equal(realContainer.querySelector('.media-context-menu-popup').hidden, true)
+    const trigger = realContainer.querySelector('.folio-video-actions [aria-label="Settings"]')
+    await act(async () => {
+      trigger.focus()
+      trigger.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'F10', shiftKey: true }))
+      trigger.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await delay()
+    })
+    assert.equal(realContainer.querySelector('.media-context-menu-popup').hidden, false)
+    await act(async () => {
+      items[0].focus()
+      items[0].dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }))
+    })
+    for (let i = 0; i < 10 && !realContainer.querySelector('.media-context-menu-popup').hidden; i++) await act(delay)
+    assert.equal(realContainer.querySelector('.media-context-menu-popup').hidden, true)
+    assert.equal(document.activeElement, trigger)
+  } finally {
+    if (realRoot) await act(async () => realRoot.unmount())
+    await delay() // Video.js defers instance destruction to a macrotask for StrictMode.
+    realContainer?.remove()
+    await realVite?.close()
+    Object.defineProperty(media, 'audioTracks', audioTracks)
+    Object.defineProperty(media, 'textTracks', textTracks)
+    window.matchMedia = matchMedia
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else delete globalThis[key]
+    }
+  }
 })

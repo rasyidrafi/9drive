@@ -1,6 +1,8 @@
 import type { File } from '@prisma/client'
 import type { Response } from 'express'
 import { HttpError } from '../../utils/http-error.js'
+import { assertThumbnailCurrent, getOverridePoster } from '../media/delivery.js'
+import { activeThumbnailOverride, thumbnailVersion } from '../media/version.js'
 import { refreshPlaybackPin, retainRendition } from './cleanup.js'
 import { artifactDirectory, renditionRoot, renditionVersion, requestRendition, touchArtifact } from './queue.js'
 
@@ -43,11 +45,32 @@ async function sendArtifact(file: File, parts: unknown, res: Response) {
 
 export async function deliverMedia(file: File, parts: string[], res: Response, thumbnail?: string) {
   res.set('Cache-Control', 'private, no-store')
-  if (parts.length !== 1 || parts[0] !== 'media.json') return sendArtifact(file, parts, res)
+  const video = file.mimeType.toLowerCase().startsWith('video/')
+  const manualPoster = parts.length === 1 && /^manual-poster-([a-f0-9]{64})\.webp$/.exec(parts[0])
+  if (manualPoster) {
+    const data = await getOverridePoster(file, manualPoster[1])
+    if (res.destroyed) return
+    return res.status(200).type('image/webp').set('X-Content-Type-Options', 'nosniff')
+      .set('Content-Length', String(data.length)).end(data)
+  }
+  if (parts.length !== 1 || parts[0] !== 'media.json') {
+    if (video && parts.length === 1 && parts[0] === 'poster.webp') {
+      // Old automatic-poster URLs cannot bypass a newly installed override.
+      await assertThumbnailCurrent(file)
+      if (activeThumbnailOverride(file)) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'Media unavailable.')
+    }
+    return sendArtifact(file, parts, res)
+  }
   const { state, image, poster, remux, hls, storyboard } = await requestRendition(file)
   if (hls || remux) await refreshPlaybackPin(file).catch(() => {})
+  if (video) await assertThumbnailCurrent(file)
+  const manual = video && activeThumbnailOverride(file)
+    ? `manual-poster-${thumbnailVersion(file)}.webp` : undefined
   // Send only public artifact names, never worker state, local paths or source IDs.
-  return res.json({ state, image, poster: poster ?? (image ? undefined : thumbnail), remux, hls, storyboard })
+  // Express's json()/send() can turn a deliberately no-store response into a
+  // 304 for If-None-Match: *. A manifest must describe the current override.
+  const body = Buffer.from(JSON.stringify({ state, image, poster: manual ?? poster ?? (image ? undefined : thumbnail), remux, hls, storyboard }))
+  return res.type('application/json').set('Content-Length', String(body.length)).end(body)
 }
 
 export async function deliverMedium(file: File, res: Response) {

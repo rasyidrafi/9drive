@@ -82,7 +82,7 @@ test('viewer consumes cache leases for reduced thumbnails, prefetches directiona
   assert.match(source, /removeAttribute\('src'\)/)
   assert.match(source, /for \(const lease of leases\) lease\.release\(\)/)
   assert.match(source, /if \(current\.url\)/)
-  assert.match(source, /thumbnailPath\(file\)/)
+  assert.match(source, /thumbnailPath\(\{ id: file\.id, thumbnailVersion: presentation\.thumbnailVersion/)
   assert.match(source, /mediaKey = `\$\{file\.id\}:\$\{file\.thumbnailVersion\}`/)
   assert.match(source, /key=\{mediaKey\}/)
   assert.match(source, /directionalPrefetchIndices\(index, count, direction\)/)

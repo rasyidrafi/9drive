@@ -1,5 +1,8 @@
 export type GalleryFile = {
   thumbnailVersion: string
+  /** Normalized thumbnail focal point (0-1); older payloads omit it. */
+  thumbnailPositionX?: number | null
+  thumbnailPositionY?: number | null
   id: string
   name: string
   mimeType: string

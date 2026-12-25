@@ -269,8 +269,8 @@ test('GET /albums lists only owned albums with active-media counts', async () =>
     status: 200,
     body: {
       albums: [
-        { id: 'trip', name: 'Trip', count: 2, coverFileId: 'photo', coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) },
-        { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailVersion: null },
+        { id: 'trip', name: 'Trip', count: 2, coverFileId: 'photo', coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) },
+        { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null },
       ],
     },
   })
@@ -278,7 +278,7 @@ test('GET /albums lists only owned albums with active-media counts', async () =>
 
 test('POST /albums creates an owned album; PATCH renames only owned albums', async () => {
   assert.deepEqual(await call('POST', '/albums', { body: { name: '  Holiday  ' } }), {
-    status: 201, body: { album: { id: 'album-1', name: 'Holiday', count: 0, coverFileId: null, coverThumbnailVersion: null } },
+    status: 201, body: { album: { id: 'album-1', name: 'Holiday', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null } },
   })
   assert.equal(db.albums.get('album-1')!.userId, 'owner')
   assert.equal((await call('POST', '/albums', { body: { name: '   ' } })).status, 400)
@@ -286,7 +286,7 @@ test('POST /albums creates an owned album; PATCH renames only owned albums', asy
 
   addFile({ id: 'photo' }); link('album-1', 'photo')
   assert.deepEqual(await call('PATCH', '/albums/album-1', { body: { name: 'Summer' } }), {
-    status: 200, body: { album: { id: 'album-1', name: 'Summer', count: 1, coverFileId: 'photo', coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) } },
+    status: 200, body: { album: { id: 'album-1', name: 'Summer', count: 1, coverFileId: 'photo', coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) } },
   })
 
   addAlbum({ id: 'foreign-album', userId: 'someone-else', name: 'Theirs' })

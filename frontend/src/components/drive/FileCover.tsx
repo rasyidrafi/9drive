@@ -1,8 +1,16 @@
 import { FileArchive, FileText, Film, Image, Music, Presentation, Sheet } from 'lucide-react'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import { thumbnailPath } from '@/lib/thumbnail-policy'
+import { thumbnailObjectPosition, useThumbnailPresentation } from '@/lib/thumbnail-presentation'
 
-type CoverFile = { thumbnailVersion?: string; id?: string; name: string; mimeType?: string }
+type CoverFile = {
+  thumbnailVersion?: string | null
+  thumbnailPositionX?: number | null
+  thumbnailPositionY?: number | null
+  id?: string
+  name: string
+  mimeType?: string
+}
 
 function coverStyle(mime: string, extension: string) {
   if (mime.startsWith('image/')) return { Icon: Image, ink: '#275c59', paper: '#b6d7cf' }
@@ -35,13 +43,19 @@ function FileArtwork({ file }: { file: CoverFile }) {
 
 /** The parent supplies the aspect ratio, corner radius and accessible file name. */
 export function FileCover({ file }: { file: CoverFile }) {
+  const presentation = useThumbnailPresentation({
+    id: file.id ?? '',
+    thumbnailVersion: file.thumbnailVersion,
+    thumbnailPositionX: file.thumbnailPositionX,
+    thumbnailPositionY: file.thumbnailPositionY,
+  })
   const mime = file.mimeType ?? ''
   const canPreview = /^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)
   const artwork = <FileArtwork file={file} />
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden">
-      {canPreview && file.id && file.thumbnailVersion
-        ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: file.thumbnailVersion })} alt="" fallback={artwork} />
+      {canPreview && file.id && presentation.thumbnailVersion
+        ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={artwork} />
         : artwork}
       {mime.startsWith('video/') && <span className="absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>}
     </span>

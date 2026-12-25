@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { acquireThumbnail, hasReadyThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
 
 const NEAR_MARGIN = 200
 
-type Props = { path: string; alt: string; fallback: ReactNode }
+type Props = { path: string; alt: string; fallback: ReactNode; objectPosition?: string }
 type Priority = 'visible' | 'prefetch'
 type Observation = 'visible' | 'prefetch' | 'none'
 
@@ -50,7 +50,7 @@ export function PrivateThumbnail(props: Props) {
   return <Tile key={props.path} {...props} />
 }
 
-function Tile({ path, alt, fallback }: Props) {
+function Tile({ path, alt, fallback, objectPosition }: Props) {
   const root = useRef<HTMLSpanElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const [phase, setPhase] = useState<'pending' | 'ready' | 'failed'>('pending')
@@ -183,6 +183,7 @@ function Tile({ path, alt, fallback }: Props) {
           alt={alt}
           draggable={false}
           decoding="async"
+          style={objectPosition ? ({ objectPosition } satisfies CSSProperties) : undefined}
           onError={event => {
             if (image.current !== event.currentTarget) return
             if (url && event.currentTarget.getAttribute('src') === url) failRef.current()

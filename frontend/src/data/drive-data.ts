@@ -10,6 +10,9 @@ export type FolderItem = {
 
 export type FileItem = {
   thumbnailVersion?: string
+  /** Normalized thumbnail focal point (0-1); defaults to the center. */
+  thumbnailPositionX?: number | null
+  thumbnailPositionY?: number | null
   id?: string
   name: string
   mimeType?: string

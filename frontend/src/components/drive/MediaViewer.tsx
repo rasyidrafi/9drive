@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Scan, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { apiBlob } from '@/lib/api'
 import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
 import { thumbnailPath, thumbnailReuse } from '@/lib/thumbnail-policy'
@@ -10,6 +10,8 @@ import { getStoredUser, onSessionChange } from '@/lib/auth'
 import { constrainPan, filmstripIndices } from '@/lib/media-viewer'
 import { saveDownload } from '@/lib/save-download'
 import { useToast } from '@/components/ui/toast'
+import { ThumbnailWorkflow, type ThumbnailRequest } from './ThumbnailWorkflow'
+import { useThumbnailPresentation } from '@/lib/thumbnail-presentation'
 import { FileCover } from './FileCover'
 import { FileDetails } from './FileDetailsDrawer'
 import { SharedVideoPlayer } from './SharedVideoPlayer'
@@ -59,6 +61,20 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const directionRef = useRef<Direction>(index > 0 && index === count - 1 ? -1 : 1)
   const direction = index > previousIndex.current ? 1 : index < previousIndex.current ? -1 : directionRef.current
   const mediaKey = `${file.id}:${file.thumbnailVersion}`
+  const [editing, setEditing] = useState<ThumbnailRequest & { key: string }>()
+  useEffect(() => { setEditing(undefined) }, [mediaKey])
+  const closeEditor = useCallback(() => setEditing(undefined), [])
+  const editThumbnail = useCallback((action: ThumbnailRequest['action'], frame?: ThumbnailRequest['frame']) => {
+    const player = dialog.current?.querySelector('video')
+    if (player && !player.paused) player.pause()
+    setEditing({ action, frame, key: mediaKey })
+  }, [mediaKey])
+  const notifyRef = useRef(notify)
+  const currentKey = useRef(mediaKey)
+  useLayoutEffect(() => { notifyRef.current = notify; currentKey.current = mediaKey })
+  const report = useCallback((message: string, error?: boolean) => {
+    if (dialog.current && currentKey.current === mediaKey) notifyRef.current(message, error)
+  }, [mediaKey])
   const [details, setDetails] = useState(false)
   const [overlay, setOverlay] = useState<{ id: string; boxes: DetailBox[] }>()
   const onBoxes = useCallback((boxes: DetailBox[]) => setOverlay({ id: mediaKey, boxes }), [mediaKey])
@@ -174,9 +190,10 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
 
   return (
     <dialog ref={dialog} aria-labelledby={title} className="media-viewer" data-details={details}
-      onCancel={event => { event.preventDefault(); if (details) closeDetails(); else close() }}
+      onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); if (details) closeDetails(); else close() }}
       onKeyDown={event => {
         event.stopPropagation()
+        if (editing?.key === mediaKey) return
         if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], [data-media-player]')) return
         if (event.altKey || event.metaKey || event.ctrlKey) return
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -199,6 +216,9 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
             <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => resize(zoom - .5)}><ZoomOut size={18} /></button>
             <button type="button" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => resize(zoom + .5)}><ZoomIn size={18} /></button>
           </>}
+          <button type="button" aria-label="Reposition thumbnail" title="Reposition thumbnail" onClick={() => editThumbnail('position')}>
+            <Scan size={18} />
+          </button>
           <button type="button" ref={info} aria-label="File details" title="File details" aria-expanded={details} aria-controls={panelId} onClick={() => setDetails(!details)}><Info size={18} /></button>
           <button type="button" aria-label="Download" disabled={downloading} onClick={download}><Download size={18} /></button>
           {document.fullscreenEnabled && <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>
@@ -207,7 +227,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-label="Close preview" onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
+      <MediaStage onThumbnailAction={editThumbnail} boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
         step={delta => choose(index + delta)} canPrevious={index > 0} canNext={!last || !!hasMore} />
       {multiple && <>
         <button type="button" className="media-prev" aria-label="Previous item" disabled={!index} onClick={() => choose(index - 1)}><ChevronLeft /></button>
@@ -232,18 +252,22 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
         </div>
         <FileDetails file={file} onBoxes={onBoxes} />
       </aside>}
+      {editing?.key === mediaKey && <ThumbnailWorkflow fileId={file.id} action={editing.action} frame={editing.frame}
+        close={closeEditor} report={report} />}
       {toast}
     </dialog>
   )
 }
 
-function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
+function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onThumbnailAction }: {
+  onThumbnailAction: (action: ThumbnailRequest['action'], frame?: ThumbnailRequest['frame']) => void
   boxes: DetailBox[]
   file: Media; zoom: number; resize: (zoom: number) => void; step: (delta: number) => void
   canNext: boolean; canPrevious: boolean
 }) {
   const video = !!file.mimeType?.startsWith('video/')
-  const thumbnail = thumbnailPath(file)
+  const presentation = useThumbnailPresentation(file)
+  const thumbnail = thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion ?? file.thumbnailVersion })
   const medium = mediumPath(file)
   const [thumb, setThumb] = useState('')
   const [thumbReady, setThumbReady] = useState(false)
@@ -265,7 +289,7 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
   const controllers = useRef(new Set<AbortController>())
   const stopped = useRef(false)
   const paintedRank = useRef(0)
-  const manifest = useMediaManifest(video ? access?.url : undefined)
+  const manifest = useMediaManifest(video ? access?.url : undefined, presentation.thumbnailVersion)
   const manifestSources = manifest as Partial<MediaManifest>
   const initialVideo = useInitialVideoSources(video ? access?.url : undefined, manifest)
 
@@ -447,7 +471,7 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
         {video ? <>
           {(!access || !initialVideo) && thumb && <img className="media-video-poster" data-visible={thumbReady} src={thumb} alt="" referrerPolicy="no-referrer"
             onLoad={() => setThumbReady(true)} onError={() => { setThumb(''); setThumbReady(false) }} />}
-          {access && initialVideo && <SharedVideoPlayer src={access.url} hls={initialVideo.hls} poster={(manifestSources.poster ?? thumb) || undefined}
+          {access && initialVideo && <SharedVideoPlayer onThumbnailAction={onThumbnailAction} src={access.url} hls={initialVideo.hls} poster={(manifestSources.poster ?? thumb) || undefined}
             storyboard={manifestSources.storyboard} title={file.name} resumeKey={`${file.id}:${access.version}`}
             accountId={accountId} driveUrl={access.driveUrl} directUrl={initialVideo.remux ?? access.directUrl} onRefresh={refresh}
             onPrevious={canPrevious ? () => step(-1) : undefined} onNext={canNext ? () => step(1) : undefined} />}

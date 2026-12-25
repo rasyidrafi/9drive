@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
-import { thumbnailVersion, type MediaSource } from '../media/version.js'
+import { thumbnailVersion, type ThumbnailSource } from '../media/version.js'
 
 export const libraryRouter = Router()
 libraryRouter.use(requireAuth)
@@ -43,11 +43,15 @@ const albumFilesSchema = z.object({
   action: z.enum(['add', 'remove']),
 })
 
-function serializeAlbum(album: { id: string; name: string }, count: number, cover: MediaSource | undefined) {
+type AlbumCover = ThumbnailSource & { thumbnailPositionX: number; thumbnailPositionY: number }
+
+function serializeAlbum(album: { id: string; name: string }, count: number, cover: AlbumCover | undefined) {
   return {
     id: album.id, name: album.name, count,
     coverFileId: cover?.id ?? null,
     coverThumbnailVersion: cover ? thumbnailVersion(cover) : null,
+    coverThumbnailPositionX: cover?.thumbnailPositionX ?? null,
+    coverThumbnailPositionY: cover?.thumbnailPositionY ?? null,
   }
 }
 
@@ -57,10 +61,11 @@ function serializeAlbum(album: { id: string; name: string }, count: number, cove
 async function albumCovers(userId: string, albumId?: string) {
   // Rank only keys, not provider identifiers/checksums, for each membership.
   // Count and cover come from the same snapshot, without a second file scan.
-  const covers = await prisma.$queryRaw<(MediaSource & { albumId: string; mediaCount: bigint })[]>(Prisma.sql`
+  const covers = await prisma.$queryRaw<(AlbumCover & { albumId: string; mediaCount: bigint })[]>(Prisma.sql`
     SELECT ranked.albumId, ranked.mediaCount, cover.id, cover.user_id AS userId, cover.provider,
            cover.connected_account_id AS connectedAccountId, cover.provider_file_id AS providerFileId,
-           cover.checksum, cover.size_bytes AS sizeBytes, cover.mime_type AS mimeType
+           cover.checksum, cover.size_bytes AS sizeBytes, cover.mime_type AS mimeType,
+           cover.thumbnailOverrideVersion, cover.thumbnailOverrideSource, cover.thumbnailPositionX, cover.thumbnailPositionY
     FROM (
       SELECT af.album_id AS albumId, f.id,
              COUNT(*) OVER (PARTITION BY af.album_id) AS mediaCount,

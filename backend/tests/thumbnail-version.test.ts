@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { fileDto } from '../src/modules/files/file-dto.js'
 import { profileVersion } from '../src/modules/media/profile.js'
-import { sourceVersion, thumbnailVersion } from '../src/modules/media/version.js'
+import { activeThumbnailOverride, sourceVersion, thumbnailVersion } from '../src/modules/media/version.js'
 
 const file = {
   id: 'photo', userId: 'owner', provider: 'google_drive', connectedAccountId: 'account',
@@ -34,4 +34,29 @@ test('metadata changes preserve the version but owner, source and same-size repl
     { connectedAccountId: 'other-account' }, { providerFileId: 'new-key' },
     { checksum: 'replacement-same-size' }, { checksum: null }, { sizeBytes: 13n }, { mimeType: 'video/mp4' },
   ]) assert.notEqual(thumbnailVersion({ ...file, ...change }), baseline, JSON.stringify(change, (_, value) => typeof value === 'bigint' ? value.toString() : value))
+})
+
+test('manual identity is source-bound, changes only on replacement or restoration, and stays private', () => {
+  const automatic = thumbnailVersion(file)
+  const manual = { ...file, thumbnailPositionX: 0.2, thumbnailPositionY: 0.7,
+    thumbnailOverrideSource: sourceVersion(file), thumbnailOverrideVersion: 'a'.repeat(64) }
+  const version = thumbnailVersion(manual)
+  assert.equal(activeThumbnailOverride(manual), 'a'.repeat(64))
+  assert.notEqual(version, automatic)
+  assert.equal(sourceVersion(manual), sourceVersion(file))
+  assert.equal(thumbnailVersion({ ...manual, thumbnailPositionX: 0.9, thumbnailPositionY: 0.1 }), version)
+  assert.notEqual(thumbnailVersion({ ...manual, thumbnailOverrideVersion: 'b'.repeat(64) }), version)
+  assert.equal(thumbnailVersion({ ...manual, thumbnailOverrideVersion: null }), automatic)
+  assert.equal(thumbnailVersion({ ...manual, thumbnailOverrideSource: 'wrong' }), automatic)
+  const replaced = { ...manual, checksum: 'replacement' }
+  assert.equal(activeThumbnailOverride(replaced), undefined)
+  assert.equal(thumbnailVersion(replaced), thumbnailVersion({ ...replaced, thumbnailOverrideVersion: null }))
+  const dto = fileDto(manual)
+  assert.equal(dto.thumbnailVersion, version)
+  assert.equal(dto.thumbnailPositionX, 0.2)
+  assert.equal(dto.thumbnailPositionY, 0.7)
+  assert.ok(!('thumbnailOverrideSource' in dto))
+  assert.ok(!('thumbnailOverrideVersion' in dto))
+  assert.equal(fileDto(file).thumbnailPositionX, 0.5)
+  assert.equal(fileDto(file).thumbnailPositionY, 0.5)
 })

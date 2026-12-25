@@ -18,6 +18,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { Readable } from 'node:stream'
 import { ZipArchive } from 'archiver'
 import { createAuditLog } from '../../utils/audit.js'
+import { thumbnailSettingsRouter } from './thumbnail-settings.routes.js'
 
 
 
@@ -30,6 +31,7 @@ fileRouter.get('/preview/:token', async (req, res) => {
 })
 
 fileRouter.get('/preview/:token/*asset', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store')
   const file = await resolvePreview(req.params.token)
   return deliverMedia(file, req.params.asset, res)
 })
@@ -43,6 +45,7 @@ fileRouter.use('/:id/thumbnail', (_req, res, next) => {
 })
 
 fileRouter.use(requireAuth)
+fileRouter.use(thumbnailSettingsRouter)
 
 fileRouter.get('/:id/medium', async (req: AuthRequest, res) => {
   res.set('Cache-Control', 'private, no-store').vary('Authorization')
