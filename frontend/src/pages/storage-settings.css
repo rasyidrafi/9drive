@@ -223,8 +223,7 @@
 
 /* Processing policies use compact controls aligned with the end of each row. */
 .storage-page :is(.processing-view > h3, #settings-compression-title) { font-size: 18px; font-weight: 600; }
-.processing-view > .storage-meta { margin-top: -10px; }
-.processing-extension { margin-top: 16px; }
+.processing-extension { margin-top: 14px; }
 .policy-rows { min-width: 0; }
 .policy-row {
   display: grid;
@@ -237,14 +236,16 @@
 }
 .policy-row > svg { color: var(--accent); }
 .policy-row .storage-meta, .policy-mode .storage-meta { font-size: 12px; font-weight: 400; margin-top: 3px; }
-.policy-limit { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
-.policy-limit input { width: 7ch; min-width: 76px; height: 34px; text-align: right; color: var(--ink); padding-inline: 8px; }
-.policy-mode { display: grid; justify-items: start; gap: 7px; font-weight: 600; padding-block: 16px 6px; }
+.policy-limit { display: flex; align-items: center; gap: 6px; height: 34px; padding-right: 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); font-size: 13px; color: var(--dim); }
+.policy-limit:focus-within { border-color: var(--focus); }
+.policy-limit input { width: 7ch; min-width: 64px; height: 30px; border: 0; background: transparent; text-align: right; color: var(--ink); padding-inline: 6px 0; }
+.policy-mode { font-weight: 500; }
 .policy-mode select, .settings-compression .settings-compression-filter select {
   border: 1px solid var(--edge); background-color: var(--surface); border-radius: 8px;
   min-height: 34px; max-width: 100%; font-size: 13px; font-weight: 400; padding: 5px 10px;
 }
 .settings-media .settings-media-section.storage-row { display: flex; }
+.settings-media details > .settings-media-facts, .settings-compression details > .settings-compression-facts { margin-top: 12px; }
 .settings-content input.policy-switch {
   appearance: none;
   width: 38px;
@@ -254,6 +255,9 @@
   border-radius: 99px;
   background: var(--edge);
   cursor: pointer;
+}
+@media (max-width: 500px) {
+  .policy-mode select { grid-column: 2 / -1; justify-self: start; }
 }
 .settings-content input.policy-switch::before { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; background: white; }
 .settings-content input.policy-switch:checked { background: var(--primary); }

@@ -17,6 +17,21 @@ export const processingTabLabels: Record<ProcessingTab, string> = {
   index: 'Index & people',
 }
 
+export const compressionTabs = ['settings', 'review', 'history'] as const
+export type CompressionTab = (typeof compressionTabs)[number]
+export const compressionTabLabels: Record<CompressionTab, string> = {
+  settings: 'Settings', review: 'Review', history: 'History',
+}
+
+export function compressionHash(tab: CompressionTab) {
+  return tab === 'settings' ? '#compression' : `#compression-${tab}`
+}
+
+export function compressionTabForHash(rawHash: string): CompressionTab {
+  const hash = rawHash.replace(/^#/, '').trim()
+  return compressionTabs.find(tab => hash === `compression-${tab}` || hash === `compression/${tab}`) ?? 'settings'
+}
+
 export const adminSectionIds = [
   'google-oauth',
   'processing',
@@ -87,6 +102,7 @@ export function parseSettingsHash(rawHash: string): SettingsLocation | null {
   const hash = rawHash.replace(/^#/, '').trim()
   if (!hash) return null
   if (legacyHashes[hash]) return { ...legacyHashes[hash] }
+  if (compressionTabs.some(tab => hash === `compression-${tab}` || hash === `compression/${tab}`)) return location('compression')
   if (personalSections.has(hash as SettingsSectionId)) return location(hash as SettingsSectionId)
   if (hash === 'processing') return location('processing', 'thumbnails')
   for (const tab of processingTabs) {
@@ -127,7 +143,7 @@ export function processingTabsFor(aiAvailable: boolean): readonly ProcessingTab[
 }
 
 export function adminFiltersFor(aiAvailable: boolean): readonly AdminFilter[] {
-  return aiAvailable ? adminFilters : adminFilters.filter((filter) => filter !== 'ai')
+  return adminFilters.filter((filter) => filter !== 'all' && (aiAvailable || filter !== 'ai'))
 }
 
 export function isAdminHash(rawHash: string): boolean {

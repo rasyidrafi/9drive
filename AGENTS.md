@@ -104,6 +104,16 @@ Database rules:
 
 Read `DESIGN.md` before UI changes. It defines the Folio design system, component contracts and gallery privacy rules.
 
+**UI rules for every page, including Settings and job details:**
+
+- Preserve feature parity in mockups and implementation. Before redesigning, inventory existing settings, actions, data, permissions, safeguards and states by page. Map each to a reachable destination and verify the paths before sign-off. A simplified mockup is not permission to remove functionality. No invented controls or silent changes to defaults, scope or behavior.
+- Reduce what is visible at once, not what users can do. Use tabs, expandable details, action menus and dialogs. Preserve bulk actions, filters, pagination, progress, recovery, confirmation and deep links. Keep unique capabilities in the shared layout; build only the unique part when existing components cannot cover it. Do not force different operations into an identical control (e.g. batch retry versus per-job retry).
+- Reuse first. Search shared controls and similar screens before writing UI. Reuse or extend an existing component if it can serve the same purpose. Create a new component only when no suitable one exists. Extract repeated patterns into one shared component rather than copying markup or styles.
+- Keep equivalent controls consistent across pages and tabs: same row layout, alignment, spacing, sizing, labels and interaction. Use switches for on/off settings and checkboxes for selection or explicit consent. Use the same shared illustrated empty state for equivalent empty lists; never substitute plain “No items” text on one tab.
+- Keep each view focused on one task. Separate settings, review and history. Show advanced options and diagnostic metadata on demand. Keep important warnings, errors and consent visible.
+- Workers and Jobs: use separate Thumbnails, Compression and AI tabs when available, never a combined All tab. Reuse one list and detail layout across job types. Show the file, task, status and applicable action first; put IDs, attempts, timestamps and technical logs in expandable details.
+- Before calling UI work complete, compare populated and empty states across related tabs at desktop and mobile widths against the approved mockup. Report any visual checks not performed. Passing builds and HTTP responses alone do not verify the design.
+
 Stack:
 - React 19
 - Vite 8

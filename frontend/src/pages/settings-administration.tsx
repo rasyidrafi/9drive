@@ -1,7 +1,7 @@
 import { useToast } from '@/components/ui/toast'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { Link, useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './settings-media'
 import { CompressionJobsAdmin, CompressionWorkersAdmin } from './settings-compression'
 import { adminFiltersFor, adminFilterLabels, parseSettingsHash, processingHash, processingTabLabels, processingTabsFor, filteredHash, type AdminFilter, type ProcessingTab } from '@/pages/settings-navigation'
@@ -11,8 +11,8 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiBlob, apiFetch, formatDate } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
-import { cn } from '@/lib/utils'
 import { AdminExtension, adminSection } from '@admin-extension'
+import { SettingsDetailHeader, SettingsRefreshScope, SettingsTabs } from '@/pages/settings-detail'
 import { errorMessage, StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import {
   createSystemHealthLoader, errorRateLabel, formatHealthCount, formatUptime,
@@ -404,10 +404,8 @@ export function adminSectionId(hash: string) {
 }
 
 function FilterTabs({ section, value, available }: { section: 'workers' | 'jobs'; value: AdminFilter; available: readonly AdminFilter[] }) {
-  return <nav aria-label={section === 'workers' ? 'Filter workers' : 'Filter jobs'} className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
-    {available.map((filter) => <Link key={filter} to={filteredHash(section, filter)} aria-current={value === filter ? 'page' : undefined}
-      className={cn('-mb-px border-b-2 px-2 py-2 hover:text-ink', value === filter ? 'border-accent text-accent' : 'border-transparent text-dim')}>{adminFilterLabels[filter]}</Link>)}
-  </nav>
+  return <SettingsTabs label={section === 'workers' ? 'Worker types' : 'Job types'} value={value}
+    items={available.map(id => ({ id, label: adminFilterLabels[id] }))} href={filter => filteredHash(section, filter)} />
 }
 
 export function SettingsAdministration({ active, onGoogleAvailability }: {
@@ -421,47 +419,40 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
   const aiAvailable = Boolean(adminSection)
   const processingTabs = processingTabsFor(aiAvailable)
   const filters = adminFiltersFor(aiAvailable)
-  const effectiveFilter: AdminFilter = filters.includes(filter) ? filter : 'all'
+  // Old unfiltered hashes remain valid, but resolve to one concrete type.
+  const effectiveFilter: AdminFilter = filters.includes(filter) ? filter : 'thumbnails'
   const extensionOpen = aiAvailable && (active === 'processing' || active === 'workers' || active === 'jobs')
   const [visitedAi, setVisitedAi] = useState(false)
   useEffect(() => { if (extensionOpen) setVisitedAi(true) }, [extensionOpen])
   const extensionPanel = !aiAvailable ? null
     : active === 'processing' && tab === 'ai' ? 'processing-ai'
     : active === 'processing' && tab === 'index' ? 'processing-index'
-    : active === 'workers' && (effectiveFilter === 'all' || effectiveFilter === 'ai') ? 'workers-ai'
-    : active === 'jobs' && (effectiveFilter === 'all' || effectiveFilter === 'ai') ? 'jobs-ai'
+    : active === 'workers' && effectiveFilter === 'ai' ? 'workers-ai'
+    : active === 'jobs' && effectiveFilter === 'ai' ? 'jobs-ai'
     : null
-  return <>
+  const refreshScope = active === 'processing' ? `processing-${tab}` : (active === 'workers' || active === 'jobs') ? `${active}-${effectiveFilter}` : 'inactive'
+  return <SettingsRefreshScope scope={refreshScope}>
     <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
     {active === 'processing' && <section className="storage-stack processing-view">
-      <h3 className="font-semibold">Processing</h3>
-      <p className="storage-meta">Choose what runs automatically on new files.</p>
-      <nav aria-label="Processing" className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
-        {processingTabs.map((id) => <Link key={id} to={processingHash(id)} aria-current={tab === id ? 'page' : undefined}
-          className={cn('-mb-px border-b-2 px-2 py-2 hover:text-ink', tab === id ? 'border-accent text-accent' : 'border-transparent text-dim')}>{processingTabLabels[id]}</Link>)}
-      </nav>
+      <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />
+      <SettingsTabs label="Processing" value={tab} items={processingTabs.map(id => ({ id, label: processingTabLabels[id] }))} href={id => processingHash(id)} />
       <div hidden={tab !== 'thumbnails'}><MediaProcessing /></div>
-
     </section>}
     {active === 'workers' && <section className="storage-stack processing-view">
-      <h3 className="font-semibold">Workers</h3>
-      <p className="storage-meta">Manage where processing runs.</p>
+      <SettingsDetailHeader title="Workers" description="Manage where processing runs." />
       <FilterTabs section="workers" value={effectiveFilter} available={filters} />
-      <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'thumbnails'}><MediaWorkers /></div>
-      <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'compression'}><CompressionWorkersAdmin /></div>
-
+      <div hidden={effectiveFilter !== 'thumbnails'}><MediaWorkers /></div>
+      <div hidden={effectiveFilter !== 'compression'}><CompressionWorkersAdmin /></div>
     </section>}
     {active === 'jobs' && <section className="storage-stack processing-view">
-      <h3 className="font-semibold">Jobs</h3>
-      <p className="storage-meta">Track progress and retry failed tasks.</p>
+      <SettingsDetailHeader title="Jobs" description="Track progress and retry failed tasks." />
       <FilterTabs section="jobs" value={effectiveFilter} available={filters} />
-      <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'thumbnails'}><MediaJobs /></div>
-      <div hidden={effectiveFilter !== 'all' && effectiveFilter !== 'compression'}><CompressionJobsAdmin /></div>
-
+      <div hidden={effectiveFilter !== 'thumbnails'}><MediaJobs /></div>
+      <div hidden={effectiveFilter !== 'compression'}><CompressionJobsAdmin /></div>
     </section>}
     {visitedAi && <div className="processing-extension" hidden={!extensionOpen || !extensionPanel}><AdminExtension panel={extensionPanel} /></div>}
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
     <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>
     <div hidden={active !== 'database'}><DatabaseSettings /></div>
-  </>
+  </SettingsRefreshScope>
 }

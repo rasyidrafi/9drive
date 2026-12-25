@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Film, HardDrive, Image as ImageIcon, Minimize2, AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { Film, HardDrive, Image as ImageIcon, Minimize2, Replace, AlertTriangle, ArrowRight, Check, Copy, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import { CompactEmptyState } from '@/components/ui/empty-state'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { StorageNotice, errorMessage, type Feedback } from '@/pages/storage-settings-ui'
-import { Link } from 'react-router-dom'
-import { filteredHash } from '@/pages/settings-navigation'
+import { Link, useLocation } from 'react-router-dom'
+import { compressionHash, compressionTabForHash, compressionTabLabels, compressionTabs, filteredHash } from '@/pages/settings-navigation'
+import { SettingsDetailHeader, SettingsFileThumbnail, SettingsJobRow, SettingsRefresh, SettingsTabs } from '@/pages/settings-detail'
 import { CompressionReview } from './compression-review'
 import './compression.css'
 
@@ -242,6 +244,7 @@ const blankWorkerDraft = (): CompressionWorkerDraft => ({ name: '', tasks: [] })
 
 /** Owner compression policy, worker administration and paginated jobs/review queue. */
 export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) {
+  const tab = compressionTabForHash(useLocation().hash)
   const [data, setData] = useState<CompressionOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -265,6 +268,8 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
   const moreRequestRef = useRef<AbortController | null>(null)
   const sequenceRef = useRef(0)
   const selectAllRef = useRef<HTMLInputElement>(null)
+  const queryStatus: CompressionJobStatus | '' = tab === 'review' ? 'review' : statusFilter
+  const lastQueryRef = useRef(queryStatus)
 
   const reload = useCallback(() => {
     setLoading(true)
@@ -301,9 +306,13 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
   }, [])
 
   useEffect(() => {
-    void loadFirst(statusFilter)
+    if (lastQueryRef.current !== queryStatus) {
+      lastQueryRef.current = queryStatus
+      setData(previous => previous ? { ...previous, jobs: [], nextCursor: null } : previous)
+    }
+    void loadFirst(queryStatus)
     return () => { requestRef.current?.abort() }
-  }, [statusFilter, reloadKey, loadFirst])
+  }, [queryStatus, reloadKey, loadFirst])
 
   useEffect(() => () => {
     requestRef.current?.abort()
@@ -336,7 +345,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
     setMoreError('')
     setLoadingMore(true)
     try {
-      const result = await apiFetch<CompressionOverview>(compressionListPath({ cursor, status: statusFilter }), {
+      const result = await apiFetch<CompressionOverview>(compressionListPath({ cursor, status: queryStatus }), {
         signal: controller.signal,
         cache: 'no-store',
       })
@@ -469,15 +478,9 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
   }, [reload])
 
   return <div className="storage-stack settings-compression">
-    <div className="storage-row">
-      <div className="settings-compression-heading">
-        <h3 id="settings-compression-title">Compression</h3>
-        <p className="storage-meta">Save space on your uploads.</p>
-      </div>
-      <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore || Boolean(bulkAction)} aria-busy={loading}>
-        <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
-      </Button>
-    </div>
+    <SettingsDetailHeader id="settings-compression-title" title="Compression" description="Save space on your uploads."
+      actions={<SettingsRefresh scope="compression" onClick={reload} disabled={loading || loadingMore || Boolean(bulkAction)} busy={loading} />} />
+    <SettingsTabs label="Compression" value={tab} items={compressionTabs.map(id => ({ id, label: compressionTabLabels[id] }))} href={compressionHash} />
 
     {error && <div className="storage-row">
       <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
@@ -496,8 +499,8 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
     </LoadingRegion>}
 
     {data && <div className="storage-stack" aria-busy={loading}>
-      <form className="settings-compression-section storage-stack" onSubmit={savePolicy} aria-labelledby="compression-policy-title">
-        <h4 id="compression-policy-title" className="font-semibold">New uploads</h4>
+      {tab === 'settings' && <form className="settings-compression-section storage-stack" onSubmit={savePolicy} aria-labelledby="compression-policy-title">
+        <h4 id="compression-policy-title" className="sr-only">New uploads</h4>
         {draft && <fieldset className="policy-rows" disabled={savingPolicy || readBlocked}>
           <label className="policy-row">
             <Minimize2 aria-hidden="true" size={18} />
@@ -521,15 +524,15 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
               MiB
             </span>
           </label>
-          <label className="policy-mode">After compression
+          <label className="policy-row policy-mode"><Replace aria-hidden="true" size={18} />
+            <span>After compression<span className="storage-meta block">{draft.mode === 'review'
+              ? 'Review within seven days. Originals stay until you approve.'
+              : 'Verified outputs replace originals automatically.'}</span></span>
             <select value={draft.mode}
               onChange={(event) => { setPolicyFeedback(null); setDraft({ ...draft, mode: event.target.value as CompressionMode }) }}>
               <option value="review">Review before replacing</option>
               <option value="replace">Replace automatically</option>
             </select>
-            <span className="storage-meta">{draft.mode === 'review'
-              ? 'Review within seven days. Originals stay until you approve.'
-              : 'Verified outputs replace originals automatically.'}</span>
           </label>
           {draft.mode === 'replace' && <div className="settings-compression-warning" role="note">
             <AlertTriangle size={17} aria-hidden="true" />
@@ -542,82 +545,64 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
           <Button type="button" variant="outline" disabled={savingPolicy || readBlocked} onClick={resetPolicy}>Reset changes</Button>
           <Button type="submit" disabled={savingPolicy || readBlocked}>{savingPolicy ? 'Saving…' : 'Save policy'}</Button>
         </div>}
-      </form>
+      </form>}
 
-      <section className="settings-compression-section storage-stack" aria-labelledby="compression-jobs-title">
-        <div className="policy-row">
-          <HardDrive aria-hidden="true" size={18} /><span>{formatBytes(data.savedBytes)} saved<span className="storage-meta block">From completed replacements</span></span>
-        </div>
-        <div className="storage-row">
-          <h4 id="compression-jobs-title" className="font-semibold">History</h4>
-        <div className="settings-compression-toolbar">
-          <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
-            <select value={statusFilter} disabled={Boolean(bulkAction)} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
-              <option value="">All statuses</option>
-              {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabels[status]}</option>)}
-            </select>
-          </label>
-        </div>
-        </div>
-        {visibleReviewIds.length > 0 && <p className="storage-meta" role="status">{visibleReviewIds.length.toLocaleString()} waiting for review on this page. Unapproved copies expire after seven days.</p>}
-        <StorageNotice feedback={jobFeedback} />
-        {data.jobs.some((job) => job.status === 'review') && <div className="settings-compression-bulk" role="group" aria-label="Bulk review actions">
-          <label className="storage-check">
-            <input ref={selectAllRef} type="checkbox" checked={allReviewSelected} onChange={toggleAllReview} disabled={Boolean(bulkAction)} />
-            Select all review jobs
-          </label>
-          <span className="storage-meta">{selection.size} selected</span>
-          <div className="storage-actions">
-            <Button type="button" size="sm" variant="outline" disabled={!selection.size || Boolean(bulkAction) || readBlocked} onClick={() => void runBulk('discard')}>
-              {bulkAction === 'discard' ? 'Keeping originals…' : 'Keep original selected'}
-            </Button>
-            <Button type="button" size="sm" disabled={!selection.size || Boolean(bulkAction) || readBlocked} onClick={() => { setJobFeedback(null); setBulkConfirm(true) }}>
-              {bulkAction === 'replace' ? 'Replacing…' : 'Replace selected'}
-            </Button>
+      {tab !== 'settings' && <section className="storage-stack" aria-labelledby="compression-jobs-title">
+        {tab === 'history' && <>
+          <div className="policy-row"><HardDrive aria-hidden="true" size={18} /><span>Space saved<span className="storage-meta block">From completed replacements</span></span><span>{formatBytes(data.savedBytes)}</span></div>
+          <div className="storage-row">
+            <h4 id="compression-jobs-title" className="font-semibold">History</h4>
+            <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
+              <select value={statusFilter} disabled={Boolean(bulkAction)} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
+                <option value="">All statuses</option>
+                {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabels[status]}</option>)}
+              </select>
+            </label>
           </div>
+        </>}
+        {tab === 'review' && <h4 id="compression-jobs-title" className="sr-only">Review compressed copies</h4>}
+        <StorageNotice feedback={jobFeedback} />
+        {tab === 'review' && visibleReviewIds.length > 0 && <div className="settings-review-head" role="group" aria-label="Bulk review actions">
+          <label><input ref={selectAllRef} type="checkbox" checked={allReviewSelected} onChange={toggleAllReview} disabled={Boolean(bulkAction)} />Select all review jobs</label>
+          {selection.size ? <div className="storage-actions"><span>{selection.size} selected</span>
+            <Button type="button" size="sm" variant="outline" disabled={Boolean(bulkAction) || readBlocked} onClick={() => void runBulk('discard')}>{bulkAction === 'discard' ? 'Keeping originals…' : 'Keep original selected'}</Button>
+            <Button type="button" size="sm" disabled={Boolean(bulkAction) || readBlocked} onClick={() => { setJobFeedback(null); setBulkConfirm(true) }}>{bulkAction === 'replace' ? 'Replacing…' : 'Replace selected'}</Button>
+          </div> : <span>{visibleReviewIds.length.toLocaleString()} awaiting review on this page</span>}
         </div>}
-        {loading && data.jobs.length === 0
-          ? <LoadingRegion label="Loading compression jobs…" className="storage-stack">
-            <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
-          </LoadingRegion>
-          : data.jobs.length === 0
-            ? <p className="storage-meta">{statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}</p>
-            : <ul className="settings-compression-jobs" aria-label="Compression jobs">
-              {data.jobs.map((job) => {
-                const review = job.status === 'review'
-                const savings = compressionSavings(job.originalBytes, job.outputBytes)
-                const savingsText = !savings ? '—' : savings.bytes > 0n ? `${formatBytes(savings.bytes)} (${savings.percent})` : `No savings (${savings.percent})`
-                const label = job.name || 'Untitled file'
-                return <li key={job.id} className="settings-compression-job" data-status={job.status} data-file-id={job.fileId}>
-                  <div className="settings-compression-job-head">
-                    {review && <input type="checkbox" aria-label={`Select ${label}`} checked={selection.has(job.id)} disabled={Boolean(bulkAction)} onChange={(event) => toggleReviewJob(job.id, event.target.checked)} />}
-                    <span className="settings-compression-job-file">{label}</span>
-                    <span className="settings-compression-badge">{compressionTaskLabel(job.task)}</span>
-                    <span className="settings-compression-badge" data-status={job.status}>{compressionStatusLabel(job.status)}</span>
-                  </div>
-                  <dl className="settings-compression-job-meta">
-                    <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime ? ` → ${job.outputMime}` : ''}</dd></div>
-                    <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div>
-                    <div><dt>Output</dt><dd>{job.outputBytes ? formatBytes(job.outputBytes) : '—'}</dd></div>
-                    <div><dt>Savings</dt><dd>{savingsText}</dd></div>
-                    <div><dt>Created</dt><dd><TimeText value={job.createdAt} fallback="—" /></dd></div>
-                    <div><dt>Expires</dt><dd><TimeText value={job.expiresAt} fallback="—" /></dd></div>
-                  </dl>
-                  {job.errorCode && <p className="settings-compression-job-error">Error <code className="settings-compression-code">{job.errorCode}</code></p>}
-                  {(review || job.status === 'failed') && <div className="storage-actions settings-compression-job-actions">
-                    {review && <Button type="button" size="sm" variant="outline" aria-label={`Review ${label}`} disabled={readBlocked || Boolean(bulkAction)} onClick={() => setReviewJob(job)}>Review</Button>}
-                    {job.status === 'failed' && <Button type="button" size="sm" variant="outline" aria-label={`Retry ${label}`} disabled={readBlocked || Boolean(retryingJob) || Boolean(bulkAction)} onClick={() => void retryJob(job)}>{retryingJob === job.id ? 'Retrying…' : 'Retry'}</Button>}
-                  </div>}
-                </li>
-              })}
-            </ul>}
+        {loading && data.jobs.length === 0 ? <LoadingRegion label="Loading compression jobs…" className="storage-stack"><Lines width="72%" /><Lines width="58%" /><Lines width="64%" /></LoadingRegion>
+          : data.jobs.length === 0 ? (error ? null : <CompactEmptyState illustration="jobs" title={tab === 'review' ? 'Nothing to review' : statusFilter ? 'No matching jobs' : 'No compression jobs yet'} description={tab === 'review' ? 'Compressed copies awaiting approval appear here for seven days.' : statusFilter ? 'Try another status or refresh.' : 'Compression jobs will appear here.'} />)
+          : tab === 'review' ? <div aria-label="Copies awaiting review">
+            {data.jobs.filter(job => job.status === 'review').map(job => {
+              const label = job.name || 'Untitled file'
+              const savings = compressionSavings(job.originalBytes, job.outputBytes)
+              return <div className="settings-review-row" key={job.id} data-selected={selection.has(job.id)}>
+                <input type="checkbox" aria-label={`Select ${label}`} checked={selection.has(job.id)} disabled={Boolean(bulkAction)} onChange={event => toggleReviewJob(job.id, event.target.checked)} />
+                <button type="button" className="settings-review-file" disabled={readBlocked || Boolean(bulkAction)} onClick={() => setReviewJob(job)}><SettingsFileThumbnail fileId={job.fileId} /><span>{label}<small>Expires <TimeText value={job.expiresAt} fallback="—" /></small></span></button>
+                <span className="settings-review-sizes">{formatBytes(job.originalBytes)} → {job.outputBytes ? formatBytes(job.outputBytes) : '—'}<small>{savings && savings.bytes > 0n ? `Save ${formatBytes(savings.bytes)} (${savings.percent})` : 'No savings recorded'}</small></span>
+                <Button type="button" size="sm" variant="outline" aria-label={`Review ${label}`} disabled={readBlocked || Boolean(bulkAction)} onClick={() => setReviewJob(job)}>Review</Button>
+              </div>
+            })}
+          </div> : <ul aria-label="Compression jobs">
+            {data.jobs.map(job => {
+              const savings = compressionSavings(job.originalBytes, job.outputBytes)
+              const savingsText = !savings ? '—' : savings.bytes > 0n ? `${formatBytes(savings.bytes)} (${savings.percent})` : `No savings (${savings.percent})`
+              const label = job.name || 'Untitled file'
+              return <SettingsJobRow key={job.id} fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={compressionStatusLabel(job.status)} tone={job.status}>
+                <dl className="settings-compression-job-meta">
+                  <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime ? ` → ${job.outputMime}` : ''}</dd></div>
+                  <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div><div><dt>Output</dt><dd>{job.outputBytes ? formatBytes(job.outputBytes) : '—'}</dd></div>
+                  <div><dt>Savings</dt><dd>{savingsText}</dd></div><div><dt>Created</dt><dd><TimeText value={job.createdAt} fallback="—" /></dd></div><div><dt>Expires</dt><dd><TimeText value={job.expiresAt} fallback="—" /></dd></div>
+                </dl>
+                {job.errorCode && <p className="settings-compression-job-error">Error <code className="settings-compression-code">{job.errorCode}</code></p>}
+                {job.status === 'review' && <Button type="button" size="sm" variant="outline" aria-label={`Review ${label}`} disabled={readBlocked || Boolean(bulkAction)} onClick={() => setReviewJob(job)}>Review</Button>}
+                {job.status === 'failed' && <div><Button type="button" size="sm" variant="outline" aria-label={`Retry ${label}`} disabled={readBlocked || Boolean(retryingJob) || Boolean(bulkAction)} onClick={() => void retryJob(job)}>{retryingJob === job.id ? 'Retrying…' : 'Retry'}</Button></div>}
+              </SettingsJobRow>
+            })}
+          </ul>}
+        {tab === 'review' && visibleReviewIds.length > 0 && <p className="storage-meta">Unapproved copies expire after seven days. Originals stay unchanged.</p>}
         {moreError && <StorageNotice feedback={{ text: moreError, error: true }} />}
-        {data.nextCursor && <div className="storage-actions settings-compression-pagination">
-          <Button type="button" variant="outline" disabled={loading || loadingMore || Boolean(bulkAction)} onClick={() => void loadMore()}>
-            {loadingMore ? 'Loading more…' : 'Load more'}
-          </Button>
-        </div>}
-      </section>
+        {data.nextCursor && <div className="storage-actions settings-compression-pagination"><Button type="button" variant="outline" disabled={loading || loadingMore || Boolean(bulkAction)} onClick={() => void loadMore()}>{loadingMore ? 'Loading more…' : 'Load more'}</Button></div>}
+      </section>}
       {isAdmin && <div className="flex gap-5 flex-wrap"><Link className="settings-link" to={filteredHash('workers', 'compression')}>Manage workers <ArrowRight size={15} /></Link><Link className="settings-link" to={filteredHash('jobs', 'compression')}>View jobs <ArrowRight size={15} /></Link></div>}
     </div>}
 
@@ -807,21 +792,48 @@ export function CompressionWorkersAdmin() {
     }
   }
 
+  function workerList(list: CompressionWorker[], label: string) {
+    return <ul className="settings-compression-workers" aria-label={label}>
+      {list.map((worker) => {
+        const actions = compressionWorkerActions(worker)
+        const builtin = worker.id === BUILTIN_COMPRESSION_WORKER_ID
+        const online = worker.online && !worker.paused
+        return <li key={worker.id} className="settings-compression-worker">
+          <div className="storage-row">
+            <div className="settings-compression-worker-main">
+              <div className="settings-compression-worker-name">
+                <p className="font-semibold">{worker.name}</p>
+                {builtin && worker.name.trim().toLowerCase() !== 'built-in' && <span className="settings-compression-badge">Built-in</span>}
+                <span className="settings-compression-status" data-online={online}>
+                  <span className="settings-compression-dot" data-online={online} aria-hidden="true" />
+                  {worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}
+                </span>
+              </div>
+              <p className="storage-meta">{formatCompressionTasks(worker.tasks)}</p>
+            </div>
+            {actions.length > 0 && <div className="storage-actions">
+              {actions.map((action) => <Button key={action} type="button" size="sm"
+                variant={action === 'revoke' ? 'danger' : 'outline'}
+                aria-label={`${compressionWorkerActionLabels[action]} ${worker.name}`}
+                disabled={readBlocked || Boolean(changingWorker)}
+                onClick={() => {
+                  if (action === 'revoke') {
+                    setWorkerFeedback(null)
+                    setRevokeError('')
+                    setRevokeTarget(worker)
+                  } else {
+                    void changeWorker(worker, action)
+                  }
+                }}>{changingWorker === worker.id ? 'Updating…' : compressionWorkerActionLabels[action]}</Button>)}
+            </div>}
+          </div>
+        </li>
+      })}
+    </ul>
+  }
+
   return <div className="storage-stack settings-compression">
-    <div className="storage-row">
-      <div className="settings-compression-heading">
-        <h3 className="font-semibold">Compression workers</h3>
-        <p className="storage-meta">Workers for your account.</p>
-      </div>
-      <div className="storage-actions">
-        <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading} aria-busy={loading}>
-          <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
-        </Button>
-        <Button type="button" size="sm" disabled={readBlocked || Boolean(changingWorker)} onClick={openRegister}>
-          <Plus size={16} aria-hidden="true" />Register worker
-        </Button>
-      </div>
-    </div>
+    <SettingsRefresh scope="workers-compression" onClick={reload} disabled={loading} busy={loading} />
     {error && <div className="storage-row">
       <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
       <Button type="button" variant="outline" size="sm" onClick={reload} disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</Button>
@@ -830,54 +842,29 @@ export function CompressionWorkersAdmin() {
       <Lines width="72%" /><Lines width="58%" />
     </LoadingRegion>}
     {data && <div className="storage-stack" aria-busy={loading}>
-      <dl className="settings-compression-facts" aria-label="Compression route availability">
-        {compressionTasks.map((task) => <div key={task}>
-          <dt>{compressionTaskLabels[task]}</dt>
-          <dd>{compressionAvailabilityLabel(data.workers, task)}</dd>
-        </div>)}
-      </dl>
-      <p className="storage-meta">When no matching worker is online, jobs wait without consuming an attempt. Built-in video support may be disabled until configured.</p>
       <StorageNotice feedback={workerFeedback} />
-      {data.workers.length === 0
-        ? <p className="storage-meta">No compression workers available</p>
-        : <ul className="settings-compression-workers" aria-label="Compression workers">
-          {data.workers.map((worker) => {
-            const actions = compressionWorkerActions(worker)
-            const builtin = worker.id === BUILTIN_COMPRESSION_WORKER_ID
-            const online = worker.online && !worker.paused
-            return <li key={worker.id} className="settings-compression-worker">
-              <div className="storage-row">
-                <div className="settings-compression-worker-main">
-                  <div className="settings-compression-worker-name">
-                    <p className="font-semibold">{worker.name}</p>
-                    {builtin && <span className="settings-compression-badge">Built-in</span>}
-                    <span className="settings-compression-status" data-online={online}>
-                      <span className="settings-compression-dot" data-online={online} aria-hidden="true" />
-                      {worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}
-                    </span>
-                  </div>
-                  <p className="storage-meta">{formatCompressionTasks(worker.tasks)}</p>
-                </div>
-                {actions.length > 0 && <div className="storage-actions">
-                  {actions.map((action) => <Button key={action} type="button" size="sm"
-                    variant={action === 'revoke' ? 'danger' : 'outline'}
-                    aria-label={`${compressionWorkerActionLabels[action]} ${worker.name}`}
-                    disabled={readBlocked || Boolean(changingWorker)}
-                    onClick={() => {
-                      if (action === 'revoke') {
-                        setWorkerFeedback(null)
-                        setRevokeError('')
-                        setRevokeTarget(worker)
-                      } else {
-                        void changeWorker(worker, action)
-                      }
-                    }}>{changingWorker === worker.id ? 'Updating…' : compressionWorkerActionLabels[action]}</Button>)}
-                </div>}
-              </div>
-            </li>
-          })}
-        </ul>}
-      {data.workers.some((worker) => worker.id !== BUILTIN_COMPRESSION_WORKER_ID) && <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p>}
+      {data.workers.some(worker => worker.id === BUILTIN_COMPRESSION_WORKER_ID) && <div className="storage-stack">
+        <h4 className="font-semibold">Built-in worker</h4>
+        {workerList(data.workers.filter(worker => worker.id === BUILTIN_COMPRESSION_WORKER_ID), 'Built-in compression worker')}
+      </div>}
+      {compressionTasks.some(task => compressionWorkersForTask(data.workers, task).length === 0) && <p className="storage-meta">No matching worker is online for one or more tasks. Jobs wait without consuming an attempt.</p>}
+      <details><summary className="cursor-pointer text-[13px] font-medium text-accent">Health &amp; availability</summary>
+        <dl className="settings-compression-facts mt-3" aria-label="Compression route availability">
+          {compressionTasks.map(task => <div key={task}><dt>{compressionTaskLabels[task]}</dt><dd>{compressionAvailabilityLabel(data.workers, task)}</dd></div>)}
+        </dl>
+        <p className="storage-meta mt-3">When no matching worker is online, jobs wait without consuming an attempt. Built-in video support may be disabled until configured.</p>
+      </details>
+    </div>}
+    <div className="storage-row"><div><h4 className="font-semibold">External workers</h4><p className="storage-meta">Your account only.</p></div>
+      <Button type="button" size="sm" disabled={readBlocked || Boolean(changingWorker)} onClick={openRegister}>
+        <Plus size={16} aria-hidden="true" />Register worker
+      </Button>
+    </div>
+    {data && <div className="storage-stack">
+      {data.workers.some(worker => worker.id !== BUILTIN_COMPRESSION_WORKER_ID)
+        ? <>{workerList(data.workers.filter(worker => worker.id !== BUILTIN_COMPRESSION_WORKER_ID), 'External compression workers')}
+          <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p></>
+        : <CompactEmptyState illustration="workers" title="No external workers" description="Register a trusted worker to process compression jobs elsewhere." />}
     </div>}
     <p><Link className="settings-link" to={filteredHash('jobs', 'compression')}>View compression jobs <ArrowRight size={15} /></Link></p>
 
@@ -1059,15 +1046,8 @@ export function CompressionJobsAdmin() {
   }
 
   return <div className="storage-stack settings-compression">
-    <div className="storage-row">
-      <div className="settings-compression-heading">
-        <h3 className="font-semibold">Compression jobs</h3>
-        <p className="storage-meta">Your account only. Review replacements in Compression.</p>
-      </div>
-      <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore} aria-busy={loading}>
-        <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
-      </Button>
-    </div>
+    <SettingsRefresh scope="jobs-compression" onClick={reload} disabled={loading || loadingMore} busy={loading} />
+    <p className="storage-meta">Your account only. Review replacements in Compression.</p>
     {error && <div className="storage-row">
       <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
       <Button type="button" variant="outline" size="sm" onClick={reload} disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</Button>
@@ -1075,6 +1055,7 @@ export function CompressionJobsAdmin() {
     {data ? <div className="storage-stack" aria-busy={loading}>
       <p className="storage-meta" role="status">{formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown.</p>
       <div className="settings-compression-toolbar">
+        <h4 className="font-semibold">Recent jobs</h4>
         <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
           <select value={statusFilter} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
             <option value="">All statuses</option>
@@ -1088,18 +1069,13 @@ export function CompressionJobsAdmin() {
           <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
         </LoadingRegion>
         : data.jobs.length === 0
-          ? <p className="storage-meta">{statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}</p>
-          : <ul className="settings-compression-jobs" aria-label="Compression jobs">
+          ? (error ? null : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No matching jobs' : 'No compression jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Compression jobs will appear here.'} />)
+          : <ul aria-label="Compression jobs">
             {data.jobs.map((job) => {
               const savings = compressionSavings(job.originalBytes, job.outputBytes)
               const savingsText = !savings ? '—' : savings.bytes > 0n ? `${formatBytes(savings.bytes)} (${savings.percent})` : `No savings (${savings.percent})`
               const label = job.name || 'Untitled file'
-              return <li key={job.id} className="settings-compression-job" data-status={job.status} data-file-id={job.fileId}>
-                <div className="settings-compression-job-head">
-                  <span className="settings-compression-job-file">{label}</span>
-                  <span className="settings-compression-badge">{compressionTaskLabel(job.task)}</span>
-                  <span className="settings-compression-badge" data-status={job.status}>{compressionStatusLabel(job.status)}</span>
-                </div>
+              return <SettingsJobRow key={job.id} fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={compressionStatusLabel(job.status)} tone={job.status}>
                 <dl className="settings-compression-job-meta">
                   <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime ? ` → ${job.outputMime}` : ''}</dd></div>
                   <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div>
@@ -1112,7 +1088,7 @@ export function CompressionJobsAdmin() {
                 {job.status === 'failed' && <div className="storage-actions settings-compression-job-actions">
                   <Button type="button" size="sm" variant="outline" aria-label={`Retry ${label}`} disabled={readBlocked || Boolean(retryingJob)} onClick={() => void retryJob(job)}>{retryingJob === job.id ? 'Retrying…' : 'Retry'}</Button>
                 </div>}
-              </li>
+              </SettingsJobRow>
             })}
           </ul>}
       {moreError && <StorageNotice feedback={{ text: moreError, error: true }} />}

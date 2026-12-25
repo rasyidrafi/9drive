@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict'
+import { after, afterEach, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { JSDOM } from 'jsdom'
+import { createServer } from 'vite'
+
+let dom, vite, createElement, act, createRoot, MemoryRouter, AdminExtension, SettingsAdministration
+let root, container, calls, builtins, policy
+const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
+const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
+
+before(async () => {
+  process.env.NODE_ENV = 'development'
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
+    localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true })
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+  dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} }
+  ;({ createElement, act } = await import('react'))
+  ;({ createRoot } = await import('react-dom/client'))
+  ;({ MemoryRouter } = await import('react-router-dom'))
+  vite = await createServer({ configFile: false, envFile: false, resolve: { alias: [{ find: '@admin-extension', replacement: fileURLToPath(new URL('../../src/modules/ai/settings-machine-learning.tsx', import.meta.url)) }, { find: '@', replacement: fileURLToPath(new URL('../../src', import.meta.url)) }] },
+    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
+  ;({ AdminExtension } = await vite.ssrLoadModule('/src/modules/ai/settings-machine-learning.tsx'))
+  ;({ SettingsAdministration } = await vite.ssrLoadModule('/src/pages/settings-administration.tsx'))
+})
+afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
+after(async () => { await vite?.close(); dom?.window.close() })
+
+async function render(panel, jobs = [], options = {}) {
+  calls = []
+  const local = tasks.map((task, i) => ({ task, modelName: modelNames[i], modelId: `model/${i}`, modelRevision: 'v1', enabled: true, online: true, workerId: `worker-${i}` }))
+  builtins = { local, cloud: null, cloudModels: [
+    { provider: 'google', modelId: 'one', modelName: 'Cloud one', fields: [] },
+    { provider: 'cloudflare', modelId: 'two', modelName: 'Cloud two', fields: ['accountId'] },
+    { provider: 'custom', modelId: 'custom', modelName: 'Custom endpoint', fields: ['baseUrl', 'modelId', 'modelName'] },
+  ] }
+  policy = { consent: true, faceConsent: false, tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
+    modelId: i === 1 ? worker.modelId : '', modelRevision: i === 1 ? 'v1' : '' })) }
+  options.preparePolicy?.(policy)
+  globalThis.fetch = async (input, request = {}) => {
+    const url = new URL(String(input), 'https://9drive.test')
+    const path = url.pathname + url.search
+    const body = request.body ? JSON.parse(request.body) : undefined
+    calls.push({ path, method: request.method || 'GET', body })
+    if (url.pathname.endsWith('/system/ai/builtins') && request.method === 'PATCH') {
+      builtins.local = builtins.local.map(worker => !body.task || worker.task === body.task ? { ...worker, enabled: body.enabled } : worker)
+      return Response.json({})
+    }
+    if (url.pathname.endsWith('/system/ai/builtins')) return Response.json(builtins)
+    if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? [] : (options.workers || []) })
+    if (url.pathname.endsWith('/system/ai/policy')) {
+      if (request.method === 'PUT') policy = body
+      return Response.json(policy)
+    }
+    if (url.pathname.endsWith('/system/ai/jobs')) return Response.json({ jobs, counts: {} })
+    if (options.disableIndex && (url.pathname.endsWith('/system/ai/vector/status') || url.pathname.endsWith('/system/ai/people/status'))) return new Response('{}', { status: 404 })
+    if (url.pathname.endsWith('/system/ai/vector/status')) return Response.json({ healthy: true, indexed: 10, pending: 1, failed: 0, points: 10, lastSyncAt: null, policy: { image: false, face: false } })
+    if (url.pathname.endsWith('/system/ai/people/status')) return Response.json({ enabled: false, indexing: true, revision: 1, pending: 0, failed: 0, processed: 4, review: 0, lastSyncAt: null, calibrated: true, healthy: true, canUndo: false })
+    if (url.pathname.endsWith('/system/ai/backfill') && options.backfill) return options.backfill(body)
+    if (url.pathname.endsWith('/system/ai/jobs/face-job/reprocess')) return Response.json({ queued: 1 })
+    return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+  }
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [options.path || '/settings'] }, createElement(AdminExtension, { panel }))))
+  await act(async () => {})
+}
+const button = text => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === text)
+async function choose(select, value) {
+  await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
+}
+
+test('AI built-ins keep classification and initially collapsed cloud controls together, including when filtered', async () => {
+  await render('workers-ai')
+  const section = container.querySelector('#builtin-workers-title').closest('section')
+  const classification = section.querySelector('input[aria-label="Image classification"]').closest('label')
+  assert.match(classification.textContent, /Classifier/)
+  const cloud = classification.nextElementSibling
+  assert.match(cloud.textContent, /Cloud models & schedule/)
+  const toggle = cloud.querySelector('button')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  await act(async () => toggle.click())
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  const cloudSelect = [...cloud.querySelectorAll('select')].find(select => [...select.options].some(option => option.text === 'Custom endpoint'))
+  assert.deepEqual([...cloudSelect.querySelectorAll('optgroup')].map(group => group.label), ['Google', 'Cloudflare', 'Custom'])
+  await choose(cloudSelect, 'custom:custom')
+  assert.match(cloud.textContent, /Base URL/)
+  assert.match(cloud.textContent, /Model ID/)
+  const filter = [...section.querySelectorAll('select')].find(select => [...select.options].some(option => option.text === 'All job types'))
+  await choose(filter, 'image.ocr')
+  assert.equal(cloud.parentElement.hidden, true)
+  assert.equal(section.querySelectorAll('.ai-builtin-grid > label').length, 1)
+  assert.match(section.querySelector('.ai-builtin-grid').textContent, /OCR/)
+  await choose(filter, 'all')
+  assert.equal(cloud.parentElement.hidden, false)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(cloudSelect.value, 'custom:custom')
+  const switchInput = section.querySelector('input[aria-label="Image classification"]')
+  await act(async () => switchInput.click())
+  assert.ok(calls.some(call => call.path === '/system/ai/builtins' && call.method === 'PATCH' && call.body.task === 'image.classification' && call.body.enabled === false))
+})
+
+test('AI job diagnostics and face reprocessing preserve both explicit consents', async () => {
+  await render('jobs-ai', [{ id: 'face-job', fileId: 'file-1', task: 'face.analysis', status: 'completed', attempt: 1,
+    modelId: 'model/5', modelRevision: 'v1', taxonomyVersion: 0, errorCode: null, updatedAt: '2026-01-01T00:00:00Z', result: null, delay: null }])
+  const row = container.querySelector('.settings-job-row details')
+  assert.ok(row && !row.open)
+  assert.match(row.querySelector('summary').textContent, /Image.*Face analysis.*Completed/)
+  assert.match(row.querySelector('.settings-job-details').textContent, /Image ID file-1.*Model model\/5.*Revision v1.*Attempts: 1/)
+  row.open = true
+  await act(async () => button('Reprocess job').click())
+  const dialog = container.querySelector('dialog')
+  assert.ok(dialog)
+  const confirm = [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === 'Reprocess job')
+  assert.equal(confirm.disabled, true)
+  const [general, face] = dialog.querySelectorAll('input[type="checkbox"]')
+  await act(async () => general.click())
+  assert.equal(confirm.disabled, true)
+  await act(async () => face.click())
+  assert.equal(confirm.disabled, false)
+  await act(async () => confirm.click())
+  assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs/face-job/reprocess')?.body, { consent: true, faceConsent: true })
+})
+
+test('exact-model accordions are exclusive; off-task preset inspection never enables or saves a task', async () => {
+  await render('processing-ai')
+  const grid = container.querySelector('.ai-policy-grid')
+  assert.equal(grid.children.length, 4)
+  assert.equal(grid.querySelectorAll('select, button[aria-expanded]').length, 0)
+  assert.match(grid.textContent, /Classifier/)
+  assert.match(grid.textContent, /Detector/)
+  const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
+  const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
+  const embedRow = embed.closest('li'), faceRow = face.closest('li')
+  const embedToggle = embedRow.querySelector('button[aria-expanded]')
+  const faceToggle = faceRow.querySelector('button[aria-expanded]')
+  assert.match(embedToggle.textContent, /Embedding/)
+  assert.match(faceToggle.textContent, /No model selected/)
+  assert.equal(face.checked, false)
+  await act(async () => faceToggle.click())
+  assert.equal(faceToggle.getAttribute('aria-expanded'), 'true')
+  const preset = faceRow.querySelector('select')
+  await choose(preset, 'local:worker-5')
+  assert.equal(face.checked, false)
+  assert.equal(faceRow.querySelector('input[maxlength="96"]').value, 'model/5')
+  assert.match(faceRow.textContent, /Preview only/)
+  assert.equal(calls.some(call => call.method === 'PUT'), false)
+  assert.equal(button('Save automatic processing'), undefined)
+  await act(async () => embedToggle.click())
+  assert.equal(embedToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(faceToggle.getAttribute('aria-expanded'), 'false')
+  await act(async () => faceToggle.click())
+  assert.equal(embedToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(faceToggle.getAttribute('aria-expanded'), 'true')
+  await act(async () => face.click())
+  assert.equal(preset.value, '') // inspection did not change the draft
+  await choose(preset, 'local:worker-5')
+  const consent = [...faceRow.querySelectorAll('input[type="checkbox"]')].find(input => input.getAttribute('role') !== 'switch')
+  assert.ok(consent && !consent.checked)
+  await act(async () => consent.click())
+  await act(async () => button('Save automatic processing').click())
+  const save = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT')
+  assert.equal(save.body.faceConsent, true)
+  assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, modelId: 'model/5', modelRevision: 'v1' })
+  assert.ok(button('Try one image'))
+})
+
+test('embedding presets can be inspected while off without changing its saved vector space', async () => {
+  await render('processing-ai')
+  const embedding = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
+  await act(async () => embedding.click())
+  const row = embedding.closest('li')
+  await act(async () => row.querySelector('button[aria-expanded]').click())
+  await choose(row.querySelector('select'), 'dinov2s')
+  assert.equal(embedding.checked, false)
+  assert.equal(row.querySelector('input[maxlength="96"]').value, 'facebook/dinov2-small')
+  assert.match(row.textContent, /Preview only/)
+  await act(async () => button('Save automatic processing').click())
+  const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
+  assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: 'image.embedding', enabled: false, modelId: 'model/1', modelRevision: 'v1' })
+})
+
+test('preset inspection remains available with global automatic processing off', async () => {
+  await render('processing-ai')
+  const general = [...container.querySelectorAll('label')].find(label => label.textContent.includes('I allow automatic image processing for new uploads.')).querySelector('input')
+  await act(async () => general.click())
+  const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
+  const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
+  assert.equal(face.disabled, true)
+  assert.equal(embed.disabled, true)
+  const row = face.closest('li')
+  await act(async () => row.querySelector('button[aria-expanded]').click())
+  await choose(row.querySelector('select'), 'local:worker-5')
+  assert.equal(face.checked, false)
+  assert.match(row.textContent, /Preview only/)
+  await act(async () => button('Save automatic processing').click())
+  const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
+  assert.equal(saved.consent, false)
+  assert.deepEqual(saved.tasks.find(task => task.task === 'face.analysis'), { task: 'face.analysis', enabled: false, modelId: '', modelRevision: '' })
+})
+
+test('the legacy queue deep link opens Existing library without starting a run', async () => {
+  await render('processing-ai', [], { path: '/settings#ml-queue' })
+  const disclosure = button('Run tasks')
+  assert.equal(disclosure.getAttribute('aria-expanded'), 'true')
+  assert.equal(container.querySelector('#ml-backfill-content').hidden, false)
+  assert.equal(document.activeElement.id, 'ml-backfill-title')
+  assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
+})
+
+test('existing-library runs keep consent, show progress while collapsed and reveal completion', async () => {
+  let finish
+  const worker = { id: 'worker-0', name: 'Worker', status: 'active', lastSeenAt: new Date().toISOString(), grants: [{ task: 'image.classification' }] }
+  await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }) })
+  const disclosure = button('Run tasks')
+  const panel = container.querySelector('#ml-backfill-content')
+  assert.equal(disclosure.getAttribute('aria-expanded'), 'false')
+  assert.equal(panel.hidden, true)
+  await act(async () => disclosure.click())
+  const select = [...panel.querySelectorAll('select')].find(item => [...item.options].some(option => option.textContent.includes('Image classification')))
+  await choose(select, 'image.classification')
+  const consent = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')
+  const queue = button('Queue my library')
+  assert.equal(queue.disabled, true)
+  await act(async () => consent.click())
+  assert.equal(queue.disabled, false)
+  await act(async () => queue.click())
+  assert.ok(finish)
+  assert.match(container.querySelector('#ml-queue').textContent, /Queueing in batches/)
+  await act(async () => disclosure.click())
+  assert.equal(panel.hidden, true)
+  assert.match(container.querySelector('#ml-queue').textContent, /Queueing in batches/)
+  await act(async () => { finish(Response.json({ queued: 2, nextCursor: null })); await Promise.resolve() })
+  assert.equal(panel.hidden, false)
+  assert.match(container.querySelector('#ml-queue').textContent, /Library scan complete.*2 jobs added/)
+  assert.equal(calls.filter(call => call.path === '/system/ai/backfill').length, 1)
+})
+
+test('each active admin tab has one title Refresh bound only to its own panel', async () => {
+  await render('workers-ai') // install the mocked endpoints
+  await act(async () => root.unmount()); root = undefined; container.remove()
+  const cases = [
+    ['processing', '#processing-thumbnails', ['/system/media/overview']],
+    ['processing', '#processing-ai', ['/system/ai/builtins', '/system/ai/policy', '/system/ai/workers', '/system/ai/workers?external=true']],
+    ['workers', '#workers-thumbnails', ['/system/media/overview']],
+    ['workers', '#workers-compression', ['/compression']],
+    ['workers', '#workers-ai', ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true']],
+    ['jobs', '#jobs-thumbnails', ['/system/media/overview']],
+    ['jobs', '#jobs-compression', ['/compression']],
+    ['jobs', '#jobs-ai', ['/system/ai/jobs']],
+  ]
+  for (const [active, hash, expected] of cases) {
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [`/settings${hash}`] },
+      createElement(SettingsAdministration, { active, onGoogleAvailability() {} }))))
+    await act(async () => {})
+    const header = container.querySelector('.settings-detail-header')
+    const buttons = [...header.querySelectorAll('button')].filter(item => item.textContent.trim() === 'Refresh')
+    assert.equal(buttons.length, 1, hash)
+    assert.equal(buttons[0].disabled, false, hash)
+    assert.equal([...container.querySelectorAll('button')].filter(item => item.textContent.trim() === 'Refresh' && !item.closest('[hidden]')).length, 1, hash)
+    calls.length = 0
+    await act(async () => buttons[0].click())
+    assert.deepEqual(calls.map(call => call.path).sort(), expected.toSorted(), hash)
+    await act(async () => root.unmount()); root = undefined; container.remove()
+  }
+})
+
+test('Index & people keeps independent refresh actions and explicit indexing consent', async () => {
+  await render('workers-ai')
+  await act(async () => root.unmount()); root = undefined; container.remove()
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing-index'] },
+    createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
+  await act(async () => {})
+  assert.equal(container.querySelector('.settings-detail-header button'), null)
+  const index = button('Refresh index status'), people = button('Refresh People status')
+  assert.ok(index && !index.disabled && people && !people.disabled)
+  const indexSection = index.closest('section')
+  assert.equal(indexSection.querySelectorAll('input[type="checkbox"]').length, 2)
+  assert.match(indexSection.textContent, /I allow indexing of image embeddings/)
+  assert.match(indexSection.textContent, /I consent to indexing biometric face vectors/)
+  calls.length = 0
+  await act(async () => index.click())
+  assert.deepEqual(calls.map(call => call.path), ['/system/ai/vector/status'])
+  calls.length = 0
+  await act(async () => people.click())
+  assert.deepEqual(calls.map(call => call.path), ['/system/ai/people/status'])
+})
+
+test('AI title Refresh waits for every snapshot that its handler reloads', async () => {
+  await render('workers-ai')
+  await act(async () => root.unmount()); root = undefined; container.remove()
+  const originalFetch = globalThis.fetch
+  let finish
+  globalThis.fetch = async (input, request) => {
+    const url = new URL(String(input), 'https://9drive.test')
+    if (url.pathname.endsWith('/system/ai/workers') && url.searchParams.has('external')) return new Promise(resolve => { finish = resolve })
+    return originalFetch(input, request)
+  }
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#workers-ai'] },
+    createElement(SettingsAdministration, { active: 'workers', onGoogleAvailability() {} }))))
+  await act(async () => {})
+  const refresh = container.querySelector('.settings-detail-header button')
+  assert.ok(finish)
+  assert.equal(refresh.disabled, true)
+  assert.equal(refresh.getAttribute('aria-busy'), 'true')
+  await act(async () => { finish(Response.json({ workers: [] })); await Promise.resolve() })
+  assert.equal(refresh.disabled, false)
+  globalThis.fetch = originalFetch
+})
+
+test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabling scoped', async () => {
+  await render('workers-ai')
+  await act(async () => root.unmount()); root = undefined; container.remove()
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#workers-thumbnails'] },
+    createElement(SettingsAdministration, { active: 'workers', onGoogleAvailability() {} }))))
+  await act(async () => {})
+  const tabs = container.querySelector('nav[aria-label="Worker types"]')
+  const tab = text => [...tabs.querySelectorAll('a')].find(link => link.textContent.trim() === text)
+  await act(async () => tab('Compression').click())
+  const originalFetch = globalThis.fetch
+  let finish, requests = 0
+  globalThis.fetch = async (input, request) => {
+    if (new URL(String(input), 'https://9drive.test').pathname === '/compression') {
+      requests++
+      return new Promise(resolve => { finish = resolve })
+    }
+    return originalFetch(input, request)
+  }
+  let refresh = container.querySelector('.settings-detail-header button')
+  await act(async () => refresh.click())
+  assert.equal(refresh.disabled, true)
+  assert.equal(refresh.getAttribute('aria-busy'), 'true')
+  await act(async () => refresh.click())
+  assert.equal(requests, 1)
+  await act(async () => tab('AI').click())
+  refresh = container.querySelector('.settings-detail-header button')
+  assert.ok(refresh && !refresh.disabled)
+  calls.length = 0
+  await act(async () => refresh.click())
+  assert.deepEqual(calls.map(call => call.path).sort(), ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true'])
+  await act(async () => { finish(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
+  assert.equal(container.querySelectorAll('.settings-detail-header button').length, 1)
+  await act(async () => tab('Compression').click())
+  assert.equal(container.querySelector('.settings-detail-header button').disabled, false)
+  globalThis.fetch = originalFetch
+})
+
+test('face library runs still require both consents and reveal failures after collapsing', async () => {
+  let finish
+  const worker = { id: 'worker-5', name: 'Face worker', status: 'active', lastSeenAt: new Date().toISOString(),
+    grants: [{ task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }] }
+  await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
+    preparePolicy: value => Object.assign(value.tasks.find(row => row.task === 'face.analysis'), { modelId: 'model/5', modelRevision: 'v1' }) })
+  const disclosure = button('Run tasks'), panel = container.querySelector('#ml-backfill-content')
+  await act(async () => disclosure.click())
+  const select = panel.querySelector('select')
+  await choose(select, 'face.analysis')
+  const general = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')
+  const face = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('I consent to biometric processing for the entire library')).querySelector('input')
+  const queue = button('Queue my library')
+  assert.equal(queue.disabled, true)
+  await act(async () => general.click())
+  assert.equal(queue.disabled, true)
+  await act(async () => face.click())
+  assert.equal(queue.disabled, false)
+  await act(async () => queue.click())
+  const sent = calls.find(call => call.path === '/system/ai/backfill')
+  assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }, faceConsent: true })
+  await act(async () => disclosure.click())
+  assert.equal(panel.hidden, true)
+  await act(async () => { finish(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
+  assert.equal(panel.hidden, false)
+  assert.match(container.querySelector('#ml-queue').textContent, /Could not confirm the next batch/)
+})
+
+test('Index & people displays its unavailable state when both services are disabled', async () => {
+  await render('processing-index', [], { disableIndex: true })
+  const index = container.querySelector('.settings-index')
+  assert.equal(index.querySelectorAll('section').length, 0)
+  assert.match(index.textContent, /Indexing and people grouping unavailable/)
+  assert.equal(index.children.length, 1)
+})

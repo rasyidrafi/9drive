@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Film, Image as ImageIcon, Database, AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { Film, Image as ImageIcon, Database, AlertTriangle, ArrowRight, Check, Copy, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import { CompactEmptyState } from '@/components/ui/empty-state'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { StorageNotice, errorMessage, type Feedback } from '@/pages/storage-settings-ui'
 import {
@@ -37,6 +38,7 @@ import {
 } from '@/pages/media-settings'
 import { Link } from 'react-router-dom'
 import { filteredHash } from '@/pages/settings-navigation'
+import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/pages/settings-detail'
 import './settings-media.css'
 
 const REFRESH_INTERVAL_MS = 15_000
@@ -95,12 +97,6 @@ function useMediaOverview() {
 function TimeText({ value, fallback }: { value: string | null | undefined; fallback: string }) {
   if (!value || !Number.isFinite(Date.parse(value))) return <>{fallback}</>
   return <time dateTime={value}>{formatMediaDate(value)}</time>
-}
-
-function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
-  return <Button type="button" size="sm" variant="outline" onClick={onClick} disabled={loading} aria-busy={loading}>
-    <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
-  </Button>
 }
 
 function OverviewError({ error, data, loading, onRetry }: {
@@ -313,13 +309,7 @@ export function MediaWorkers() {
 
 
   return <div id="media-workers" className="storage-stack settings-media">
-    <div className="storage-row">
-      <div className="settings-media-heading">
-        <h4 className="font-semibold">Thumbnail workers</h4>
-        <p className="storage-meta">Built-in and external thumbnail workers.</p>
-      </div>
-      <RefreshButton loading={loading} onClick={() => void refresh()} />
-    </div>
+    <SettingsRefresh scope="workers-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
 
     {loading && !data && <WorkersLoading />}
     <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
@@ -336,12 +326,13 @@ export function MediaWorkers() {
             {data.builtin.online ? 'Online' : 'Offline'}
           </span>
         </div>
-        <dl className="settings-media-facts" aria-label="Built-in worker health">
+        <details className="mt-3"><summary className="cursor-pointer text-[13px] font-medium text-accent">Health &amp; capabilities</summary>
+        <dl className="settings-media-facts mt-3" aria-label="Built-in worker health">
           <div><dt>Last seen</dt><dd><TimeText value={data.builtin.lastSeenAt} fallback="Never" /></dd></div>
           <div><dt>Capacity</dt><dd>{data.builtin.capacity} {data.builtin.capacity === 1 ? 'job' : 'jobs'}</dd></div>
           <div><dt>Formats</dt><dd>{formatMediaFormats(data.builtin.formats)}</dd></div>
           <div><dt>Tasks</dt><dd>{mediaTasks.map((task) => mediaTaskLabels[task]).join(', ')}</dd></div>
-        </dl>
+        </dl></details>
       </div>
 
       <details className="settings-media-section">
@@ -385,7 +376,7 @@ export function MediaWorkers() {
         </div>
         <StorageNotice feedback={workerFeedback} />
         {data.workers.length === 0
-          ? <p className="storage-meta">No external workers registered</p>
+          ? <CompactEmptyState illustration="workers" title="No external workers" description="Register a trusted worker to generate previews elsewhere." />
           : <ul className="settings-media-list" aria-label="External media workers">
             {data.workers.map((worker) => <li key={worker.id}>
               <div className="storage-row">
@@ -531,39 +522,32 @@ export function MediaJobs() {
   }
 
   return <section className="storage-stack settings-media" aria-label="Media jobs">
-    <div className="storage-row">
-      <h3 className="font-semibold">Thumbnail jobs</h3>
-      <RefreshButton loading={loading} onClick={() => void refresh()} />
-    </div>
+    <SettingsRefresh scope="jobs-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
+    <h4 className="font-semibold">Recent jobs</h4>
     {loading && !data && <WorkersLoading />}
     <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
     {data && <div className="storage-stack" aria-busy={loading}>
       <div className="settings-media-section">
-        {countEntries.length > 0 && <dl className="settings-media-counts" aria-label="Media job counts">
+        {countEntries.length > 0 && <SettingsJobCounts><dl className="settings-media-counts" aria-label="Media job counts">
           {countEntries.map((entry) => <div key={entry.status}>
             <dt className="storage-meta">{entry.label}</dt>
             <dd className="font-semibold tabular-nums">{entry.count.toLocaleString()}</dd>
           </div>)}
-        </dl>}
+        </dl></SettingsJobCounts>}
         {data.jobs.length === 0
-          ? <p className="storage-meta">No thumbnail jobs yet</p>
-          : <ul className="settings-media-jobs" aria-label="Recent media jobs">
-            {data.jobs.map((job) => <li key={job.id} className="settings-media-job" data-file-id={job.fileId}>
-              <div className="settings-media-job-head">
-                <span className="settings-media-job-file">{job.fileName || 'Untitled file'}</span>
-                <span className="settings-media-badge">{mediaTaskLabels[job.task]}</span>
-                <span className="settings-media-badge" data-status={job.status}>{jobStatusLabel(job.status)}</span>
-              </div>
+          ? <CompactEmptyState illustration="jobs" title="No thumbnail jobs yet" description="Thumbnail jobs will appear here as previews are generated." />
+          : <ul aria-label="Recent media jobs">
+            {data.jobs.map((job) => <SettingsJobRow key={job.id} fileId={job.fileId} file={job.fileName || 'Untitled file'} task={mediaTaskLabels[job.task]} status={jobStatusLabel(job.status)} tone={job.status}>
               <dl className="settings-media-job-meta">
                 <div><dt>Attempt</dt><dd>{job.attempt}</dd></div>
                 <div><dt>Worker</dt><dd>{job.workerId ? <code className="settings-media-code">{job.workerId}</code> : '—'}</dd></div>
                 <div><dt>Error</dt><dd>{job.errorCode ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
                 <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
               </dl>
-            </li>)}
+            </SettingsJobRow>)}
           </ul>}
       </div>
-      {failedCount > 0 && <div className="settings-media-section storage-row" aria-labelledby="media-retry-title">
+      {failedCount > 0 && <div className="storage-row" aria-labelledby="media-retry-title">
         <div className="settings-media-heading">
           <h4 id="media-retry-title" className="font-semibold">Retry failed jobs</h4>
           <p className="storage-meta">{failedCount > 0
@@ -652,10 +636,8 @@ export function MediaProcessing() {
   ))
 
   return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
-    <div className="storage-row">
-      <h4 id="media-automation-title" className="font-semibold">New uploads &amp; imports</h4>
-      <RefreshButton loading={loading} onClick={() => void refresh()} />
-    </div>
+    <SettingsRefresh scope="processing-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
+    <h4 id="media-automation-title" className="font-semibold">New uploads &amp; imports</h4>
 
     {loading && !data && <ProcessingLoading />}
     <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />

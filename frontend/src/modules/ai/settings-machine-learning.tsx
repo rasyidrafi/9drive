@@ -3,8 +3,8 @@ import { useToast } from '@/components/ui/toast'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { Bone, Lines, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
 import { flushSync } from 'react-dom'
-import { AlertTriangle, ArrowRight, BrainCircuit, Captions, ChevronDown, Clock3, Cloud, Image as ImageIcon, Layers, Scan, ScanFace, ScanSearch, ScanText, Server, Shapes, Tags } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { AlertTriangle, ArrowRight, BrainCircuit, ChevronDown, Clock3, Cloud, Image as ImageIcon, Layers, Scan, ScanFace, ScanText, Server, Tags } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { CompactEmptyState } from '@/components/ui/empty-state'
@@ -25,6 +25,7 @@ import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
 import { PeopleSettings } from './people/settings'
 import { filteredHash, settingsSectionHash } from '@/pages/settings-navigation'
+import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/pages/settings-detail'
 import type { AdminExtensionProps } from '@/admin-extension'
 
 const api = createMachineLearningApi(apiFetch)
@@ -37,10 +38,10 @@ type JobActionKey = keyof typeof jobActionLabels
 
 const taskDetails = {
   'image.classification': [Tags, 'Label images by category'],
-  'image.object_detection': [Shapes, 'Locate objects in an image'],
+  'image.object_detection': [Scan, 'Locate objects in an image'],
   'image.ocr': [ScanText, 'Read text in images'],
-  'image.caption': [Captions, 'Write a short description'],
-  'image.embedding': [ScanSearch, 'Create vectors for similarity search'],
+  'image.caption': [ImageIcon, 'Write a short description'],
+  'image.embedding': [Layers, 'Create vectors for similarity search'],
   'face.analysis': [ScanFace, 'Locate faces and create biometric vectors'],
 } as const
 
@@ -94,6 +95,8 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
   const { data, loading, failed, reload } = snapshot
   const [draft, setDraft] = useState<AiPolicy | null>(null)
   const [custom, setCustom] = useState<Record<string, boolean>>({})
+  const [expandedModel, setExpandedModel] = useState<ExactModelTask | null>(null)
+  const [inspectedModels, setInspectedModels] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const dirty = Boolean(data && draft && isPolicyDirty(draft, data))
@@ -133,6 +136,7 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
       const saved = await api.savePolicy(result)
       snapshot.setData(saved)
       setCustom({})
+      setInspectedModels({})
       setDraft(policyDraft(saved))
       notify('Automatic processing saved.')
       onSaved()
@@ -144,6 +148,7 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
   function resetDraft() {
     if (saving || !data) return
     setCustom({})
+    setInspectedModels({})
     setDraft(policyDraft(data))
     setFeedback(null)
   }
@@ -163,76 +168,96 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
           <input type="checkbox" checked={draft.consent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, consent: event.target.checked, faceConsent: event.target.checked ? draft.faceConsent : false }) }} />
           <span>I allow automatic image processing for new uploads.</span>
         </label>
-        {draft.consent && <>
-          {[{ group: 'Any model', anyModel: true }, { group: 'Specific model required', anyModel: false }].map(({ group, anyModel }) => <div key={group}>
-            <h5 className="storage-meta mb-1 font-semibold">{group}</h5>
-            <ul className={anyModel ? 'grid gap-x-6 md:grid-cols-2' : ''}>
-            {draft.tasks.filter(row => isModelAgnosticTask(row.task) === anyModel).map((row) => {
-              const face = row.task === 'face.analysis'
-              const [Icon, description] = taskDetails[row.task]
-              const presets = anyModel ? [] : policyPresets(row.task as ExactModelTask, builtins?.local)
-              const preset = custom[row.task] ? undefined : presets.find(p => p.modelId === row.modelId.trim() && p.modelRevision === row.modelRevision.trim())
-              const selectedPreset = preset?.value ?? (custom[row.task] || row.modelId || row.modelRevision ? CUSTOM_MODEL_PRESET : '')
-              const availability = workers === null ? null : taskIsAvailable(row.task, workers, row.modelId, row.modelRevision)
-              const status = face && !draft.faceConsent ? 'Awaiting consent'
-                : !anyModel && (!row.modelId || !row.modelRevision) ? 'Enter model details'
-                : availability === false ? 'Waiting for a worker' : null
-              return <li key={row.task} className="min-w-0 border-t border-line">
-                <label className="storage-check my-1 cursor-pointer rounded-[10px] px-3 py-2 hover:bg-inset focus-within:bg-inset">
-                  <Icon size={17} aria-hidden="true" className={row.enabled ? 'shrink-0 text-accent' : 'shrink-0 text-dim'} />
-                  <span className="flex-1">
-                    <span className="block font-semibold">{taskNames[row.task]}</span>
-                    <span className="storage-meta block">{description}</span>
-                    {row.enabled && status && <span className="block text-xs text-accent">{status}</span>}
-                  </span>
-                  <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} checked={row.enabled} onChange={(event) => updateTask(row.task, { enabled: event.target.checked })} />
-                </label>
-                {anyModel && row.enabled && workers && <RegisteredWorkers task={row.task} workers={workers} builtins={builtins} />}
-                {!anyModel && row.enabled && <div className="storage-stack px-3 pb-3 sm:pl-9">
-                  <details>
-                    <summary className="cursor-pointer text-accent text-[13px] font-medium">Advanced model settings</summary>
-                    <div className="storage-stack mt-3">
-                  <label className="storage-field">
-                    <span className="flex items-center gap-2">Model preset {preset?.builtin && <BuiltinBadge />}</span>
-                    <select value={selectedPreset} onChange={event => {
-                      const value = event.target.value
-                      setCustom(previous => ({ ...previous, [row.task]: value === CUSTOM_MODEL_PRESET }))
-                      const chosen = presets.find(p => p.value === value)
-                      if (chosen) updateTask(row.task, { modelId: chosen.modelId, modelRevision: chosen.modelRevision })
-                      else if (!value) updateTask(row.task, { modelId: '', modelRevision: '' })
-                      else setFeedback(null)
-                    }}>
-                      <option value="">Choose a preset…</option>
-                      {presets.some(p => p.builtin) && <optgroup label="On this server">
-                        {presets.filter(p => p.builtin).map(p => <option key={p.value} value={p.value} data-builtin="true">{p.label}</option>)}
-                      </optgroup>}
-                      <optgroup label="Other models">
-                        {presets.filter(p => !p.builtin).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
-                      </optgroup>
-                      <option value={CUSTOM_MODEL_PRESET}>Custom…</option>
-                    </select>
-                    {preset
-                      ? <span className="storage-meta">{preset.meta}{preset.note ? ` — ${preset.note}` : ''}</span>
-                      : selectedPreset === CUSTOM_MODEL_PRESET
-                        ? <span className="storage-meta">Custom model — type the exact ID and revision your worker uses.</span> : null}
-                  </label>
-                  <div className="storage-columns">
-                    <label className="storage-field">Default model ID<Input readOnly={preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
-                    <label className="storage-field">Default model revision<Input readOnly={preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={row.modelRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
-                  </div>
+        {[{ group: 'Worker-selected models', anyModel: true }, { group: 'Specific model required', anyModel: false }].map(({ group, anyModel }) => <div key={group}>
+          <h5 className="storage-meta mb-1 font-semibold">{group}</h5>
+          <ul className={anyModel ? 'ai-policy-list ai-policy-grid' : 'ai-policy-list'}>
+          {draft.tasks.filter(row => isModelAgnosticTask(row.task) === anyModel).map((row) => {
+            const face = row.task === 'face.analysis'
+            const exactTask = row.task as ExactModelTask
+            const [Icon, description] = taskDetails[row.task]
+            const localModel = builtins?.local.find(worker => worker.task === row.task)
+            const presets = anyModel ? [] : policyPresets(row.task as ExactModelTask, builtins?.local)
+            const preset = custom[row.task] ? undefined : presets.find(p => p.modelId === row.modelId.trim() && p.modelRevision === row.modelRevision.trim())
+            const selectedPreset = preset?.value ?? (custom[row.task] || row.modelId || row.modelRevision ? CUSTOM_MODEL_PRESET : '')
+            const modelName = preset?.label || (row.modelId.trim() ? `${row.modelId.trim()}${row.modelRevision.trim() ? ` · ${row.modelRevision.trim()}` : ''}` : 'No model selected')
+            const modelEditable = draft.consent && row.enabled
+            const shownValue = modelEditable ? selectedPreset : (inspectedModels[row.task] ?? selectedPreset)
+            const shownPreset = modelEditable ? preset : presets.find(item => item.value === shownValue)
+            const inspecting = !modelEditable && inspectedModels[row.task] !== undefined
+            const shownModelId = inspecting && shownPreset ? shownPreset.modelId : row.modelId
+            const shownRevision = inspecting && shownPreset ? shownPreset.modelRevision : row.modelRevision
+            const modelId = `ml-model-${row.task.replaceAll('.', '-')}`
+            const availability = workers === null ? null : taskIsAvailable(row.task, workers, row.modelId, row.modelRevision)
+            const status = face && !draft.faceConsent ? 'Awaiting consent'
+              : !anyModel && (!row.modelId || !row.modelRevision) ? 'Enter model details'
+              : availability === false ? 'Waiting for a worker' : null
+            return <li key={row.task} className="min-w-0 border-b border-line">
+              <label className="policy-row ai-task-row cursor-pointer" title={description}>
+                <Icon size={17} aria-hidden="true" className={row.enabled ? 'shrink-0 text-accent' : 'shrink-0 text-dim'} />
+                <span className="min-w-0">
+                  <span className="block font-medium">{taskNames[row.task]}</span>
+                  <span className="storage-meta block">{anyModel ? (localModel ? `Built-in: ${localModel.modelName || localModel.modelId || 'Model not reported'}` : 'Model selected by the worker') : description}</span>
+                  {draft.consent && row.enabled && status && <span className="block text-xs text-accent">{status}</span>}
+                </span>
+                <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} checked={row.enabled} disabled={!draft.consent} onChange={(event) => {
+                  setInspectedModels(previous => { const next = { ...previous }; delete next[row.task]; return next })
+                  updateTask(row.task, { enabled: event.target.checked })
+                }} />
+              </label>
+              {!anyModel && <div className="storage-stack px-3 pb-3 sm:pl-9">
+                <button type="button" className="flex w-fit items-start gap-1 text-left text-accent text-[13px] font-medium"
+                  aria-expanded={expandedModel === exactTask} aria-controls={modelId}
+                  onClick={() => setExpandedModel(previous => previous === exactTask ? null : exactTask)}>
+                  <ChevronDown size={15} aria-hidden="true" className={expandedModel === exactTask ? 'shrink-0' : 'shrink-0 -rotate-90'} />
+                  <span>Advanced model settings · {modelName}</span>
+                </button>
+                <div id={modelId} hidden={expandedModel !== exactTask}>
+                  <div className="storage-stack mt-3">
+                    <label className="storage-field">
+                      <span className="flex items-center gap-2">{modelEditable ? 'Model preset' : 'Inspect model preset'} {shownPreset?.builtin && <BuiltinBadge />}</span>
+                      <select value={shownValue} onChange={event => {
+                        const value = event.target.value
+                        if (!modelEditable) { setInspectedModels(previous => ({ ...previous, [row.task]: value })); return }
+                        setCustom(previous => ({ ...previous, [row.task]: value === CUSTOM_MODEL_PRESET }))
+                        const chosen = presets.find(p => p.value === value)
+                        if (chosen) updateTask(row.task, { modelId: chosen.modelId, modelRevision: chosen.modelRevision })
+                        else if (!value) updateTask(row.task, { modelId: '', modelRevision: '' })
+                        else setFeedback(null)
+                      }}>
+                        <option value="">Choose a preset…</option>
+                        {presets.some(p => p.builtin) && <optgroup label="On this server">
+                          {presets.filter(p => p.builtin).map(p => <option key={p.value} value={p.value} data-builtin="true">{p.label}</option>)}
+                        </optgroup>}
+                        <optgroup label="Other models">
+                          {presets.filter(p => !p.builtin).map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+                        </optgroup>
+                        <option value={CUSTOM_MODEL_PRESET}>Custom…</option>
+                      </select>
+                      {shownPreset
+                        ? <span className="storage-meta">{shownPreset.meta}{shownPreset.note ? ` — ${shownPreset.note}` : ''}</span>
+                        : shownValue === CUSTOM_MODEL_PRESET
+                          ? <span className="storage-meta">Custom model — type the exact ID and revision your worker uses.</span> : null}
+                    </label>
+                    <div className="storage-columns">
+                      <label className="storage-field">Default model ID<Input readOnly={!modelEditable || preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={shownModelId} onChange={(event) => updateTask(row.task, { modelId: event.target.value })} /></label>
+                      <label className="storage-field">Default model revision<Input readOnly={!modelEditable || preset?.builtin} className="read-only:bg-inset" maxLength={96} autoCapitalize="off" spellCheck={false} value={shownRevision} onChange={(event) => updateTask(row.task, { modelRevision: event.target.value })} /></label>
                     </div>
-                  </details>
-                  {preset?.warn && <p className="storage-notice" role="status"><span>{preset.warn}</span></p>}
-                  {face && <label className="storage-check">
-                    <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
-                    <span>I consent to automatic face analysis for new uploads. <span className="storage-meta block">{faceDisclosure}</span></span>
-                  </label>}
-                </div>}
-              </li>
-            })}
-            </ul>
-          </div>)}
-        </>}
+                    {!modelEditable && <p className="storage-meta">{draft.consent ? 'Preview only; enable this task to change its saved model.' : 'Preview only; allow automatic processing and enable this task to change its saved model.'}</p>}
+                  </div>
+                </div>
+                {shownPreset?.warn && <p className="storage-notice" role="status"><span>{shownPreset.warn}</span></p>}
+                {face && draft.consent && row.enabled && <label className="storage-check">
+                  <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
+                  <span>I consent to automatic face analysis for new uploads. <span className="storage-meta block">{faceDisclosure}</span></span>
+                </label>}
+              </div>}
+            </li>
+          })}
+          </ul>
+          {anyModel && <details className="mt-3 text-[13px]"><summary className="cursor-pointer font-medium text-accent">Task details &amp; worker availability</summary>
+            {draft.tasks.filter(row => isModelAgnosticTask(row.task)).map(row => <div key={row.task} className="mt-3"><strong>{taskNames[row.task]}</strong><p className="storage-meta">{taskDetails[row.task][1]}</p>{row.enabled && workers && <RegisteredWorkers task={row.task} workers={workers} builtins={builtins} />}</div>)}
+          </details>}
+        </div>)}
         {withdrawing && <p className="storage-meta">Turning off processing or a task cancels its queued automatic jobs. Running jobs may finish. Manual jobs and saved results stay.</p>}
       </fieldset>
       {dirty && <div className="storage-actions storage-actions--end">
@@ -480,6 +505,8 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
   onFinished: () => void
 }) {
   const progress = useSyncExternalStore(runner.subscribe, runner.getSnapshot, runner.getSnapshot)
+  const { hash } = useLocation()
+  const [open, setOpen] = useState(hash === '#ml-queue')
   const [selection, setSelection] = useState('')
   const [consent, setConsent] = useState(false)
   const [faceConsent, setFaceConsent] = useState(false)
@@ -501,6 +528,14 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
   const inProgress = progress.phase === 'running' || progress.phase === 'pausing'
 
   useEffect(() => {
+    if (hash === '#ml-queue') {
+      setOpen(true)
+      document.getElementById('ml-backfill-title')?.focus()
+    }
+  }, [hash])
+  useEffect(() => { if (progress.phase !== 'idle') setOpen(true) }, [progress.phase])
+
+  useEffect(() => {
     window.addEventListener('pagehide', runner.pause)
     return () => { window.removeEventListener('pagehide', runner.pause); runner.cancel() }
   }, [runner])
@@ -518,41 +553,44 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
     void runner.run(progress.target ?? queuedTarget, confirmed).then(onFinished)
   }
 
-  return <div className="storage-stack" aria-labelledby="ml-backfill-title">
-    <div>
-      <h4 id="ml-backfill-title" className="font-semibold">Queue image tasks</h4>
-      {target && <p className="storage-meta" id="ml-backfill-scope">Workers receive private previews of your active images only, never originals or videos.</p>}
+  return <div id="ml-queue" className="storage-stack" aria-labelledby="ml-backfill-title">
+    <div className="storage-row">
+      <div><h4 id="ml-backfill-title" tabIndex={-1} className="font-semibold">Existing library</h4><p className="storage-meta">Run image tasks on existing files.</p></div>
+      <Button type="button" size="sm" variant="outline" aria-expanded={open} aria-controls="ml-backfill-content" onClick={() => setOpen(value => !value)}>Run tasks</Button>
     </div>
-    <div className="storage-stack">
-      <label className="storage-field">Image task
-        <select className="ml-run-select" value={selection} disabled={unavailable || Boolean(progress.target)} onChange={event => { setSelection(event.target.value); clearConsent() }}>
-          <option value="">Choose a task</option>
-          {choices.map(choice => <option key={choice.task} value={choice.task} disabled={!choice.target}
-            data-worker-badge={choice.badge} aria-label={`${taskNames[choice.task]} — ${choice.badge}`}>{nativeBadges ? taskNames[choice.task] : `${taskNames[choice.task]} — ${choice.badge}`}</option>)}
-        </select>
-      </label>
-      {selected && <p className="storage-meta" role="status">{selected.badge}{selected.detail && ` · ${selected.detail}`}</p>}
-      {!sameTarget && <p role="alert">The saved model changed. Clear scan progress before choosing a new task.</p>}
-      {choices.some(c => !c.target && !isModelAgnosticTask(c.task)) && <p className="storage-meta">Image embedding and face analysis need an online worker matching the model ID and revision saved in New uploads.</p>}
-      {!progress.target && <div className="storage-actions">
-        <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial(current ?? null) }}>Try one image</Button>
-      </div>}
-      {trial && current && <TryImage target={trial} onClose={() => setTrial(null)} onFinished={onFinished} />}
-      {target && progress.phase !== 'complete' && !inProgress && <>
-        <label className="storage-check items-start">
-          <input type="checkbox" checked={consent && canRun} disabled={!canRun} aria-describedby="ml-backfill-scope" onChange={event => setConsent(event.target.checked)} />
-          <span>I allow {describeGrant(target.grant)} on previews of all eligible images in my library.</span>
+    <div id="ml-backfill-content" hidden={!open}>
+      <div className="storage-stack">
+        {target && <p className="storage-meta" id="ml-backfill-scope">Workers receive private previews of your active images only, never originals or videos.</p>}
+        <label className="storage-field">Image task
+          <select className="ml-run-select" value={selection} disabled={unavailable || Boolean(progress.target)} onChange={event => { setSelection(event.target.value); clearConsent() }}>
+            <option value="">Choose a task</option>
+            {choices.map(choice => <option key={choice.task} value={choice.task} disabled={!choice.target}
+              data-worker-badge={choice.badge} aria-label={`${taskNames[choice.task]} — ${choice.badge}`}>{nativeBadges ? taskNames[choice.task] : `${taskNames[choice.task]} — ${choice.badge}`}</option>)}
+          </select>
         </label>
-        {face && <label className="storage-check">
-          <input type="checkbox" disabled={!canRun} checked={faceConsent && canRun} onChange={event => setFaceConsent(event.target.checked)} />
-          I consent to biometric processing for the entire library. {faceDisclosure}
-        </label>}
-      </>}
-      {target && <div className="storage-actions">
-        {inProgress ? <Button type="button" variant="outline" disabled={progress.phase === 'pausing'} onClick={runner.pause}>{progress.phase === 'pausing' ? 'Pausing…' : 'Pause queueing'}</Button>
-          : progress.phase !== 'complete' && <Button type="button" onClick={queue} disabled={!canRun || !confirmed}>{progress.target ? 'Resume queueing' : 'Queue my library'}</Button>}
-        {progress.target && !inProgress && <Button type="button" variant="ghost" onClick={() => { clearConsent(); runner.reset() }}>Clear scan progress</Button>}
-      </div>}
+        {selected && <p className="storage-meta" role="status">{selected.badge}{selected.detail && ` · ${selected.detail}`}</p>}
+        {!sameTarget && <p role="alert">The saved model changed. Clear scan progress before choosing a new task.</p>}
+        {choices.some(c => !c.target && !isModelAgnosticTask(c.task)) && <p className="storage-meta">Image embedding and face analysis need an online worker matching the model ID and revision saved in New uploads.</p>}
+        {!progress.target && <div className="storage-actions">
+          <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial(current ?? null) }}>Try one image</Button>
+        </div>}
+        {trial && current && <TryImage target={trial} onClose={() => setTrial(null)} onFinished={onFinished} />}
+        {target && progress.phase !== 'complete' && !inProgress && <>
+          <label className="storage-check items-start">
+            <input type="checkbox" checked={consent && canRun} disabled={!canRun} aria-describedby="ml-backfill-scope" onChange={event => setConsent(event.target.checked)} />
+            <span>I allow {describeGrant(target.grant)} on previews of all eligible images in my library.</span>
+          </label>
+          {face && <label className="storage-check">
+            <input type="checkbox" disabled={!canRun} checked={faceConsent && canRun} onChange={event => setFaceConsent(event.target.checked)} />
+            I consent to biometric processing for the entire library. {faceDisclosure}
+          </label>}
+        </>}
+        {target && <div className="storage-actions">
+          {inProgress ? <Button type="button" variant="outline" disabled={progress.phase === 'pausing'} onClick={runner.pause}>{progress.phase === 'pausing' ? 'Pausing…' : 'Pause queueing'}</Button>
+            : progress.phase !== 'complete' && <Button type="button" onClick={queue} disabled={!canRun || !confirmed}>{progress.target ? 'Resume queueing' : 'Queue my library'}</Button>}
+          {progress.target && !inProgress && <Button type="button" variant="ghost" onClick={() => { clearConsent(); runner.reset() }}>Clear scan progress</Button>}
+        </div>}
+      </div>
     </div>
     {progress.phase !== 'idle' && <p className="storage-meta" role="status">
       {progress.phase === 'running' ? 'Queueing in batches…' : progress.phase === 'pausing' ? 'Pausing after the current batch…'
@@ -632,15 +670,10 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
   }
 
   return <div className="storage-stack">
+    <SettingsRefresh scope="jobs-ai" disabled={loading} busy={loading} onClick={reload} />
     <div className="storage-row">
-      <div className="settings-media-heading storage-min">
-        <h3 className="font-semibold">AI jobs</h3>
-        <p className="storage-meta">Monitoring, retry and result controls for image AI jobs.</p>
-      </div>
-      <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh jobs</Button>
-    </div>
-    <div className="storage-controls">
-      <label className="storage-field">Status
+      <h4 className="font-semibold">Recent jobs</h4>
+      <label className="storage-field"><span className="sr-only">Status</span>
         <select value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
           <option value="">All statuses</option>
           {aiJobStatusFilterValues.map(status => <option key={status} value={status}>{jobStatusLabels[status]}</option>)}
@@ -653,27 +686,16 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
     {failed && <StorageNotice feedback={{ text: data ? 'Could not refresh image jobs. Showing the last results.' : 'Could not load image jobs.', error: true }} />}
     <StorageNotice feedback={feedback} />
     {data && <div className="storage-stack" aria-busy={loading}>
-      {data.jobs.length > 0 && <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
+      {data.jobs.length > 0 && <SettingsJobCounts><dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
         {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{status === 'queued' ? 'Queued (includes delayed)' : jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
-      </dl>}
-      {jobs.length ? <div>
-        <ul className="mt-2 divide-y divide-line border-y border-line">
-          {jobs.map((job) => <li key={job.id} className="space-y-2 py-3 [overflow-wrap:anywhere]">
-            <div className="storage-row gap-y-2">
-              <div className="min-w-0">
-                <p className="font-semibold">{taskNames[job.task]} · {jobStatusText(job, now)}</p>
-                {delayDescription(job, now) && <p className="storage-meta">{delayDescription(job, now)}</p>}
-                <details className="storage-meta">
-                  <summary>Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></summary>
-                  <p>Image {job.fileId} · {jobModelText(job)} · Attempts: {job.attempt}</p>
-                </details>
-              </div>
-              <JobActionButtons job={job} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
-            </div>
-            {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
-          </li>)}
-        </ul>
-      </div> : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No jobs with this status' : 'No image jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Jobs appear here when you run a task or automatically process new uploads.'} />}
+      </dl></SettingsJobCounts>}
+      {jobs.length ? <ul aria-label="Recent AI jobs">
+        {jobs.map((job) => <SettingsJobRow key={job.id} fileId={job.fileId} file="Image" task={taskNames[job.task]} status={jobStatusText(job, now)} tone={job.status}
+          note={delayDescription(job, now) || (job.status === 'failed' ? workerErrorText(job.errorCode) : undefined)}>
+          <p className="storage-meta">Image ID {job.fileId} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time> · {jobModelText(job)} · Attempts: {job.attempt}</p>
+          <JobActionButtons job={job} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
+        </SettingsJobRow>)}
+      </ul> : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No recent jobs with this status' : 'No image jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Jobs appear here when you run a task or automatically process new uploads.'} />}
     </div>}
     {pending && <Dialog open title={`${jobActionLabels[pending.action]}?`} className="storage-dialog" onClose={closeAction}
       description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : reprocessDescription(pending.job)}>
@@ -703,13 +725,13 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
 }
 
 
-const builtinTaskOrder = ['image.classification', 'image.ocr', 'image.caption', 'image.object_detection', 'image.embedding', 'face.analysis'] as const
+const builtinTaskOrder = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis'] as const
 const builtinTaskLabels: Record<string, string> = {
   'image.classification': 'Image classification',
   'image.ocr': 'Text recognition (OCR)',
-  'image.caption': 'Image captions',
+  'image.caption': 'Image caption',
   'image.object_detection': 'Object detection',
-  'image.embedding': 'Image embeddings',
+  'image.embedding': 'Image embedding',
   'face.analysis': 'Face analysis',
 }
 const builtinTaskIcons = {
@@ -774,7 +796,7 @@ function CloudDecisionPanel({ models, cloud, disabled, saving, deleting, onSave,
   onSave: (input: CloudConfigInput) => Promise<boolean>
   onDelete: () => Promise<boolean>
 }) {
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(false)
   const [form, setForm] = useState(() => initialCloudForm(models, cloud))
   const [error, setError] = useState('')
   const cloudSignature = cloud ? JSON.stringify([cloud.provider, cloud.modelId, cloud.modelName ?? '', cloud.baseUrl ?? '', cloud.accountId ?? '', cloud.cron]) : ''
@@ -846,16 +868,16 @@ function CloudDecisionPanel({ models, cloud, disabled, saving, deleting, onSave,
     setOpen(value => !value)
   }
 
-  return <div className="border-t border-line">
+  return <div className="border-b border-line">
     <button type="button" aria-expanded={open} onClick={toggleOpen} className="flex items-center gap-3 py-3 w-full text-left cursor-pointer">
       <Cloud size={18} aria-hidden="true" className="shrink-0 text-accent" />
-      <span className="grow font-medium">Cloud decision models
-        <span className="block text-xs text-dim font-normal">{summaryName} · Scheduled here, processed in the cloud</span>
+      <span className="grow font-medium">Cloud models &amp; schedule
+        <span className="block text-xs text-dim font-normal">{cloud ? `${summaryName} · ${cloud.cron} UTC` : 'Not configured'}</span>
       </span>
       <span className="text-xs text-dim shrink-0">{cloud ? 'Scheduled' : 'Off'}</span>
       <ChevronDown size={17} aria-hidden="true" className={'shrink-0 transition-transform ' + (open ? 'rotate-180' : '')} />
     </button>
-    {open && <form className="pl-3 sm:pl-8 pb-4 text-[13px] space-y-3" onSubmit={submit} autoComplete="off">
+    {open && <form className="pb-4 text-[13px] space-y-3" onSubmit={submit} autoComplete="off">
       <p className="text-dim">When enabled, this schedule replaces local classification for up to 100 queued images per run. Other tasks and upload permissions stay unchanged.</p>
       {cloud && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-dim">
         <span>Provider: {cloudProviderLabel(cloud.provider)}</span>
@@ -928,13 +950,14 @@ function BuiltinWorkersSection({ snapshot, onChanged }: {
   const { data, loading, failed, reload } = snapshot
   const [busy, setBusy] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [taskFilter, setTaskFilter] = useState('all')
   const disabled = loading || failed || busy !== null
   const local = data ? data.local.map((worker, index) => ({ worker, index })).sort((a, b) => {
     const aRank = builtinTaskOrder.indexOf(a.worker.task as typeof builtinTaskOrder[number])
     const bRank = builtinTaskOrder.indexOf(b.worker.task as typeof builtinTaskOrder[number])
     return (aRank === -1 ? Number.MAX_SAFE_INTEGER : aRank) - (bRank === -1 ? Number.MAX_SAFE_INTEGER : bRank) || a.index - b.index
   }).map(entry => entry.worker) : []
-  const visibleLocal = local
+  const visibleLocal = taskFilter === 'all' ? local : local.filter(worker => worker.task === taskFilter)
   const enabledCount = data ? data.local.filter(worker => worker.enabled).length : 0
   const allLocalEnabled = Boolean(data?.local.length) && enabledCount === data?.local.length
 
@@ -969,13 +992,31 @@ function BuiltinWorkersSection({ snapshot, onChanged }: {
     void mutate('all', () => api.setBuiltin(undefined, !allLocalEnabled))
   }
 
-  const classificationPresent = visibleLocal.some(worker => worker.task === 'image.classification')
+  const showClassification = taskFilter === 'all' || taskFilter === 'image.classification'
+  const classification = visibleLocal.filter(worker => worker.task === 'image.classification')
+  const otherLocal = visibleLocal.filter(worker => worker.task !== 'image.classification')
   const cloudPanel = data && <CloudDecisionPanel models={data.cloudModels ?? []} cloud={data.cloud} disabled={disabled}
     saving={busy === 'cloud'} deleting={busy === 'cloud-delete'} onSave={saveCloud} onDelete={deleteCloud} />
+
+  function workerRow(worker: typeof local[number]) {
+    const labelText = builtinTaskLabel(worker.task)
+    const Icon = builtinTaskIcons[worker.task as keyof typeof builtinTaskIcons] ?? Tags
+    const modelText = worker.modelName || [worker.modelId, worker.modelRevision].filter(Boolean).join(' @ ') || 'Built-in model'
+    return <label key={worker.task} className="policy-row ai-task-row border-b border-line cursor-pointer">
+      <Icon size={17} aria-hidden="true" className="text-accent shrink-0" />
+      <span className="min-w-0 font-medium">{labelText}<span className="block text-xs mt-0.5 font-normal text-dim">{modelText}{!worker.online && ' · Offline'}</span></span>
+      <input type="checkbox" role="switch" className="policy-switch" aria-label={labelText} checked={worker.enabled} disabled={disabled}
+        onChange={() => void mutate(worker.task, () => api.setBuiltin(worker.task, !worker.enabled))} />
+    </label>
+  }
 
   return <section aria-labelledby="builtin-workers-title">
     <div className="flex flex-wrap items-center gap-2">
       <h3 id="builtin-workers-title" className="font-semibold text-base mr-auto">Built-in workers</h3>
+      {data && <label><span className="sr-only">Filter built-in workers by job type</span><select className={compactSelect} value={taskFilter} onChange={event => setTaskFilter(event.target.value)}>
+        <option value="all">All job types</option>
+        {local.map(worker => <option key={worker.task} value={worker.task}>{builtinTaskLabel(worker.task)}</option>)}
+      </select></label>}
       {data && <Button size="sm" variant="outline" disabled={disabled || !data.local.length} onClick={toggleAllLocal}>{allLocalEnabled ? 'Disable all local' : 'Enable all local'}</Button>}
     </div>
     {data && <p className="mt-2 mb-3 text-[13px] text-dim">{enabledCount} of {data.local.length} local workers enabled. Cloud processing is configured separately.</p>}
@@ -986,28 +1027,9 @@ function BuiltinWorkersSection({ snapshot, onChanged }: {
     </div>}
     <StorageNotice feedback={feedback} />
     {data && <div aria-busy={loading || busy !== null}>
-      {visibleLocal.map(worker => {
-        const labelText = builtinTaskLabel(worker.task)
-        const Icon = builtinTaskIcons[worker.task as keyof typeof builtinTaskIcons] ?? Tags
-        const modelText = worker.modelName || [worker.modelId, worker.modelRevision].filter(Boolean).join(' @ ') || 'Built-in model'
-        return <div key={worker.task}>
-          <button type="button" role="switch" aria-checked={worker.enabled} aria-label={labelText} disabled={disabled}
-            onClick={() => void mutate(worker.task, () => api.setBuiltin(worker.task, !worker.enabled))}
-            className="w-full py-3 border-t border-line flex items-center gap-3 text-left hover:bg-inset cursor-pointer disabled:cursor-default disabled:opacity-60">
-            <Icon size={18} aria-hidden="true" className="text-dim shrink-0" />
-            <span className="grow font-medium">{labelText}
-              <span className="block text-xs mt-0.5 font-normal text-dim">{modelText}{!worker.online && ' · Offline'}</span>
-            </span>
-            <span className={'text-xs ' + (worker.enabled ? 'text-accent' : 'text-dim')}>{worker.enabled ? 'On' : 'Off'}</span>
-            <span className={'shrink-0 rounded-full w-9 p-[3px] ' + (worker.enabled ? 'bg-primary' : 'bg-inset ring-1 ring-line')}>
-              <span className={'block rounded-full size-4 transition-transform ' + (worker.enabled ? 'translate-x-[14px] bg-white' : 'bg-dim')} />
-            </span>
-          </button>
-          {worker.task === 'image.classification' && cloudPanel}
-        </div>
-      })}
+      <div hidden={!showClassification}>{classification.map(workerRow)}{cloudPanel}</div>
+      <div className="ai-builtin-grid">{otherLocal.map(workerRow)}</div>
       {data.local.length === 0 && <div className="border-t border-line pt-3"><CompactEmptyState illustration="workers" title="No built-in workers reported" description="Built-in worker settings are unavailable." /></div>}
-      {!classificationPresent && cloudPanel}
     </div>}
   </section>
 }
@@ -1077,8 +1099,9 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
 
   return <>
     <div hidden={panel !== 'processing-ai'}>
+      <SettingsRefresh scope="processing-ai" disabled={workers.loading || externalWorkers.loading || builtins.loading || policy.loading} busy={workers.loading || externalWorkers.loading || builtins.loading || policy.loading} onClick={() => { reloadWorkers(); policy.reload() }} />
       <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} workers={workers.data?.workers ?? null} onSaved={jobs.reload} />
-      <div className="border-t border-line pt-4 mt-4">
+      <div className="pt-4">
         {((workers.loading && !workers.data) || (builtins.loading && !builtins.data)) && <Skeleton variant="field" label="Loading workers…" />}
         {(workers.failed || builtins.failed || policy.failed) && <div className="storage-row"><p role="alert">Could not check worker availability.</p><Button type="button" onClick={() => { reloadWorkers(); policy.reload() }}>Retry</Button></div>}
         {workers.data && builtins.data && <LibraryBackfill builtins={builtins.data} policy={policy.data} workers={workers.data.workers} unavailable={workers.failed || builtins.failed || policy.failed || Boolean(changing)} runner={runner} onFinished={jobs.reload} />}
@@ -1089,18 +1112,21 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
       </div>
     </div>
     <div hidden={panel !== 'processing-index'}>
-      <VectorIndexPanel settings={vectorSettings} />
-      <PeopleSettings vectorSettings={vectorSettings} />
-      <div className="not-only:hidden"><CompactEmptyState illustration="indexing" title="Indexing and people grouping unavailable" description="These features are not enabled on this server." /></div>
-      <div className="flex gap-5 flex-wrap mt-4">
+      <div className="settings-index">
+        <VectorIndexPanel settings={vectorSettings} />
+        <PeopleSettings vectorSettings={vectorSettings} />
+        <div className="not-only:hidden"><CompactEmptyState illustration="indexing" title="Indexing and people grouping unavailable" description="These features are not enabled on this server." /></div>
+      </div>
+      <div className="flex gap-5 flex-wrap mt-3.5">
         <Link className="settings-link" to={filteredHash('workers', 'ai')}>Manage workers <ArrowRight size={15} /></Link>
         <Link className="settings-link" to={filteredHash('jobs', 'ai')}>View jobs <ArrowRight size={15} /></Link>
       </div>
     </div>
     <div hidden={panel !== 'workers-ai'}>
       <StorageNotice feedback={feedback} />
+      <SettingsRefresh scope="workers-ai" disabled={workers.loading || externalWorkers.loading || builtins.loading || Boolean(changing)} busy={workers.loading || externalWorkers.loading || builtins.loading} onClick={reloadWorkers} />
       <BuiltinWorkersSection onChanged={reloadWorkers} snapshot={builtins} />
-      <div className="border-t border-line pt-4 mt-4">
+      <div className="pt-4">
         <div className="storage-row">
           <div className="storage-min">
             <div className="flex flex-wrap items-center gap-2">
@@ -1111,7 +1137,6 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
             {Boolean(externalWorkers.data?.workers.length) && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}
           </div>
           <div className="storage-actions">
-            <Button type="button" variant="outline" size="sm" disabled={externalWorkers.loading || Boolean(changing)} aria-busy={externalWorkers.loading} onClick={reloadWorkers}>Refresh workers</Button>
             <Button type="button" size="sm" disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onClick={() => setRegister(true)}>Register worker</Button>
           </div>
         </div>

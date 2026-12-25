@@ -98,27 +98,23 @@
 .settings-compression .settings-compression-task-choices legend {
   margin-bottom: 4px;
 }
-.settings-compression .settings-compression-workers,
-.settings-compression .settings-compression-jobs {
+.settings-compression .settings-compression-workers {
   display: grid;
   gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.settings-compression .settings-compression-worker,
-.settings-compression .settings-compression-job {
+.settings-compression .settings-compression-worker {
   padding-block: 14px;
   border-top: 1px solid var(--line);
   min-width: 0;
 }
-.settings-compression .settings-compression-worker:first-child,
-.settings-compression .settings-compression-job:first-child {
+.settings-compression .settings-compression-worker:first-child {
   padding-top: 0;
   border-top: 0;
 }
-.settings-compression .settings-compression-worker:last-child,
-.settings-compression .settings-compression-job:last-child {
+.settings-compression .settings-compression-worker:last-child {
   padding-bottom: 0;
 }
 .settings-compression .settings-compression-worker-main {
@@ -173,42 +169,6 @@
   flex: 0 1 220px;
   min-width: min(100%, 160px);
 }
-.settings-compression .settings-compression-bulk {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--inset);
-  min-width: 0;
-}
-.settings-compression .settings-compression-bulk .storage-check {
-  min-height: 32px;
-}
-.settings-compression .settings-compression-job {
-  display: grid;
-  gap: 8px;
-}
-.settings-compression .settings-compression-job-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-}
-.settings-compression .settings-compression-job-head > input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-.settings-compression .settings-compression-job-file {
-  min-width: 0;
-  color: var(--ink);
-  font-weight: 600;
-}
 .settings-compression .settings-compression-job-meta {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -256,9 +216,6 @@
   }
   .settings-compression .settings-compression-workers .storage-actions {
     justify-content: flex-start;
-  }
-  .settings-compression .settings-compression-bulk {
-    align-items: flex-start;
   }
 }
 @media (max-width: 420px) {

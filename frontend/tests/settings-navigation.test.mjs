@@ -6,6 +6,9 @@ import {
   adminFilterLabels,
   adminFilters,
   adminFiltersFor,
+  compressionHash,
+  compressionTabForHash,
+  compressionTabs,
   filteredHash,
   isAdminHash,
   parseSettingsHash,
@@ -67,8 +70,8 @@ test('legacy hashes keep resolving without rewriting the URL', () => {
 test('AI capabilities gate tabs and filters; non-admins never land on admin sections', () => {
   assert.deepEqual([...processingTabsFor(true)], ['thumbnails', 'ai', 'index'])
   assert.deepEqual([...processingTabsFor(false)], ['thumbnails'])
-  assert.deepEqual([...adminFiltersFor(true)], ['all', 'thumbnails', 'compression', 'ai'])
-  assert.deepEqual([...adminFiltersFor(false)], ['all', 'thumbnails', 'compression'])
+  assert.deepEqual([...adminFiltersFor(true)], ['thumbnails', 'compression', 'ai'])
+  assert.deepEqual([...adminFiltersFor(false)], ['thumbnails', 'compression'])
   assert.equal(resolveSettingsSection('jobs-ai', { isAdmin: true, adminReady: true }), 'jobs')
   assert.equal(resolveSettingsSection('jobs-ai', { isAdmin: false, adminReady: true }), 'storage')
   assert.equal(resolveSettingsSection('jobs-ai', { isAdmin: false, adminReady: false }), 'jobs')
@@ -77,6 +80,20 @@ test('AI capabilities gate tabs and filters; non-admins never land on admin sect
   assert.equal(resolveSettingsSection('unknown', { isAdmin: true, adminReady: true }), 'storage')
   assert.equal(isAdminHash('profile'), false)
   assert.equal(isAdminHash('workers'), true)
+})
+
+test('compression tabs have navigable owner-only hashes and legacy all uses a concrete tab', () => {
+  assert.deepEqual([...compressionTabs], ['settings', 'review', 'history'])
+  for (const tab of compressionTabs) {
+    const hash = compressionHash(tab)
+    assert.equal(compressionTabForHash(hash), tab)
+    assert.equal(parseSettingsHash(hash).section, 'compression')
+    assert.equal(resolveSettingsSection(hash, { isAdmin: false, adminReady: true }), 'compression')
+  }
+  assert.equal(compressionTabForHash('#compression/review'), 'review')
+  const administration = read('../src/pages/settings-administration.tsx')
+  assert.match(administration, /filters\.includes\(filter\) \? filter : 'thumbnails'/)
+  assert.doesNotMatch(administration, /effectiveFilter === 'all'/)
 })
 
 test('administration wires Processing tabs and Workers/Jobs filters through navigation helpers', () => {

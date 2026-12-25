@@ -58,7 +58,7 @@ export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<
     : notice === 'unconfirmed' ? 'Could not confirm your action. Check the refreshed People status before trying again.'
     : notice ? actions[notice].notice : null
 
-  return <section className="storage-stack not-first:mt-4 not-first:border-t border-line not-first:pt-4" aria-labelledby="ml-people-title">
+  return <section className="storage-stack" aria-labelledby="ml-people-title">
     <div className="storage-row gap-y-2">
       <div className="storage-min">
         <h4 id="ml-people-title" tabIndex={-1} className="font-semibold">People grouping</h4>
