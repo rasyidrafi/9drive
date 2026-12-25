@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 'use strict'
 
-// Creates or validates the shared media worker credential without ever
+// Creates or validates the shared worker credential without ever
 // printing it. The file lives on a private persistent volume shared by the
-// backend and the built-in media worker.
+// backend and the built-in worker.
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const { randomBytes } = require('node:crypto')
 
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/
-const GROUP_ID = Number.parseInt(process.env.MEDIA_WORKER_GID ?? '10001', 10)
+const GROUP_ID = Number.parseInt(process.env.WORKER_GID ?? '10001', 10)
 
 function fail(message) {
   process.stderr.write(`${message}\n`)
@@ -25,13 +25,13 @@ function isSafeFile(file) {
 function readToken(file) {
   let text
   try {
-    if (!isSafeFile(file)) fail('Invalid media worker credential file.')
+    if (!isSafeFile(file)) fail('Invalid worker credential file.')
     text = fs.readFileSync(file, 'utf8')
   } catch {
-    fail('Media worker credential is not readable.')
+    fail('Worker credential is not readable.')
   }
   const token = text.trim()
-  if (!TOKEN_PATTERN.test(token)) fail('Invalid media worker credential.')
+  if (!TOKEN_PATTERN.test(token)) fail('Invalid worker credential.')
   return token
 }
 
@@ -52,7 +52,7 @@ function ensureDirectory(dir) {
   for (;;) {
     try {
       const stat = fs.lstatSync(current)
-      if (!stat.isDirectory() || stat.isSymbolicLink()) fail('Invalid media worker credential directory.')
+      if (!stat.isDirectory() || stat.isSymbolicLink()) fail('Invalid worker credential directory.')
       break
     } catch (error) {
       if (!error || error.code !== 'ENOENT') throw error
@@ -74,12 +74,12 @@ function ensureDirectory(dir) {
 }
 
 function ensure(file) {
-  if (!Number.isInteger(GROUP_ID) || GROUP_ID < 0) fail('Invalid media worker group id.')
+  if (!Number.isInteger(GROUP_ID) || GROUP_ID < 0) fail('Invalid worker group id.')
   const dir = path.dirname(file)
   try {
     ensureDirectory(dir)
   } catch (error) {
-    if (error && error.code) fail('Could not prepare the media worker credential directory.')
+    if (error && error.code) fail('Could not prepare the worker credential directory.')
     throw error
   }
 
@@ -94,7 +94,7 @@ function ensure(file) {
     setPermissions(file, 0o640, true)
     return
   }
-  if (fs.existsSync(file)) fail('Invalid media worker credential file.')
+  if (fs.existsSync(file)) fail('Invalid worker credential file.')
 
   const temp = path.join(dir, `.media-worker-token-${process.pid}-${randomBytes(8).toString('hex')}`)
   const token = randomBytes(32).toString('hex')
@@ -126,7 +126,7 @@ function ensure(file) {
       setPermissions(file, 0o640, true)
       return
     }
-    fail('Could not initialize the media worker credential.')
+    fail('Could not initialize the worker credential.')
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* ignore */ } }
     try { fs.unlinkSync(temp) } catch { /* ignore */ }
@@ -135,16 +135,16 @@ function ensure(file) {
 
 function check(file) {
   try {
-    if (!isSafeFile(file)) fail('Invalid media worker credential file.')
+    if (!isSafeFile(file)) fail('Invalid worker credential file.')
     readToken(file)
   } catch {
-    fail('Invalid media worker credential.')
+    fail('Invalid worker credential.')
   }
 }
 
 const [command, file] = process.argv.slice(2)
 if (!file || (command !== 'ensure' && command !== 'check')) {
-  fail('Usage: media-token.cjs ensure|check FILE')
+  fail('Usage: worker-token.cjs ensure|check FILE')
 }
 if (command === 'ensure') ensure(file)
 else check(file)

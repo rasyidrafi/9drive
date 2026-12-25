@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { Router } from 'express'
 import { z } from 'zod'
+import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import type { AuthRequest } from '../../middleware/auth.middleware.js'
 import { encryptText, decryptText } from '../../utils/crypto.js'
@@ -26,7 +27,7 @@ function unpack(value: string) {
 }
 
 builtinRouter.get('/', async (req: AuthRequest, res) => {
-  const rows = await prisma.registeredWorker.findMany({ where: { userId: req.user!.id, managedKey: { not: null } }, orderBy: { createdAt: 'asc' } })
+  const rows = await prisma.registeredWorker.findMany({ where: { userId: req.user!.id, managedKey: { not: null }, compressionGrants: { equals: Prisma.DbNull } }, orderBy: { createdAt: 'asc' } })
   const local = rows.filter(w => w.managedKey?.startsWith('local:')).map(w => ({
     ...grantsSchema.parse(w.grants)[0], workerId: w.id, modelName: w.name,
     enabled: w.status === 'active', online: online(w, 120_000),
@@ -50,7 +51,7 @@ builtinRouter.patch('/', async (req: AuthRequest, res) => {
   if (!parsed.success) throw invalid()
   const { task, enabled } = parsed.data
   const userId = req.user!.id
-  const rows = await prisma.registeredWorker.findMany({ where: { userId, managedKey: task ? `local:${task}` : localOnly }, select: { id: true } })
+  const rows = await prisma.registeredWorker.findMany({ where: { userId, managedKey: task ? `local:${task}` : localOnly, compressionGrants: { equals: Prisma.DbNull } }, select: { id: true } })
   if (!rows.length) throw invalid()
   for (const row of rows) await setWorkerStatus(userId, row.id, enabled ? 'active' : 'paused', true)
   res.sendStatus(204)
@@ -101,7 +102,7 @@ export function due(cron: string, now: Date) {
 export async function runSchedules(now: Date) {
   if (now.getUTCMinutes() !== 0) return
   const slot = new Date(Math.floor(now.getTime() / 60000) * 60000)
-  const rows = await prisma.registeredWorker.findMany({ where: { managedKey: 'cloud', status: 'active', cloudConfig: { not: null },
+  const rows = await prisma.registeredWorker.findMany({ where: { managedKey: 'cloud', status: 'active', cloudConfig: { not: null }, compressionGrants: { equals: Prisma.DbNull },
     updatedAt: { lt: slot }, user: { role: 'admin', status: 'active' }, OR: [{ cloudLastRun: null }, { cloudLastRun: { lt: slot } }] } })
   const runs = await Promise.allSettled(rows.map(async row => {
     const { cron, config } = unpack(row.cloudConfig!)
@@ -130,7 +131,14 @@ export async function runSchedules(now: Date) {
           const result = resultSchema.parse(await classifyCloud(config, jpeg, taxonomy))
           await actOnLease(worker, job.id, job.leaseToken, { kind: 'complete', result })
         } catch {
-          await actOnLease(worker, job.id, job.leaseToken, { kind: 'fail', code: 'TEMPORARY', retryable: true })
+          try {
+            await actOnLease(worker, job.id, job.leaseToken, { kind: 'fail', code: 'TEMPORARY', retryable: true })
+          } catch (error) {
+            // Compression or replacement can fence a cloud lease while the
+            // provider is working. It is not a provider/schedule failure.
+            if (error instanceof HttpError && (error.status === 404 || error.status === 409)) continue
+            throw error
+          }
           throw new Error('Cloud job failed')
         }
       }

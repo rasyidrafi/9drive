@@ -80,6 +80,7 @@ function fixture(t: TestContext, quotaBytes: bigint | null = null) {
     if (row) sessions.delete(row.id)
     return { count: row ? 1 : 0 }
   })
+  mock(prisma.compressionObject, 'aggregate', async () => ({ _sum: { bytes: 0n } }))
   mock(prisma.uploadSession, 'aggregate', async () => ({
     _sum: { sizeBytes: [...sessions.values()].filter(s => ['s3_multipart', 's3_busy', 's3_form', 's3_sending'].includes(s.status)).reduce((sum, s) => sum + s.sizeBytes, 0n) },
   }))

@@ -4,6 +4,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { defaultPolicy, grantApplies, policyChanges, taskSettingsSchema, type Policy } from './automation-policy.js'
 import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { queueProfile } from './tasks.js'
+import { delayAiForFiles } from './compression.js'
 
 type Tx = Prisma.TransactionClient
 const FILE_BATCH = 64
@@ -129,6 +130,7 @@ export function reconcileUploads(userId: string) {
       }
     }
     const { count: queued } = jobs.length ? await tx.aiJob.createMany({ data: jobs, skipDuplicates: true }) : { count: 0 }
+    await delayAiForFiles(tx, userId, [...new Set(jobs.map(job => job.fileId))])
     // This internal checkpoint must not touch the file's user-visible updatedAt.
     await tx.$executeRaw(Prisma.sql`
       UPDATE files SET ai_automation_processed_at = UTC_TIMESTAMP(3)

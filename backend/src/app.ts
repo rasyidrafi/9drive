@@ -1,3 +1,8 @@
+import { compressionRouter } from './modules/compression/admin.js'
+import { compressionWorker } from './modules/compression/worker.js'
+import { previewRouter } from './modules/compression/preview.js'
+import { installDependencies } from './modules/compression/dependencies.js'
+import { startCompression } from './modules/compression/maintenance.js'
 import { workerRouter } from './modules/media/worker.js'
 import { adminRouter } from './modules/media/admin.js'
 import { startMediaQueue } from './modules/media/queue.js'
@@ -35,16 +40,22 @@ app.use(cors({ origin: env.FRONTEND_URL, exposedHeaders: ['Retry-After', 'ETag']
 type Extension = { mount(app: express.Express): void; start(): void }
 const ai: Extension | undefined = env.AI_ENABLED ? require('./modules/ai/index.js') : undefined
 export function startExtensions() {
+  startCompression()
   startMediaQueue()
   startCleanup()
   ai?.start()
 }
-if (ai) ai.mount(app)
+if (ai) {
+  installDependencies(require('./modules/ai/compression.js'))
+  ai.mount(app)
+}
 else {
   // Don't fall through to /system's catch-all authentication or parse worker payloads.
   app.use(['/worker/v1', '/system/ai'], (_req, res) => res.sendStatus(404))
 }
 app.use(express.json({ limit: '1mb' }))
+app.use('/compression-worker/v1', compressionWorker)
+app.use('/compression', previewRouter, compressionRouter)
 app.use('/media-worker/v1', workerRouter)
 app.use('/system/media', requireAuth, requireAdmin, adminRouter)
 

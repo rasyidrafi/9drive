@@ -8,6 +8,7 @@ datasource db {
 }
 
 model User {
+  compressionPolicy CompressionPolicy?
   mediaPolicy MediaPolicy?
   id             String             @id @default(uuid()) @db.Char(36)
   name           String             @db.VarChar(191)
@@ -212,6 +213,8 @@ model StorageAccount {
 }
 
 model File {
+  compressionJobs CompressionJob[]
+  compressedVersion String? @db.Char(64)
   id                 String           @id @default(uuid()) @db.Char(36)
   userId             String           @map("user_id") @db.Char(36)
   connectedAccountId String           @map("connected_account_id") @db.Char(36)
@@ -459,6 +462,10 @@ model MediaPolicy {
 }
 
 model RegisteredWorker {
+  compressionGrants Json?
+  compressionTasks Json?
+  compressionHeartbeatAt DateTime?
+  compressionCooldownUntil DateTime?
   mediaCapacity       Int       @default(1)
   mediaCooldownUntil  DateTime?
   mediaFailures       Int       @default(0)
@@ -519,6 +526,7 @@ model AiAutomationGrant {
 }
 
 model AiJob {
+  compressionDeadline DateTime?
   id             String    @id @default(uuid()) @db.Char(36)
   userId         String    @map("user_id") @db.Char(36)
   fileId         String    @map("file_id") @db.Char(36)
@@ -641,4 +649,71 @@ model AiPeopleSource {
 
   @@index([userId, space])
   @@map("ai_people_sources")
+}
+
+model CompressionPolicy {
+  userId String @id @db.Char(36)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  automatic Boolean @default(false)
+  mode String @default("review") @db.VarChar(12)
+  imageMiB Int @default(5)
+  videoMiB Int @default(100)
+  @@map("compression_policies")
+}
+
+model CompressionJob {
+  id String @id @default(uuid()) @db.Char(36)
+  fileId String @db.Char(36)
+  file File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  userId String @db.Char(36)
+  sourceVersion String @db.Char(64)
+  task String @db.VarChar(24)
+  mode String @db.VarChar(12)
+  status String @default("queued") @db.VarChar(20)
+  originalBytes BigInt
+  mimeType String @db.VarChar(191)
+  outputMime String? @db.VarChar(32)
+  outputBytes BigInt?
+  sha256 String? @db.Char(64)
+  sourceEtag String? @db.VarChar(255)
+  objectId String? @db.VarChar(191)
+  outputEtag String? @db.VarChar(255)
+  previewHash String? @db.Char(64)
+  previewSession String? @db.Char(36)
+  previewUntil DateTime?
+  expiresAt DateTime?
+  workerId String? @db.VarChar(48)
+  leaseHash String? @db.Char(64)
+  leaseExpiresAt DateTime?
+  availableAt DateTime @default(now())
+  attempt Int @default(0)
+  errorCode String? @db.VarChar(64)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([fileId, sourceVersion])
+  @@index([userId,status,createdAt])
+  @@index([status,availableAt])
+  @@index([workerId,status])
+  @@index([objectId])
+  @@map("compression_jobs")
+}
+
+// Detached from File and CompressionJob: deleting a file must not lose cleanup work.
+model CompressionObject {
+  id String @id @default(uuid()) @db.Char(36)
+  accountId String @db.Char(36)
+  userId String @db.Char(36)
+  jobId String @db.Char(36)
+  objectId String @db.VarChar(191)
+  etag String? @db.VarChar(255)
+  bytes BigInt
+  session String? @db.MediumText
+  state String @db.VarChar(16)
+  nextCheck DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([accountId,objectId])
+  @@index([state,nextCheck])
+  @@index([jobId])
+  @@map("compression_objects")
 }

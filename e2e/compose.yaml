@@ -36,10 +36,12 @@ services:
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
+      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
       THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
     volumes:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
+      - compression_secrets:/var/lib/9drive/compression-secrets
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 2s
@@ -74,6 +76,37 @@ services:
       TMPDIR: /tmp
     volumes:
       - media_secrets:/var/lib/9drive/media-secrets:ro
+  compression-worker:
+    build:
+      context: ../backend
+      args:
+        AI_ENABLED: 'false'
+    depends_on:
+      backend: {condition: service_healthy}
+    entrypoint: ["/usr/local/bin/9drive-compression-worker-entrypoint"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2.0
+    mem_limit: 4g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+          pids: 128
+    environment:
+      COMPRESSION_API_URL: http://backend:4000/compression-worker/v1
+      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
+      COMPRESSION_IMAGE_ENABLED: "${COMPRESSION_IMAGE_ENABLED:-true}"
+      COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - compression_secrets:/var/lib/9drive/compression-secrets:ro
   frontend:
     build:
       context: ../frontend
@@ -83,6 +116,7 @@ services:
     depends_on:
       backend: {condition: service_healthy}
       media-worker: {condition: service_started}
+      compression-worker: {condition: service_started}
     healthcheck:
       test: [CMD, wget, -q, --spider, 'http://127.0.0.1/api/ready']
       interval: 2s
@@ -101,3 +135,4 @@ networks:
 volumes:
   media_outputs:
   media_secrets:
+  compression_secrets:

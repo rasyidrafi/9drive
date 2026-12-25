@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input'
 import { apiFetch, formatDate } from '@/lib/api'
 import {
   createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions,
-  taskNames, faceDisclosure, jobActions, jobStatusLabels, workerErrorText,
+  taskNames, faceDisclosure, jobActions, jobStatusLabels, jobStatusText, delayDescription, workerErrorText,
   isPolicyDirty, policyDraft, validatePolicyDraft, isModelAgnosticTask, isExactTarget, describeGrant,
   describeJob, jobModelText, reprocessDescription, reprocessedFeedback, taskIsAvailable,
   policyPresets, registeredForTask, runChoices, CUSTOM_MODEL_PRESET,
@@ -567,6 +567,12 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
   const [pending, setPending] = useState<{ job: ImageJobs['jobs'][number]; action: JobActionKey } | null>(null)
   const [confirmConsent, setConfirmConsent] = useState(false)
   const [faceConfirm, setFaceConfirm] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!data?.jobs.some(job => job.delay)) return
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [data])
 
   function openAction(job: ImageJobs['jobs'][number], action: JobActionKey) {
     if (busyId) return
@@ -625,14 +631,15 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
     <StorageNotice feedback={feedback} />
     {data && <div className="storage-stack" aria-busy={loading}>
       {data.jobs.length > 0 && <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
-        {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
+        {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{status === 'queued' ? 'Queued (includes delayed)' : jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
       </dl>}
       {data.jobs.length ? <div>
         <ul className="mt-2 divide-y divide-line border-y border-line">
           {data.jobs.map((job) => <li key={job.id} className="space-y-2 py-3 [overflow-wrap:anywhere]">
             <div className="storage-row gap-y-2">
               <div className="min-w-0">
-                <p className="font-semibold">{taskNames[job.task]} · {jobLabels[job.status]}</p>
+                <p className="font-semibold">{taskNames[job.task]} · {jobStatusText(job, now)}</p>
+                {delayDescription(job, now) && <p className="storage-meta">{delayDescription(job, now)}</p>}
                 <details className="storage-meta">
                   <summary>Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time></summary>
                   <p>Image {job.fileId} · {jobModelText(job)} · Attempts: {job.attempt}</p>

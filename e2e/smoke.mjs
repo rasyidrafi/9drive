@@ -175,6 +175,10 @@ try {
     assert.ok(red > 200, 'built-in poster should show the later red frame')
     console.log('OK: animated GIF delivered as a static poster beyond its black opening')
   }
+  if (!ai) {
+    const { checkCompression } = await import('./compression.mjs')
+    await checkCompression({ origin, page, upload, owner, other, request })
+  }
   assert.deepEqual(errors, [])
   console.log('OK: browser Gallery, thumbnail, preview, albums, favorites, account isolation and Trash')
 } finally {

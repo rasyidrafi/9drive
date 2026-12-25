@@ -62,7 +62,7 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: RegisteredWorker, l
   if (job.status !== 'leased' || (worker.managedKey === 'cloud' && job.automaticRevoked)) return false
   if (job.workerId !== worker.id || current.id !== worker.id) return false
   if (job.userId !== worker.userId || current.userId !== worker.userId) return false
-  if (current.status !== 'active' || current.user.status !== 'active' || current.user.role !== 'admin') return false
+  if (current.status !== 'active' || current.compressionGrants != null || current.user.status !== 'active' || current.user.role !== 'admin') return false
   if (!permitsExecution(current, job)) return false
   if (!job.leaseHash || !job.leaseExpiresAt || job.leaseExpiresAt.getTime() <= now.getTime()) return false
   if (!hashesEqual(job.leaseHash, leaseHash)) return false

@@ -6,7 +6,7 @@ umask 077
 # loading the media worker. Only the stable token file is mounted; provider
 # credentials and the durable output volume are never exposed to this service.
 token_file="${MEDIA_WORKER_TOKEN_FILE:-/var/lib/9drive/media-secrets/token}"
-token_helper="${MEDIA_TOKEN_HELPER:-/usr/local/lib/9drive/media-token.cjs}"
+token_helper="${WORKER_TOKEN_HELPER:-/usr/local/lib/9drive/worker-token.cjs}"
 
 attempt=0
 while [ ! -s "$token_file" ]; do

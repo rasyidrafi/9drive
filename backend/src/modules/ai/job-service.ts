@@ -7,6 +7,8 @@ import { loadTaxonomy } from './taxonomy/repository.js'
 import { validateAgainstTaxonomy, type HierarchicalClassification } from './taxonomy/validate-result.js'
 import { grantsSchema, isModelAgnostic, matchesGrant, permitsExecution, type Completion } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
+import { activeCompressionStatuses, compressionDelay } from './compression.js'
+import type { MediaSource } from '../media/version.js'
 
 const LEASE_MS = 120_000
 const MAX_ATTEMPTS = 3
@@ -21,6 +23,9 @@ export type LeaseAction =
   | { kind: 'complete'; result: Completion }
 
 type IdRow = { id: string }
+type Candidate = MediaSource & { fileId: string; jobId: string; task: string; modelId: string; modelRevision: string;
+  priority: number; availableAt: Date; createdAt: Date; compressionDeadline: Date | null }
+const CLAIM_PAGE = 64
 
 export function invalidLease() {
   return new HttpError(409, 'LEASE_STALE', 'Lease is no longer valid.')
@@ -49,14 +54,14 @@ async function inWorkerTransaction<T>(authenticated: RegisteredWorker, run: (tx:
     // Serialize this worker's claims and lease actions with each other and with
     // session rotation, pause and revocation. Never hold the lock while polling.
     const [locked] = await tx.$queryRaw<IdRow[]>`
-      SELECT id FROM workers WHERE id = ${authenticated.id} FOR UPDATE
+      SELECT id FROM workers WHERE id = ${authenticated.id} AND compressionGrants IS NULL FOR UPDATE
     `
     if (!locked) throw invalidWorkerSession()
     const worker = await tx.registeredWorker.findUniqueOrThrow({ where: { id: authenticated.id } })
     const [owner] = await tx.$queryRaw<{ status: string; role: string }[]>`
       SELECT status, role FROM users WHERE id = ${worker.userId} FOR SHARE
     `
-    if (owner?.status !== 'active' || owner.role !== 'admin' || worker.status !== 'active' ||
+    if (owner?.status !== 'active' || owner.role !== 'admin' || worker.status !== 'active' || worker.compressionGrants != null ||
         worker.userId !== authenticated.userId ||
         !worker.sessionHash || worker.sessionHash !== authenticated.sessionHash ||
         !worker.sessionExpiresAt || worker.sessionExpiresAt <= await databaseTime(tx)) {
@@ -123,19 +128,67 @@ export function claimJob(authenticated: RegisteredWorker, signal: AbortSignal) {
     // With explicit cloud consent the scheduled worker exclusively owns classification.
     const route = worker.managedKey === 'cloud' ? Prisma.empty : Prisma.sql`
       AND (j.task <> 'image.classification' OR NOT EXISTS (
-        SELECT 1 FROM workers c WHERE c.user_id = j.user_id AND c.managed_key = 'cloud'
+        SELECT 1 FROM workers c WHERE c.user_id = j.user_id AND c.managed_key = 'cloud' AND c.compressionGrants IS NULL
           AND c.status = 'active' AND c.cloud_config IS NOT NULL
       ))`
-    const [candidate] = await tx.$queryRaw<(IdRow & { task: string; modelId: string; modelRevision: string })[]>(Prisma.sql`
-      SELECT j.id, j.task, j.model_id AS modelId, j.model_revision AS modelRevision FROM ai_jobs j
-      STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
-      WHERE ${claimableProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
-        ${route}
-        AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
-        AND f.status = 'active' AND f.mime_type LIKE 'image/%'
-      ORDER BY j.priority, j.available_at, j.id LIMIT 1
-      FOR UPDATE OF j SKIP LOCKED FOR SHARE OF f SKIP LOCKED
-    `)
+    // Page past delayed work without locking it or consuming attempts. A
+    // page limit alone would permanently starve jobs behind a long review
+    // backlog. Claim candidates are locked and checked again below.
+    let cursor: Pick<Candidate, 'priority' | 'availableAt' | 'jobId'> | undefined
+    let candidate: Candidate | undefined
+    while (!signal.aborted) {
+      const page: Candidate[] = await tx.$queryRaw<Candidate[]>(Prisma.sql`
+        SELECT j.id AS jobId, j.file_id AS fileId, j.task, j.model_id AS modelId,
+          j.model_revision AS modelRevision, j.priority, j.available_at AS availableAt,
+          j.created_at AS createdAt, j.compressionDeadline,
+          f.id, f.user_id AS userId, f.provider, f.connected_account_id AS connectedAccountId,
+          f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes, f.mime_type AS mimeType
+        FROM ai_jobs j STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
+        WHERE ${claimableProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
+          ${route} AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
+          AND f.status = 'active' AND f.mime_type LIKE 'image/%'
+          ${cursor ? Prisma.sql`AND (j.priority > ${cursor.priority} OR (j.priority = ${cursor.priority} AND
+            (j.available_at > ${cursor.availableAt} OR (j.available_at = ${cursor.availableAt} AND j.id > ${cursor.jobId}))))` : Prisma.empty}
+        ORDER BY j.priority, j.available_at, j.id LIMIT ${CLAIM_PAGE}
+      `)
+      if (!page.length) break
+      const compressions = await tx.compressionJob.findMany({ where: { userId: worker.userId,
+        fileId: { in: page.map(row => row.fileId) }, status: { in: [...activeCompressionStatuses] } },
+        select: { fileId: true, userId: true, sourceVersion: true, status: true, createdAt: true } })
+      for (const row of page) {
+        cursor = row
+        if (signal.aborted) return null
+        if (compressionDelay(row, compressions, row, now)) continue
+
+        // File before job, matching replacement and completion lock ordering.
+        const [file] = await tx.$queryRaw<MediaSource[]>`
+          SELECT id, user_id AS userId, provider, connected_account_id AS connectedAccountId,
+            provider_file_id AS providerFileId, checksum, size_bytes AS sizeBytes, mime_type AS mimeType
+          FROM files WHERE id = ${row.fileId} AND user_id = ${worker.userId}
+            AND status = 'active' AND mime_type LIKE 'image/%' FOR SHARE SKIP LOCKED
+        `
+        if (!file) continue
+        const [locked] = await tx.$queryRaw<(Pick<Candidate, 'jobId' | 'task' | 'modelId' | 'modelRevision' | 'createdAt' | 'compressionDeadline'>)[]>(Prisma.sql`
+          SELECT j.id AS jobId, j.task, j.model_id AS modelId, j.model_revision AS modelRevision,
+            j.created_at AS createdAt, j.compressionDeadline FROM ai_jobs j
+          WHERE j.id = ${row.jobId} AND j.file_id = ${file.id} AND ${claimableProfile(worker)}
+            AND j.status = 'queued' AND j.available_at <= ${now} AND j.automatic_revoked = FALSE
+            AND j.attempt < ${MAX_ATTEMPTS} ${route} FOR UPDATE SKIP LOCKED
+        `)
+        if (!locked) continue
+        const current = await tx.compressionJob.findMany({ where: { fileId: file.id, userId: worker.userId,
+          status: { in: [...activeCompressionStatuses] } },
+          select: { fileId: true, userId: true, sourceVersion: true, status: true, createdAt: true } })
+        const delayed = compressionDelay(file, current, locked, await databaseTime(tx))
+        if (delayed) {
+          if (!locked.compressionDeadline) await tx.aiJob.update({ where: { id: locked.jobId }, data: { compressionDeadline: delayed.deadline } })
+          continue
+        }
+        candidate = { ...row, ...locked, ...file }
+        break
+      }
+      if (candidate || page.length < CLAIM_PAGE) break
+    }
     if (!candidate || signal.aborted) return null
 
     // Bind the actual concrete grant. Exact match wins; same-task fallback
@@ -151,7 +204,7 @@ export function claimJob(authenticated: RegisteredWorker, signal: AbortSignal) {
     const leaseToken = issueToken()
     const leaseExpiresAt = plusMs(await databaseTime(tx), LEASE_MS)
     const leased = await tx.aiJob.update({
-      where: { id: candidate.id },
+      where: { id: candidate.jobId },
       data: {
         status: 'leased', attempt: { increment: 1 }, workerId: worker.id,
         leaseHash: tokenHash(leaseToken), leaseExpiresAt, errorCode: null,

@@ -57,6 +57,7 @@ export type ImageJob = {
   errorCode: string | null
   updatedAt: string
   result: ClassificationResult | null
+  delay: { reason: 'compression' | 'review'; deadline: string } | null
 }
 
 export type ImageJobs = { counts: Record<JobStatus, number>; jobs: ImageJob[] }
@@ -73,6 +74,14 @@ export const faceDisclosure = 'Face locations and biometric vectors are stored p
 export const jobStatusLabels: Record<FileTaskStatus, string> = {
   queued: 'Queued', leased: 'In progress', completed: 'Completed', failed: 'Failed',
   cancelled: 'Cancelled', deleted: 'Result deleted', not_started: 'Not started',
+}
+export function jobStatusText(job: Pick<ImageJob, 'status' | 'delay'>, now = Date.now()): string {
+  return job.status === 'queued' && job.delay && Date.parse(job.delay.deadline) > now ? 'Delayed' : jobStatusLabels[job.status]
+}
+export function delayDescription(job: Pick<ImageJob, 'status' | 'delay'>, now = Date.now()): string | null {
+  if (jobStatusText(job, now) !== 'Delayed' || !job.delay) return null
+  const minutes = Math.max(1, Math.ceil((Date.parse(job.delay.deadline) - now) / 60_000))
+  return `Waiting for ${job.delay.reason === 'review' ? 'compression review' : 'compression'} · up to ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} remaining`
 }
 export type JobAction = 'retry' | 'cancel' | 'reprocess' | 'deleteResult'
 /** Actions the server accepts for a job in this status (Phase 2 D lifecycle). */

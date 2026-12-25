@@ -4,6 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { uploadPublication } from './publication.js'
 import { HttpError } from '../../utils/http-error.js'
 import { enqueueInTransaction } from '../media/queue.js'
+import { enqueueAutomaticInTransaction } from '../compression/queue.js'
 
 const googleFile = z.object({ id: z.string().min(1), name: z.string().optional(), mimeType: z.string().optional(), md5Checksum: z.string().max(191).nullish() })
 
@@ -30,6 +31,9 @@ export async function commitGoogleSession(session: UploadSession, accountId: str
       // A sync may already have published the file; enqueue idempotently even
       // when this is a replay of a previously acknowledged completion.
       await enqueueInTransaction(tx, existing, 50)
+      // Only the completion that actually publishes a synced race triggers
+      // automatic compression; a replay is not a new publication.
+      if (claim.count) await enqueueAutomaticInTransaction(tx, existing)
       return { file: existing, first: Boolean(claim.count) }
     }
     if (!claim.count) throw new HttpError(409, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
@@ -38,6 +42,7 @@ export async function commitGoogleSession(session: UploadSession, accountId: str
       mimeType: metadata.mimeType || session.mimeType, sizeBytes: session.sizeBytes, checksum: metadata.md5Checksum ?? null,
     } })
     await enqueueInTransaction(tx, file, 50)
+    await enqueueAutomaticInTransaction(tx, file)
     return { file, first: true }
   })
 }

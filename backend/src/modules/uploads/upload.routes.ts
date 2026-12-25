@@ -23,6 +23,7 @@ import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota, uploadS3Object } 
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { enqueueInTransaction } from '../media/queue.js'
+import { enqueueAutomaticInTransaction } from '../compression/queue.js'
 import { fileDto } from '../files/file-dto.js'
 
 export const uploadRouter = Router()
@@ -217,6 +218,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
             if (capped) await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
             const file = await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
             await enqueueInTransaction(tx, file, 50)
+            await enqueueAutomaticInTransaction(tx, file)
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return file
           })
@@ -248,6 +250,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
               folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
             } })
             await enqueueInTransaction(tx, published, 50)
+            await enqueueAutomaticInTransaction(tx, published)
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return published
           })

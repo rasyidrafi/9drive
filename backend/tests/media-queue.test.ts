@@ -46,6 +46,8 @@ function memoryDb() {
       const row = jobs.get(key({ fileId, task, sourceVersion, profileVersion }))
       return row ? [{ ...row }] : []
     },
+    user: { findUnique: async () => ({ status: 'active' }) },
+    compressionPolicy: { findUnique: async () => null },
     mediaPolicy: { findUnique: async ({ where }: any) => policies.get(where.userId) ?? null },
     mediaJob: {
       createMany: async ({ data }: any) => {
@@ -271,6 +273,7 @@ test('Google import enqueues new and replaced content and preserves capture date
   ]
   const account = { id: 'account', userId: 'owner', provider: 'google_drive', status: 'connected', providerConfigId: 'config',
     accessTokenEncrypted: secret, refreshTokenEncrypted: secret, tokenExpiresAt: new Date(Date.now() + 3_600_000) }
+  replace(t, prisma.compressionObject, 'findMany', async () => [])
   replace(t, prisma.connectedAccount, 'findFirstOrThrow', async () => account)
   replace(t, prisma.connectedAccount, 'findUniqueOrThrow', async () => { throw new Error('quota is independent') })
   replace(t, prisma.providerConfig, 'findUniqueOrThrow', async () => ({ clientIdEncrypted: secret, clientSecretEncrypted: secret, redirectUri: 'http://localhost' }))

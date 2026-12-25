@@ -500,3 +500,25 @@ Build checks: `cd backend && npm run build` and `cd frontend && npm run build`.
 Copyright 2026 Zenhosta
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
+
+### File compression workers
+
+**Settings → Compression** configures the active owner's image/video jobs. Compression is separate from thumbnails and optional AI. Automatic uploads are opt-in, and replacement defaults to explicit review. There is no copy mode. Successful replacement changes what existing links to that 9Drive file deliver and schedules permanent retirement of the former object. Do not use a library without a backup to test this.
+
+The Compose compressor advertises images by default; `COMPRESSION_VIDEO_ENABLED=false` keeps video jobs waiting for an external worker. An admin can register an external compression worker from the same screen. Grant only the required tasks. An external worker receives original content and can influence the replacement. Technical validation cannot guarantee that edits are semantically equivalent.
+
+For an external, video-only instance, build the independent core worker from this checkout. Store its one-time token in a private file readable by UID 10001. Use an HTTPS endpoint; plaintext is permitted only on loopback or the internal `backend` service. Keep the token out of the URL and command line.
+
+```sh
+docker build --build-arg AI_ENABLED=false -t nine-compressor ./backend
+docker run --rm --read-only --user 10001:10001 --cap-drop ALL \
+  --security-opt no-new-privileges --pids-limit 128 --cpus 2 --memory 6g \
+  --tmpfs /tmp:size=4g,uid=10001,gid=10001,mode=0700 \
+  --mount type=bind,src="$PWD/compressor.token",dst=/run/secrets/compressor,readonly \
+  -e COMPRESSION_WORKER_TOKEN_FILE=/run/secrets/compressor \
+  -e COMPRESSION_API_URL=https://drive.example.com/api/compression-worker/v1 \
+  -e COMPRESSION_IMAGE_ENABLED=false -e COMPRESSION_VIDEO_ENABLED=true \
+  --entrypoint node nine-compressor dist/scripts/compression-worker.js
+```
+
+Use the direct Node entrypoint for external tokens. The Compose wrapper is for auto-provisioned internal credentials only. Size scratch space for input plus output and encoding overhead. FFmpeg/ffprobe and Sharp ship in the image. Unsupported inputs are not converted by dropping tracks or lowering resolution. The current profile targets WebP and fast-start H.264 MP4; AAC is copied. See `backend/tests/compression-integration.test.ts` for an external video simulation with the actual client, encoder, scoped HTTP and MySQL. It requires a migrated, disposable, empty `compression_verify` database on loopback via `COMPRESSION_TEST_DATABASE_URL`. Never point tests at live storage or a deployment database.

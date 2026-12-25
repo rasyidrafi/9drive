@@ -8,20 +8,22 @@ import { enrollmentGrantsSchema } from './enrollment.js'
 import { isModelAgnostic, matchesGrant, queueProfile, resultSchema, tasks, type Grant, type modelAgnosticTasks } from './tasks.js'
 import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { issueToken, tokenHash } from './worker-auth.js'
+import { activeCompressionStatuses, compressionDelay, delayAi, delayAiForFiles, type CompressionDelay } from './compression.js'
+import { mediaSourceSelect } from '../media/version.js'
 
 const MAX_ATTEMPTS = 3
 const BACKFILL_SIZE = 100
 const ENROLLMENT_MS = 15 * 60_000
 
 const workerSelect = {
-  id: true, name: true, status: true, grants: true, managedKey: true,
+  id: true, name: true, status: true, grants: true, compressionGrants: true, managedKey: true,
   lastSeenAt: true, createdAt: true, maxConcurrency: true, enrollmentExpiresAt: true,
 } satisfies Prisma.RegisteredWorkerSelect
 
 const jobSelect = {
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
   executionModelId: true, executionModelRevision: true, taxonomyVersion: true,
-  errorCode: true, updatedAt: true, task: true,
+  errorCode: true, updatedAt: true, createdAt: true, compressionDeadline: true, task: true,
 } satisfies Prisma.AiJobSelect
 
 const clearedLease = { workerId: null, leaseHash: null, leaseExpiresAt: null }
@@ -35,14 +37,35 @@ type WorkerStatus = 'active' | 'paused' | 'revoked'
 type JobRow = Prisma.AiJobGetPayload<{ select: typeof jobSelect }>
 
 function publicWorker(worker: Prisma.RegisteredWorkerGetPayload<{ select: typeof workerSelect }>) {
-  const { managedKey: _managed, ...rest } = worker
+  const { managedKey: _managed, compressionGrants: _compression, ...rest } = worker
   return { ...rest, online: online(worker, 120_000), grants: enrollmentGrantsSchema.parse(worker.grants) }
 }
 
-function publicJob(job: JobRow) {
-  const { executionModelId, executionModelRevision, ...rest } = job
+function publicJob(job: JobRow, delay: CompressionDelay | null = null) {
+  const { executionModelId, executionModelRevision, createdAt: _createdAt, compressionDeadline: _deadline, ...fields } = job
+  const rest = { ...fields, delay }
   if (job.status === 'queued') return isModelAgnostic(job.task) ? { ...rest, modelId: '', modelRevision: '' } : rest
   return executionModelId && executionModelRevision ? { ...rest, modelId: executionModelId, modelRevision: executionModelRevision } : rest
+}
+
+async function jobDelays(tx: Prisma.TransactionClient, userId: string, jobs: JobRow[]) {
+  const queued = jobs.filter(job => job.status === 'queued')
+  const result = new Map<string, CompressionDelay>()
+  if (!queued.length) return result
+  const compressions = await tx.compressionJob.findMany({ where: { userId,
+    fileId: { in: [...new Set(queued.map(job => job.fileId))] }, status: { in: [...activeCompressionStatuses] } },
+    select: { fileId: true, userId: true, sourceVersion: true, status: true, createdAt: true } })
+  if (!compressions.length) return result
+  const files = await tx.file.findMany({ where: { userId, id: { in: [...new Set(compressions.map(row => row.fileId))] } },
+    select: mediaSourceSelect })
+  const byId = new Map(files.map(file => [file.id, file]))
+  const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
+  for (const job of queued) {
+    const file = byId.get(job.fileId)
+    const delay = file && compressionDelay(file, compressions, job, ts)
+    if (delay) result.set(job.id, delay)
+  }
+  return result
 }
 
 // Never load OCR, biometric data or vectors into an admin response query.
@@ -55,7 +78,8 @@ async function publicJobs(tx: Prisma.TransactionClient, userId: string,
     select: { id: true, result: true },
   }) : []
   const results = new Map(labels.map(job => [job.id, job.result]))
-  return jobs.map(job => ({ ...publicJob(job), result: results.get(job.id) ?? null }))
+  const delays = await jobDelays(tx, userId, jobs)
+  return jobs.map(job => ({ ...publicJob(job, delays.get(job.id) ?? null), result: results.get(job.id) ?? null }))
 }
 
 function workerNotFound() {
@@ -73,8 +97,8 @@ function wakeQueue(queued: number) {
 
 
 async function ownedWorker(db: Prisma.TransactionClient, userId: string, id: string) {
-  const worker = await db.registeredWorker.findFirst({ where: { id, userId }, select: workerSelect })
-  if (!worker || mediaGrants(worker.grants).length) throw workerNotFound()
+  const worker = await db.registeredWorker.findFirst({ where: { id, userId, compressionGrants: { equals: Prisma.DbNull } }, select: workerSelect })
+  if (!worker || worker.compressionGrants != null || mediaGrants(worker.grants).length) throw workerNotFound()
   return worker
 }
 
@@ -89,8 +113,8 @@ async function lockWorker(tx: Prisma.TransactionClient, userId: string, id: stri
 }
 
 export async function listWorkers(userId: string, externalOnly = false) {
-  const rows = await prisma.registeredWorker.findMany({ where: { userId, ...(externalOnly ? { managedKey: null } : {}) }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
-  return rows.filter(row => !mediaGrants(row.grants).length).map(publicWorker)
+  const rows = await prisma.registeredWorker.findMany({ where: { userId, compressionGrants: { equals: Prisma.DbNull }, ...(externalOnly ? { managedKey: null } : {}) }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+  return rows.filter(row => row.compressionGrants == null && !mediaGrants(row.grants).length).map(publicWorker)
 }
 
 export async function createWorker(userId: string, input: { name: string; maxConcurrency: number; grants: Grant[] }) {
@@ -188,6 +212,7 @@ async function enqueue(
       },
       data: manualJob,
     })
+    await delayAiForFiles(tx, userId, files.map(file => file.id))
     return { queued, nextCursor: rows.length > batchSize ? files[files.length - 1].id : null }
   })
   wakeQueue(result.queued)
@@ -272,10 +297,11 @@ export function listFileTasks(userId: string, fileId: string, includeResults = f
       where: { ...ownedJobs(userId), fileId: file.id, status: 'completed' },
       select: { id: true, task: true, result: true },
     }) : []
+    const delays = await jobDelays(tx, userId, rows)
     const outputs = new Map(results.map(row => [row.id, displayResult(row.task, row.result)]))
     return { tasks: tasks.map(task => {
       const jobs = rows.filter(job => job.task === task).map(job => includeResults
-        ? { ...publicJob(job), output: outputs.get(job.id) ?? null } : publicJob(job))
+        ? { ...publicJob(job, delays.get(job.id) ?? null), output: outputs.get(job.id) ?? null } : publicJob(job, delays.get(job.id) ?? null))
       return { task, status: jobs[0]?.status ?? 'not_started', jobs }
     }) }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
@@ -299,6 +325,7 @@ async function queueAgain(userId: string, id: string, faceConsent: boolean, repr
       data: { ...clearedResult, executionModelId: null, executionModelRevision: null, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
     })
     if (count !== 1) throw conflict()
+    await delayAi(tx, userId, job.fileId)
   })
   wakeQueue(1)
   return { queued: 1 }

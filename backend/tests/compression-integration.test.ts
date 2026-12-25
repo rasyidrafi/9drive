@@ -1,0 +1,240 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID, createHash, randomBytes } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { once } from 'node:events'
+import { Readable } from 'node:stream'
+import { S3Client } from '@aws-sdk/client-s3'
+import sharp from 'sharp'
+import { outputName, savesEnough } from '../src/modules/compression/policy.js'
+
+test('5% savings uses exact bytes even for large objects; names preserve basename', () => {
+  for (const scale of [1n, 10n ** 15n]) {
+    assert.ok(savesEnough(100n * scale, 95n * scale))
+    assert.ok(!savesEnough(100n * scale, 95n * scale + 1n))
+    assert.ok(!savesEnough(100n * scale, 100n * scale))
+  }
+  assert.ok(!savesEnough(11n, 0n))
+  assert.equal(outputName('a.b.JPEG','image/webp', 1), 'a.b (1).webp')
+  assert.equal(Array.from(outputName('🎥'.repeat(255), 'video/mp4')).length, 255)
+})
+
+const url = process.env.COMPRESSION_TEST_DATABASE_URL
+test('compression HTTP: isolated credentials, review snapshot, private preview, fenced publication and cleanup', {
+  skip: !url && 'set COMPRESSION_TEST_DATABASE_URL to isolated migrated compression_verify',
+}, async t => {
+  const db = new URL(url!)
+  assert.equal(db.hostname, '127.0.0.1')
+  assert.equal(db.pathname, '/compression_verify')
+  const builtin = randomBytes(32).toString('hex')
+  Object.assign(process.env, { DATABASE_URL: db.href, FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: randomUUID(),
+    TOKEN_ENCRYPTION_KEY: randomUUID(), MEDIA_WORKER_TOKEN: randomBytes(32).toString('hex'),
+    COMPRESSION_WORKER_TOKEN: builtin, AI_ENABLED: 'false' })
+  const { prisma } = await import('../src/config/prisma.js')
+  const { app } = await import('../src/app.js')
+  const { encryptText } = await import('../src/utils/crypto.js')
+  const { signAccessToken } = await import('../src/utils/jwt.js')
+  const { maintainCompression } = await import('../src/modules/compression/maintenance.js')
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const userId = randomUUID()
+  t.after(async () => {
+    server.close()
+    await prisma.compressionObject.deleteMany({ where: { userId } })
+    await prisma.user.deleteMany({ where: { id: userId } })
+    await prisma.$disconnect()
+  })
+  assert.equal(await prisma.user.count(), 0)
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const base = `http://127.0.0.1:${address.port}`
+  const user = await prisma.user.create({ data: { id: userId, name: 'Fixture', role: 'admin', email: 'compression@example.invalid', passwordHash: 'unused' } })
+  const session = await prisma.userSession.create({ data: { userId, refreshTokenHash: 'unused', expiresAt: new Date(Date.now() + 180_000) } })
+  const owner = signAccessToken({ sub: userId, sid: session.id })
+  const account = await prisma.connectedAccount.create({ data: { userId, provider: 's3', providerAccountId: 'fixture', email: user.email, scopes: [] } })
+  const connectedAccountId = account.id
+  await prisma.storageAccount.create({ data: { connectedAccountId } })
+  await prisma.s3StorageConfig.create({ data: { userId, connectedAccountId, name: 'Fixture', bucket: 'fixture', region: 'us-east-1',
+    accessKeyIdEncrypted: encryptText('unused'), secretAccessKeyEncrypted: encryptText('unused') } })
+  const png = await sharp({ create: { width: 480, height: 320, channels: 3, background: 'red' } }).png({ compressionLevel: 0 }).toBuffer()
+  const chunks = [png.subarray(0, 8)]
+  for (let i = 8; i < png.length;) {
+    const end = i + png.readUInt32BE(i) + 12
+    if (png.toString('ascii',i+4,i+8) !== 'pHYs') chunks.push(png.subarray(i, end))
+    i = end
+  }
+  const original = Buffer.concat(chunks)
+  const output = await sharp(original).webp({ lossless: true }).toBuffer()
+  const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+  const objects = new Map<string, Buffer>()
+  const parts = new Map<string, Buffer>()
+  t.mock.method(S3Client.prototype, 'send', async command => {
+    const input = command.input
+    const key = input.Key
+    const body = objects.get(key)
+    const etag = body ? `"${hash(body)}"` : null
+    const meta = { $metadata: { httpStatusCode: 200 } }
+    switch (command.constructor.name) {
+      case 'HeadObjectCommand':
+        if (!body) throw Object.assign(new Error('Not found'), { $metadata: { httpStatusCode: 404 } })
+        return { ...meta, ETag: etag, ContentType: key.endsWith('webp') ? 'image/webp' : key.endsWith('mp4') ? 'video/mp4' : 'image/png', ContentLength: body.length }
+      case 'GetObjectCommand': {
+        assert.equal(input.IfMatch, etag)
+        const [a,b] = input.Range.slice(6).split('-').map(Number)
+        const bytes = body!.subarray(a,b+1)
+        return { $metadata: { httpStatusCode: 206 }, Body: Readable.from([bytes]), ContentLength: bytes.length,
+          ContentRange: `bytes ${a}-${b}/${body!.length}` }
+      }
+      case 'CreateMultipartUploadCommand': return { ...meta, UploadId: randomUUID() }
+      case 'UploadPartCommand': parts.set(key,input.Body); return { ...meta, ETag: 'part' }
+      case 'CompleteMultipartUploadCommand':
+        assert.equal(input.IfNoneMatch, '*')
+        assert.ok(!objects.has(key))
+        objects.set(key, parts.get(key)!); return meta
+      case 'ListObjectsV2Command': return { ...meta, Contents: Array.from(objects, ([Key, b]) => ({ Key, Size: b.length })) }
+      case 'DeleteObjectCommand':
+        assert.equal(input.IfMatch, etag)
+        objects.delete(key); return { $metadata: { httpStatusCode: 204 } }
+      case 'AbortMultipartUploadCommand': return meta
+      default: throw new Error(command.constructor.name)
+    }
+  })
+  const saved = { userId, connectedAccountId, name: 'sample.png', provider: 's3', mimeType: 'image/png', sizeBytes: BigInt(original.length) }
+  const file = await prisma.file.create({ data: { ...saved, starred: true, providerFileId: 'src' } })
+  objects.set('src', original)
+  await prisma.file.create({ data: { ...saved, name: 'sample.webp', providerFileId: 'other' } })
+  const call = async (path: string, token: string, body?: unknown, lease?: string, method = body ? 'POST' : 'GET') => {
+    const resp = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`,
+      ...(lease ? { 'X-Compression-Lease': lease } : {}), ...(Buffer.isBuffer(body) ? {
+        'Content-Type': 'application/octet-stream', 'Content-Range': `bytes 0-${body.length-1}/${body.length}`,
+      } : { 'Content-Type': 'application/json' }) }, body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) })
+    return resp
+  }
+  const json = async (request: Promise<Response>) => {
+    const res = await request
+    const text = await res.text()
+    assert.ok(res.ok, `${res.url.split('?')[0]}: ${res.status} ${text.substring(0, 150)}`)
+    return JSON.parse(text)
+  }
+  const admin = '/compression'
+  const worker = '/compression-worker/v1'
+  const tasks = ['image.compress']
+  const { token } = await json(call(admin + '/workers', owner, { name: 'Fixture', tasks }))
+  assert.ok(token)
+  assert.equal((await call('/media-worker/v1/claim', token, {})).status, 401)
+  await json(call(worker + '/heartbeat', token, { tasks, capacity: 1 }))
+  const queue = (id: string, expectedMode = 'review') => json(call(admin + '/jobs', owner, { fileIds: [id], folderIds: [], expectedMode }))
+  assert.equal((await queue(file.id)).queued, 1)
+  assert.equal((await queue(file.id)).queued, 0)
+  await json(call(worker + '/heartbeat', builtin, { tasks, capacity: 1 }))
+  assert.equal((await json(call(worker + '/claim', builtin, {}))).job, null, 'external preferred')
+  await json(call(admin + '/policy', owner, { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'replace' }, undefined, 'PATCH'))
+  const upload = async () => {
+    const { job } = await json(call(worker + '/claim', token, {}))
+    assert.ok(job?.leaseToken)
+    const jobPath = worker + '/jobs/' + job.id
+    const send = (suffix: string, body?: unknown, method?: string) => call(jobPath + suffix, token, body, job.leaseToken, method)
+    assert.ok(!(await call(jobPath + '/input', token, undefined, randomUUID())).ok)
+    assert.deepEqual(Buffer.from(await (await send('/input')).arrayBuffer()), original)
+    const declaration = { sizeBytes: String(output.length), mimeType: 'image/webp', sha256: hash(output) }
+    assert.equal((await json(send('/output', declaration))).offset, '0')
+    assert.equal((await json(send('/output', output, 'PUT'))).offset, String(output.length))
+    assert.equal((await json(send('/output', declaration))).offset, String(output.length))
+    await json(send('/complete', {}))
+    return job.id as string
+  }
+  const id = await upload()
+  const path = `${admin}/jobs/${id}`
+  await maintainCompression()
+  assert.ok(objects.has('src'))
+  const { token: preview } = await json(call(path + '/preview', owner, {}))
+  const bytes = await fetch(`${base}${path}/output?token=${preview}`, { headers: { Range: 'bytes=0-7' } })
+  assert.equal(bytes.status, 206)
+  assert.deepEqual(Buffer.from(await bytes.arrayBuffer()), output.subarray(0,8))
+  objects.set('src', Buffer.alloc(original.length))
+  assert.equal((await call(path + '/replace', owner, {})).status, 409)
+  objects.set('src', original)
+  const results = await Promise.all([call(path + '/replace',owner,{}),call(path + '/replace',owner,{})])
+  assert.equal(results.filter(r => r.ok).length, 1)
+  const updated = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
+  assert.equal(updated.name, 'sample (1).webp')
+  assert.equal(updated.starred, true)
+  assert.equal(updated.sizeBytes, BigInt(output.length))
+  assert.ok(objects.has('src'), 'publication commits before deletion')
+  await maintainCompression()
+  await prisma.compressionObject.updateMany({ where: { jobId: id }, data: { nextCheck: new Date(0) } })
+  await maintainCompression()
+  assert.ok(!objects.has('src'))
+  assert.deepEqual(objects.get(updated.providerFileId), output)
+  assert.equal((await queue(file.id, 'replace')).queued, 0)
+  assert.ok(!(await fetch(`${base}${path}/output?token=${preview}`)).ok)
+  const next = await prisma.file.create({ data: { ...saved, providerFileId: 'second' } })
+  objects.set('second', original)
+  assert.equal((await queue(next.id, 'replace')).queued, 1)
+  const auto = await upload()
+  await maintainCompression()
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: auto } })).status, 'completed')
+
+  // No available video worker does not consume an attempt. Start the exact
+  // shipped engine under a separate, video-only external registration.
+  const { CompressionWorkerClient } = await import('../src/modules/compressor/client.js')
+  const { processCompressionJob } = await import('../src/modules/compressor/runner.js')
+  const temp = await mkdtemp(join(tmpdir(), 'compression-test-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const videoPath = join(temp, 'fixture.mp4')
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=3','-c:v','libx264',
+    '-crf','10','-threads','2','-movflags','+faststart',videoPath])
+  const video = await readFile(videoPath)
+  objects.set('movie.mp4', video)
+  const movie = await prisma.file.create({ data: { ...saved, name: 'movie.mp4', mimeType: 'video/mp4',
+    providerFileId: 'movie.mp4', sizeBytes: BigInt(video.length) } })
+  await json(call(admin + '/policy', owner, { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }, undefined, 'PATCH'))
+  assert.equal((await queue(movie.id)).queued, 1)
+  const waiting = (await json(call(admin + '?status=waiting', owner))).jobs[0]
+  assert.equal(waiting.status, 'waiting')
+  assert.equal((await json(call(worker + '/claim', token, {}))).job, null)
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: waiting.id } })).attempt, 0)
+  const videoAuth = await json(call(admin + '/workers', owner, { name: 'External video', tasks: ['video.compress'] }))
+  const client = new CompressionWorkerClient(base + worker, videoAuth.token)
+  const signal = AbortSignal.timeout(60_000)
+  await client.heartbeat(['video.compress'], signal)
+  const videoJob = await client.claim(signal)
+  assert.ok(videoJob && videoJob.id === waiting.id)
+  await processCompressionJob(client, videoJob, signal, { workRoot: temp, tasks: ['video.compress'] })
+  const ready = await prisma.compressionJob.findUniqueOrThrow({ where: { id: waiting.id } })
+  assert.equal(ready.status, 'review', ready.errorCode ?? '')
+  assert.ok(ready.outputBytes && savesEnough(ready.originalBytes, ready.outputBytes))
+  assert.ok(ready.expiresAt && Math.abs(ready.expiresAt.getTime() - Date.now() - 7*86400_000) < 10_000)
+  await prisma.compressionJob.update({ where: { id: ready.id }, data: { expiresAt: new Date(0) } })
+  assert.equal((await call(`${admin}/jobs/${ready.id}/replace`, owner, {})).status, 409)
+  await maintainCompression()
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: ready.id } })).status, 'expired')
+  assert.deepEqual(objects.get('movie.mp4'), video)
+  assert.ok(!objects.has(ready.objectId!))
+
+  const { workers } = await json(call(admin, owner))
+  const external = workers.find((w: { name: string }) => w.name === 'Fixture')
+  const last = await prisma.file.create({ data: { ...saved, providerFileId: 'last' } })
+  objects.set('last', original)
+  assert.equal((await queue(last.id)).queued, 1)
+  const lost = (await json(call(worker + '/claim', token, {}))).job
+  assert.equal((await call(`${admin}/workers/${external.id}/pause`,owner,{})).status, 204)
+  assert.equal((await call(`${worker}/jobs/${lost.id}/input`, token, undefined, lost.leaseToken)).status, 401)
+  await json(call(worker + '/heartbeat', builtin, { tasks, capacity: 1 }))
+  const claims = await Promise.all([0,1].map(() => json(call(worker + '/claim', builtin, {}))))
+  const claimed = claims.map(r => r.job).filter(Boolean)
+  assert.equal(claimed.length, 1)
+  assert.equal(claimed[0].id, lost.id)
+  const lease = claimed[0].leaseToken
+  const blocked = await call(`${worker}/jobs/${lost.id}/output`, builtin,
+    { sizeBytes: String(original.length), mimeType: 'image/webp', sha256: hash(original) }, lease)
+  assert.equal(blocked.status, 409)
+  const skipped = await prisma.compressionJob.findUniqueOrThrow({ where: { id: lost.id } })
+  assert.equal(skipped.status, 'skipped')
+  assert.equal(skipped.errorCode, 'INSUFFICIENT_SAVINGS')
+  assert.equal(await prisma.compressionObject.count({ where: { jobId: lost.id } }), 0)
+  assert.deepEqual(objects.get('last'), original)
+})

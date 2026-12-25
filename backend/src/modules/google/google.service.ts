@@ -133,6 +133,13 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     ...userFolders.map((f) => f.providerFolderId).filter((id): id is string => !!id)
   ]
 
+  // Snapshot identities before the provider listing. A replacement during the
+  // listing cannot turn a missing old key into a delete of its new pointer.
+  const protectedKeys = async () => prisma.compressionObject.findMany({
+    where: { accountId, userId }, select: { objectId: true },
+  })
+  const protectedBefore = await protectedKeys()
+  const existingFiles = await prisma.file.findMany({ where: { userId, connectedAccountId: account.id, provider: 'google_drive' } })
   const driveFiles: DriveFileMetadata[] = []
   let pageToken: string | undefined
 
@@ -155,7 +162,7 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     pageToken = response.data.nextPageToken ?? undefined
   } while (pageToken)
 
-  const existingFiles = await prisma.file.findMany({ where: { userId, connectedAccountId: account.id, provider: 'google_drive' } })
+  const protectedIds = new Set([...protectedBefore, ...await protectedKeys()].map(o => o.objectId))
   const existingByProviderId = new Map(existingFiles.map((file) => [file.providerFileId, file]))
   const driveFileIds = new Set(driveFiles.map((file) => file.id))
   let created = 0
@@ -166,6 +173,7 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
   const folderIdMap = new Map(userFolders.map((f) => [f.providerFolderId, f.id]))
 
   for (const driveFile of driveFiles) {
+    if (protectedIds.has(driveFile.id)) continue
     const dbFolderId = driveFile.parentId === appFolderId ? null : (folderIdMap.get(driveFile.parentId) ?? null)
     const existing = existingByProviderId.get(driveFile.id)
     if (!existing) {
@@ -187,7 +195,7 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     if (needsUpdate) {
       await prisma.$transaction(async tx => {
         const file = await tx.file.update({
-          where: { id: existing.id },
+          where: { id: existing.id, providerFileId: existing.providerFileId, userId },
           data: {
             name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, checksum: driveFile.checksum,
             status: 'active', deletedAt: null, folderId: dbFolderId,
@@ -208,9 +216,9 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     }
   }
 
-  const missingActiveIds = existingFiles.filter((file) => file.status === 'active' && !driveFileIds.has(file.providerFileId)).map((file) => file.id)
+  const missingActiveIds = existingFiles.filter((file) => file.status === 'active' && !protectedIds.has(file.providerFileId) && !driveFileIds.has(file.providerFileId)).map(({ id, providerFileId }) => ({ id, providerFileId }))
   if (missingActiveIds.length > 0) {
-    const result = await prisma.file.updateMany({ where: { id: { in: missingActiveIds }, userId }, data: { status: 'deleted', deletedAt: new Date() } })
+    const result = await prisma.file.updateMany({ where: { OR: missingActiveIds, userId }, data: { status: 'deleted', deletedAt: new Date() } })
     deleted = result.count
   }
 

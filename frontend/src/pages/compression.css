@@ -1,0 +1,271 @@
+.settings-compression {
+  min-width: 0;
+}
+.settings-compression :where(h3, h4, p, dt, dd, li) {
+  overflow-wrap: anywhere;
+}
+.settings-compression .settings-compression-heading {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.settings-compression .settings-compression-heading h3 {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.settings-compression .settings-compression-section {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.settings-compression .settings-compression-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-compression .settings-compression-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.settings-compression .settings-compression-facts dt {
+  color: var(--dim);
+  font-size: 12px;
+}
+.settings-compression .settings-compression-facts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+.settings-compression .settings-compression-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--focus) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--focus) 8%, var(--surface));
+  color: var(--ink);
+  font-size: 13px;
+}
+.settings-compression .settings-compression-warning > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--focus);
+}
+.settings-compression .settings-compression-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.settings-compression .settings-compression-badge[data-status='completed'] {
+  border-color: var(--edge);
+  background: var(--selected);
+  color: var(--accent);
+}
+.settings-compression .settings-compression-badge[data-status='review'],
+.settings-compression .settings-compression-badge[data-status='waiting'] {
+  color: var(--focus);
+}
+.settings-compression .settings-compression-badge[data-status='leased'],
+.settings-compression .settings-compression-badge[data-status='validating'] {
+  border-color: var(--edge);
+  color: var(--accent);
+}
+.settings-compression .settings-compression-badge[data-status='failed'],
+.settings-compression .settings-compression-badge[data-status='expired'] {
+  color: var(--danger);
+}
+.settings-compression .settings-compression-task-choices {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settings-compression .settings-compression-task-choices legend {
+  margin-bottom: 4px;
+}
+.settings-compression .settings-compression-workers,
+.settings-compression .settings-compression-jobs {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-compression .settings-compression-worker,
+.settings-compression .settings-compression-job {
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.settings-compression .settings-compression-worker:first-child,
+.settings-compression .settings-compression-job:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-compression .settings-compression-worker:last-child,
+.settings-compression .settings-compression-job:last-child {
+  padding-bottom: 0;
+}
+.settings-compression .settings-compression-worker-main {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.settings-compression .settings-compression-worker-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  min-width: 0;
+}
+.settings-compression .settings-compression-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-compression .settings-compression-status[data-online='true'] {
+  color: var(--accent);
+}
+.settings-compression .settings-compression-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.settings-compression .settings-compression-dot[data-online='true'] {
+  background: var(--accent);
+}
+.settings-compression .settings-compression-workers .storage-row {
+  align-items: flex-start;
+}
+.settings-compression .settings-compression-workers .storage-actions {
+  flex: none;
+  justify-content: flex-end;
+}
+.settings-compression .settings-compression-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 9px 14px;
+}
+.settings-compression .settings-compression-filter {
+  flex: 0 1 220px;
+  min-width: min(100%, 160px);
+}
+.settings-compression .settings-compression-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  min-width: 0;
+}
+.settings-compression .settings-compression-bulk .storage-check {
+  min-height: 32px;
+}
+.settings-compression .settings-compression-job {
+  display: grid;
+  gap: 8px;
+}
+.settings-compression .settings-compression-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.settings-compression .settings-compression-job-head > input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.settings-compression .settings-compression-job-file {
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 600;
+}
+.settings-compression .settings-compression-job-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-compression .settings-compression-job-meta dt {
+  color: var(--dim);
+}
+.settings-compression .settings-compression-job-meta dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+}
+.settings-compression .settings-compression-job-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.settings-compression .settings-compression-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.settings-compression .settings-compression-job-actions {
+  justify-content: flex-start;
+}
+.settings-compression .settings-compression-pagination {
+  justify-content: flex-start;
+  padding-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .settings-compression .settings-compression-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-compression .settings-compression-job-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-compression .settings-compression-workers .storage-row {
+    align-items: stretch;
+  }
+  .settings-compression .settings-compression-workers .storage-actions {
+    justify-content: flex-start;
+  }
+  .settings-compression .settings-compression-bulk {
+    align-items: flex-start;
+  }
+}
+@media (max-width: 420px) {
+  .settings-compression .settings-compression-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-compression .settings-compression-job-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

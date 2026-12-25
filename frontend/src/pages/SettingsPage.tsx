@@ -3,7 +3,7 @@ import { useDriveListing } from '@/lib/use-drive-listing'
 import { loadRoutingPolicy, routingPath, modeDescription } from './storage-routing'
 import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import { Bone, Lines, LoadingRegion, useLayoutCount } from '@/components/ui/skeleton'
-import { ArrowRight, HardDrive, Plus, UserRound, Link2, RefreshCw, Unplug } from 'lucide-react'
+import { ArrowRight, HardDrive, Minimize2, Plus, UserRound, Link2, RefreshCw, Unplug } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { accountName, getAccountMetrics, providerLabel, type ConnectedAccount } from '@/pages/storage-metrics'
 import { errorMessage, ProviderBadge, storageChanged, StorageNotice, displayBytes, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
 import { adminSectionId, adminSections, SettingsAdministration } from '@/pages/settings-administration'
+import { CompressionSettings } from '@/pages/settings-compression'
 
 const emptyS3Form = { name: '', bucket: '', region: 'us-east-1', endpoint: '', accessKeyId: '', secretAccessKey: '', forcePathStyle: false, quotaBytes: '' }
 
@@ -43,7 +44,7 @@ export function SettingsPage() {
   const { connect, connecting } = useGoogleStorageConnect(report)
   const hash = useLocation().hash.slice(1)
   const admin = adminSectionId(hash)
-  const active = hash === 'profile' ? 'profile' : (isAdmin && admin) || 'storage'
+  const active = hash === 'profile' ? 'profile' : hash === 'compression' ? 'compression' : (isAdmin && admin) || 'storage'
 
   useLayoutEffect(() => {
     if (hash && !hash.startsWith('ml-')) window.scrollTo({ top: 0, behavior: 'instant' })
@@ -156,6 +157,7 @@ export function SettingsPage() {
   const sections = [
     { id: 'profile', label: 'Profile', icon: UserRound },
     { id: 'storage', label: 'Storage', icon: HardDrive },
+    { id: 'compression', label: 'Compression', icon: Minimize2 },
     ...(isAdmin ? adminSections : []),
   ]
   const identity = <div className="storage-identity settings-user">
@@ -193,7 +195,11 @@ export function SettingsPage() {
               {roleConfirmed && <div><dt className="storage-meta">Role</dt><dd>{isAdmin ? 'Administrator' : 'Member'}</dd></div>}
             </dl>
           </section>}
-          {admin && !roleConfirmed && !profileError ? <LoadingRegion label="Checking access…" className="storage-stack">
+          {active === 'compression' ? (
+            <section aria-label="Compression">
+              <CompressionSettings isAdmin={isAdmin} />
+            </section>
+          ) : admin && !roleConfirmed && !profileError ? <LoadingRegion label="Checking access…" className="storage-stack">
             <div className="storage-row"><Bone w={144} h={23} />{admin === 'system-health' && <Bone w={122} h={36} />}</div>
           </LoadingRegion> : active === 'storage' && (
             <section aria-labelledby="settings-storage">

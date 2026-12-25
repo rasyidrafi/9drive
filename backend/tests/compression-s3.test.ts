@@ -1,0 +1,420 @@
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { test, type TestContext } from 'node:test'
+import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  S3Client,
+  S3ServiceException,
+  UploadPartCommand,
+} from '@aws-sdk/client-s3'
+
+Object.assign(process.env, {
+  DATABASE_URL: 'mysql://test:test@localhost/test',
+  FRONTEND_URL: 'http://localhost',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4),
+  TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+})
+
+const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
+const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
+const s3 = require('../src/modules/compression/s3.js') as typeof import('../src/modules/compression/s3.js')
+
+const CHUNK_BYTES = 16 * 1024 * 1024
+const CONFIG = {
+  connectedAccountId: 'account',
+  bucket: 'test-bucket',
+  prefix: 'drive',
+  region: 'us-east-1',
+  accessKeyIdEncrypted: encryptText('fixture-access'),
+  secretAccessKeyEncrypted: encryptText('fixture-secret'),
+  quotaBytes: null,
+}
+
+const source = {
+  id: 'source-file',
+  userId: 'owner',
+  connectedAccountId: 'account',
+  connectedAccount: { id: 'account', userId: 'owner', provider: 's3' },
+} as unknown as Parameters<typeof s3.begin>[0]
+
+function mockConfig(t: TestContext, config = CONFIG) {
+  const calls: object[] = []
+  const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: { where: object }) => {
+    calls.push(where)
+    return config
+  })
+  t.after(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
+  return calls
+}
+
+function failure(name: string, status: number) {
+  return new S3ServiceException({ name, $fault: status >= 500 ? 'server' : 'client', $metadata: { httpStatusCode: status } })
+}
+
+function session(overrides: Partial<{ id: string; upload: string; offset: string; parts: string[] }> = {}) {
+  return { id: 'planned-key', upload: 'upload-1', offset: '0', parts: [], ...overrides }
+}
+
+test('planId creates unique S3 keys under the owner file prefix', async t => {
+  const lookups = mockConfig(t)
+  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('planning must not call S3'))
+  const first = await s3.planId(source, 'image/webp')
+  const second = await s3.planId(source, 'video/mp4')
+  assert.notEqual(first, second)
+  assert.match(first, /^drive\/owner\/source-file\/\.compression-[0-9a-f-]+\.webp$/)
+  assert.match(second, /^drive\/owner\/source-file\/\.compression-[0-9a-f-]+\.mp4$/)
+  assert.ok(Array.from(first).length <= 191)
+  assert.equal(send.mock.callCount(), 0)
+  assert.deepEqual(lookups, [
+    { connectedAccountId: 'account', userId: 'owner', status: 'active' },
+    { connectedAccountId: 'account', userId: 'owner', status: 'active' },
+  ])
+})
+
+test('begin and append upload 16 MiB parts and finalize on the last chunk', async t => {
+  mockConfig(t)
+  const full = Buffer.alloc(CHUNK_BYTES, 7)
+  const last = Buffer.from('tail-bytes')
+  const total = BigInt(full.length + last.length)
+  const mime = 'image/webp'
+  const id = 'drive/owner/source-file/.compression-test.webp'
+  const calls: string[] = []
+
+  t.mock.method(S3Client.prototype, 'send', async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
+    if (command instanceof CreateMultipartUploadCommand) {
+      calls.push('create')
+      assert.deepEqual(command.input, { Bucket: 'test-bucket', Key: id, ContentType: mime })
+      return { UploadId: 'upload-1' }
+    }
+    if (command instanceof UploadPartCommand) {
+      calls.push(`part-${command.input.PartNumber}`)
+      assert.equal(command.input.Bucket, 'test-bucket')
+      assert.equal(command.input.Key, id)
+      assert.equal(command.input.UploadId, 'upload-1')
+      if (command.input.PartNumber === 1) {
+        assert.equal(command.input.ContentLength, CHUNK_BYTES)
+        assert.equal(command.input.Body, full)
+      } else {
+        assert.equal(command.input.ContentLength, last.length)
+        assert.deepEqual(command.input.Body, last)
+      }
+      return { ETag: `"etag-${command.input.PartNumber}"` }
+    }
+    assert.ok(command instanceof CompleteMultipartUploadCommand)
+    calls.push('complete')
+    assert.deepEqual(command.input, {
+      Bucket: 'test-bucket',
+      Key: id,
+      UploadId: 'upload-1',
+      IfNoneMatch: '*',
+      MultipartUpload: { Parts: [
+        { ETag: '"etag-1"', PartNumber: 1 },
+        { ETag: '"etag-2"', PartNumber: 2 },
+      ] },
+    })
+    return {}
+  })
+
+  const started = await s3.begin(source, id, total, mime)
+  assert.deepEqual(started, { id, upload: 'upload-1', offset: '0', parts: [] })
+  const first = await s3.append(source, started, full, total, mime)
+  assert.deepEqual(first, { id, upload: 'upload-1', offset: String(full.length), parts: ['"etag-1"'] })
+  const completed = await s3.append(source, first, last, total, mime)
+  assert.deepEqual(completed, { id, upload: 'upload-1', offset: String(total), parts: ['"etag-1"', '"etag-2"'] })
+  const noop = await s3.append(source, completed, Buffer.alloc(0), total, mime)
+  assert.deepEqual(noop, completed)
+  assert.deepEqual(calls, ['create', 'part-1', 'part-2', 'complete'])
+})
+
+test('append retries the same part after a lost upload response without duplicating state', async t => {
+  mockConfig(t)
+  const firstChunk = Buffer.alloc(CHUNK_BYTES, 1)
+  const lastChunk = Buffer.from('end')
+  const total = BigInt(firstChunk.length + lastChunk.length)
+  const mime = 'video/mp4'
+  const state = session()
+  let partOneAttempts = 0
+
+  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand) => {
+    if (command instanceof UploadPartCommand) {
+      if (command.input.PartNumber === 1) {
+        partOneAttempts += 1
+        assert.equal(command.input.Body, firstChunk)
+        if (partOneAttempts === 1) throw Object.assign(new Error('upload reply lost'), { name: 'TimeoutError', $metadata: { httpStatusCode: 500 } })
+        return { ETag: '"retry-etag-1"' }
+      }
+      assert.equal(command.input.PartNumber, 2)
+      return { ETag: '"etag-2"' }
+    }
+    assert.deepEqual(command.input.MultipartUpload?.Parts, [
+      { ETag: '"retry-etag-1"', PartNumber: 1 },
+      { ETag: '"etag-2"', PartNumber: 2 },
+    ])
+    return {}
+  })
+
+  await assert.rejects(s3.append(source, state, firstChunk, total, mime), /upload reply lost/)
+  const progressed = await s3.append(source, state, firstChunk, total, mime)
+  assert.deepEqual(progressed, { ...state, offset: String(firstChunk.length), parts: ['"retry-etag-1"'] })
+  const completed = await s3.append(source, progressed, lastChunk, total, mime)
+  assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"retry-etag-1"', '"etag-2"'] })
+  assert.equal(partOneAttempts, 2)
+})
+
+test('append reconciles a lost final complete response by checking the object', async t => {
+  mockConfig(t)
+  const firstChunk = Buffer.alloc(CHUNK_BYTES, 2)
+  const lastChunk = Buffer.from('tail')
+  const total = BigInt(firstChunk.length + lastChunk.length)
+  const mime = 'image/webp'
+  const id = 'drive/owner/source-file/.compression-complete.webp'
+  const state = session({ id, parts: ['"etag-1"'], offset: String(CHUNK_BYTES) })
+  const calls: string[] = []
+
+  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+    if (command instanceof UploadPartCommand) {
+      calls.push('upload')
+      assert.equal(command.input.PartNumber, 2)
+      return { ETag: '"etag-2"' }
+    }
+    if (command instanceof CompleteMultipartUploadCommand) {
+      calls.push('complete')
+      throw failure('InternalError', 500)
+    }
+    assert.ok(command instanceof HeadObjectCommand)
+    calls.push('head')
+    assert.deepEqual(command.input, { Bucket: 'test-bucket', Key: id })
+    return { ContentLength: Number(total), ContentType: mime, ETag: '"object-etag"' }
+  })
+
+  const completed = await s3.append(source, state, lastChunk, total, mime)
+  assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"etag-1"', '"etag-2"'] })
+  assert.deepEqual(calls, ['upload', 'complete', 'head'])
+})
+
+test('append retry after a lost complete response reconciles NoSuchUpload against the finished object', async t => {
+  mockConfig(t)
+  const lastChunk = Buffer.from('tail')
+  const total = BigInt(CHUNK_BYTES + lastChunk.length)
+  const mime = 'video/mp4'
+  const id = 'drive/owner/source-file/.compression-retry.mp4'
+  const state = session({ id, parts: ['"etag-1"'], offset: String(CHUNK_BYTES) })
+  const calls: string[] = []
+  let retrying = false
+
+  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+    if (command instanceof UploadPartCommand) {
+      calls.push(retrying ? 'retry-upload' : 'upload')
+      if (retrying) throw failure('NoSuchUpload', 404)
+      return { ETag: '"etag-2"' }
+    }
+    if (command instanceof CompleteMultipartUploadCommand) {
+      if (retrying) return assert.fail('must not complete a finished upload')
+      calls.push('complete')
+      throw Object.assign(new Error('completion reply lost'), { name: 'TimeoutError', $metadata: { httpStatusCode: 500 } })
+    }
+    assert.ok(command instanceof HeadObjectCommand)
+    calls.push(retrying ? 'retry-head' : 'head')
+    if (!retrying) throw failure('NotFound', 404)
+    return { ContentLength: Number(total), ContentType: mime, ETag: '"finished-object"' }
+  })
+
+  await assert.rejects(s3.append(source, state, lastChunk, total, mime), /completion reply lost/)
+  assert.deepEqual(calls, ['upload', 'complete', 'head'])
+
+  // The upload ID is gone after the first completion succeeded remotely; reconcile via HeadObject.
+  retrying = true
+  const completed = await s3.append(source, state, lastChunk, total, mime)
+  assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"etag-1"', '"finished-object"'] })
+  assert.deepEqual(calls, ['upload', 'complete', 'head', 'retry-upload', 'retry-head'])
+})
+
+test('append does not reconcile a failed completion against a substituted object', async t => {
+  mockConfig(t)
+  const chunk = Buffer.from('tiny')
+  const total = BigInt(chunk.length)
+  const mime = 'image/webp'
+  let headMode: 'wrongSize' | 'wrongMime' = 'wrongSize'
+  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+    if (command instanceof UploadPartCommand) return { ETag: '"etag-1"' }
+    if (command instanceof CompleteMultipartUploadCommand) {
+      throw Object.assign(new Error('completion reply lost'), { name: 'TimeoutError', $metadata: { httpStatusCode: 500 } })
+    }
+    assert.ok(command instanceof HeadObjectCommand)
+    return headMode === 'wrongSize'
+      ? { ContentLength: Number(total) + 1, ContentType: mime, ETag: '"other"' }
+      : { ContentLength: Number(total), ContentType: 'video/mp4', ETag: '"other"' }
+  })
+
+  const state = session()
+  await assert.rejects(s3.append(source, state, chunk, total, mime), /completion reply lost/)
+  headMode = 'wrongMime'
+  await assert.rejects(s3.append(source, state, chunk, total, mime), /completion reply lost/)
+})
+
+test('append rejects chunk sizes other than 16 MiB or the final remainder before calling S3', async t => {
+  mockConfig(t)
+  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('invalid chunks must not reach S3'))
+  const total = BigInt(CHUNK_BYTES * 2)
+  const state = session()
+  await assert.rejects(s3.append(source, state, Buffer.alloc(CHUNK_BYTES - 1), total, 'image/webp'), /16 MiB/)
+  await assert.rejects(s3.append(source, state, Buffer.alloc(CHUNK_BYTES + 1), total, 'image/webp'), /16 MiB/)
+  await assert.rejects(s3.append(source, state, Buffer.alloc(10), 20n, 'image/webp'), /16 MiB/)
+  await assert.rejects(s3.append(source, { ...state, parts: ['"extra"'] }, Buffer.alloc(CHUNK_BYTES), total, 'image/webp'), /part list/)
+  await assert.rejects(s3.append(source, state, Buffer.alloc(1), BigInt(CHUNK_BYTES) * 10_001n, 'image/webp'), /part limit/)
+  assert.equal(send.mock.callCount(), 0)
+})
+
+test('inspect maps metadata and only reports null for missing objects', async t => {
+  const lookups = mockConfig(t)
+  let mode: 'found' | 'missingThrown' | 'missingResponse' | 'forbidden' | 'etagFallback' = 'found'
+  t.mock.method(S3Client.prototype, 'send', async (command: HeadObjectCommand) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    assert.equal(command.input.Bucket, 'test-bucket')
+    if (mode === 'missingThrown') throw failure('NotFound', 404)
+    if (mode === 'missingResponse') return { $metadata: { httpStatusCode: 404 } }
+    if (mode === 'forbidden') throw failure('AccessDenied', 403)
+    if (mode === 'etagFallback') return { ContentLength: 3, ContentType: 'video/mp4', ETag: '"etag-only"' }
+    return { ContentLength: 123, ContentType: 'image/webp', ETag: '"etag-1"', ChecksumSHA256: 'sha256-fixture' }
+  })
+
+  assert.deepEqual(await s3.inspect(source, 'key-a'), {
+    id: 'key-a', size: 123n, mimeType: 'image/webp', checksum: 'sha256-fixture', etag: '"etag-1"',
+  })
+  mode = 'etagFallback'
+  assert.deepEqual(await s3.inspect(source, 'key-b'), {
+    id: 'key-b', size: 3n, mimeType: 'video/mp4', checksum: '"etag-only"', etag: '"etag-only"',
+  })
+  mode = 'missingThrown'
+  assert.equal(await s3.inspect(source, 'key-c'), null)
+  mode = 'missingResponse'
+  assert.equal(await s3.inspect(source, 'key-d'), null)
+  mode = 'forbidden'
+  await assert.rejects(s3.inspect(source, 'key-e'), (error: unknown) => {
+    const failure = error as { name?: string; $metadata?: { httpStatusCode?: number } }
+    assert.equal(failure.name, 'AccessDenied')
+    assert.equal(failure.$metadata?.httpStatusCode, 403)
+    return true
+  })
+  assert.equal(lookups.length, 5)
+})
+
+test('read sends an inclusive conditional range and returns the body stream', async t => {
+  mockConfig(t)
+  let seenRange: string | undefined
+  let seenIfMatch: string | undefined
+  t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
+    assert.ok(command instanceof GetObjectCommand)
+    seenRange = command.input.Range
+    seenIfMatch = command.input.IfMatch
+    assert.deepEqual(command.input, { Bucket: 'test-bucket', Key: 'object-key', Range: 'bytes=5-9', IfMatch: '"etag-1"' })
+    return {
+      $metadata: { httpStatusCode: 206 },
+      ContentRange: 'bytes 5-9/20',
+      ContentLength: 5,
+      Body: Readable.from([Buffer.from('abcde')]),
+    }
+  })
+
+  const body = await s3.read(source, 'object-key', 5n, 9n, '"etag-1"')
+  let text = ''
+  for await (const chunk of body) text += chunk
+  assert.equal(text, 'abcde')
+  assert.equal(seenRange, 'bytes=5-9')
+  assert.equal(seenIfMatch, '"etag-1"')
+})
+
+test('read rejects conditional or range failures and invalid bounds', async t => {
+  mockConfig(t)
+  let mode: 'preconditionResponse' | 'badRange' | 'badLength' = 'preconditionResponse'
+  t.mock.method(S3Client.prototype, 'send', async () => {
+    if (mode === 'preconditionResponse') return { $metadata: { httpStatusCode: 412 }, Body: Readable.from([Buffer.from('x')]) }
+    if (mode === 'badRange') return { $metadata: { httpStatusCode: 206 }, ContentRange: 'bytes 0-4/10', ContentLength: 5, Body: Readable.from([Buffer.from('abcde')]) }
+    return { $metadata: { httpStatusCode: 200 }, ContentLength: 10, Body: Readable.from([Buffer.from('abcdefghij')]) }
+  })
+
+  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), (error: unknown) => {
+    const failure = error as { name?: string; $metadata?: { httpStatusCode?: number } }
+    assert.equal(failure.name, 'PreconditionFailed')
+    assert.equal(failure.$metadata?.httpStatusCode, 412)
+    return true
+  })
+  mode = 'badRange'
+  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), /unexpected byte range/)
+  mode = 'badLength'
+  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), /unexpected content length/)
+  await assert.rejects(s3.read(source, 'key', 9n, 5n, '"etag"'), /byte range is invalid/)
+  await assert.rejects(s3.read(source, 'key', 0n, 5n, ''), /requires an ETag/)
+})
+
+test('remove is conditional and idempotent while preserving ETag mismatches', async t => {
+  mockConfig(t)
+  let mode: 'deleted' | 'missingThrown' | 'missingResponse' | 'mismatch' = 'deleted'
+  const inputs: unknown[] = []
+  t.mock.method(S3Client.prototype, 'send', async (command: DeleteObjectCommand) => {
+    assert.ok(command instanceof DeleteObjectCommand)
+    inputs.push(command.input)
+    if (mode === 'missingThrown') throw failure('NoSuchKey', 404)
+    if (mode === 'missingResponse') return { $metadata: { httpStatusCode: 404 } }
+    if (mode === 'mismatch') throw failure('PreconditionFailed', 412)
+    return { $metadata: { httpStatusCode: 204 } }
+  })
+
+  await s3.remove(source, 'object-key', '"etag-1"')
+  assert.deepEqual(inputs[0], { Bucket: 'test-bucket', Key: 'object-key', IfMatch: '"etag-1"' })
+  mode = 'missingThrown'
+  await s3.remove(source, 'object-key', '"etag-1"')
+  mode = 'missingResponse'
+  await s3.remove(source, 'object-key', '"etag-1"')
+  mode = 'mismatch'
+  await assert.rejects(s3.remove(source, 'object-key', '"etag-1"'), (error: unknown) => {
+    const failure = error as { name?: string; $metadata?: { httpStatusCode?: number } }
+    assert.equal(failure.name, 'PreconditionFailed')
+    assert.equal(failure.$metadata?.httpStatusCode, 412)
+    return true
+  })
+  await assert.rejects(s3.remove(source, 'object-key', ''), /requires an ETag/)
+  assert.equal(inputs.length, 4)
+  assert.ok(inputs.every(input => (input as { IfMatch?: string }).IfMatch === '"etag-1"'))
+})
+
+test('abort cancels only the multipart upload and ignores an already completed upload', async t => {
+  mockConfig(t)
+  let mode: 'aborted' | 'gone' | 'transient' = 'aborted'
+  const commands: string[] = []
+  t.mock.method(S3Client.prototype, 'send', async (command: AbortMultipartUploadCommand | DeleteObjectCommand) => {
+    if (command instanceof DeleteObjectCommand) assert.fail('abort must never delete an object')
+    assert.ok(command instanceof AbortMultipartUploadCommand)
+    commands.push('abort')
+    assert.deepEqual(command.input, { Bucket: 'test-bucket', Key: 'planned-key', UploadId: 'upload-1' })
+    if (mode === 'gone') throw failure('NoSuchUpload', 404)
+    if (mode === 'transient') throw failure('InternalError', 500)
+    return { $metadata: { httpStatusCode: 204 } }
+  })
+
+  await s3.abort(source, session())
+  mode = 'gone'
+  await s3.abort(source, session())
+  mode = 'transient'
+  await assert.rejects(s3.abort(source, session()), (error: unknown) => {
+    assert.equal((error as { name?: string }).name, 'InternalError')
+    return true
+  })
+  await s3.abort(source, session({ upload: '' }))
+  assert.equal(commands.length, 3)
+})
+
+test('promote is a no-op for S3 and performs no provider or config calls', async t => {
+  const lookups = mockConfig(t)
+  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('promote must not call S3'))
+  await s3.promote(source, 'planned-key', 'renamed.webp', '"etag"')
+  await s3.promote(source, 'planned-key', 'another.webp', '"etag"')
+  assert.equal(send.mock.callCount(), 0)
+  assert.equal(lookups.length, 0)
+})

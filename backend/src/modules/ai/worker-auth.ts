@@ -2,7 +2,7 @@ import { tokenHash } from '../workers/runtime.js'
 export { tokenHash } from '../workers/runtime.js'
 import { mediaGrants } from '../media/types.js'
 import { randomBytes } from 'node:crypto'
-import type { RegisteredWorker, Prisma } from '@prisma/client'
+import { Prisma, type RegisteredWorker } from '@prisma/client'
 import { Router, type Request, type RequestHandler, type Response } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -62,11 +62,11 @@ function bearerHash(req: Request, res: Response): string {
 
 async function findWorker(where: Prisma.RegisteredWorkerWhereInput & { status: string }): Promise<RegisteredWorker | null> {
   const row = await prisma.registeredWorker.findFirst({
-    where,
+    where: { ...where, compressionGrants: { equals: Prisma.DbNull } },
     include: { user: { select: { status: true, role: true } } },
   })
   // MySQL string comparisons can be case-insensitive.
-  if (!row || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
+  if (!row || row.compressionGrants != null || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
   const { user: _owner, ...worker } = row
   return worker
 }
@@ -107,6 +107,7 @@ workerAuthRouter.post('/register', async (req, res) => {
   const { count } = await prisma.registeredWorker.updateMany({
     where: {
       ...pending, id: worker.id, userId: worker.userId, enrollmentHash,
+      compressionGrants: { equals: Prisma.DbNull },
       enrollmentExpiresAt: { gt: now },
     },
     data: {
@@ -130,7 +131,8 @@ workerAuthRouter.post('/session', async (req, res) => {
   // Compare the previous session hash so concurrent reads cannot both replace
   // that session. Recheck active status and credentials in the write as well.
   const { count } = await prisma.registeredWorker.updateMany({
-    where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash },
+    where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash,
+      compressionGrants: { equals: Prisma.DbNull } },
     data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt, lastSeenAt: now },
   })
   if (count !== 1) rejectAuthentication(res)
@@ -141,7 +143,7 @@ workerAuthRouter.post('/heartbeat', requireWorker, async (req, res) => {
   const { id, userId, sessionHash } = req.aiWorker
   const now = new Date()
   const { count } = await prisma.registeredWorker.updateMany({
-    where: { ...liveSession(sessionHash, now), id, userId },
+    where: { ...liveSession(sessionHash, now), id, userId, compressionGrants: { equals: Prisma.DbNull } },
     data: { lastSeenAt: now },
   })
   if (count !== 1) rejectAuthentication(res)

@@ -15,6 +15,7 @@ const { prisma } = require('../../src/config/prisma.js') as typeof import('../..
 const { signAccessToken } = require('../../src/utils/jwt.js') as typeof import('../../src/utils/jwt.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 const { aiAdminRouter } = require('../../src/modules/ai/admin.routes.js') as typeof import('../../src/modules/ai/admin.routes.js')
+const { sourceVersion } = require('../../src/modules/media/version.js') as typeof import('../../src/modules/media/version.js')
 
 const owner = randomUUID()
 const other = randomUUID()
@@ -28,6 +29,7 @@ type Row = Record<string, any>
 const workers = new Map<string, Row>()
 const files = new Map<string, Row>()
 const jobs = new Map<string, Row>()
+let compressions: Row[] = []
 let beforeJobUpdate: ((where: Row) => void) | undefined
 
 function addWorker(over: Row = {}): Row {
@@ -41,7 +43,8 @@ function addWorker(over: Row = {}): Row {
 }
 
 function addFile(over: Row = {}): Row {
-  const row = { id: randomUUID(), userId: owner, status: 'active', mimeType: 'image/webp', ...over }
+  const row = { id: randomUUID(), userId: owner, status: 'active', mimeType: 'image/webp', provider: 's3',
+    connectedAccountId: 'account', providerFileId: randomUUID(), checksum: null, sizeBytes: 1n, ...over }
   files.set(row.id, row)
   return row
 }
@@ -52,7 +55,7 @@ function addJob(over: Row = {}): Row {
     // Agnostic classification queues on the '' key; exact tasks stay concrete.
     ...(over.task === 'face.analysis' || over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
     executionModelId: null, executionModelRevision: null, taxonomyVersion: 1,
-    status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), ...over,
+    status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), createdAt: new Date(), compressionDeadline: null, ...over,
     automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
   }
   jobs.set(row.id, row)
@@ -65,6 +68,7 @@ function select(row: Row, fields: Row) {
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
+    if (key === 'compressionGrants') return row.compressionGrants == null
     if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
     if (value?.in) return value.in.includes(row[key])
     if (value?.startsWith && typeof value === 'object') return row[key].startsWith(value.startsWith)
@@ -109,8 +113,9 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
   const fileLocks = new Set<string>()
   return run({
     $queryRaw: async (query: TemplateStringsArray | { sql: string; values: string[] }, ...params: string[]) => {
-      assert.equal(options.isolationLevel, 'ReadCommitted')
       const sql = ('sql' in query ? query.sql : query.join('?')).replace(/\s+/g, ' ').trim()
+      if (sql.includes('UTC_TIMESTAMP(3) AS ts')) return [{ ts: new Date() }]
+      assert.equal(options.isolationLevel, 'ReadCommitted')
       const values = 'sql' in query ? query.values : params
       if (sql.includes('FROM workers')) {
         assert.equal(sql, 'SELECT id FROM workers WHERE id = ? AND user_id = ? FOR UPDATE')
@@ -144,7 +149,10 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         const [row] = find(files, where)
         return row ? select(row, fields) : null
       },
+      findMany: async ({ where, select: fields }: Row) => find(files, where).map(row => select(row, fields)),
     },
+    compressionJob: { findMany: async ({ where, select: fields }: Row) =>
+      compressions.filter(row => matches(row, where)).map(row => select(row, fields)) },
     aiLabelTaxonomy: {
       findFirst: async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }),
       findUnique: async ({ where }: Row) => where.version === DEFAULT_TAXONOMY_V1.version
@@ -214,7 +222,7 @@ before(async () => {
   assert.ok(address && typeof address !== 'string')
   base = `http://127.0.0.1:${address.port}/system/ai`
 })
-beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); beforeJobUpdate = undefined })
+beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); compressions = []; beforeJobUpdate = undefined })
 after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = adminToken) {
@@ -255,6 +263,30 @@ test('create returns a single enrollment secret; list and mutations are owner sc
   const revoked = await call('PATCH', `/workers/${worker.id}`, { status: 'revoked' })
   assert.equal(revoked.body.worker.enrollmentExpiresAt, null)
   assert.equal(workers.get(worker.id)!.enrollmentHash, null)
+})
+
+test('compression-only workers are absent from AI administration and cannot be targeted', async () => {
+  const compressionWorker = addWorker({ grants: [], compressionGrants: ['image.compress'] })
+  const listed = await call('GET', '/workers')
+  assert.equal(listed.status, 200)
+  assert.deepEqual(listed.body.workers, [])
+  assert.equal((await call('PATCH', `/workers/${compressionWorker.id}`, { status: 'paused' })).status, 404)
+  const image = addFile()
+  assert.equal((await call('POST', '/jobs', { workerId: compressionWorker.id, grant, fileIds: [image.id] })).status, 404)
+})
+
+test('job and file task views report the live owner/version-scoped compression delay', async () => {
+  const image = addFile()
+  const deadline = new Date(Date.now() + 180_000)
+  const pending = addJob({ fileId: image.id, compressionDeadline: deadline })
+  compressions.push({ fileId: image.id, userId: owner, sourceVersion: sourceVersion(image as any), status: 'review', createdAt: new Date() })
+  const detail = await call('GET', `/jobs/${pending.id}`)
+  assert.equal(detail.status, 200)
+  assert.deepEqual(detail.body.job.delay, { reason: 'review', deadline: deadline.toISOString() })
+  const tasks = await call('GET', `/files/${image.id}/tasks`)
+  assert.equal(tasks.body.tasks.find((row: Row) => row.task === pending.task).jobs[0].delay.reason, 'review')
+  compressions[0].sourceVersion = 'wrong version'
+  assert.equal((await call('GET', `/jobs/${pending.id}`)).body.job.delay, null)
 })
 
 test('enqueue scopes workers and active images, deduplicates concurrent batches by task queue key', async () => {
@@ -326,7 +358,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
     assert.equal((await call('POST', `/jobs/${job.id}/retry`)).status, 404)
   }
   const detail = await call('GET', `/jobs/${failed.id}`)
-  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   const retried = await Promise.all([call('POST', `/jobs/${failed.id}/retry`), call('POST', `/jobs/${failed.id}/retry`)])
   assert.deepEqual(retried.map((response) => response.status).sort(), [200, 409])
   assert.deepEqual(retried.find((response) => response.status === 200)!.body, { queued: 1 })
@@ -417,7 +449,7 @@ test('per-image status includes six tasks and recent profiles without exposing a
     assert.deepEqual(states[task], { task, status: 'not_started', jobs: [] })
   }
   for (const row of response.body.tasks.flatMap(({ jobs }: Row) => jobs)) {
-    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   }
   const empty = await call('GET', `/files/${addFile().id}/tasks`)
   assert.equal(empty.status, 200)

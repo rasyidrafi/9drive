@@ -1,0 +1,304 @@
+/* Side-by-side review for staged compression outputs. Scoped to the review dialog. */
+.compression-review-dialog[open] {
+  width: min(1120px, 96vw);
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  padding: clamp(14px, 2.4vw, 22px);
+}
+
+.compression-review {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.compression-review__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 22px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--inset);
+}
+
+.compression-review__summary > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.compression-review__summary dt {
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.compression-review__summary dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.compression-review__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.compression-review__pane {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-paper);
+}
+
+.compression-review__pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.compression-review__pane-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.compression-review__badge {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.compression-review__stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+  height: clamp(220px, 38dvh, 420px);
+  overflow: hidden;
+  background: #101813;
+  color: #f4f0de;
+}
+
+.compression-review__stage img,
+.compression-review__stage video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.compression-review__stage-state {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  max-width: 34ch;
+  margin: 0;
+  padding: 18px;
+  text-align: center;
+  font-size: 13px;
+  color: #f4f0de;
+}
+
+.compression-review__stage-state p {
+  margin: 0;
+}
+
+.compression-review__facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding: 11px 14px;
+}
+
+.compression-review__facts > div {
+  min-width: 0;
+}
+
+.compression-review__facts dt {
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.compression-review__facts dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.compression-review__expiry {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.compression-review__expiry svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.compression-review__expiry p {
+  margin: 0;
+}
+
+.compression-review__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.compression-review__warning svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+
+.compression-review__warning p {
+  margin: 0;
+}
+
+.compression-review__preview-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 33%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.compression-review__preview-error p {
+  margin: 0;
+}
+
+.compression-review__error,
+.compression-review__blocked {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.compression-review__error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.compression-review__blocked {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.compression-review__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.compression-review__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.compression-review__confirm {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+}
+
+.compression-review__confirm p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+@media (max-width: 760px) {
+  .compression-review-dialog[open] {
+    width: 96vw;
+    padding: 14px;
+  }
+
+  .compression-review__grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .compression-review__stage {
+    min-height: 200px;
+    height: clamp(200px, 34dvh, 300px);
+  }
+
+  .compression-review__footer {
+    align-items: stretch;
+  }
+
+  .compression-review__footer > button {
+    width: 100%;
+  }
+
+  .compression-review__actions {
+    width: 100%;
+  }
+
+  .compression-review__actions > button {
+    flex: 1 1 140px;
+  }
+}
+
+@media (max-width: 420px) {
+  .compression-review__facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compression-review__summary {
+    gap: 8px 14px;
+  }
+
+  .compression-review__actions > button {
+    flex-basis: 100%;
+  }
+}

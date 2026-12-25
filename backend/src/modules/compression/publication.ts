@@ -1,0 +1,107 @@
+import type { CompressionJob, Prisma } from '@prisma/client'
+import { prisma } from '../../config/prisma.js'
+import { HttpError } from '../../utils/http-error.js'
+import { workerTransaction, retryDelay } from '../workers/runtime.js'
+import { sourceVersion } from '../media/version.js'
+import { enqueueInTransaction } from '../media/queue.js'
+import { conflict, current, includeFile, inspectOutput, inspectSource, type Job } from './provider.js'
+import { outputName, savesEnough } from './policy.js'
+import { resetAttempt } from './attempt.js'
+import { leaseWhere } from './transfer.js'
+
+import { delayAi, retireAi } from './dependencies.js'
+
+async function detach(tx: Prisma.TransactionClient, job: CompressionJob) {
+  if (job.objectId) await tx.compressionObject.updateMany({ where: { jobId: job.id, objectId: job.objectId,
+    state: { in: ['uploading', 'staged'] } }, data: { state: 'discard', nextCheck: new Date() } })
+}
+
+export async function endAttempt(job: CompressionJob, code: string, outcome: 'skip'|'retry'|'fail', expired = false) {
+  const retry = outcome === 'retry' && job.attempt < 3
+  await workerTransaction(async tx => {
+    const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job),
+      ...(expired ? { leaseExpiresAt: { lte: new Date() } } : {}) }, data: {
+      ...resetAttempt, status: retry ? 'queued' : outcome === 'skip' ? 'skipped' : 'failed', errorCode: code,
+      availableAt: new Date(Date.now() + retryDelay(job.attempt)) } })
+    if (!changed.count) conflict()
+    await detach(tx, job)
+    if (job.workerId && job.workerId !== 'builtin' && outcome === 'retry') {
+      await tx.registeredWorker.updateMany({ where: { id: job.workerId }, data: { compressionCooldownUntil: new Date(Date.now() + 60_000) } })
+    }
+  })
+}
+
+export async function review(userId: string, id: string) {
+  const job = await prisma.compressionJob.findFirst({ where: { id, userId, status: 'review', expiresAt: { gt: new Date() },
+    file: { user: { status: 'active' } } }, include: includeFile })
+  if (!job) conflict()
+  current(job)
+  return job
+}
+
+async function nameFor(tx: Prisma.TransactionClient, job: Job) {
+  const { file } = job
+  for (let n = 0; n < 1000; n++) {
+    const name = outputName(file.name, job.outputMime!, n)
+    if (!await tx.file.findFirst({ where: { userId: job.userId, folderId: file.folderId, status: 'active',
+      id: { not: file.id }, name }, select: { id: true } })) return name
+  }
+  return conflict()
+}
+
+// Publish by pointer swap only. Provider deletion is a separate, durable operation.
+async function replace(job: Job) {
+  const original = await inspectSource(job)
+  const output = await inspectOutput(job)
+  if (!job.sourceEtag || !job.outputEtag || !savesEnough(original.size, output.size)) conflict()
+  if (job.file.provider === 'google_drive' && process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES !== 'true') {
+    throw new HttpError(409, 'COMPRESSION_DRIVE_FENCE', 'Drive replacement requires verified conditional writes.')
+  }
+  await workerTransaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
+    await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
+    const live = await tx.compressionJob.findFirst({ where: { id: job.id, userId: job.userId, file: { user: { status: 'active' } } }, include: includeFile })
+    if (!live || live.objectId !== output.id || live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
+    current(live)
+    const file = live.file
+    const name = await nameFor(tx, live)
+    const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
+      data: { status: 'completed', errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
+    if (!changed.count) conflict()
+    const accountId = file.connectedAccountId
+    const stage = await tx.compressionObject.updateMany({ where: { accountId, jobId: job.id, objectId: output.id,
+      state: 'staged', etag: output.etag }, data: { state: 'promote', nextCheck: new Date() } })
+    if (!stage.count) conflict()
+    const replacement = { providerFileId: output.id, mimeType: output.mimeType, sizeBytes: output.size, checksum: output.checksum }
+    const version = sourceVersion({ ...file, ...replacement })
+    await tx.filePreviewToken.deleteMany({ where: { fileId: file.id } })
+    await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
+    const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
+      mediaIndexedAt: null } })
+    await retireAi(tx, job.userId, file.id)
+    await enqueueInTransaction(tx, next, 50)
+    await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
+      objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })
+  })
+}
+
+export async function decide(userId: string, id: string, action: 'replace'|'discard'|'retry') {
+  if (action === 'replace') return replace(await review(userId, id))
+  await workerTransaction(async tx => {
+    const job = await tx.compressionJob.findFirst({ where: { id, userId }, include: includeFile })
+    if (!job) conflict()
+    if (action === 'retry') {
+      await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
+      current(job)
+      const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'failed' }, data: {
+        ...resetAttempt, status: 'queued', attempt: 0, errorCode: null, availableAt: new Date() } })
+      if (!changed.count) conflict()
+      await delayAi(tx, userId, job.fileId)
+    } else {
+      const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'review', objectId: job.objectId },
+        data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', previewHash: null } })
+      if (!changed.count) conflict()
+      await detach(tx, job)
+    }
+  })
+}

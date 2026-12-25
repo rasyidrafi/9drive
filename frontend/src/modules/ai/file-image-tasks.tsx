@@ -3,7 +3,7 @@ import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, ScanFace, Layers, 
 import { apiFetch, formatDate } from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
 import type { ImageTaskProps, DetailBox } from '@/lib/detail-box'
-import { jobStatusLabels, jobModelText, taskNames, workerErrorText, type ClassificationLabel, type ImageJob, type FileTaskStatus, type Task } from './machine-learning'
+import { jobStatusLabels, jobStatusText, delayDescription, jobModelText, taskNames, workerErrorText, type ClassificationLabel, type ImageJob, type FileTaskStatus, type Task } from './machine-learning'
 
 export function isImageFile(file: { mimeType?: string | null; kind?: string | null } | null | undefined): boolean {
   if (getStoredUser()?.role !== 'admin') return false
@@ -63,6 +63,12 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
   const [rows, setRows] = useState<Row[]>([])
   const [revision, refresh] = useState(0)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!rows.some(row => row.jobs.some(job => job.delay))) return
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [rows])
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -87,13 +93,13 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
         <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left"
           onClick={() => setExpanded(previous => ({ ...previous, [task]: !open }))}>
           <Icon size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">{taskNames[task]}</span>
-          {state === 'completed' ? <Check aria-label="Completed" size={15} className="text-accent"/> : <span className="text-xs text-dim">{jobStatusLabels[state]}</span>}
+          {state === 'completed' ? <Check aria-label="Completed" size={15} className="text-accent"/> : <span className="text-xs text-dim">{jobs[0] ? jobStatusText(jobs[0], now) : jobStatusLabels[state]}</span>}
           <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
         </button>
         {open && !jobs.length && <p className="pb-3 pl-6 text-dim">No results yet.</p>}
         {open && jobs.map(job => <div key={job.id} className="space-y-2 pb-3 pl-6">
-          {job.output ? <Result output={job.output} onBoxes={onBoxes}/> : <p>{job.status === 'failed' ? workerErrorText(job.errorCode) : job.status === 'completed' ? 'Result unavailable.' : jobStatusLabels[job.status]}</p>}
-          <details className="text-xs text-dim"><summary className="cursor-pointer">{jobModelText(job)} · {jobStatusLabels[job.status]}</summary>
+          {job.output ? <Result output={job.output} onBoxes={onBoxes}/> : <p>{delayDescription(job, now) ?? (job.status === 'failed' ? workerErrorText(job.errorCode) : job.status === 'completed' ? 'Result unavailable.' : jobStatusText(job, now))}</p>}
+          <details className="text-xs text-dim"><summary className="cursor-pointer">{jobModelText(job)} · {jobStatusText(job, now)}</summary>
             <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}{task === 'image.classification' && ` · Taxonomy v${job.taxonomyVersion}`}</p>
           </details>
         </div>)}

@@ -11,12 +11,14 @@ import { EmptySkeleton, Skeleton, useLayoutCount } from '@/components/ui/skeleto
 import { useStarredFiles } from '@/lib/use-starred-files'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type DragEvent, type FormEvent, type MouseEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, CheckCircle, Download, FolderInput, FolderPlus, LayoutGrid, List, Palette, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, CheckCircle, Download, FolderInput, FolderPlus, LayoutGrid, List, Minimize2, Palette, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
 import { ToolbarSelect } from '@/components/ui/toolbar-select'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { EmptyAreaContextMenu } from '@/components/drive/EmptyAreaContextMenu'
 import { FileContextMenu } from '@/components/drive/FileContextMenu'
+import { CompressionDialog } from '@/components/drive/CompressionDialog'
+import { formatCompressionQueueResult, isCompressibleMime, type CompressionTarget } from '@/components/drive/compression'
 import { FileDetailsDrawer } from '@/components/drive/FileDetailsDrawer'
 import { FileGrid } from '@/components/drive/FileGrid'
 import { FileTable } from '@/components/drive/FileTable'
@@ -188,6 +190,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: FileItem | null }>({ x: 0, y: 0, file: null })
   const [folderContextMenu, setFolderContextMenu] = useState<{ x: number; y: number; folder: FolderItem | null }>({ x: 0, y: 0, folder: null })
   const [emptyContextMenu, setEmptyContextMenu] = useState<{ x: number; y: number; open: boolean }>({ x: 0, y: 0, open: false })
+  const [compressionTarget, setCompressionTarget] = useState<CompressionTarget | null>(null)
   const [message, setMessage] = useState('')
   const [dialogError, setDialogError] = useState('')
   const [dialogPending, setDialogPending] = useState(false)
@@ -379,6 +382,25 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     event.stopPropagation()
     setActiveFile(file)
     setContextMenu({ ...menuPosition(event), file })
+  }
+
+  function compressFile() {
+    const file = contextMenu.file
+    if (!file?.id) return
+    setContextMenu({ x: 0, y: 0, file: null })
+    setCompressionTarget({ kind: 'file', name: file.name, fileIds: [file.id] })
+  }
+
+  function compressSelectedFiles() {
+    if (loading || selectedFileIds.size === 0) return
+    setCompressionTarget({ kind: 'files', fileIds: [...selectedFileIds] })
+  }
+
+  function compressFolder() {
+    const folder = activeFolderForMenu
+    if (!folder?.id) return
+    setFolderContextMenu({ x: 0, y: 0, folder: null })
+    setCompressionTarget({ kind: 'folder', name: folder.name, folderIds: [folder.id] })
   }
 
   function toggleFileSelection(file: FileItem) {
@@ -818,6 +840,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
           {selectedFileIds.size > 0 && <>
             <span>{selectedFileIds.size} selected</span>
             <Button size="sm" variant="outline" disabled={loading} onClick={downloadBatchAsZip}><Download size={16} />ZIP</Button>
+            <Button size="sm" variant="outline" disabled={loading} onClick={compressSelectedFiles}><Minimize2 size={16} />Compress</Button>
             <Button size="sm" variant="outline" onClick={() => setMoveTarget({ ids: [...selectedFileIds] })}><FolderInput size={16} />Move</Button>
             <Button size="sm" variant="danger" onClick={() => openDelete({ ids: [...selectedFileIds] })}><Trash2 size={16} />Delete</Button>
             <Button size="sm" variant="ghost" onClick={clearSelection}>Clear</Button>
@@ -865,6 +888,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
           })
         }}
         onView={viewFile} onDownload={downloadFile}
+        onCompress={contextMenu.file && isCompressibleMime(contextMenu.file.mimeType) ? compressFile : undefined}
         onRename={() => { setDialogError(''); setRenameValue(activeFile?.name ?? ''); setRenameOpen(true); setContextMenu({ x: 0, y: 0, file: null }) }}
         onMove={() => {
           const file = contextMenu.file
@@ -879,7 +903,18 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
           setContextMenu({ x: 0, y: 0, file: null })
         }}
       />
-      <FolderContextMenu x={folderContextMenu.x} y={folderContextMenu.y} folder={folderContextMenu.folder} onClose={() => setFolderContextMenu({ x: 0, y: 0, folder: null })} onRename={() => { setDialogError(''); setFolderRenameValue(activeFolderForMenu?.name ?? ''); setFolderRenameColor(normalizeFolderColor(activeFolderForMenu?.color)); setFolderRenameIconUrl(activeFolderForMenu?.iconUrl ?? defaultFolderIconUrl); setFolderRenameOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} onInvite={inviteToFolder} onCopyLink={copyFolderLink} onDelete={() => { setDialogError(''); setFolderDeleteOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} />
+      <FolderContextMenu x={folderContextMenu.x} y={folderContextMenu.y} folder={folderContextMenu.folder} onClose={() => setFolderContextMenu({ x: 0, y: 0, folder: null })} onRename={() => { setDialogError(''); setFolderRenameValue(activeFolderForMenu?.name ?? ''); setFolderRenameColor(normalizeFolderColor(activeFolderForMenu?.color)); setFolderRenameIconUrl(activeFolderForMenu?.iconUrl ?? defaultFolderIconUrl); setFolderRenameOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} onInvite={inviteToFolder} onCopyLink={copyFolderLink} onCompress={compressFolder} onDelete={() => { setDialogError(''); setFolderDeleteOpen(true); setFolderContextMenu({ x: 0, y: 0, folder: null }) }} />
+      {compressionTarget && <CompressionDialog
+        target={compressionTarget}
+        onClose={() => setCompressionTarget(null)}
+        onQueued={(result, queuedTarget) => {
+          setCompressionTarget(null)
+          if (queuedTarget.kind === 'files' && result.queued > 0) forgetSelection(queuedTarget.fileIds)
+          const summary = formatCompressionQueueResult(result)
+          setMessage(summary)
+          notify(summary, result.queued === 0)
+        }}
+      />}
       <FileDetailsDrawer open={detailOpen} file={activeFile} onClose={() => setDetailOpen(false)} />
 
       <Dialog open={uploadOpen} title="Upload files" className="folio-compact-dialog" onClose={() => setUploadOpen(false)}>

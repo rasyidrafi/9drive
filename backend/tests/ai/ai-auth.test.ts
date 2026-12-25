@@ -18,6 +18,7 @@ const { issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../.
 type Owner = { status: string; role: string }
 type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
   user?: Owner
+  compressionGrants?: unknown
   enrollmentExpiresAt?: { gt: Date }
   sessionExpiresAt?: { gt: Date }
 }
@@ -30,7 +31,7 @@ let enrollmentToken: string
 let readCount: number
 let afterRead: (() => void | Promise<void>) | undefined
 
-function matches({ user, enrollmentExpiresAt, sessionExpiresAt, ...scalars }: Where) {
+function matches({ user, enrollmentExpiresAt, sessionExpiresAt, compressionGrants, ...scalars }: Where) {
   // Match MySQL's usual case-insensitive collation so the model casing check
   // cannot accidentally be delegated to Prisma string equality.
   const same = (a: string | null, b: string | null) => a?.toLowerCase() === b?.toLowerCase()
@@ -38,6 +39,7 @@ function matches({ user, enrollmentExpiresAt, sessionExpiresAt, ...scalars }: Wh
     if (!same(worker[key], scalars[key]!)) return false
   }
   return (!user || (same(user.status, owner.status) && same(user.role, owner.role)))
+    && (!compressionGrants || worker.compressionGrants == null)
     && (!enrollmentExpiresAt || (worker.enrollmentExpiresAt !== null && worker.enrollmentExpiresAt > enrollmentExpiresAt.gt))
     && (!sessionExpiresAt || (worker.sessionExpiresAt !== null && worker.sessionExpiresAt > sessionExpiresAt.gt))
 }
@@ -142,6 +144,22 @@ test('worker tokens are random canonical 32-byte values and stored as SHA-256 he
   assert.equal(bytes.length, 32)
   assert.equal(raw, bytes.toString('base64url'))
   assert.equal(tokenHash(raw), createHash('sha256').update(raw).digest('hex'))
+})
+
+test('compression credentials never enroll, exchange, or authorize an AI session', async () => {
+  worker.compressionGrants = ['image.compress']
+  assert.equal((await register()).status, 401)
+  worker.compressionGrants = null
+  const credential = await enroll()
+  worker.compressionGrants = ['image.compress']
+  assert.equal((await call('/session', bearer(credential))).status, 401)
+  worker.compressionGrants = null
+  const session = (await call('/session', bearer(credential))).body.accessToken
+  worker.compressionGrants = ['image.compress']
+  assert.equal((await call('/jobs/probe', bearer(session))).status, 401)
+  worker.compressionGrants = null
+  afterRead = () => { worker.compressionGrants = ['image.compress']; afterRead = undefined }
+  assert.equal((await call('/session', bearer(credential))).status, 401)
 })
 
 test('open enrollment accepts only unambiguous non-vector tasks', () => {

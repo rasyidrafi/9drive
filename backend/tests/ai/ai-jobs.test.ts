@@ -102,6 +102,10 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
   ]) {
     const grant = { task, modelId: 'test', modelRevision: 'V1' }
     worker.grants = [grant]
+    const file = { id: 'file', userId: worker.userId, provider: 's3', connectedAccountId: 'account',
+      providerFileId: 'object', checksum: null, sizeBytes: 1n, mimeType: 'image/jpeg' }
+    const candidate = { ...file, fileId: file.id, jobId: 'job', task: grant.task, modelId: grant.modelId,
+      modelRevision: grant.modelRevision, priority: 10, availableAt: at, createdAt: at, compressionDeadline: null }
     const tx = {
       $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
         const sql = 'sql' in query ? query.sql : query.join('?')
@@ -109,16 +113,18 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
         if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
         if (sql.includes('FROM ai_jobs') && sql.includes("'leased'")) return []
+        if (sql.includes('FROM files')) return [file]
         if (sql.includes("'queued'")) {
           assert.match(sql, /j\.automatic_revoked = FALSE/)
           assert.match(sql, /c\.user_id = j\.user_id AND c\.managed_key = 'cloud'/)
           // Candidate now carries the queue profile so the claim binder can
           // prefer an exact grant and fall back per-task for agnostic tasks.
-          return [{ id: 'job', task: grant.task, modelId: grant.modelId, modelRevision: grant.modelRevision }]
+          return [candidate]
         }
         throw new Error('Unexpected query')
       },
       registeredWorker: { findUniqueOrThrow: async () => worker },
+      compressionJob: { findMany: async () => [] },
       aiJob: { count: async () => 0, update: async ({ data }: any) => ({ ...grant, id: 'job', attempt: 1, taxonomyVersion: 1,
         executionModelId: data.executionModelId, executionModelRevision: data.executionModelRevision }) },
     }
@@ -458,5 +464,47 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal(released.attempt, 1)
     assert.equal(released.leaseHash, null)
     assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+  })
+
+  await t.test('compression delays without attempts, releases on skip, and fences an already leased job', async ctx => {
+    const owned = await owner(ctx)
+    const a = await worker(owned.userId)
+    const pending = await job(owned, a.row)
+    const file = await prisma.file.findUniqueOrThrow({ where: { id: pending.fileId } })
+    const { sourceVersion } = await import('../../src/modules/media/version.js')
+    const { delayAi, retireAi } = await import('../../src/modules/ai/compression.js')
+    const comp = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
+      const row = await tx.compressionJob.create({ data: { fileId: file.id, userId: owned.userId,
+        sourceVersion: sourceVersion(file), task: 'image.compress', mode: 'review',
+        originalBytes: file.sizeBytes, mimeType: file.mimeType } })
+      await delayAi(tx, owned.userId, file.id)
+      return row
+    })
+    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    const delayed = await prisma.aiJob.findUniqueOrThrow({ where: { id: pending.id } })
+    assert.equal(delayed.attempt, 0)
+    assert.ok(delayed.compressionDeadline && delayed.compressionDeadline > new Date())
+    await prisma.compressionJob.update({ where: { id: comp.id }, data: { status: 'skipped' } })
+    const first = (await post('/jobs/claim', a.session)).json.job
+    assert.equal(first.id, pending.id)
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
+      await tx.compressionJob.update({ where: { id: comp.id }, data: { status: 'queued' } })
+      await delayAi(tx, owned.userId, file.id)
+    })
+    const fenced = await prisma.aiJob.findUniqueOrThrow({ where: { id: pending.id } })
+    assert.equal(fenced.status, 'queued')
+    assert.equal(fenced.attempt, 0)
+    assert.equal(fenced.compressionDeadline?.getTime(), delayed.compressionDeadline?.getTime())
+    assert.notEqual((await post(`/jobs/${pending.id}/complete`, a.session,
+      { schemaVersion: 1, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] } }, first.leaseToken)).status, 200)
+    await prisma.compressionJob.update({ where: { id: comp.id }, data: { status: 'failed' } })
+    assert.equal((await post('/jobs/claim', a.session)).json.job?.id, pending.id)
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
+      await retireAi(tx, owned.userId, file.id)
+    })
+    assert.equal(await prisma.aiJob.findUnique({ where: { id: pending.id } }), null)
   })
 })

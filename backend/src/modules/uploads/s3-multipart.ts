@@ -12,6 +12,7 @@ import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { enqueueInTransaction } from '../media/queue.js'
+import { enqueueAutomaticInTransaction } from '../compression/queue.js'
 
 const MiB = 1024n * 1024n
 export const S3_MULTIPART_THRESHOLD = 16n * MiB
@@ -52,7 +53,10 @@ export async function reserveS3Space<T>(accountId: string, quota: bigint | null,
     const held = await tx.uploadSession.aggregate({
       where: { targetConnectedAccountId: accountId, ...s3SpaceHolds() }, _sum: { sizeBytes: true },
     })
-    if (!storage || storage.totalBytes !== quota || storage.availableBytes === null || storage.availableBytes - (held._sum.sizeBytes ?? 0n) < size) {
+    const compression = await tx.compressionObject.aggregate({
+      where: { accountId, state: { in: ['uploading', 'staged', 'promote'] } }, _sum: { bytes: true },
+    })
+    if (!storage || storage.totalBytes !== quota || storage.availableBytes === null || storage.availableBytes - (held._sum.sizeBytes ?? 0n) - (compression._sum.bytes ?? 0n) < size) {
       throw new HttpError(400, 'NO_ACCOUNT_WITH_ENOUGH_SPACE', 'Not enough storage space.')
     }
     return write(tx)
@@ -234,6 +238,7 @@ async function publish(session: UploadSession, config: Config, key: string) {
       name: session.fileName, mimeType: session.mimeType, sizeBytes: session.sizeBytes,
     } })
     await enqueueInTransaction(tx, file, 50)
+    await enqueueAutomaticInTransaction(tx, file)
     return file
   })
   await createAuditLog(session.userId, 'UPLOAD_FILE', 'file', committed.id, { name: committed.name, size: String(committed.sizeBytes) })

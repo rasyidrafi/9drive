@@ -1,4 +1,4 @@
-import { Copy, Edit3, Trash2, UserPlus } from 'lucide-react'
+import { Copy, Edit3, Minimize2, Trash2, UserPlus } from 'lucide-react'
 import type { FolderItem } from '@/data/drive-data'
 
 import { ActionMenu, MenuItem } from '@/components/ui/action-menu'
@@ -11,16 +11,18 @@ type Props = {
   onRename: () => void
   onInvite: () => void
   onCopyLink: () => void
+  onCompress?: () => void
   onDelete: () => void
 }
 
-export function FolderContextMenu({ x, y, folder, onClose, onRename, onInvite, onCopyLink, onDelete }: Props) {
+export function FolderContextMenu({ x, y, folder, onClose, onRename, onInvite, onCopyLink, onCompress, onDelete }: Props) {
   if (!folder) return null
   return (
     <ActionMenu x={x} y={y} label={folder.name} detail="Folder" onClose={onClose}>
       <MenuItem icon={Copy} label="Copy Link" onClick={onCopyLink} />
       <MenuItem icon={Edit3} label="Rename" onClick={onRename} />
       <MenuItem icon={UserPlus} label="Invite Member" onClick={onInvite} />
+      {onCompress && <MenuItem icon={Minimize2} label="Compress folder" onClick={onCompress} />}
       <div className="my-1 h-px bg-line" />
       <MenuItem icon={Trash2} label="Delete Folder" onClick={onDelete} danger />
     </ActionMenu>

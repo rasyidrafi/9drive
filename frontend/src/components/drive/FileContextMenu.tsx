@@ -1,4 +1,4 @@
-import { Star, Copy, Download, Edit3, Eye, FolderInput, Info, Link2, Trash2, UserPlus } from 'lucide-react'
+import { Star, Copy, Download, Edit3, Eye, FolderInput, Info, Link2, Minimize2, Trash2, UserPlus } from 'lucide-react'
 import type { FileItem } from '@/data/drive-data'
 
 import { ActionMenu, MenuItem } from '@/components/ui/action-menu'
@@ -14,6 +14,7 @@ type Props = {
   onToggleStar: () => void
   onView: () => void
   onDownload: () => void
+  onCompress?: () => void
   onRename: () => void
   onMove: () => void
   onDetails: () => void
@@ -23,7 +24,7 @@ type Props = {
   onDelete: () => void
 }
 
-export function FileContextMenu({ x, y, file, onClose, starred, starStatus, starSaving, onToggleStar, onView, onDownload, onRename, onMove, onDetails, onShare, onCopyLink, onInvite, onDelete }: Props) {
+export function FileContextMenu({ x, y, file, onClose, starred, starStatus, starSaving, onToggleStar, onView, onDownload, onCompress, onRename, onMove, onDetails, onShare, onCopyLink, onInvite, onDelete }: Props) {
   if (!file) return null
 
   return (
@@ -32,6 +33,7 @@ export function FileContextMenu({ x, y, file, onClose, starred, starStatus, star
       {starStatus ? <p className="flex min-h-10 items-center gap-3 px-3 py-2 text-sm text-dim"><Star size={16} aria-hidden="true" />{starStatus}</p>
         : <MenuItem icon={Star} iconFilled={starred} disabled={starSaving} label={starred ? 'Remove star' : 'Add star'} onClick={onToggleStar} />}
       <MenuItem icon={Download} label="Download" onClick={onDownload} />
+      {onCompress && <MenuItem icon={Minimize2} label="Compress" onClick={onCompress} />}
       <MenuItem icon={Edit3} label="Rename" onClick={onRename} />
       <MenuItem icon={FolderInput} label="Move to Folder" onClick={onMove} />
       <MenuItem icon={Info} label="Details" onClick={onDetails} />

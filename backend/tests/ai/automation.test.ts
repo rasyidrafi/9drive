@@ -102,6 +102,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         }
       },
       aiAutomationPolicy: policyStore,
+      compressionJob: { findMany: async () => [] },
       aiAutomationGrant: {
         createMany: async ({ data }: Row) => { windows.push(...data.map((row: Row) => ({ effectiveUntil: null, ...row }))) },
         updateMany: async ({ where, data }: Row) => {
