@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { timelineDayGap, timelineHeaderGap, timelineMetrics } from '@/lib/gallery-virtualization'
-import './GalleryActions.css'
+import './gallery-actions.css'
 import '@/pages/gallery.css'
 
 export function galleryGeometry(metrics: ReturnType<typeof timelineMetrics>) {

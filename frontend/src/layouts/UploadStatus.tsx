@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useUpload, type UploadProgressFile, type UploadProgressState } from '@/context/UploadContext'
-import './UploadStatus.css'
+import './upload-status.css'
 import { formatBytes } from '@/lib/api'
 import { CHECKPOINTS_CHANGED, getUploadOwner, pruneUploadCheckpoints } from '@/lib/upload-checkpoints'
 

@@ -1,6 +1,6 @@
 import { discardThumbnails } from '@/lib/thumbnail-session'
 import { EmptySkeleton, useLayoutCount } from '@/components/ui/skeleton'
-import { ResourceLoading } from './folio-resource-ui'
+import { ResourceLoading } from '@/components/drive/ResourceUI'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RotateCcw, Trash2 } from 'lucide-react'
@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { runTrashBatch } from '@/lib/trash-batch'
 import { useDriveListing } from '@/lib/use-drive-listing'
-import { ResourceLabel, ResourceNotice, ResourceState } from './folio-resource-ui'
+import { ResourceLabel, ResourceNotice, ResourceState } from '@/components/drive/ResourceUI'
 
 type TrashFile = {
   id: string

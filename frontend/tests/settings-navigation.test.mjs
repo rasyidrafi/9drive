@@ -18,7 +18,7 @@ import {
   processingTabsFor,
   resolveSettingsSection,
   settingsSectionHash,
-} from '../src/pages/settings-navigation.ts'
+} from '../src/modules/settings/navigation.ts'
 
 const here = new URL('.', import.meta.url)
 const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
@@ -91,13 +91,13 @@ test('compression tabs have navigable owner-only hashes and legacy all uses a co
     assert.equal(resolveSettingsSection(hash, { isAdmin: false, adminReady: true }), 'compression')
   }
   assert.equal(compressionTabForHash('#compression/review'), 'review')
-  const administration = read('../src/pages/settings-administration.tsx')
+  const administration = read('../src/modules/settings/administration.tsx')
   assert.match(administration, /filters\.includes\(filter\) \? filter : 'thumbnails'/)
   assert.doesNotMatch(administration, /effectiveFilter === 'all'/)
 })
 
 test('administration wires Processing tabs and Workers/Jobs filters through navigation helpers', () => {
-  const administration = read('../src/pages/settings-administration.tsx')
+  const administration = read('../src/modules/settings/administration.tsx')
   const settingsPage = read('../src/pages/SettingsPage.tsx')
   for (const expected of [
     "processingTabsFor(aiAvailable)",

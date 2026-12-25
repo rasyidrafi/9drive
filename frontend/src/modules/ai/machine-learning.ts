@@ -86,7 +86,7 @@ export function delayDescription(job: Pick<ImageJob, 'status' | 'delay'>, now = 
   return `Waiting for ${job.delay.reason === 'review' ? 'compression review' : 'compression'} · up to ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} remaining`
 }
 export type JobAction = 'retry' | 'cancel' | 'reprocess' | 'deleteResult'
-/** Actions the server accepts for a job in this status (Phase 2 D lifecycle). */
+/** Actions the server accepts for a job in this status. */
 export function jobActions(status: JobStatus): JobAction[] {
   switch (status) {
     case 'queued': return ['cancel']

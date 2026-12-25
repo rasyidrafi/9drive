@@ -4,7 +4,7 @@ import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { getPreviewKind } from '@/lib/preview'
 import { cn } from '@/lib/utils'
-import './folio-resources.css'
+import './resources.css'
 
 export function ResourceLabel({ name, mimeType, folder, children }: {
   name: string; mimeType?: string; folder?: boolean; children?: ReactNode

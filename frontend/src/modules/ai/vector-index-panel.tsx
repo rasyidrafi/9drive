@@ -2,7 +2,7 @@ import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { useEffect, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
-import { StorageNotice } from '@/pages/storage-settings-ui'
+import { StorageNotice } from '@/modules/storage/storage-ui'
 import { createVectorIndexApi, createVectorIndexSettings, vectorPolicyChanged } from './vector-index-settings'
 
 const api = createVectorIndexApi(apiFetch)

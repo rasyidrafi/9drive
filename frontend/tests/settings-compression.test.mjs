@@ -3,54 +3,8 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
-
-const entry = 'settings-compression-test-entry'
-const reviewStub = '\0compression-review-stub'
-const bundleDir = fileURLToPath(new URL('.settings-compression-test-bundle', import.meta.url))
-rmSync(bundleDir, { recursive: true, force: true })
-mkdirSync(bundleDir, { recursive: true })
-after(() => rmSync(bundleDir, { recursive: true, force: true }))
-
-const bundle = await build({
-  configFile: false,
-  envFile: false,
-  logLevel: 'warn',
-  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
-  plugins: [
-    {
-      name: 'compression-review-stub',
-      enforce: 'pre',
-      resolveId: (id, importer) => id === './compression-review' &&
-        importer?.replace(/\\/g, '/').endsWith('/src/pages/settings-compression.tsx')
-        ? reviewStub
-        : null,
-      load: (id) => id === reviewStub ? `export function CompressionReview() { return null }` : null,
-    },
-    {
-      name: entry,
-      resolveId: (id) => id === entry ? `\0${entry}` : null,
-      load: (id) => id === `\0${entry}` ? `export * from '@/pages/settings-compression'` : null,
-    },
-  ],
-  build: {
-    write: true,
-    outDir: bundleDir,
-    emptyOutDir: true,
-    ssr: true,
-    rollupOptions: {
-      input: entry,
-      external: ['react', 'react-dom', 'react-dom/server', 'react-dom/server.edge'],
-    },
-    lib: { entry, formats: ['es'], fileName: entry },
-  },
-})
-const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
-const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
-const {
+import {
   BUILTIN_COMPRESSION_WORKER_ID,
-  CompressionJobsAdmin,
-  CompressionSettings,
-  CompressionWorkersAdmin,
   compressionAvailabilityLabel,
   compressionListPath,
   compressionSavings,
@@ -70,7 +24,51 @@ const {
   policyDraft,
   validateCompressionWorkerDraft,
   validatePolicyDraft,
-} = await import(bundleFile)
+} from '../src/modules/settings/compression.ts'
+
+const entry = 'settings-compression-test-entry'
+const reviewStub = '\0compression-review-stub'
+const bundleDir = fileURLToPath(new URL('.settings-compression-test-bundle', import.meta.url))
+rmSync(bundleDir, { recursive: true, force: true })
+mkdirSync(bundleDir, { recursive: true })
+after(() => rmSync(bundleDir, { recursive: true, force: true }))
+
+const bundle = await build({
+  configFile: false,
+  envFile: false,
+  logLevel: 'warn',
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  plugins: [
+    {
+      name: 'compression-review-stub',
+      enforce: 'pre',
+      resolveId: (id, importer) => id === './compression-review' &&
+        importer?.replace(/\\/g, '/').endsWith('/src/modules/settings/compression-settings.tsx')
+        ? reviewStub
+        : null,
+      load: (id) => id === reviewStub ? `export function CompressionReview() { return null }` : null,
+    },
+    {
+      name: entry,
+      resolveId: (id) => id === entry ? `\0${entry}` : null,
+      load: (id) => id === `\0${entry}` ? `export * from '@/modules/settings/compression-settings'` : null,
+    },
+  ],
+  build: {
+    write: true,
+    outDir: bundleDir,
+    emptyOutDir: true,
+    ssr: true,
+    rollupOptions: {
+      input: entry,
+      external: ['react', 'react-dom', 'react-dom/server', 'react-dom/server.edge'],
+    },
+    lib: { entry, formats: ['es'], fileName: entry },
+  },
+})
+const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
+const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
+const { CompressionJobsAdmin, CompressionSettings, CompressionWorkersAdmin } = await import(bundleFile)
 const { createElement, Fragment } = await import('react')
 const { MemoryRouter } = await import('react-router-dom')
 const withRouter = (el) => createElement(MemoryRouter, null, el)
@@ -78,9 +76,9 @@ const { renderToString } = await import('react-dom/server')
 
 const here = new URL('.', import.meta.url)
 const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
-const source = read('../src/pages/settings-compression.tsx')
+const source = read('../src/modules/settings/compression-settings.tsx')
 const settingsPage = read('../src/pages/SettingsPage.tsx')
-const css = read('../src/pages/compression.css')
+const css = read('../src/modules/settings/compression-settings.css')
 
 test('compression tasks and statuses follow the owner API', () => {
   assert.deepEqual([...compressionTasks], ['image.compress', 'video.compress'])

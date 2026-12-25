@@ -11,7 +11,7 @@ import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
 import { useInitialVideoSources, useMediaManifest, type MediaManifest } from '@/lib/media-manifest'
 import { constrainPan } from '@/lib/media-viewer'
 import { useDriveListing } from '@/lib/use-drive-listing'
-import { ResourceState } from './folio-resource-ui'
+import { ResourceState } from '@/components/drive/ResourceUI'
 import './folio-public-file.css'
 
 type PublicFile = { name: string; mimeType: string; sizeBytes: string; createdAt: string }

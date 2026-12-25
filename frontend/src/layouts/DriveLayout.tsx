@@ -13,7 +13,7 @@ import { peopleRoute, usePeopleAccess, type PeopleAccess } from '@people-extensi
 import { DriveSearch } from './DriveSearch'
 import { useUploadActions } from '@/context/UploadContext'
 import { UploadStatus } from './UploadStatus'
-import './DriveLayout.css'
+import './drive-layout.css'
 
 const tabs = [
   ['My drive', '/all-files'], ['Gallery', '/gallery'], ['Shared', '/shared'],

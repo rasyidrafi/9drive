@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { sep } from 'node:path'
 import ts from '../backend/node_modules/typescript/lib/typescript.js'
 
 // Run from the repository root after the default builds. Check even unreachable
 // source, not just the modules a particular smoke-test request happens to hit.
 for (const service of ['backend', 'frontend']) {
+  // Tests outside the two npm globs would silently miss both suites.
+  const ext = service === 'backend' ? 'ts' : 'mjs'
+  for (const entry of globSync('{src,tests}/**/*.{test,spec}.*', { cwd: service, exclude: ['**/node_modules/**'] })) {
+    const file = entry.split(sep).join('/')
+    assert.ok(/^tests\/(ai\/)?[^/]+$/.test(file) && file.endsWith(`.test.${ext}`),
+      `${service}/${file} is not collected by npm test or test:ai`)
+  }
   const root = `${service}/src`
   for (const entry of readdirSync(root, { recursive: true })) {
     const file = entry.split(sep).join('/')

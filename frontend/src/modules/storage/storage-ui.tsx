@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Cloud, Database, HardDrive } from 'lucide-react'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
-import { type ConnectedAccount } from '@/pages/storage-metrics'
-import './storage-settings.css'
+import { type ConnectedAccount } from './metrics'
+import './storage-ui.css'
 
 export type Feedback = { text: string; error?: boolean }
 

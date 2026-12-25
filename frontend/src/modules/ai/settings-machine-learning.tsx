@@ -21,11 +21,11 @@ import {
   type AiPolicy, type Builtins, type CloudConfig, type CloudConfigInput, type CloudModel, type DraftGrant,
   type ImageJob, type Target, type ImageJobs, type ImageWorker, type WorkerAction, type WorkerDraft, type ExactModelTask,
 } from './machine-learning'
-import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
+import { StorageNotice, type Feedback } from '@/modules/storage/storage-ui'
 import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
 import { PeopleSettings } from './people/settings'
-import { filteredHash, settingsSectionHash } from '@/pages/settings-navigation'
-import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/pages/settings-detail'
+import { filteredHash, settingsSectionHash } from '@/modules/settings/navigation'
+import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/modules/settings/detail'
 import type { AdminExtensionProps } from '@/admin-extension'
 
 const api = createMachineLearningApi(apiFetch)
@@ -93,7 +93,7 @@ function RegisteredWorkers({ task, workers, builtins }: { task: AiPolicy['tasks'
   </details>
 }
 
-/** Automatic processing policy (Phase 2 B). All six tasks may stay blank and disabled. Any-model tasks need no model here and match workers by task only; Image embedding and Face analysis stay exact. */
+/** Automatic processing policy. All six tasks may stay blank and disabled. Any-model tasks need no model here and match workers by task only; Image embedding and Face analysis stay exact. */
 function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builtins: Builtins | null; snapshot: ReturnType<typeof useSnapshot<AiPolicy>>; workers: ImageWorker[] | null; onSaved: () => void }) {
   const { notify, toast } = useToast()
   const { data, loading, failed, reload } = snapshot

@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { useDriveListing } from '@/lib/use-drive-listing'
-import { ResourceLabel, ResourceNotice, ResourceState } from './folio-resource-ui'
+import { ResourceLabel, ResourceNotice, ResourceState } from '@/components/drive/ResourceUI'
 
 type Invite = {
   id: string

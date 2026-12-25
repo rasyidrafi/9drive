@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { apiFetch, formatDate } from '@/lib/api'
-import { StorageNotice } from '@/pages/storage-settings-ui'
+import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { createVectorIndexSettings } from '../vector-index-settings'
 import { canChangePeopleSettings, createPeopleSettings, createPeopleSettingsApi, type PeopleSettingsAction } from './settings-state'
 

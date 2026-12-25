@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 
 const here = new URL('.', import.meta.url)
 const read = (name) => readFile(fileURLToPath(new URL(name, here)), 'utf8')
-const cssPath = fileURLToPath(new URL('../src/pages/compression-review.css', here))
+const cssPath = fileURLToPath(new URL('../src/modules/settings/compression-review.css', here))
 
 let vite
 let exported
@@ -21,7 +21,7 @@ before(async () => {
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
-  exported = await vite.ssrLoadModule('/src/pages/compression-review.tsx')
+  exported = await vite.ssrLoadModule('/src/modules/settings/compression-review.tsx')
 })
 after(() => vite?.close())
 
@@ -161,7 +161,7 @@ test('video review labels formats and the source uses native controls for both p
   assert.match(html, /MOV/)
   assert.match(html, /MP4/)
   assert.match(html, /50\.00 MB \(50%\)/)
-  const source = await read('../src/pages/compression-review.tsx')
+  const source = await read('../src/modules/settings/compression-review.tsx')
   assert.match(source, /kind === 'video'/)
   assert.match(source, /<video[\s\S]*?src=\{url\}[\s\S]*?controls[\s\S]*?preload="metadata"[\s\S]*?playsInline/)
   assert.match(source, /aria-label=\{`\$\{title\} video: \$\{job\.name\}`\}/)
@@ -171,7 +171,7 @@ test('video review labels formats and the source uses native controls for both p
 })
 
 test('source keeps preview token POST-only and never puts a bearer token in a URL', async () => {
-  const source = await read('../src/pages/compression-review.tsx')
+  const source = await read('../src/modules/settings/compression-review.tsx')
   assert.match(source, /export function CompressionReview\(/)
   assert.match(source, /apiFetch<\{ token\?: unknown \}>\(`\/compression\/jobs\/\$\{encodeURIComponent\(job\.id\)\}\/preview`, \{/)
   assert.match(source, /method: 'POST',\s*body: JSON\.stringify\(\{\}\),\s*signal: controller\.signal/)

@@ -4,7 +4,7 @@ import { ChevronDown, FileImage, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Link } from 'react-router-dom'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
-import './settings-detail.css'
+import './detail.css'
 
 type RefreshContextValue = {
   scope: string

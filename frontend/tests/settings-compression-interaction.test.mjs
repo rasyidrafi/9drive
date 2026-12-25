@@ -24,8 +24,8 @@ before(async () => {
   ;({ MemoryRouter } = await import('react-router-dom'))
   vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
-  ;({ CompressionSettings, CompressionWorkersAdmin } = await vite.ssrLoadModule('/src/pages/settings-compression.tsx'))
-  ;({ MediaJobs, MediaWorkers } = await vite.ssrLoadModule('/src/pages/settings-media.tsx'))
+  ;({ CompressionSettings, CompressionWorkersAdmin } = await vite.ssrLoadModule('/src/modules/settings/compression-settings.tsx'))
+  ;({ MediaJobs, MediaWorkers } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 after(async () => { await vite?.close(); dom?.window.close() })

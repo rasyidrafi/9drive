@@ -9,7 +9,7 @@ import {
   sanitizeHealthRoute,
   SYSTEM_HEALTH_ERROR,
   SYSTEM_HEALTH_INVALID_ERROR,
-} from '../src/pages/system-health.ts'
+} from '../src/modules/settings/system-health.ts'
 
 const healthy = {
   status: 'ok',

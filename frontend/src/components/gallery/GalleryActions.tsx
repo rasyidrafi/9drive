@@ -11,7 +11,7 @@ import { apiFetch } from '@/lib/api'
 import type { GalleryMutation } from '@/lib/gallery-feed'
 import type { GalleryFile } from '@/lib/gallery'
 import { AlbumCover } from './AlbumCover'
-import './GalleryActions.css'
+import './gallery-actions.css'
 
 export type GalleryAlbum = {
   coverFileId: string | null

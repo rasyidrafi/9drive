@@ -18,7 +18,7 @@ const bundle = await build({
   configFile: false,
   envFile: false,
   logLevel: 'warn',
-  resolve: { alias: { '@': fileURLToPath(new URL('../../../src', import.meta.url)) } },
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
   plugins: [{
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,
@@ -45,7 +45,7 @@ const { GalleryActions, galleryActionFileIds, nextStarredValue, normalizeAlbumNa
 const { createElement } = await import('react')
 const { renderToString } = await import('react-dom/server')
 
-const here = new URL('.', import.meta.url)
+const here = new URL('../src/components/gallery/', import.meta.url)
 const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
 const file = (id, starred) => ({ id: String(id), name: `${id}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T12:00:00Z', ...(starred === undefined ? {} : { starred }) })
 const noop = () => {}
@@ -106,7 +106,8 @@ test('rename and delete are offered only for the filtered album', () => {
   const html = render({ albumId: 'a1' })
   assert.match(html, /Rename album/)
   assert.match(html, /Delete album/)
-  assert.match(html, /Selected album/)
+  assert.match(html, /aria-pressed="false"[^>]*>.*All albums/)
+  assert.match(render({}), /aria-pressed="true"[^>]*>.*All albums/)
 })
 
 test('wiring uses the library, stars and existing batch trash endpoints via apiFetch', () => {
@@ -120,9 +121,9 @@ test('wiring uses the library, stars and existing batch trash endpoints via apiF
   assert.match(source, /onRefresh/)
 })
 
-test('scoped CSS stays under the .gallery-actions prefix and uses Folio tokens', () => {
-  const css = read('GalleryActions.css')
-  assert.match(css, /\.gallery-actions\s*\{/)
+test('gallery workspace CSS stays scoped and uses Folio tokens', () => {
+  const css = read('gallery-actions.css')
+  assert.match(css, /\.gallery-actions-group\s*\{/)
   assert.doesNotMatch(css, /(^|\n)\s*(body|html|button|select|input|dialog|\*)\s*[{:,]/)
   assert.match(css, /var\(--surface\)/)
   assert.match(css, /var\(--ink\)/)

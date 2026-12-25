@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { apiFetch, formatBytes } from '@/lib/api'
-import { StorageNotice, errorMessage, type Feedback } from '@/pages/storage-settings-ui'
+import { StorageNotice, errorMessage, type Feedback } from '@/modules/storage/storage-ui'
 import {
   MEDIA_CHANGED_EVENT,
   buildAutomationPatch,
@@ -35,11 +35,11 @@ import {
   type MediaWorkerStatus,
   type RoutingDraft,
   type RoutingMode,
-} from '@/pages/media-settings'
+} from './media'
 import { Link } from 'react-router-dom'
-import { filteredHash } from '@/pages/settings-navigation'
-import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/pages/settings-detail'
-import './settings-media.css'
+import { filteredHash } from './navigation'
+import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from './detail'
+import './media-settings.css'
 
 const REFRESH_INTERVAL_MS = 15_000
 

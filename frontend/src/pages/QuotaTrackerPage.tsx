@@ -1,4 +1,4 @@
-import { loadRoutingPolicy, modeDescription, routingPath, type RoutingMode, type RoutingPolicy } from './storage-routing'
+import { loadRoutingPolicy, modeDescription, routingPath, type RoutingMode, type RoutingPolicy } from '@/modules/storage/routing'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Bone, Lines, LoadingRegion, useLayoutCount } from '@/components/ui/skeleton'
 import { ArrowDown, ArrowUp, ChevronDown, Link2, RefreshCw, Settings2 } from 'lucide-react'
@@ -8,8 +8,8 @@ import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 import { cn } from '@/lib/utils'
-import { accountName, getAccountMetrics, getWorkspaceMetrics, orderRoutingAccounts, providerLabel, usageShares, type ConnectedAccount } from '@/pages/storage-metrics'
-import { displayBytes, errorMessage, ProviderBadge, storageChanged, StorageNotice, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
+import { accountName, getAccountMetrics, getWorkspaceMetrics, orderRoutingAccounts, providerLabel, usageShares, type ConnectedAccount } from '@/modules/storage/metrics'
+import { displayBytes, errorMessage, ProviderBadge, storageChanged, StorageNotice, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/modules/storage/storage-ui'
 
 function shareColor(index: number) {
   return ['var(--accent)', '#c68b37', '#709da9', '#a57489', '#8373af'][index] ?? `hsl(${(index * 137.5) % 360} 40% 49%)`

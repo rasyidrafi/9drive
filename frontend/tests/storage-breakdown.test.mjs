@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { usageShares, getWorkspaceMetrics } from '../src/pages/storage-metrics.ts'
+import { usageShares, getWorkspaceMetrics } from '../src/modules/storage/metrics.ts'
 
 function account(usedBytes, totalBytes = null) {
   return { provider: 's3', storageAccount: { usedBytes, totalBytes } }

@@ -22,7 +22,7 @@ import {
   routingChoices,
   routingModes,
   validateMediaWorkerDraft,
-} from '../src/pages/media-settings.ts'
+} from '../src/modules/settings/media.ts'
 
 const entry = 'media-settings-test-entry'
 const bundleDir = fileURLToPath(new URL('.media-settings-test-bundle', import.meta.url))
@@ -38,7 +38,7 @@ const bundle = await build({
   plugins: [{
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,
-    load: (id) => id === `\0${entry}` ? `export * from '@/pages/settings-media'` : null,
+    load: (id) => id === `\0${entry}` ? `export * from '@/modules/settings/media-settings'` : null,
   }],
   build: {
     write: true,
@@ -62,8 +62,8 @@ const { renderToString } = await import('react-dom/server')
 
 const here = new URL('.', import.meta.url)
 const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
-const source = read('../src/pages/settings-media.tsx')
-const css = read('../src/pages/settings-media.css')
+const source = read('../src/modules/settings/media-settings.tsx')
+const css = read('../src/modules/settings/media-settings.css')
 
 test('media tasks cover only image and video thumbnails', () => {
   assert.deepEqual([...mediaTasks], ['image.thumbnail', 'video.thumbnail'])
