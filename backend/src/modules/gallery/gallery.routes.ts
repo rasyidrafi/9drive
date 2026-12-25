@@ -1,3 +1,4 @@
+import { galleryEvidence } from '../files/search.js'
 import { Router } from 'express'
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
@@ -136,15 +137,14 @@ export function buildGalleryQuery(
   }
 
   if (query.q) {
+    const evidence = galleryEvidence(userId, query.q)
     const range = localDayRangeUtc(query.q, query.tzOffset)
-    if (range) {
-      // A full ISO date matches by name or by local gallery day. The date
-      // side is a half-open index range on gallery_at (see also the cursor).
-      conditions.push(Prisma.sql`(files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'
-        OR (files.gallery_at >= ${range.start} AND files.gallery_at < ${range.end}))`)
-    } else {
-      conditions.push(Prisma.sql`files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'`)
-    }
+    const name = Prisma.sql`files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'`
+    // A full ISO date also matches the half-open local day range.
+    const nameOrDate = range
+      ? Prisma.sql`(${name} OR (files.gallery_at >= ${range.start} AND files.gallery_at < ${range.end}))`
+      : name
+    conditions.push(evidence ? Prisma.sql`(${nameOrDate} OR ${evidence})` : nameOrDate)
   }
 
   if (query.cursor) {
@@ -188,6 +188,7 @@ galleryRouter.get('/', async (req: AuthRequest, res, next) => {
     const query = galleryQuerySchema.parse(req.query)
     const userId = req.user!.id
 
+    if (query.q) res.set('Cache-Control', 'private, no-store')
     const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
     const hasMore = rows.length > query.limit

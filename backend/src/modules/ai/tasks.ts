@@ -25,7 +25,12 @@ const results = {
     faces: z.array(detection.extend({ vector: z.array(component).min(1).max(512) })).max(16),
   }),
   'image.object_detection': z.strictObject({ objects: z.array(detection.extend({ label })).max(64) }),
-  'image.ocr': z.strictObject({ text: text.max(8192) }),
+  'image.ocr': z.strictObject({
+    text: text.max(8192),
+    lines: z.array(detection.extend({
+      text: text.min(1).max(8192).refine(value => value === value.trim() && !/[\r\n\v\f\u001c-\u001e\u0085\u2028\u2029]/u.test(value)),
+    })).min(1).max(256).optional(),
+  }).refine(({ text, lines }) => !lines || text === lines.map(line => line.text).join('\n')),
   'image.caption': z.strictObject({ caption: text.max(1024).refine(value => value.trim().length > 0) }),
 }
 

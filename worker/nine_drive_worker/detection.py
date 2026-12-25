@@ -50,6 +50,7 @@ OCR_DET_LIMIT_TYPE = "max"
 OCR_DET_MAX_SIDE_LIMIT = 4000
 OCR_DET_THRESH = 0.2
 OCR_DET_BOX_THRESH = 0.45
+OCR_REC_MIN_SCORE = 0.60
 OCR_DET_UNCLIP_RATIO = 1.4
 OCR_DET_MAX_CANDIDATES = 3000
 OCR_REC_IMAGE_SHAPE = (3, 48, 320)
@@ -389,13 +390,13 @@ def _crop_quad(cv2, np, rgb, points):
     return crop
 
 
-def _recognize_crop(runtime, crop) -> str:
+def _recognize_crop(runtime, crop) -> tuple[str, float]:
     import cv2
     import numpy as np
 
     height, width = crop.shape[:2]
     if height <= 0 or width <= 0:
-        return ""
+        return "", 0.0
     channels, image_h, base_width = OCR_REC_IMAGE_SHAPE
     ratio = width / float(height)
     max_wh_ratio = max(base_width / float(image_h), ratio)
@@ -425,30 +426,51 @@ def _recognize_crop(runtime, crop) -> str:
     chars = runtime.ocr_chars
     previous = 0
     pieces = []
-    for value in preds_idx:
+    scores = []
+    for step, value in enumerate(preds_idx):
         index = int(value)
         if index != previous and index != 0:
             if index < 0 or index >= len(chars):
                 raise RuntimeError("invalid text recognition index")
             pieces.append(chars[index])
+            # The pinned ONNX model emits softmax probabilities. Count only CTC emissions.
+            scores.append(float(logits[0, step, index]))
         previous = index
-    return "".join(pieces)
+    return "".join(pieces), sum(scores) / len(scores) if scores else 0.0
 
 
 def _run_ocr(runtime, rgb) -> dict:
     import cv2
     import numpy as np
 
-    boxes = _detect_text(runtime, rgb)
+    height, width = rgb.shape[:2]
+    remaining = MAX_OCR_UTF16_UNITS
     lines = []
-    for box in boxes:
+    for box in _detect_text(runtime, rgb):
+        if len(lines) >= 256 or remaining <= 1:
+            break
+        left, top = np.clip(box.min(axis=0) / (width, height), 0, 1).tolist()
+        right, bottom = np.clip(box.max(axis=0) / (width, height), 0, 1).tolist()
+        if not (left < right and top < bottom):
+            continue
         crop = _crop_quad(cv2, np, rgb, box)
         if crop is None:
             continue
-        text = _recognize_crop(runtime, crop)
-        if text:
-            lines.append(text)
-    return {"text": _limit_utf16("\n".join(lines), MAX_OCR_UTF16_UNITS)}
+        text, score = _recognize_crop(runtime, crop)
+        text = " ".join(text.split())
+        if not OCR_REC_MIN_SCORE <= score <= 1 or not any(c.isalnum() for c in text):
+            continue
+        budget = remaining - (1 if lines else 0)
+        clipped = _limit_utf16(text, budget).rstrip()
+        if not any(c.isalnum() for c in clipped):
+            break
+        lines.append({"text": clipped, "box": [left, top, right, bottom], "score": score})
+        remaining = budget - len(clipped.encode("utf-16-le")) // 2
+        if clipped != text:
+            break
+    if not lines:
+        return {"text": ""}
+    return {"text": "\n".join(line["text"] for line in lines), "lines": lines}
 
 
 # --- RTMDet-S object detection ----------------------------------------------

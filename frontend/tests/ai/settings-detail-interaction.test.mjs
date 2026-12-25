@@ -397,3 +397,29 @@ test('Index & people displays its unavailable state when both services are disab
   assert.match(index.textContent, /Indexing and people grouping unavailable/)
   assert.equal(index.children.length, 1)
 })
+
+test('OCR and faces share one overlay and classification displays raw match scores', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const box = [0, 0, 1, 1]
+  const outputs = {
+    'image.classification': { labels: [{ label: 'Cat', score: 0.43 }] },
+    'image.ocr': { text: 'Hello', lines: [{ text: 'Hello', box, score: 0.9 }] },
+    'face.analysis': { faceCount: 1, faces: [{ box, score: 0.8 }] },
+  }
+  globalThis.fetch = async () => Response.json({ tasks: Object.entries(outputs).map(([task, output]) => ({
+    task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }],
+  })) })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let boxes
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
+  assert.match(container.textContent, /Raw match scores, not detection confidence.*Cat 0\.43/)
+  await act(async () => button('Show on image').click())
+  assert.deepEqual(boxes, [{ label: 'Hello', box, score: 0.9 }])
+  const face = [...container.querySelectorAll('button')].find(el => el.textContent.includes('Face analysis'))
+  await act(async () => face.click())
+  await act(async () => button('Show on image').click())
+  assert.deepEqual(boxes, [{ label: 'Face', box, score: 0.8 }])
+  assert.equal(container.querySelectorAll('[aria-pressed=true]').length, 1)
+  await act(async () => face.click())
+  assert.deepEqual(boxes, [])
+})

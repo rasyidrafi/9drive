@@ -95,3 +95,13 @@ docker run --rm "${args[@]}" 9drive-palette
 ```
 
 The container needs outbound HTTPS access to the coordinator via your tailnet. Do not publish ports. Use a separate named volume for each worker identity. In Settings refresh the worker list. For a small trial, select classification and **Try one image** (or `POST /api/system/ai/jobs`); the **Queue my library** control instead queues the eligible library in batches. Refresh jobs to see the result. Any of your approved classifiers can claim the job, so pause other classifiers if you want to test this specific plugin. A model ID is not remote attestation.
+
+### OCR rollout
+
+Upgrade all backend instances to accept optional OCR `lines` before starting this worker. Older strict validators reject nonempty results with this field. Keep the previous worker until the backend upgrade completes; roll workers back first if reverting. Text-only plugins and empty `{"text":""}` results remain supported.
+
+The built-in reader keeps lines with at least one Unicode letter or number and mean CTC emission confidence ≥ 0.60. Each line contains `text`, recognition `score`, and a normalized preview `box` (`[left, top, right, bottom]`). Newline-joined text is capped at 256 lines and 8192 UTF-16 units including separators.
+
+### Built-in SigLIP selection
+
+Scores are raw sigmoid image–prompt matches, not object detector probabilities. The INT8 profile keeps concrete labels scoring at least 0.001 and at least half the strongest root. Optional children must meet the same floor and half their parent score. These are selection heuristics, not a statistical calibration. When no root qualifies, use the exclusive terminal if present, otherwise the highest concrete label. Required children retain a best-child fallback. Existing results need reprocessing; embedding vectors and the vector space are unchanged.

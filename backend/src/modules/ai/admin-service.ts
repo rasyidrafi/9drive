@@ -274,10 +274,13 @@ function displayResult(task: string, value: unknown) {
   switch (task) {
     case 'image.classification': return { labels: result.labels }
     case 'image.caption': return { caption: result.caption }
-    case 'image.ocr': return { text: result.text }
+    case 'image.ocr': return { text: result.text, lines: result.lines }
     case 'image.object_detection': return { objects: result.objects }
     case 'image.embedding': return { dimensions: result.vector.length }
-    case 'face.analysis': return { faceCount: result.faces.length }
+    case 'face.analysis': return {
+      faceCount: result.faces.length,
+      faces: result.faces.map(({ box, score }: { box: number[]; score: number }) => ({ box, score })),
+    }
     default: return null
   }
 }

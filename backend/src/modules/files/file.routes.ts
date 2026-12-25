@@ -1,3 +1,4 @@
+import { fileSearch } from './search.js'
 import { Router } from 'express'
 import { google } from 'googleapis'
 import { z } from 'zod'
@@ -82,11 +83,13 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       archive: ['application/zip', 'application/x-rar-compressed', 'application/x-tar', 'application/x-7z-compressed']
     }
 
+    const search = query.q ? await fileSearch(req.user!.id, query.q) : undefined
+    if (search) res.set('Cache-Control', 'private, no-store')
     const where: any = {
       userId: req.user!.id,
       status: 'active',
       ...(query.folderId ? { folderId: query.folderId } : {}),
-      ...(query.q ? { name: { contains: query.q } } : {}),
+      ...search?.filter,
       ...(query.accountId ? { connectedAccountId: query.accountId } : {}),
       ...(query.kind === 'media'
         ? { OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }] }
@@ -113,7 +116,10 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       },
       orderBy: { createdAt: 'desc' }
     })
-    return res.json({ files: files.map(fileDto) })
+    return res.json({ files: files.map(file => {
+      const matchedTasks = search?.evidence.get(file.id)
+      return matchedTasks ? { ...fileDto(file), matchedTasks } : fileDto(file)
+    }) })
   } catch (error) {
     return next(error)
   }

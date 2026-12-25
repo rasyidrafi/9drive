@@ -644,7 +644,7 @@ test('file results are private read-only summaries without biometric or embeddin
   const path = `/files/${fileId}/results`
   const outputs = {
     'image.classification': { taxonomyVersion: 1, labels: [{ label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.81 }] }] },
-    'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo' },
+    'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
     'image.object_detection': { objects: [{ label: 'cat', score: 0.4, box: [0, 0, 1, 1] }] },
     'image.embedding': { vector: [0.125, 0.875] },
     'face.analysis': { faces: [{ box: [0, 0, 1, 1], score: 0.7, vector: [0.125, 0.875] }] },
@@ -659,7 +659,7 @@ test('file results are private read-only summaries without biometric or embeddin
   assert.doesNotMatch(JSON.stringify(response.body), /vector|secret|0\.875/)
   for (const row of response.body.tasks) {
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
-    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1 },
+    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1, faces: [{ box: [0, 0, 1, 1], score: 0.7 }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
     assert.deepEqual(output, expected[row.task])
   }

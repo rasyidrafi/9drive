@@ -3197,6 +3197,20 @@
           "text": {
             "type": "string",
             "maxLength": 8192
+          },
+          "lines": {
+            "type": "array",
+            "description": "Optional trimmed single lines with recognition confidence. Join with LF to reproduce text exactly.",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/Detection",
+              "unevaluatedProperties": false,
+              "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "maxLength": 8192 }
+              }
+            }
           }
         },
         "description": "Whitespace is retained. Limit is measured in UTF-16 units."

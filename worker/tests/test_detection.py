@@ -264,7 +264,7 @@ class RealSmokeTests(unittest.TestCase):
         job = _job()
         preview = TEXT_PREVIEW.read_bytes()
         result = detection.run(job, preview)
-        self.assertEqual(set(result), {"text"})
+        self.assertEqual(set(result), {"text", "lines"})
         self.assertIsInstance(result["text"], str)
         self.assertEqual(result["text"], "HELLO 9DRIVE\nREAL MODEL TEST")
         self.assertLessEqual(len(result["text"].encode("utf-16-le")) // 2, 8192)

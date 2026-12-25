@@ -77,6 +77,14 @@ def _vector(value, maximum):
         raise PluginError("INFERENCE_FAILED")
 
 
+def _validate_region(item):
+    box = item["box"]
+    if (type(box) is not list or len(box) != 4 or not all(map(_number, box))
+            or not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1
+            or not _number(item["score"]) or not 0 <= item["score"] <= 1):
+        raise PluginError("INFERENCE_FAILED")
+
+
 def validate_result(result, task, job=None):
     """Validate one plugin result.
 
@@ -92,6 +100,20 @@ def validate_result(result, task, job=None):
         return _classification(result, job)
     field = {"image.embedding": "vector", "face.analysis": "faces", "image.object_detection": "objects",
              "image.ocr": "text", "image.caption": "caption"}.get(task)
+    if field == "text" and type(result) is dict and result.keys() == {"text", "lines"}:
+        lines = result["lines"]
+        if type(lines) is not list or not 1 <= len(lines) <= 256:
+            raise PluginError("INFERENCE_FAILED")
+        validate_result({"text": result["text"]}, task)
+        for line in lines:
+            if (type(line) is not dict or line.keys() != {"text", "box", "score"}
+                    or type(line["text"]) is not str or not line["text"].strip()
+                    or len(line["text"].splitlines()) != 1 or line["text"] != line["text"].strip()):
+                raise PluginError("INFERENCE_FAILED")
+            _validate_region(line)
+        if result["text"] != "\n".join(line["text"] for line in lines):
+            raise PluginError("INFERENCE_FAILED")
+        return result
     if not field or type(result) is not dict or result.keys() != {field}:
         raise PluginError("INFERENCE_FAILED")
     value = result[field]
@@ -109,11 +131,7 @@ def validate_result(result, task, job=None):
         for item in value:
             if type(item) is not dict or item.keys() != keys:
                 raise PluginError("INFERENCE_FAILED")
-            box = item["box"]
-            if (type(box) is not list or len(box) != 4 or not all(map(_number, box))
-                    or not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1
-                    or not _number(item["score"]) or not 0 <= item["score"] <= 1):
-                raise PluginError("INFERENCE_FAILED")
+            _validate_region(item)
             if field == "objects":
                 _label_value(item["label"], item["score"])
             else:

@@ -92,8 +92,8 @@ class CompositionTests(unittest.TestCase):
         doc = taxonomy(3)
         result = siglip._compose_classification(
             doc,
-            root_scores=[0.1, 0.2, 0.3, 0.9],
-            child_scores=[[0.8, 0.1, 0.1, 0.1, 0.1], [0.7, 0.1], [0.1, 0.1], []],
+            root_scores=[0.0001, 0.0002, 0.0003, 0.9],
+            child_scores=[[0.0008] * 5, [0.0007] * 2, [0.0001] * 2, []],
         )
         self.assertEqual(result, {
             "taxonomyVersion": 3,
@@ -101,6 +101,19 @@ class CompositionTests(unittest.TestCase):
         })
         job = make_job("image.classification", version=3, doc=doc)
         validate_result(result, "image.classification", job)
+
+    def test_weak_tail_and_terminal_do_not_displace_real_matches(self):
+        doc = siglip._DEFAULT_TAXONOMY_V1
+        roots = doc["roots"]
+        scores = {"person": 0.002585, "building": 0.001631, "other": 0.003,
+                  "screenshot": 0.000664, "single_person": 0.001509,
+                  "other_person": 0.002018, "portrait_close_up": 0.000981}
+        result = siglip._compose_classification(
+            doc, [scores.get(r["id"], 0) for r in roots],
+            [[scores.get(c["id"], 0) for c in r["children"]] for r in roots])
+        self.assertEqual([r["label"] for r in result["labels"]], ["person", "building"])
+        self.assertEqual(result["labels"][0]["children"], [{"label": "single person", "score": 0.001509}])
+        self.assertNotIn("children", result["labels"][1])
 
     def test_requires_child_and_child_cap(self):
         doc = taxonomy(4)

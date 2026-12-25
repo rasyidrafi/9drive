@@ -1,3 +1,5 @@
+import { installEvidenceSearch } from '../files/search.js'
+import { galleryLabels, searchLabels } from './label-search.js'
 import { startCloudScheduler } from './builtins.js'
 import express from 'express'
 import { aiAdminRouter } from './admin.routes.js'
@@ -29,6 +31,7 @@ export function start() {
 }
 
 export function mount(app: express.Express) {
+  installEvidenceSearch(searchLabels, galleryLabels)
   // Keep enrollment, credentials, leases and analysis private, including errors.
   app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {
     res.set('Cache-Control', 'private, no-store')

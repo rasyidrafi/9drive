@@ -74,3 +74,18 @@ test('bounded completions preserve validated data and reject malformed or identi
     { faces: Array(17).fill({ box, score: 1, vector: [1] }) }, { text: 'x'.repeat(8193) }, { caption: ' ' },
   ]) assert.equal(resultSchema.safeParse(invalid).success, false)
 })
+
+test('OCR accepts legacy text and bounded strict line detections', () => {
+  const line = { text: '😀', box: [0, 0, 1, 1], score: 0.8 }
+  const valid = (lines: { text: string }[]) => resultSchema.safeParse({ text: lines.map(line => line.text).join('\n'), lines }).success
+  assert.ok(!resultSchema.safeParse({ text: 'unrelated', lines: [line] }).success)
+  assert.ok(!valid([]))
+  assert.ok(resultSchema.safeParse({ text: 'legacy' }).success)
+  assert.ok(valid(Array(256).fill(line)))
+  assert.ok(valid([{ ...line, text: '😀'.repeat(4096) }]))
+  assert.ok(!valid([{ ...line, text: '😀'.repeat(4096) }, line]))
+  assert.ok(!valid(Array(257).fill(line)))
+  for (const invalid of [{ score: 2 }, { box: [0, 0, 0, 1] }, { vector: [1] }, { text: '\ud800' }]) {
+    assert.ok(!valid([{ ...line, ...invalid }]))
+  }
+})

@@ -144,7 +144,7 @@ Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB
 | `image.embedding` | `{vector:[number,…]}` | 1..2048 components |
 | `face.analysis` | `{faces:[{box,score,vector}]}` | 0..16 detections; each requires a biometric embedding of 1..512 finite numbers; no identities or attributes |
 | `image.object_detection` | `{objects:[{box,score,label}]}` | 0..64 detections |
-| `image.ocr` | `{text:string}` | 0..8192 |
+| `image.ocr` | `{text:string,lines?:{text:string,box,score}[]}` | 0..8192 units; if supplied, 1..256 trimmed nonempty single lines joined with LF must equal `text` exactly. Score is recognition confidence. |
 | `image.caption` | `{caption:string}` | 1..1024 |
 
 MySQL `ai_jobs.result` stores the full validated inner object for every task. Embeddings retain component order; negative zero becomes zero. The separate [optional similarity index](../../../docs/vector-index.md) reads completed results with owner consent. No indexing runs on the worker completion path. Only classification labels are returned to the owner-admin. All other completed jobs have `result:null` in list and detail. Workers never receive stored outputs. Never log results. Protect database access and backups as sensitive data, including biometric vectors and private text. Revocation, pausing, disabling AI and moving an image to Trash do not erase results. Permanent image deletion cascades the job and result; backups have their own retention policy.

@@ -196,6 +196,7 @@ function call(query: Record<string, string> = {}, opts: { authenticated?: boolea
     }
     const res: any = {
       statusCode: 200, headersSent: false,
+      set() { return this },
       status(code: number) { this.statusCode = code; return this },
       json(payload: any) { resolve({ status: this.statusCode, body: payload }); return this },
     }

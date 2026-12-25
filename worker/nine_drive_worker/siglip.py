@@ -447,12 +447,18 @@ def _clamp_score(value) -> float:
     return score
 
 
+# Selection heuristics for this INT8 profile, not calibrated probabilities.
+# An absolute floor prevents a weak best match from admitting a long tail.
+MIN_MATCH = 0.001
+BEST_FRACTION = 0.5
+
+
 def _compose_classification(doc: dict, root_scores, child_scores) -> dict:
     """Fold independent SigLIP presence scores into the pinned hierarchy.
 
     Root presence is max(direct root score, best child score); emitted roots
-    are sorted by presence and pruned relative to the best root (terminal root
-    wins alone when it outranks every concrete root). Children are capped by
+    are sorted by presence. The terminal label is a fallback, not a rival
+    to concrete matches. Children are capped by
     the taxonomy budgets and requiresChild/terminal rules are enforced.
     """
     roots = doc["roots"]
@@ -494,11 +500,11 @@ def _compose_classification(doc: dict, root_scores, child_scores) -> dict:
         selected = [terminal] if terminal is not None else []
     else:
         concrete.sort(key=lambda entry: entry["score"], reverse=True)
-        if terminal is not None and terminal["score"] >= concrete[0]["score"]:
+        if terminal is not None and concrete[0]["score"] < MIN_MATCH:
             selected = [terminal]
         else:
             best = concrete[0]["score"]
-            cutoff = best * 0.25
+            cutoff = max(MIN_MATCH, best * BEST_FRACTION)
             selected = [entry for entry in concrete if entry["score"] >= cutoff][:max_roots]
             if not selected:
                 selected = [concrete[0]]
@@ -511,8 +517,13 @@ def _compose_classification(doc: dict, root_scores, child_scores) -> dict:
         children = entry["children"]
         chosen = []
         if children:
-            child_cutoff = children[0]["score"] * 0.25
+            child_cutoff = max(MIN_MATCH, entry["score"] * BEST_FRACTION)
             chosen = [child for child in children if child["score"] >= child_cutoff][:max_children]
+            # In the seed catalogue "other person" etc. are alternatives to
+            # specific children. Do not reinterpret arbitrary custom labels.
+            if version == 1 and len(chosen) > 1:
+                specific = [child for child in chosen if not child["label"].startswith("other ")]
+                chosen = specific or chosen
             if not chosen and entry["requiresChild"]:
                 chosen = children[:1]
         if entry["requiresChild"] and not chosen:
@@ -640,6 +651,12 @@ def run(job: Job, image_bytes: bytes) -> dict:
         return {"vector": [0.0 if value == 0.0 else float(value) for value in vector]}
     doc = _taxonomy_for_job(job)
     pixels = _decode_preprocess(image_bytes)
+    # A spatially constant image contains no identifiable subject. Avoid
+    # selecting spurious subjects from the model's flat-colour priors.
+    if (pixels == pixels[:, :, :1, :1]).all():
+        for root in doc["roots"]:
+            if root.get("terminal"):
+                return {"taxonomyVersion": doc["version"], "labels": [{"label": root["label"], "score": 0.0}]}
     runtime = _get_runtime(need_text=True)
     vector = _image_vector(runtime, pixels)
     return _classify(runtime, vector, doc)

@@ -245,6 +245,36 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal((await claimJob(local.row, signal))?.id, next.id)
   })
 
+  await t.test('label search combines sources on owned images and filters before gallery pagination', async ctx => {
+    const { userId, accountId } = await owner(ctx)
+    const other = await owner(ctx)
+    const { searchLabels, galleryLabels } = await import('../../src/modules/ai/label-search.js')
+    const { installEvidenceSearch } = await import('../../src/modules/files/search.js')
+    // The gallery router also loads the HTTP authentication configuration.
+    process.env.FRONTEND_URL ??= 'http://localhost'
+    process.env.JWT_ACCESS_SECRET ??= 'test-only'.repeat(4)
+    process.env.TOKEN_ENCRYPTION_KEY ??= 'test-only'.repeat(4)
+    const { buildGalleryQuery } = await import('../../src/modules/gallery/gallery.routes.js')
+    installEvidenceSearch(searchLabels, galleryLabels)
+    const file = await prisma.file.create({ data: { userId, connectedAccountId: accountId, provider: 's3',
+      providerFileId: randomUUID(), name: 'synthetic.png', mimeType: 'image/png', sizeBytes: 1 } })
+    const job = { fileId: file.id, userId, status: 'completed' as const, taxonomyVersion: 1, modelId: 'fixture', modelRevision: 'v1' }
+    await prisma.aiJob.create({ data: { ...job, task: 'image.classification', result: { taxonomyVersion: 1,
+      labels: [{ label: 'person', score: 0.002, children: [{ label: 'single person', score: 0.001 }] }] } } })
+    await prisma.aiJob.create({ data: { ...job, task: 'image.object_detection', result: {
+      objects: [{ label: 'person', score: 0.8, box: [0, 0, 1, 1] }] } } })
+    assert.deepEqual((await searchLabels(userId, 'PERSON')).get(file.id), ['image.classification', 'image.object_detection'])
+    assert.deepEqual((await searchLabels(userId, 'single')).get(file.id), ['image.classification'])
+    assert.equal((await searchLabels(other.userId, 'person')).size, 0)
+    assert.equal((await searchLabels(userId, '%')).size, 0)
+    const page = () => prisma.$queryRaw<{ id: string }[]>(buildGalleryQuery(userId,
+      { q: 'person', kind: 'photo', order: 'desc', limit: 1, tzOffset: 0 }))
+    assert.deepEqual((await page()).map(row => row.id), [file.id])
+    await prisma.user.update({ where: { id: userId }, data: { role: 'user' } })
+    assert.equal((await searchLabels(userId, 'person')).size, 0)
+    assert.deepEqual(await page(), [])
+  })
+
   await t.test('People: concurrent scans, stale decisions, reordered slots, empty results and withdrawal', async ctx => {
     const { userId, accountId } = await owner(ctx)
     const { syncOwner } = await import('../../src/modules/ai/people/sync.js')
