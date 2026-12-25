@@ -28,6 +28,7 @@ type Quality = { height: number; width: number; bitrate: number | null }
 type Snapshot = { time: number; playing: boolean; quality?: Quality }
 type EngineProps = {
   tools: ReactNode; subtitleTools: ReactNode
+  loop: boolean
   captions?: string
   url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl: string; saveBandwidth: boolean
   settings: Settings; hlsRef: React.RefObject<Hls | null>; nativeRef: React.RefObject<HTMLVideoElement | null>
@@ -179,7 +180,7 @@ function Playback(props: EngineProps & { fallback?: boolean }) {
   }, [url, kind, nativeRef, hlsRef, saveBandwidth])
 
   const video: ComponentPropsWithRef<'video'> = {
-    ref: nativeRef, className: 'folio-video-native', src: kind === 'hls' ? undefined : url,
+    ref: nativeRef, loop: props.loop, className: 'folio-video-native', src: kind === 'hls' ? undefined : url,
     poster: props.poster, 'aria-label': props.title, controls: fallback, playsInline: true, preload: 'metadata',
     crossOrigin: props.storyboard ? 'anonymous' : undefined,
     onLoadedMetadata: props.onReady, onCanPlay: props.onReady, onTimeUpdate: props.onProgress, onPause: props.onPause,
@@ -225,6 +226,7 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
   const [settings, setSettings] = useState(() => readVideoSettings(accountId))
   const [prepared, setPrepared] = useState<string>()
   const [processing, setProcessing] = useState(false)
+  const [loop, setLoop] = useState(false)
   const [captions, setCaptions] = useState<string>()
   const [captionError, setCaptionError] = useState(false)
   const captionInput = useRef<HTMLInputElement>(null)
@@ -501,6 +503,10 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     {captionError && <span role="alert">Choose a .vtt file up to 2 MiB.</span>}
   </>
   const tools = <>
+    {!showDrive && <label>Loop video
+      <input type="checkbox" className="size-4 cursor-pointer accent-[#a4d1ad]" checked={loop}
+        onChange={event => setLoop(event.currentTarget.checked)} />
+    </label>}
     {onPrevious && <button type="button" onClick={onPrevious}>Previous</button>}
     {onNext && <button type="button" onClick={onNext}>Next</button>}
     {embed && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
@@ -515,7 +521,7 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     </select></label>}
   </>
   const engine: EngineProps = {
-    tools, subtitleTools,
+    tools, subtitleTools, loop,
     url: currentUrl, kind, captions, poster: resolveVideoAsset(poster, posterOrigin, base), title, storyboard: storyboardUrl, downloadUrl: base,
     saveBandwidth: effective === 'bandwidth', settings, hlsRef: hlsEngine, nativeRef: native, onReady: ready, onProgress: progress, onPause: paused,
     onEnded: () => { if (revision === revisionRef.current) saveProgress(true) },

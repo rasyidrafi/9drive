@@ -13,7 +13,7 @@ import { useToast } from '@/components/ui/toast'
 import { FileCover } from './FileCover'
 import { FileDetails } from './FileDetailsDrawer'
 import { SharedVideoPlayer } from './SharedVideoPlayer'
-import type { DetailBox } from '@/lib/detail-box'
+import { layoutBoxes, type DetailBox } from '@/lib/detail-box'
 import './media-viewer.css'
 
 type Media = { id: string; thumbnailVersion: string; name: string; mimeType?: string }
@@ -455,11 +455,7 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
           {layer(thumb, 1, thumbReady)}
           {layer(preview, 2, previewReady)}
           {layer(access?.url ?? '', 3, originalReady)}
-          {rank > 0 && image.current && boxes.length > 0 && <svg className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true"
-            viewBox={`0 0 ${image.current.naturalWidth} ${image.current.naturalHeight}`} style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
-            {boxes.map(({ box: [left, top, right, bottom] }, i) => <rect key={i} x={`${left * 100}%`} y={`${top * 100}%`}
-              width={`${(right - left) * 100}%`} height={`${(bottom - top) * 100}%`} stroke="#99edb9" strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />)}
-          </svg>}
+          {rank > 0 && boxes.length > 0 && <DetectionOverlay key={rank} image={image} boxes={boxes} zoom={zoom} pan={pan} />}
           {rank > 0 && <div className="media-info">
             {zoom > 1 && <span>{Math.round(zoom * 100)}% </span>}
             {!wantOriginal && !mediumFailed && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
@@ -469,4 +465,29 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious }: {
       </>}
     </div>
   </>
+}
+
+function DetectionOverlay({ image, boxes, zoom, pan }: {
+  image: { current: HTMLImageElement | null }; boxes: DetailBox[]; zoom: number; pan: { x: number; y: number }
+}) {
+  const [size, setSize] = useState({ width: 0, height: 0, aspect: 1 })
+  useLayoutEffect(() => {
+    const img = image.current
+    if (!img) return
+    const measure = () => setSize({ width: img.clientWidth, height: img.clientHeight, aspect: img.naturalWidth / img.naturalHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(img)
+    return () => observer.disconnect()
+  }, [image])
+  const items = layoutBoxes(boxes, size.width, size.height, size.aspect, zoom, pan)
+  return <div aria-hidden="true" className="absolute inset-0 pointer-events-none select-none">
+    <svg className="absolute inset-0 h-full w-full" fill="none">
+      {items.map(({ index, color, x, y, width, height }) => <rect key={index} x={x} y={y}
+        width={width} height={height} stroke={color} strokeWidth={2} />)}
+    </svg>
+    {items.map(({ index, color, tag, text }) => <span key={index}
+      className="absolute truncate rounded px-1.5 text-left text-xs leading-5 font-semibold shadow-sm"
+      style={{ left: tag.x, top: tag.y, maxWidth: tag.width, background: color, color: '#10241e' }}>{text}</span>)}
+  </div>
 }

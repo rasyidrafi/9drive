@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, ScanFace, Layers, Shapes, Captions } from 'lucide-react'
 import { apiFetch, formatDate } from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
-import type { ImageTaskProps, DetailBox } from '@/lib/detail-box'
+import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
 import { jobStatusLabels, jobStatusText, delayDescription, jobModelText, taskNames, workerErrorText, type ClassificationLabel, type ImageJob, type FileTaskStatus, type Task } from './machine-learning'
 
 export function isImageFile(file: { mimeType?: string | null; kind?: string | null } | null | undefined): boolean {
@@ -53,7 +53,11 @@ function Result({ output, onBoxes }: { output: Output; onBoxes?: ImageTaskProps[
     </li>)}
   </ul>
   if (!output.objects.length) return <p>No objects detected.</p>
-  return <><ul>{output.objects.map((object, index) => <li key={index}>{object.label} · {percent(object.score)}</li>)}</ul>
+  return <><ul className="space-y-1">{output.objects.map((object, index) => <li key={index} className="flex items-center gap-2">
+    {showing && <span className="min-w-5 rounded px-1 text-center text-xs font-semibold leading-5"
+      style={{ background: boxColor(index), color: '#10241e' }}>{index + 1}</span>}
+    <span>{object.label} · {percent(object.score)}</span>
+  </li>)}</ul>
     {onBoxes && <button type="button" className="text-accent underline" aria-pressed={showing} onClick={() => show(!showing)}>{showing ? 'Hide boxes' : 'Show on image'}</button>}
   </>
 }

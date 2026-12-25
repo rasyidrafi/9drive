@@ -122,6 +122,23 @@ test('places subtitle and settings controls in the player toolbar and restores f
   assert.equal(document.activeElement, subtitles)
 })
 
+test('loop toggles native repeat without restarting playback and survives source changes', async () => {
+  await render({ src: '/preview/movie', title: 'Movie.mp4', hls: 'master.m3u8' })
+  const original = video()
+  assert.equal(original.loop, false)
+  const toggle = async () => {
+    await act(async () => container.querySelector('.folio-video-actions [aria-label="Settings"]').click())
+    await act(async () => container.querySelector('.folio-video-popup input[type=checkbox]').click())
+  }
+  await toggle()
+  assert.equal(video(), original)
+  assert.equal(video().loop, true)
+  await select('Source', 'original')
+  assert.equal(video().loop, true)
+  await toggle()
+  assert.equal(video().loop, false)
+})
+
 test('uses native HLS when supported without loading an MSE engine', async () => {
   const original = window.HTMLMediaElement.prototype.canPlayType
   window.HTMLMediaElement.prototype.canPlayType = () => 'probably'
