@@ -2,6 +2,7 @@ import { Component, Suspense, lazy, useCallback, useEffect, useEffectEvent, useR
 import { mediaManifestUrl, pollMediaManifest } from '../../lib/media-manifest'
 import type Hls from 'hls.js'
 import { Check } from 'lucide-react'
+import { Skeleton } from '../ui/skeleton'
 import { thumbnailActionLabels, useThumbnailActions, type ThumbnailActionHandler } from './video-thumbnail'
 import './video-player.css'
 
@@ -565,9 +566,11 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
         <p>Google Drive uses your browser’s Google account. Playback may be unavailable if it lacks access.</p>
         <button type="button" onClick={() => choose('player')}>Play with 9Drive</button>
       </div> : <PlayerBoundary key={revision} fallback={<Playback {...nativeEngine} fallback />}>
-        <Suspense fallback={<div className="folio-video-loading" role="status">
-          {engine.poster && <img src={engine.poster} alt="" referrerPolicy="no-referrer" />}
-          <span className={engine.poster ? 'sr-only' : undefined}>Loading video player…</span>
+        <Suspense fallback={<div className="folio-video-loading">
+          {engine.poster ? <>
+            <img src={engine.poster} alt="" referrerPolicy="no-referrer" />
+            <span className="sr-only" role="status">Loading video player…</span>
+          </> : <Skeleton variant="preview" label="Loading video player…" />}
         </div>}>
           <Playback key={revision} {...engine} />
         </Suspense>

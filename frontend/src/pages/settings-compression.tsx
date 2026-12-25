@@ -3,7 +3,7 @@ import { Film, HardDrive, Image as ImageIcon, Minimize2, Replace, AlertTriangle,
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import { Bone, Lines, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { StorageNotice, errorMessage, type Feedback } from '@/pages/storage-settings-ui'
@@ -601,7 +601,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
           </ul>}
         {tab === 'review' && visibleReviewIds.length > 0 && <p className="storage-meta">Unapproved copies expire after seven days. Originals stay unchanged.</p>}
         {moreError && <StorageNotice feedback={{ text: moreError, error: true }} />}
-        {data.nextCursor && <div className="storage-actions settings-compression-pagination"><Button type="button" variant="outline" disabled={loading || loadingMore || Boolean(bulkAction)} onClick={() => void loadMore()}>{loadingMore ? 'Loading more…' : 'Load more'}</Button></div>}
+        {data.nextCursor && <div className="storage-actions settings-compression-pagination"><Button type="button" variant="outline" disabled={loading || loadingMore || Boolean(bulkAction)} onClick={() => void loadMore()}>{loadingMore ? <Skeleton variant="inline" label="Loading more…" /> : 'Load more'}</Button></div>}
       </section>}
       {isAdmin && <div className="flex gap-5 flex-wrap"><Link className="settings-link" to={filteredHash('workers', 'compression')}>Manage workers <ArrowRight size={15} /></Link><Link className="settings-link" to={filteredHash('jobs', 'compression')}>View jobs <ArrowRight size={15} /></Link></div>}
     </div>}
@@ -1094,7 +1094,7 @@ export function CompressionJobsAdmin() {
       {moreError && <StorageNotice feedback={{ text: moreError, error: true }} />}
       {data.nextCursor && <div className="storage-actions settings-compression-pagination">
         <Button type="button" variant="outline" disabled={loading || loadingMore} onClick={() => void loadMore()}>
-          {loadingMore ? 'Loading more…' : 'Load more'}
+          {loadingMore ? <Skeleton variant="inline" label="Loading more…" /> : 'Load more'}
         </Button>
       </div>}
     </div> : loading && <LoadingRegion label="Loading compression jobs…" className="storage-stack">

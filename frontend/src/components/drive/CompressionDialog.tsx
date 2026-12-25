@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ShieldCheck, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
+import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch } from '@/lib/api'
 import {
   compressionModeNotice,
@@ -37,7 +38,13 @@ export function CompressionConfirmation({
     <div className="grid gap-4">
       <p className="text-sm text-dim">{copy.scope}</p>
 
-      {loading && !policy ? <p role="status" className="rounded-xl bg-inset p-3 text-sm text-dim">Loading current compression settings…</p> : null}
+      {loading && !policy && <LoadingRegion label="Loading current compression settings…" className="grid gap-4">
+        <div className="rounded-xl border border-line bg-inset p-3">
+          <div className="flex h-5 items-center gap-2"><Bone w={16} h={16} /><Bone w="50%" h={14} /></div>
+          <Lines width="94%" />
+        </div>
+        <Bone w="75%" h={12} />
+      </LoadingRegion>}
 
       {!loading && loadError && !policy ? <div className="grid gap-3">
         <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">{loadError}</p>

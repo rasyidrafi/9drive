@@ -28,6 +28,18 @@ before(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 after(async () => { await vite?.close(); dom?.window.close() })
 
+test('AI results reserve a row per task and announce loading without visible text', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const panel = document.createElement('div')
+  panel.innerHTML = renderToStaticMarkup(createElement(FileImageTasks, { fileId: 'pending' }))
+  const announcement = panel.querySelector('[role="status"] .sr-only')
+  assert.equal(announcement?.textContent, 'Loading AI results…')
+  announcement.remove()
+  assert.equal(panel.textContent.trim(), '')
+  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, tasks.length + 1)
+})
+
 async function render(panel, jobs = [], options = {}) {
   calls = []
   const local = tasks.map((task, i) => ({ task, modelName: modelNames[i], modelId: `model/${i}`, modelRevision: 'v1', enabled: true, online: true, workerId: `worker-${i}` }))

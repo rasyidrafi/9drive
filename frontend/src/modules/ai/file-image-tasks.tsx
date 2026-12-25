@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, ScanFace, Layers, Shapes, Captions } from 'lucide-react'
 import { apiFetch, formatDate } from '@/lib/api'
+import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { getStoredUser } from '@/lib/auth'
 import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
 import { jobStatusLabels, jobStatusText, delayDescription, jobModelText, taskNames, workerErrorText, type ClassificationLabel, type ImageJob, type FileTaskStatus, type Task } from './machine-learning'
@@ -85,10 +86,20 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
       }).catch(() => { if (!signal.aborted) setStatus('failed') })
     return () => controller.abort()
   }, [fileId, revision])
+  if (status === 'loading') return <LoadingRegion label="Loading AI results…">
+    <div className="flex h-[47px] items-center justify-between pr-2">
+      <Bone w="48%" h={12} /><Bone w={15} h={15} />
+    </div>
+    {order.map(task => <div key={task} className="flex h-11 items-center gap-2 border-t border-line">
+      <Bone w={16} h={16} />
+      <div className="grow"><Bone w={`${taskNames[task].length}ch`} h={13} /></div>
+      <Bone w={15} h={15} /><Bone w={15} h={15} />
+    </div>)}
+  </LoadingRegion>
   return <div className="text-[13px] [overflow-wrap:anywhere]">
     <div className="flex items-center justify-between py-2 text-xs text-dim">
-      <span role="status">{status === 'loading' ? 'Loading results…' : status === 'failed' ? 'Could not load results.' : `${rows.filter(r => r.status === 'completed').length} of ${rows.length} tasks completed`}</span>
-      <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" disabled={status === 'loading'} onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></button>
+      <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.filter(r => r.status === 'completed').length} of ${rows.length} tasks completed`}</span>
+      <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></button>
     </div>
     {status === 'ready' && rows.map(({ task, status: state, jobs }) => {
       const Icon = icons[task]

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { AlertTriangle, Clock, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog } from '@/components/ui/dialog'
 import { API_URL, apiFetch, formatBytes, formatDate } from '@/lib/api'
 import './compression-review.css'
@@ -249,7 +250,7 @@ export function CompressionReview({ job, onClose, onChanged }: CompressionReview
         ? `${dims.width} × ${dims.height}`
         : failed
           ? 'Unavailable'
-          : 'Loading…'
+          : <Skeleton variant="inline" label="Loading dimensions…" />
     const url = token && kind && available ? compressionPreviewUrl(job.id, side, token) : null
 
     let stage
@@ -260,7 +261,7 @@ export function CompressionReview({ job, onClose, onChanged }: CompressionReview
     } else if (previewError) {
       stage = <p className="compression-review__stage-state">Preview unavailable.</p>
     } else if (previewLoading || !url) {
-      stage = <p className="compression-review__stage-state">Loading preview…</p>
+      stage = <Skeleton variant="preview" label="Loading preview…" />
     } else if (failed) {
       stage = (
         <div className="compression-review__stage-state">

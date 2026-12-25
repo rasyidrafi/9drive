@@ -31,6 +31,7 @@ import { API_URL, apiBlob, apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { createLatestDriveRequest, driveFilesPath, driveLocation, hasFileFilters } from '@/lib/drive-listing'
 import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
 import { createShareDialog } from '@/lib/share-dialog'
+import { useFilePreviewRoute } from '@/lib/use-file-preview-route'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import type { FileItem, FolderItem } from '@/data/drive-data'
 import { useUploadActions } from '@/context/UploadContext'
@@ -162,7 +163,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const [folderRenameOpen, setFolderRenameOpen] = useState(false)
   const [folderDeleteOpen, setFolderDeleteOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<FileActionTarget | null>(null)
-  const [previewFile, setPreviewFile] = useState<FileItem | null>(null)
+  const { previewId, selectPreview } = useFilePreviewRoute()
   const [previewRequest] = useState(createLatestDriveRequest)
   const [detailOpen, setDetailOpen] = useState(false)
   const [share] = useState(() => createShareDialog({
@@ -208,7 +209,6 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const [inviteTargetId, setInviteTargetId] = useState('')
   const [inviteMessage, setInviteMessage] = useState('')
   const [inviting, setInviting] = useState(false)
-  const [mediaId, setMediaId] = useState<string | null>(null)
   const [folderSizeScale, setFolderSizeScale] = useState<FolderSizeScale>(() => {
     const v = localStorage.getItem('9drive:folder-size')
     return (v === 'xs' || v === 'sm' || v === 'md' || v === 'lg') ? v : 'xs'
@@ -277,7 +277,6 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     return () => window.removeEventListener('9drive:open-move-modal', onOpenMoveShortcut)
   }, [])
 
-  useEffect(() => previewRequest.cancel, [previewRequest])
   useLayoutEffect(() => share.close, [share, filesPath])
 
   async function runDialogAction(action: () => Promise<void>, fallback: string) {
@@ -469,20 +468,23 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
 
   function openPreview(file: FileItem) {
     if (!file?.id) return
-    const kind = getPreviewKind(file.mimeType)
-    if (kind === 'image' || kind === 'video') {
-      setContextMenu({ x: 0, y: 0, file: null })
-      setMediaId(file.id)
-      return
-    }
+    setContextMenu({ x: 0, y: 0, file: null })
+    selectPreview(file.id)
+  }
+
+  const selectedPreview = previewId ? files.find(file => file.id === previewId) : undefined
+  const selectedKind = getPreviewKind(selectedPreview?.mimeType)
+  const isMedia = selectedKind === 'image' || selectedKind === 'video'
+  const previewFile = isMedia ? undefined : selectedPreview
+  const documentId = previewFile?.id
+  useLayoutEffect(() => {
     setPreviewUrl('')
     setPreviewError('')
-    setPreviewLoading(true)
-    setPreviewFile(file)
-    setContextMenu({ x: 0, y: 0, file: null })
+    setPreviewLoading(Boolean(documentId && selectedKind))
+    if (!documentId || !selectedKind) return
     void previewRequest.run(
       async (signal) => {
-        const data = await apiFetch<{ path: string }>(`/files/${file.id}/preview-token`, { method: 'POST', signal })
+        const data = await apiFetch<{ path: string }>(`/files/${documentId}/preview-token`, { method: 'POST', signal })
         return `${API_URL}${data.path}`
       },
       (url) => {
@@ -494,7 +496,8 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
         setPreviewLoading(false)
       },
     )
-  }
+    return previewRequest.cancel
+  }, [documentId, selectedKind, previewRequest])
 
   async function downloadFile() {
     const file = contextMenu.file
@@ -675,11 +678,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   }
 
   function closePreview() {
-    previewRequest.cancel()
-    setPreviewUrl('')
-    setPreviewError('')
-    setPreviewLoading(false)
-    setPreviewFile(null)
+    selectPreview(null)
   }
 
   useEffect(() => {
@@ -730,16 +729,19 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     return sources.size === 1 ? [...sources][0] : undefined
   }, [files, moveTarget])
   const allVisibleSelected = files.length > 0 && files.every((file) => file.id && selectedFileIds.has(file.id))
-  const activePreviewKind = getPreviewKind(previewFile?.mimeType)
   const media = useMemo(() => sortedFiles.filter((file): file is FileItem & { id: string; thumbnailVersion: string } => {
     const kind = getPreviewKind(file.mimeType)
     return !!file.id && !!file.thumbnailVersion && (kind === 'image' || kind === 'video')
   }), [sortedFiles])
-  const mediaIndex = mediaId ? media.findIndex(file => file.id === mediaId) : -1
-  useEffect(() => {
-    if (mediaId && mediaIndex < 0) setMediaId(null)
-  }, [mediaId, mediaIndex])
+  const mediaIndex = isMedia ? media.findIndex(file => file.id === previewId) : -1
   const loadingFiles = filesPending || (starredOnly && !stars && starsLoading)
+  useEffect(() => {
+    if (!previewId || loadingFiles || filesError || (starredOnly && !stars)) return
+    if (!selectedPreview || (isMedia && mediaIndex < 0)) {
+      notify('This file is no longer available in this view.', true)
+      selectPreview(null)
+    }
+  }, [previewId, loadingFiles, filesError, starredOnly, stars, selectedPreview, isMedia, mediaIndex, notify, selectPreview])
   const folderSlots = useLayoutCount(browsing ? `folders:${activeFolderId ?? ''}` : null,
     foldersPending || foldersError ? undefined : folders.length, 2)
   const fileSlots = useLayoutCount(searching ? null : `${view}:${activeFolderId ?? ''}`,
@@ -1018,15 +1020,15 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
         </form>
       </Dialog>
       {mediaIndex >= 0 && <MediaViewer index={mediaIndex} count={media.length} fileAt={i => media[i]}
-        caption={media[mediaIndex].date} select={i => setMediaId(media[i].id)} close={() => setMediaId(null)}
+        caption={media[mediaIndex].date} select={i => selectPreview(media[i].id)} close={closePreview}
         starred={stars?.has(media[mediaIndex].id)} onStar={() => toggleStar(media[mediaIndex].id)} />}
       <Dialog open={Boolean(previewFile)} title="File Preview" description={previewFile?.name ?? ''} onClose={closePreview} className="overflow-hidden sm:max-w-[95vw] xl:max-w-[1400px]">
         <div className="flex h-[72dvh] w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 sm:h-[80vh]">
           {previewLoading && <Skeleton variant="preview" label="Loading preview…" />}
           {previewError ? <div className="p-6 text-center text-sm text-red-600">{previewError}</div> : null}
-          {!previewLoading && !previewError && activePreviewKind === 'document' && previewUrl ? <iframe src={previewUrl} title={previewFile?.name ?? 'File preview'} className="h-full w-full border-0 bg-white" /> : null}
-          {!previewLoading && !previewError && activePreviewKind === 'office' && previewUrl ? <iframe src={officeViewerUrl(previewUrl)} title={previewFile?.name ?? 'File preview'} className="h-full w-full border-0 bg-white" /> : null}
-          {!previewLoading && !previewError && !activePreviewKind ? <div className="p-6 text-center text-sm text-slate-500">Preview not available for this file type. Use Download instead.</div> : null}
+          {!previewLoading && !previewError && selectedKind === 'document' && previewUrl ? <iframe src={previewUrl} title={previewFile?.name ?? 'File preview'} className="h-full w-full border-0 bg-white" /> : null}
+          {!previewLoading && !previewError && selectedKind === 'office' && previewUrl ? <iframe src={officeViewerUrl(previewUrl)} title={previewFile?.name ?? 'File preview'} className="h-full w-full border-0 bg-white" /> : null}
+          {!previewLoading && !previewError && !selectedKind ? <div className="p-6 text-center text-sm text-slate-500">Preview not available for this file type. Use Download instead.</div> : null}
         </div>
       </Dialog>
     </>
