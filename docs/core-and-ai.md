@@ -35,7 +35,7 @@ Use the [standard setup](../README.md) for core. For v1, additionally run from t
 (cd frontend && npm run build:ai)
 ```
 
-Set `AI_ENABLED=true` for the backend process (`npm run dev` or `npm run start:deploy`). For the frontend dev server use `npm run dev -- --mode ai`. Return to regular `npm run build` in each service and unset the backend flag to switch back. The core API build removes stale compiled AI modules.
+Set `AI_ENABLED=true` for the backend process (`npm run dev` or `npm run start:deploy`). For the frontend dev server use `npm run dev -- --mode ai`. Return to regular `npm run build` in each service and unset the backend flag to switch back. Use a clean build directory when switching modes.
 
 ## Build boundary
 
