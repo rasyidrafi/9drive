@@ -198,16 +198,18 @@ test('periodic lease renewal keeps the job alive during long work', async t => {
 
 test('lost renewal cancels the engine, suppresses upload and reports, and cleans up', async t => {
   const workRoot = await temporary(t)
+  let started!: () => void
+  const running = new Promise<void>(resolve => { started = resolve })
   let renewals = 0
   const { calls, client } = stubClient({
     renew: async () => {
+      // Lose the lease during encoding, not while a slow runner stages input.
+      await running
       renewals++
       throw new CompressionWorkerError('LEASE_LOST')
     },
   })
   let aborted = false
-  let started!: () => void
-  const running = new Promise<void>(resolve => { started = resolve })
   const engine: CompressionEngine = async (_input, output, signal) => {
     started()
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
