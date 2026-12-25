@@ -395,7 +395,7 @@ export default function PeoplePage() {
               description={needsIndex
                 ? 'To group photos by person, first allow biometric face indexing under Similarity indexing. Your photos are unchanged.'
                 : 'Turn on People grouping in Settings to organize your photos by person. Your originals stay unchanged.'}
-              action={<Link className={buttonVariants()} to={`/settings#${needsIndex ? 'ml-vector-title' : 'ml-people-title'}`}>
+              action={<Link className={buttonVariants()} to="/settings#processing-index">
                 <Settings aria-hidden="true" />Open Settings
               </Link>} />
           </> : null}

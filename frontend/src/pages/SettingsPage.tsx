@@ -16,6 +16,8 @@ import { cn } from '@/lib/utils'
 import { accountName, getAccountMetrics, providerLabel, type ConnectedAccount } from '@/pages/storage-metrics'
 import { errorMessage, ProviderBadge, storageChanged, StorageNotice, displayBytes, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
 import { adminSectionId, adminSections, SettingsAdministration } from '@/pages/settings-administration'
+import { parseSettingsHash, resolveSettingsSection, processingTabsFor, adminFiltersFor, processingHash, filteredHash, type AdminFilter, type ProcessingTab } from '@/pages/settings-navigation'
+import { adminSection as aiAdminSection } from '@admin-extension'
 import { CompressionSettings } from '@/pages/settings-compression'
 
 const emptyS3Form = { name: '', bucket: '', region: 'us-east-1', endpoint: '', accessKeyId: '', secretAccessKey: '', forcePathStyle: false, quotaBytes: '' }
@@ -43,11 +45,12 @@ export function SettingsPage() {
   const { toast, report } = useStorageToast()
   const { connect, connecting } = useGoogleStorageConnect(report)
   const hash = useLocation().hash.slice(1)
+  const parsedLocation = parseSettingsHash(hash)
   const admin = adminSectionId(hash)
-  const active = hash === 'profile' ? 'profile' : hash === 'compression' ? 'compression' : (isAdmin && admin) || 'storage'
+  const active = resolveSettingsSection(hash, { isAdmin, adminReady: roleConfirmed })
 
   useLayoutEffect(() => {
-    if (hash && !hash.startsWith('ml-')) window.scrollTo({ top: 0, behavior: 'instant' })
+    if (hash) window.scrollTo({ top: 0, behavior: 'instant' })
   }, [hash])
 
   const { accounts, loading, error, refresh } = useStorageAccounts()
@@ -154,6 +157,12 @@ export function SettingsPage() {
     setS3Form((form) => ({ ...form, [key]: value }))
   }
 
+  const aiAvailableNav = Boolean(aiAdminSection)
+  const processingTabsNav = processingTabsFor(aiAvailableNav)
+  const adminFiltersNav = adminFiltersFor(aiAvailableNav)
+  const currentTab: ProcessingTab = parsedLocation?.tab ?? 'thumbnails'
+  const currentFilter: AdminFilter = adminFiltersNav.includes(parsedLocation?.filter ?? 'all') ? (parsedLocation?.filter ?? 'all') : 'all'
+
   const sections = [
     { id: 'profile', label: 'Profile', icon: UserRound },
     { id: 'storage', label: 'Storage', icon: HardDrive },
@@ -183,6 +192,12 @@ export function SettingsPage() {
             {sections.map(({ id, icon: Icon, label }) => <div key={id}>
               {id === 'google-oauth' && <h2>Administration</h2>}
               <Link to={`#${id}`} aria-current={active === id ? 'page' : undefined}><Icon size={16} aria-hidden="true" />{label}</Link>
+              {id === 'processing' && active === 'processing' && <div className="settings-subnav" role="group" aria-label="Processing views">
+                {processingTabsNav.map((tab) => <Link key={tab} to={processingHash(tab)} aria-current={currentTab === tab ? 'page' : undefined} className="settings-subnav-link">{tab === 'thumbnails' ? 'Thumbnails' : tab === 'ai' ? 'AI features' : 'Index & people'}</Link>)}
+              </div>}
+              {(id === 'workers' || id === 'jobs') && active === id && <div className="settings-subnav" role="group" aria-label={id === 'workers' ? 'Filter workers' : 'Filter jobs'}>
+                {adminFiltersNav.map((filter) => <Link key={filter} to={filteredHash(id, filter)} aria-current={currentFilter === filter ? 'page' : undefined} className="settings-subnav-link">{filter === 'all' ? 'All' : filter === 'thumbnails' ? 'Thumbnails' : filter === 'compression' ? 'Compression' : 'AI'}</Link>)}
+              </div>}
             </div>)}
           </nav>
         </div>
@@ -192,7 +207,7 @@ export function SettingsPage() {
             <dl className="storage-stack">
               <div><dt className="storage-meta">Name</dt><dd>{user?.name || 'Not set'}</dd></div>
               <div><dt className="storage-meta">Email</dt><dd>{email}</dd></div>
-              {roleConfirmed && <div><dt className="storage-meta">Role</dt><dd>{isAdmin ? 'Administrator' : 'Member'}</dd></div>}
+              {roleConfirmed ? <div><dt className="storage-meta">Role</dt><dd>{isAdmin ? 'Administrator' : 'Member'}</dd></div> : <div><dt className="storage-meta">Role</dt><dd><Bone w={110} h={14} /></dd></div>}
             </dl>
           </section>}
           {active === 'compression' ? (

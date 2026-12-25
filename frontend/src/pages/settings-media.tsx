@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { CompactEmptyState } from '@/components/ui/empty-state'
@@ -36,6 +36,8 @@ import {
   type RoutingDraft,
   type RoutingMode,
 } from '@/pages/media-settings'
+import { Link } from 'react-router-dom'
+import { filteredHash } from '@/pages/settings-navigation'
 import './settings-media.css'
 
 const REFRESH_INTERVAL_MS = 15_000
@@ -142,7 +144,7 @@ function ProcessingLoading() {
   </LoadingRegion>
 }
 
-/** Built-in worker health, external registration per task, routing and management job metadata. */
+/** Built-in worker health, external registration per task, and thumbnail routing. */
 export function MediaWorkers() {
   const { data, setData, loading, error, refresh } = useMediaOverview()
   const [routingDraft, setRoutingDraft] = useState<RoutingDraft | null>(null)
@@ -310,11 +312,13 @@ export function MediaWorkers() {
     }
   }
 
-  const countEntries = data ? jobCountEntries(data.counts) : []
 
   return <div id="media-workers" className="storage-stack settings-media">
     <div className="storage-row">
-      <p className="storage-meta">Built-in and external thumbnail workers, routing, online status and recent jobs.</p>
+      <div className="settings-media-heading">
+        <h4 className="font-semibold">Thumbnail workers</h4>
+        <p className="storage-meta">Built-in and external thumbnail workers, routing and online status.</p>
+      </div>
       <RefreshButton loading={loading} onClick={() => void refresh()} />
     </div>
 
@@ -424,36 +428,9 @@ export function MediaWorkers() {
         {data.workers.length > 0 && <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p>}
       </div>
 
-      <div className="settings-media-section" aria-labelledby="media-jobs-title">
-        <div className="settings-media-heading">
-          <h4 id="media-jobs-title" className="font-semibold">Jobs</h4>
-          <p className="storage-meta">Recent thumbnail jobs show management metadata only.</p>
-        </div>
-        {countEntries.length > 0 && <dl className="settings-media-counts" aria-label="Media job counts">
-          {countEntries.map((entry) => <div key={entry.status}>
-            <dt className="storage-meta">{entry.label}</dt>
-            <dd className="font-semibold tabular-nums">{entry.count.toLocaleString()}</dd>
-          </div>)}
-        </dl>}
-        {data.jobs.length === 0
-          ? <CompactEmptyState illustration="jobs" title="No media jobs yet" description="Thumbnail jobs appear here after uploads, imports or backfill." />
-          : <ul className="settings-media-jobs" aria-label="Recent media jobs">
-            {data.jobs.map((job) => <li key={job.id} className="settings-media-job" data-file-id={job.fileId}>
-              <div className="settings-media-job-head">
-                <span className="settings-media-job-file">{job.fileName || 'Untitled file'}</span>
-                <span className="settings-media-badge">{mediaTaskLabels[job.task]}</span>
-                <span className="settings-media-badge" data-status={job.status}>{jobStatusLabel(job.status)}</span>
-              </div>
-              <dl className="settings-media-job-meta">
-                <div><dt>Attempt</dt><dd>{job.attempt}</dd></div>
-                <div><dt>Worker</dt><dd>{job.workerId ? <code className="settings-media-code">{job.workerId}</code> : '—'}</dd></div>
-                <div><dt>Error</dt><dd>{job.errorCode ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
-                <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
-              </dl>
-            </li>)}
-          </ul>}
-      </div>
     </div>}
+
+    <p><Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link></p>
 
     <Dialog open={registerOpen} title="Register external worker"
       description="External workers run thumbnail jobs outside this server and need explicit approval for source access."
@@ -530,15 +507,93 @@ export function MediaWorkers() {
   </div>
 }
 
-/** Automatic thumbnail generation, derivative storage, resumable backfill and failed-job retry. */
+/** Recent thumbnail jobs, counts and failed-job retry (admin Jobs). */
+export function MediaJobs() {
+  const { data, loading, error, refresh } = useMediaOverview()
+  const [busy, setBusy] = useState(false)
+  const [retryFeedback, setRetryFeedback] = useState<Feedback | null>(null)
+  const failedCount = data ? failedMediaJobCount(data) : 0
+  const readBlocked = loading || Boolean(error)
+  const countEntries = data ? jobCountEntries(data.counts) : []
+
+  async function retryFailed() {
+    if (!data || busy || readBlocked || failedCount === 0) return
+    setBusy(true)
+    setRetryFeedback(null)
+    try {
+      await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })
+      setRetryFeedback({ text: 'Failed media jobs queued for retry.' })
+      notifyMediaChanged()
+    } catch {
+      setRetryFeedback({ text: 'Could not retry failed jobs. Refresh to check the current job counts.', error: true })
+      void refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="storage-stack settings-media" aria-label="Media jobs">
+    <div className="storage-row">
+      <p className="storage-meta">Recent thumbnail jobs show management metadata only.</p>
+      <RefreshButton loading={loading} onClick={() => void refresh()} />
+    </div>
+    {loading && !data && <WorkersLoading />}
+    <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
+    {data && <div className="storage-stack" aria-busy={loading}>
+      <div className="settings-media-section">
+        <div className="settings-media-heading">
+          <h3 className="font-semibold">Media jobs</h3>
+          <p className="storage-meta">Recent thumbnail jobs show management metadata only.</p>
+        </div>
+        {countEntries.length > 0 && <dl className="settings-media-counts" aria-label="Media job counts">
+          {countEntries.map((entry) => <div key={entry.status}>
+            <dt className="storage-meta">{entry.label}</dt>
+            <dd className="font-semibold tabular-nums">{entry.count.toLocaleString()}</dd>
+          </div>)}
+        </dl>}
+        {data.jobs.length === 0
+          ? <CompactEmptyState illustration="jobs" title="No media jobs yet" description="Thumbnail jobs appear here after uploads, imports or backfill." />
+          : <ul className="settings-media-jobs" aria-label="Recent media jobs">
+            {data.jobs.map((job) => <li key={job.id} className="settings-media-job" data-file-id={job.fileId}>
+              <div className="settings-media-job-head">
+                <span className="settings-media-job-file">{job.fileName || 'Untitled file'}</span>
+                <span className="settings-media-badge">{mediaTaskLabels[job.task]}</span>
+                <span className="settings-media-badge" data-status={job.status}>{jobStatusLabel(job.status)}</span>
+              </div>
+              <dl className="settings-media-job-meta">
+                <div><dt>Attempt</dt><dd>{job.attempt}</dd></div>
+                <div><dt>Worker</dt><dd>{job.workerId ? <code className="settings-media-code">{job.workerId}</code> : '—'}</dd></div>
+                <div><dt>Error</dt><dd>{job.errorCode ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
+                <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
+              </dl>
+            </li>)}
+          </ul>}
+      </div>
+      <div className="settings-media-section storage-row" aria-labelledby="media-retry-title">
+        <div className="settings-media-heading">
+          <h4 id="media-retry-title" className="font-semibold">Retry failed jobs</h4>
+          <p className="storage-meta">{failedCount > 0
+            ? `${failedCount} failed ${failedCount === 1 ? 'job is' : 'jobs are'} ready to retry with the current routing policy.`
+            : 'No failed media jobs need retry.'}</p>
+        </div>
+        <Button type="button" variant="outline" disabled={failedCount === 0 || busy || readBlocked} onClick={() => void retryFailed()}>
+          {busy ? 'Retrying…' : 'Retry failed jobs'}
+        </Button>
+      </div>
+      <StorageNotice feedback={retryFeedback} />
+    </div>}
+    <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>
+  </section>
+}
+
+/** Automatic thumbnail generation, derivative storage and resumable backfill. */
 export function MediaProcessing() {
   const { data, setData, loading, error, refresh } = useMediaOverview()
   const [automationDraft, setAutomationDraft] = useState<AutomationDraft | null>(null)
   const [automationFeedback, setAutomationFeedback] = useState<Feedback | null>(null)
   const [savingAutomation, setSavingAutomation] = useState(false)
-  const [busy, setBusy] = useState<'backfill' | 'retry' | null>(null)
+  const [busy, setBusy] = useState<'backfill' | null>(null)
   const [backfillFeedback, setBackfillFeedback] = useState<Feedback | null>(null)
-  const [retryFeedback, setRetryFeedback] = useState<Feedback | null>(null)
 
   const automation = automationDraft ?? (data
     ? { imageEnabled: data.policy.imageEnabled, videoEnabled: data.policy.videoEnabled }
@@ -551,7 +606,6 @@ export function MediaProcessing() {
   }, [data?.policy.imageEnabled, data?.policy.videoEnabled])
 
   const automationDirty = Boolean(data && automation && isAutomationDirty(automation, data.policy))
-  const failedCount = data ? failedMediaJobCount(data) : 0
   const readBlocked = loading || Boolean(error)
   const actionsDisabled = readBlocked || Boolean(busy) || savingAutomation
 
@@ -598,33 +652,14 @@ export function MediaProcessing() {
     }
   }
 
-  async function retryFailed() {
-    if (!data || busy || savingAutomation || readBlocked || failedCount === 0) return
-    setBusy('retry')
-    setRetryFeedback(null)
-    try {
-      await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })
-      setRetryFeedback({ text: 'Failed media jobs queued for retry.' })
-      notifyMediaChanged()
-    } catch {
-      setRetryFeedback({ text: 'Could not retry failed jobs. Refresh to check the current job counts.', error: true })
-      void refresh()
-    } finally {
-      setBusy(null)
-    }
-  }
-
   const turningOff = Boolean(data && automation && (
     (data.policy.imageEnabled && !automation.imageEnabled) ||
     (data.policy.videoEnabled && !automation.videoEnabled)
   ))
 
-  return <section id="media-processing" className="storage-stack settings-media" aria-labelledby="media-processing-title">
+  return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
     <div className="storage-row">
-      <div className="settings-media-heading">
-        <h3 id="media-processing-title">Media processing</h3>
-        <p className="storage-meta">Automatic thumbnail generation, server storage, library backfill and failed job retry.</p>
-      </div>
+      <p className="storage-meta">Automatic thumbnail generation, server storage and library backfill.</p>
       <RefreshButton loading={loading} onClick={() => void refresh()} />
     </div>
 
@@ -635,7 +670,7 @@ export function MediaProcessing() {
       <form className="settings-media-section storage-stack" onSubmit={saveAutomation} aria-labelledby="media-automation-title">
         <div className="settings-media-heading">
           <h4 id="media-automation-title" className="font-semibold">Automatic generation</h4>
-          <p className="storage-meta">Generate thumbnails for new uploads and imports. Image and video processing are enabled separately; AI processing is configured under Machine learning and does not follow these settings.</p>
+          <p className="storage-meta">Generate thumbnails for new uploads and imports. Image and video processing are enabled separately; AI processing is configured under AI features and does not follow these settings.</p>
         </div>
         {automation && <fieldset className="storage-stack" disabled={savingAutomation || readBlocked}>
           <label className="storage-check items-start">
@@ -694,20 +729,10 @@ export function MediaProcessing() {
         <StorageNotice feedback={backfillFeedback} />
       </div>
 
-      <div className="settings-media-section" aria-labelledby="media-retry-title">
-        <div className="storage-row">
-          <div className="settings-media-heading">
-            <h4 id="media-retry-title" className="font-semibold">Retry failed jobs</h4>
-            <p className="storage-meta">{failedCount > 0
-              ? `${failedCount} failed ${failedCount === 1 ? 'job is' : 'jobs are'} ready to retry with the current routing policy.`
-              : 'No failed media jobs need retry.'}</p>
-          </div>
-          <Button type="button" variant="outline" disabled={failedCount === 0 || actionsDisabled} onClick={() => void retryFailed()}>
-            {busy === 'retry' ? 'Retrying…' : 'Retry failed jobs'}
-          </Button>
-        </div>
-        <StorageNotice feedback={retryFeedback} />
-      </div>
     </div>}
+    <div className="flex gap-5 flex-wrap">
+      <Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link>
+      <Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link>
+    </div>
   </section>
 }

@@ -135,7 +135,7 @@
 .settings-sidebar .folio-hero { margin: 0 0 20px; }
 .settings-nav { display: grid; gap: 3px; }
 .settings-section-title { min-height: 36px; }
-.settings-content :is(#ml-title, #google-oauth > div:first-child > h3, #settings-storage) { font-size: 18px; line-height: 1.55; }
+.settings-content :is(#google-oauth > div:first-child > h3, #settings-storage) { font-size: 18px; line-height: 1.55; }
 .settings-admin-placeholder { display: grid; grid-row: 4; padding: 47px 10px 10px; gap: 24.5px; }
 .settings-nav .settings-user { margin: 0 5px 12px; }
 .settings-user { align-items: center; overflow-wrap: anywhere; }
@@ -149,6 +149,12 @@
 .settings-nav a { border-radius: 8px; padding: 8px 10px; outline-offset: -2px; }
 .settings-nav a:hover { background: var(--inset); }
 .settings-nav a[aria-current] { color: var(--accent); background: var(--selected); font-weight: 600; }
+.settings-subnav { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 0 4px 25px; }
+.settings-nav .settings-subnav-link { padding: 5px 8px; font-size: 12px; border-radius: 6px; }
+.settings-nav .settings-subnav-link[aria-current] { background: var(--selected); }
+@media (max-width: 760px) {
+  .settings-subnav { padding-left: 0; width: 100%; }
+}
 .settings-content { min-width: 0; overflow-wrap: anywhere; }
 .settings-link { color: var(--accent); width: fit-content; gap: 5px; min-height: 32px; }
 .settings-link:hover { text-decoration: underline; text-underline-offset: 3px; }

@@ -48,7 +48,9 @@ const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
 const {
   BUILTIN_COMPRESSION_WORKER_ID,
+  CompressionJobsAdmin,
   CompressionSettings,
+  CompressionWorkersAdmin,
   compressionAvailabilityLabel,
   compressionListPath,
   compressionSavings,
@@ -69,7 +71,9 @@ const {
   validateCompressionWorkerDraft,
   validatePolicyDraft,
 } = await import(bundleFile)
-const { createElement } = await import('react')
+const { createElement, Fragment } = await import('react')
+const { MemoryRouter } = await import('react-router-dom')
+const withRouter = (el) => createElement(MemoryRouter, null, el)
 const { renderToString } = await import('react-dom/server')
 
 const here = new URL('.', import.meta.url)
@@ -223,11 +227,13 @@ test('settings page uses documented /compression endpoints and mounts the review
 
 test('settings navigation exposes Compression to owners and gates worker admin controls', () => {
   assert.match(settingsPage, /\{ id: 'compression', label: 'Compression', icon: Minimize2 \}/)
-  assert.match(settingsPage, /hash === 'compression' \? 'compression'/)
+  assert.match(settingsPage, /resolveSettingsSection\(hash/)
   assert.match(settingsPage, /<CompressionSettings isAdmin=\{isAdmin\} \/>/)
-  assert.match(source, /isAdmin && <Button type="button" size="sm" disabled=\{readBlocked[\s\S]*?Register worker/)
+  assert.doesNotMatch(source.match(/export function CompressionSettings[\s\S]*?export function CompressionWorkersAdmin/)[0], /Register worker/)
+  assert.match(source, /export function CompressionWorkersAdmin[\s\S]*?Register worker/)
   assert.match(source, /compressionWorkerActions\(worker\)/)
-  assert.match(source, /!isAdmin && <p className="storage-meta">Worker registration and lifecycle controls require a system administrator/)
+  assert.match(source, /Manage workers/)
+  assert.match(source, /View jobs/)
 })
 
 test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
@@ -240,11 +246,16 @@ test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
 })
 
 test('compression page renders its loading shell without props', () => {
-  const html = renderToString(createElement(CompressionSettings))
+  const html = renderToString(withRouter(createElement(CompressionSettings)))
   assert.match(html, /<h3[^>]*>Compression<\/h3>/)
   assert.match(html, /Refresh/)
   assert.match(html, /Loading compression settings/)
   assert.match(html, /class="storage-stack settings-compression"/)
-  const adminHtml = renderToString(createElement(CompressionSettings, { isAdmin: true }))
+  const adminHtml = renderToString(withRouter(createElement(CompressionSettings, { isAdmin: true })))
   assert.match(adminHtml, /<h3[^>]*>Compression<\/h3>/)
+  const workersHtml = renderToString(withRouter(createElement(CompressionWorkersAdmin)))
+  assert.match(workersHtml, /Compression workers/)
+  assert.match(workersHtml, /Register worker/)
+  const jobsHtml = renderToString(withRouter(createElement(CompressionJobsAdmin)))
+  assert.match(jobsHtml, /Compression jobs/)
 })

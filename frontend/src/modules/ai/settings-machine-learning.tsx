@@ -3,8 +3,8 @@ import { useToast } from '@/components/ui/toast'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { Bone, Lines, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
 import { flushSync } from 'react-dom'
-import { AlertTriangle, BrainCircuit, Captions, ChevronDown, Clock3, Cloud, Image as ImageIcon, Layers, Scan, ScanFace, ScanSearch, ScanText, Server, Shapes, Tags } from 'lucide-react'
-import { Link, useLocation } from 'react-router-dom'
+import { AlertTriangle, ArrowRight, BrainCircuit, Captions, ChevronDown, Clock3, Cloud, Image as ImageIcon, Layers, Scan, ScanFace, ScanSearch, ScanText, Server, Shapes, Tags } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { CompactEmptyState } from '@/components/ui/empty-state'
@@ -24,6 +24,8 @@ import {
 import { StorageNotice, type Feedback } from '@/pages/storage-settings-ui'
 import { createVectorIndexPanelSettings, VectorIndexPanel } from './vector-index-panel'
 import { PeopleSettings } from './people/settings'
+import { filteredHash, settingsSectionHash } from '@/pages/settings-navigation'
+import type { AdminExtensionProps } from '@/admin-extension'
 
 const api = createMachineLearningApi(apiFetch)
 const emptyGrant: DraftGrant = { task: '', modelId: '', modelRevision: '' }
@@ -560,8 +562,13 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
 const jobLabels = jobStatusLabels
 const jobStatuses = ['queued', 'leased', 'completed', 'failed', 'cancelled', 'deleted'] as const
 
+const aiJobStatusFilterValues = ['queued', 'leased', 'completed', 'failed', 'cancelled', 'deleted'] as const
+type AiJobStatusFilter = '' | (typeof aiJobStatusFilterValues)[number]
+
 function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<ImageJobs>> }) {
   const { data, loading, failed, reload } = snapshot
+  const [statusFilter, setStatusFilter] = useState<AiJobStatusFilter>('')
+  const jobs = data ? (statusFilter ? data.jobs.filter(job => job.status === statusFilter) : data.jobs) : []
   const [busyId, setBusyId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [pending, setPending] = useState<{ job: ImageJobs['jobs'][number]; action: JobActionKey } | null>(null)
@@ -621,8 +628,19 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
 
   return <div className="storage-stack">
     <div className="storage-row">
-      <div className="storage-min"><h4 className="font-semibold">Image jobs</h4></div>
+      <div className="settings-media-heading storage-min">
+        <h3 className="font-semibold">AI jobs</h3>
+        <p className="storage-meta">Monitoring, retry and result controls for image AI jobs.</p>
+      </div>
       <Button type="button" size="sm" variant="outline" disabled={loading} aria-busy={loading} onClick={reload}>Refresh jobs</Button>
+    </div>
+    <div className="storage-controls">
+      <label className="storage-field">Status
+        <select value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
+          <option value="">All statuses</option>
+          {aiJobStatusFilterValues.map(status => <option key={status} value={status}>{jobStatusLabels[status]}</option>)}
+        </select>
+      </label>
     </div>
     {loading && !data && <LoadingRegion className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" label="Loading image jobs…">
       {jobStatuses.map(status => <Lines key={status} />)}
@@ -633,9 +651,9 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
       {data.jobs.length > 0 && <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
         {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{status === 'queued' ? 'Queued (includes delayed)' : jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
       </dl>}
-      {data.jobs.length ? <div>
+      {jobs.length ? <div>
         <ul className="mt-2 divide-y divide-line border-y border-line">
-          {data.jobs.map((job) => <li key={job.id} className="space-y-2 py-3 [overflow-wrap:anywhere]">
+          {jobs.map((job) => <li key={job.id} className="space-y-2 py-3 [overflow-wrap:anywhere]">
             <div className="storage-row gap-y-2">
               <div className="min-w-0">
                 <p className="font-semibold">{taskNames[job.task]} · {jobStatusText(job, now)}</p>
@@ -650,7 +668,7 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
             {job.status === 'failed' && <p className="storage-meta">{workerErrorText(job.errorCode)}</p>}
           </li>)}
         </ul>
-      </div> : <CompactEmptyState illustration="jobs" title="No image jobs yet" description="Jobs appear here when you run a task or automatically process new uploads." />}
+      </div> : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No jobs with this status' : 'No image jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Jobs appear here when you run a task or automatically process new uploads.'} />}
     </div>}
     {pending && <Dialog open title={`${jobActionLabels[pending.action]}?`} className="storage-dialog" onClose={closeAction}
       description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : reprocessDescription(pending.job)}>
@@ -898,12 +916,9 @@ function CloudDecisionPanel({ models, cloud, disabled, saving, deleting, onSave,
   </div>
 }
 
-function BuiltinWorkersSection({ snapshot, externalWorkers, filter, onFilterChange, onChanged }: {
+function BuiltinWorkersSection({ snapshot, onChanged }: {
   onChanged: () => void
   snapshot: ReturnType<typeof useSnapshot<Builtins>>
-  externalWorkers: ImageWorker[]
-  filter: string
-  onFilterChange: (value: string) => void
 }) {
   const { data, loading, failed, reload } = snapshot
   const [busy, setBusy] = useState<string | null>(null)
@@ -914,11 +929,7 @@ function BuiltinWorkersSection({ snapshot, externalWorkers, filter, onFilterChan
     const bRank = builtinTaskOrder.indexOf(b.worker.task as typeof builtinTaskOrder[number])
     return (aRank === -1 ? Number.MAX_SAFE_INTEGER : aRank) - (bRank === -1 ? Number.MAX_SAFE_INTEGER : bRank) || a.index - b.index
   }).map(entry => entry.worker) : []
-  const tasks = new Map<string, string>()
-  for (const task of builtinTaskOrder) tasks.set(task, builtinTaskLabel(task))
-  for (const worker of local) if (!tasks.has(worker.task)) tasks.set(worker.task, builtinTaskLabel(worker.task))
-  for (const worker of externalWorkers) for (const grant of worker.grants) if (!tasks.has(grant.task)) tasks.set(grant.task, builtinTaskLabel(grant.task))
-  const visibleLocal = filter ? local.filter(worker => worker.task === filter) : local
+  const visibleLocal = local
   const enabledCount = data ? data.local.filter(worker => worker.enabled).length : 0
   const allLocalEnabled = Boolean(data?.local.length) && enabledCount === data?.local.length
 
@@ -959,12 +970,8 @@ function BuiltinWorkersSection({ snapshot, externalWorkers, filter, onFilterChan
 
   return <section aria-labelledby="builtin-workers-title">
     <div className="flex flex-wrap items-center gap-2">
-      <h2 id="builtin-workers-title" className="font-semibold text-base mr-auto">Built-in workers</h2>
-      {data && <select aria-label="Filter by job type" className={compactSelect} value={filter} disabled={disabled} onChange={event => onFilterChange(event.target.value)}>
-        <option value="">All job types</option>
-        {[...tasks].map(([task, label]) => <option key={task} value={task}>{label}</option>)}
-      </select>}
-      {data && !filter && <Button size="sm" variant="outline" disabled={disabled || !data.local.length} onClick={toggleAllLocal}>{allLocalEnabled ? 'Disable all local' : 'Enable all local'}</Button>}
+      <h3 id="builtin-workers-title" className="font-semibold text-base mr-auto">Built-in workers</h3>
+      {data && <Button size="sm" variant="outline" disabled={disabled || !data.local.length} onClick={toggleAllLocal}>{allLocalEnabled ? 'Disable all local' : 'Enable all local'}</Button>}
     </div>
     {data && <p className="mt-2 mb-3 text-[13px] text-dim">{enabledCount} of {data.local.length} local workers enabled. Cloud processing is configured separately.</p>}
     {loading && !data && <Skeleton variant="checks" count={6} label="Loading built-in workers…" />}
@@ -974,7 +981,6 @@ function BuiltinWorkersSection({ snapshot, externalWorkers, filter, onFilterChan
     </div>}
     <StorageNotice feedback={feedback} />
     {data && <div aria-busy={loading || busy !== null}>
-      {filter && visibleLocal.length === 0 && local.length > 0 && <p className="border-t border-line py-3 text-[13px] text-dim">No built-in workers for this job type.</p>}
       {visibleLocal.map(worker => {
         const labelText = builtinTaskLabel(worker.task)
         const Icon = builtinTaskIcons[worker.task as keyof typeof builtinTaskIcons] ?? Tags
@@ -996,25 +1002,17 @@ function BuiltinWorkersSection({ snapshot, externalWorkers, filter, onFilterChan
         </div>
       })}
       {data.local.length === 0 && <div className="border-t border-line pt-3"><CompactEmptyState illustration="workers" title="No built-in workers reported" description="Built-in worker settings are unavailable." /></div>}
-      {!classificationPresent && (data.local.length === 0 || !filter || filter === 'image.classification') && cloudPanel}
+      {!classificationPresent && cloudPanel}
     </div>}
   </section>
 }
 
-const views = [
-  ['machine-learning', 'New uploads'], ['ml-workers', 'Workers'], ['ml-queue', 'Run tasks'],
-  ['ml-jobs', 'Jobs'], ['ml-index', 'Index & people'],
-] as const
-
 export const adminSection = {
-  id: 'machine-learning', label: 'Machine learning', icon: BrainCircuit,
-  anchors: ['ml-people-title', 'ml-vector-title', 'ml-title', ...views.map(([id]) => id)],
+  id: 'processing', label: 'Processing', icon: BrainCircuit,
+  anchors: ['ml-people-title', 'ml-vector-title', 'ml-title', 'machine-learning', 'ml-workers', 'ml-jobs', 'ml-queue', 'ml-index'],
 }
 
-export function AdminExtension() {
-  const hash = useLocation().hash.slice(1)
-  const view = hash === 'ml-people-title' || hash === 'ml-vector-title' ? 'ml-index'
-    : views.find(([id]) => id === hash)?.[0] ?? 'machine-learning'
+export function AdminExtension({ panel }: AdminExtensionProps) {
   const workers = useSnapshot(api.workers)
   const externalWorkers = useSnapshot(api.externalWorkers)
   const builtins = useSnapshot(api.builtins)
@@ -1022,7 +1020,6 @@ export function AdminExtension() {
   const policy = useSnapshot(api.policy)
   const [runner] = useState(() => createBackfillRunner(api.backfill))
   const [vectorSettings] = useState(createVectorIndexPanelSettings)
-  const [workerFilter, setWorkerFilter] = useState('')
   const [register, setRegister] = useState(false)
   const [revoke, setRevoke] = useState<ImageWorker | null>(null)
   const [changing, setChanging] = useState<string | null>(null)
@@ -1032,12 +1029,12 @@ export function AdminExtension() {
   const refreshWorkers = workers.reload
   const refreshBuiltins = builtins.reload
   useEffect(() => {
-    if (view !== 'ml-queue') return
+    if (panel !== 'processing-ai') return
     function refresh() { refreshWorkers(); refreshBuiltins() }
     refresh()
     const timer = window.setInterval(refresh, 30_000)
     return () => window.clearInterval(timer)
-  }, [view, refreshWorkers, refreshBuiltins])
+  }, [panel, refreshWorkers, refreshBuiltins])
 
   function saveWorker(worker: ImageWorker) {
     const upsert = (previous: { workers: ImageWorker[] } | null) => {
@@ -1073,70 +1070,61 @@ export function AdminExtension() {
     }
   }
 
-  const managingWorkers = view === 'ml-workers' || view === 'ml-jobs'
-  return <section id="machine-learning" className="storage-stack" aria-label={managingWorkers ? 'AI workers and jobs' : 'Machine learning'}>
-    {!managingWorkers && <>
-    <h3 id="ml-title">Machine learning</h3>
-    <nav aria-label="Machine learning settings" className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
-      {views.filter(([id]) => id !== 'ml-workers' && id !== 'ml-jobs').map(([id, label]) => <Link key={id} to={`#${id}`} aria-current={view === id ? 'page' : undefined}
-        className={`-mb-px border-b-2 px-2 py-2 hover:text-ink ${view === id ? 'border-accent text-accent' : 'border-transparent text-dim'}`}>{label}</Link>)}
-    </nav>
-    </>}
-    {/* Preserve drafts, subscriptions and running queues across view changes. */}
-    <div hidden={view !== 'machine-learning'}>
+  return <>
+    <div hidden={panel !== 'processing-ai'}>
       <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} workers={workers.data?.workers ?? null} onSaved={jobs.reload} />
+      <div className="border-t border-line pt-4 mt-4">
+        {((workers.loading && !workers.data) || (builtins.loading && !builtins.data)) && <Skeleton variant="field" label="Loading workers…" />}
+        {(workers.failed || builtins.failed || policy.failed) && <div className="storage-row"><p role="alert">Could not check worker availability.</p><Button type="button" onClick={() => { reloadWorkers(); policy.reload() }}>Retry</Button></div>}
+        {workers.data && builtins.data && <LibraryBackfill builtins={builtins.data} policy={policy.data} workers={workers.data.workers} unavailable={workers.failed || builtins.failed || policy.failed || Boolean(changing)} runner={runner} onFinished={jobs.reload} />}
+      </div>
+      <div className="flex gap-5 flex-wrap mt-4">
+        <Link className="settings-link" to={filteredHash('workers', 'ai')}>Manage workers <ArrowRight size={15} /></Link>
+        <Link className="settings-link" to={filteredHash('jobs', 'ai')}>View jobs <ArrowRight size={15} /></Link>
+      </div>
     </div>
-    <div hidden={view !== 'ml-index'}>
+    <div hidden={panel !== 'processing-index'}>
       <VectorIndexPanel settings={vectorSettings} />
       <PeopleSettings vectorSettings={vectorSettings} />
       <div className="not-only:hidden"><CompactEmptyState illustration="indexing" title="Indexing and people grouping unavailable" description="These features are not enabled on this server." /></div>
+      <div className="flex gap-5 flex-wrap mt-4">
+        <Link className="settings-link" to={filteredHash('workers', 'ai')}>Manage workers <ArrowRight size={15} /></Link>
+        <Link className="settings-link" to={filteredHash('jobs', 'ai')}>View jobs <ArrowRight size={15} /></Link>
+      </div>
     </div>
-    <div hidden={view !== 'ml-workers'}>
-    <div className="storage-stack">
-      <BuiltinWorkersSection onChanged={workers.reload} snapshot={builtins} externalWorkers={externalWorkers.data?.workers ?? []} filter={workerFilter} onFilterChange={setWorkerFilter} />
-      {(() => {
-        const externalList = externalWorkers.data?.workers ?? []
-        const visibleExternal = workerFilter ? externalList.filter(worker => worker.grants.some(grant => grant.task === workerFilter)) : externalList
-        return <div className="border-t border-line pt-4">
-          <div className="storage-row">
-            <div className="storage-min">
-              <div className="flex flex-wrap items-center gap-2">
-                <Server size={17} aria-hidden="true" className="shrink-0 text-dim" />
-                <h4 className="font-semibold">External workers</h4>
-                {externalWorkers.data && <span className="text-xs text-dim">{externalList.length === 0 ? 'None registered' : workerFilter ? `${visibleExternal.length} of ${externalList.length} matching` : `${externalList.length} registered`}</span>}
-              </div>
-              {Boolean(externalList.length) && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}
+    <div hidden={panel !== 'workers-ai'}>
+      <StorageNotice feedback={feedback} />
+      <BuiltinWorkersSection onChanged={reloadWorkers} snapshot={builtins} />
+      <div className="border-t border-line pt-4 mt-4">
+        <div className="storage-row">
+          <div className="storage-min">
+            <div className="flex flex-wrap items-center gap-2">
+              <Server size={17} aria-hidden="true" className="shrink-0 text-dim" />
+              <h4 className="font-semibold">External AI workers</h4>
+              {externalWorkers.data && <span className="text-xs text-dim">{externalWorkers.data.workers.length === 0 ? 'None registered' : `${externalWorkers.data.workers.length} registered`}</span>}
             </div>
-            <div className="storage-actions">
-              <Button type="button" variant="outline" size="sm" disabled={externalWorkers.loading || Boolean(changing)} aria-busy={externalWorkers.loading} onClick={reloadWorkers}>Refresh workers</Button>
-              <Button type="button" size="sm" disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onClick={() => setRegister(true)}>Register worker</Button>
-            </div>
+            {Boolean(externalWorkers.data?.workers.length) && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}
           </div>
-          {externalWorkers.loading && !externalWorkers.data && <LoadingRegion label="Loading external workers…"><Bone w={196} h={20} /></LoadingRegion>}
-          {externalWorkers.failed && <StorageNotice feedback={{ text: externalWorkers.data ? 'Could not refresh external workers. Showing the last known statuses.' : 'Could not load external workers.', error: true }} />}
-          {!revoke && <StorageNotice feedback={feedback} />}
-          {externalWorkers.data && (externalList.length === 0
-            ? <WorkerList workers={externalList} changing={changing} disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onAction={(worker, action) => {
-                if (action === 'revoked') { setFeedback(null); setRevoke(worker) }
-                else void changeStatus(worker, action)
-              }} />
-            : visibleExternal.length === 0
-              ? <p className="storage-meta">No external workers support this job type.</p>
-              : <WorkerList workers={visibleExternal} changing={changing} disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onAction={(worker, action) => {
-                  if (action === 'revoked') { setFeedback(null); setRevoke(worker) }
-                  else void changeStatus(worker, action)
-                }} />)}
-          {externalList.some(worker => worker.status === 'active') && <p className="storage-meta">Pausing or revoking a worker releases its jobs to other workers that can run them.</p>}
+          <div className="storage-actions">
+            <Button type="button" variant="outline" size="sm" disabled={externalWorkers.loading || Boolean(changing)} aria-busy={externalWorkers.loading} onClick={reloadWorkers}>Refresh workers</Button>
+            <Button type="button" size="sm" disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onClick={() => setRegister(true)}>Register worker</Button>
+          </div>
         </div>
-      })()}
+        {externalWorkers.loading && !externalWorkers.data && <LoadingRegion label="Loading external workers…"><Bone w={196} h={20} /></LoadingRegion>}
+        {externalWorkers.failed && <StorageNotice feedback={{ text: externalWorkers.data ? 'Could not refresh external workers. Showing the last known statuses.' : 'Could not load external workers.', error: true }} />}
+        {externalWorkers.data && <WorkerList workers={externalWorkers.data.workers} changing={changing} disabled={externalWorkers.loading || externalWorkers.failed || Boolean(changing)} onAction={(worker, action) => {
+          if (action === 'revoked') { setFeedback(null); setRevoke(worker) }
+          else void changeStatus(worker, action)
+        }} />}
+        {externalWorkers.data?.workers.some(worker => worker.status === 'active') && <p className="storage-meta">Pausing or revoking a worker releases its jobs to other workers that can run them.</p>}
+      </div>
+      <p className="mt-4"><Link className="settings-link" to={filteredHash('jobs', 'ai')}>View AI jobs <ArrowRight size={15} /></Link></p>
+      <p><Link className="settings-link" to={settingsSectionHash('processing')}>Open Processing <ArrowRight size={15} /></Link></p>
     </div>
+    <div hidden={panel !== 'jobs-ai'}>
+      <ImageJobsPanel snapshot={jobs} />
+      <p className="mt-4"><Link className="settings-link" to={filteredHash('workers', 'ai')}>Manage AI workers <ArrowRight size={15} /></Link></p>
     </div>
-    <div hidden={view !== 'ml-queue'}>
-      {((workers.loading && !workers.data) || (builtins.loading && !builtins.data)) && <Skeleton variant="field" label="Loading workers…" />}
-      {(workers.failed || builtins.failed || policy.failed) && <div className="storage-row"><p role="alert">Could not check worker availability.</p><Button type="button" onClick={() => { reloadWorkers(); policy.reload() }}>Retry</Button></div>}
-      {workers.data && builtins.data && <LibraryBackfill builtins={builtins.data} policy={policy.data} workers={workers.data.workers} unavailable={workers.failed || builtins.failed || policy.failed || Boolean(changing)} runner={runner} onFinished={jobs.reload} />}
-    </div>
-    <div hidden={view !== 'ml-jobs'}><ImageJobsPanel snapshot={jobs} /></div>
     {register && <RegisterWorker onClose={closeRegistration} onRegistered={saveWorker} onUnconfirmed={reloadWorkers} />}
     <Dialog open={Boolean(revoke)} title="Revoke worker?" description="This permanently disables this worker’s credentials or enrollment token. To reconnect it, register a new worker." className="storage-dialog"
       onClose={() => { if (!changing) { setFeedback(null); setRevoke(null) } }}>
@@ -1149,5 +1137,5 @@ export function AdminExtension() {
         </div>
       </div>}
     </Dialog>
-  </section>
+  </>
 }

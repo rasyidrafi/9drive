@@ -44,7 +44,7 @@ export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<
 
   const loaded = !!status
   useEffect(() => {
-    if (loaded && window.location.hash === '#ml-people-title') {
+    if (loaded && (window.location.hash === '#ml-people-title' || window.location.hash === '#processing-index')) {
       document.getElementById('ml-people-title')?.focus()
     }
   }, [loaded])

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, Check, Copy, Plus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, Copy, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { CompactEmptyState } from '@/components/ui/empty-state'
@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { StorageNotice, errorMessage, type Feedback } from '@/pages/storage-settings-ui'
+import { Link } from 'react-router-dom'
+import { filteredHash } from '@/pages/settings-navigation'
 import { CompressionReview } from './compression-review'
 import './compression.css'
 
@@ -260,18 +262,6 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
   const [retryingJob, setRetryingJob] = useState<string | null>(null)
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
 
-  const [registerOpen, setRegisterOpen] = useState(false)
-  const [workerDraft, setWorkerDraft] = useState<CompressionWorkerDraft>(blankWorkerDraft)
-  const [workerError, setWorkerError] = useState('')
-  const [workerFailed, setWorkerFailed] = useState(false)
-  const [registering, setRegistering] = useState(false)
-  const [issued, setIssued] = useState<{ name: string; token: string } | null>(null)
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
-  const [workerFeedback, setWorkerFeedback] = useState<Feedback | null>(null)
-  const [changingWorker, setChangingWorker] = useState<string | null>(null)
-  const [revokeTarget, setRevokeTarget] = useState<CompressionWorker | null>(null)
-  const [revokeError, setRevokeError] = useState('')
-
   const requestRef = useRef<AbortController | null>(null)
   const moreRequestRef = useRef<AbortController | null>(null)
   const sequenceRef = useRef(0)
@@ -473,111 +463,6 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
     }
   }
 
-  function openRegister() {
-    if (!isAdmin || readBlocked || bulkAction) return
-    setWorkerDraft(blankWorkerDraft())
-    setWorkerError('')
-    setWorkerFailed(false)
-    setRegisterOpen(true)
-  }
-
-  function closeRegister() {
-    if (registering) return
-    setRegisterOpen(false)
-    setWorkerError('')
-    setWorkerFailed(false)
-    setWorkerDraft(blankWorkerDraft())
-  }
-
-  function toggleWorkerTask(task: CompressionTask, checked: boolean) {
-    setWorkerError('')
-    setWorkerDraft((previous) => ({
-      ...previous,
-      tasks: checked
-        ? compressionTasks.filter((candidate) => candidate === task || previous.tasks.includes(candidate))
-        : previous.tasks.filter((candidate) => candidate !== task),
-    }))
-  }
-
-  async function registerWorker(event: FormEvent) {
-    event.preventDefault()
-    if (registering || workerFailed || !isAdmin) return
-    const config = validateCompressionWorkerDraft(workerDraft)
-    if (typeof config === 'string') {
-      setWorkerError(config)
-      return
-    }
-    setRegistering(true)
-    setWorkerError('')
-    try {
-      const registration = await apiFetch<{ token: string }>('/compression/workers', {
-        method: 'POST',
-        cache: 'no-store',
-        body: JSON.stringify(config),
-      })
-      if (!registration?.token) throw new Error('Registration returned no token')
-      setRegisterOpen(false)
-      setWorkerDraft(blankWorkerDraft())
-      setWorkerError('')
-      setWorkerFailed(false)
-      setIssued({ name: config.name, token: registration.token })
-      setCopyState('idle')
-      setWorkerFeedback({ text: `${config.name} registered.` })
-      reload()
-    } catch {
-      setWorkerFailed(true)
-      setWorkerError('Could not confirm registration. Check the workers list before trying again. If a worker was created, revoke it before registering a replacement.')
-      reload()
-    } finally {
-      setRegistering(false)
-    }
-  }
-
-  function closeIssued() {
-    setIssued(null)
-    setCopyState('idle')
-  }
-
-  async function copyToken() {
-    if (!issued) return
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
-      await navigator.clipboard.writeText(issued.token)
-      setCopyState('copied')
-    } catch {
-      setCopyState('error')
-    }
-  }
-
-  async function changeWorker(worker: CompressionWorker, action: CompressionWorkerAction) {
-    if (!isAdmin || worker.id === BUILTIN_COMPRESSION_WORKER_ID || changingWorker || readBlocked) return
-    setChangingWorker(worker.id)
-    setWorkerFeedback(null)
-    setRevokeError('')
-    try {
-      await apiFetch(`/compression/workers/${encodeURIComponent(worker.id)}/${action}`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      })
-      setData((previous) => previous ? {
-        ...previous,
-        workers: action === 'revoke'
-          ? previous.workers.filter((candidate) => candidate.id !== worker.id)
-          : previous.workers.map((candidate) => candidate.id === worker.id ? { ...candidate, paused: action === 'pause' } : candidate),
-      } : previous)
-      const message = action === 'pause' ? `${worker.name} paused.` : action === 'resume' ? `${worker.name} resumed.` : `${worker.name} revoked.`
-      setWorkerFeedback({ text: message })
-      if (action === 'revoke') setRevokeTarget(null)
-    } catch (reason) {
-      const message = errorMessage(reason, 'Could not change worker status. Refresh to check its current state.')
-      if (action === 'revoke') setRevokeError(message)
-      else setWorkerFeedback({ text: message, error: true })
-      reload()
-    } finally {
-      setChangingWorker(null)
-    }
-  }
-
   const closeReview = useCallback(() => setReviewJob(null), [])
   const reviewChanged = useCallback(() => {
     setReviewJob(null)
@@ -588,7 +473,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
     <div className="storage-row">
       <div className="settings-compression-heading">
         <h3 id="settings-compression-title">Compression</h3>
-        <p className="storage-meta">Policy, workers and jobs for image and video compression. Replacing an original keeps the file ID, folders, shares and favorites.</p>
+        <p className="storage-meta">Your compression policy, savings and review queue. Replacing an original keeps the file ID, folders, shares and favorites.{data ? ` ${formatBytes(data.savedBytes)} saved so far.` : ''}</p>
       </div>
       <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore || Boolean(bulkAction)} aria-busy={loading}>
         <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
@@ -661,79 +546,14 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
         </div>}
       </form>
 
-      <section className="settings-compression-section storage-stack" aria-labelledby="compression-workers-title">
-        <div className="storage-row">
-          <div className="settings-compression-heading">
-            <h4 id="compression-workers-title" className="font-semibold">Workers</h4>
-            <p className="storage-meta">Compression workers process leased jobs. External workers receive lease-scoped access to original content, never storage credentials.</p>
-          </div>
-          {isAdmin && <Button type="button" size="sm" disabled={readBlocked || Boolean(bulkAction) || Boolean(changingWorker)} onClick={openRegister}>
-            <Plus size={16} aria-hidden="true" />Register worker
-          </Button>}
-        </div>
-        <dl className="settings-compression-facts" aria-label="Compression route availability">
-          {compressionTasks.map((task) => <div key={task}>
-            <dt>{compressionTaskLabels[task]}</dt>
-            <dd>{compressionAvailabilityLabel(data.workers, task)}</dd>
-          </div>)}
-        </dl>
-        <p className="storage-meta">When no matching worker is online, jobs wait without consuming an attempt. Built-in video support may be disabled until configured.</p>
-        <StorageNotice feedback={workerFeedback} />
-        {!isAdmin && <p className="storage-meta">Worker registration and lifecycle controls require a system administrator. Your policy and review jobs are still managed here.</p>}
-        {data.workers.length === 0
-          ? <CompactEmptyState illustration="workers" title="No compression workers available" description="Jobs wait until a matching built-in or external worker is online." />
-          : <ul className="settings-compression-workers" aria-label="Compression workers">
-            {data.workers.map((worker) => {
-              const actions = isAdmin ? compressionWorkerActions(worker) : []
-              const builtin = worker.id === BUILTIN_COMPRESSION_WORKER_ID
-              const online = worker.online && !worker.paused
-              return <li key={worker.id} className="settings-compression-worker">
-                <div className="storage-row">
-                  <div className="settings-compression-worker-main">
-                    <div className="settings-compression-worker-name">
-                      <p className="font-semibold">{worker.name}</p>
-                      {builtin && <span className="settings-compression-badge">Built-in</span>}
-                      <span className="settings-compression-status" data-online={online}>
-                        <span className="settings-compression-dot" data-online={online} aria-hidden="true" />
-                        {worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}
-                      </span>
-                    </div>
-                    <p className="storage-meta">{formatCompressionTasks(worker.tasks)}</p>
-                  </div>
-                  {actions.length > 0 && <div className="storage-actions">
-                    {actions.map((action) => <Button key={action} type="button" size="sm"
-                      variant={action === 'revoke' ? 'danger' : 'outline'}
-                      aria-label={`${compressionWorkerActionLabels[action]} ${worker.name}`}
-                      disabled={readBlocked || Boolean(changingWorker) || Boolean(bulkAction)}
-                      onClick={() => {
-                        if (action === 'revoke') {
-                          setWorkerFeedback(null)
-                          setRevokeError('')
-                          setRevokeTarget(worker)
-                        } else {
-                          void changeWorker(worker, action)
-                        }
-                      }}>{changingWorker === worker.id ? 'Updating…' : compressionWorkerActionLabels[action]}</Button>)}
-                  </div>}
-                </div>
-              </li>
-            })}
-          </ul>}
-        {isAdmin && data.workers.some((worker) => worker.id !== BUILTIN_COMPRESSION_WORKER_ID) && <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p>}
-      </section>
-
       <section className="settings-compression-section storage-stack" aria-labelledby="compression-jobs-title">
         <div className="storage-row">
           <div className="settings-compression-heading">
-            <h4 id="compression-jobs-title" className="font-semibold">Jobs</h4>
-            <p className="storage-meta">Compression jobs and staged outputs. Review jobs wait seven days before their output is discarded automatically.</p>
+            <h4 id="compression-jobs-title" className="font-semibold">History</h4>
+            <p className="storage-meta">Your compression jobs and staged outputs. Review jobs wait seven days before their output is discarded automatically.</p>
           </div>
         </div>
-        <dl className="settings-compression-facts" aria-label="Compression savings">
-          <div><dt>Logical savings</dt><dd>{formatBytes(data.savedBytes)}</dd></div>
-          <div><dt>Jobs shown</dt><dd>{data.jobs.length.toLocaleString()}</dd></div>
-          <div><dt>Review on this page</dt><dd>{visibleReviewIds.length.toLocaleString()}</dd></div>
-        </dl>
+        <p className="storage-meta" role="status">{formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown · {visibleReviewIds.length.toLocaleString()} waiting for review on this page.</p>
         <div className="settings-compression-toolbar">
           <label className="storage-field settings-compression-filter">Status
             <select value={statusFilter} disabled={Boolean(bulkAction)} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
@@ -803,6 +623,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
           </Button>
         </div>}
       </section>
+      {isAdmin && <div className="flex gap-5 flex-wrap"><Link className="settings-link" to={filteredHash('workers', 'compression')}>Manage workers <ArrowRight size={15} /></Link><Link className="settings-link" to={filteredHash('jobs', 'compression')}>View jobs <ArrowRight size={15} /></Link></div>}
     </div>}
 
     <Dialog open={bulkConfirm && Boolean(data)} title="Replace selected originals?" description="Only jobs still ready for review will be replaced." className="storage-dialog"
@@ -821,6 +642,249 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
         </div>
       </div>
     </Dialog>
+
+    {reviewJob && <CompressionReview
+      job={{
+        id: reviewJob.id,
+        fileId: reviewJob.fileId,
+        name: reviewJob.name,
+        mimeType: reviewJob.mimeType,
+        outputMime: reviewJob.outputMime,
+        originalBytes: reviewJob.originalBytes,
+        outputBytes: reviewJob.outputBytes,
+        expiresAt: reviewJob.expiresAt,
+      }}
+      onClose={closeReview}
+      onChanged={reviewChanged}
+    />}
+  </div>
+}
+
+/** Admin compression workers: centralized registration and lifecycle (admin Workers). Data comes from the caller's own /compression overview, whose workers are scoped to the admin account. */
+export function CompressionWorkersAdmin() {
+  const [data, setData] = useState<CompressionOverview | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [registerOpen, setRegisterOpen] = useState(false)
+  const [workerDraft, setWorkerDraft] = useState<CompressionWorkerDraft>(blankWorkerDraft)
+  const [workerError, setWorkerError] = useState('')
+  const [workerFailed, setWorkerFailed] = useState(false)
+  const [registering, setRegistering] = useState(false)
+  const [issued, setIssued] = useState<{ name: string; token: string } | null>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
+  const [workerFeedback, setWorkerFeedback] = useState<Feedback | null>(null)
+  const [changingWorker, setChangingWorker] = useState<string | null>(null)
+  const [revokeTarget, setRevokeTarget] = useState<CompressionWorker | null>(null)
+  const [revokeError, setRevokeError] = useState('')
+  const requestRef = useRef<AbortController | null>(null)
+  const sequenceRef = useRef(0)
+
+  const reload = useCallback(() => {
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    const attempt = ++sequenceRef.current
+    setLoading(true)
+    setError('')
+    void apiFetch<CompressionOverview>('/compression', { signal: controller.signal, cache: 'no-store' })
+      .then((result) => {
+        if (controller.signal.aborted || attempt !== sequenceRef.current) return
+        setData(result)
+      })
+      .catch((reason) => {
+        if (controller.signal.aborted || attempt !== sequenceRef.current) return
+        setError(errorMessage(reason, 'Could not load compression workers.'))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && attempt === sequenceRef.current) setLoading(false)
+      })
+  }, [])
+
+  useEffect(() => {
+    reload()
+    return () => { requestRef.current?.abort() }
+  }, [reload])
+
+  const readBlocked = loading || Boolean(error)
+
+  function openRegister() {
+    if (readBlocked || changingWorker) return
+    setWorkerDraft(blankWorkerDraft())
+    setWorkerError('')
+    setWorkerFailed(false)
+    setRegisterOpen(true)
+  }
+
+  function closeRegister() {
+    if (registering) return
+    setRegisterOpen(false)
+    setWorkerError('')
+    setWorkerFailed(false)
+    setWorkerDraft(blankWorkerDraft())
+  }
+
+  function toggleWorkerTask(task: CompressionTask, checked: boolean) {
+    setWorkerError('')
+    setWorkerDraft((previous) => ({
+      ...previous,
+      tasks: checked
+        ? compressionTasks.filter((candidate) => candidate === task || previous.tasks.includes(candidate))
+        : previous.tasks.filter((candidate) => candidate !== task),
+    }))
+  }
+
+  async function registerWorker(event: FormEvent) {
+    event.preventDefault()
+    if (registering || workerFailed) return
+    const config = validateCompressionWorkerDraft(workerDraft)
+    if (typeof config === 'string') {
+      setWorkerError(config)
+      return
+    }
+    setRegistering(true)
+    setWorkerError('')
+    try {
+      const registration = await apiFetch<{ token: string }>('/compression/workers', {
+        method: 'POST',
+        cache: 'no-store',
+        body: JSON.stringify(config),
+      })
+      if (!registration?.token) throw new Error('Registration returned no token')
+      setRegisterOpen(false)
+      setWorkerDraft(blankWorkerDraft())
+      setWorkerError('')
+      setWorkerFailed(false)
+      setIssued({ name: config.name, token: registration.token })
+      setCopyState('idle')
+      setWorkerFeedback({ text: `${config.name} registered.` })
+      reload()
+    } catch {
+      setWorkerFailed(true)
+      setWorkerError('Could not confirm registration. Check the workers list before trying again. If a worker was created, revoke it before registering a replacement.')
+      reload()
+    } finally {
+      setRegistering(false)
+    }
+  }
+
+  function closeIssued() {
+    setIssued(null)
+    setCopyState('idle')
+  }
+
+  async function copyToken() {
+    if (!issued) return
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+      await navigator.clipboard.writeText(issued.token)
+      setCopyState('copied')
+    } catch {
+      setCopyState('error')
+    }
+  }
+
+  async function changeWorker(worker: CompressionWorker, action: CompressionWorkerAction) {
+    if (worker.id === BUILTIN_COMPRESSION_WORKER_ID || changingWorker || readBlocked) return
+    setChangingWorker(worker.id)
+    setWorkerFeedback(null)
+    setRevokeError('')
+    try {
+      await apiFetch(`/compression/workers/${encodeURIComponent(worker.id)}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      setData((previous) => previous ? {
+        ...previous,
+        workers: action === 'revoke'
+          ? previous.workers.filter((candidate) => candidate.id !== worker.id)
+          : previous.workers.map((candidate) => candidate.id === worker.id ? { ...candidate, paused: action === 'pause' } : candidate),
+      } : previous)
+      const message = action === 'pause' ? `${worker.name} paused.` : action === 'resume' ? `${worker.name} resumed.` : `${worker.name} revoked.`
+      setWorkerFeedback({ text: message })
+      if (action === 'revoke') setRevokeTarget(null)
+    } catch (reason) {
+      const message = errorMessage(reason, 'Could not change worker status. Refresh to check its current state.')
+      if (action === 'revoke') setRevokeError(message)
+      else setWorkerFeedback({ text: message, error: true })
+      reload()
+    } finally {
+      setChangingWorker(null)
+    }
+  }
+
+  return <div className="storage-stack settings-compression">
+    <div className="storage-row">
+      <div className="settings-compression-heading">
+        <h3 className="font-semibold">Compression workers</h3>
+        <p className="storage-meta">Built-in and external compression workers for this account. External workers receive lease-scoped access to original content, never storage credentials.</p>
+      </div>
+      <div className="storage-actions">
+        <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading} aria-busy={loading}>
+          <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
+        </Button>
+        <Button type="button" size="sm" disabled={readBlocked || Boolean(changingWorker)} onClick={openRegister}>
+          <Plus size={16} aria-hidden="true" />Register worker
+        </Button>
+      </div>
+    </div>
+    {error && <div className="storage-row">
+      <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
+      <Button type="button" variant="outline" size="sm" onClick={reload} disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</Button>
+    </div>}
+    {loading && !data && <LoadingRegion label="Loading compression workers…" className="storage-stack">
+      <Lines width="72%" /><Lines width="58%" />
+    </LoadingRegion>}
+    {data && <div className="storage-stack" aria-busy={loading}>
+      <dl className="settings-compression-facts" aria-label="Compression route availability">
+        {compressionTasks.map((task) => <div key={task}>
+          <dt>{compressionTaskLabels[task]}</dt>
+          <dd>{compressionAvailabilityLabel(data.workers, task)}</dd>
+        </div>)}
+      </dl>
+      <p className="storage-meta">When no matching worker is online, jobs wait without consuming an attempt. Built-in video support may be disabled until configured.</p>
+      <StorageNotice feedback={workerFeedback} />
+      {data.workers.length === 0
+        ? <CompactEmptyState illustration="workers" title="No compression workers available" description="Jobs wait until a matching built-in or external worker is online." />
+        : <ul className="settings-compression-workers" aria-label="Compression workers">
+          {data.workers.map((worker) => {
+            const actions = compressionWorkerActions(worker)
+            const builtin = worker.id === BUILTIN_COMPRESSION_WORKER_ID
+            const online = worker.online && !worker.paused
+            return <li key={worker.id} className="settings-compression-worker">
+              <div className="storage-row">
+                <div className="settings-compression-worker-main">
+                  <div className="settings-compression-worker-name">
+                    <p className="font-semibold">{worker.name}</p>
+                    {builtin && <span className="settings-compression-badge">Built-in</span>}
+                    <span className="settings-compression-status" data-online={online}>
+                      <span className="settings-compression-dot" data-online={online} aria-hidden="true" />
+                      {worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}
+                    </span>
+                  </div>
+                  <p className="storage-meta">{formatCompressionTasks(worker.tasks)}</p>
+                </div>
+                {actions.length > 0 && <div className="storage-actions">
+                  {actions.map((action) => <Button key={action} type="button" size="sm"
+                    variant={action === 'revoke' ? 'danger' : 'outline'}
+                    aria-label={`${compressionWorkerActionLabels[action]} ${worker.name}`}
+                    disabled={readBlocked || Boolean(changingWorker)}
+                    onClick={() => {
+                      if (action === 'revoke') {
+                        setWorkerFeedback(null)
+                        setRevokeError('')
+                        setRevokeTarget(worker)
+                      } else {
+                        void changeWorker(worker, action)
+                      }
+                    }}>{changingWorker === worker.id ? 'Updating…' : compressionWorkerActionLabels[action]}</Button>)}
+                </div>}
+              </div>
+            </li>
+          })}
+        </ul>}
+      {data.workers.some((worker) => worker.id !== BUILTIN_COMPRESSION_WORKER_ID) && <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p>}
+    </div>}
+    <p><Link className="settings-link" to={filteredHash('jobs', 'compression')}>View compression jobs <ArrowRight size={15} /></Link></p>
 
     <Dialog open={registerOpen} title="Register compression worker" description="External workers process leased compression jobs and need approved task grants." className="storage-dialog" onClose={closeRegister}>
       <form className="storage-stack" autoComplete="off" onSubmit={registerWorker}>
@@ -875,7 +939,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
       </div>}
     </Dialog>
 
-    <Dialog open={Boolean(revokeTarget)} title="Revoke worker?" description="This permanently disables the worker’s credentials. To reconnect it, register a new worker." className="storage-dialog"
+    <Dialog open={Boolean(revokeTarget)} title="Revoke worker?" description="This permanently disables the worker's credentials. To reconnect it, register a new worker." className="storage-dialog"
       onClose={() => { if (!changingWorker) { setRevokeError(''); setRevokeTarget(null) } }}>
       {revokeTarget && <div className="storage-stack">
         <p className="storage-inset font-semibold">{revokeTarget.name}</p>
@@ -889,20 +953,184 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
         </div>
       </div>}
     </Dialog>
+  </div>
+}
 
-    {reviewJob && <CompressionReview
-      job={{
-        id: reviewJob.id,
-        fileId: reviewJob.fileId,
-        name: reviewJob.name,
-        mimeType: reviewJob.mimeType,
-        outputMime: reviewJob.outputMime,
-        originalBytes: reviewJob.originalBytes,
-        outputBytes: reviewJob.outputBytes,
-        expiresAt: reviewJob.expiresAt,
-      }}
-      onClose={closeReview}
-      onChanged={reviewChanged}
-    />}
+/** Admin compression jobs: monitoring and retry for this account's jobs (admin Jobs). Review/replace stays in personal Compression. */
+export function CompressionJobsAdmin() {
+  const [data, setData] = useState<CompressionOverview | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState('')
+  const [moreError, setMoreError] = useState('')
+  const [statusFilter, setStatusFilter] = useState<CompressionJobStatus | ''>('')
+  const [jobFeedback, setJobFeedback] = useState<Feedback | null>(null)
+  const [retryingJob, setRetryingJob] = useState<string | null>(null)
+  const requestRef = useRef<AbortController | null>(null)
+  const moreRequestRef = useRef<AbortController | null>(null)
+  const sequenceRef = useRef(0)
+
+  const loadFirst = useCallback(async (nextStatus: CompressionJobStatus | '') => {
+    requestRef.current?.abort()
+    moreRequestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    const attempt = ++sequenceRef.current
+    setLoading(true)
+    setLoadingMore(false)
+    setError('')
+    setMoreError('')
+    try {
+      const result = await apiFetch<CompressionOverview>(compressionListPath({ status: nextStatus }), {
+        signal: controller.signal,
+        cache: 'no-store',
+      })
+      if (controller.signal.aborted || attempt !== sequenceRef.current) return
+      setData(result)
+    } catch (reason) {
+      if (controller.signal.aborted || attempt !== sequenceRef.current) return
+      setError(errorMessage(reason, 'Could not load compression jobs.'))
+    } finally {
+      if (!controller.signal.aborted && attempt === sequenceRef.current) setLoading(false)
+    }
+  }, [])
+
+  const reload = useCallback(() => { void loadFirst(statusFilter) }, [loadFirst, statusFilter])
+
+  useEffect(() => {
+    void loadFirst(statusFilter)
+    return () => { requestRef.current?.abort() }
+  }, [statusFilter, loadFirst])
+
+  useEffect(() => () => {
+    requestRef.current?.abort()
+    moreRequestRef.current?.abort()
+  }, [])
+
+  const readBlocked = loading || Boolean(error)
+
+  async function loadMore() {
+    if (!data?.nextCursor || loading || loadingMore) return
+    const cursor = data.nextCursor
+    moreRequestRef.current?.abort()
+    const controller = new AbortController()
+    moreRequestRef.current = controller
+    const attempt = sequenceRef.current
+    setMoreError('')
+    setLoadingMore(true)
+    try {
+      const result = await apiFetch<CompressionOverview>(compressionListPath({ cursor, status: statusFilter }), {
+        signal: controller.signal,
+        cache: 'no-store',
+      })
+      if (controller.signal.aborted || attempt !== sequenceRef.current) return
+      setData((previous) => previous ? {
+        ...previous,
+        policy: result.policy,
+        workers: result.workers,
+        savedBytes: result.savedBytes,
+        jobs: mergeCompressionJobs(previous.jobs, result.jobs),
+        nextCursor: result.nextCursor,
+      } : result)
+    } catch (reason) {
+      if (controller.signal.aborted || attempt !== sequenceRef.current) return
+      setMoreError(errorMessage(reason, 'Could not load more compression jobs.'))
+    } finally {
+      if (!controller.signal.aborted && attempt === sequenceRef.current) setLoadingMore(false)
+    }
+  }
+
+  function changeStatusFilter(next: CompressionJobStatus | '') {
+    if (next === statusFilter) return
+    setJobFeedback(null)
+    setLoading(true)
+    setData((previous) => previous ? { ...previous, jobs: [], nextCursor: null } : previous)
+    setStatusFilter(next)
+  }
+
+  async function retryJob(job: CompressionJob) {
+    if (retryingJob || readBlocked) return
+    setRetryingJob(job.id)
+    setJobFeedback(null)
+    try {
+      await apiFetch(`/compression/jobs/${encodeURIComponent(job.id)}/retry`, { method: 'POST', body: JSON.stringify({}) })
+      setJobFeedback({ text: `Retry queued for ${job.name || 'Untitled file'}.` })
+      reload()
+    } catch (reason) {
+      setJobFeedback({ text: errorMessage(reason, `Could not retry ${job.name || 'this job'}.`), error: true })
+    } finally {
+      setRetryingJob(null)
+    }
+  }
+
+  return <div className="storage-stack settings-compression">
+    <div className="storage-row">
+      <div className="settings-compression-heading">
+        <h3 className="font-semibold">Compression jobs</h3>
+        <p className="storage-meta">Monitoring and retry for compression jobs on this account. Approving replacements stays in your Compression settings.</p>
+      </div>
+      <Button type="button" size="sm" variant="outline" onClick={reload} disabled={loading || loadingMore} aria-busy={loading}>
+        <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
+      </Button>
+    </div>
+    {error && <div className="storage-row">
+      <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
+      <Button type="button" variant="outline" size="sm" onClick={reload} disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</Button>
+    </div>}
+    {data ? <div className="storage-stack" aria-busy={loading}>
+      <p className="storage-meta" role="status">{formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown.</p>
+      <div className="settings-compression-toolbar">
+        <label className="storage-field settings-compression-filter">Status
+          <select value={statusFilter} onChange={(event) => changeStatusFilter(event.target.value as CompressionJobStatus | '')}>
+            <option value="">All statuses</option>
+            {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabels[status]}</option>)}
+          </select>
+        </label>
+      </div>
+      <StorageNotice feedback={jobFeedback} />
+      {loading && data.jobs.length === 0
+        ? <LoadingRegion label="Loading compression jobs…" className="storage-stack">
+          <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
+        </LoadingRegion>
+        : data.jobs.length === 0
+          ? <CompactEmptyState illustration="jobs"
+            title={statusFilter ? `No ${compressionStatusLabel(statusFilter).toLowerCase()} jobs` : 'No compression jobs yet'}
+            description={statusFilter ? 'Try another status or refresh.' : 'Compression jobs appear here after automatic processing or manual requests from Files.'} />
+          : <ul className="settings-compression-jobs" aria-label="Compression jobs">
+            {data.jobs.map((job) => {
+              const savings = compressionSavings(job.originalBytes, job.outputBytes)
+              const savingsText = !savings ? '—' : savings.bytes > 0n ? `${formatBytes(savings.bytes)} (${savings.percent})` : `No savings (${savings.percent})`
+              const label = job.name || 'Untitled file'
+              return <li key={job.id} className="settings-compression-job" data-status={job.status} data-file-id={job.fileId}>
+                <div className="settings-compression-job-head">
+                  <span className="settings-compression-job-file">{label}</span>
+                  <span className="settings-compression-badge">{compressionTaskLabel(job.task)}</span>
+                  <span className="settings-compression-badge" data-status={job.status}>{compressionStatusLabel(job.status)}</span>
+                </div>
+                <dl className="settings-compression-job-meta">
+                  <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime ? ` → ${job.outputMime}` : ''}</dd></div>
+                  <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div>
+                  <div><dt>Output</dt><dd>{formatBytes(job.outputBytes)}</dd></div>
+                  <div><dt>Savings</dt><dd>{savingsText}</dd></div>
+                  <div><dt>Created</dt><dd><TimeText value={job.createdAt} fallback="—" /></dd></div>
+                  <div><dt>Expires</dt><dd><TimeText value={job.expiresAt} fallback="—" /></dd></div>
+                </dl>
+                {job.errorCode && <p className="settings-compression-job-error">Error <code className="settings-compression-code">{job.errorCode}</code></p>}
+                {job.status === 'failed' && <div className="storage-actions settings-compression-job-actions">
+                  <Button type="button" size="sm" variant="outline" aria-label={`Retry ${label}`} disabled={readBlocked || Boolean(retryingJob)} onClick={() => void retryJob(job)}>{retryingJob === job.id ? 'Retrying…' : 'Retry'}</Button>
+                </div>}
+              </li>
+            })}
+          </ul>}
+      {moreError && <StorageNotice feedback={{ text: moreError, error: true }} />}
+      {data.nextCursor && <div className="storage-actions settings-compression-pagination">
+        <Button type="button" variant="outline" disabled={loading || loadingMore} onClick={() => void loadMore()}>
+          {loadingMore ? 'Loading more…' : 'Load more'}
+        </Button>
+      </div>}
+    </div> : loading && <LoadingRegion label="Loading compression jobs…" className="storage-stack">
+      <Lines width="72%" /><Lines width="58%" /><Lines width="64%" />
+    </LoadingRegion>}
+    <p><Link className="settings-link" to="#compression">Open personal Compression <ArrowRight size={15} /></Link></p>
   </div>
 }

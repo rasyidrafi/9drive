@@ -22,7 +22,7 @@ export function VectorIndexPanel({ settings }: { settings: ReturnType<typeof cre
 
   const loaded = !!status
   useEffect(() => {
-    if (loaded && window.location.hash === '#ml-vector-title') {
+    if (loaded && (window.location.hash === '#ml-vector-title' || window.location.hash === '#processing-index')) {
       document.getElementById('ml-vector-title')?.focus()
     }
   }, [loaded])

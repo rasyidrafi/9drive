@@ -54,8 +54,10 @@ const bundle = await build({
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
-const { MediaWorkers, MediaProcessing } = await import(bundleFile)
-const { createElement } = await import('react')
+const { MediaWorkers, MediaProcessing, MediaJobs } = await import(bundleFile)
+const { createElement, Fragment } = await import('react')
+const { MemoryRouter } = await import('react-router-dom')
+const withRouter = (el) => createElement(MemoryRouter, null, el)
 const { renderToString } = await import('react-dom/server')
 
 const here = new URL('.', import.meta.url)
@@ -150,11 +152,20 @@ test('settings UI uses documented endpoints, typed responses and explicit one-ti
   assert.equal(source.includes('normalizeMedia'), false)
 })
 
-test('MediaWorkers leaves the parent Workers heading in place', () => {
-  const workers = source.slice(source.indexOf('export function MediaWorkers'), source.indexOf('export function MediaProcessing'))
+test('MediaWorkers owns thumbnail routing while the parent owns the Workers heading', () => {
+  const workers = source.slice(source.indexOf('export function MediaWorkers'), source.indexOf('export function MediaJobs'))
   assert.doesNotMatch(workers, /<h3\b/)
   assert.doesNotMatch(workers, />\s*Media workers\s*</)
-  assert.match(source, /<h3 id="media-processing-title">Media processing<\/h3>/)
+  assert.match(workers, /Thumbnail routing/)
+  assert.match(workers, /filteredHash\('jobs', 'thumbnails'\)/)
+  const jobs = source.slice(source.indexOf('export function MediaJobs'), source.indexOf('export function MediaProcessing'))
+  assert.match(jobs, /<h3 className="font-semibold">Media jobs<\/h3>/)
+  assert.match(jobs, /Retry failed jobs/)
+  assert.match(jobs, /filteredHash\('workers', 'thumbnails'\)/)
+  const processing = source.slice(source.indexOf('export function MediaProcessing'))
+  assert.doesNotMatch(processing, /<h3 id="media-processing-title">Media processing<\/h3>/)
+  assert.match(processing, /filteredHash\('workers', 'thumbnails'\)/)
+  assert.match(processing, /filteredHash\('jobs', 'thumbnails'\)/)
 })
 
 test('CSS is scoped to .settings-media and uses Folio tokens', () => {
@@ -166,11 +177,15 @@ test('CSS is scoped to .settings-media and uses Folio tokens', () => {
   assert.match(css, /@media \(max-width: 760px\)/)
 })
 
-test('both panels render without props; Workers adds no second top-level heading', () => {
-  const workersHtml = renderToString(createElement(MediaWorkers))
-  const processingHtml = renderToString(createElement(MediaProcessing))
+test('all three media panels render without props; Workers adds no second top-level heading', () => {
+  const workersHtml = renderToString(withRouter(createElement(MediaWorkers)))
+  const processingHtml = renderToString(withRouter(createElement(MediaProcessing)))
+  const jobsHtml = renderToString(withRouter(createElement(MediaJobs)))
   assert.match(workersHtml, /Built-in and external thumbnail workers/)
   assert.doesNotMatch(workersHtml, /<h3\b/)
-  assert.match(processingHtml, /<h3[^>]*>Media processing<\/h3>/)
+  assert.match(processingHtml, /Automatic thumbnail generation/)
   assert.match(processingHtml, /Refresh/)
+  assert.doesNotMatch(processingHtml, /<h3[^>]*>Media processing<\/h3>/)
+  assert.match(jobsHtml, /Media jobs/)
+  assert.match(jobsHtml, /Refresh/)
 })
