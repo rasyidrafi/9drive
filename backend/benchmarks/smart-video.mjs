@@ -29,7 +29,7 @@ const DURATION = 64
 const INTRO_SECONDS = 8
 const SEGMENT_SECONDS = 7
 
-// Acceptance constants mirrored from docs/smart-thumbnail-generation.md.
+// Smart poster acceptance thresholds.
 const VIDEO_WINDOW_BYTES = 512 * 1024
 const MAX_RANGE_BYTES = 1024 * 1024
 const MAX_TOTAL_READ_BYTES = 8 * 1024 * 1024

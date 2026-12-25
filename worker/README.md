@@ -1,12 +1,6 @@
-# External image worker
+# External AI worker
 
-First [enable v1 on the server and rebuild the web app](../docs/core-and-ai.md). A default core installation has no worker API or registration UI.
-
-The worker pulls jobs from 9Drive over HTTPS. Run it on a trusted Linux/macOS host (Python 3.10+, standard library only) reachable over your tailnet. It receives private, metadata-stripped WebP frames, not original media, public download URLs or storage credentials. Previews and session/lease tokens are held in memory only. Keep the host clock synchronized.
-
-Animated GIF/WebP jobs automatically use up to four distinct frames, except captioning selects one representative frame. Only `face.analysis` can receive sampled video frames, subject to the server allowlist, `VIDEO_FACE_ANALYSIS_ENABLED=true` (default off) and separate video and face consent.
-
-The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
+[Enable AI](../docs/core-and-ai.md). Run Python 3.10+ on a trusted host with synchronized time and outbound HTTPS. The SDK uses the standard library. Never log previews, results or credentials.
 
 ## Enroll and run
 
@@ -21,9 +15,7 @@ export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v1
 export NINE_DRIVE_CREDENTIAL_FILE="$HOME/.config/9drive-worker/credential.json"
 ```
 
-Refresh workers after enrollment. Select a worker and one grant before **Try one image** or **Queue my library**. Any of your active workers matching that triple may receive the preview. [Automatic processing](../docs/core-and-ai.md#upload-processing-and-consent) requires a separate opt-in for new uploads. The server stores validated outputs privately in MySQL until result deletion, reprocessing or permanent file deletion; Trash and revocation do not erase results. Only classification labels are visible to the owner-admin. `face.analysis` requires separate consent for face locations and biometric vectors. See [all six result formats](../contracts/worker/v1/PROTOCOL.md#7-results--failures) and the [optional CPU model example](examples/real_models/README.md).
-
-Pipe the one-time token from your secret manager into `python -m nine_drive_worker register`, or use this Bash prompt. Do not put it on the command line, in shell history, or in logs. Disable shell tracing first.
+Send the one-time token on stdin, not in arguments or environment variables:
 
 ```bash
 set +x
@@ -32,54 +24,21 @@ printf '%s\n' "$enrollment_token" | python -m nine_drive_worker register
 unset enrollment_token
 ```
 
-Registration creates a mode-0600 credential file and refuses to overwrite it. Keep it in a private directory outside the source tree. It is bound to the configured endpoint and grant set; configure the same values on subsequent runs. Use one process per credential. To rotate a credential or recover from a failed enrollment that consumed the token, revoke that worker in 9Drive, remove its local credential, and enroll a new worker. The SDK takes no passwords, storage secrets, or enrollment tokens from arguments or the environment.
-
-From another working directory, set `PYTHONPATH` to the absolute path to `worker/`. The continuous runner uses long polling, refreshes its short-lived session automatically, and renews the active lease in the background during processing. It runs one job at a time; use separately enrolled workers for parallel inference. On interrupt or SIGTERM it attempts to release the current lease; 9Drive recovers expired leases if the process dies or loses connectivity. In-process plugins cannot be forcibly stopped on lease loss, but their outputs are discarded.
+Keep the 0600 credential outside the checkout. Use one process per credential with the same endpoint and grants. For rotation or lost registration, revoke the worker, remove its credential and re-enroll.
 
 ```sh
 PYTHONPATH="$PWD:$PWD/examples" python -m nine_drive_worker run --plugin local_tasks:process
 ```
 
-`--once` makes one immediate claim after authentication and heartbeat. It exits 0 for a completed job or an empty queue, and nonzero for failure or lost lease. The explicitly selected `synthetic` plugin returns a task-specific fixture (for classification, the terminal `other` fallback alone); it is for disposable test data only and never runs by default:
-
-```sh
-python -m nine_drive_worker run --once --plugin synthetic
-```
-
-For isolated container integration tests only, set `NINE_DRIVE_WORKER_URL=http://frontend/api/worker/v1` and `NINE_DRIVE_ALLOW_HTTP=1`. Never do this for a production worker: its credential and preview bytes would be sent in plaintext. The SDK does not follow redirects, use environment proxies, or consume job-provided URLs.
+Use `--once` for one immediate claim (empty queue also exits 0). The runner renews leases and discards results on lease loss. Select **Try one image** to verify enrollment. Automatic processing and biometric storage require separate consent.
 
 ## Plugin contract
 
-Provide a trusted synchronous Python `module:function` on `PYTHONPATH`. See [`examples/local_tasks.py`](examples/local_tasks.py) for an adapter to a local model. The function receives `preview: bytes` (a WebP up to 2 MiB) and an immutable `nine_drive_worker.Job` (`id`, `task`, `schema_version`, `model_id`, `model_revision`, `attempt`, `rendition`, `mime_type`, `taxonomy_version`). `taxonomy_version` is set only for `image.classification` and pins the immutable catalogue version the result must use. The server supplies `preview-1536` for OCR and face analysis, and `preview-384` for other tasks. The number is the maximum longer edge, not the actual size; inputs are never upscaled. Read `job.rendition` rather than assuming a size, and upgrade workers that only support `preview-384` before enabling the higher rendition. The plugin receives no credentials or lease tokens. Dispatch on `(job.task, job.model_id, job.model_revision)` and return the inner JSON result, e.g. for `image.classification`:
+Implement a trusted synchronous `process(preview: bytes, job)` as in [local_tasks.py](examples/local_tasks.py). Dispatch on task, model ID and revision. Return the inner [v1 result](../contracts/worker/v1/PROTOCOL.md#7-results--failures); classification must use the pinned taxonomy. Use `job.rendition` for the maximum edge: 1536 px for OCR and faces, 384 otherwise.
 
-```python
-{
-    "taxonomyVersion": 1,
-    "labels": [
-        {"label": "animal", "score": 0.91, "children": [{"label": "cat", "score": 0.84}]},
-        {"label": "person", "score": 0.86},
-    ],
-}
-```
+The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
 
-Classification always uses the depth-2 taxonomy shape, validated against the job's pinned version (see [protocol §7.1](../contracts/worker/v1/PROTOCOL.md#71-classification-taxonomy-pinned-per-job)): 1–12 roots, at most 4 children per root, at most 64 total nodes, exact master labels from that catalogue, and case-folded duplicates rejected per level. A root with `requiresChild` must emit at least one child; the single terminal `other` root is exclusive and childless. Labels are trimmed, printable, NFC, and at most 80 UTF-16 units; scores are finite 0..1 presence scores. Do not add fields. The server remains the final validator; the SDK rejects taxonomy-independent shape errors and, when the worker endpoint's current catalogue matches the pinned version, semantic errors locally. SDK users can read the current catalogue with `Client.taxonomy()`; plugins must not assume a newer catalogue reinterprets older queued jobs. Raise `nine_drive_worker.PluginError("TEMPORARY")` for a recoverable failure; `UNSUPPORTED`, `INVALID_INPUT`, and `INFERENCE_FAILED` are terminal. Unhandled plugin exceptions are reported without details. Plugins execute in the worker process and are **not sandboxed**. Use local inference code you trust; do not persist, log, or send preview data elsewhere.
-
-## Docker and tests
-
-From `worker/`, build with `docker build -t 9drive-worker .`. Use a persistent named volume at `/home/worker/.config/9drive-worker`. These example commands expect the grant array and endpoint to already be exported, and stdin for `register` to be piped from your secret source:
-
-```sh
-printf '%s\n' "$enrollment_token" | docker run --rm -i --network host \
-  -v 9drive-worker-creds:/home/worker/.config/9drive-worker \
-  -e NINE_DRIVE_GRANTS -e NINE_DRIVE_WORKER_URL 9drive-worker register
-unset enrollment_token
-docker run --rm --network host -v 9drive-worker-creds:/home/worker/.config/9drive-worker \
-  -e NINE_DRIVE_GRANTS -e NINE_DRIVE_WORKER_URL 9drive-worker run --once --plugin synthetic
-```
-
-Use host networking on Linux only when needed to reach the tailnet; otherwise use a network with the required routing. The image runs as UID/GID 10001; a bind-mounted credential directory must be writable by that user. For a real model, extend the image with your plugin and dependencies.
-
-Run the SDK tests with `python -m unittest discover -s tests` from `worker/`. They use a loopback server and invented credentials, never a deployed instance.
+Run `python -m unittest discover -s tests` from `worker/`. See the [real-model example](examples/real_models/README.md).
 
 ## Verify the connection with a CPU classifier
 

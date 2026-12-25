@@ -1,6 +1,6 @@
 # Optional similarity index
 
-MySQL remains authoritative. A private, self-hosted Qdrant instance holds only derived points. Storage, worker enrollment and Phase 2 completion do not wait for it. The index itself does not predict identity, group faces, search text or integrate with Gallery. [People](people.md) is a separate opt-in consumer.
+MySQL remains authoritative. A private, self-hosted Qdrant instance holds only derived points. Storage, worker enrollment and analysis completion do not wait for it. The index itself does not predict identity, group faces, search text or integrate with Gallery. [People](people.md) is a separate opt-in consumer.
 
 ## Enable
 
@@ -35,12 +35,8 @@ Prefix `/system/ai/vector` (`/api/system/ai/vector` through nginx). Human admini
 
 ## Reconciliation and recovery
 
-A short MySQL lease serializes background writes. The scanner compares authorized completed jobs against `ai_vector_entries`, in batches of 32. The ledger contains no vectors, survives file cascades, and records pending intent before Qdrant writes. Stable job/slot IDs make upserts replayable; surplus slots are removed on replacement. Source timestamps detect Phase 2 changes; daily rechecks also refresh unchanged rows. A fingerprint of the full validated result, source and space prevents stale scores being reused after reprocessing. Invalid dimensions, non-finite or zero vectors are never sent. Payloads contain only owner/file/job IDs, slot and fingerprint. No names, paths, face boxes, originals or provider credentials are copied.
+A short MySQL lease serializes background writes. The scanner compares authorized completed jobs against `ai_vector_entries`, in batches of 32. The ledger contains no vectors, survives file cascades, and records pending intent before Qdrant writes. Stable job/slot IDs make upserts replayable; surplus slots are removed on replacement. Source timestamps detect analysis changes; daily rechecks also refresh unchanged rows. A fingerprint of the full validated result, source and space prevents stale scores being reused after reprocessing. Invalid dimensions, non-finite or zero vectors are never sent. Payloads contain only owner/file/job IDs, slot and fingerprint. No names, paths, face boxes, originals or provider credentials are copied.
 
 If Qdrant stops, restore it and let the scanner catch up. For a complete rebuild, stop all index writers, point the dedicated Qdrant service at a **fresh empty volume** and restart the writers with the same settings and MySQL database. Missing collections invalidate their checkpoints before recreation. Do not delete the MySQL volume or use project-wide `down -v`. No download or inference is required. Replacing a collection in-place with an empty collection under the same name does not trigger missing-collection detection. Removing a profile retires its managed collection on the next sync; keep replicas consistent during configuration changes.
 
-## Reproduce in disposable stacks
-
-- `bash e2e/run.sh core`: core-only migrations and storage.
-- `bash e2e/run.sh vector`: Phase 2 while Qdrant is absent, separate consent, two owners, authenticated worker completions, exact scores and limits, zero/multiple faces, invalid dimensions, deletion, outage, recovery and a clean-volume rebuild. Checks Qdrant directly as well as owner APIs.
-- `NINE_DRIVE_REAL_MODELS_DIR=/absolute/path/to/models bash e2e/run.sh vector-real`: prepare the [optional model assets](../worker/examples/real_models/README.md#isolated-upload-to-mysql-test). Runs the six CPU models over TLS, indexes existing CLIP/SFace outputs, then processes duplicate image and face fixtures and checks their nearest neighbors. Weights are not part of the app.
+Test in an isolated stack with `bash e2e/run.sh vector` or `vector-real` with the [model fixtures](../worker/examples/real_models/README.md).

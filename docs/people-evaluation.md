@@ -1,4 +1,4 @@
-# People quality evaluation (Phase 4F)
+# People quality evaluation
 
 `evaluatePeopleQuality(spaces, gates)` in [`backend/src/modules/ai/people/evaluation.ts`](../backend/src/modules/ai/people/evaluation.ts) scores already-produced decisions; it does not detect faces, match people, tune thresholds, or read any service or file. There is no default gate, approved dataset, or claimed quality target. Its synthetic tests check the arithmetic and failure modes, not model quality or Phase 4 completion.
 
@@ -37,4 +37,4 @@ node --import tsx --test tests/ai/people-evaluation.test.ts
 ./node_modules/.bin/tsc -p tsconfig.ai.json --noEmit
 ```
 
-For real evaluation, record the reproduction commands, source/model versions, frozen configuration, sanitized reports and separate E2E evidence. The remaining requirements in [Phase 4F](phase-4-face-grouping-and-people-management.md#4f-quality-evaluation--e2e-validation) still apply, including real-worker evaluation and correction/undo, recovery and isolation tests. Do not publish images, names, embeddings, tokens or private feedback in reports.
+Keep sanitized reports, model versions and frozen gates. Never publish faces, vectors or identifiers.

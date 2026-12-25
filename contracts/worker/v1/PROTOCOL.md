@@ -1,14 +1,10 @@
-# 9Drive Worker Protocol v1 — concise guide
+# Worker protocol v1
 
 Companion machine-readable contract: [`openapi.json`](./openapi.json) (OpenAPI 3.1, JSON).
 This guide is normative where the schema cannot express server-side rules (uniqueness, state machines, timing).
 
-## 1. What this is
 
-Pull-based external workers process image previews over HTTPS.
-An admin can manually enqueue their **own** files or opt in to [automatic processing of new uploads](../../../docs/core-and-ai.md#upload-processing-and-consent). Worker registration grants neither ongoing upload permission nor automatic face consent.
-Workers poll for leased jobs, fetch a private task-specific preview, run a local plugin, and submit a task-specific completion (§7).
-MySQL is the authoritative queue; Redis/BullMQ is an optional wakeup and lease maintenance service — a standalone claim always works.
+## 1. Job flow
 
 ```
 admin ──create worker──► enrollment token (15m, shown once)
@@ -193,8 +189,4 @@ All errors: `{"code": "<STABLE>", "message": "<safe human text>"}` — branch on
 | 413 | `INVALID_REQUEST` | JSON body exceeds the limit |
 | 500 | `INTERNAL_SERVER_ERROR` | Unexpected; no details leaked |
 
-## 9. Running an external worker
-
-Use the [Python worker guide](../../../worker/README.md) for enrollment, Docker and a CPU plugin. The SDK is optional. Other clients follow the same JSON interface and must authenticate each call on the original HTTPS origin. Keep the long-lived credential in protected storage, and keep session and lease tokens in memory. Never log HTTP headers, enrollment bodies, previews or model output.
-
-The worker API has **no** endpoint for listing files or choosing a file by ID. Adding a worker to a pool authorizes it for already queued jobs in that pool. Revoking the worker blocks future requests but cannot recall previews it already received. Use only machines and plugins you trust.
+[SDK setup and examples](../../../worker/README.md)
