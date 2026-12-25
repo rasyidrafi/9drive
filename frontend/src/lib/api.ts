@@ -44,10 +44,18 @@ function refreshAccessToken(credentials: Credentials) {
       body: JSON.stringify({ refreshToken: credentials.refreshToken }),
     })
     if (!response.ok) {
-      clearIfCurrent(credentials)
-      return
+      // The refresh endpoint uses 401 for an expired, revoked, or unknown session.
+      // Other failures do not establish that the stored credentials are invalid.
+      if (response.status === 401) {
+        clearIfCurrent(credentials)
+        return
+      }
+      throw await responseError(response)
     }
-    const data = await response.json() as { accessToken: string }
+    const data = await response.json().catch(() => null) as { accessToken?: unknown } | null
+    if (typeof data?.accessToken !== 'string' || !data.accessToken.trim()) {
+      throw new TypeError('Invalid session refresh response')
+    }
     if (sameCredentials(credentials, readCredentials())) {
       setAccessToken(data.accessToken)
       refreshVersion++
@@ -199,6 +207,20 @@ function sendUploadXhr(url: string, options: ApiOptions, headers: Headers): Prom
   })
 }
 
+async function responseError(response: Response) {
+  const error = await response.json().catch(() => null)
+  // These batch failures carry confirmed per-file outcomes. Keep only
+  // rejected IDs, never provider diagnostics or arbitrary response bodies.
+  if (response.status === 400 && Array.isArray(error?.failed) &&
+      (error.code === 'FILES_RESTORE_FAILED' || error.code === 'FILES_DELETE_FAILED')) {
+    const failedIds = error.failed.map((row: { fileId?: string } | null) => row?.fileId)
+    return Object.assign(new Error(error.message ?? 'Batch failed'), { failedIds })
+  }
+  return Object.assign(new Error(error?.message ?? (response.statusText || 'Request failed')), {
+    status: response.status, code: error?.code, retryAfter: response.headers.get('Retry-After'),
+  })
+}
+
 async function request(path: string, options: ApiOptions): Promise<Response> {
   function send(credentials: Credentials | null) {
     const headers = new Headers(options.headers)
@@ -234,15 +256,7 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
 
   if (!response.ok) {
     if (response.status === 401 && credentials) clearIfCurrent(credentials)
-    const error = await response.json().catch(() => ({ message: response.statusText }))
-    // These batch failures carry confirmed per-file outcomes. Keep only
-    // rejected IDs, never provider diagnostics or arbitrary response bodies.
-    if (response.status === 400 && Array.isArray(error?.failed) &&
-        (error.code === 'FILES_RESTORE_FAILED' || error.code === 'FILES_DELETE_FAILED')) {
-      const failedIds = error.failed.map((row: { fileId?: string } | null) => row?.fileId)
-      throw Object.assign(new Error(error.message ?? 'Batch failed'), { failedIds })
-    }
-    throw Object.assign(new Error(error?.message ?? 'Request failed'), { status: response.status, code: error?.code, retryAfter: response.headers.get('Retry-After') })
+    throw await responseError(response)
   }
 
   return response

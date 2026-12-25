@@ -260,7 +260,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
             abort.signal.throwIfAborted()
             const published = await tx.file.create({ data: {
               ...captureFields, ...await uploadPublication(tx), userId: req.user!.id, connectedAccountId: account.id,
-              folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
+              folderId, localPlacement: true, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
             } })
             await enqueueInTransaction(tx, published, 50)
             await enqueueAutomaticInTransaction(tx, published)

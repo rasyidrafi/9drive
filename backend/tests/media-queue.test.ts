@@ -19,7 +19,7 @@ const { google } = require('googleapis') as typeof import('googleapis')
 
 function file(id = 'file', fields: Partial<File> = {}): File {
   return {
-    id, userId: 'owner', connectedAccountId: 'account', folderId: null, provider: 'google_drive', providerFileId: `provider-${id}`,
+    id, userId: 'owner', connectedAccountId: 'account', folderId: null, localPlacement: false, providerMissing: false, provider: 'google_drive', providerFileId: `provider-${id}`,
     name: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
     capturedAt: null, galleryAt: new Date(0), mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null, ...fields,
@@ -261,7 +261,7 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   assert.equal([...jobs.values()][0].priority, 50)
 })
 
-test('Google import enqueues new and replaced content and preserves capture dates when merely learning a checksum', async t => {
+test('Google import reconciles provider content without undoing local moves or trash', async t => {
   const { db, jobs } = memoryDb()
   const secret = encryptText('fixture')
   const captured = new Date('2020-01-01T00:00:00Z')
@@ -278,15 +278,42 @@ test('Google import enqueues new and replaced content and preserves capture date
   ]
   const account = { id: 'account', userId: 'owner', provider: 'google_drive', status: 'connected', providerConfigId: 'config',
     accessTokenEncrypted: secret, refreshTokenEncrypted: secret, tokenExpiresAt: new Date(Date.now() + 3_600_000) }
+  const virtual = { id: 'virtual', deletedAt: null as Date | null }
+  const physical = { id: 'physical', providerFolderId: 'drive-folder' }
   replace(t, prisma.compressionObject, 'findMany', async () => [])
   replace(t, prisma.connectedAccount, 'findFirstOrThrow', async () => account)
   replace(t, prisma.connectedAccount, 'findUniqueOrThrow', async () => { throw new Error('quota is independent') })
   replace(t, prisma.providerConfig, 'findUniqueOrThrow', async () => ({ clientIdEncrypted: secret, clientSecretEncrypted: secret, redirectUri: 'http://localhost' }))
-  replace(t, prisma.folder, 'findMany', async () => [])
-  replace(t, prisma.file, 'findMany', async () => [...records.values()].map(row => ({ ...row })))
-  replace(t, google, 'drive', () => ({ files: { list: async ({ fields }: any) => fields === 'files(id,name)'
-    ? { data: { files: [{ id: 'root' }] } }
-    : (assert.match(fields, /md5Checksum/), { data: { files: remote } }) } }))
+  replace(t, prisma.folder, 'findMany', async () => [physical])
+  replace(t, prisma.folder, 'findFirstOrThrow', async () => virtual)
+  replace(t, prisma.auditLog, 'create', async () => ({}))
+  replace(t, prisma.file, 'findMany', async ({ where }: any) => [...records.values()]
+    .filter(row => (!where.id || where.id.in.includes(row.id)) && (!where.status || where.status === row.status))
+    .map(row => ({ ...row, connectedAccount: account, folder: row.folderId === virtual.id ? virtual : null })))
+  const update = async ({ where, data }: any) => {
+    const row = records.get(where.id)!
+    for (const [field, value] of Object.entries(where)) assert.deepEqual(row[field as keyof File], value)
+    Object.assign(row, data)
+    return { ...row }
+  }
+  replace(t, prisma.file, 'update', update)
+  replace(t, prisma.file, 'updateMany', async ({ where, data }: any) => {
+    const matching = [...records.values()].filter(row => row.userId === where.userId && row.status === where.status &&
+      (where.id ? where.id.in.includes(row.id) : where.OR.some((key: File) => key.id === row.id && key.providerFileId === row.providerFileId && key.updatedAt === row.updatedAt)))
+    for (const row of matching) Object.assign(row, data)
+    return { count: matching.length }
+  })
+  replace(t, google, 'drive', () => ({ files: {
+    list: async ({ fields }: any) => fields === 'files(id,name)'
+      ? { data: { files: [{ id: 'root' }] } }
+      : (assert.match(fields, /md5Checksum/), { data: { files: remote } }),
+    get: async ({ fileId }: any) => ({ data: { parents: remote.find(row => row.id === fileId)?.parents } }),
+    update: async ({ fileId, addParents, removeParents }: any) => {
+      assert.equal(addParents, 'root')
+      assert.equal(removeParents, 'drive-folder')
+      remote.find(row => row.id === fileId)!.parents = [addParents]
+    },
+  } }))
   replace(t, prisma, '$transaction', async (run: Function) => run({
     mediaJob: { ...db.mediaJob, deleteMany: async ({ where }: any) => {
       for (const [key, job] of jobs) {
@@ -301,11 +328,7 @@ test('Google import enqueues new and replaced content and preserves capture date
         records.set(row.id, row)
         return row
       },
-      update: async ({ where, data }: any) => {
-        const row = records.get(where.id)!
-        Object.assign(row, data)
-        return { ...row }
-      },
+      update,
     },
   }))
 
@@ -319,9 +342,64 @@ test('Google import enqueues new and replaced content and preserves capture date
   assert.equal(records.get('unknown')!.checksum, 'first-md5')
   assert.deepEqual(records.get('unknown')!.capturedAt, captured)
   assert.equal(jobs.size, 3)
+  const { fileRouter } = require('../src/modules/files/file.routes.js')
+  const { publicRouter } = require('../src/modules/public/public.routes.js')
+  const handler = (router: any, path: string, method: string) => router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle
+  const row = records.get('existing')!
+  const sync = () => syncGoogleAppFolderFiles('account', 'owner')
+  const request = (path: string, method: string, body: object) => handler(fileRouter, path, method)({ user: { id: 'owner' }, body }, { json: (x: unknown) => x }, (error: unknown) => { throw error })
+  const lookup = () => handler(publicRouter, '/files/:token', 'get')({ params: { token: 'fixture' } }, { json: (x: unknown) => x }, (error: { code: string }) => error.code)
+  replace(t, prisma.fileShare, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.enabled, true)
+    return { file: row }
+  })
+  const fileIds = [row.id]
+  remote[0].parents = ['drive-folder']
+  await sync()
+  assert.equal(row.folderId, physical.id, 'discovered placement follows the provider parent')
+  assert.equal((await request('/batch', 'patch', { fileIds, folderId: virtual.id })).moved, 1)
+  for (let scan = 0; scan < 2; scan++) {
+    assert.equal((await sync()).updated, 0)
+    assert.equal(row.folderId, virtual.id)
+  }
   remote[0].name = 'renamed.jpg'
-  assert.equal((await syncGoogleAppFolderFiles('account', 'owner')).contentChanged, false)
+  assert.equal((await sync()).contentChanged, false)
+  assert.equal(row.name, 'renamed.jpg')
+  assert.equal(row.folderId, virtual.id)
   assert.equal(jobs.size, 3, 'a metadata-only import does not generate new work')
+  assert.equal((await lookup()).file.id, row.id)
+  assert.equal((await request('/batch', 'delete', { fileIds })).deleted, 1)
+  const trashedAt = row.deletedAt
+  assert.ok(trashedAt)
+  assert.equal(await lookup(), 'SHARED_FILE_NOT_FOUND')
+  assert.equal((await sync()).updated, 0)
+  assert.equal(row.status, 'deleted')
+  assert.equal(row.deletedAt, trashedAt)
+  assert.equal(await lookup(), 'SHARED_FILE_NOT_FOUND')
+  assert.equal((await request('/batch/restore', 'post', { fileIds })).restored, 1)
+  assert.equal(row.folderId, virtual.id)
+  assert.equal((await lookup()).file.id, row.id)
+
+  assert.equal((await request('/batch', 'patch', { fileIds, folderId: null })).moved, 1)
+  await sync()
+  assert.equal(row.folderId, null, 'an explicit move to root overrides a physical parent')
+  await request('/batch', 'patch', { fileIds, folderId: virtual.id })
+  await request('/batch', 'delete', { fileIds })
+  virtual.deletedAt = new Date()
+  assert.equal((await request('/batch/restore', 'post', { fileIds })).restored, 1)
+  await sync()
+  assert.equal(row.folderId, null, 'restore from a deleted folder returns to root')
+
+  const [missing] = remote.splice(0, 1)
+  assert.equal((await sync()).deleted, 1)
+  assert.equal(row.providerMissing, true)
+  assert.equal(await lookup(), 'SHARED_FILE_NOT_FOUND')
+  remote.unshift(missing)
+  assert.equal((await sync()).updated, 1)
+  assert.equal(row.providerMissing, false)
+  assert.equal(row.deletedAt, null)
+  assert.equal((await lookup()).file.id, row.id)
+
   remote[0].md5Checksum = 'replacement-md5'
   await syncGoogleAppFolderFiles('account', 'owner')
   assert.equal(jobs.size, 3, 'same-size replacements retire the stale job')

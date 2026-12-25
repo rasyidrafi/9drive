@@ -2,6 +2,7 @@ import { fileSearch } from './search.js'
 import { Router } from 'express'
 import { google } from 'googleapis'
 import { z } from 'zod'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { env } from '../../config/env.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
@@ -16,6 +17,7 @@ import { fileDto } from './file-dto.js'
 import { assertThumbnailVersion, getThumbnail, lookupThumbnail, matchesThumbnailETag, thumbnailETag } from '../media/delivery.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
+import { once } from 'node:events'
 import { Readable } from 'node:stream'
 import { ZipArchive } from 'archiver'
 import { createAuditLog } from '../../utils/audit.js'
@@ -72,7 +74,14 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       minSize: z.coerce.number().optional(),
       maxSize: z.coerce.number().optional(),
       startDate: z.string().datetime().optional(),
-      endDate: z.string().datetime().optional()
+      endDate: z.string().datetime().optional(),
+      limit: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(200)).optional(),
+      cursor: z.string().min(1).optional(),
+      sort: z.enum(['newest', 'oldest', 'name']).optional(),
+      starred: z.literal('1').optional(),
+      idsOnly: z.literal('1').optional(),
+      fileId: z.string().min(1).optional(),
+      folderCounts: z.literal('1').optional()
     }).parse(req.query)
 
     const typeFilters: Record<string, string[]> = {
@@ -85,11 +94,13 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
 
     const search = query.q ? await fileSearch(req.user!.id, query.q) : undefined
     if (search) res.set('Cache-Control', 'private, no-store')
-    const where: any = {
+    const where: Prisma.FileWhereInput = {
       userId: req.user!.id,
       status: 'active',
       ...(query.folderId ? { folderId: query.folderId } : {}),
       ...search?.filter,
+      ...(query.fileId ? { id: query.fileId } : {}),
+      ...(query.starred ? { starred: true } : {}),
       ...(query.accountId ? { connectedAccountId: query.accountId } : {}),
       ...(query.kind === 'media'
         ? { OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }] }
@@ -103,23 +114,69 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       ...(query.startDate || query.endDate ? {
         createdAt: {
           ...(query.startDate ? { gte: new Date(query.startDate) } : {}),
-          ...(query.endDate ? { lte: new Date(query.endDate) } : {})
+          ...(query.endDate ? { lt: new Date(query.endDate) } : {})
         }
       } : {})
     }
 
-    const files = await prisma.file.findMany({
-      where,
-      include: {
-        connectedAccount: { select: { id: true, email: true, provider: true } },
-        folder: { select: { id: true, name: true } }
-      },
-      orderBy: { createdAt: 'desc' }
-    })
-    return res.json({ files: files.map(file => {
+    if (query.idsOnly) {
+      const rows = await prisma.file.findMany({ where, select: { id: true } })
+      return res.json({ ids: rows.map(row => row.id) })
+    }
+
+    const limit = query.limit ?? (query.cursor ? 200 : undefined)
+    const direction = query.sort === 'oldest' ? 'asc' : 'desc'
+    const orderBy: Prisma.FileOrderByWithRelationInput | Prisma.FileOrderByWithRelationInput[] = query.sort === 'name'
+      ? [{ name: 'asc' }, { id: 'asc' }]
+      : limit !== undefined || query.sort
+        ? [{ createdAt: direction }, { id: direction }]
+        : { createdAt: 'desc' }
+
+    let pageWhere = where
+    if (query.cursor) {
+      // Resolve the cursor inside the same owner and filter scope before using its sort keys.
+      const anchor = await prisma.file.findFirst({
+        where: { AND: [where, { id: query.cursor }] },
+        select: { id: true, createdAt: true, name: true }
+      })
+      if (!anchor) return res.status(400).json({ code: 'INVALID_CURSOR', message: 'The cursor does not match this file listing.' })
+      const after = query.sort === 'name'
+        ? [{ name: { gt: anchor.name } }, { name: anchor.name, id: { gt: anchor.id } }]
+        : direction === 'asc'
+          ? [{ createdAt: { gt: anchor.createdAt } }, { createdAt: anchor.createdAt, id: { gt: anchor.id } }]
+          : [{ createdAt: { lt: anchor.createdAt } }, { createdAt: anchor.createdAt, id: { lt: anchor.id } }]
+      pageWhere = { AND: [where, { OR: after }] }
+    }
+
+    const [rows, total, counts] = await Promise.all([
+      prisma.file.findMany({
+        where: pageWhere,
+        include: {
+          connectedAccount: { select: { id: true, email: true, provider: true } },
+          folder: { select: { id: true, name: true } }
+        },
+        orderBy,
+        ...(limit !== undefined ? { take: limit + 1 } : {})
+      }),
+      limit !== undefined ? prisma.file.count({ where }) : undefined,
+      query.folderCounts && !query.folderId && !query.cursor
+        ? prisma.file.groupBy({
+            by: ['folderId'],
+            where: { userId: req.user!.id, status: 'active', folderId: { not: null } },
+            _count: { _all: true }
+          })
+        : undefined
+    ])
+    const page = limit === undefined ? rows : rows.slice(0, limit)
+    const files = page.map(file => {
       const matchedTasks = search?.evidence.get(file.id)
       return matchedTasks ? { ...fileDto(file), matchedTasks } : fileDto(file)
-    }) })
+    })
+    return res.json({
+      files,
+      ...(limit !== undefined ? { total, nextCursor: rows.length > limit ? page[limit - 1].id : null } : {}),
+      ...(counts ? { folderCounts: Object.fromEntries(counts.flatMap(row => row.folderId === null ? [] : [[row.folderId, row._count._all]])) } : {})
+    })
   } catch (error) {
     return next(error)
   }
@@ -131,7 +188,7 @@ fileRouter.patch('/batch', async (req: AuthRequest, res, next) => {
   try {
     const body = batchFileSchema.extend({ folderId: z.string().nullable().optional() }).parse(req.body)
     if (body.folderId) await prisma.folder.findFirstOrThrow({ where: { id: body.folderId, userId: req.user!.id, deletedAt: null } })
-    const result = await prisma.file.updateMany({ where: { id: { in: body.fileIds }, userId: req.user!.id, status: 'active' }, data: { folderId: body.folderId ?? null } })
+    const result = await prisma.file.updateMany({ where: { id: { in: body.fileIds }, userId: req.user!.id, status: 'active' }, data: { folderId: body.folderId ?? null, localPlacement: true } })
     await createAuditLog(req.user!.id, 'MOVE_FILES', 'file', undefined, { count: result.count, folderId: body.folderId })
     return res.json({ status: 'ok', moved: result.count })
   } catch (error) {
@@ -145,7 +202,7 @@ fileRouter.delete('/batch', async (req: AuthRequest, res, next) => {
     const files = await prisma.file.findMany({ where: { id: { in: body.fileIds }, userId: req.user!.id, status: 'active' } })
     const result = await prisma.file.updateMany({
       where: { id: { in: body.fileIds }, userId: req.user!.id, status: 'active' },
-      data: { status: 'deleted', deletedAt: new Date() }
+      data: { status: 'deleted', deletedAt: new Date(), providerMissing: false }
     })
     for (const f of files) {
       await createAuditLog(req.user!.id, 'TRASH_FILE', 'file', f.id, { name: f.name })
@@ -192,7 +249,7 @@ fileRouter.post('/batch/restore', async (req: AuthRequest, res, next) => {
         // Folders can't be restored, so files from a deleted folder come back at the root.
         const folderDeleted = Boolean(file.folder?.deletedAt)
         if (folderDeleted && file.provider === 'google_drive') await moveGoogleFileToAppFolder(file.connectedAccount, file.providerFileId)
-        await prisma.file.update({ where: { id: file.id }, data: { status: 'active', deletedAt: null, ...(folderDeleted ? { folderId: null } : {}) } })
+        await prisma.file.update({ where: { id: file.id }, data: { status: 'active', deletedAt: null, providerMissing: false, ...(folderDeleted ? { folderId: null, localPlacement: true } : {}) } })
         restoredIds.push(file.id)
         await createAuditLog(req.user!.id, 'RESTORE_FILE', 'file', file.id, { name: file.name })
       } catch (error) {
@@ -324,7 +381,7 @@ fileRouter.patch('/:id', async (req: AuthRequest, res, next) => {
     const drive = file.provider === 's3' ? null : google.drive({ version: 'v3', auth: await getAuthedGoogleClient(file.connectedAccount) })
     if (body.folderId) await prisma.folder.findFirstOrThrow({ where: { id: body.folderId, userId: req.user!.id, deletedAt: null } })
     if (body.name && drive) await drive.files.update({ fileId: file.providerFileId, requestBody: { name: body.name } })
-    const updated = await prisma.file.update({ where: { id: file.id }, data: { ...(body.name ? { name: body.name } : {}), ...(body.folderId !== undefined ? { folderId: body.folderId } : {}) }, include: { connectedAccount: { select: { id: true, email: true, provider: true } }, folder: { select: { id: true, name: true } } } })
+    const updated = await prisma.file.update({ where: { id: file.id }, data: { ...(body.name ? { name: body.name } : {}), ...(body.folderId !== undefined ? { folderId: body.folderId, localPlacement: true } : {}) }, include: { connectedAccount: { select: { id: true, email: true, provider: true } }, folder: { select: { id: true, name: true } } } })
     await createAuditLog(req.user!.id, 'UPDATE_FILE', 'file', updated.id, { name: updated.name, updates: body })
     return res.json({ file: fileDto(updated) })
   } catch (error) {
@@ -467,7 +524,7 @@ fileRouter.delete('/:id', async (req: AuthRequest, res, next) => {
   try {
     const fileId = String(req.params.id)
     const file = await prisma.file.findFirstOrThrow({ where: { id: fileId, userId: req.user!.id, status: 'active' } })
-    await prisma.file.update({ where: { id: file.id }, data: { status: 'deleted', deletedAt: new Date() } })
+    await prisma.file.update({ where: { id: file.id }, data: { status: 'deleted', deletedAt: new Date(), providerMissing: false } })
     await createAuditLog(req.user!.id, 'TRASH_FILE', 'file', file.id, { name: file.name })
     return res.json({ status: 'ok' })
   } catch (error) {
@@ -478,30 +535,41 @@ fileRouter.delete('/:id', async (req: AuthRequest, res, next) => {
 fileRouter.post('/batch-download', async (req: AuthRequest, res, next) => {
   try {
     const body = batchFileSchema.parse(req.body)
+    const ids = new Set(body.fileIds)
     const files = await prisma.file.findMany({
-      where: { id: { in: body.fileIds }, userId: req.user!.id, status: 'active' },
+      where: { id: { in: [...ids] }, userId: req.user!.id, status: 'active' },
       include: { connectedAccount: true }
     })
-    if (files.length === 0) return res.status(404).json({ code: 'FILES_NOT_FOUND', message: 'No files found.' })
+    if (res.destroyed) return
+    if (files.length !== ids.size) {
+      return res.status(404).json({ code: 'FILES_NOT_FOUND', message: 'One or more files were not found.' })
+    }
 
     res.setHeader('Content-Type', 'application/zip')
     res.setHeader('Content-Disposition', 'attachment; filename="9drive-download.zip"')
 
     const archive = new ZipArchive({ zlib: { level: 9 } })
-    archive.on('error', (err: any) => {
-      throw err
-    })
-    archive.pipe(res)
+    const transfer = new AbortController()
+    const { signal } = transfer
+    const abort = () => transfer.abort()
+    let stream: Readable | undefined
+    archive.on('error', abort)
+    archive.on('warning', abort)
+    res.once('close', abort)
 
-    for (const file of files) {
-      try {
-        let stream: Readable
+    try {
+      archive.pipe(res)
+      for (const file of files) {
         let fileName = file.name
         if (file.provider === 's3') {
           const config = await getS3ConfigForAccount(file.connectedAccountId)
+          signal.throwIfAborted()
           const client = createS3Client(config)
-          const response = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: file.providerFileId }))
-          stream = response.Body as Readable
+          const response = await client.send(
+            new GetObjectCommand({ Bucket: config.bucket, Key: file.providerFileId }), { abortSignal: signal }
+          )
+          if (!(response.Body instanceof Readable)) throw new Error('S3 file body unavailable')
+          stream = response.Body
         } else {
           const auth = await getAuthedGoogleClient(file.connectedAccount)
           const headers = normalizeHeaders(await auth.getRequestHeaders())
@@ -512,17 +580,44 @@ fileRouter.post('/batch-download', async (req: AuthRequest, res, next) => {
           const url = exportTarget
             ? `https://www.googleapis.com/drive/v3/files/${file.providerFileId}/export?mimeType=${encodeURIComponent(exportTarget.mimeType)}`
             : `https://www.googleapis.com/drive/v3/files/${file.providerFileId}?alt=media`
-          const response = await fetch(url, { headers })
-          if (!response.ok || !response.body) continue
+          const response = await fetch(url, { headers, signal })
+          if (!response.ok || !response.body) {
+            void response.body?.cancel().catch(() => {})
+            throw new Error('Google Drive file body unavailable')
+          }
           stream = Readable.fromWeb(response.body as any)
         }
-        archive.append(stream, { name: fileName })
-      } catch (err) {
-        console.error(`Failed to add file ${file.name} to zip:`, err)
+        const source = stream
+        source.once('error', abort)
+        source.once('close', () => { if (!source.readableEnded) abort() })
+        if (source.destroyed && !source.readableEnded) abort()
+        signal.throwIfAborted()
+        // Consume one provider body at a time, so any later failure cannot leave
+        // queued streams open or finalize a ZIP missing the failed entry.
+        await Promise.all([
+          once(archive, 'entry', { signal }),
+          (async () => { archive.append(source, { name: fileName }) })()
+        ])
+        stream = undefined
       }
-    }
 
-    await archive.finalize()
+      await Promise.all([once(res, 'finish', { signal }), (async () => archive.finalize())()])
+    } catch {
+      archive.unpipe(res)
+      abort()
+      stream?.destroy()
+      archive.abort().destroy()
+      if (res.destroyed) return
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      res.removeHeader('Content-Disposition')
+      res.removeHeader('Content-Type')
+      return res.status(502).json({ code: 'ZIP_DOWNLOAD_FAILED', message: 'Could not download every requested file.' })
+    } finally {
+      res.off('close', abort)
+    }
   } catch (error) {
     return next(error)
   }

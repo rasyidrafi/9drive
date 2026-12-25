@@ -160,7 +160,7 @@ export async function commitGoogleSession(session: UploadSession, accountId: str
     }
     if (!claim.count) throw new HttpError(409, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
     const file = await tx.file.create({ data: {
-      ...source, ...await uploadPublication(tx), folderId: session.folderId, name: metadata.name || session.fileName,
+      ...source, ...await uploadPublication(tx), folderId: session.folderId, localPlacement: true, name: metadata.name || session.fileName,
       mimeType: metadata.mimeType || session.mimeType, sizeBytes: session.sizeBytes, checksum: metadata.md5Checksum ?? null,
     } })
     await enqueueInTransaction(tx, file, 50)

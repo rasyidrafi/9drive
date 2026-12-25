@@ -95,6 +95,35 @@ test('Google refreshes a chunk and automatically reconciles a lost response befo
   assert.equal(await chunks.at(-1).body.text(), 'tail')
 })
 
+test('a temporary refresh outage is retried without discarding the upload session', async t => {
+  const upload = setup()
+  const file = new File(['hello'], 'photo.HEIF')
+  const calls = []
+  let refreshes = 0
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const path = pathOf(url)
+    calls.push(path)
+    if (path.endsWith('/init')) return init('single')
+    if (path === '/auth/refresh') {
+      return ++refreshes === 1 ? rejected(503) : Response.json({ accessToken: 'renewed' })
+    }
+    const auth = options.headers.get('Authorization')
+    if (auth === 'Bearer initial') return rejected(401)
+    assert.equal(auth, 'Bearer renewed')
+    return path.includes('/status/') ? uploading(0) : complete()
+  })
+
+  await upload.uploadFiles([file], null)
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(storage.get('9drive.refreshToken'), 'refresh')
+  assert.deepEqual(calls, [
+    '/uploads/resumable/init', '/uploads/resumable/chunk/single', '/auth/refresh',
+    '/uploads/resumable/status/single', '/auth/refresh', '/uploads/resumable/status/single',
+    '/uploads/resumable/chunk/single',
+  ])
+})
+
 test('an ambiguous S3 PUT reconciled as completed is not sent twice', async t => {
   const upload = setup()
   const file = new File(['hello'], 'photo.HEIF')

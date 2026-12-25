@@ -19,7 +19,7 @@ const bundle = await build({
   build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
-const { apiFetch, setAuthSession, clearAuthSession, getAccessToken, getRefreshToken, setAccessToken } =
+const { apiFetch, apiBlob, setAuthSession, clearAuthSession, getAccessToken, getRefreshToken, getStoredUser, onSessionChange, setAccessToken } =
   await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
 
 const user = { id: 'user', name: 'Test User', email: 'user@example.test' }
@@ -81,6 +81,61 @@ for (const accessToken of ['renewed', 'expired']) {
   })
 }
 
+for (const status of [503, 429]) {
+  test(`concurrent callers receive refresh HTTP ${status} without losing the session and can retry later`, async (t) => {
+    const refresh = deferred()
+    const calls = []
+    const onChange = t.mock.fn()
+    t.after(onSessionChange(onChange))
+    t.mock.method(globalThis, 'fetch', (url, options) => {
+      const path = pathOf(url)
+      calls.push(path)
+      if (path === '/auth/refresh') {
+        return calls.filter((path) => path === '/auth/refresh').length === 1
+          ? refresh.promise : Response.json({ accessToken: 'renewed' })
+      }
+      return new Headers(options.headers).get('Authorization') === 'Bearer renewed'
+        ? Response.json({ path }) : unauthorized()
+    })
+
+    const expected = { status, code: 'TRY_LATER', message: 'Renewal unavailable', retryAfter: '2' }
+    const failures = Promise.all([
+      assert.rejects(apiFetch('/auth/me'), expected),
+      assert.rejects(apiBlob('/download'), expected),
+    ])
+    await nextTurn()
+    assert.deepEqual(calls, ['/auth/me', '/download', '/auth/refresh'])
+    refresh.resolve(Response.json({ code: expected.code, message: expected.message }, {
+      status, headers: { 'Retry-After': '2' },
+    }))
+    await failures
+    assert.equal(getAccessToken(), 'expired')
+    assert.equal(getRefreshToken(), 'refresh')
+    assert.deepEqual(getStoredUser(), user)
+    assert.equal(onChange.mock.callCount(), 0)
+
+    assert.deepEqual(await apiFetch('/auth/me'), { path: '/auth/me' })
+    assert.deepEqual(calls.slice(3), ['/auth/me', '/auth/refresh', '/auth/me'])
+    assert.equal(getAccessToken(), 'renewed')
+  })
+}
+
+test('network and invalid refresh responses leave the session intact', async (t) => {
+  const networkFailure = new TypeError('Connection lost')
+  let attempts = 0
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (pathOf(url) !== '/auth/refresh') return unauthorized()
+    if (++attempts === 1) throw networkFailure
+    return Response.json({ accessToken: null })
+  })
+
+  await assert.rejects(apiFetch('/auth/me'), (error) => error === networkFailure)
+  await assert.rejects(apiFetch('/auth/me'), { message: 'Invalid session refresh response' })
+  assert.equal(getAccessToken(), 'expired')
+  assert.equal(getRefreshToken(), 'refresh')
+  assert.deepEqual(getStoredUser(), user)
+})
+
 test('a rejected refresh clears only its own credentials and is not repeated by a late 401', async (t) => {
   const refresh = deferred()
   const late = deferred()
@@ -102,9 +157,23 @@ test('a rejected refresh clears only its own credentials and is not repeated by 
   await Promise.all([first, second])
   assert.equal(getAccessToken(), null)
   assert.equal(getRefreshToken(), null)
+  assert.equal(getStoredUser(), null)
   late.resolve(unauthorized('Late unauthorized'))
   await last
   assert.deepEqual(refreshCalls, ['refresh'])
+})
+
+test('a refresh rejection for a previous login does not clear the replacement session', async (t) => {
+  const refresh = deferred()
+  t.mock.method(globalThis, 'fetch', (url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
+  const request = assert.rejects(apiFetch('/old'), { status: 401 })
+  await nextTurn()
+  setAuthSession('new-access', 'new-refresh', replacementUser)
+  refresh.resolve(unauthorized('Refresh rejected'))
+  await request
+  assert.equal(getAccessToken(), 'new-access')
+  assert.equal(getRefreshToken(), 'new-refresh')
+  assert.deepEqual(getStoredUser(), replacementUser)
 })
 
 test('logout during a refresh does not restore credentials or retry the old request', async (t) => {

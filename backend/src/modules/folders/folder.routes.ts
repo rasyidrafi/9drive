@@ -276,7 +276,7 @@ folderRouter.delete('/:id', async (req: AuthRequest, res, next) => {
     // until the user deletes them permanently from Trash, so this can always be undone.
     const deletedAt = new Date()
     await prisma.$transaction([
-      prisma.file.updateMany({ where: { userId: req.user!.id, status: 'active', folderId: { in: [...folderIds] } }, data: { status: 'deleted', deletedAt } }),
+      prisma.file.updateMany({ where: { userId: req.user!.id, status: 'active', folderId: { in: [...folderIds] } }, data: { status: 'deleted', deletedAt, providerMissing: false } }),
       prisma.folder.updateMany({ where: { id: { in: [...folderIds] }, userId: req.user!.id }, data: { deletedAt } }),
     ])
 

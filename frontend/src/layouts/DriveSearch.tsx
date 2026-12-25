@@ -1,4 +1,4 @@
-import { driveLocation } from '@/lib/drive-listing'
+import { driveDateFieldValue, driveLocation } from '@/lib/drive-listing'
 import { useRef, useState, type FormEvent, type Ref } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { SearchField } from '@/components/ui/search-field'
@@ -42,7 +42,6 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
         const value = open ? data.get(key) : params.get(key)
         if (!value) continue
         if (open && key.endsWith('Size')) next.set(key, String(Math.round(Number(value) * megabyte)))
-        else if (open && key.endsWith('Date')) next.set(key, new Date(String(value)).toISOString())
         else next.set(key, String(value))
       }
     }
@@ -84,8 +83,8 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
           <div className="grid grid-cols-2 gap-3">
             <label>Min size (MB)<input type="number" min="0" step="any" name="minSize" defaultValue={params.has('minSize') ? Number(params.get('minSize')) / megabyte : ''} /></label>
             <label>Max size (MB)<input type="number" min="0" step="any" name="maxSize" defaultValue={params.has('maxSize') ? Number(params.get('maxSize')) / megabyte : ''} /></label>
-            <label>Start date<input type="date" name="startDate" defaultValue={params.get('startDate')?.split('T')[0]} /></label>
-            <label>End date<input type="date" name="endDate" defaultValue={params.get('endDate')?.split('T')[0]} /></label>
+            <label>Start date<input type="date" name="startDate" defaultValue={driveDateFieldValue(params.get('startDate'))} /></label>
+            <label>End date<input type="date" name="endDate" defaultValue={driveDateFieldValue(params.get('endDate'))} /></label>
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" size="sm" type="button" onClick={cancelFilters}>Cancel</Button>

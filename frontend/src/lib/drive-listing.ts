@@ -12,11 +12,31 @@ export function driveLocation(params: URLSearchParams, clear = false) {
   return { pathname: '/all-files', search: search.toString() }
 }
 
+export function driveDateFieldValue(raw: string | null) {
+  // Older links stored the selected calendar day as a UTC timestamp.
+  const day = raw?.split('T')[0] ?? ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return ''
+  const date = new Date(`${day}T00:00:00Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? day : ''
+}
+
+function driveDateBound(raw: string | null, endExclusive: boolean) {
+  const day = driveDateFieldValue(raw)
+  if (!day) return ''
+  // Advance the calendar day before interpreting it as local midnight, not by
+  // adding 24 hours to a local instant (days can be shorter or longer at DST).
+  const date = new Date(`${day}T00:00:00Z`)
+  if (endExclusive) date.setUTCDate(date.getUTCDate() + 1)
+  return new Date(`${date.toISOString().split('T')[0]}T00:00:00`).toISOString()
+}
+
 export function driveFilesPath(search: URLSearchParams) {
   const params = new URLSearchParams()
   for (const key of fileSearchKeys) {
     const raw = search.get(key)
-    const value = key === 'q' ? raw?.trim() : raw
+    const value = key === 'startDate' || key === 'endDate'
+      ? driveDateBound(raw, key === 'endDate')
+      : key === 'q' ? raw?.trim() : raw
     if (value) params.set(key, value)
   }
   return params.size ? `/files?${params}` : '/files'

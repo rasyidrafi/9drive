@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { CompressionObject } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { syncGoogleQuota } from '../google/google.service.js'
@@ -58,8 +59,38 @@ async function reconcile(row: CompressionObject) {
       await store.remove(context, objectId, row.etag)
     }
   }
-  await prisma.compressionObject.deleteMany({ where: { id: row.id, state: row.state } })
-  await (account.provider === 's3' ? syncS3Quota(accountId) : syncGoogleQuota(accountId))
+  const where = { id: row.id, state: row.state }
+  if (account.provider === 's3') {
+    // Retire the object journal and record the pending quota refresh atomically.
+    // A failed LIST can then be retried without replaying object reconciliation.
+    await prisma.$transaction(async tx => {
+      if (!(await tx.compressionObject.deleteMany({ where })).count) return
+      const revision = randomUUID()
+      await tx.compressionQuotaRefresh.upsert({ where: { accountId },
+        create: { accountId, revision, nextCheck: new Date() }, update: { revision } })
+    })
+  } else {
+    await prisma.compressionObject.deleteMany({ where })
+    await syncGoogleQuota(accountId)
+  }
+}
+
+async function refreshS3Quotas() {
+  const pending = await prisma.compressionQuotaRefresh.findMany({
+    where: { nextCheck: { lte: new Date() } }, take: 50, orderBy: { nextCheck: 'asc' },
+  })
+  for (const marker of pending) {
+    const nextCheck = new Date(Date.now() + 120_000)
+    const claimed = await prisma.compressionQuotaRefresh.updateMany({ where: marker, data: { nextCheck } })
+    if (!claimed.count) continue
+    try {
+      await syncS3Quota(marker.accountId)
+      // A reconciliation that commits during the scan dirties the account again.
+      await prisma.compressionQuotaRefresh.deleteMany({ where: { ...marker, nextCheck } })
+    } catch {
+      console.warn('[compression] S3 quota refresh deferred.')
+    }
+  }
 }
 
 export async function maintainCompression() {
@@ -82,6 +113,7 @@ export async function maintainCompression() {
       data: { nextCheck: new Date(Date.now() + 120_000) } })
     if (locked.count) await reconcile(row).catch(() => console.warn('[compression] Object reconciliation deferred.'))
   }
+  await refreshS3Quotas()
 }
 export function startCompression() {
   let busy = false

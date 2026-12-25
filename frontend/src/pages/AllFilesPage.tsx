@@ -9,7 +9,7 @@ import { UploadDropZone } from '@/components/drive/UploadDropZone'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { EmptySkeleton, Skeleton, useLayoutCount } from '@/components/ui/skeleton'
 import { useStarredFiles } from '@/lib/use-starred-files'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type DragEvent, type FormEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent, type MouseEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CheckCircle, Download, FolderInput, FolderPlus, LayoutGrid, List, Minimize2, Palette, RefreshCw, Scaling, Trash2, Upload, X } from 'lucide-react'
 import { ToolbarSelect } from '@/components/ui/toolbar-select'
@@ -33,6 +33,8 @@ import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
 import { createShareDialog } from '@/lib/share-dialog'
 import { useFilePreviewRoute } from '@/lib/use-file-preview-route'
 import { useDriveListing } from '@/lib/use-drive-listing'
+import { filePagePath, type FilePage } from '@/lib/file-pages'
+import { useFilePages } from '@/lib/use-file-pages'
 import type { FileItem, FolderItem } from '@/data/drive-data'
 import { useUploadActions } from '@/context/UploadContext'
 import { useDriveLayoutActions } from '@/layouts/DriveLayout'
@@ -91,8 +93,8 @@ function mapFolder(folder: BackendFolder): FolderItem {
 }
 
 async function fetchFiles(path: string, signal: AbortSignal) {
-  const data = await apiFetch<{ files: BackendFile[] }>(path, { signal })
-  return data.files.map(mapFile)
+  const data = await apiFetch<FilePage<BackendFile>>(path, { signal })
+  return { ...data, files: data.files.map(mapFile) }
 }
 
 async function fetchFolders(path: string, signal: AbortSignal) {
@@ -153,7 +155,12 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const activeFolderId = searchParams.get('folderId') || null
   const searchQuery = searchParams.get('q')?.trim() ?? ''
   const filesPath = useMemo(() => driveFilesPath(searchParams), [searchParams])
-  const { data: listing = emptyFiles, error: filesError, pending: filesPending, reload: loadFiles } = useDriveListing(filesPath, fetchFiles, 'Failed to load files')
+  const [fileOrder, setFileOrder] = useState('Newest first')
+  const pagePath = filePagePath(filesPath, fileOrder, starredOnly)
+  const { page, error: filesError, pending: filesPending, reload: loadFiles, sentinel, loadMore, loadingMore, moreError } =
+    useFilePages(starredOnly && !stars ? null : pagePath, browsing && filesPath === '/files', fetchFiles)
+  const listing = page?.files ?? emptyFiles
+  const total = page?.total ?? listing.length
   const files = useMemo(() => starredOnly ? listing.filter(file => file.id && stars?.has(file.id)) : listing, [listing, starredOnly, stars])
   const [moveTarget, setMoveTarget] = useState<FileActionTarget | null>(null)
   const { data: allFolders = emptyFolders, pending: foldersPending, error: foldersError, reload: loadFolders } = useDriveListing(browsing || moveTarget ? '/folders?all=1' : null, fetchFolders, 'Failed to load folders')
@@ -215,7 +222,8 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   })
   const { accounts: connectedAccounts } = useDriveLayoutActions()
   const [folderOrder, setFolderOrder] = useState('Name')
-  const [fileOrder, setFileOrder] = useState('Newest first')
+  const [selectionRequest] = useState(createLatestDriveRequest)
+  const [selecting, setSelecting] = useState(false)
   const [selectedTargetAccountId, setSelectedTargetAccountId] = useState('')
 
   function changeFolderSize(scale: FolderSizeScale) {
@@ -249,17 +257,20 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   }
 
   useLayoutEffect(() => {
+    setSelecting(false)
     setSelectedFileIds((selected) => selected.size ? new Set() : selected)
-  }, [filesPath])
+    return selectionRequest.cancel
+  }, [filesPath, starredOnly, selectionRequest])
 
   useLayoutEffect(() => {
+    if (!page || (page.nextCursor && !starredOnly)) return
     setSelectedFileIds((selected) => {
       if (!selected.size) return selected
-      const visible = new Set(files.map((file) => file.id))
+      const visible = page.nextCursor && stars ? stars : new Set(files.map((file) => file.id))
       if ([...selected].every((id) => visible.has(id))) return selected
       return new Set([...selected].filter((id) => visible.has(id)))
     })
-  }, [files])
+  }, [files, page, starredOnly, stars])
 
 
   function openDelete(target: FileActionTarget) {
@@ -400,6 +411,8 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
 
   function toggleFileSelection(file: FileItem) {
     if (!file.id) return
+    selectionRequest.cancel()
+    setSelecting(false)
     setSelectedFileIds((current) => {
       const next = new Set(current)
       if (next.has(file.id!)) next.delete(file.id!)
@@ -409,12 +422,20 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   }
 
   function toggleAllVisibleFiles() {
-    const visibleIds = files.map((file) => file.id).filter(Boolean) as string[]
-    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedFileIds.has(id))
-    setSelectedFileIds(allSelected ? new Set() : new Set(visibleIds))
+    if (allVisibleSelected) return clearSelection()
+    if (!page?.nextCursor) {
+      setSelectedFileIds(new Set(files.flatMap(file => file.id ? [file.id] : [])))
+      return
+    }
+    setSelecting(true)
+    void selectionRequest.run(signal => apiFetch<{ ids: string[] }>(`${pagePath}&idsOnly=1`, { signal }),
+      ({ ids }) => { setSelectedFileIds(new Set(ids)); setSelecting(false) },
+      () => { setMessage('Failed to select all files.'); setSelecting(false) })
   }
 
   function clearSelection() {
+    selectionRequest.cancel()
+    setSelecting(false)
     setSelectedFileIds(new Set())
   }
 
@@ -472,7 +493,10 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     selectPreview(file.id)
   }
 
-  const selectedPreview = previewId ? files.find(file => file.id === previewId) : undefined
+  const listedPreview = previewId ? files.find(file => file.id === previewId) : undefined
+  const linkedPreview = useDriveListing(previewId && !listedPreview && page?.nextCursor && (!starredOnly || stars?.has(previewId))
+    ? `${pagePath}&fileId=${encodeURIComponent(previewId)}` : null, fetchFiles, 'Failed to load preview')
+  const selectedPreview = listedPreview ?? linkedPreview.data?.files[0]
   const selectedKind = getPreviewKind(selectedPreview?.mimeType)
   const isMedia = selectedKind === 'image' || selectedKind === 'video'
   const previewFile = isMedia ? undefined : selectedPreview
@@ -694,20 +718,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     const visible = allFolders.filter((folder) => (folder.parentId ?? null) === activeFolderId)
     return folderOrder === 'Name' ? visible.sort((a, b) => a.name.localeCompare(b.name)) : visible
   }, [allFolders, activeFolderId, folderOrder, browsing])
-  const sortedFiles = useMemo(() => {
-    if (fileOrder === 'Name') return [...files].sort((a, b) => a.name.localeCompare(b.name))
-    if (fileOrder === 'Oldest first') return [...files].reverse()
-    return files
-  }, [files, fileOrder])
-  const folderCounts = useMemo(() => {
-    // Only the unfiltered root listing contains all files across folders.
-    if (filesPath !== '/files' || filesPending || filesError) return undefined
-    const counts = new Map<string, number>()
-    for (const { folderId } of files) {
-      if (folderId) counts.set(folderId, (counts.get(folderId) ?? 0) + 1)
-    }
-    return counts
-  }, [files, filesPath, filesPending, filesError])
+  const folderCounts = useMemo(() => page?.folderCounts ? new Map(Object.entries(page.folderCounts)) : undefined, [page?.folderCounts])
   const foldersById = useMemo(() => new Map(allFolders.map((folder) => [folder.id, folder])), [allFolders])
   const folderBreadcrumbs = useMemo(() => {
     if (!activeFolderId) return []
@@ -728,20 +739,31 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     const sources = new Set(files.filter(file => file.id && ids.has(file.id)).map(file => file.folderId ?? ''))
     return sources.size === 1 ? [...sources][0] : undefined
   }, [files, moveTarget])
-  const allVisibleSelected = files.length > 0 && files.every((file) => file.id && selectedFileIds.has(file.id))
-  const media = useMemo(() => sortedFiles.filter((file): file is FileItem & { id: string; thumbnailVersion: string } => {
+  const allVisibleSelected = total > 0 && selectedFileIds.size === total && files.every(file => file.id && selectedFileIds.has(file.id))
+  const linkedFile = linkedPreview.data?.files[0]
+  const media = useMemo(() => (linkedFile ? [linkedFile] : files).filter((file): file is FileItem & { id: string; thumbnailVersion: string } => {
     const kind = getPreviewKind(file.mimeType)
     return !!file.id && !!file.thumbnailVersion && (kind === 'image' || kind === 'video')
-  }), [sortedFiles])
+  }), [files, linkedFile])
   const mediaIndex = isMedia ? media.findIndex(file => file.id === previewId) : -1
+  const prefetchedFor = useRef<string | null>(null)
+  useEffect(() => {
+    // Do not walk an entire document-heavy library looking for another image.
+    if (!previewId) prefetchedFor.current = null
+    if (!previewId || prefetchedFor.current === previewId || linkedFile || moreError || loadingMore) return
+    if (mediaIndex >= 0 && mediaIndex >= media.length - 3 && page?.nextCursor) {
+      prefetchedFor.current = previewId
+      loadMore()
+    }
+  }, [previewId, linkedFile, moreError, loadingMore, mediaIndex, media.length, page, loadMore])
   const loadingFiles = filesPending || (starredOnly && !stars && starsLoading)
   useEffect(() => {
-    if (!previewId || loadingFiles || filesError || (starredOnly && !stars)) return
+    if (!previewId || loadingFiles || filesError || linkedPreview.pending || (starredOnly && !stars)) return
     if (!selectedPreview || (isMedia && mediaIndex < 0)) {
-      notify('This file is no longer available in this view.', true)
+      notify(linkedPreview.error || 'This file is no longer available in this view.', true)
       selectPreview(null)
     }
-  }, [previewId, loadingFiles, filesError, starredOnly, stars, selectedPreview, isMedia, mediaIndex, notify, selectPreview])
+  }, [previewId, loadingFiles, filesError, linkedPreview.pending, linkedPreview.error, starredOnly, stars, selectedPreview, isMedia, mediaIndex, notify, selectPreview])
   const folderSlots = useLayoutCount(browsing ? `folders:${activeFolderId ?? ''}` : null,
     foldersPending || foldersError ? undefined : folders.length, 2)
   const fileSlots = useLayoutCount(searching ? null : `${view}:${activeFolderId ?? ''}`,
@@ -751,7 +773,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const starStatus = starsLoading ? <Skeleton variant="inline" label="Loading stars…" /> : !stars ? 'Stars unavailable' : undefined
   const dialogAlert = dialogError ? <p role="alert" className="text-sm text-danger">{dialogError}</p> : null
   const fileCollection = {
-    files: sortedFiles, selectedFileIds, onToggleFile: toggleFileSelection,
+    files, selectedFileIds, onToggleFile: toggleFileSelection,
     onFileContextMenu: openContext, onOpen: openPreview,
   }
   const syncAction = browsing && connectedAccounts.some(account => account.provider === 'google_drive') && (
@@ -822,7 +844,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
         </section>
       )}
       {showFiles && <div className="folio-section" data-pending={loadingFiles}>
-        <h2>{searching && loadingFiles ? <Skeleton variant="inline" label="Loading result count…" /> : searching ? `${files.length} ${files.length === 1 ? 'file' : 'files'}` : browsing && filesPath === '/files' && fileOrder === 'Newest first' ? 'Recent files' : 'Files'}</h2>
+        <h2>{searching && loadingFiles ? <Skeleton variant="inline" label="Loading result count…" /> : searching ? `${total} ${total === 1 ? 'file' : 'files'}` : browsing && filesPath === '/files' && fileOrder === 'Newest first' ? 'Recent files' : 'Files'}</h2>
         <div className="folio-tools">
           {!showFolders && driveTools}
           <SortPicker label="Sort files" choices={['Newest first', 'Name', 'Oldest first']} value={fileOrder} onChange={setFileOrder} />
@@ -834,7 +856,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
       </div>}
       {(selectedFileIds.size > 0 || (fileViewMode === 'list' && showFiles)) && (
         <div className="folio-selection" data-pending={loadingFiles}>
-          <label><input type="checkbox" disabled={loadingFiles} checked={allVisibleSelected} onChange={toggleAllVisibleFiles} />Select all</label>
+          <label><input type="checkbox" disabled={loadingFiles || selecting} checked={allVisibleSelected} onChange={toggleAllVisibleFiles} />{selecting ? 'Selecting…' : 'Select all'}</label>
           {selectedFileIds.size > 0 && <>
             <span>{selectedFileIds.size} selected</span>
             <Button size="sm" variant="outline" disabled={loading} onClick={downloadBatchAsZip}><Download size={16} />ZIP</Button>
@@ -869,6 +891,10 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
       ) : (
         <FileTable key={gridRevision} {...fileCollection} onCopy={copyFileLink} />
       )}
+      {page?.nextCursor && <div ref={sentinel} className="my-4 flex flex-wrap items-center justify-center gap-2">
+        {moreError && <p role="alert" className="text-sm text-danger">{moreError}</p>}
+        <Button variant="outline" disabled={loadingMore} onClick={loadMore}>{loadingMore ? 'Loading…' : moreError ? 'Retry' : 'Load more files'}</Button>
+      </div>}
       </div>
       <EmptyAreaContextMenu x={emptyContextMenu.x} y={emptyContextMenu.y} open={emptyContextMenu.open} onClose={() => setEmptyContextMenu({ x: 0, y: 0, open: false })} onUpload={() => { if (!loading) setUploadOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onCreateFolder={() => { setFolderOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} />
       <FileContextMenu

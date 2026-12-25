@@ -164,12 +164,23 @@ model ConnectedAccount {
   folders               Folder[]
   uploadSessions        UploadSession[]
   s3StorageConfig       S3StorageConfig?
+  compressionQuotaRefresh CompressionQuotaRefresh?
 
   @@unique([userId, provider, providerAccountId])
   @@index([userId])
   @@index([userId, status, createdAt])
   @@index([status, updatedAt])
   @@map("connected_accounts")
+}
+
+model CompressionQuotaRefresh {
+  accountId String           @id @map("account_id") @db.Char(36)
+  revision  String           @db.Char(36)
+  nextCheck DateTime         @default(now()) @map("next_check")
+  account   ConnectedAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([nextCheck])
+  @@map("compression_quota_refreshes")
 }
 
 model S3StorageConfig {
@@ -222,6 +233,10 @@ model File {
   userId             String           @map("user_id") @db.Char(36)
   connectedAccountId String           @map("connected_account_id") @db.Char(36)
   folderId           String?          @map("folder_id") @db.Char(36)
+  // An explicit app placement can be root (folderId = null).
+  localPlacement     Boolean          @default(false) @map("local_placement")
+  // Only sync can mark a deletion as eligible for automatic rediscovery.
+  providerMissing    Boolean          @default(false) @map("provider_missing")
   provider           String           @db.VarChar(32)
   providerFileId     String           @map("provider_file_id") @db.VarChar(191)
   name               String           @db.VarChar(255)
@@ -250,6 +265,7 @@ model File {
   @@index([userId])
   @@index([userId, status, createdAt])
   @@index([userId, status, folderId, createdAt])
+  @@index([userId, status, name, id])
   @@index([userId, status, galleryAt, id])
   @@index([userId, status, id])
   @@index([userId, status, aiAutomationProcessedAt, uploadedAt, id], map: "files_ai_automation_pending_idx")
@@ -554,7 +570,7 @@ model AiJob {
   modelRevision  String    @map("model_revision") @db.VarChar(96)
   executionModelId       String? @map("execution_model_id") @db.VarChar(96)
   executionModelRevision String? @map("execution_model_revision") @db.VarChar(96)
-  taxonomyVersion        Int     @map("taxonomy_version")
+  taxonomyVersion        Int     @default(1) @map("taxonomy_version")
   status         String    @default("queued") @db.VarChar(16)
   automatic      Boolean   @default(false)
   automaticRevoked Boolean @default(false) @map("automatic_revoked")

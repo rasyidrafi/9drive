@@ -1,6 +1,6 @@
 import { sourceVersion } from '../media/version.js'
 import { google } from 'googleapis'
-import type { ConnectedAccount, ProviderConfig } from '@prisma/client'
+import { Prisma, type ConnectedAccount, type ProviderConfig } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { decryptText, encryptText } from '../../utils/crypto.js'
 import { enqueueInTransaction } from '../media/queue.js'
@@ -215,7 +215,9 @@ export async function moveGoogleFileToAppFolder(account: ConnectedAccount, fileI
   const drive = google.drive({ version: 'v3', auth })
   const appFolderId = await ensureGoogleAppFolder(account)
   const metadata = await drive.files.get({ fileId, fields: 'parents' })
-  await drive.files.update({ fileId, addParents: appFolderId, removeParents: metadata.data.parents?.join(','), fields: 'id' })
+  const parents = metadata.data.parents ?? []
+  if (parents.length === 1 && parents[0] === appFolderId) return
+  await drive.files.update({ fileId, addParents: parents.includes(appFolderId) ? undefined : appFolderId, removeParents: parents.filter(id => id !== appFolderId).join(',') || undefined, fields: 'id' })
 }
 
 export type GoogleAppFolderSyncResult = {
@@ -304,38 +306,54 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
       continue
     }
 
+    // Only a deletion recorded by sync can be cleared by rediscovery. Local
+    // trash (including legacy deletions) requires an explicit restore.
+    const rediscovered = existing.status === 'deleted' && existing.providerMissing
+    if (existing.status !== 'active' && !rediscovered) continue
+
     // Populate a previously unknown checksum without discarding capture dates.
     // Once known, a changed checksum detects same-size content replacements.
     const mediaChanged = existing.mimeType !== driveFile.mimeType || existing.sizeBytes !== driveFile.sizeBytes ||
       (existing.checksum !== null && driveFile.checksum !== null && existing.checksum !== driveFile.checksum)
-    const needsUpdate = existing.name !== driveFile.name || mediaChanged || existing.checksum !== driveFile.checksum || existing.status !== 'active' || existing.deletedAt !== null || existing.folderId !== dbFolderId
+    const placementChanged = !existing.localPlacement && existing.folderId !== dbFolderId
+    const needsUpdate = existing.name !== driveFile.name || mediaChanged || existing.checksum !== driveFile.checksum || rediscovered || placementChanged
     if (needsUpdate) {
-      await prisma.$transaction(async tx => {
+      const changed = await prisma.$transaction(async tx => {
         const file = await tx.file.update({
-          where: { id: existing.id, providerFileId: existing.providerFileId, userId },
+          where: { id: existing.id, providerFileId: existing.providerFileId, userId, status: existing.status, providerMissing: existing.providerMissing, updatedAt: existing.updatedAt, ...(placementChanged ? { localPlacement: false } : {}) },
           data: {
             name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, checksum: driveFile.checksum,
-            status: 'active', deletedAt: null, folderId: dbFolderId,
+            ...(rediscovered ? { status: 'active', deletedAt: null, providerMissing: false } : {}),
+            ...(placementChanged ? { folderId: dbFolderId } : {}),
             ...(mediaChanged ? { mediaIndexedAt: null, capturedAt: null, galleryAt: existing.createdAt } : {}),
           },
+        }).catch(error => {
+          // An intervening trash, move, restore or replacement wins this scan.
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null
+          throw error
         })
+        if (!file) return null
         // The file lock fences any publisher still working on the replaced bytes.
         // Drop stale jobs atomically. Reconciliation reclaims unreferenced outputs.
-        if (sourceVersion(existing) !== sourceVersion(file)) {
-          contentChanged = true
+        const sourceChanged = sourceVersion(existing) !== sourceVersion(file)
+        if (sourceChanged) {
           await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId, sourceVersion: { not: sourceVersion(file) } } })
           await enqueueInTransaction(tx, file, 50)
-        } else if (existing.status !== 'active') {
+        } else if (rediscovered) {
           await enqueueInTransaction(tx, file, 50)
         }
+        return sourceChanged
       })
-      updated += 1
+      if (changed !== null) {
+        updated += 1
+        contentChanged ||= changed
+      }
     }
   }
 
-  const missingActiveIds = existingFiles.filter((file) => file.status === 'active' && !protectedIds.has(file.providerFileId) && !driveFileIds.has(file.providerFileId)).map(({ id, providerFileId }) => ({ id, providerFileId }))
+  const missingActiveIds = existingFiles.filter((file) => file.status === 'active' && !protectedIds.has(file.providerFileId) && !driveFileIds.has(file.providerFileId)).map(({ id, providerFileId, updatedAt }) => ({ id, providerFileId, updatedAt }))
   if (missingActiveIds.length > 0) {
-    const result = await prisma.file.updateMany({ where: { OR: missingActiveIds, userId }, data: { status: 'deleted', deletedAt: new Date() } })
+    const result = await prisma.file.updateMany({ where: { OR: missingActiveIds, userId, status: 'active' }, data: { status: 'deleted', deletedAt: new Date(), providerMissing: true } })
     deleted = result.count
   }
 
