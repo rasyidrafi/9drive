@@ -14,8 +14,6 @@ before(async () => {
   globalThis.document = dom.window.document
   globalThis.HTMLElement = dom.window.HTMLElement
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; this.openedModally = true }
-  window.HTMLDialogElement.prototype.close = function () { this.open = false }
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   vite = await createServer({
@@ -45,7 +43,7 @@ async function rerender(overrides) {
   props = { ...props, ...overrides }
   await act(async () => root.render(createElement('section', { id: 'fullscreen-parent' }, createElement(ThumbnailEditor, props))))
 }
-const dialog = () => container.querySelector('dialog')
+const editor = () => container.querySelector('.thumbnail-editor')
 const art = () => container.querySelector('.thumbnail-editor-art')
 const image = () => art().querySelector('img')
 const frame = () => art().querySelector('.thumbnail-editor-frame')
@@ -82,11 +80,11 @@ async function pointer(type, x, y, pointerId = 1, extra = {}) {
   return event
 }
 
-test('opens a labeled native modal inside its parent, using the supplied blob and frame time', async () => {
+test('renders inline in the viewer with a labeled details panel, using the supplied blob and frame time', async () => {
   await render({ src: 'blob:video-frame', timestampMs: 3_661_234 })
-  assert.equal(dialog().parentElement.id, 'fullscreen-parent')
-  assert.equal(dialog().openedModally, true)
-  assert.equal(dialog().getAttribute('aria-labelledby'), container.querySelector('h2').id)
+  assert.equal(container.querySelector('dialog'), null)
+  assert.equal(editor().parentElement.id, 'fullscreen-parent')
+  assert.equal(editor().querySelector('aside.media-details').getAttribute('aria-labelledby'), container.querySelector('h2').id)
   assert.match(container.textContent, /New video frame at 1:01:01\.234/)
   assert.equal(image().getAttribute('src'), 'blob:video-frame')
   assert.equal(button('Save position').disabled, true)
@@ -197,7 +195,7 @@ test('supports horizontal pointer drags for landscape images and resets both axe
   assert.deepEqual(position(), [0.5, 0.5])
   await act(async () => button('Save position').click())
   assert.deepEqual(saved, [0.5, 0.5])
-  assert.equal(dialog().open, true) // The parent closes after a successful save.
+  assert.ok(editor()) // The parent closes after a successful save.
 })
 
 test('handles touch dragging and stops updates after pointer cancellation', async () => {
@@ -224,7 +222,7 @@ test('handles failed and pending saves inline, prevents duplicates and allows re
   assert.equal(calls, 1)
   assert.equal(button('Saving…').disabled, true)
   assert.equal(button('Cancel').disabled, true)
-  await act(async () => dialog().dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  await act(async () => editor().querySelector('[aria-label="Close thumbnail editor"]').click())
   assert.equal(cancels, 0)
   await act(async () => rejectSave(new Error('Save failed, please retry.')))
   assert.match(container.querySelector('[role=alert]').textContent, /Save failed, please retry/)
@@ -236,7 +234,7 @@ test('handles failed and pending saves inline, prevents duplicates and allows re
   assert.match(container.querySelector('[role=alert]').textContent, /Could not save position/)
   await act(async () => button('Cancel').click())
   assert.equal(cancels, 1)
-  await act(async () => dialog().dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  await act(async () => editor().querySelector('[aria-label="Close thumbnail editor"]').click())
   assert.equal(cancels, 2)
 })
 

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { onSessionChange } from '@/lib/auth'
 import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
 import { thumbnailPath } from '@/lib/thumbnail-policy'
@@ -13,6 +13,8 @@ export type ThumbnailRequest = {
 
 type Props = ThumbnailRequest & {
   fileId: string
+  imageSrc?: string
+  onSaving: (saving: boolean) => void
   close: () => void
   report: (message: string, error?: boolean) => void
 }
@@ -20,16 +22,9 @@ type Props = ThumbnailRequest & {
 function Message({ title, children, cancel, confirm }: {
   title: string; children: ReactNode; cancel: () => void; confirm?: { text: string; run: () => Promise<void> }
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  useLayoutEffect(() => {
-    const modal = dialog.current!
-    modal.showModal()
-    return () => modal.close()
-  }, [])
-  return <dialog ref={dialog} aria-label={title} className="m-auto w-[min(360px,92vw)] rounded-2xl border border-line bg-surface p-5 text-left text-sm text-ink backdrop:bg-black/60"
-    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) cancel() }}>
+  return <aside aria-label={title} className="media-details thumbnail-message bg-surface text-ink text-sm">
     <h3 className="font-semibold">{title}</h3>
     <p className="mt-2 text-dim">{children}</p>
     {failed && <p role="alert" className="mt-2 text-danger">Could not save the thumbnail. Try again.</p>}
@@ -41,12 +36,15 @@ function Message({ title, children, cancel, confirm }: {
           try { await confirm.run() } catch { setFailed(true); setBusy(false) }
         }}>{busy ? 'Saving…' : confirm.text}</button>}
     </div>
-  </dialog>
+  </aside>
 }
 
-export function ThumbnailWorkflow({ fileId, action, frame, close, report }: Props) {
+export function ThumbnailWorkflow({ fileId, action, frame, close, report, imageSrc, onSaving }: Props) {
   const [current, setCurrent] = useState<ThumbnailSettings>()
-  const [src, setSrc] = useState(frame?.src)
+  // Pin the source while dragging: a later progressive image decode must not reset the frame.
+  const [thumbnail, setThumbnail] = useState(imageSrc)
+  const src = action === 'position' ? thumbnail : frame?.src
+  const [needsThumbnail] = useState(action === 'position' && !imageSrc)
   const [error, setError] = useState('')
   const controller = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -63,25 +61,28 @@ export function ThumbnailWorkflow({ fileId, action, frame, close, report }: Prop
         setError('Your new frame is still being prepared. Reposition it after processing finishes.')
         return
       }
-      if (action === 'position') {
+      if (needsThumbnail) {
         // Edit the actual generated thumbnail, not the poster or a different video frame.
         lease = acquireThumbnail(thumbnailPath({ id: fileId, thumbnailVersion: settings.thumbnailVersion }), 'visible')
         const image = await lease.ready
         if (signal.aborted) return
-        setSrc(image)
+        setThumbnail(image)
         void lease.invalidated.then(() => { if (!signal.aborted) close() })
       }
       setCurrent(settings)
     }
     void load().catch(() => { if (!signal.aborted) setError('Could not load the thumbnail. Please try again.') })
     return () => { request.abort(); unsubscribe(); lease?.release() }
-  }, [fileId, action, close, report])
+  }, [fileId, action, close, report, needsThumbnail])
 
   async function save(x: number, y: number) {
     if (!current || !controller.current) return
     const signal = controller.current.signal
-    await saveThumbnailSettings(fileId, current, { x, y, timestampMs: action === 'restore' ? null : frame?.timestampMs }, signal, report)
-    if (!signal.aborted) close()
+    onSaving(true)
+    try {
+      await saveThumbnailSettings(fileId, current, { x, y, timestampMs: action === 'restore' ? null : frame?.timestampMs }, signal, report)
+      if (!signal.aborted) close()
+    } finally { if (!signal.aborted) onSaving(false) }
   }
   if (error || !current) return <Message title="Thumbnail" cancel={close}>{error || 'Loading thumbnail…'}</Message>
   if (action === 'restore') return <Message title="Restore automatic thumbnail?" cancel={close}

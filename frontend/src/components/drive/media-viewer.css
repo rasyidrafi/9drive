@@ -93,9 +93,9 @@
   .media-viewer[data-details=true] .media-next { right: calc(var(--details-width) + 10px + env(safe-area-inset-right)); }
 }
 @media (max-width: 679px) {
-  .media-viewer[data-details=true]:has(.media-stage svg) .media-details { align-self: end; max-height: 35%; }
-  .media-viewer[data-details=true]:has(.media-stage svg) { grid-template-rows: 54px minmax(0, 1fr) 35%; }
-  .media-viewer[data-details=true]:has(.media-stage svg) .media-rail { visibility: hidden; }
+  .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) .media-details { align-self: end; max-height: 35%; }
+  .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) { grid-template-rows: 54px minmax(0, 1fr) 35%; }
+  .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) .media-rail { visibility: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .media-viewer .media-details { animation: none; }

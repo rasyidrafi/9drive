@@ -117,12 +117,17 @@ test('private images paint thumbnail then medium, and request the original only 
   await load(container.querySelector('img[src="blob:medium-a"]'))
   assert.equal(container.querySelector('img[src="blob:medium-a"]').dataset.visible, 'true')
   assert.equal(harness.requests.length, 0)
+  assert.equal(container.querySelector('.media-info').textContent, 'Show original')
   await click('Zoom in')
   assert.equal(harness.requests.length, 1)
   await act(async () => harness.requests[0].resolve({ url: '/preview/original-a', version: 'source-v1' }))
   await load(container.querySelector('img[src="/preview/original-a"]'))
   assert.equal(container.querySelector('img[src="/preview/original-a"]').dataset.visible, 'true')
   assert.match(container.querySelector('img[src="/preview/original-a"]').style.transform, /scale\(1\.5\)/)
+  assert.equal(container.querySelector('.media-info').textContent.trim(), '150%')
+  await click('Zoom out')
+  assert.equal(container.querySelector('.media-info'), null, 'no empty badge at 100% with original loaded')
+  assert.equal(container.querySelector('img[src="/preview/original-a"]').dataset.visible, 'true')
 })
 
 test('a decoded warm thumbnail is visible immediately while the medium request is pending', async () => {

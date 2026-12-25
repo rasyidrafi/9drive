@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Scan, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Crop, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { apiBlob } from '@/lib/api'
 import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
 import { thumbnailPath, thumbnailReuse } from '@/lib/thumbnail-policy'
@@ -63,10 +63,21 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const mediaKey = `${file.id}:${file.thumbnailVersion}`
   const [editing, setEditing] = useState<ThumbnailRequest & { key: string }>()
   useEffect(() => { setEditing(undefined) }, [mediaKey])
-  const closeEditor = useCallback(() => setEditing(undefined), [])
+  const editingNow = editing?.key === mediaKey
+  const cropButton = useRef<HTMLButtonElement>(null)
+  const [savingThumbnail, setSavingThumbnail] = useState(false)
+  const closeEditor = useCallback(() => {
+    setEditing(undefined)
+    setSavingThumbnail(false)
+    cropButton.current?.focus({ preventScroll: true })
+  }, [])
   const editThumbnail = useCallback((action: ThumbnailRequest['action'], frame?: ThumbnailRequest['frame']) => {
     const player = dialog.current?.querySelector('video')
     if (player && !player.paused) player.pause()
+    // Video.js fullscreen excludes the viewer sidebar. Return to the viewer first.
+    if (document.fullscreenElement && dialog.current?.contains(document.fullscreenElement)) {
+      void document.exitFullscreen().catch(() => {})
+    }
     setEditing({ action, frame, key: mediaKey })
   }, [mediaKey])
   const notifyRef = useRef(notify)
@@ -125,7 +136,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
     const observer = new ResizeObserver(center)
     observer.observe(rail)
     return () => observer.disconnect()
-  }, [file.id, count, index])
+  }, [file.id, count, index, editingNow])
   useEffect(() => { if (last && autoLoad) loadMore?.() }, [last, autoLoad, loadMore])
   useLayoutEffect(() => {
     if (index === previousIndex.current) return
@@ -189,11 +200,11 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   }
 
   return (
-    <dialog ref={dialog} aria-labelledby={title} className="media-viewer" data-details={details}
-      onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); if (details) closeDetails(); else close() }}
+    <dialog ref={dialog} aria-labelledby={title} className="media-viewer" data-details={details || editingNow} data-editing={editingNow}
+      onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); if (editingNow) { if (!savingThumbnail) closeEditor() } else if (details) closeDetails(); else close() }}
       onKeyDown={event => {
         event.stopPropagation()
-        if (editing?.key === mediaKey) return
+        if (editingNow) return
         if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], [data-media-player]')) return
         if (event.altKey || event.metaKey || event.ctrlKey) return
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -212,28 +223,32 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-pressed={starred} aria-label={starred ? 'Remove star' : 'Add star'} disabled={saving || starred === undefined} onClick={favorite}>
             <Star size={18} fill={starred ? 'currentColor' : 'none'} />
           </button>
-          {!video && <>
+          {!video && !editingNow && <>
             <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => resize(zoom - .5)}><ZoomOut size={18} /></button>
             <button type="button" aria-label="Zoom in" disabled={zoom >= 4} onClick={() => resize(zoom + .5)}><ZoomIn size={18} /></button>
           </>}
-          <button type="button" aria-label="Reposition thumbnail" title="Reposition thumbnail" onClick={() => editThumbnail('position')}>
-            <Scan size={18} />
+          <button type="button" ref={cropButton} aria-label="Reposition thumbnail" title="Reposition thumbnail"
+            aria-expanded={editingNow} disabled={savingThumbnail} onClick={() => editingNow ? closeEditor() : editThumbnail('position')}>
+            <Crop size={18} />
           </button>
-          <button type="button" ref={info} aria-label="File details" title="File details" aria-expanded={details} aria-controls={panelId} onClick={() => setDetails(!details)}><Info size={18} /></button>
+          <button type="button" ref={info} disabled={savingThumbnail} aria-label="File details" title="File details" aria-expanded={details && !editingNow} aria-controls={panelId} onClick={() => {
+            if (editingNow) { closeEditor(); setDetails(true) } else setDetails(!details)
+          }}><Info size={18} /></button>
           <button type="button" aria-label="Download" disabled={downloading} onClick={download}><Download size={18} /></button>
           {document.fullscreenEnabled && <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>
             {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
           </button>}
-          <button type="button" aria-label="Close preview" onClick={close}><X size={20} /></button>
+          <button type="button" aria-label="Close preview" disabled={savingThumbnail} onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage onThumbnailAction={editThumbnail} boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
+      <MediaStage edit={editingNow ? editing : undefined} closeEditor={closeEditor} report={report} onSaving={setSavingThumbnail}
+        onThumbnailAction={editThumbnail} boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize}
         step={delta => choose(index + delta)} canPrevious={index > 0} canNext={!last || !!hasMore} />
-      {multiple && <>
+      {multiple && !editingNow && <>
         <button type="button" className="media-prev" aria-label="Previous item" disabled={!index} onClick={() => choose(index - 1)}><ChevronLeft /></button>
         <button type="button" className="media-next" aria-label="Next item" disabled={last && !hasMore} onClick={() => choose(index + 1)}><ChevronRight /></button>
       </>}
-      <div className="media-rail">
+      <div className="media-rail" hidden={editingNow}>
         {multiple && <div className="media-strip" ref={strip} role="group" aria-label="Media thumbnails">
           {filmstripIndices(index, count).map(position => {
             const thumb = fileAt(position)
@@ -245,21 +260,23 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
         </div>}
         <span>{index + 1} / {count}{hasMore ? '+' : ''}</span>
       </div>
-      {details && <aside ref={panel} id={panelId} className="media-details bg-surface text-ink" aria-label="File details">
+      {details && !editingNow && <aside ref={panel} id={panelId} className="media-details bg-surface text-ink" aria-label="File details">
         <div className="flex items-center justify-between py-3">
           <h3 className="font-semibold text-base">File details</h3>
           <button type="button" aria-label="Close details" className="rounded-md p-2 hover:bg-inset" onClick={closeDetails}><X size={17}/></button>
         </div>
         <FileDetails file={file} onBoxes={onBoxes} />
       </aside>}
-      {editing?.key === mediaKey && <ThumbnailWorkflow fileId={file.id} action={editing.action} frame={editing.frame}
-        close={closeEditor} report={report} />}
       {toast}
     </dialog>
   )
 }
 
-function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onThumbnailAction }: {
+function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onThumbnailAction, edit, closeEditor, report, onSaving }: {
+  edit?: ThumbnailRequest
+  closeEditor: () => void
+  report: (message: string, error?: boolean) => void
+  onSaving: (saving: boolean) => void
   onThumbnailAction: (action: ThumbnailRequest['action'], frame?: ThumbnailRequest['frame']) => void
   boxes: DetailBox[]
   file: Media; zoom: number; resize: (zoom: number) => void; step: (delta: number) => void
@@ -465,7 +482,7 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onT
   try { accountId = getStoredUser()?.id } catch { /* unavailable outside a private session */ }
   return <>
     {!video && <canvas ref={ambient} width={72} height={48} className="media-ambient" aria-hidden="true" />}
-    <div ref={stage} className="media-stage" data-ready={!!rank || (video && !!access && !!initialVideo)} data-zoomed={zoom > 1}>
+    <div ref={stage} inert={!!edit} className="media-stage" data-ready={!!rank || (video && !!access && !!initialVideo)} data-zoomed={zoom > 1}>
       {invalidated ? <p role="alert">This preview is no longer available. Close and reopen it to try again.</p> : <>
         {!rank && !(video && access && initialVideo) && !accessFailed && <div className="media-placeholder" role="status"><span className="sr-only">Loading preview…</span></div>}
         {video ? <>
@@ -480,14 +497,17 @@ function MediaStage({ file, zoom, resize, step, boxes, canNext, canPrevious, onT
           {layer(preview, 2, previewReady)}
           {layer(access?.url ?? '', 3, originalReady)}
           {rank > 0 && boxes.length > 0 && <DetectionOverlay key={rank} image={image} boxes={boxes} zoom={zoom} pan={pan} />}
-          {rank > 0 && <div className="media-info">
+          {rank > 0 && (zoom > 1 || !needOriginal) && <div className="media-info">
             {zoom > 1 && <span>{Math.round(zoom * 100)}% </span>}
-            {!wantOriginal && !mediumFailed && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
+            {!needOriginal && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
           </div>}
         </>}
         {(accessFailed || originalFailed) && <div className="media-error" role="alert">Unable to {video ? 'open video' : 'load original preview'}. <button type="button" onClick={retry}>Retry</button></div>}
       </>}
     </div>
+    {edit && <ThumbnailWorkflow fileId={file.id} action={edit.action} frame={edit.frame}
+      imageSrc={video ? undefined : originalReady ? access?.url : previewReady ? preview : undefined}
+      close={closeEditor} report={report} onSaving={onSaving} />}
   </>
 }
 

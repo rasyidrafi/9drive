@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
-import { Check, Monitor, MoveHorizontal, MoveVertical, RotateCcw, Smartphone } from 'lucide-react'
+import { Check, Monitor, MoveHorizontal, MoveVertical, RotateCcw, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import './thumbnail-editor.css'
 
@@ -34,9 +34,8 @@ function formatFrameTime(timestampMs: number) {
   return `${hours ? `${hours}:${String(minutes).padStart(2, '0')}` : minutes}:${String(seconds).padStart(2, '0')}.${String(fraction).padStart(3, '0')}`
 }
 
-/** A native, nested modal so it also appears above a fullscreen media viewer. */
+/** The workspace and preview panel share the viewer grid. */
 export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel, onSave }: ThumbnailEditorProps) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const art = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
   const savingRef = useRef(false)
@@ -53,13 +52,8 @@ export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel
   const [saveError, setSaveError] = useState('')
 
   useLayoutEffect(() => {
-    const element = dialog.current!
     mounted.current = true
-    element.showModal()
-    return () => {
-      mounted.current = false
-      element.close()
-    }
+    return () => { mounted.current = false }
   }, [])
 
   // A new source/frame starts a new edit; ordinary parent rerenders do not
@@ -162,104 +156,99 @@ export function ThumbnailEditor({ src, initialX, initialY, timestampMs, onCancel
 
   const artStyle = {
     aspectRatio: size ? `${size.width} / ${size.height}` : '1.62 / 1',
-    '--thumbnail-editor-height-width': size ? `${imageRatio * 55}dvh` : '240px',
+    '--thumbnail-editor-height-width': `${imageRatio * 100}cqh`,
   } as CSSProperties
 
   return (
-    <dialog
-      ref={dialog}
-      className="thumbnail-editor"
-      aria-labelledby={titleId}
-      onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!savingRef.current) onCancel() }}
-      onKeyDown={event => event.stopPropagation()}
-    >
-      <div className="thumbnail-editor-stage">
-        <div className="thumbnail-editor-workspace">
-          <div
-            ref={art}
-            className="thumbnail-editor-art"
-            style={artStyle}
-            role={adjustable ? 'slider' : 'group'}
-            aria-label={adjustable ? `${canMoveX ? 'Horizontal' : 'Vertical'} thumbnail crop position` : 'Thumbnail crop frame'}
-            aria-describedby={`${instructionsId} ${positionId}`}
-            aria-disabled={!size || !adjustable || saving}
-            aria-orientation={adjustable ? (canMoveX ? 'horizontal' : 'vertical') : undefined}
-            aria-valuemin={adjustable ? 0 : undefined}
-            aria-valuemax={adjustable ? 100 : undefined}
-            aria-valuenow={adjustable ? Math.round((canMoveX ? position.x : 1 - position.y) * 1000) / 10 : undefined}
-            aria-valuetext={adjustable ? `${Math.round((canMoveX ? position.x : position.y) * 100)}% from the ${canMoveX ? 'left' : 'top'}` : undefined}
-            tabIndex={size && adjustable && !saving ? 0 : -1}
-            onKeyDown={moveWithKeyboard}
-            onPointerDown={startDrag}
-            onPointerMove={event => { if (drag.current?.pointerId === event.pointerId) movePointer(event, drag.current) }}
-            onPointerUp={event => {
-              if (drag.current?.pointerId !== event.pointerId) return
-              movePointer(event, drag.current)
-              drag.current = null
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    <div className="thumbnail-editor" role="group" aria-labelledby={titleId} onKeyDown={event => event.stopPropagation()}>
+      <div className="thumbnail-editor-workspace">
+        <div
+          ref={art}
+          className="thumbnail-editor-art"
+          style={artStyle}
+          role={adjustable ? 'slider' : 'group'}
+          aria-label={adjustable ? `${canMoveX ? 'Horizontal' : 'Vertical'} thumbnail crop position` : 'Thumbnail crop frame'}
+          aria-describedby={`${instructionsId} ${positionId}`}
+          aria-disabled={!size || !adjustable || saving}
+          aria-orientation={adjustable ? (canMoveX ? 'horizontal' : 'vertical') : undefined}
+          aria-valuemin={adjustable ? 0 : undefined}
+          aria-valuemax={adjustable ? 100 : undefined}
+          aria-valuenow={adjustable ? Math.round((canMoveX ? position.x : 1 - position.y) * 1000) / 10 : undefined}
+          aria-valuetext={adjustable ? `${Math.round((canMoveX ? position.x : position.y) * 100)}% from the ${canMoveX ? 'left' : 'top'}` : undefined}
+          tabIndex={size && adjustable && !saving ? 0 : -1}
+          onKeyDown={moveWithKeyboard}
+          onPointerDown={startDrag}
+          onPointerMove={event => { if (drag.current?.pointerId === event.pointerId) movePointer(event, drag.current) }}
+          onPointerUp={event => {
+            if (drag.current?.pointerId !== event.pointerId) return
+            movePointer(event, drag.current)
+            drag.current = null
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+          }}
+          onPointerCancel={event => { if (drag.current?.pointerId === event.pointerId) drag.current = null }}
+          onLostPointerCapture={event => { if (drag.current?.pointerId === event.pointerId) drag.current = null }}
+        >
+          <img
+            key={src}
+            src={src}
+            alt=""
+            draggable={false}
+            onLoad={event => {
+              const { naturalWidth: width, naturalHeight: height } = event.currentTarget
+              if (width && height) { setImage({ src, width, height }); setImageFailed(false) }
+              else { setImage(null); setImageFailed(true) }
             }}
-            onPointerCancel={event => { if (drag.current?.pointerId === event.pointerId) drag.current = null }}
-            onLostPointerCapture={event => { if (drag.current?.pointerId === event.pointerId) drag.current = null }}
-          >
-            <img
-              key={src}
-              src={src}
-              alt=""
-              draggable={false}
-              onLoad={event => {
-                const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-                if (width && height) { setImage({ src, width, height }); setImageFailed(false) }
-                else { setImage(null); setImageFailed(true) }
-              }}
-              onError={() => { setImage(null); setImageFailed(true) }}
-            />
-            {size && !imageFailed && <div className="thumbnail-editor-frame" aria-hidden="true" style={{
-              left: `${left * 100}%`, top: `${top * 100}%`, width: `${frameWidth * 100}%`, height: `${frameHeight * 100}%`,
-            }}>
-              {canMoveX ? <MoveHorizontal size={26} /> : canMoveY ? <MoveVertical size={26} /> : null}
-            </div>}
-          </div>
-          {!size && !imageFailed && <p className="thumbnail-editor-loading" role="status">Loading image…</p>}
-          {imageFailed && <p className="thumbnail-editor-loading" role="alert">Could not load the image. Cancel and try again.</p>}
+            onError={() => { setImage(null); setImageFailed(true) }}
+          />
+          {size && !imageFailed && <div className="thumbnail-editor-frame" aria-hidden="true" style={{
+            left: `${left * 100}%`, top: `${top * 100}%`, width: `${frameWidth * 100}%`, height: `${frameHeight * 100}%`,
+          }}>
+            {canMoveX ? <MoveHorizontal size={26} /> : canMoveY ? <MoveVertical size={26} /> : null}
+          </div>}
         </div>
-        <aside className="thumbnail-editor-aside">
-          <h2 id={titleId}>Thumbnail preview</h2>
-          <p id={instructionsId} className="thumbnail-editor-hint">
-            {adjustable
-              ? `Drag the frame ${direction}, or use the arrow keys. Hold Shift for larger steps. Select a preview to match its frame.`
-              : size ? 'This image fits the selected preview. Select another preview to adjust its frame.' : 'Select a preview to match its frame.'}
-          </p>
-          {timestampMs !== undefined && <p className="thumbnail-editor-hint">
-            {Number.isFinite(timestampMs) ? `New video frame at ${formatFrameTime(timestampMs)}.` : 'New video frame.'}
-          </p>}
-          <span id={positionId} className="thumbnail-editor-sr-only" aria-live="polite">
-            Horizontal position {Math.round(position.x * 100)}%, vertical position {Math.round(position.y * 100)}%.
-          </span>
-          <div className="thumbnail-editor-previews">
-            {previews.map(({ id, label, ratio: previewRatio, Icon }) => <button
-              type="button"
-              key={id}
-              className="thumbnail-editor-preview"
-              aria-pressed={preview === id}
-              disabled={saving}
-              onClick={() => setPreview(id)}
-            >
-              <span className="thumbnail-editor-device"><span><Icon size={15} aria-hidden="true" />{label}</span><span>{previewRatio}:1</span></span>
-              <img src={src} alt="" draggable={false} style={{ aspectRatio: `${previewRatio} / 1`, objectPosition }} />
-            </button>)}
-          </div>
-        </aside>
+        {!size && !imageFailed && <p className="thumbnail-editor-loading" role="status">Loading image…</p>}
+        {imageFailed && <p className="thumbnail-editor-loading" role="alert">Could not load the image. Cancel and try again.</p>}
       </div>
-      {saveError && <p className="thumbnail-editor-error" role="alert">{saveError}</p>}
-      <footer className="thumbnail-editor-footer">
-        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setPosition({ x: 0.5, y: 0.5 })}>
-          <RotateCcw size={14} aria-hidden="true" /> Reset
-        </Button>
-        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
-        <Button type="button" size="sm" disabled={saving || !size || imageFailed} onClick={() => void save()}>
-          <Check size={15} aria-hidden="true" /> {saving ? 'Saving…' : 'Save position'}
-        </Button>
-      </footer>
-    </dialog>
+      <aside className="media-details thumbnail-editor-aside bg-surface text-ink" aria-labelledby={titleId}>
+        <div className="thumbnail-editor-heading">
+          <h2 id={titleId}>Thumbnail preview</h2>
+          <button type="button" className="rounded-md p-2 hover:bg-inset" aria-label="Close thumbnail editor" disabled={saving} onClick={onCancel}><X size={17} /></button>
+        </div>
+        <p id={instructionsId} className="thumbnail-editor-hint">
+          {adjustable
+            ? `Drag the frame ${direction}, or use the arrow keys. Hold Shift for larger steps. Select a preview to match its frame.`
+            : size ? 'This image fits the selected preview. Select another preview to adjust its frame.' : 'Select a preview to match its frame.'}
+        </p>
+        {timestampMs !== undefined && <p className="thumbnail-editor-hint">
+          {Number.isFinite(timestampMs) ? `New video frame at ${formatFrameTime(timestampMs)}.` : 'New video frame.'}
+        </p>}
+        <span id={positionId} className="thumbnail-editor-sr-only" aria-live="polite">
+          Horizontal position {Math.round(position.x * 100)}%, vertical position {Math.round(position.y * 100)}%.
+        </span>
+        <div className="thumbnail-editor-previews">
+          {previews.map(({ id, label, ratio: previewRatio, Icon }) => <button
+            type="button"
+            key={id}
+            className="thumbnail-editor-preview"
+            aria-pressed={preview === id}
+            disabled={saving}
+            onClick={() => setPreview(id)}
+          >
+            <span className="thumbnail-editor-device"><span><Icon size={15} aria-hidden="true" />{label}</span><span>{previewRatio}:1</span></span>
+            <img src={src} alt="" draggable={false} style={{ aspectRatio: `${previewRatio} / 1`, objectPosition }} />
+          </button>)}
+        </div>
+        {saveError && <p className="thumbnail-editor-error" role="alert">{saveError}</p>}
+        <footer className="thumbnail-editor-footer">
+          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setPosition({ x: 0.5, y: 0.5 })}>
+            <RotateCcw size={14} aria-hidden="true" /> Reset
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
+          <Button type="button" size="sm" disabled={saving || !size || imageFailed} onClick={() => void save()}>
+            <Check size={15} aria-hidden="true" /> {saving ? 'Saving…' : 'Save position'}
+          </Button>
+        </footer>
+      </aside>
+    </div>
   )
 }
