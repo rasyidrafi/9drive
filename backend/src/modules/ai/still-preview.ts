@@ -7,7 +7,7 @@ import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { normalizeHeaders } from '../files/stream-google-file.js'
 import {
   decodeFirstFramePng, MAX_INPUT_PIXELS,
-} from '../files/thumbnail-media.js'
+} from '../media-frames/still.js'
 
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
 type PreviewEdge = 384 | 1536

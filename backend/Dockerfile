@@ -1,3 +1,10 @@
+# Use the same Alpine release as the runtime for the libav ABI. Only the
+# pipe-based seek adapter is copied; compilers and headers stay in this stage.
+FROM node:24-alpine AS video-build
+RUN apk add --no-cache build-base ffmpeg-dev pkgconf
+COPY native /src/native
+RUN sh /src/native/build.sh /9drive-video
+
 FROM node:24-alpine AS base
 
 WORKDIR /app
@@ -15,13 +22,16 @@ COPY prisma ./prisma
 RUN npm ci
 
 # Bounded media decoding for thumbnail workers and optional AI previews (see
-# src/modules/files/thumbnail-media.ts). Alpine's ffmpeg ships the HEVC,
+# src/modules/media-frames/still.ts). Alpine's ffmpeg ships the HEVC,
 # AV1 (dav1d/aom), VP8/VP9 and H.264 decoders thumbnails need; it is only
 # ever invoked on in-memory pipe input with strict whitelists.
 RUN apk add --no-cache ffmpeg \
   && ffmpeg -version >/dev/null \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d'
+
+COPY --from=video-build /9drive-video /usr/local/bin/9drive-video
+RUN ldd /usr/local/bin/9drive-video >/dev/null
 
 COPY tsconfig*.json ./
 ARG AI_ENABLED=false

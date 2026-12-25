@@ -9,6 +9,10 @@ esac
 command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.' >&2; exit 1; }
 (
   cd backend
+  tools=$(mktemp -d)
+  trap 'rm -rf -- "$tools"' EXIT
+  sh native/build.sh "$tools/9drive-video"
+  export PATH="$tools:$PATH"
   npm ci --include=dev --no-audit --no-fund
   export DATABASE_URL=mysql://fixture:fixture@127.0.0.1:1/unused
   npx --no-install prisma validate

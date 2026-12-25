@@ -158,6 +158,22 @@ try {
   } else {
     assert.equal(await page.getByRole('heading', { name: 'Machine learning' }).count(), 0)
     assert.equal(workerRequests, 0)
+    // Two 1x1 GIF frames: 300ms black, 700ms red. Check the actual poster
+    // displayed after S3 upload, worker publication and authenticated fetch.
+    const gif = Buffer.from('R0lGODlhAQABAIAAAExpcQAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFHgAAACwAAAAAAQABAAACAkwBACH5BAVGAAAALAAAAAABAAEAgExpcf8AAAICTAEAOw==', 'base64')
+    await page.goto(origin + '/all-files')
+    await upload('animated.gif', 'image/gif', gif)
+    await page.getByRole('button', { name: 'Open animated.gif menu' }).waitFor()
+    await page.goto(origin + '/gallery')
+    const poster = page.getByRole('button', { name: 'Preview photo: animated.gif' }).locator('.private-thumbnail[data-ready="true"] img')
+    const red = await poster.evaluate(async img => {
+      await img.decode()
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return ctx.getImageData(0, 0, 1, 1).data[0]
+    })
+    assert.ok(red > 200, 'built-in poster should show the later red frame')
+    console.log('OK: animated GIF delivered as a static poster beyond its black opening')
   }
   assert.deepEqual(errors, [])
   console.log('OK: browser Gallery, thumbnail, preview, albums, favorites, account isolation and Trash')

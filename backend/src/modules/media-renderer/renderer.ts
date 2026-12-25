@@ -1,21 +1,18 @@
-import { maxEdge, maxResultBytes, profileVersion } from '../media/profile.js'
+import { maxImageBytes } from '../media-frames/timeline.js'
+import { imageFormats, maxEdge, maxResultBytes, profileVersion, supportedFormats, videoFormats } from '../media/profile.js'
 import sharp from 'sharp'
-import {
-  decodeFirstFramePng, decodeRepresentativeFramePng, hasMoovBox, MAX_INPUT_PIXELS, synthesizeFaststart,
-} from '../files/thumbnail-media.js'
+import { sampleAnimation, sampleVideo, type Frame, type ReadRange } from '../media-frames/sample.js'
+import { rankFrames } from '../media-frames/frame-score.js'
+import { decodeFirstFramePng, MAX_INPUT_PIXELS } from '../media-frames/still.js'
+import { recordRender } from './metrics.js'
 import { MediaWorkerError, type MediaClaim } from './types.js'
 
-export const MAX_STILL_BYTES = 16 * 1024 * 1024
-export const VIDEO_WINDOW_BYTES = 512 * 1024
-export const MAX_OUTPUT_BYTES = maxResultBytes
-
-const sharpImages = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
+const images = new Set<string>(imageFormats)
 const heicImages = new Set(['image/heic', 'image/heif'])
-const videos = new Set(['video/mp4', 'video/quicktime', 'video/webm'])
-const movFamily = new Set(['video/mp4', 'video/quicktime'])
+const videos = new Set<string>(videoFormats)
 
 // Advertise MIME formats, not provider credentials or paths.
-export const MEDIA_FORMATS = [...sharpImages, ...heicImages, ...videos]
+export const MEDIA_FORMATS = [...supportedFormats]
 
 // Trust neither the declared MIME type nor the bytes. Only buffer-backed raster
 // loaders are enabled; in particular SVG and any path/network loaders are off.
@@ -26,8 +23,6 @@ sharp.unblock({ operation: [
   'VipsForeignLoadNsgifBuffer', 'VipsForeignLoadHeifBuffer',
 ] })
 
-export type ReadRange = (start: number, end: number, total: number, signal: AbortSignal) => Promise<Buffer>
-
 function sourceSize(size: string): number {
   if (!/^[0-9]{1,16}$/.test(size)) throw new MediaWorkerError('INVALID_JOB')
   const total = Number(size)
@@ -35,63 +30,70 @@ function sourceSize(size: string): number {
   return total
 }
 
-async function window(read: ReadRange, start: number, length: number, total: number, signal: AbortSignal) {
-  const bytes = await read(start, start + length - 1, total, signal)
-  if (bytes.length !== length) throw new MediaWorkerError('INPUT_UNAVAILABLE')
+async function readImage(read: ReadRange, total: number, signal: AbortSignal) {
+  const bytes = await read(0, total - 1, total, signal)
+  if (bytes.length !== total) throw new MediaWorkerError('INPUT_UNAVAILABLE')
   return bytes
+}
+
+function candidateImage({ rgba, width, height }: Frame) {
+  return sharp(rgba, { raw: { width, height, channels: 4 } })
 }
 
 /** Profile 1: 384px inside, no enlargement, WebP quality 75, metadata stripped. */
 export async function renderThumbnail(job: MediaClaim, read: ReadRange, disconnected: AbortSignal): Promise<Buffer> {
   if (job.profileVersion !== profileVersion) throw new MediaWorkerError('UNSUPPORTED_PROFILE')
   const mime = job.mimeType.toLowerCase()
-  const image = job.task === 'image.thumbnail' && (sharpImages.has(mime) || heicImages.has(mime))
+  const image = job.task === 'image.thumbnail' && images.has(mime)
   const video = job.task === 'video.thumbnail' && videos.has(mime)
   if (!image && !video) throw new MediaWorkerError('UNSUPPORTED_MEDIA')
   const total = sourceSize(job.sizeBytes)
-  if (image && total > MAX_STILL_BYTES) throw new MediaWorkerError('INPUT_TOO_LARGE')
+  if (image && total > maxImageBytes) throw new MediaWorkerError('INPUT_TOO_LARGE')
 
   // The FFmpeg child is killed on timeout, loss of lease or shutdown. Sharp
   // has its own operation deadline and is checked again before publication.
-  const signal = AbortSignal.any([disconnected, AbortSignal.timeout(45_000)])
-  let input: Buffer
-  if (image) {
-    input = await window(read, 0, total, total, signal)
-  } else {
-    const head = await window(read, 0, Math.min(total, VIDEO_WINDOW_BYTES), total, signal)
-    input = head
-    if (total > VIDEO_WINDOW_BYTES && movFamily.has(mime) && !hasMoovBox(head)) {
-      const tail = await window(read, total - VIDEO_WINDOW_BYTES, VIDEO_WINDOW_BYTES, total, signal)
-      input = synthesizeFaststart(head, tail, total) ?? head
-    }
+  const startTime = performance.now()
+  let requests = 0, bytes = 0, candidates = 0, success = false
+  const countedRead: ReadRange = (start, end, size, signal) => {
+    requests++
+    bytes += end - start + 1
+    return read(start, end, size, signal)
   }
-  if (signal.aborted) throw new MediaWorkerError('RENDER_FAILED')
-
+  const signal = AbortSignal.any([disconnected, AbortSignal.timeout(45_000)])
   try {
+    signal.throwIfAborted()
+    let source: Frame[] | Buffer
     if (video) {
-      // Select a representative frame among up to 24 frames in the bounded
-      // head window; a truncated/short stream can still use its first frame.
-      try {
-        input = await decodeRepresentativeFramePng(input, signal)
-      } catch {
-        if (signal.aborted) throw new MediaWorkerError('RENDER_FAILED')
-        input = await decodeFirstFramePng(input, signal)
+      source = await sampleVideo(total, countedRead, signal)
+      if (!source.length) throw new MediaWorkerError('RENDER_FAILED')
+    } else {
+      const input = await readImage(countedRead, total, signal)
+      signal.throwIfAborted()
+      if (heicImages.has(mime)) {
+        source = await decodeFirstFramePng(input, signal)
+      } else {
+        const frames = mime === 'image/jpeg' ? [] : await sampleAnimation(input, mime, signal)
+        source = frames.length ? frames : input
       }
-    } else if (heicImages.has(mime)) {
-      input = await decodeFirstFramePng(input, signal)
     }
-    if (signal.aborted) throw new MediaWorkerError('RENDER_FAILED')
-    const output = await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
-      .autoOrient()
+    signal.throwIfAborted()
+    candidates = Buffer.isBuffer(source) ? 1 : source.length
+    const poster = Buffer.isBuffer(source)
+      ? sharp(source, { limitInputPixels: MAX_INPUT_PIXELS, pages: 1 }).autoOrient()
+      : candidateImage(rankFrames(source)[0].frame)
+    const output = await poster
       .resize(maxEdge, maxEdge, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 75 })
       .timeout({ seconds: 10 })
       .toBuffer()
     if (signal.aborted) throw new MediaWorkerError('RENDER_FAILED')
-    if (output.length > MAX_OUTPUT_BYTES) throw new MediaWorkerError('OUTPUT_TOO_LARGE')
+    if (output.length > maxResultBytes) throw new MediaWorkerError('OUTPUT_TOO_LARGE')
+    success = true
     return output
   } catch (error) {
     if (error instanceof MediaWorkerError) throw error
     throw new MediaWorkerError('RENDER_FAILED')
+  } finally {
+    recordRender(video ? 'video' : 'image', candidates, requests, bytes, performance.now() - startTime, success)
   }
 }

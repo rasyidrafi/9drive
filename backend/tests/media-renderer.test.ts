@@ -1,3 +1,4 @@
+import { maxImageBytes } from '../src/modules/media-frames/timeline.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -6,8 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
-import { hasMoovBox, synthesizeFaststart } from '../src/modules/files/thumbnail-media.js'
-import { MAX_STILL_BYTES, renderThumbnail, VIDEO_WINDOW_BYTES } from '../src/modules/media-renderer/renderer.js'
+import { renderThumbnail } from '../src/modules/media-renderer/renderer.js'
 import { MediaWorkerError, type MediaClaim } from '../src/modules/media-renderer/types.js'
 
 const run = promisify(execFile)
@@ -62,7 +62,7 @@ test('image limits, invalid profiles and SVG disguised as PNG fail closed', asyn
   const input = Buffer.from('x')
   let requested = false
   const read = async () => { requested = true; return input }
-  await assert.rejects(renderThumbnail({ ...job('image/png', input), sizeBytes: String(MAX_STILL_BYTES + 1) }, read, signal()), { code: 'INPUT_TOO_LARGE' })
+  await assert.rejects(renderThumbnail({ ...job('image/png', input), sizeBytes: String(maxImageBytes + 1) }, read, signal()), { code: 'INPUT_TOO_LARGE' })
   await assert.rejects(renderThumbnail({ ...job('image/png', input), profileVersion: 2 }, read, signal()), { code: 'UNSUPPORTED_PROFILE' })
   await assert.rejects(renderThumbnail(job('image/svg+xml', input), read, signal()), { code: 'UNSUPPORTED_MEDIA' })
   await assert.rejects(renderThumbnail(job('image/png', input, 'video.thumbnail'), read, signal()), { code: 'UNSUPPORTED_MEDIA' })
@@ -107,42 +107,23 @@ for (const spec of [
     const dir = await mkdtemp(join(tmpdir(), 'media-video-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const source = await video(dir, `sample.${spec.ext}`, [...spec.args])
-    assert.ok(source.length > VIDEO_WINDOW_BYTES, 'fixture must exceed one window')
+    assert.ok(source.length > 512 * 1024, 'fixture must exceed one window')
     const ranges: Array<[number, number]> = []
     const output = await renderThumbnail(job(spec.mime, source, 'video.thumbnail'), reader(source, ranges), signal())
     const meta = await sharp(output).metadata()
     assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 288])
-    assert.deepEqual(ranges[0], [0, VIDEO_WINDOW_BYTES - 1])
-    if (spec.ext !== 'webm') {
-      assert.equal(hasMoovBox(source.subarray(0, VIDEO_WINDOW_BYTES)), false)
-      assert.deepEqual(ranges[1], [source.length - VIDEO_WINDOW_BYTES, source.length - 1])
-      assert.equal(ranges.length, 2)
-    } else assert.equal(ranges.length, 1)
+    assert.deepEqual(ranges[0], [0, 512 * 1024 - 1])
+    assert.ok(ranges.length <= 12)
+    let bytes = 0
+    for (const [i, [start, end]] of ranges.entries()) {
+      assert.ok(start >= 0 && end >= start && end < source.length && end - start < 1024 * 1024)
+      assert.ok(ranges.slice(0, i).every(([a, b]) => b < start || a > end), 'no duplicate reads')
+      bytes += end - start + 1
+    }
+    assert.ok(bytes <= 8 * 1024 * 1024)
+    if (spec.ext !== 'webm') assert.ok(ranges.some(([, end]) => end === source.length - 1))
   })
 }
-
-test('a partial moov header is not mistaken for complete metadata', () => {
-  const head = Buffer.alloc(16)
-  head.writeUInt32BE(1024, 0)
-  head.write('moov', 4)
-  assert.equal(hasMoovBox(head), false)
-})
-
-test('faststart relocation handles extended mdat headers and precise 64-bit offsets', () => {
-  const head = Buffer.alloc(32)
-  head.writeUInt32BE(8, 0); head.write('ftyp', 4)
-  head.writeUInt32BE(1, 8); head.write('mdat', 12); head.writeBigUInt64BE(24n, 16)
-  const moov = Buffer.alloc(52)
-  moov.writeUInt32BE(52, 0); moov.write('moov', 4)
-  moov.writeUInt32BE(20, 8); moov.write('stco', 12); moov.writeUInt32BE(1, 20); moov.writeUInt32BE(24, 24)
-  moov.writeUInt32BE(24, 28); moov.write('co64', 32); moov.writeUInt32BE(1, 40)
-  moov.writeBigUInt64BE(9_007_199_254_740_995n, 44)
-  const relocated = synthesizeFaststart(head, moov, head.length + moov.length)
-  assert.ok(relocated)
-  const delta = 52 - 8
-  assert.equal(relocated.readUInt32BE(8 + 24), 24 + delta)
-  assert.equal(relocated.readBigUInt64BE(8 + 44), 9_007_199_254_740_995n + BigInt(delta))
-})
 
 test('video display rotation is applied before the thumbnail is sized', async t => {
   if (!ffmpeg) return t.skip('ffmpeg unavailable')
@@ -174,3 +155,42 @@ test('HEIC-shaped HEVC still uses the restricted ffmpeg decoder', async t => {
   const meta = await sharp(output).metadata()
   assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 192])
 })
+
+for (const format of ['gif', 'webp'] as const) {
+  test(`built-in ${format} selects visible content after a transparent opening, once per source`, async () => {
+    const width = 80, height = 40
+    const raw = Buffer.alloc(width * height * 3 * 4)
+    for (let at = width * height * 4; at < raw.length; at += 4) {
+      raw[at] = 220
+      raw[at + 1] = (at / 4) % width
+      raw[at + 2] = at < width * height * 8 ? 0 : 80
+      raw[at + 3] = 255
+    }
+    const source = await sharp(raw, { raw: { width, height: height * 3, channels: 4, pageHeight: height } })
+      [format]({ delay: [400, 300, 300] }).toBuffer()
+    const calls: Array<[number, number]> = []
+    const result = await renderThumbnail(job(`image/${format}`, source), reader(source, calls), signal())
+    assert.deepEqual(calls, [[0, source.length - 1]])
+    const { data, info } = await sharp(result).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    assert.deepEqual([info.width, info.height], [width, height])
+    assert.ok(data[0] > 150 && data[3] === 255, 'opaque red content, not the transparent opening')
+    const meta = await sharp(result).metadata()
+    assert.equal(meta.format, 'webp')
+    assert.equal(meta.pages ?? 1, 1)
+    assert.ok(!meta.exif && !meta.xmp && !meta.icc)
+  })
+}
+
+for (const transfer of ['smpte2084', 'arib-std-b67']) {
+  test(`built-in video makes an SDR poster from ${transfer} footage`, async t => {
+    if (!ffmpeg) return t.skip('ffmpeg unavailable')
+    const dir = await mkdtemp(join(tmpdir(), 'media-hdr-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const source = await video(dir, 'hdr.mp4', ['-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p'],
+      `color=gray:s=96x64:d=1:r=5,setparams=color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc`)
+    const result = await renderThumbnail(job('video/mp4', source, 'video.thumbnail'), reader(source), signal())
+    const { data, info } = await sharp(result).raw().toBuffer({ resolveWithObject: true })
+    assert.deepEqual([info.width, info.height], [96, 64])
+    assert.ok(data[0] > 150 && data[0] < 230, `expected tone-mapped grey, got ${data[0]}`)
+  })
+}

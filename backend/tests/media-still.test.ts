@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -7,8 +7,8 @@ import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import {
-  decodeFirstFramePng, hasMoovBox, synthesizeFaststart,
-} from '../src/modules/files/thumbnail-media.js'
+  decodeFirstFramePng,
+} from '../src/modules/media-frames/still.js'
 
 const execFileP = promisify(execFile)
 
@@ -41,37 +41,6 @@ async function dims(png: Buffer) {
   const meta = await sharp(png).metadata()
   return [meta.width, meta.height]
 }
-
-test('synthesizeFaststart relocates a trailing moov and shifts chunk offsets', async (t) => {
-  if (!hasFfmpeg()) return t.skip('ffmpeg not available')
-  const dir = mkdtempSync(join(tmpdir(), 'thumbmp4-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  // Non-faststart MP4: mdat first, moov at the end. The head window is
-  // deliberately far smaller than the file so moov falls outside it.
-  const headPath = join(dir, 'big.mp4')
-  await execFileP('ffmpeg', [
-    '-y', '-v', 'error', '-f', 'lavfi',
-    '-i', 'testsrc2=s=640x480:d=10:r=30',
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-b:v', '8M', headPath,
-  ])
-  const { readFile: readBig } = await import('node:fs/promises')
-  const original = await readBig(headPath)
-  assert.ok(original.length > 512 * 1024, 'fixture must exceed the head window')
-  const head = original.subarray(0, 512 * 1024)
-  const tail = original.subarray(Math.max(0, original.length - 512 * 1024))
-  assert.equal(hasMoovBox(Buffer.from(head)), false)
-  const synth = synthesizeFaststart(Buffer.from(head), Buffer.from(tail), original.length)
-  assert.ok(synth)
-  const png = await decodeFirstFramePng(synth, new AbortController().signal)
-  assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG')
-  assert.deepEqual(await dims(png), [640, 480])
-})
-
-test('synthesizeFaststart refuses malformed windows', () => {
-  assert.equal(synthesizeFaststart(Buffer.alloc(3), Buffer.alloc(3), 100), null)
-  const tiny = Buffer.from('00000000')
-  assert.equal(synthesizeFaststart(tiny, tiny, 8), null)
-})
 
 for (const spec of [
   { name: 'mp4', file: 'v.mp4', args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1'] },
@@ -152,21 +121,4 @@ test('decodeFirstFramePng honours an already-aborted signal', async (t) => {
     decodeFirstFramePng(Buffer.from('whatever'), controller.signal),
     /media decode aborted/,
   )
-})
-
-test('hasMoovBox detects faststart layouts', async (t) => {
-  if (!hasFfmpeg()) return t.skip('ffmpeg not available')
-  const dir = mkdtempSync(join(tmpdir(), 'thumbfs-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const path = join(dir, 'fs.mp4')
-  await execFileP('ffmpeg', [
-    '-y', '-v', 'error', '-f', 'lavfi',
-    '-i', 'color=c=red:s=320x240:d=1:r=10', '-frames:v', '10',
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1',
-    '-movflags', '+faststart', path,
-  ])
-  const { readFile } = await import('node:fs/promises')
-  assert.equal(hasMoovBox(await readFile(path)), true)
-  writeFileSync(join(dir, 'x.bin'), Buffer.alloc(64))
-  assert.equal(hasMoovBox(Buffer.alloc(64)), false)
 })

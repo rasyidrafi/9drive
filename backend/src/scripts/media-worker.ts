@@ -1,5 +1,6 @@
 import { builtinCapacity } from '../modules/media/profile.js'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
 import { MediaWorkerClient } from '../modules/media-renderer/client.js'
 import { MEDIA_FORMATS, renderThumbnail } from '../modules/media-renderer/renderer.js'
 import { MediaWorkerError, type MediaClaim, type WorkerFailureCode } from '../modules/media-renderer/types.js'
@@ -114,7 +115,10 @@ async function main() {
   const stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
+  const metrics = setInterval(flushRenderMetrics, 60_000).unref()
   try { await runMediaWorker(client, controller.signal) } finally {
+    clearInterval(metrics)
+    flushRenderMetrics()
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)
   }

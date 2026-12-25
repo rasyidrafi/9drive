@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 24
       - name: Install media test tools
-        run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y ffmpeg build-essential pkg-config libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
       - name: Build and test both services
         run: scripts/verify.sh
       - name: Build and test optional AI modules and SDK

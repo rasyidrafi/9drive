@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { prisma } from '../../../config/prisma.js'
 import { HttpError } from '../../../utils/http-error.js'
 import { createStillPreview } from '../still-preview.js'
-import { MAX_INPUT_PIXELS } from '../../files/thumbnail-media.js'
+import { MAX_INPUT_PIXELS } from '../../media-frames/still.js'
 
 type OwnedFile = File & { connectedAccount: ConnectedAccount }
 
