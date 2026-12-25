@@ -1,8 +1,9 @@
-.settings-detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
-.settings-detail-heading { min-width: 0; }
-.settings-detail-heading h3 { font-size: 18px; line-height: 1.4; font-weight: 600; }
+.settings-detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
+.settings-detail-heading { display: flex; flex-direction: column; justify-content: center; flex: 1 1 160px; min-width: 0; min-height: 36px; }
+.settings-detail-header .settings-detail-heading h3 { font-size: 18px; line-height: 1.4; font-weight: 600; }
 .settings-detail-heading p { margin-top: 3px; }
-.settings-detail-header-actions { flex: none; }
+.settings-detail-header-actions { max-width: 100%; }
+.settings-detail-header-actions:empty { display: none; }
 .settings-detail-tabs { display: flex; flex-wrap: wrap; gap: 22px; border-bottom: 1px solid var(--line); }
 .settings-detail-tabs a { margin-bottom: -1px; padding: 9px 0; border-bottom: 2px solid transparent; color: var(--dim); font-size: 13px; font-weight: 600; }
 .settings-detail-tabs a:hover { color: var(--ink); }

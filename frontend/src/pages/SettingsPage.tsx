@@ -17,6 +17,7 @@ import { accountName, getAccountMetrics, providerLabel, type ConnectedAccount } 
 import { errorMessage, ProviderBadge, storageChanged, StorageNotice, displayBytes, useGoogleStorageConnect, useStorageAccounts, useStorageToast } from '@/pages/storage-settings-ui'
 import { adminSectionId, adminSections, SettingsAdministration } from '@/pages/settings-administration'
 import { resolveSettingsSection } from '@/pages/settings-navigation'
+import { SettingsDetailHeader } from '@/pages/settings-detail'
 import { CompressionSettings } from '@/pages/settings-compression'
 
 const emptyS3Form = { name: '', bucket: '', region: 'us-east-1', endpoint: '', accessKeyId: '', secretAccessKey: '', forcePathStyle: false, quotaBytes: '' }
@@ -188,8 +189,8 @@ export function SettingsPage() {
           </nav>
         </div>
         <div className="settings-content">
-          {active === 'profile' && <section aria-label="Profile">
-            <h2 className="storage-section-head">Profile</h2>
+          {active === 'profile' && <section className="storage-stack" aria-label="Profile">
+            <SettingsDetailHeader title="Profile" />
             <dl className="storage-stack">
               <div><dt className="storage-meta">Name</dt><dd>{user?.name || 'Not set'}</dd></div>
               <div><dt className="storage-meta">Email</dt><dd>{email}</dd></div>
@@ -204,10 +205,9 @@ export function SettingsPage() {
             <div className="storage-row"><Bone w={144} h={23} />{admin === 'system-health' && <Bone w={122} h={36} />}</div>
           </LoadingRegion> : active === 'storage' && (
             <section aria-labelledby="settings-storage">
-              <div className="storage-row settings-section-title">
-                <h2 id="settings-storage">Storage connections</h2>
+              <SettingsDetailHeader id="settings-storage" title="Storage connections" actions={
                 <Button size="sm" type="button" onClick={() => setS3Open(true)}><Plus size={16} />Connect S3</Button>
-              </div>
+              } />
               {error && <div className="storage-row"><StorageNotice feedback={{ text: error, error: true }} />
                 <Button type="button" variant="outline" size="sm" onClick={refresh} disabled={loading}>Retry accounts</Button></div>}
               {accounts === null ? (loading && <LoadingRegion label="Loading connected storage…">

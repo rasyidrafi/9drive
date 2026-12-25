@@ -74,7 +74,7 @@ function GoogleOAuthSettings({ onAvailability }: { onAvailability: (configured: 
   return (
     <div className="storage-stack" id="google-oauth">
       {toast}
-      <div><h3>Google OAuth credentials</h3><p className="storage-meta">Enables Google sign-in and Drive for all users.</p></div>
+      <SettingsDetailHeader title="Google OAuth credentials" description="Enables Google sign-in and Drive for all users." />
       {readError ? (
         <div className="storage-row"><StorageNotice feedback={{ text: readError, error: true }} /><Button type="button" variant="outline" size="sm" onClick={() => { setReadError(''); setAttempt((value) => value + 1) }}>Retry Google settings</Button></div>
       ) : !config ? <LoadingRegion label="Loading Google configuration…" className="storage-stack">
@@ -137,12 +137,11 @@ function SystemHealthSettings({ active }: { active: boolean }) {
 
   return (
     <div className="storage-stack" id="system-health">
-      <div className="storage-row">
-        <h3>System health</h3>
+      <SettingsDetailHeader title="System health" actions={
         <Button type="button" variant="outline" size="sm" onClick={() => void loader.refresh()} disabled={loading}>
           <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
         </Button>
-      </div>
+      } />
       {error && <StorageNotice feedback={{ text: error, error: true }} />}
       {loading && !data && <LoadingRegion label="Checking system health…" className="storage-stack">
         <Bone w={270} h={21} />
@@ -279,15 +278,14 @@ function SystemUpdateSettings({ active }: { active: boolean }) {
 
   return (
     <div className="storage-stack">
-      <div className="storage-row">
-        <h3>System update</h3>
+      <SettingsDetailHeader title="System update" actions={
         <div className="storage-actions">
           {!running && <Button type="button" size="sm" variant="outline" disabled={checking} onClick={() => { localOutput.current = false; setAttempt(value => value + 1) }}>
             <RefreshCw size={16} aria-hidden="true" className={checking ? 'animate-spin' : undefined} />Refresh
           </Button>}
           {canUpdate && phase !== 'unknown' && <Button type="button" size="sm" onClick={startUpdate} disabled={checking || readError || running}>{running ? 'Updating…' : 'Update code'}</Button>}
         </div>
-      </div>
+      } />
       {checking && canUpdate === null && <LoadingRegion label="Checking update status…" className="storage-stack">
         <Lines width="32%" /><Bone w={166} h={18} />
       </LoadingRegion>}
@@ -363,7 +361,7 @@ function DatabaseSettings() {
 
   return (
     <div className="storage-stack">
-      <div><h3>Database backup and restore</h3><p className="storage-meta">SQLite only. Excludes MySQL and stored files.</p></div>
+      <SettingsDetailHeader title="Database backup and restore" description="SQLite only. Excludes MySQL and stored files." />
       <div className="storage-columns">
         <div className="storage-stack content-start">
           <div className="storage-actions"><Button type="button" variant="outline" onClick={download} disabled={backingUp || restoring || restored}><Download size={16} aria-hidden="true" />{backingUp ? 'Downloading…' : 'Download backup'}</Button></div>
@@ -431,28 +429,30 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
     : active === 'jobs' && effectiveFilter === 'ai' ? 'jobs-ai'
     : null
   const refreshScope = active === 'processing' ? `processing-${tab}` : (active === 'workers' || active === 'jobs') ? `${active}-${effectiveFilter}` : 'inactive'
-  return <SettingsRefreshScope scope={refreshScope}>
+  return <>
     <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
-    {active === 'processing' && <section className="storage-stack processing-view">
-      <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />
-      <SettingsTabs label="Processing" value={tab} items={processingTabs.map(id => ({ id, label: processingTabLabels[id] }))} href={id => processingHash(id)} />
-      <div hidden={tab !== 'thumbnails'}><MediaProcessing /></div>
-    </section>}
-    {active === 'workers' && <section className="storage-stack processing-view">
-      <SettingsDetailHeader title="Workers" description="Manage where processing runs." />
-      <FilterTabs section="workers" value={effectiveFilter} available={filters} />
-      <div hidden={effectiveFilter !== 'thumbnails'}><MediaWorkers /></div>
-      <div hidden={effectiveFilter !== 'compression'}><CompressionWorkersAdmin /></div>
-    </section>}
-    {active === 'jobs' && <section className="storage-stack processing-view">
-      <SettingsDetailHeader title="Jobs" description="Track progress and retry failed tasks." />
-      <FilterTabs section="jobs" value={effectiveFilter} available={filters} />
-      <div hidden={effectiveFilter !== 'thumbnails'}><MediaJobs /></div>
-      <div hidden={effectiveFilter !== 'compression'}><CompressionJobsAdmin /></div>
-    </section>}
-    {visitedAi && <div className="processing-extension" hidden={!extensionOpen || !extensionPanel}><AdminExtension panel={extensionPanel} /></div>}
+    <SettingsRefreshScope scope={refreshScope}>
+      {active === 'processing' && <section className="storage-stack processing-view">
+        <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />
+        <SettingsTabs label="Processing" value={tab} items={processingTabs.map(id => ({ id, label: processingTabLabels[id] }))} href={id => processingHash(id)} />
+        <div hidden={tab !== 'thumbnails'}><MediaProcessing /></div>
+      </section>}
+      {active === 'workers' && <section className="storage-stack processing-view">
+        <SettingsDetailHeader title="Workers" description="Manage where processing runs." />
+        <FilterTabs section="workers" value={effectiveFilter} available={filters} />
+        <div hidden={effectiveFilter !== 'thumbnails'}><MediaWorkers /></div>
+        <div hidden={effectiveFilter !== 'compression'}><CompressionWorkersAdmin /></div>
+      </section>}
+      {active === 'jobs' && <section className="storage-stack processing-view">
+        <SettingsDetailHeader title="Jobs" description="Track progress and retry failed tasks." />
+        <FilterTabs section="jobs" value={effectiveFilter} available={filters} />
+        <div hidden={effectiveFilter !== 'thumbnails'}><MediaJobs /></div>
+        <div hidden={effectiveFilter !== 'compression'}><CompressionJobsAdmin /></div>
+      </section>}
+      {visitedAi && <div className="processing-extension" hidden={!extensionOpen || !extensionPanel}><AdminExtension panel={extensionPanel} /></div>}
+    </SettingsRefreshScope>
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
     <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>
     <div hidden={active !== 'database'}><DatabaseSettings /></div>
-  </SettingsRefreshScope>
+  </>
 }

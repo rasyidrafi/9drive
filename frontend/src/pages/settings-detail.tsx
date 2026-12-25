@@ -20,12 +20,15 @@ export function SettingsRefreshScope({ scope, children }: { scope: string; child
 }
 
 export function SettingsDetailHeader({ title, description, id, actions }: {
-  title: string; description: string; id?: string; actions?: ReactNode
+  title: string; description?: string; id?: string; actions?: ReactNode
 }) {
   const context = useContext(RefreshContext)
   return <div className="settings-detail-header">
-    <div className="settings-detail-heading"><h3 id={id}>{title}</h3><p className="storage-meta">{description}</p></div>
-    <div className="settings-detail-header-actions" ref={context?.setTarget}>{actions}</div>
+    <div className="settings-detail-heading">
+      <h3 id={id}>{title}</h3>
+      {description && <p className="storage-meta">{description}</p>}
+    </div>
+    {(actions || context) && <div className="settings-detail-header-actions" ref={context?.setTarget}>{actions}</div>}
   </div>
 }
 

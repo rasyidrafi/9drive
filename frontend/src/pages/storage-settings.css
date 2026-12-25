@@ -134,8 +134,6 @@
 }
 .settings-sidebar .folio-hero { margin: 0 0 20px; }
 .settings-nav { display: grid; gap: 3px; }
-.settings-section-title { min-height: 36px; }
-.settings-content :is(#google-oauth > div:first-child > h3, #settings-storage) { font-size: 18px; line-height: 1.55; }
 .settings-admin-placeholder { display: grid; grid-row: 4; padding: 47px 10px 10px; gap: 24.5px; }
 .settings-nav .settings-user { margin: 0 5px 12px; }
 .settings-user { align-items: center; overflow-wrap: anywhere; }
@@ -200,9 +198,6 @@
   .settings-sidebar { position: static; border: 0; padding: 0; max-height: none; overflow: visible; }
   .settings-sidebar .folio-hero { margin-bottom: 10px; }
   .settings-nav { display: flex; flex-wrap: wrap; margin-bottom: 18px; }
-  .settings-content #settings-storage { font-size: 16px; }
-  .settings-section-title { gap: 6px; }
-  .settings-section-title button { padding-inline: 9px; font-size: 12px; }
   .settings-nav .settings-user { display: none; }
   .settings-admin-placeholder { display: contents; }
   .settings-admin-placeholder > span { margin: 9px 0; order: 2; }
@@ -222,7 +217,6 @@
 }
 
 /* Processing policies use compact controls aligned with the end of each row. */
-.storage-page :is(.processing-view > h3, #settings-compression-title) { font-size: 18px; font-weight: 600; }
 .processing-extension { margin-top: 14px; }
 .policy-rows { min-width: 0; }
 .policy-row {

@@ -255,7 +255,7 @@ test('each active admin tab has one title Refresh bound only to its own panel', 
     await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [`/settings${hash}`] },
       createElement(SettingsAdministration, { active, onGoogleAvailability() {} }))))
     await act(async () => {})
-    const header = container.querySelector('.settings-detail-header')
+    const header = container.querySelector('.processing-view .settings-detail-header')
     const buttons = [...header.querySelectorAll('button')].filter(item => item.textContent.trim() === 'Refresh')
     assert.equal(buttons.length, 1, hash)
     assert.equal(buttons[0].disabled, false, hash)
@@ -274,7 +274,7 @@ test('Index & people keeps independent refresh actions and explicit indexing con
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing-index'] },
     createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
   await act(async () => {})
-  assert.equal(container.querySelector('.settings-detail-header button'), null)
+  assert.equal(container.querySelector('.processing-view .settings-detail-header button'), null)
   const index = button('Refresh index status'), people = button('Refresh People status')
   assert.ok(index && !index.disabled && people && !people.disabled)
   const indexSection = index.closest('section')
@@ -303,7 +303,7 @@ test('AI title Refresh waits for every snapshot that its handler reloads', async
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#workers-ai'] },
     createElement(SettingsAdministration, { active: 'workers', onGoogleAvailability() {} }))))
   await act(async () => {})
-  const refresh = container.querySelector('.settings-detail-header button')
+  const refresh = container.querySelector('.processing-view .settings-detail-header button')
   assert.ok(finish)
   assert.equal(refresh.disabled, true)
   assert.equal(refresh.getAttribute('aria-busy'), 'true')
@@ -331,22 +331,22 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
     }
     return originalFetch(input, request)
   }
-  let refresh = container.querySelector('.settings-detail-header button')
+  let refresh = container.querySelector('.processing-view .settings-detail-header button')
   await act(async () => refresh.click())
   assert.equal(refresh.disabled, true)
   assert.equal(refresh.getAttribute('aria-busy'), 'true')
   await act(async () => refresh.click())
   assert.equal(requests, 1)
   await act(async () => tab('AI').click())
-  refresh = container.querySelector('.settings-detail-header button')
+  refresh = container.querySelector('.processing-view .settings-detail-header button')
   assert.ok(refresh && !refresh.disabled)
   calls.length = 0
   await act(async () => refresh.click())
   assert.deepEqual(calls.map(call => call.path).sort(), ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true'])
   await act(async () => { finish(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
-  assert.equal(container.querySelectorAll('.settings-detail-header button').length, 1)
+  assert.equal(container.querySelectorAll('.processing-view .settings-detail-header button').length, 1)
   await act(async () => tab('Compression').click())
-  assert.equal(container.querySelector('.settings-detail-header button').disabled, false)
+  assert.equal(container.querySelector('.processing-view .settings-detail-header button').disabled, false)
   globalThis.fetch = originalFetch
 })
 
