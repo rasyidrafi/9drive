@@ -1,3 +1,4 @@
+import { SearchField } from '@/components/ui/search-field'
 import { GalleryGridLoading, galleryGeometry } from '@/components/gallery/GalleryLoading'
 import { MediaViewer } from '@/components/drive/MediaViewer'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -7,7 +8,7 @@ import { EmptySkeleton, Skeleton, useLayoutCount } from '@/components/ui/skeleto
 import { ViewSwitch } from '@/components/ui/view-switch'
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, Grid2X2, Grid3X3, Upload, Search, Star, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpWideNarrow, Grid2X2, Grid3X3, Upload, Star } from 'lucide-react'
 import { FileCover } from '@/components/drive/FileCover'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -114,22 +115,10 @@ export function GalleryPage() {
   return (
     <div className="gallery">
       <PageHeader title="Gallery" actions={(
-        <label className="gallery-search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label="Filter gallery by filename or date"
-            placeholder="Search gallery"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') } }}
-          />
-          {query && (
-            <button type="button" className="gallery-search-clear" aria-label="Clear gallery filter" onClick={() => setQuery('')}>
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </label>
+        <div className="gallery-search">
+          <SearchField label="Filter gallery by filename or date" placeholder="Search gallery"
+            clearLabel="Clear gallery filter" value={query} onChange={setQuery} />
+        </div>
       )} />
       <UploadDropZone key={albumId} folderId={null} destination="My drive · Gallery" mediaPicker={mediaPicker}
         blocked={albumId ? 'Choose All albums before uploading. Uploads go to My drive.' : undefined} />

@@ -78,8 +78,8 @@ html:has(.folio-masthead) {
   min-width: 0;
   border: 1px solid var(--search-border);
   border-radius: 22px;
-  padding: 0 10px;
-  height: 32px;
+  padding: 0 3px 0 10px;
+  height: 34px;
   background: var(--search-bg);
   color: var(--search-color);
 }
@@ -99,15 +99,19 @@ html:has(.folio-masthead) {
 .folio-search kbd {
   border: 1px solid var(--shortcut-border);
   border-radius: 5px;
-  padding: 1px 6px;
+  text-align: center;
+  flex: 0 0 20px;
+  margin-inline: 4px;
+  padding: 1px 0;
   font: 12px/16px var(--ui);
   background: var(--shortcut-bg);
 }
+.folio-search:focus-within kbd { visibility: hidden; }
+.folio-search-divider { flex: 0 0 1px; height: 16px; background: var(--search-border); }
 .folio-filter-toggle {
   justify-content: center;
-  flex: 0 0 32px;
-  height: 32px;
-  margin-inline: -8px;
+  flex: 0 0 28px;
+  height: 28px;
   border-radius: 50%;
 }
 .folio-filter-toggle:is(:hover, [aria-expanded="true"], [data-filtered="true"]) {
@@ -186,5 +190,5 @@ html:has(.folio-masthead) {
   .folio-bar { column-gap: 8px; }
   .folio-tabs { font-size: 12px; }
   .folio-brand { gap: 4px; }
-  .folio-search { padding: 0 8px; gap: 5px; }
+  .folio-search { padding-left: 8px; gap: 4px; }
 }

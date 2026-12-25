@@ -1,7 +1,8 @@
 import { driveLocation } from '@/lib/drive-listing'
-import { useRef, type FormEvent, type Ref } from 'react'
+import { useRef, useState, type FormEvent, type Ref } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { Search, SlidersHorizontal } from 'lucide-react'
+import { SearchField } from '@/components/ui/search-field'
+import { SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { DriveLayoutContext } from './DriveLayout'
 
@@ -16,6 +17,7 @@ const filterKeys = ['kind', 'accountId', 'minSize', 'maxSize', 'startDate', 'end
 
 export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
   const [params] = useSearchParams()
+  const [query, setQuery] = useState(params.get('q') ?? '')
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const filterToggleRef = useRef<HTMLButtonElement>(null)
@@ -50,13 +52,13 @@ export function DriveSearch({ ref, open, onOpenChange, accounts }: Props) {
 
   return (
     <form role="search" ref={ref} className="folio-search" onSubmit={submit}>
-      <Search size={18} strokeWidth={1.7} />
-      <input name="q" type="search" defaultValue={params.get('q') ?? ''} placeholder="Search drive" aria-label="Search drive" aria-keyshortcuts="/" />
+      <SearchField name="q" label="Search drive" placeholder="Search drive" clearLabel="Clear drive search"
+        shortcut="/" value={query} onChange={setQuery} />
+      <span className="folio-search-divider" aria-hidden="true" />
       <button type="submit" hidden>Search</button>
       <button ref={filterToggleRef} type="button" className="folio-filter-toggle" data-filtered={filtered} aria-label="Search filters" aria-expanded={open} onClick={() => onOpenChange(!open)}>
-        <SlidersHorizontal size={16} />
+        <SlidersHorizontal size={17} strokeWidth={1.8} />
       </button>
-      <kbd>/</kbd>
       {open && (
         <div className="folio-popover folio-filters">
           <div className="flex items-center justify-between">

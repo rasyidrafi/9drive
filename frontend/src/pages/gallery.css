@@ -6,29 +6,17 @@
 .gallery-search {
   width: min(232px, 49vw);
   height: 34px;
-  gap: 9px;
-  padding: 0 12px;
+  gap: 7px;
+  padding: 0 3px 0 10px;
   font-size: 13px;
   color: var(--dim);
-  background: var(--inset);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 22px;
 }
 .gallery-search:focus-within { border-color: var(--accent); }
 .gallery-search input { flex: 1; min-width: 0; color: var(--ink); outline: none; background: transparent; border: 0; }
 .gallery-search input::placeholder { color: var(--dim); }
-.gallery-search-clear {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  color: var(--dim);
-  border-radius: 999px;
-}
-.gallery-search-clear:hover { color: var(--ink); background: var(--line); }
 .gallery-tools { flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; margin-bottom: 6px; }
 .gallery-tabs { flex-wrap: wrap; gap: clamp(14px, 2vw, 30px); }
 .gallery-tabs button { position: relative; min-width: 40px; justify-content: center; height: 42px; gap: 5px; color: var(--dim); }

@@ -1,0 +1,10 @@
+.search-field-input::-webkit-search-cancel-button { display: none; }
+.search-field-clear {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: inherit;
+}
+.search-field-clear:hover { color: var(--ink); background: var(--line); }
