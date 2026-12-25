@@ -1,7 +1,9 @@
 import { useToast } from '@/components/ui/toast'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { Activity, AlertCircle, Archive, ArrowUpCircle, CheckCircle2, Download, KeyRound, RefreshCw, Upload } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
+import { MediaWorkers, MediaProcessing } from './settings-media'
+import { Server, Images, Activity, AlertCircle, Archive, ArrowUpCircle, CheckCircle2, Download, KeyRound, RefreshCw, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -386,6 +388,8 @@ function DatabaseSettings() {
 
 export const adminSections = [
   { id: 'google-oauth', label: 'Google OAuth', icon: KeyRound },
+  { id: 'workers', label: 'Workers', icon: Server },
+  { id: 'media-processing', label: 'Media processing', icon: Images },
   ...(adminSection ? [adminSection] : []),
   { id: 'system-health', label: 'System health', icon: Activity },
   { id: 'system-update', label: 'System update', icon: ArrowUpCircle },
@@ -393,6 +397,7 @@ export const adminSections = [
 ]
 
 export function adminSectionId(hash: string) {
+  if (adminSection && (hash === 'ml-workers' || hash === 'ml-jobs')) return 'workers'
   if (adminSection?.anchors.includes(hash)) return adminSection.id
   return adminSections.find(section => section.id === hash)?.id
 }
@@ -401,11 +406,23 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
   active: string; onGoogleAvailability: (configured: boolean | 'unknown') => void
 }) {
   // Keep an active backfill running when switching sections, but don't fetch workers before first use.
-  const extensionOpen = active === adminSection?.id
+  const hash = useLocation().hash.slice(1)
+  const aiWorkerView = !!adminSection && active === 'workers' && (hash === 'ml-workers' || hash === 'ml-jobs')
+  const extensionOpen = active === adminSection?.id || aiWorkerView
   const [visitedExtension, setVisitedExtension] = useState(false)
   useEffect(() => { if (extensionOpen) setVisitedExtension(true) }, [extensionOpen])
   return <>
     <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
+    {active === 'media-processing' && <MediaProcessing />}
+    {active === 'workers' && <section className="storage-stack">
+      <h3>Workers</h3>
+      {adminSection && <nav aria-label="Workers" className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
+        {[['workers', 'Media workers & jobs'], ['ml-workers', 'AI workers'], ['ml-jobs', 'AI jobs']].map(([id, label]) =>
+          <Link key={id} to={`#${id}`} aria-current={hash === id ? 'page' : undefined}
+            className="-mb-px border-b-2 border-transparent px-2 py-2 text-dim hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-accent">{label}</Link>)}
+      </nav>}
+      {!aiWorkerView && <MediaWorkers />}
+    </section>}
     {(extensionOpen || visitedExtension) && <div hidden={!extensionOpen}><AdminExtension /></div>}
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
     <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>

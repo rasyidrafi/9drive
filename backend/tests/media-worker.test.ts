@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import sharp from 'sharp'
+import { MediaWorkerClient } from '../src/modules/media-renderer/client.js'
+import { renderThumbnail } from '../src/modules/media-renderer/renderer.js'
+import { MediaWorkerError, type MediaClaim } from '../src/modules/media-renderer/types.js'
+import { processMediaJob, runMediaWorker } from '../src/scripts/media-worker.js'
+
+const lease = 'lease-for-test-only'
+const credential = 'credential-for-test-only'
+function job(overrides: Partial<MediaClaim> = {}): MediaClaim {
+  return {
+    id: 'job-1', task: 'image.thumbnail', lease, mimeType: 'image/png', sizeBytes: '4',
+    profileVersion: 1, expiresAt: new Date(Date.now() + 2_000).toISOString(), ...overrides,
+  }
+}
+
+async function body(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(Buffer.from(chunk))
+  return Buffer.concat(chunks)
+}
+
+async function server(handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) {
+  const errors: unknown[] = []
+  const instance = createServer((req, res) => {
+    Promise.resolve().then(() => handler(req, res)).catch(error => {
+      errors.push(error)
+      if (!res.headersSent) res.statusCode = 500
+      res.end()
+    })
+  })
+  instance.listen(0, '127.0.0.1')
+  await once(instance, 'listening')
+  const address = instance.address()
+  assert.ok(address && typeof address !== 'string')
+  return { instance, errors, url: `http://127.0.0.1:${address.port}/media-worker/v1` }
+}
+
+async function close(instance: Server) {
+  instance.closeAllConnections()
+  await new Promise<void>(resolve => instance.close(() => resolve()))
+}
+
+async function within<T>(promise: Promise<T>, timeout = 4_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), timeout)
+    promise.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
+  })
+}
+
+function mockClient(overrides: Record<string, unknown> = {}) {
+  return {
+    heartbeat: async () => {}, claim: async () => null,
+    renew: async () => new Date(Date.now() + 2_000).toISOString(),
+    readRange: async () => Buffer.alloc(0), result: async () => {}, fail: async () => {},
+    ...overrides,
+  } as unknown as MediaWorkerClient
+}
+
+test('built-in worker heartbeats, claims, renews, range-reads and uploads a real thumbnail', async t => {
+  const image = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'orange' } }).png().toBuffer()
+  const claimed = job({ sizeBytes: String(image.length) })
+  let heartbeats = 0
+  let renewals = 0
+  let claims = 0
+  let ranges = 0
+  let finish!: (output: Buffer) => void
+  const completed = new Promise<Buffer>(resolve => { finish = resolve })
+  const fixture = await server(async (req, res) => {
+    assert.equal(req.headers.authorization, `Bearer ${credential}`)
+    const path = req.url?.replace('/media-worker/v1', '')
+    if (path === '/heartbeat') {
+      const value = JSON.parse((await body(req)).toString())
+      assert.equal(value.capacity, 4)
+      assert.ok(value.formats.includes('image/heic') && value.formats.includes('video/webm'))
+      heartbeats++
+      res.writeHead(204).end()
+    } else if (path === '/claim') {
+      assert.deepEqual(JSON.parse((await body(req)).toString()), {})
+      claims++
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ job: claims === 1 ? claimed : null }))
+    } else {
+      assert.equal(req.headers['x-media-lease'], lease)
+      if (path === '/jobs/job-1/input') {
+        assert.equal(req.headers.range, `bytes=0-${image.length - 1}`)
+        assert.equal(req.headers['accept-encoding'], 'identity')
+        ranges++
+        res.writeHead(206, { 'Content-Range': `bytes 0-${image.length - 1}/${image.length}`, 'Content-Length': image.length }).end(image)
+      } else if (path === '/jobs/job-1/renew') {
+        assert.deepEqual(JSON.parse((await body(req)).toString()), {})
+        renewals++
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ expiresAt: new Date(Date.now() + 2_000).toISOString() }))
+      } else if (path === '/jobs/job-1/result') {
+        assert.equal(req.method, 'PUT')
+        assert.equal(req.headers['content-type'], 'image/webp')
+        const output = await body(req)
+        res.writeHead(204).end()
+        finish(output)
+      } else throw new Error('unexpected route')
+    }
+  })
+  t.after(() => close(fixture.instance))
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const worker = runMediaWorker(new MediaWorkerClient(fixture.url, credential), controller.signal, {
+    heartbeatMs: 20, idlePollMs: 10, errorPollMs: 10, renewMaxMs: 20,
+    render: async (item, read, signal) => { await sleep(100); return renderThumbnail(item, read, signal) },
+  })
+  const output = await within(completed).catch(error => {
+    throw new Error(`completion failed: ${String(error)}; heartbeat=${heartbeats}, claims=${claims}, renewals=${renewals}, ranges=${ranges}, fixture=${fixture.errors.map(String)}`)
+  })
+  await sleep(30)
+  controller.abort()
+  await within(worker)
+  assert.deepEqual(fixture.errors, [])
+  assert.ok(heartbeats >= 2)
+  assert.ok(renewals >= 1)
+  assert.ok(claims >= 2)
+  assert.equal(ranges, 1)
+  const meta = await sharp(output).metadata()
+  assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 192])
+})
+
+test('input requires the exact requested range and stops on malformed or oversized responses', async t => {
+  let mode = 'valid'
+  const fixture = await server((req, res) => {
+    assert.equal(req.headers.range, 'bytes=0-3')
+    assert.equal(req.headers['x-media-lease'], lease)
+    if (mode === 'ignored') { res.writeHead(200).end(Buffer.alloc(64 * 1024)); return }
+    if (mode === 'revoked') { res.writeHead(403).end(); return }
+    const headers: Record<string, string> = { 'Content-Range': mode === 'wrong-range' ? 'bytes 1-3/4' : 'bytes 0-3/4' }
+    if (mode === 'wrong-length') headers['Content-Length'] = '3'
+    if (mode === 'encoded') headers['Content-Encoding'] = 'gzip'
+    res.writeHead(206, headers).end(mode === 'short' || mode === 'wrong-length' ? 'abc' : mode === 'overlong' ? 'abcdef' : 'abcd')
+  })
+  t.after(() => close(fixture.instance))
+  const client = new MediaWorkerClient(fixture.url, credential)
+  const signal = new AbortController().signal
+  await assert.rejects(client.readRange(job(), 0, 16 * 1024 * 1024, 16 * 1024 * 1024 + 1, signal), { code: 'INPUT_TOO_LARGE' })
+  assert.equal((await client.readRange(job(), 0, 3, 4, signal)).toString(), 'abcd')
+  for (mode of ['ignored', 'wrong-range', 'wrong-length', 'short', 'overlong', 'encoded']) {
+    await assert.rejects(client.readRange(job(), 0, 3, 4, signal), { code: 'INPUT_UNAVAILABLE' }, mode)
+  }
+  mode = 'revoked'
+  await assert.rejects(client.readRange(job(), 0, 3, 4, signal), { code: 'LEASE_LOST' })
+  assert.deepEqual(fixture.errors, [])
+})
+
+test('revoked lease or shutdown aborts active decoding without result or failure report', async () => {
+  for (const action of ['revoked', 'shutdown'] as const) {
+    const controller = new AbortController()
+    let started!: () => void
+    const rendering = new Promise<void>(resolve => { started = resolve })
+    let renewals = 0
+    let results = 0
+    let failures = 0
+    let aborted = false
+    const client = mockClient({
+      renew: async () => { renewals++; throw new MediaWorkerError('LEASE_LOST') },
+      result: async () => { results++ }, fail: async () => { failures++ },
+    })
+    const processing = processMediaJob(client, job(), controller.signal, {
+      renewMaxMs: action === 'revoked' ? 10 : 1_000,
+      render: async (_item, _read, signal) => {
+        started()
+        await new Promise<void>(resolve => {
+          if (signal.aborted) return resolve()
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        aborted = signal.aborted
+        return Buffer.from('not published')
+      },
+    })
+    await within(rendering)
+    if (action === 'shutdown') controller.abort()
+    await within(processing)
+    assert.equal(aborted, true)
+    assert.equal(results, 0)
+    assert.equal(failures, 0)
+    if (action === 'revoked') assert.equal(renewals, 1)
+  }
+})
+
+test('a hanging renewal cannot let work continue past the lease deadline', async () => {
+  let results = 0
+  let stopped = false
+  const client = mockClient({
+    renew: async (_item: MediaClaim, signal: AbortSignal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      throw new Error('cancelled')
+    },
+    result: async () => { results++ },
+  })
+  await within(processMediaJob(client, job({ expiresAt: new Date(Date.now() + 100).toISOString() }), new AbortController().signal, {
+    renewMaxMs: 10,
+    render: async (_item, _read, signal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      stopped = true
+      return Buffer.alloc(1)
+    },
+  }))
+  assert.equal(stopped, true)
+  assert.equal(results, 0)
+})
+
+test('render failure reports only a stable code; an already expired job does nothing', async () => {
+  const codes: string[] = []
+  let renders = 0
+  let results = 0
+  const client = mockClient({
+    fail: async (_item: MediaClaim, code: string) => { codes.push(code) },
+    result: async () => { results++ },
+  })
+  const render = async () => { renders++; throw new Error(`secret ${credential} ${lease}`) }
+  await processMediaJob(client, job(), new AbortController().signal, { render })
+  assert.deepEqual(codes, ['RENDER_FAILED'])
+  await processMediaJob(client, job({ expiresAt: new Date(Date.now() - 1_000).toISOString() }), new AbortController().signal, { render })
+  assert.equal(renders, 1)
+  assert.equal(results, 0)
+  assert.deepEqual(codes, ['RENDER_FAILED'])
+})
+
+test('worker retries claim/heartbeat failures and resumes processing', async () => {
+  let claims = 0
+  let beats = 0
+  let finish!: () => void
+  const published = new Promise<void>(resolve => { finish = resolve })
+  const client = mockClient({
+    heartbeat: async () => { beats++; if (beats === 1) throw new Error('temporary') },
+    claim: async () => {
+      claims++
+      if (claims === 1) throw new Error('temporary')
+      return claims === 2 ? job() : null
+    },
+    result: async () => { finish() },
+  })
+  const controller = new AbortController()
+  const worker = runMediaWorker(client, controller.signal, {
+    heartbeatMs: 5, idlePollMs: 5, errorPollMs: 5, render: async () => Buffer.from('rendered'),
+  })
+  await within(published)
+  await sleep(15)
+  controller.abort()
+  await within(worker)
+  assert.ok(claims >= 2)
+  assert.ok(beats >= 2)
+})
+
+test('job access rejected by server is not followed by a fail or result', async t => {
+  const paths: string[] = []
+  const fixture = await server((req, res) => { paths.push(req.url ?? ''); res.writeHead(403).end() })
+  t.after(() => close(fixture.instance))
+  await processMediaJob(new MediaWorkerClient(fixture.url, credential), job(), new AbortController().signal)
+  assert.deepEqual(paths, ['/media-worker/v1/jobs/job-1/input'])
+})
+
+test('worker never follows redirects with bearer credentials', async t => {
+  let redirected = 0
+  const target = await server((_req, res) => { redirected++; res.writeHead(204).end() })
+  t.after(() => close(target.instance))
+  const origin = await server((_req, res) => { res.writeHead(302, { Location: target.url }).end() })
+  t.after(() => close(origin.instance))
+  await assert.rejects(new MediaWorkerClient(origin.url, credential).heartbeat([], new AbortController().signal), { code: 'INPUT_UNAVAILABLE' })
+  assert.equal(redirected, 0)
+})
+
+test('oversized claim responses and unsafe worker configuration are rejected', async t => {
+  const fixture = await server((_req, res) => { res.writeHead(200).end('x'.repeat(128 * 1024)) })
+  t.after(() => close(fixture.instance))
+  await assert.rejects(new MediaWorkerClient(fixture.url, credential).claim(new AbortController().signal), { code: 'INPUT_UNAVAILABLE' })
+  assert.throws(() => new MediaWorkerClient('http://user:password@localhost/', credential), /Invalid media worker configuration/)
+  assert.throws(() => new MediaWorkerClient('http://localhost/?secret=value', credential), /Invalid media worker configuration/)
+  assert.throws(() => new MediaWorkerClient('http://localhost/', 'bad\ntoken'), /Invalid media worker configuration/)
+})

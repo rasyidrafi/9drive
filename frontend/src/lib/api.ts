@@ -102,6 +102,15 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
   return response.json() as Promise<T>
 }
 
+/** A missing derivative is a queued job, not an image or a permanent error. */
+export async function requestThumbnail(path: string, signal: AbortSignal): Promise<Blob | null> {
+  const response = await request(path, { signal })
+  if (response.status === 202) return null
+  const blob = await response.blob()
+  if (!blob.type.startsWith('image/')) throw new Error('Invalid thumbnail')
+  return blob
+}
+
 export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {
   return (await request(path, options)).blob()
 }

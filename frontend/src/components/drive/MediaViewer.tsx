@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
-import { API_URL, apiBlob, apiFetch } from '@/lib/api'
+import { API_URL, apiBlob, apiFetch, requestThumbnail } from '@/lib/api'
 import { constrainPan, filmstripIndices } from '@/lib/media-viewer'
 import { saveDownload } from '@/lib/save-download'
 import { useToast } from '@/components/ui/toast'
@@ -195,10 +195,17 @@ function MediaStage({ file, zoom, resize, step, boxes }: {
     const controller = new AbortController()
     const { signal } = controller
     let blobUrl: string | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
     async function load() {
       try {
         if (reduced) {
-          const blob = await apiBlob(`${path}/thumbnail`, { signal })
+          const blob = await requestThumbnail(`${path}/thumbnail`, signal)
+          if (!blob && !signal.aborted && ++attempts <= 30) {
+            retry = setTimeout(load, 2000)
+            return
+          }
+          if (!blob) throw new Error('Thumbnail unavailable')
           if (signal.aborted) return
           blobUrl = URL.createObjectURL(blob)
           setSource(blobUrl)
@@ -214,7 +221,7 @@ function MediaStage({ file, zoom, resize, step, boxes }: {
       }
     }
     void load()
-    return () => { controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl) }
+    return () => { clearTimeout(retry); controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl) }
   }, [path, reduced])
 
   function fallback() {

@@ -1,4 +1,5 @@
-import { Prisma, type AiWorker } from '@prisma/client'
+import { workerTransaction, retryDelay } from '../workers/runtime.js'
+import { Prisma, type RegisteredWorker } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { inputRendition } from './input-rendition.js'
@@ -42,26 +43,16 @@ async function databaseTime(tx: Tx) {
   return row.ts
 }
 
-async function writeTransaction<T>(run: (tx: Tx) => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await prisma.$transaction(run, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
-    } catch (error) {
-      if (attempt >= 3 || !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-          !(error.code === 'P2034' || (error.code === 'P2010' && String(error.meta?.code) === '1213'))) throw error
-    }
-  }
-}
 
-async function inWorkerTransaction<T>(authenticated: AiWorker, run: (tx: Tx, worker: AiWorker) => Promise<T>) {
-  return writeTransaction(async (tx) => {
+async function inWorkerTransaction<T>(authenticated: RegisteredWorker, run: (tx: Tx, worker: RegisteredWorker) => Promise<T>) {
+  return workerTransaction(async (tx) => {
     // Serialize this worker's claims and lease actions with each other and with
     // session rotation, pause and revocation. Never hold the lock while polling.
     const [locked] = await tx.$queryRaw<IdRow[]>`
-      SELECT id FROM ai_workers WHERE id = ${authenticated.id} FOR UPDATE
+      SELECT id FROM workers WHERE id = ${authenticated.id} FOR UPDATE
     `
     if (!locked) throw invalidWorkerSession()
-    const worker = await tx.aiWorker.findUniqueOrThrow({ where: { id: authenticated.id } })
+    const worker = await tx.registeredWorker.findUniqueOrThrow({ where: { id: authenticated.id } })
     const [owner] = await tx.$queryRaw<{ status: string; role: string }[]>`
       SELECT status, role FROM users WHERE id = ${worker.userId} FOR SHARE
     `
@@ -75,7 +66,7 @@ async function inWorkerTransaction<T>(authenticated: AiWorker, run: (tx: Tx, wor
   })
 }
 
-function claimableProfile(worker: AiWorker) {
+function claimableProfile(worker: RegisteredWorker) {
   // utf8mb4_bin columns: exact tasks match whole triples; model-agnostic
   // tasks match owner + task and bind the concrete grant at claim time.
   const profiles = grantsSchema.parse(worker.grants).map(({ task, modelId, modelRevision }) => isModelAgnostic(task)
@@ -89,7 +80,7 @@ function retryData(job: { attempt: number; automaticRevoked: boolean }, at: Date
   const status = job.automaticRevoked ? 'cancelled' : retryable && job.attempt < MAX_ATTEMPTS ? 'queued' : 'failed'
   return {
     status,
-    availableAt: status === 'queued' ? plusMs(at, 5_000 * 2 ** Math.max(0, job.attempt - 1)) : at,
+    availableAt: status === 'queued' ? plusMs(at, retryDelay(job.attempt)) : at,
     workerId: null,
     leaseHash: null,
     leaseExpiresAt: null,
@@ -97,7 +88,7 @@ function retryData(job: { attempt: number; automaticRevoked: boolean }, at: Date
   } as const
 }
 
-async function recoverExpired(tx: Tx, now: Date, worker?: AiWorker) {
+async function recoverExpired(tx: Tx, now: Date, worker?: RegisteredWorker) {
   // Do not filter by file status or attempt: even deleted inputs and exhausted
   // leases must be cleared. SKIP LOCKED lets other workers recover independently.
   const expired = await tx.$queryRaw<(IdRow & { attempt: number; leaseExpiresAt: Date; automaticRevoked: boolean })[]>(Prisma.sql`
@@ -115,10 +106,10 @@ async function recoverExpired(tx: Tx, now: Date, worker?: AiWorker) {
 
 // The background scheduler can use the same policy as request-time recovery.
 export function reapExpiredJobLeases() {
-  return writeTransaction(async (tx) => recoverExpired(tx, await databaseTime(tx)))
+  return workerTransaction(async (tx) => recoverExpired(tx, await databaseTime(tx)))
 }
 
-export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
+export function claimJob(authenticated: RegisteredWorker, signal: AbortSignal) {
   return inWorkerTransaction(authenticated, async (tx, worker) => {
     if (signal.aborted) return null
     const now = await databaseTime(tx)
@@ -132,7 +123,7 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
     // With explicit cloud consent the scheduled worker exclusively owns classification.
     const route = worker.managedKey === 'cloud' ? Prisma.empty : Prisma.sql`
       AND (j.task <> 'image.classification' OR NOT EXISTS (
-        SELECT 1 FROM ai_workers c WHERE c.user_id = j.user_id AND c.managed_key = 'cloud'
+        SELECT 1 FROM workers c WHERE c.user_id = j.user_id AND c.managed_key = 'cloud'
           AND c.status = 'active' AND c.cloud_config IS NOT NULL
       ))`
     const [candidate] = await tx.$queryRaw<(IdRow & { task: string; modelId: string; modelRevision: string })[]>(Prisma.sql`
@@ -187,7 +178,7 @@ export function claimJob(authenticated: AiWorker, signal: AbortSignal) {
   })
 }
 
-export function actOnLease(authenticated: AiWorker, id: string, rawToken: string, action: LeaseAction) {
+export function actOnLease(authenticated: RegisteredWorker, id: string, rawToken: string, action: LeaseAction) {
   const hash = tokenHash(rawToken)
   return inWorkerTransaction(authenticated, async (tx, worker) => {
     const candidate = await tx.aiJob.findFirst({

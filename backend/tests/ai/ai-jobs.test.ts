@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
-import type { AiWorker } from '@prisma/client'
+import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
 
 const testDatabase = process.env.AI_JOB_TEST_DATABASE_URL
@@ -60,13 +60,13 @@ test('job routes require a session without intercepting unrelated worker routes'
 test('claims and completions reject malformed requests before accessing the queue', async (t) => {
   const [{ prisma }, , , { issueToken, tokenHash }] = await modules
   const session = issueToken()
-  const find = prisma.aiWorker.findFirst
+  const find = prisma.registeredWorker.findFirst
   const transaction = prisma.$transaction
   t.after(() => {
-    prisma.aiWorker.findFirst = find
+    prisma.registeredWorker.findFirst = find
     prisma.$transaction = transaction
   })
-  prisma.aiWorker.findFirst = (async () => ({
+  prisma.registeredWorker.findFirst = (async () => ({
     status: 'active', sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
     user: { status: 'active', role: 'admin' },
   })) as unknown as typeof find
@@ -94,7 +94,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
   const { claimJob } = await import('../../src/modules/ai/job-service.js')
   const at = new Date()
   const worker = { id: 'worker', userId: 'owner', status: 'active', maxConcurrency: 1,
-    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000), grants: [] } as unknown as AiWorker
+    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000), grants: [] } as unknown as RegisteredWorker
   for (const [task, rendition] of [
     ['image.classification', 'preview-384'], ['image.embedding', 'preview-384'],
     ['image.object_detection', 'preview-384'], ['image.caption', 'preview-384'],
@@ -105,7 +105,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
     const tx = {
       $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
         const sql = 'sql' in query ? query.sql : query.join('?')
-        if (sql.includes('SELECT id FROM ai_workers')) return [{ id: worker.id }]
+        if (sql.includes('SELECT id FROM workers')) return [{ id: worker.id }]
         if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
         if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
         if (sql.includes('FROM ai_jobs') && sql.includes("'leased'")) return []
@@ -118,7 +118,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         }
         throw new Error('Unexpected query')
       },
-      aiWorker: { findUniqueOrThrow: async () => worker },
+      registeredWorker: { findUniqueOrThrow: async () => worker },
       aiJob: { count: async () => 0, update: async ({ data }: any) => ({ ...grant, id: 'job', attempt: 1, taxonomyVersion: 1,
         executionModelId: data.executionModelId, executionModelRevision: data.executionModelRevision }) },
     }
@@ -141,7 +141,7 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
   const at = new Date()
   const grant = { task: 'image.ocr' as const, modelId: 'test', modelRevision: 'V1' }
   const worker = { id: 'worker', userId: 'owner', status: 'active', grants: [grant],
-    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000) } as unknown as AiWorker
+    sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000) } as unknown as RegisteredWorker
   const token = 'test-lease'
   const job = { ...grant, id: 'job', userId: worker.userId, workerId: worker.id, fileId: 'file', attempt: 1,
     status: 'leased', automaticRevoked: true, leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
@@ -151,7 +151,7 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
   const tx = {
     $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
       const sql = 'sql' in query ? query.sql : query.join('?')
-      if (sql.includes('FROM ai_workers')) return [{ id: worker.id }]
+      if (sql.includes('FROM workers')) return [{ id: worker.id }]
       if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
       if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
       if (sql.includes('FROM files')) return [{ id: job.fileId }]
@@ -163,7 +163,7 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
       throw new Error('Unexpected query')
     },
     $executeRaw: execute,
-    aiWorker: { findUniqueOrThrow: async () => worker },
+    registeredWorker: { findUniqueOrThrow: async () => worker },
     aiJob: { findFirst: async () => job, findUnique: async () => job, update },
   }
   const original = prisma.$transaction
@@ -204,14 +204,14 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
 
   async function worker(userId: string, modelId = 'SpecModel') {
     const session = issueToken()
-    const row = await prisma.aiWorker.create({ data: {
+    const row = await prisma.registeredWorker.create({ data: {
       userId, name: 'Synthetic worker', grants: [{ task: 'image.classification', modelId, modelRevision: 'R1' }], maxConcurrency: 1, status: 'active',
       sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
     } })
     return { session, row }
   }
 
-  async function job(owned: Awaited<ReturnType<typeof owner>>, profile: AiWorker, {
+  async function job(owned: Awaited<ReturnType<typeof owner>>, profile: RegisteredWorker, {
     priority = 10, status = 'active', mimeType = 'image/png', modelId = (profile.grants as { modelId: string }[])[0].modelId,
   } = {}) {
     const file = await prisma.file.create({ data: { userId: owned.userId, connectedAccountId: owned.accountId,
@@ -226,7 +226,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const local = await worker(owned.userId)
     const cloud = await worker(owned.userId, 'CloudModel')
     const where = { id: cloud.row.id }
-    await prisma.aiWorker.update({ where, data: { managedKey: 'cloud', cloudConfig: 'opaque' } })
+    await prisma.registeredWorker.update({ where, data: { managedKey: 'cloud', cloudConfig: 'opaque' } })
     const queued = await job(owned, local.row)
     const { claimJob } = await import('../../src/modules/ai/job-service.js')
     const signal = new AbortController().signal
@@ -234,7 +234,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const lease = await claimJob(cloud.row, signal)
     assert.equal(lease?.id, queued.id)
     assert.equal(lease?.modelId, 'CloudModel')
-    await prisma.aiWorker.update({ where, data: { status: 'paused', cloudConfig: null, sessionHash: null } })
+    await prisma.registeredWorker.update({ where, data: { status: 'paused', cloudConfig: null, sessionHash: null } })
     const next = await job(owned, local.row)
     assert.equal((await claimJob(local.row, signal))?.id, next.id)
   })
@@ -377,17 +377,17 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const grant = { task: 'face.analysis', modelId: pending.modelId, modelRevision: pending.modelRevision }
     const where = { id: pending.id }
     await prisma.aiJob.update({ where, data: grant })
-    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
+    await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
     const lease = (await post('/jobs/claim', a.session)).json.job
     const path = `/jobs/${pending.id}`
     const face = { box: [0.1, 0.2, 0.5, 0.6], score: 0.95, vector: [0.25, -0.5] }
     const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
-    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [
+    await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [
       { ...grant, modelId: 'Other' }, { ...grant, modelRevision: 'Other' },
     ] } })
     assert.equal((await post(`${path}/renew`, a.session, {}, lease.leaseToken)).status, 409)
     assert.equal((await complete([face])).status, 409)
-    await prisma.aiWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
+    await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
     assert.equal((await complete([{ box: face.box, score: 1 }])).status, 400)
     assert.equal((await complete([face])).status, 200)
     assert.equal((await complete([face])).status, 200)

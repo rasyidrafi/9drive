@@ -1,5 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto'
-import type { AiWorker, Prisma } from '@prisma/client'
+import { tokenHash } from '../workers/runtime.js'
+export { tokenHash } from '../workers/runtime.js'
+import { mediaGrants } from '../media/types.js'
+import { randomBytes } from 'node:crypto'
+import type { RegisteredWorker, Prisma } from '@prisma/client'
 import { Router, type Request, type RequestHandler, type Response } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -10,7 +13,7 @@ import { grantsSchema } from './tasks.js'
 declare global {
   namespace Express {
     interface Request {
-      aiWorker: AiWorker
+      aiWorker: RegisteredWorker
     }
   }
 }
@@ -24,9 +27,6 @@ export function issueToken(): string {
   return randomBytes(32).toString('base64url')
 }
 
-export function tokenHash(raw: string): string {
-  return createHash('sha256').update(raw).digest('hex')
-}
 
 function isToken(raw: string): boolean {
   // A canonical unpadded base64url encoding of 32 bytes has two zero pad bits.
@@ -60,13 +60,13 @@ function bearerHash(req: Request, res: Response): string {
   return tokenHash(raw)
 }
 
-async function findWorker(where: Prisma.AiWorkerWhereInput & { status: string }): Promise<AiWorker | null> {
-  const row = await prisma.aiWorker.findFirst({
+async function findWorker(where: Prisma.RegisteredWorkerWhereInput & { status: string }): Promise<RegisteredWorker | null> {
+  const row = await prisma.registeredWorker.findFirst({
     where,
     include: { user: { select: { status: true, role: true } } },
   })
   // MySQL string comparisons can be case-insensitive.
-  if (!row || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
+  if (!row || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
   const { user: _owner, ...worker } = row
   return worker
 }
@@ -104,7 +104,7 @@ workerAuthRouter.post('/register', async (req, res) => {
   const now = new Date()
   // The predicate and hash replacement are one compare-and-set: exactly one
   // request can consume an enrollment, even if several finish the read above.
-  const { count } = await prisma.aiWorker.updateMany({
+  const { count } = await prisma.registeredWorker.updateMany({
     where: {
       ...pending, id: worker.id, userId: worker.userId, enrollmentHash,
       enrollmentExpiresAt: { gt: now },
@@ -129,7 +129,7 @@ workerAuthRouter.post('/session', async (req, res) => {
   const expiresAt = new Date(now.getTime() + sessionTtlMs)
   // Compare the previous session hash so concurrent reads cannot both replace
   // that session. Recheck active status and credentials in the write as well.
-  const { count } = await prisma.aiWorker.updateMany({
+  const { count } = await prisma.registeredWorker.updateMany({
     where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash },
     data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt, lastSeenAt: now },
   })
@@ -140,7 +140,7 @@ workerAuthRouter.post('/session', async (req, res) => {
 workerAuthRouter.post('/heartbeat', requireWorker, async (req, res) => {
   const { id, userId, sessionHash } = req.aiWorker
   const now = new Date()
-  const { count } = await prisma.aiWorker.updateMany({
+  const { count } = await prisma.registeredWorker.updateMany({
     where: { ...liveSession(sessionHash, now), id, userId },
     data: { lastSeenAt: now },
   })

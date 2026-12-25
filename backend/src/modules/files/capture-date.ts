@@ -9,8 +9,8 @@ import { prisma } from '../../config/prisma.js'
  * parser. GPS, XMP, IPTC, ICC, maker notes and every other segment are
  * disabled, and nothing parsed (or the input itself) is logged.
  *
- * Failure policy: this is a best-effort enrichment step ran after a thumbnail
- * has already decoded, so every failure — malformed metadata, an unsupported
+ * Failure policy: this is best-effort enrichment during image input delivery.
+ * Every failure — malformed metadata, an unsupported
  * container, a lost optimistic-concurrency race, a database error — is
  * swallowed. `recordCaptureDate` never throws.
  */
@@ -158,16 +158,15 @@ export async function extractCaptureDate(input: Buffer | Uint8Array): Promise<Da
 
 /**
  * Persist the capture date (and derived gallery sort key) for `file` from
- * its decoded image bytes. Called by the thumbnail path after decode.
+ * its original bytes. Called during media input delivery.
  *
  * The write is owner-scoped, active-only, and runs at most once: the
  * `mediaIndexedAt: null` + `updatedAt` guard makes it optimistically fail
  * (writing nothing) when another worker indexed first or the row changed
- * since the caller read it — the next thumbnail request re-reads the row
+ * since the caller read it — the next input request re-reads the row
  * and retries. `galleryAt` becomes the capture instant when a valid one was
  * found and otherwise stays at the row's creation time. `updatedAt` is
- * rewritten with its previous value so this metadata-only write never
- * busts the thumbnail cache, whose key includes `updatedAt`.
+ * preserved because indexing is not a user edit.
  *
  * Never throws and never logs.
  */
@@ -196,7 +195,7 @@ export async function recordCaptureDate(file: File, input: Buffer): Promise<void
         ...(galleryAt ? { galleryAt } : {}),
         mediaIndexedAt: new Date(),
         // Preserve the cache-freshness key: Prisma would otherwise bump
-        // @updatedAt and invalidate the thumbnail just produced.
+        // @updatedAt for a metadata-only indexing operation.
         updatedAt: file.updatedAt,
       },
     })

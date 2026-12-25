@@ -77,7 +77,7 @@ function RegisteredWorkers({ task, workers, builtins }: { task: AiPolicy['tasks'
         return <li key={worker.id} className="break-words">
           <div className="flex flex-wrap items-center gap-2"><span className="font-medium text-ink">{worker.name}</span>
             {local && <BuiltinBadge />}
-            {worker.status === 'paused' ? 'Paused' : local && !local.online ? 'Offline' : statusLabels[worker.status]}
+            {worker.status === 'paused' ? 'Paused' : worker.status === 'active' ? ((local?.online ?? worker.online) ? 'Online' : 'Offline') : statusLabels[worker.status]}
           </div>
           {worker.grants.filter(g => g.task === task).map(g => <div key={`${g.modelId}:${g.modelRevision}`} className="mt-0.5 [overflow-wrap:anywhere]">{g.modelId} · {g.modelRevision}</div>)}
         </li>
@@ -397,7 +397,7 @@ function WorkerList({ workers, changing, disabled, onAction }: {
   return <ul className="divide-y divide-line border-y border-line">
     {workers.map((worker) => <li key={worker.id} className="storage-row gap-y-2 py-3">
       <div className="min-w-0 [overflow-wrap:anywhere]">
-        <p className="font-semibold">{worker.name} <span className="storage-meta font-normal">· {statusLabels[worker.status]}</span></p>
+        <p className="font-semibold">{worker.name} <span className="storage-meta font-normal">· {worker.status === 'active' ? (worker.online ? 'Online' : 'Offline') : statusLabels[worker.status]}</span></p>
         <p className="storage-meta">Up to {worker.maxConcurrency} concurrent {worker.maxConcurrency === 1 ? 'job' : 'jobs'}</p>
         <details className="storage-meta">
           <summary>Worker configuration</summary>
@@ -1066,12 +1066,15 @@ export function AdminExtension() {
     }
   }
 
-  return <section id="machine-learning" className="storage-stack" aria-labelledby="ml-title">
+  const managingWorkers = view === 'ml-workers' || view === 'ml-jobs'
+  return <section id="machine-learning" className="storage-stack" aria-label={managingWorkers ? 'AI workers and jobs' : 'Machine learning'}>
+    {!managingWorkers && <>
     <h3 id="ml-title">Machine learning</h3>
     <nav aria-label="Machine learning settings" className="flex flex-wrap gap-x-1 border-b border-line text-[13px] font-semibold">
-      {views.map(([id, label]) => <Link key={id} to={`#${id}`} aria-current={view === id ? 'page' : undefined}
+      {views.filter(([id]) => id !== 'ml-workers' && id !== 'ml-jobs').map(([id, label]) => <Link key={id} to={`#${id}`} aria-current={view === id ? 'page' : undefined}
         className={`-mb-px border-b-2 px-2 py-2 hover:text-ink ${view === id ? 'border-accent text-accent' : 'border-transparent text-dim'}`}>{label}</Link>)}
     </nav>
+    </>}
     {/* Preserve drafts, subscriptions and running queues across view changes. */}
     <div hidden={view !== 'machine-learning'}>
       <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} workers={workers.data?.workers ?? null} onSaved={jobs.reload} />

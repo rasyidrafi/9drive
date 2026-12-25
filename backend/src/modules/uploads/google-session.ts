@@ -3,8 +3,9 @@ import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { uploadPublication } from './publication.js'
 import { HttpError } from '../../utils/http-error.js'
+import { enqueueInTransaction } from '../media/queue.js'
 
-const googleFile = z.object({ id: z.string().min(1), name: z.string().optional(), mimeType: z.string().optional() })
+const googleFile = z.object({ id: z.string().min(1), name: z.string().optional(), mimeType: z.string().optional(), md5Checksum: z.string().max(191).nullish() })
 
 // A status check after a lost response can be the first time we learn that
 // Google committed the upload. Publish the file and session together, whether
@@ -26,13 +27,17 @@ export async function commitGoogleSession(session: UploadSession, accountId: str
       if (claim.count && publication.uploadedAt && !existing.uploadedAt) {
         await tx.file.updateMany({ where: { id: existing.id, uploadedAt: null }, data: publication })
       }
+      // A sync may already have published the file; enqueue idempotently even
+      // when this is a replay of a previously acknowledged completion.
+      await enqueueInTransaction(tx, existing, 50)
       return { file: existing, first: Boolean(claim.count) }
     }
     if (!claim.count) throw new HttpError(409, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
     const file = await tx.file.create({ data: {
       ...source, ...await uploadPublication(tx), folderId: session.folderId, name: metadata.name || session.fileName,
-      mimeType: metadata.mimeType || session.mimeType, sizeBytes: session.sizeBytes,
+      mimeType: metadata.mimeType || session.mimeType, sizeBytes: session.sizeBytes, checksum: metadata.md5Checksum ?? null,
     } })
+    await enqueueInTransaction(tx, file, 50)
     return { file, first: true }
   })
 }

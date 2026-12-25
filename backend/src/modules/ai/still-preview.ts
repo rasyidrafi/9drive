@@ -4,11 +4,10 @@ import sharp from 'sharp'
 import { HttpError } from '../../utils/http-error.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
-import { recordCaptureDate } from './capture-date.js'
-import { normalizeHeaders } from './stream-google-file.js'
+import { normalizeHeaders } from '../files/stream-google-file.js'
 import {
-  decodeFirstFramePng, hasMoovBox, MAX_INPUT_PIXELS, synthesizeFaststart,
-} from './thumbnail-media.js'
+  decodeFirstFramePng, MAX_INPUT_PIXELS,
+} from '../files/thumbnail-media.js'
 
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
 type PreviewEdge = 384 | 1536
@@ -19,20 +18,9 @@ type PreviewEdge = 384 | 1536
 const sharpMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
 // HEIC/HEIF stills are read with the same bounded 16 MiB still reader as
 // the sharp images, then decoded by ffmpeg (sharp's libheif build refuses
-// HEVC stills). Capture-date enrichment runs on the original bytes after a
-// successful decode, exactly like the sharp still path.
+// HEVC stills).
 const heicMimeTypes = new Set(['image/heic', 'image/heif'])
-const ffmpegVideoMimeTypes = new Set(['video/mp4', 'video/quicktime', 'video/webm'])
-// MOV-family containers that may need the moov relocation synthesis.
-const movFamilyMimeTypes = new Set(['video/mp4', 'video/quicktime'])
-
 const maxBytes = 16 * 1024 * 1024
-// Bounded windows for video ranged reads. Large videos are never downloaded
-// whole (no total-size cap: a >1 GiB video still only fetches two bounded
-// windows): a head window (plus, for non-faststart MP4/MOV, a tail window
-// used to relocate moov to the front) is enough for one frame.
-const videoHeadBytes = 512 * 1024
-const videoTailBytes = 512 * 1024
 let running = 0
 
 // MIME metadata is untrusted. Restrict libvips itself to raster buffer loaders
@@ -78,13 +66,6 @@ async function collectBounded(body: AsyncIterable<Uint8Array>, cap: number): Pro
   return buffer.subarray(0, size)
 }
 
-/**
- * Fetch one bounded byte range of the/provider object. Google Drive and S3
- * both honour Range; if a provider ignores it and streams the whole (huge)
- * object, the caller capped the request window and we abort the read as
- * soon as the window is exceeded (see `readWindow`), so this never buffers
- * an unbounded body either way.
- */
 async function fetchRange(
   file: FileWithAccount,
   range: string,
@@ -118,26 +99,6 @@ async function fetchRange(
   return { stream: response.body, destroy: () => { response.body?.cancel().catch(() => undefined) } }
 }
 
-// Bound network reads as well as memory when a provider ignores Range.
-// A prefix is still usable, but never drain the whole video for a suffix.
-async function readWindow(file: FileWithAccount, start: number, length: number, signal: AbortSignal) {
-  const { stream, destroy } = await fetchRange(file, `bytes=${start}-${start + length - 1}`, signal)
-  try {
-    const chunks: Uint8Array[] = []
-    let remaining = length
-    for await (const chunk of stream) {
-      if (start && chunk.length > remaining) return null
-      chunks.push(chunk.subarray(0, remaining))
-      remaining -= chunk.length
-      if (!start && remaining <= 0) break
-    }
-    if (start && remaining !== 0) return null
-    return Buffer.concat(chunks)
-  } finally {
-    destroy()
-  }
-}
-
 async function readStillImage(file: FileWithAccount, signal: AbortSignal) {
   const { stream, destroy } = await fetchRange(file, `bytes=0-${maxBytes}`, signal)
   try {
@@ -145,17 +106,6 @@ async function readStillImage(file: FileWithAccount, signal: AbortSignal) {
   } finally {
     destroy()
   }
-}
-
-async function readVideoInput(file: FileWithAccount, total: number, signal: AbortSignal) {
-  if (!Number.isSafeInteger(total) || total <= 0) throw unsupported()
-  const head = await readWindow(file, 0, Math.min(videoHeadBytes, total), signal)
-  if (!head?.length) throw unavailable()
-  if (total <= videoHeadBytes || !movFamilyMimeTypes.has(file.mimeType.toLowerCase()) || hasMoovBox(head)) return head
-
-  // Non-faststart MP4/MOV often stores frame offsets in a trailing moov box.
-  const tail = await readWindow(file, total - videoTailBytes, videoTailBytes, signal)
-  return tail ? synthesizeFaststart(head, tail, total) ?? head : head
 }
 
 async function sharpThumbnail(input: Buffer | Uint8Array, edge: PreviewEdge = 384) {
@@ -179,7 +129,7 @@ async function withRenderSlot<T>(disconnected: AbortSignal, render: (signal: Abo
   }
 }
 
-async function renderStill(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal, enrich: boolean) {
+export async function createStillPreview(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal) {
   const mimeType = file.mimeType.toLowerCase()
   const isHeic = heicMimeTypes.has(mimeType)
   if (!isHeic && !sharpMimeTypes.has(mimeType)) throw unsupported()
@@ -200,40 +150,6 @@ async function renderStill(file: FileWithAccount, edge: PreviewEdge, disconnecte
       throw unsupported()
     }
     if (signal.aborted) throw unavailable()
-    // Only core thumbnails can enrich capture dates. Worker reads neither
-    // write file metadata nor hand the source bytes to the disk cache.
-    if (enrich && file.mediaIndexedAt == null && file.id) await recordCaptureDate(file, input)
     return thumbnail
-  })
-}
-
-export function createStillPreview(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal) {
-  return renderStill(file, edge, disconnected, false)
-}
-
-export async function createThumbnail(file: FileWithAccount, disconnected: AbortSignal) {
-  const mimeType = file.mimeType.toLowerCase()
-  if (sharpMimeTypes.has(mimeType) || heicMimeTypes.has(mimeType)) return renderStill(file, 384, disconnected, true)
-  if (!ffmpegVideoMimeTypes.has(mimeType)) {
-    throw new HttpError(415, 'THUMBNAIL_UNSUPPORTED', 'Unsupported media type.')
-  }
-
-  return withRenderSlot(disconnected, async (signal) => {
-    const total = Number(file.sizeBytes)
-    const input = await readVideoInput(file, total, signal).catch(error => {
-      if (error instanceof HttpError) throw error
-      throw unavailable()
-    })
-    let frame: Buffer
-    try {
-      frame = await decodeFirstFramePng(input, signal)
-    } catch {
-      throw unsupported()
-    }
-    try {
-      return await sharpThumbnail(frame)
-    } catch {
-      throw unsupported()
-    }
   })
 }

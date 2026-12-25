@@ -12,7 +12,6 @@ Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
-delete process.env.THUMBNAIL_CACHE_DIR
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')
@@ -92,7 +91,7 @@ function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
 }
 
 // Serve the given context sequence from `prisma.aiJob.findFirst`; a live
-// worker session from `prisma.aiWorker.findFirst` (mirrors worker-auth).
+// worker session from `prisma.registeredWorker.findFirst` (mirrors worker-auth).
 function stubDatabase(sequenceRows: any[]) {
   let load = 0
   Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
@@ -100,7 +99,7 @@ function stubDatabase(sequenceRows: any[]) {
     if (where.id !== JOB_ID) return null
     return sequenceRows[Math.min(load - 1, sequenceRows.length - 1)]
   })
-  Reflect.set(prisma.aiWorker, 'findFirst', async () => makeWorkerRow())
+  Reflect.set(prisma.registeredWorker, 'findFirst', async () => makeWorkerRow())
   return () => load
 }
 

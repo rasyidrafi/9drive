@@ -20,7 +20,7 @@ async function provision() {
     for (const { name, grant, credentialHash } of workers) {
       const managedKey = `local:${grant.task}`
       const fields = { name, grants: [grant], credentialHash, sessionHash: null, sessionExpiresAt: null, lastSeenAt: null }
-      const row = await tx.aiWorker.upsert({ where: { userId_managedKey: { userId, managedKey } },
+      const row = await tx.registeredWorker.upsert({ where: { userId_managedKey: { userId, managedKey } },
         create: { userId, managedKey, status: enable ? 'active' : 'paused', ...fields },
         update: { ...fields, ...(enable ? { status: 'active' } : {}) }, select: { id: true } })
       installed.push({ workerId: row.id, grant })

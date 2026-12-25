@@ -104,7 +104,7 @@ Gallery displays your active photos and videos across folders. Filter by name or
 
 New supported S3 and multipart image uploads are dated from EXIF when available. Existing photos are indexed as thumbnails are generated; refresh to see changes to their order. Capture timestamps without an offset are treated as UTC. Missing or invalid dates fall back to the upload date. The index does not collect GPS data or identify people.
 
-The Compose backend stores generated WebP thumbnails in the private `thumbnail_cache` volume, separate from MySQL. No original media is stored there. Authenticated requests check ownership and active status **before** reading the cache. Old entries can remain until eviction; never expose the volume through a web server. The default limits are 512 MiB, 5,000 entries and seven days of inactivity, with cleanup on writes. Override `THUMBNAIL_CACHE_MAX_BYTES`, `THUMBNAIL_CACHE_MAX_ENTRIES` or `THUMBNAIL_CACHE_TTL_MS` in the backend environment as needed. Outside Compose, set `THUMBNAIL_CACHE_DIR` to a dedicated private directory to enable caching; unset it to disable. Install FFmpeg on the backend host for video and HEIC frame decoding. Unsupported codecs fall back to type artwork; original playback still depends on browser support.
+Compose provisions a media worker for image and video thumbnails. The backend stores validated WebP derivatives under `MEDIA_OUTPUT_DIR` on a private persistent volume. Only the authenticated owner of an active file can read a thumbnail. A missing derivative promotes a background job and returns HTTP 202; disabled or unsupported formats use type artwork. Never expose the volume publicly. The worker needs FFmpeg and Sharp, not AI models or provider credentials.
 
 The timeline renders only nearby rows, even when a single day contains thousands of photos. Deep refreshes normally recheck up to 480 items and reuse the rest. Changes on another device outside that window can require reopening Gallery. Loaded metadata still grows with scroll depth.
 
@@ -474,7 +474,7 @@ Vite bakes `VITE_API_URL` into the build. Rebuild the frontend, or with Docker r
 
 ## Security
 
-- Uploads stream through the backend straight to Google Drive or S3. Original uploads are not staged on server disk. Generated thumbnails use the private cache described above.
+- Uploads stream through the backend straight to Google Drive or S3. Original uploads are not staged on server disk. Generated thumbnails use the private persistent volume described above.
 - Google tokens and S3 credentials are encrypted in MySQL. App refresh tokens, API keys, preview tokens, and auth-handoff tokens are stored only as hashes.
 - CORS only allows `FRONTEND_URL`.
 - Never commit `.env` files or share `TOKEN_ENCRYPTION_KEY`, `JWT_ACCESS_SECRET`, `RECAPTCHA_SECRET_KEY`, OAuth client secrets, or raw share links you want to keep private.

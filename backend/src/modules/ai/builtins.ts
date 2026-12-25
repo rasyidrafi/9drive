@@ -1,3 +1,4 @@
+import { online } from '../workers/runtime.js'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { Router } from 'express'
@@ -25,10 +26,10 @@ function unpack(value: string) {
 }
 
 builtinRouter.get('/', async (req: AuthRequest, res) => {
-  const rows = await prisma.aiWorker.findMany({ where: { userId: req.user!.id, managedKey: { not: null } }, orderBy: { createdAt: 'asc' } })
+  const rows = await prisma.registeredWorker.findMany({ where: { userId: req.user!.id, managedKey: { not: null } }, orderBy: { createdAt: 'asc' } })
   const local = rows.filter(w => w.managedKey?.startsWith('local:')).map(w => ({
     ...grantsSchema.parse(w.grants)[0], workerId: w.id, modelName: w.name,
-    enabled: w.status === 'active', online: w.status === 'active' && !!w.lastSeenAt && Date.now() - w.lastSeenAt.getTime() < 120_000,
+    enabled: w.status === 'active', online: online(w, 120_000),
   }))
   const row = rows.find(w => w.managedKey === 'cloud' && w.status === 'active')
   let cloud = null
@@ -49,7 +50,7 @@ builtinRouter.patch('/', async (req: AuthRequest, res) => {
   if (!parsed.success) throw invalid()
   const { task, enabled } = parsed.data
   const userId = req.user!.id
-  const rows = await prisma.aiWorker.findMany({ where: { userId, managedKey: task ? `local:${task}` : localOnly }, select: { id: true } })
+  const rows = await prisma.registeredWorker.findMany({ where: { userId, managedKey: task ? `local:${task}` : localOnly }, select: { id: true } })
   if (!rows.length) throw invalid()
   for (const row of rows) await setWorkerStatus(userId, row.id, enabled ? 'active' : 'paused', true)
   res.sendStatus(204)
@@ -72,12 +73,12 @@ builtinRouter.put('/cloud', async (req: AuthRequest, res) => {
     cloudConfig: encryptText(JSON.stringify({ config: parsed.data, cron })), cloudError: null,
     cloudLastRun: null, lastSeenAt: null, sessionHash: null, sessionExpiresAt: null,
   }
-  await prisma.aiWorker.upsert({ where: { userId_managedKey: { userId, managedKey } }, create: { userId, managedKey, ...data }, update: data })
+  await prisma.registeredWorker.upsert({ where: { userId_managedKey: { userId, managedKey } }, create: { userId, managedKey, ...data }, update: data })
   res.sendStatus(204)
 })
 
 builtinRouter.delete('/cloud', async (req: AuthRequest, res) => {
-  await prisma.aiWorker.updateMany({ where: { userId: req.user!.id, managedKey: 'cloud' }, data: {
+  await prisma.registeredWorker.updateMany({ where: { userId: req.user!.id, managedKey: 'cloud' }, data: {
     cloudConfig: null, cloudError: null, cloudLastRun: null, status: 'paused', sessionHash: null, sessionExpiresAt: null,
   } })
   res.sendStatus(204)
@@ -100,14 +101,14 @@ export function due(cron: string, now: Date) {
 export async function runSchedules(now: Date) {
   if (now.getUTCMinutes() !== 0) return
   const slot = new Date(Math.floor(now.getTime() / 60000) * 60000)
-  const rows = await prisma.aiWorker.findMany({ where: { managedKey: 'cloud', status: 'active', cloudConfig: { not: null },
+  const rows = await prisma.registeredWorker.findMany({ where: { managedKey: 'cloud', status: 'active', cloudConfig: { not: null },
     updatedAt: { lt: slot }, user: { role: 'admin', status: 'active' }, OR: [{ cloudLastRun: null }, { cloudLastRun: { lt: slot } }] } })
   const runs = await Promise.allSettled(rows.map(async row => {
     const { cron, config } = unpack(row.cloudConfig!)
     if (!due(cron, now)) return
     const sessionHash = tokenHash(issueToken())
     const sessionExpiresAt = new Date(now.getTime() + 50 * 60000)
-    const reserved = await prisma.aiWorker.updateMany({ where: { id: row.id, status: 'active', updatedAt: row.updatedAt, cloudLastRun: row.cloudLastRun },
+    const reserved = await prisma.registeredWorker.updateMany({ where: { id: row.id, status: 'active', updatedAt: row.updatedAt, cloudLastRun: row.cloudLastRun },
       data: { sessionHash, sessionExpiresAt, cloudLastRun: slot, lastSeenAt: now, cloudError: null } })
     if (!reserved.count) return
     const worker = { ...row, sessionHash, sessionExpiresAt }
@@ -136,7 +137,7 @@ export async function runSchedules(now: Date) {
     } catch {
       error = 'Stopped after a failed job. Check provider settings, quota and image access.'
     } finally {
-      await prisma.aiWorker.updateMany({ where: { id: row.id, sessionHash }, data: { cloudError: error, sessionHash: null, sessionExpiresAt: null } })
+      await prisma.registeredWorker.updateMany({ where: { id: row.id, sessionHash }, data: { cloudError: error, sessionHash: null, sessionExpiresAt: null } })
     }
   }))
   if (runs.some(run => run.status === 'rejected')) throw new Error('Schedule check failed')

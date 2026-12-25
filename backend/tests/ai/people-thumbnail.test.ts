@@ -10,7 +10,6 @@ Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
-delete process.env.THUMBNAIL_CACHE_DIR
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')

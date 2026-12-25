@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { request, type Server } from 'node:http'
 import { after, before, beforeEach, test } from 'node:test'
-import type { AiWorker } from '@prisma/client'
+import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
 import { enrollmentGrantsSchema } from '../../src/modules/ai/enrollment.js'
 
@@ -16,7 +16,7 @@ const { errorMiddleware } = require('../../src/middleware/error.middleware.js') 
 const { issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
 
 type Owner = { status: string; role: string }
-type Where = Partial<Pick<AiWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
+type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
   user?: Owner
   enrollmentExpiresAt?: { gt: Date }
   sessionExpiresAt?: { gt: Date }
@@ -24,7 +24,7 @@ type Where = Partial<Pick<AiWorker, 'id' | 'userId' | 'status' | 'enrollmentHash
 
 let server: Server
 let port: number
-let worker: AiWorker
+let worker: RegisteredWorker
 let owner: Owner
 let enrollmentToken: string
 let readCount: number
@@ -43,13 +43,13 @@ function matches({ user, enrollmentExpiresAt, sessionExpiresAt, ...scalars }: Wh
 }
 
 before(async () => {
-  Reflect.set(prisma.aiWorker, 'findFirst', async ({ where }: { where: Where }) => {
+  Reflect.set(prisma.registeredWorker, 'findFirst', async ({ where }: { where: Where }) => {
     ++readCount
     const snapshot = matches(where) ? { ...worker, user: { ...owner } } : null
     await afterRead?.()
     return snapshot
   })
-  Reflect.set(prisma.aiWorker, 'updateMany', async ({ where, data }: { where: Where; data: Partial<AiWorker> }) => {
+  Reflect.set(prisma.registeredWorker, 'updateMany', async ({ where, data }: { where: Where; data: Partial<RegisteredWorker> }) => {
     if (!matches(where)) return { count: 0 }
     Object.assign(worker, data)
     return { count: 1 }

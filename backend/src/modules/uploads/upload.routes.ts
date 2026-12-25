@@ -22,6 +22,7 @@ import { ensureGoogleAppFolder, getAuthedGoogleClient, syncGoogleQuota } from '.
 import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota, uploadS3Object } from '../s3/s3.service.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
+import { enqueueInTransaction } from '../media/queue.js'
 
 export const uploadRouter = Router()
 
@@ -213,7 +214,8 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), mimeType)
           await prisma.$transaction(async tx => {
             if (capped) await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
-            await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
+            const file = await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
+            await enqueueInTransaction(tx, file, 50)
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
           })
           if (capped) syncS3Quota(account.id).catch(() => undefined)
@@ -233,7 +235,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           const uploaded = await drive.files.create({
             requestBody: { name: fileName, parents: [targetParentId] },
             media: { mimeType, body: Readable.from(fileBuffer) },
-            fields: 'id,name,mimeType,size',
+            fields: 'id,name,mimeType,size,md5Checksum',
           })
           providerFileId = uploaded.data.id ?? ''
           uploadedName = uploaded.data.name ?? fileName
@@ -241,8 +243,9 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           const file = await prisma.$transaction(async tx => {
             const published = await tx.file.create({ data: {
               ...captureFields, ...await uploadPublication(tx), userId: req.user!.id, connectedAccountId: account.id,
-              folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes,
+              folderId, provider: 'google_drive', providerFileId, name: uploadedName, mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
             } })
+            await enqueueInTransaction(tx, published, 50)
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return published
           })
@@ -382,7 +385,7 @@ uploadRouter.post('/resumable/init', requireAuth, async (req: AuthRequest, res, 
     headers.set('X-Upload-Content-Type', body.mimeType)
     headers.set('X-Upload-Content-Length', sizeBytes.toString())
 
-    const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+    const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,md5Checksum', {
       method: 'POST',
       headers,
       body: JSON.stringify({

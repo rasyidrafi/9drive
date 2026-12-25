@@ -8,8 +8,7 @@ import { hashToken, randomToken } from '../../utils/crypto.js'
 import { getAuthedGoogleClient, moveGoogleFileToAppFolder, syncGoogleAppFolderFiles, syncGoogleQuota } from '../google/google.service.js'
 import { deleteS3Object, syncS3Quota, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { streamProviderFile } from './stream-file.js'
-import { cachedThumbnail } from './thumbnail-cache.js'
-import { createThumbnail } from './thumbnail.js'
+import { getThumbnail } from '../media/delivery.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { Readable } from 'node:stream'
@@ -386,12 +385,13 @@ fileRouter.get('/:id/thumbnail', async (req: AuthRequest, res, next) => {
   try {
     const file = await prisma.file.findFirstOrThrow({
       where: { id: String(req.params.id), userId: req.user!.id, status: 'active' },
-      include: { connectedAccount: true },
     })
     if (res.destroyed) return
-    const controller = new AbortController()
-    res.once('close', () => controller.abort())
-    const thumbnail = await cachedThumbnail(file, controller.signal, signal => createThumbnail(file, signal))
+    const thumbnail = await getThumbnail(file)
+    if (!thumbnail) {
+      res.set('Retry-After', '2').set('Cache-Control', 'private, no-store')
+      return res.status(202).json({ status: 'pending' })
+    }
     return res.set('Cache-Control', 'private, no-store').type('image/webp').send(thumbnail)
   } catch (error) {
     return next(error)

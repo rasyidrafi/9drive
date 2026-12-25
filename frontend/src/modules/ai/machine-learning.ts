@@ -34,6 +34,7 @@ export type ImageWorker = {
   name: string
   status: WorkerStatus
   maxConcurrency: number
+  online: boolean
   lastSeenAt: string | null
   createdAt: string
   enrollmentExpiresAt: string | null

@@ -103,7 +103,7 @@ libraryRouter.patch('/stars', async (req: AuthRequest, res, next) => {
     const fileIds = dedupeIds(body.fileIds)
     if (fileIds.length === 0) return res.json({ count: 0 })
     // One parameterized write for the whole selection. A Prisma updateMany
-    // would bump @updatedAt (and invalidate thumbnails); writing timestamps
+    // would bump @updatedAt for a metadata-only operation; writing timestamps
     // read earlier could roll back a concurrent rename's modification time.
     const count = await prisma.$executeRaw`
       UPDATE files SET starred = ${body.starred}

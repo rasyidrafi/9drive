@@ -83,12 +83,12 @@ function find(rows: Map<string, Row>, where: Row) {
 
 Reflect.set(prisma.userSession, 'findUnique', async () => ({ expiresAt: new Date(Date.now() + 60_000) }))
 Reflect.set(prisma.user, 'findUnique', async ({ where }: Row) => ({ role: where.id === member ? 'user' : 'admin', status: 'active' }))
-Reflect.set(prisma.aiWorker, 'findMany', async ({ where, select: fields }: Row) => find(workers, where).map((row) => select(row, fields)))
-Reflect.set(prisma.aiWorker, 'findFirst', async ({ where, select: fields }: Row) => {
+Reflect.set(prisma.registeredWorker, 'findMany', async ({ where, select: fields }: Row) => find(workers, where).map((row) => select(row, fields)))
+Reflect.set(prisma.registeredWorker, 'findFirst', async ({ where, select: fields }: Row) => {
   const [row] = find(workers, where)
   return row ? select(row, fields) : null
 })
-Reflect.set(prisma.aiWorker, 'create', async ({ data, select: fields }: Row) => select(addWorker({
+Reflect.set(prisma.registeredWorker, 'create', async ({ data, select: fields }: Row) => select(addWorker({
   credentialHash: null, sessionHash: null, sessionExpiresAt: null, ...data,
 }), fields))
 Reflect.set(prisma.aiJob, 'findFirst', async ({ where, select: fields }: Row) => {
@@ -112,8 +112,8 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       assert.equal(options.isolationLevel, 'ReadCommitted')
       const sql = ('sql' in query ? query.sql : query.join('?')).replace(/\s+/g, ' ').trim()
       const values = 'sql' in query ? query.values : params
-      if (sql.includes('FROM ai_workers')) {
-        assert.equal(sql, 'SELECT id FROM ai_workers WHERE id = ? AND user_id = ? FOR UPDATE')
+      if (sql.includes('FROM workers')) {
+        assert.equal(sql, 'SELECT id FROM workers WHERE id = ? AND user_id = ? FOR UPDATE')
         const [id, userId] = values
         const rows = find(workers, { id, userId })
         for (const row of rows) workerLocks.add(row.id)
@@ -130,8 +130,8 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       for (const row of rows) fileLocks.add(row.id)
       return rows
     },
-    aiWorker: {
-      findFirst: prisma.aiWorker.findFirst,
+    registeredWorker: {
+      findFirst: prisma.registeredWorker.findFirst,
       update: async ({ where, data, select: fields }: Row) => {
         const [row] = find(workers, where)
         assert.ok(row && workerLocks.has(row.id))
@@ -241,7 +241,7 @@ test('create returns a single enrollment secret; list and mutations are owner sc
   const { worker, enrollmentToken } = created.body
   assert.equal(worker.name, 'vision')
   assert.equal(worker.status, 'pending')
-  assert.deepEqual(Object.keys(worker).sort(), ['createdAt', 'enrollmentExpiresAt', 'grants', 'id', 'lastSeenAt', 'maxConcurrency', 'name', 'status'])
+  assert.deepEqual(Object.keys(worker).sort(), ['createdAt', 'enrollmentExpiresAt', 'grants', 'id', 'lastSeenAt', 'maxConcurrency', 'name', 'online', 'status'])
   assert.deepEqual(worker.grants, [grant])
   const expiry = Date.parse(worker.enrollmentExpiresAt)
   assert.ok(expiry >= start + 900_000 && expiry <= Date.now() + 900_000)
@@ -576,11 +576,11 @@ test('only an administrator can schedule cloud processing; API keys are encrypte
   assert.equal((await call('PUT', path, { ...settings, baseUrl: 'https://example.org' })).status, 400)
   let row: Row = {}
   for (const key of ['upsert', 'findMany', 'updateMany']) {
-    const original = Reflect.get(prisma.aiWorker, key)
-    t.after(() => { Reflect.set(prisma.aiWorker, key, original) })
+    const original = Reflect.get(prisma.registeredWorker, key)
+    t.after(() => { Reflect.set(prisma.registeredWorker, key, original) })
   }
-  Reflect.set(prisma.aiWorker, 'upsert', async ({ create }: Row) => { row = create })
-  Reflect.set(prisma.aiWorker, 'findMany', async () => [row])
+  Reflect.set(prisma.registeredWorker, 'upsert', async ({ create }: Row) => { row = create })
+  Reflect.set(prisma.registeredWorker, 'findMany', async () => [row])
   assert.equal((await call('PUT', path, settings)).status, 204)
   assert.equal(row.userId, owner)
   assert.equal(row.managedKey, 'cloud')
@@ -588,7 +588,7 @@ test('only an administrator can schedule cloud processing; API keys are encrypte
   const response = await call('GET', '/builtins')
   assert.equal(response.body.cloud.modelId, settings.modelId)
   assert.ok(!JSON.stringify(response.body).includes(settings.apiKey))
-  Reflect.set(prisma.aiWorker, 'updateMany', async ({ where, data }: Row) => {
+  Reflect.set(prisma.registeredWorker, 'updateMany', async ({ where, data }: Row) => {
     assert.deepEqual(where, { userId: owner, managedKey: 'cloud' })
     assert.equal(data.cloudConfig, null)
     assert.equal(data.sessionHash, null)

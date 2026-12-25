@@ -2,6 +2,7 @@ import { google } from 'googleapis'
 import type { ConnectedAccount, ProviderConfig } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { decryptText, encryptText } from '../../utils/crypto.js'
+import { enqueueInTransaction, sourceVersion } from '../media/queue.js'
 
 const googleDriveFolderMimeType = 'application/vnd.google-apps.folder'
 const appFolderName = '9drive'
@@ -112,6 +113,7 @@ type DriveFileMetadata = {
   mimeType: string
   sizeBytes: bigint
   parentId: string
+  checksum: string | null
 }
 
 export async function syncGoogleAppFolderFiles(accountId: string, userId: string): Promise<GoogleAppFolderSyncResult> {
@@ -139,14 +141,14 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     const response = await drive.files.list({
       q,
       spaces: 'drive',
-      fields: 'nextPageToken,files(id,name,mimeType,size,parents)',
+      fields: 'nextPageToken,files(id,name,mimeType,size,parents,md5Checksum)',
       pageSize: 1000,
       pageToken,
     })
     for (const file of response.data.files ?? []) {
       if (!file.id || !file.name || !file.mimeType) continue
       const parentId = file.parents?.[0] ?? appFolderId
-      driveFiles.push({ id: file.id, name: file.name, mimeType: file.mimeType, sizeBytes: BigInt(file.size ?? 0), parentId })
+      driveFiles.push({ id: file.id, name: file.name, mimeType: file.mimeType, sizeBytes: BigInt(file.size ?? 0), parentId, checksum: file.md5Checksum ?? null })
     }
     pageToken = response.data.nextPageToken ?? undefined
   } while (pageToken)
@@ -164,23 +166,39 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
     const dbFolderId = driveFile.parentId === appFolderId ? null : (folderIdMap.get(driveFile.parentId) ?? null)
     const existing = existingByProviderId.get(driveFile.id)
     if (!existing) {
-      await prisma.file.create({
-        data: { userId, connectedAccountId: account.id, provider: 'google_drive', providerFileId: driveFile.id, name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, status: 'active', folderId: dbFolderId },
+      await prisma.$transaction(async tx => {
+        const file = await tx.file.create({
+          data: { userId, connectedAccountId: account.id, provider: 'google_drive', providerFileId: driveFile.id, name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, checksum: driveFile.checksum, status: 'active', folderId: dbFolderId },
+        })
+        await enqueueInTransaction(tx, file, 50)
       })
       created += 1
       continue
     }
 
-    const mediaChanged = existing.mimeType !== driveFile.mimeType || existing.sizeBytes !== driveFile.sizeBytes
-    const needsUpdate = existing.name !== driveFile.name || mediaChanged || existing.status !== 'active' || existing.deletedAt !== null || existing.folderId !== dbFolderId
+    // Populate a previously unknown checksum without discarding capture dates.
+    // Once known, a changed checksum detects same-size content replacements.
+    const mediaChanged = existing.mimeType !== driveFile.mimeType || existing.sizeBytes !== driveFile.sizeBytes ||
+      (existing.checksum !== null && driveFile.checksum !== null && existing.checksum !== driveFile.checksum)
+    const needsUpdate = existing.name !== driveFile.name || mediaChanged || existing.checksum !== driveFile.checksum || existing.status !== 'active' || existing.deletedAt !== null || existing.folderId !== dbFolderId
     if (needsUpdate) {
-      await prisma.file.update({
-        where: { id: existing.id },
-        data: {
-          name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes,
-          status: 'active', deletedAt: null, folderId: dbFolderId,
-          ...(mediaChanged ? { mediaIndexedAt: null, capturedAt: null, galleryAt: existing.createdAt } : {}),
-        },
+      await prisma.$transaction(async tx => {
+        const file = await tx.file.update({
+          where: { id: existing.id },
+          data: {
+            name: driveFile.name, mimeType: driveFile.mimeType, sizeBytes: driveFile.sizeBytes, checksum: driveFile.checksum,
+            status: 'active', deletedAt: null, folderId: dbFolderId,
+            ...(mediaChanged ? { mediaIndexedAt: null, capturedAt: null, galleryAt: existing.createdAt } : {}),
+          },
+        })
+        // The file lock fences any publisher still working on the replaced bytes.
+        // Drop stale jobs atomically. Reconciliation reclaims unreferenced outputs.
+        if (sourceVersion(existing) !== sourceVersion(file)) {
+          await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId, sourceVersion: { not: sourceVersion(file) } } })
+          await enqueueInTransaction(tx, file, 50)
+        } else if (existing.status !== 'active') {
+          await enqueueInTransaction(tx, file, 50)
+        }
       })
       updated += 1
     }

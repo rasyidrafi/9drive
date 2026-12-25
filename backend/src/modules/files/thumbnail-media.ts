@@ -27,9 +27,9 @@ export const MAX_FRAME_EDGE = 1024
 
 // Decoder names (not just codec names): ffmpeg's whitelist matches the
 // decoder, so e.g. AV1 needs libdav1d/libaom-av1 listed explicitly.
-const CODEC_WHITELIST = 'h264,hevc,vp8,vp9,av1,libdav1d,libaom-av1,mjpeg,libvpx,libvpx-vp9'
+const CODEC_WHITELIST = 'h264,hevc,mpeg4,vp8,vp9,av1,libdav1d,libaom-av1,mjpeg,libvpx,libvpx-vp9'
 
-export function frameScaleFilter(edge: typeof MAX_FRAME_EDGE | 1536 = MAX_FRAME_EDGE): string {
+export function frameScaleFilter(edge: 384 | typeof MAX_FRAME_EDGE | 1536 = MAX_FRAME_EDGE): string {
   // Downscale-only: fits within the selected bound without enlarging, so small
   // sources keep their native size and huge sources decode-and-shrink in
   // the filter graph before any large buffer exists.
@@ -60,8 +60,10 @@ function findBoxOffset(buf: Buffer, type: string): number {
     } else if (size32 === 0) {
       size = buf.length - offset
     }
-    if (boxType === type) return offset
-    if (!Number.isFinite(size) || size < header) break
+    if (!Number.isSafeInteger(size) || size < header) break
+    // A box header alone is not a usable moov. A large moov can extend past
+    // the head window and must be retrieved from the tail instead.
+    if (boxType === type && size32 !== 0 && offset + size <= buf.length) return offset
     offset += size
   }
   return -1
@@ -111,7 +113,8 @@ function scanTopBoxes(buf: Buffer, total: number): TopBox[] {
  * samples, and sizes are bounds-checked against the supplied buffers.
  */
 export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: number): Buffer | null {
-  if (head.length < 8 || tail.length < 8 || !Number.isFinite(totalBytes) || totalBytes <= 0) return null
+  if (head.length < 8 || tail.length < 8 || !Number.isSafeInteger(totalBytes) || totalBytes <= 0 ||
+      head.length > totalBytes || tail.length > totalBytes) return null
   const boxes = scanTopBoxes(head, totalBytes)
   const mdat = boxes.find(box => box.type === 'mdat')
   if (!mdat || mdat.offset + mdat.header > head.length) return null
@@ -129,7 +132,7 @@ export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: numb
     } else if (size32 === 0) {
       size = tail.length - i
     }
-    if (!Number.isFinite(size) || size < 8) continue
+    if (!Number.isSafeInteger(size) || size < (size32 === 1 ? 16 : 8)) continue
     if (totalBytes - tail.length + i + size !== totalBytes) continue
     moovStart = i
     moovSize = size
@@ -140,7 +143,8 @@ export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: numb
   const moov = Buffer.from(tail.subarray(moovStart, moovStart + moovSize))
   const prefix = head.subarray(0, mdat.offset)
   const payload = head.subarray(mdat.offset + mdat.header)
-  const delta = prefix.length + moov.length - mdat.offset
+  // We emit an 8-byte mdat header even if the original used a 16-byte one.
+  const delta = moov.length + 8 - mdat.header
 
   const patchChunkOffsets = (tag: string, entryBytes: 4 | 8) => {
     let searchFrom = 0
@@ -155,7 +159,9 @@ export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: numb
       for (let k = 0; k < entries; k++) {
         const entryAt = at + 12 + k * entryBytes
         if (entryBytes === 8) {
-          moov.writeBigUInt64BE(BigInt(Number(moov.readBigUInt64BE(entryAt)) + delta), entryAt)
+          const value = moov.readBigUInt64BE(entryAt) + BigInt(delta)
+          if (value < 0n || value > 0xffffffffffffffffn) return false
+          moov.writeBigUInt64BE(value, entryAt)
         } else {
           const value = moov.readUInt32BE(entryAt) + delta
           if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return false
@@ -175,7 +181,7 @@ export function synthesizeFaststart(head: Buffer, tail: Buffer, totalBytes: numb
   return Buffer.concat([prefix, moov, mdatHeader, payload])
 }
 
-function buildArgs(edge: typeof MAX_FRAME_EDGE | 1536): string[] {
+function buildArgs(edge: 384 | typeof MAX_FRAME_EDGE | 1536, representative: boolean): string[] {
   return [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     '-protocol_whitelist', 'pipe',
@@ -187,7 +193,9 @@ function buildArgs(edge: typeof MAX_FRAME_EDGE | 1536): string[] {
     '-i', 'pipe:0',
     '-frames:v', '1',
     '-an', '-sn', '-dn',
-    '-vf', frameScaleFilter(edge),
+    // Select from a small batch of downscaled frames, not necessarily the
+    // opening (often black) frame. Scaling first bounds thumbnail's buffer.
+    '-vf', `${frameScaleFilter(edge)}${representative ? ',thumbnail=n=24' : ''}`,
     '-f', 'image2pipe', '-vcodec', 'png', '-threads', '1', 'pipe:1',
   ]
 }
@@ -201,11 +209,22 @@ function buildArgs(edge: typeof MAX_FRAME_EDGE | 1536): string[] {
 export function decodeFirstFramePng(
   input: Buffer, signal: AbortSignal, edge: typeof MAX_FRAME_EDGE | 1536 = MAX_FRAME_EDGE,
 ): Promise<Buffer> {
+  return decodeFramePng(input, signal, edge, false)
+}
+
+/** Choose a representative frame from the available bounded video window. */
+export function decodeRepresentativeFramePng(input: Buffer, signal: AbortSignal): Promise<Buffer> {
+  return decodeFramePng(input, signal, 384, true)
+}
+
+function decodeFramePng(
+  input: Buffer, signal: AbortSignal, edge: 384 | typeof MAX_FRAME_EDGE | 1536, representative: boolean,
+): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     if (signal.aborted) { reject(new Error('media decode aborted')); return }
     let child
     try {
-      child = spawn('ffmpeg', buildArgs(edge), { stdio: ['pipe', 'pipe', 'pipe'] })
+      child = spawn('ffmpeg', buildArgs(edge, representative), { stdio: ['pipe', 'pipe', 'pipe'] })
     } catch {
       reject(new Error('media decode failed'))
       return

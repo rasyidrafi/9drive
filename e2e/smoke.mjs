@@ -24,6 +24,7 @@ await request('/connected-accounts/s3', owner, 'POST', {
   forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
 }, 201)
 await request('/system/health', other, 'GET', null, 403)
+await request('/system/media/overview', other, 'GET', null, 403)
 const ai = process.env.AI_ENABLED === 'true'
 if (ai) await request('/system/ai/workers', other, 'GET', null, 403)
 else {
@@ -121,7 +122,11 @@ try {
   await page.getByRole('button', { name: 'Open sample.png menu' }).waitFor()
   await page.goto(origin + '/gallery')
   const photo = page.getByRole('button', { name: 'Preview photo: sample.png' })
-  await photo.locator('img').waitFor()
+  await photo.locator('.private-thumbnail[data-ready="true"] img').waitFor()
+  const overview = await request('/system/media/overview', owner)
+  assert.ok(overview.builtin.online)
+  assert.ok(overview.jobs.some(j => j.task === 'image.thumbnail' && j.status === 'completed' && j.workerId === 'builtin'))
+  assert.ok(overview.outputBytes > 0)
   await photo.click()
   await page.getByRole('dialog').locator('.media-stage[data-ready=true] img').waitFor()
   await page.keyboard.press('Escape')
@@ -140,6 +145,11 @@ try {
   assert.equal((await request('/files/batch/restore', owner, 'POST', {fileIds})).restored, 1)
   await page.goto(origin + '/settings')
   await page.getByRole('heading', { name: 'Administration', exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Workers', exact: true }).click()
+  await page.getByRole('heading', { name: 'Thumbnail routing' }).waitFor()
+  await page.getByRole('link', { name: 'Media processing', exact: true }).click()
+  await page.getByRole('heading', { name: 'Automatic generation' }).waitFor()
+  console.log('OK: built-in thumbnail published, decoded and visible in media settings')
   if (ai) {
     const { checkWorkerSettings } = await import('./worker-settings.mjs')
     await checkWorkerSettings(page, request, owner, fileIds)

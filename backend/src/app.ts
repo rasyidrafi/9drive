@@ -1,3 +1,8 @@
+import { workerRouter } from './modules/media/worker.js'
+import { adminRouter } from './modules/media/admin.js'
+import { startMediaQueue } from './modules/media/queue.js'
+import { startCleanup } from './modules/media/storage.js'
+import { requireAdmin, requireAuth } from './middleware/auth.middleware.js'
 import cors from 'cors'
 import express from 'express'
 import { env } from './config/env.js'
@@ -29,13 +34,19 @@ app.use(cors({ origin: env.FRONTEND_URL }))
 // the core TypeScript graph and fail startup if explicitly enabled but absent.
 type Extension = { mount(app: express.Express): void; start(): void }
 const ai: Extension | undefined = env.AI_ENABLED ? require('./modules/ai/index.js') : undefined
-export const startExtensions = () => ai?.start()
+export function startExtensions() {
+  startMediaQueue()
+  startCleanup()
+  ai?.start()
+}
 if (ai) ai.mount(app)
 else {
   // Don't fall through to /system's catch-all authentication or parse worker payloads.
   app.use(['/worker/v1', '/system/ai'], (_req, res) => res.sendStatus(404))
 }
 app.use(express.json({ limit: '1mb' }))
+app.use('/media-worker/v1', workerRouter)
+app.use('/system/media', requireAuth, requireAdmin, adminRouter)
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }))
 app.use(operationsRouter)

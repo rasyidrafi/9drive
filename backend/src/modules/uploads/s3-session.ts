@@ -7,6 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { buildS3ObjectKey, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { recordS3Usage, reserveS3Space } from './s3-multipart.js'
 import { uploadCaptureFields, uploadMimeType } from './upload-media.js'
+import { enqueueInTransaction } from '../media/queue.js'
 
 // A browser S3 session is a single fixed-length PUT. Google-style partial
 // requests cannot be stitched together by PutObject. Replaying a failed PUT
@@ -52,6 +53,7 @@ export async function receiveS3Session(req: Request, session: UploadSession, acc
         ...capture, ...await uploadPublication(tx), id, userId, folderId, connectedAccountId: accountId, provider: 's3', providerFileId: key,
         name: fileName, mimeType, sizeBytes,
       } })
+      await enqueueInTransaction(tx, file, 50)
       await tx.uploadSession.update({ where: { id }, data: { status: 'completed', completedAt: new Date() } })
       return file
     })

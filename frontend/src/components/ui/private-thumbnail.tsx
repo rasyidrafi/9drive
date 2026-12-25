@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { apiBlob } from '@/lib/api'
+import { requestThumbnail } from '@/lib/api'
 import { createThumbnailQueue } from '@/lib/thumbnail-queue'
 
 const enqueue = createThumbnailQueue(3)
@@ -20,11 +20,18 @@ function Tile({ path, alt, fallback }: Props) {
     const controller = new AbortController()
     const { signal } = controller
     let url: string | undefined
-    const load = () => enqueue(async () => {
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
+    const load = (): void => { enqueue(async () => {
       try {
-        const blob = await apiBlob(path, { signal })
+        const blob = await requestThumbnail(path, signal)
         if (signal.aborted) return
-        if (!blob.type.startsWith('image/')) throw new Error('Invalid thumbnail')
+        if (!blob) {
+          // Release this queue slot so pending jobs never block ready tiles.
+          if (++attempts > 60) throw new Error('Thumbnail still pending')
+          retry = setTimeout(load, Math.min(10_000, attempts * 2000))
+          return
+        }
         url = URL.createObjectURL(blob)
         // Decode the displayed element, not a separate preloader. Keep the
         // placeholder opaque until this exact image is ready to paint.
@@ -38,7 +45,7 @@ function Tile({ path, alt, fallback }: Props) {
           setPhase('failed')
         }
       }
-    }, signal)
+    }, signal) }
 
     let observer: IntersectionObserver | undefined
     if ('IntersectionObserver' in window) {
@@ -52,6 +59,7 @@ function Tile({ path, alt, fallback }: Props) {
 
     return () => {
       observer?.disconnect()
+      clearTimeout(retry)
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }

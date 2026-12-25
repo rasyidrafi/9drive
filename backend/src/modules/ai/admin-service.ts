@@ -1,3 +1,5 @@
+import { workerTransaction, online } from '../workers/runtime.js'
+import { mediaGrants } from '../media/types.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -14,7 +16,7 @@ const ENROLLMENT_MS = 15 * 60_000
 const workerSelect = {
   id: true, name: true, status: true, grants: true, managedKey: true,
   lastSeenAt: true, createdAt: true, maxConcurrency: true, enrollmentExpiresAt: true,
-} satisfies Prisma.AiWorkerSelect
+} satisfies Prisma.RegisteredWorkerSelect
 
 const jobSelect = {
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
@@ -32,9 +34,9 @@ type WorkerStatus = 'active' | 'paused' | 'revoked'
 
 type JobRow = Prisma.AiJobGetPayload<{ select: typeof jobSelect }>
 
-function publicWorker(worker: Prisma.AiWorkerGetPayload<{ select: typeof workerSelect }>) {
+function publicWorker(worker: Prisma.RegisteredWorkerGetPayload<{ select: typeof workerSelect }>) {
   const { managedKey: _managed, ...rest } = worker
-  return { ...rest, grants: enrollmentGrantsSchema.parse(worker.grants) }
+  return { ...rest, online: online(worker, 120_000), grants: enrollmentGrantsSchema.parse(worker.grants) }
 }
 
 function publicJob(job: JobRow) {
@@ -69,21 +71,10 @@ function wakeQueue(queued: number) {
   if (queued > 0) void notifyQueue().catch(() => {})
 }
 
-async function writeTransaction<T>(write: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-  for (let i = 0; ; i++) {
-    try {
-      return await prisma.$transaction(write, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
-    } catch (error) {
-      // Locking queries can surface a MySQL deadlock either as P2034 or as a raw-query error.
-      if (i >= 2 || !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-        !(error.code === 'P2034' || (error.code === 'P2010' && error.meta?.code === '1213'))) throw error
-    }
-  }
-}
 
 async function ownedWorker(db: Prisma.TransactionClient, userId: string, id: string) {
-  const worker = await db.aiWorker.findFirst({ where: { id, userId }, select: workerSelect })
-  if (!worker) throw workerNotFound()
+  const worker = await db.registeredWorker.findFirst({ where: { id, userId }, select: workerSelect })
+  if (!worker || mediaGrants(worker.grants).length) throw workerNotFound()
   return worker
 }
 
@@ -91,20 +82,20 @@ async function lockWorker(tx: Prisma.TransactionClient, userId: string, id: stri
   // Same row lock as claim/worker mutations. Once a pause or revoke commits, no old
   // session or lease can survive it, even if a worker call was already in flight.
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM ai_workers WHERE id = ${id} AND user_id = ${userId} FOR UPDATE
+    SELECT id FROM workers WHERE id = ${id} AND user_id = ${userId} FOR UPDATE
   `
   if (rows.length === 0) throw workerNotFound()
   return ownedWorker(tx, userId, rows[0].id)
 }
 
 export async function listWorkers(userId: string, externalOnly = false) {
-  const rows = await prisma.aiWorker.findMany({ where: { userId, ...(externalOnly ? { managedKey: null } : {}) }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
-  return rows.map(publicWorker)
+  const rows = await prisma.registeredWorker.findMany({ where: { userId, ...(externalOnly ? { managedKey: null } : {}) }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+  return rows.filter(row => !mediaGrants(row.grants).length).map(publicWorker)
 }
 
 export async function createWorker(userId: string, input: { name: string; maxConcurrency: number; grants: Grant[] }) {
   const enrollmentToken = issueToken()
-  const worker = await prisma.aiWorker.create({
+  const worker = await prisma.registeredWorker.create({
     data: {
       ...input, userId, status: 'pending', enrollmentHash: tokenHash(enrollmentToken),
       enrollmentExpiresAt: new Date(Date.now() + ENROLLMENT_MS),
@@ -115,7 +106,7 @@ export async function createWorker(userId: string, input: { name: string; maxCon
 }
 
 export async function setWorkerStatus(userId: string, id: string, status: WorkerStatus, managed = false) {
-  const { worker, released } = await writeTransaction(async (tx) => {
+  const { worker, released } = await workerTransaction(async (tx) => {
     const before = await lockWorker(tx, userId, id)
     if (Boolean(before.managedKey) !== managed || before.managedKey === 'cloud') throw workerNotFound()
     if (before.status === status) return { worker: before, released: 0 }
@@ -123,7 +114,7 @@ export async function setWorkerStatus(userId: string, id: string, status: Worker
       throw new HttpError(409, 'AI_WORKER_STATUS_CONFLICT', 'Worker cannot change to that status.')
     }
 
-    const worker = await tx.aiWorker.update({
+    const worker = await tx.registeredWorker.update({
       where: { id: before.id, userId },
       data: {
         status,
@@ -177,7 +168,7 @@ async function enqueue(
   const profile = 'workerId' in target ? queueProfile(target.grant) : { task: target.grant.task, modelId: '', modelRevision: '' }
   // Pin the taxonomy version at creation; claim never re-pins (see job-service).
   const taxonomyVersion = (await loadCurrentTaxonomy()).version
-  const result = await writeTransaction(async (tx) => {
+  const result = await workerTransaction(async (tx) => {
     if ('workerId' in target) {
       const worker = await lockWorker(tx, userId, target.workerId)
       if (worker.status === 'revoked') throw new HttpError(409, 'AI_WORKER_REVOKED', 'Worker has been revoked.')
@@ -295,7 +286,7 @@ async function queueAgain(userId: string, id: string, faceConsent: boolean, repr
   const conflict = () => reprocess
     ? new HttpError(409, 'AI_JOB_NOT_TERMINAL', 'Only terminal jobs can be reprocessed.')
     : new HttpError(409, 'AI_JOB_NOT_FAILED', 'Only failed jobs can be retried.')
-  await writeTransaction(async (tx) => {
+  await workerTransaction(async (tx) => {
     const job = await tx.aiJob.findFirst({ where, select: { fileId: true, status: true, task: true, updatedAt: true } })
     if (!job) throw jobNotFound()
     if (job.task === 'face.analysis' && !faceConsent) throw new HttpError(400, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
@@ -327,7 +318,7 @@ async function tombstoneJob(userId: string, id: string, status: 'cancelled' | 'd
   const conflict = () => status === 'cancelled'
     ? new HttpError(409, 'AI_JOB_NOT_QUEUED', 'Only queued jobs can be cancelled.')
     : new HttpError(409, 'AI_JOB_NOT_COMPLETED', 'Only completed job results can be deleted.')
-  await writeTransaction(async (tx) => {
+  await workerTransaction(async (tx) => {
     const job = await tx.aiJob.findFirst({ where, select: { status: true, updatedAt: true } })
     if (!job) throw jobNotFound()
     if (job.status !== expected) throw conflict()

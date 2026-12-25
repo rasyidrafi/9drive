@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto'
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import type { AiJob, AiWorker, ConnectedAccount, File } from '@prisma/client'
+import type { AiJob, RegisteredWorker, ConnectedAccount, File } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { createStillPreview } from '../files/thumbnail.js'
+import { createStillPreview } from './still-preview.js'
 import { inputRendition, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { requireWorker, tokenHash } from './worker-auth.js'
 import { permitsExecution } from './tasks.js'
@@ -30,7 +30,7 @@ import { permitsExecution } from './tasks.js'
 const jobIdSchema = z.uuid()
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
-type LeaseWorker = AiWorker & { user: { status: string; role: string } }
+type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
 type LeaseSnapshot = { job: Omit<AiJob, 'result'>; file: PreviewFile; worker: LeaseWorker | null }
 
 async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
@@ -55,7 +55,7 @@ function hashesEqual(stored: string, presented: string): boolean {
 
 // Strict (case-sensitive) re-checks: MySQL collations may compare loosely,
 // so equality here is enforced in JS against the freshly loaded row.
-function leaseIsLive(snapshot: LeaseSnapshot | null, worker: AiWorker, leaseHash: string, now: Date): snapshot is LeaseSnapshot {
+function leaseIsLive(snapshot: LeaseSnapshot | null, worker: RegisteredWorker, leaseHash: string, now: Date): snapshot is LeaseSnapshot {
   if (!snapshot) return false
   const { job, file, worker: current } = snapshot
   if (!current) return false
@@ -98,7 +98,7 @@ function denyNotFound(res: Response): void {
   res.status(404).json({ code: 'AI_INPUT_NOT_FOUND', message: 'Input not found.' })
 }
 
-export async function leasedPreview(worker: AiWorker, id: string, leaseHash: string, signal: AbortSignal) {
+export async function leasedPreview(worker: RegisteredWorker, id: string, leaseHash: string, signal: AbortSignal) {
   const before = await loadLease(id)
   if (!leaseIsLive(before, worker, leaseHash, new Date())) return null
   if (signal.aborted) return

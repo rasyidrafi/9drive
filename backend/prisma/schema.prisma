@@ -8,6 +8,7 @@ datasource db {
 }
 
 model User {
+  mediaPolicy MediaPolicy?
   id             String             @id @default(uuid()) @db.Char(36)
   name           String             @db.VarChar(191)
   email          String             @unique @db.VarChar(191)
@@ -32,7 +33,7 @@ model User {
   uploadRoutingPolicy UploadRoutingPolicy?
   apiKeys       ApiKey[]
   albums           Album[]
-  aiWorkers        AiWorker[]
+  workers          RegisteredWorker[]
   aiAutomationPolicy AiAutomationPolicy?
   aiVectorPolicy AiVectorPolicy?
   aiPeopleState  AiPeopleState?
@@ -237,6 +238,7 @@ model File {
   shares             FileShare[]
   previewTokens      FilePreviewToken[]
   albumFiles         AlbumFile[]
+  mediaJobs          MediaJob[]
   aiJobs             AiJob[]
 
   @@index([userId])
@@ -405,12 +407,68 @@ model AlbumFile {
   @@map("album_files")
 }
 
-model AiWorker {
+model MediaJob {
+  id             String    @id @default(uuid()) @db.Char(36)
+  fileId         String    @db.Char(36)
+  userId         String    @db.Char(36)
+  task           String    @db.VarChar(48)
+  sourceVersion  String    @db.Char(64)
+  profileVersion Int       @default(1)
+  priority       Int       @default(10)
+  status         String    @default("queued") @db.VarChar(16)
+  attempt        Int       @default(0)
+  availableAt    DateTime  @default(now())
+  workerId       String?   @db.VarChar(48)
+  leaseHash      String?   @db.Char(64)
+  leaseExpiresAt DateTime?
+  errorCode      String?   @db.VarChar(48)
+  outputKey      String?   @db.VarChar(128)
+  outputBytes    Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, task, sourceVersion, profileVersion])
+  @@index([userId, status, priority, availableAt])
+  @@index([status, leaseExpiresAt])
+  @@index([outputKey])
+  @@index([workerId, status, leaseExpiresAt])
+  @@index([status, availableAt])
+  @@map("media_jobs")
+}
+
+model MediaRuntime {
+  id            String    @id @db.VarChar(48)
+  cooldownUntil DateTime?
+  failures      Int       @default(0)
+
+  @@map("media_runtime")
+}
+
+model MediaPolicy {
+  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         String  @id @db.Char(36)
+  imageRouting   String  @default("prefer-external") @db.VarChar(24)
+  videoRouting   String  @default("prefer-external") @db.VarChar(24)
+  imageEnabled   Boolean @default(true)
+  videoEnabled   Boolean @default(true)
+  backfillCursor String? @db.Char(36)
+  backfillActive Boolean @default(false)
+
+  @@map("media_policies")
+}
+
+model RegisteredWorker {
+  mediaCapacity       Int       @default(1)
+  mediaCooldownUntil  DateTime?
+  mediaFailures       Int       @default(0)
+  mediaFormats        Json?
+  mediaHeartbeatAt    DateTime?
+  mediaOnlineSince    DateTime?
   managedKey          String?   @map("managed_key") @db.VarChar(48)
   cloudConfig         String?   @map("cloud_config") @db.Text
   cloudLastRun        DateTime? @map("cloud_last_run")
   cloudError          String?   @map("cloud_error") @db.VarChar(100)
-  @@unique([userId, managedKey])
   id                  String    @id @default(uuid()) @db.Char(36)
   userId              String    @map("user_id") @db.Char(36)
   name                String    @db.VarChar(80)
@@ -428,8 +486,9 @@ model AiWorker {
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   jobs                AiJob[]
 
+  @@unique([userId, managedKey])
   @@index([userId, createdAt])
-  @@map("ai_workers")
+  @@map("workers")
 }
 
 model AiAutomationPolicy {
@@ -484,7 +543,7 @@ model AiJob {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
   peopleSource   AiPeopleSource?
-  worker         AiWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
+  worker         RegisteredWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
   file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
 
   @@unique([fileId, task, modelId, modelRevision])

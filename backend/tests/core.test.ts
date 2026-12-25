@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
 
-test('core serves storage and Gallery without loading worker code, even with a stale broker host', async t => {
+test('core serves storage and Gallery without loading AI worker code, even with a stale broker host', async t => {
   Object.assign(process.env, {
     DATABASE_URL: 'mysql://fixture:fixture@127.0.0.1:1/unused', FRONTEND_URL: 'http://localhost',
     JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
@@ -15,7 +15,7 @@ test('core serves storage and Gallery without loading worker code, even with a s
   await once(server, 'listening')
   const base = `http://127.0.0.1:${server.address().port}`
   assert.equal((await fetch(`${base}/health`)).status, 200)
-  for (const path of ['/gallery', '/files', '/storage/summary']) {
+  for (const path of ['/gallery', '/files', '/storage/summary', '/system/media/overview']) {
     assert.equal((await fetch(base + path)).status, 401, path)
   }
   assert.equal((await fetch(`${base}/system/ai/workers`)).status, 404)
