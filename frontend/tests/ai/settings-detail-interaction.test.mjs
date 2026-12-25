@@ -28,7 +28,7 @@ before(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 after(async () => { await vite?.close(); dom?.window.close() })
 
-test('AI results reserve a row per task and announce loading without visible text', async () => {
+test('AI results reserve a row per visible section and announce loading without visible text', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const { renderToStaticMarkup } = await import('react-dom/server')
   const panel = document.createElement('div')
@@ -37,7 +37,7 @@ test('AI results reserve a row per task and announce loading without visible tex
   assert.equal(announcement?.textContent, 'Loading AI results…')
   announcement.remove()
   assert.equal(panel.textContent.trim(), '')
-  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, tasks.length + 1)
+  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, (tasks.length - 1) + 1)
 })
 
 async function render(panel, jobs = [], options = {}) {
@@ -415,11 +415,47 @@ test('OCR and faces share one overlay and classification displays raw match scor
   assert.match(container.textContent, /Raw match scores, not detection confidence.*Cat 0\.43/)
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Hello', box, score: 0.9 }])
-  const face = [...container.querySelectorAll('button')].find(el => el.textContent.includes('Face analysis'))
+  const face = [...container.querySelectorAll('button')].find(el => el.textContent.includes('Face & object detection'))
   await act(async () => face.click())
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Face', box, score: 0.8 }])
   assert.equal(container.querySelectorAll('[aria-pressed=true]').length, 1)
   await act(async () => face.click())
+  assert.deepEqual(boxes, [])
+})
+
+const person = { label: 'Person', box: [0.1, 0.1, 0.9, 0.9], score: 0.78 }
+const detectedFace = { box: [0.3, 0.2, 0.5, 0.4], score: 0.92 }
+for (const [scenario, objects, faces] of [
+  ['both', [person], [detectedFace]], ['objects only', [person], []],
+  ['faces only', [], [detectedFace]], ['neither', [], []], ['face pending', [person], null],
+]) test(`merged detection panel: ${scenario}`, async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  function row(task, output, modelId) {
+    const status = output ? 'completed' : 'leased'
+    return { task, status, jobs: [{ id: task, task, status, output, modelId, modelRevision: 'v1', attempt: 1,
+      updatedAt: new Date().toISOString() }] }
+  }
+  globalThis.fetch = async () => Response.json({ tasks: [
+    row('face.analysis', faces && { faceCount: faces.length, faces }, 'face-model'),
+    row('image.object_detection', { objects }, 'object-model'),
+  ] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let boxes
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
+  assert.equal(container.querySelectorAll('section').length, 1)
+  const header = container.querySelector('button[aria-expanded]')
+  assert.match(header.textContent, /Face & object detection/)
+  await act(async () => header.click())
+  assert.match(container.textContent, /object-model.*face-model/)
+  if (!faces) assert.match(container.textContent, /Face analysis: In progress/)
+  const expected = [...objects, ...(faces ?? []).map(face => ({ ...face, label: 'Face' }))]
+  assert.equal(container.querySelectorAll('li').length, expected.length)
+  assert.equal(container.querySelectorAll('button[aria-pressed]').length, expected.length ? 1 : 0)
+  if (!expected.length) return assert.match(container.textContent, /No faces or objects detected/)
+  assert.doesNotMatch(container.textContent, /No (faces|objects)/)
+  await act(async () => button('Show on image').click())
+  assert.deepEqual(boxes, expected)
+  await act(async () => button('Hide boxes').click())
   assert.deepEqual(boxes, [])
 })
