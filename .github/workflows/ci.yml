@@ -20,23 +20,17 @@ concurrency:
 
 jobs:
   check:
-    # Noble's FFmpeg 6 lacks the media support exercised by the worker tests.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - name: Install media test tools
-        run: sudo apt-get update -q && sudo apt-get install -y ffmpeg build-essential pkg-config libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
       - name: Build and test both services
-        run: scripts/verify.sh
+        run: scripts/verify-ci.sh
       - name: Build and test optional AI modules and SDK
         if: inputs.include_ai
-        run: scripts/verify.sh ai
+        run: scripts/verify-ci.sh ai
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

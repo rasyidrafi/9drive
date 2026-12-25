@@ -84,18 +84,21 @@ try {
   const mib = 1024 * 1024
   const bytes = Buffer.concat([Buffer.alloc(8*mib, 17), Buffer.alloc(8*mib, 31), Buffer.alloc(mib, 42)])
   const ranges = []
+  let offline = true
   await page.route('**/uploads/resumable/chunk/*', async route => {
     ranges.push(route.request().headers()['content-range'])
-    if (ranges.length === 2) return route.abort('connectionreset')
+    if (offline && ranges.length > 1) return route.abort('connectionreset')
     await route.continue()
   })
   await upload('resume.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Retry resume.bin', exact: true }).waitFor()
-  assert.equal(ranges.length, 2)
+  // The initial PUT and three automatic retries all lose part two.
+  assert.equal(ranges.length, 5)
+  offline = false
   await page.reload()
   await upload('resume.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Open resume.bin menu' }).waitFor()
-  assert.deepEqual(ranges.map(range => Number(range.match(/^bytes (\d+)/)[1])), [0, 8*mib, 8*mib, 16*mib])
+  assert.deepEqual(ranges.map(range => Number(range.match(/^bytes (\d+)/)[1])), [0, 8*mib, 8*mib, 8*mib, 8*mib, 8*mib, 16*mib])
   const { files } = await request('/files', owner)
   assert.equal(files.length, 1)
   const result = await fetch(`${origin}/api/files/${files[0].id}/download`, { headers: { Authorization: `Bearer ${owner}` } })
@@ -149,9 +152,9 @@ try {
   await page.goto(origin + '/settings')
   await page.getByRole('heading', { name: 'Administration', exact: true }).waitFor()
   await page.getByRole('link', { name: 'Workers', exact: true }).click()
-  await page.getByRole('heading', { name: 'Thumbnail routing' }).waitFor()
-  await page.getByRole('link', { name: 'Media processing', exact: true }).click()
-  await page.getByRole('heading', { name: 'Automatic generation' }).waitFor()
+  await page.getByText('Thumbnail routing', { exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Processing', exact: true }).click()
+  await page.getByRole('button', { name: 'Save automatic generation' }).waitFor()
   console.log('OK: built-in thumbnail published, decoded and visible in media settings')
   if (ai) {
     const { checkWorkerSettings } = await import('./worker-settings.mjs')
