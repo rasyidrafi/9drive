@@ -27,6 +27,7 @@ type Settings = { preference: Preference; volume: number; muted: boolean; rate: 
 type Quality = { height: number; width: number; bitrate: number | null }
 type Snapshot = { time: number; playing: boolean; quality?: Quality }
 type EngineProps = {
+  tools: ReactNode; subtitleTools: ReactNode
   captions?: string
   url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl: string; saveBandwidth: boolean
   settings: Settings; hlsRef: React.RefObject<Hls | null>; nativeRef: React.RefObject<HTMLVideoElement | null>
@@ -189,16 +190,21 @@ function Playback(props: EngineProps & { fallback?: boolean }) {
       {props.storyboard && <track key={props.storyboard} src={props.storyboard} kind="metadata" label="thumbnails" default />}
     </>,
   }
-  if (fallback) return <video {...video} />
-  return <MediaControls downloadUrl={props.downloadUrl} title={props.title} video={video}>
-    {levels.length > 0 && <select aria-label="Video quality" value={quality} onChange={event => {
+  if (fallback) return <div className="folio-video-fallback">
+    <video {...video} />
+    <div className="folio-video-tools">{props.subtitleTools}{props.tools}</div>
+  </div>
+  return <MediaControls downloadUrl={props.downloadUrl} title={props.title} video={video}
+    subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate}>
+    {levels.length > 0 && <label>Quality <select aria-label="Video quality" value={quality} onChange={event => {
       const index = Number(event.currentTarget.value)
       if (hlsRef.current) hlsRef.current.nextLevel = index
       setQuality(index)
     }}>
       <option value={-1}>Auto</option>
       {levels.map((level, index) => <option key={index} value={index}>{level.height}p</option>)}
-    </select>}
+    </select></label>}
+    {props.tools}
   </MediaControls>
 }
 
@@ -482,7 +488,34 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
     setNoHls(false)
   }
 
+  const subtitleTools = <>
+    <input hidden ref={captionInput} type="file" accept=".vtt,text/vtt" aria-label="Local WebVTT file" onChange={event => {
+      const file = event.currentTarget.files?.[0]
+      event.currentTarget.value = ''
+      if (!file) return
+      const valid = /\.vtt$/i.test(file.name) && file.size > 0 && file.size <= 2 * 1024 ** 2
+      setCaptionError(!valid)
+      if (valid) setCaptions(URL.createObjectURL(file.slice(0, file.size, 'text/vtt')))
+    }} />
+    <button type="button" onClick={() => captionInput.current?.click()}>{captions ? 'Replace subtitles' : 'Add subtitles'}</button>
+    {captionError && <span role="alert">Choose a .vtt file up to 2 MiB.</span>}
+  </>
+  const tools = <>
+    {onPrevious && <button type="button" onClick={onPrevious}>Previous</button>}
+    {onNext && <button type="button" onClick={onNext}>Next</button>}
+    {embed && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
+    {(hls || embed || directUrl) && <label>Source <select value={choice} onChange={event => choose(event.currentTarget.value as SourceChoice)}>
+      <option value="auto">Auto</option><option value="player">9Drive player</option>
+      {(hls || directUrl) && <option value="original">Original</option>}
+      {embed && <option value="drive">Google Drive player</option>}
+    </select></label>}
+    {accountId && <label>Preference <select value={settings.preference === 'drive' && !embed || settings.preference === 'bandwidth' && !hls ? 'auto' : settings.preference} onChange={event => updatePreference(event.currentTarget.value as Preference)}>
+      <option value="auto">Auto</option>{hls && <option value="bandwidth">Save bandwidth</option>}<option value="original">Original quality</option>
+      {embed && <option value="drive">Google Drive player</option>}
+    </select></label>}
+  </>
   const engine: EngineProps = {
+    tools, subtitleTools,
     url: currentUrl, kind, captions, poster: resolveVideoAsset(poster, posterOrigin, base), title, storyboard: storyboardUrl, downloadUrl: base,
     saveBandwidth: effective === 'bandwidth', settings, hlsRef: hlsEngine, nativeRef: native, onReady: ready, onProgress: progress, onPause: paused,
     onEnded: () => { if (revision === revisionRef.current) saveProgress(true) },
@@ -513,31 +546,6 @@ function PlayerSession({ src, hls, poster, title, resumeKey, accountId, directUr
           <a href={base} download={title} referrerPolicy="no-referrer">Download original</a></>}
       </div>}
     </div>
-    <div className="folio-video-tools">
-      {onPrevious && <button type="button" onClick={onPrevious}>Previous</button>}
-      {onNext && <button type="button" onClick={onNext}>Next</button>}
-      {!showDrive && <>
-        <input hidden ref={captionInput} type="file" accept=".vtt,text/vtt" aria-label="Local WebVTT file" onChange={event => {
-          const file = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
-          if (!file) return
-          const valid = /\.vtt$/i.test(file.name) && file.size > 0 && file.size <= 2 * 1024 ** 2
-          setCaptionError(!valid)
-          if (valid) setCaptions(URL.createObjectURL(file.slice(0, file.size, 'text/vtt')))
-        }} />
-        <button type="button" onClick={() => captionInput.current?.click()}>{captions ? 'Replace subtitles' : 'Add subtitles'}</button>
-        {captionError && <span role="alert">Choose a .vtt file up to 2 MiB.</span>}
-      </>}
-      {embed && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
-      {(hls || embed || directUrl) && <label>Source <select value={choice} onChange={event => choose(event.currentTarget.value as SourceChoice)}>
-        <option value="auto">Auto</option><option value="player">9Drive player</option>
-        {(hls || directUrl) && <option value="original">Original</option>}
-        {embed && <option value="drive">Google Drive player</option>}
-      </select></label>}
-      {accountId && <label>Preference <select value={settings.preference === 'drive' && !embed || settings.preference === 'bandwidth' && !hls ? 'auto' : settings.preference} onChange={event => updatePreference(event.currentTarget.value as Preference)}>
-        <option value="auto">Auto</option>{hls && <option value="bandwidth">Save bandwidth</option>}<option value="original">Original quality</option>
-        {embed && <option value="drive">Google Drive player</option>}
-      </select></label>}
-    </div>
+    {showDrive && <div className="folio-video-tools">{tools}</div>}
   </section>
 }

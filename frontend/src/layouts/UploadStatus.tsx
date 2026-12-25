@@ -41,16 +41,19 @@ function focusRowFrom(event: { currentTarget: HTMLElement }) {
 
 function ProgressBar({ percent, indeterminate = false }: { percent: number; indeterminate?: boolean }) {
   const now = Math.min(100, Math.max(0, Math.round(percent)))
-  return <div
-    className={`upload-track${indeterminate ? ' upload-track-indeterminate' : ''}`}
-    role="progressbar"
-    aria-label={indeterminate ? 'Upload progress' : `Upload progress ${now}%`}
-    aria-valuemin={0}
-    aria-valuemax={100}
-    aria-valuenow={indeterminate ? undefined : now}
-    aria-valuetext={indeterminate ? undefined : `${now}%`}
-  >
-    <span style={indeterminate ? undefined : { width: `${now}%` }} />
+  return <div className="upload-progress">
+    <div
+      className={`upload-track${indeterminate ? ' upload-track-indeterminate' : ''}`}
+      role="progressbar"
+      aria-label={indeterminate ? 'Upload progress' : `Upload progress ${now}%`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={indeterminate ? undefined : now}
+      aria-valuetext={indeterminate ? undefined : `${now}%`}
+    >
+      <span style={indeterminate ? undefined : { width: `${now}%` }} />
+    </div>
+    <b aria-hidden="true">{indeterminate ? '…' : `${now}%`}</b>
   </div>
 }
 
@@ -105,38 +108,50 @@ const UploadRow = memo(function UploadRow({
   const status = file.status
   const failed = status === 'error' || status === 'cancel_failed'
   const transferring = status === 'uploading' || status === 'retrying'
-  const speed = transferring ? formatSpeed(file.bytesPerSecond) : null
-  const eta = transferring && file.bytesPerSecond && file.bytesPerSecond > 0 && file.percent < 100
+  const single = !!closeButton
+  const speed = showProgress && transferring ? formatSpeed(file.bytesPerSecond) : null
+  const eta = speed && file.bytesPerSecond && file.percent < 100
     ? formatEta(file.size * (100 - file.percent) / 100 / file.bytesPerSecond)
     : null
-  return <div className="upload-row" tabIndex={-1} key={`${index}-${file.name}-${file.size}`}>
-    <UploadCover preview={file.preview} name={file.name} />
-    <div className="upload-info">
-      <strong title={file.name}>{file.name}</strong>
-      <div className="upload-details">
-        <span className={`upload-status${failed ? ' upload-status-danger' : status === 'done' ? ' upload-status-done' : ''}`}>{fileStatus(file)}</span>
-        <span>· {formatBytes(file.size)}</span>
-        {speed && <span>· {speed}</span>}
-        {eta && <span>· {eta}</span>}
-        {!file.queued && (transferring || status === 'finalizing') && <b>{file.percent}%</b>}
+  const label = fileStatus(file)
+  const showPercent = !single && !file.queued && (transferring || status === 'finalizing')
+  const actions = <>
+    {file.queued && file.canCancel && <div className="upload-actions">
+      <button type="button" className="upload-cancel" aria-label={`Remove ${file.name} from queue`}
+        onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>Remove</button>
+    </div>}
+    {!file.queued && (status === 'error' || status === 'cancel_failed' || file.canCancel) && <div className="upload-actions">
+      {status === 'error' && <button type="button" aria-label={`Retry ${file.name}`}
+        onClick={event => { void retryFailedUpload(index); focusRowFrom(event) }}><RotateCcw size={13} aria-hidden="true" />Retry</button>}
+      {status === 'cancel_failed' && <button type="button" className="upload-cancel" aria-label={`Retry canceling ${file.name}`}
+        onClick={event => { void cancelUpload(index); focusRowFrom(event) }}><RotateCcw size={13} aria-hidden="true" />Retry cancel</button>}
+      {status === 'cancel_pending' && <button type="button" aria-label={`Check cancellation of ${file.name}`}
+        onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>Check status</button>}
+      {file.canCancel && status !== 'cancel_failed' && status !== 'cancel_pending' && <button type="button" className="upload-cancel" aria-label={`${status === 'error' ? 'Discard' : 'Cancel'} ${file.name}`}
+        onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>{status === 'error' ? 'Discard' : 'Cancel'}</button>}
+    </div>}
+  </>
+  return <div className="upload-row" tabIndex={-1}>
+    <div className="upload-file">
+      <UploadCover preview={file.preview} name={file.name} />
+      <div className="upload-info">
+        <strong title={file.name}>{file.name}</strong>
+        <div className="upload-details">
+          {!single && <span>{formatBytes(file.size)} · </span>}
+          <span title={label} className={`upload-status${failed ? ' upload-status-danger' : status === 'done' ? ' upload-status-done' : ''}`}>
+            {label}{showPercent && ` ${file.percent}%`}
+          </span>
+          {single && <span> · {formatBytes(file.size)}</span>}
+        </div>
       </div>
-      {showProgress && <ProgressBar percent={file.percent} indeterminate={status === 'preparing'} />}
-      {file.queued && file.canCancel && <div className="upload-actions">
-        <button type="button" className="upload-cancel" aria-label={`Remove ${file.name} from queue`}
-          onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>Remove</button>
-      </div>}
-      {!file.queued && (status === 'error' || status === 'cancel_failed' || file.canCancel) && <div className="upload-actions">
-        {status === 'error' && <button type="button" aria-label={`Retry ${file.name}`}
-          onClick={event => { void retryFailedUpload(index); focusRowFrom(event) }}><RotateCcw size={13} aria-hidden="true" />Retry</button>}
-        {status === 'cancel_failed' && <button type="button" className="upload-cancel" aria-label={`Retry canceling ${file.name}`}
-          onClick={event => { void cancelUpload(index); focusRowFrom(event) }}><RotateCcw size={13} aria-hidden="true" />Retry cancel</button>}
-        {status === 'cancel_pending' && <button type="button" aria-label={`Check cancellation of ${file.name}`}
-          onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>Check status</button>}
-        {file.canCancel && status !== 'cancel_failed' && status !== 'cancel_pending' && <button type="button" className="upload-cancel" aria-label={`${status === 'error' ? 'Discard' : 'Cancel'} ${file.name}`}
-          onClick={event => { void cancelUpload(index); focusRowFrom(event) }}>{status === 'error' ? 'Discard' : 'Cancel'}</button>}
-      </div>}
+      {single ? closeButton : actions}
+      {!single && status === 'done' && <CheckCircle className="upload-status-done" size={17} aria-hidden="true" />}
     </div>
-    {closeButton}
+    {showProgress && <ProgressBar percent={file.percent} indeterminate={status === 'preparing'} />}
+    {single && <div className="upload-transfer">
+      <span>{[speed, eta].filter(Boolean).join(' · ')}</span>
+      {actions}
+    </div>}
   </div>
 })
 
@@ -268,14 +283,13 @@ function UploadPanel({ progress }: { progress: UploadProgressState }) {
   const overallIndeterminate = active && percent === 0 && anyPreparing
 
   const metaParts: string[] = []
-  if (done > 0) metaParts.push(`${done} of ${count} uploaded`)
+  if (active || done > 0) metaParts.push(`${done} of ${count} uploaded`)
   if (errorCount > 0) metaParts.push(`${errorCount} failed`)
   if (cancelFailedCount > 0) metaParts.push(`${cancelFailedCount} cancel failed`)
   if (cancelPendingCount) metaParts.push(`${cancelPendingCount} cancellation pending`)
   if (canceledCount) metaParts.push(`${canceledCount} canceled`)
   if (queuedCount > 0) metaParts.push(`${queuedCount} queued`)
-  if (speedText) metaParts.push(speedText)
-  if (overallEta) metaParts.push(overallEta)
+  const transferText = [speedText, overallEta].filter(Boolean).join(' · ')
   const metaText = metaParts.join(' · ')
 
   function announce(text: string) {
@@ -413,7 +427,6 @@ function UploadPanel({ progress }: { progress: UploadProgressState }) {
       <div className="upload-summary">
         <Icon size={18} aria-hidden="true" />
         <strong>{title}</strong>
-        {active && <span>{percent}%</span>}
         <button type="button" aria-label="Toggle upload details" title={collapsed ? 'Show details' : 'Hide details'}
           aria-expanded={!collapsed} aria-controls={rowsId} onClick={() => setCollapsed(!collapsed)}>
           <ChevronDown size={18} className={collapsed ? 'rotate-180' : ''} aria-hidden="true" />
@@ -421,7 +434,10 @@ function UploadPanel({ progress }: { progress: UploadProgressState }) {
         {close}
       </div>
       {active && <ProgressBar percent={percent} indeterminate={overallIndeterminate} />}
-      {metaText && <div className="upload-meta">{metaText}</div>}
+      {active ? <div className="upload-meta">
+        <span title={metaText}>{done} of {count} uploaded</span>
+        <span>{transferText}</span>
+      </div> : metaText && <div className="upload-meta">{metaText}</div>}
     </>}
     {(single || !collapsed) && <div className="upload-rows" id={rowsId}>
       {files.map((file, index) => <UploadRow

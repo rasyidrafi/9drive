@@ -440,9 +440,13 @@ test('private and anonymous public video play a frame, seek, and continue with w
     await verifyVideo(state.page, 'dialog video', 'private video')
     assert.ok(await state.page.locator('dialog select[aria-label="Video quality"] option').count() >= 3, 'Auto and both HLS tiers are selectable')
     const quality = state.page.locator('dialog select[aria-label="Video quality"]')
+    await state.page.locator('dialog video').hover()
+    await state.page.locator('dialog .video-controls-primary .folio-video-actions [aria-label=Settings]').click()
     await quality.selectOption({ label: '480p' })
     assert.notEqual(await quality.inputValue(), '-1')
     await quality.selectOption({ label: 'Auto' })
+    await state.page.keyboard.press('Escape')
+    await quality.waitFor({ state: 'hidden' })
     assert.ok(privateHlsRequests > 0, 'warm private Auto playback should request HLS')
     await state.page.keyboard.press('Escape')
   } finally { state.page.off('request', privateRequests) }

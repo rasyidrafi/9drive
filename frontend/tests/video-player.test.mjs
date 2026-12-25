@@ -103,6 +103,25 @@ test('prefers HLS, lazily supplies the local HLS engine, and downloads the origi
   assert.ok(video().engine)
 })
 
+test('places subtitle and settings controls in the player toolbar and restores focus on Escape', async () => {
+  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner' })
+  assert.equal(container.querySelector('.folio-video-tools'), null)
+  const toolbar = container.querySelector('.video-controls-primary')
+  const settings = toolbar.querySelector('[aria-label="Settings"]')
+  const subtitles = toolbar.querySelector('[aria-label="Subtitles"]')
+  const popup = document.getElementById(settings.getAttribute('aria-controls'))
+  assert.ok(popup.hidden)
+  await act(async () => settings.click())
+  assert.equal(popup.hidden, false)
+  await select('Playback speed', '1.5')
+  assert.equal(video().playbackRate, 1.5)
+  await act(async () => subtitles.click())
+  assert.equal(document.activeElement.textContent, 'Add subtitles')
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  assert.ok(popup.hidden)
+  assert.equal(document.activeElement, subtitles)
+})
+
 test('uses native HLS when supported without loading an MSE engine', async () => {
   const original = window.HTMLMediaElement.prototype.canPlayType
   window.HTMLMediaElement.prototype.canPlayType = () => 'probably'
