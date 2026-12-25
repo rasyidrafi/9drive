@@ -48,7 +48,7 @@ export async function checkCompression({ origin, page, upload, owner, other, req
   assert.equal((await request('/compression', other)).jobs.length, 0)
   const download = () => fetch(`${origin}/api/files/${source.id}/download`, { headers: { Authorization: `Bearer ${owner}` } })
   assert.deepEqual(Buffer.from(await (await download()).arrayBuffer()), original)
-  await page.goto(origin + '/settings#compression')
+  await page.goto(origin + '/settings#compression-review')
   await page.getByRole('button', { name: 'Review compress.png', exact: true }).click()
   for (const label of ['Original', 'Compressed']) {
     const img = page.getByAltText(`${label}: compress.png`, { exact: true })

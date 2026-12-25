@@ -26,7 +26,7 @@ assert.ok(!existsSync('backend/dist/modules/ai'), 'AI emitted by backend core bu
 for (const file of readdirSync('frontend/dist', { recursive: true })) {
   if (file.endsWith('.js')) {
     const bundle = readFileSync(`frontend/dist/${file}`, 'utf8')
-    assert.ok(!/\/system\/ai|\/worker\/v1|Register worker|Machine learning/.test(bundle), `AI bundled in ${file}`)
+    assert.ok(!/\/system\/ai|\/worker\/v1|Any-model tasks enroll by task only|Machine learning/.test(bundle), `AI bundled in ${file}`)
   }
 }
 console.log('OK: core imports, dependencies and build outputs')

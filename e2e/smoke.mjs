@@ -154,7 +154,7 @@ try {
   await page.getByRole('link', { name: 'Workers', exact: true }).click()
   await page.getByText('Thumbnail routing', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Processing', exact: true }).click()
-  await page.getByRole('button', { name: 'Save automatic generation' }).waitFor()
+  await page.getByRole('switch', { name: 'Image thumbnails' }).waitFor()
   console.log('OK: built-in thumbnail published, decoded and visible in media settings')
   if (ai) {
     const { checkWorkerSettings } = await import('./worker-settings.mjs')

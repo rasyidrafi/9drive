@@ -1,3 +1,5 @@
+import { installDependencies } from '../compression/dependencies.js'
+import { delayAi, retireAi } from './compression.js'
 import { installEvidenceSearch } from '../files/search.js'
 import { galleryLabels, searchLabels } from './label-search.js'
 import { startCloudScheduler } from './builtins.js'
@@ -31,6 +33,7 @@ export function start() {
 }
 
 export function mount(app: express.Express) {
+  installDependencies({ delayAi, retireAi })
   installEvidenceSearch(searchLabels, galleryLabels)
   // Keep enrollment, credentials, leases and analysis private, including errors.
   app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {

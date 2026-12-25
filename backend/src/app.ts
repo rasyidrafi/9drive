@@ -1,7 +1,6 @@
 import { compressionRouter } from './modules/compression/admin.js'
 import { compressionWorker } from './modules/compression/worker.js'
 import { previewRouter } from './modules/compression/preview.js'
-import { installDependencies } from './modules/compression/dependencies.js'
 import { startCompression } from './modules/compression/maintenance.js'
 import { workerRouter } from './modules/media/worker.js'
 import { adminRouter } from './modules/media/admin.js'
@@ -46,7 +45,6 @@ export function startExtensions() {
   ai?.start()
 }
 if (ai) {
-  installDependencies(require('./modules/ai/compression.js'))
   ai.mount(app)
 }
 else {
