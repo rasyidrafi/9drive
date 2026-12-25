@@ -73,12 +73,14 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const signal = AbortSignal.timeout(60_000)
   await builtin.heartbeat(MEDIA_FORMATS, signal)
   await external.heartbeat(['image/png'], signal)
+  const { thumbnailVersion } = await import('../src/modules/media/version.js')
+  let firstETag = ''
   for (const [mimeType, bytes] of sources) {
     const file = await prisma.file.create({ data: { userId, connectedAccountId: account.id, provider: 's3', providerFileId: mimeType,
       name: 'fixture', mimeType, sizeBytes: bytes.length } })
     await Promise.all([enqueue(file, 50), enqueue(file, 10)])
     assert.equal(await prisma.mediaJob.count({ where: { fileId: file.id } }), 1)
-    const url = `${base}/files/${file.id}/thumbnail`
+    const url = `${base}/files/${file.id}/thumbnail?v=${thumbnailVersion(file)}`
     assert.equal((await fetch(url)).status, 401)
     assert.equal((await fetch(url, { headers: auth })).status, 202)
     const image = mimeType === 'image/png'
@@ -96,6 +98,20 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
     const output = await sharp(Buffer.from(await response.arrayBuffer())).metadata()
     assert.equal(output.format, 'webp')
     assert.ok(output.width! <= 384 && output.height! <= 384)
+    const etag = response.headers.get('etag')
+    assert.ok(etag)
+    if (image) firstETag = etag
+    const headers = { ...auth, 'If-None-Match': etag }
+    const renamed = await prisma.file.update({ where: { id: file.id }, data: { name: 'renamed', starred: true } })
+    assert.equal(thumbnailVersion(renamed), thumbnailVersion(file))
+    const warm = await fetch(url, { headers })
+    assert.equal(warm.status, 304)
+    assert.equal((await warm.arrayBuffer()).byteLength, 0)
+    await prisma.file.update({ where: { id: file.id }, data: { status: 'deleted', deletedAt: new Date() } })
+    assert.equal((await fetch(url, { headers })).status, 404)
+    await prisma.file.update({ where: { id: file.id }, data: { status: 'active', deletedAt: null } })
+    assert.equal((await fetch(url, { headers })).status, 304)
+    assert.equal(await prisma.mediaJob.count({ where: { fileId: file.id } }), 1)
     assert.equal(reads, before)
     assert.ok(before > 0)
     await assert.rejects(client.renew(job, signal))
@@ -109,6 +125,9 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   assert.ok(!JSON.stringify(dashboard).includes(token))
   const photo = await prisma.file.findFirstOrThrow({ where: { userId, mimeType: 'image/png' } })
   const replacement = await prisma.file.update({ where: { id: photo.id }, data: { checksum: 'changed' } })
+  const oldHeaders = { ...auth, 'If-None-Match': firstETag }
+  const photoUrl = `${base}/files/${photo.id}/thumbnail?v=`
+  assert.equal((await fetch(photoUrl + thumbnailVersion(photo), { headers: oldHeaders })).status, 409)
   await enqueue(replacement, 50)
   const race = await Promise.all([external.claim(signal), external.claim(signal)])
   assert.equal(race.filter(Boolean).length, 1)
@@ -124,4 +143,14 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const completed = await prisma.mediaJob.findUniqueOrThrow({ where: { id: lost.id } })
   assert.equal(completed.status, 'completed')
   assert.equal(completed.workerId, 'builtin')
+  // Even identical output bytes on a new source revision require a new validator.
+  const currentUrl = photoUrl + thumbnailVersion(replacement)
+  const changed = await fetch(currentUrl, { headers: oldHeaders })
+  assert.equal(changed.status, 200)
+  assert.notEqual(changed.headers.get('etag'), firstETag)
+  await changed.arrayBuffer()
+  await prisma.userSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } })
+  const denied = await fetch(currentUrl, { headers: { ...auth, 'If-None-Match': '*' } })
+  assert.equal(denied.status, 401)
+  assert.match(denied.headers.get('cache-control') ?? '', /no-store/)
 })

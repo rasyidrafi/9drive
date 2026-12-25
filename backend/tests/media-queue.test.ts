@@ -9,7 +9,8 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
-const { taskFor, sourceVersion, enqueueInTransaction, runMediaQueueBatch } = require('../src/modules/media/queue.js') as typeof import('../src/modules/media/queue.js')
+const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
+const { taskFor, enqueueInTransaction, runMediaQueueBatch } = require('../src/modules/media/queue.js') as typeof import('../src/modules/media/queue.js')
 const { commitGoogleSession } = require('../src/modules/uploads/google-session.js') as typeof import('../src/modules/uploads/google-session.js')
 const { receiveS3Session } = require('../src/modules/uploads/s3-session.js') as typeof import('../src/modules/uploads/s3-session.js')
 const { syncGoogleAppFolderFiles } = require('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
@@ -303,6 +304,7 @@ test('Google import enqueues new and replaced content and preserves capture date
   const result = await syncGoogleAppFolderFiles('account', 'owner')
   assert.equal(result.created, 1)
   assert.equal(result.updated, 2)
+  assert.equal(result.contentChanged, true)
   assert.equal(records.get('existing')!.checksum, 'new-md5')
   assert.notEqual(sourceVersion(records.get('existing')!), oldVersion)
   assert.equal(records.get('existing')!.capturedAt, null)
@@ -310,7 +312,7 @@ test('Google import enqueues new and replaced content and preserves capture date
   assert.deepEqual(records.get('unknown')!.capturedAt, captured)
   assert.equal(jobs.size, 3)
   remote[0].name = 'renamed.jpg'
-  await syncGoogleAppFolderFiles('account', 'owner')
+  assert.equal((await syncGoogleAppFolderFiles('account', 'owner')).contentChanged, false)
   assert.equal(jobs.size, 3, 'a metadata-only import does not generate new work')
   remote[0].md5Checksum = 'replacement-md5'
   await syncGoogleAppFolderFiles('account', 'owner')

@@ -299,7 +299,9 @@ function GalleryTimeline({
   const pendingFocus = useRef<TileFocus | null>(null)
   const pinnedId = openerRef.current ?? focused?.id
   const pinnedIndex = pinnedId === undefined ? undefined : data.indexById.get(pinnedId)
-  const slices = timelineWindow(layout, virtualTop, viewport.height, pinnedIndex)
+  // Before the layout effect measures the canvas, the estimated tile is 1px
+  // high. Mounting those rows issues requests for tiles outside the viewport.
+  const slices = viewport.width > 0 ? timelineWindow(layout, virtualTop, viewport.height, pinnedIndex) : []
   const anchorRef = useRef<string | null>(null)
   const previousView = useRef({ layout, viewport })
 

@@ -10,6 +10,7 @@ Object.assign(process.env, {
 const { prisma } = require('../src/config/prisma.js')
 const { signAccessToken } = require('../src/utils/jwt.js')
 const { fileRouter } = require('../src/modules/files/file.routes.js')
+const { thumbnailVersion } = require('../src/modules/media/version.js')
 const token = signAccessToken({ sub: 'owner', sid: 'session' })
 
 // Exercise Express routing and auth in memory, without a listener or database.
@@ -18,30 +19,39 @@ function get(url: string, query = {}, authenticated = true) {
   return new Promise<any>((resolve, reject) => {
     const req = { method: 'GET', url, query, header: () => authenticated ? `Bearer ${token}` : undefined }
     const res = {
-      status() { return this }, once() {}, set() { return this },
-      type(value: string) { assert.equal(value, 'image/webp'); return this },
-      json: resolve, send: resolve,
+      status() { return this }, once() {}, set() { return this }, vary() { return this },
+      type(value: string) { assert.equal(value, 'application/json'); return this },
+      json: resolve, send: resolve, end: (body: Buffer) => resolve(JSON.parse(body.toString())),
     }
     fileRouter(req as unknown as Request, res as unknown as ExpressResponse, reject)
   })
 }
 
 test('media spans folders, scoped to the owner and combined with search', async () => {
+  const file = { id: 'photo', userId: 'owner', provider: 's3', connectedAccountId: 'account',
+    providerFileId: 'key', checksum: null, sizeBytes: 42n, mimeType: 'image/png' }
   Reflect.set(prisma.file, 'findMany', async ({ where }) => {
     assert.deepEqual(where, {
       userId: 'owner', status: 'active', name: { contains: 'trip' },
       OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }],
     })
-    return [{ sizeBytes: 42n }]
+    return [file]
   })
-  assert.deepEqual(await get('/', { kind: 'media', q: ' trip ' }), { files: [{ sizeBytes: '42' }] })
+  assert.deepEqual(await get('/', { kind: 'media', q: ' trip ' }), {
+    files: [{ ...file, sizeBytes: '42', thumbnailVersion: thumbnailVersion(file) }],
+  })
 })
 
 test('only authorized active files reach worker-backed thumbnail delivery', async () => {
   const url = '/photo/thumbnail'
   assert.equal((await get(url, {}, false)).code, 'AUTH_REQUIRED')
-  Reflect.set(prisma.file, 'findFirstOrThrow', async ({ where }) => {
-    assert.deepEqual(where, { id: 'photo', userId: 'owner', status: 'active' })
+  Reflect.set(prisma, '$queryRaw', async (sql: TemplateStringsArray, profile: number, id: string, owner: string) => {
+    assert.match(sql.join('?'), /f.user_id = \? AND f.status = 'active' AND f.deleted_at IS NULL/)
+    assert.deepEqual([profile, id, owner], [1, 'photo', 'owner'])
+    return [{ id, userId: owner, sizeBytes: 50n, mimeType: 'image/png', jobSource: 'older-revision' }]
+  })
+  Reflect.set(prisma.file, 'findUnique', async ({ where }) => {
+    assert.deepEqual(where, { id: 'photo', userId: 'owner', status: 'active', deletedAt: null })
     return { id: 'photo', userId: 'owner', sizeBytes: 50n, mimeType: 'image/png' }
   })
   Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }) => {

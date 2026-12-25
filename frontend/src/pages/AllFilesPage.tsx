@@ -1,3 +1,4 @@
+import { discardThumbnails } from '@/lib/thumbnail-session'
 import { DriveSkeleton } from '@/components/drive/DriveSkeleton'
 import { MediaViewer } from '@/components/drive/MediaViewer'
 import { saveDownload } from '@/lib/save-download'
@@ -33,7 +34,7 @@ import type { FileItem, FolderItem } from '@/data/drive-data'
 import { useUpload } from '@/context/UploadContext'
 import { useDriveLayoutActions } from '@/layouts/DriveLayout'
 
-type BackendFile = { id: string; name: string; mimeType: string; sizeBytes: string; createdAt: string; folderId?: string | null; connectedAccount?: { email: string; provider: string }; folder?: { id: string; name: string } | null }
+type BackendFile = { thumbnailVersion: string; id: string; name: string; mimeType: string; sizeBytes: string; createdAt: string; folderId?: string | null; connectedAccount?: { email: string; provider: string }; folder?: { id: string; name: string } | null }
 type BackendFolder = { id: string; name: string; color: string; iconUrl?: string | null; parentId?: string | null; providerFolderId?: string | null; updatedAt: string }
 const emptyFiles: FileItem[] = []
 const emptyFolders: FolderItem[] = []
@@ -79,7 +80,7 @@ function providerLabel(provider: string | undefined) {
 }
 
 function mapFile(file: BackendFile): FileItem {
-  return { id: file.id, name: file.name, mimeType: file.mimeType, sizeBytes: file.sizeBytes, createdAt: file.createdAt, accountEmail: file.connectedAccount?.email, accountProvider: providerLabel(file.connectedAccount?.provider), date: formatDate(file.createdAt), size: formatBytes(file.sizeBytes), access: file.connectedAccount?.email ?? providerLabel(file.connectedAccount?.provider), kind: mimeToKind(file.mimeType), shared: 1, folderId: file.folderId, folderName: file.folder?.name }
+  return { id: file.id, thumbnailVersion: file.thumbnailVersion, name: file.name, mimeType: file.mimeType, sizeBytes: file.sizeBytes, createdAt: file.createdAt, accountEmail: file.connectedAccount?.email, accountProvider: providerLabel(file.connectedAccount?.provider), date: formatDate(file.createdAt), size: formatBytes(file.sizeBytes), access: file.connectedAccount?.email ?? providerLabel(file.connectedAccount?.provider), kind: mimeToKind(file.mimeType), shared: 1, folderId: file.folderId, folderName: file.folder?.name }
 }
 
 function mapFolder(folder: BackendFolder): FolderItem {
@@ -191,6 +192,9 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   const [dialogError, setDialogError] = useState('')
   const [dialogPending, setDialogPending] = useState(false)
   const [loading, setLoading] = useState(false)
+  // Bulk mutations can invalidate IDs outside the current listing. Rebind the
+  // remaining tiles after refreshing, rather than leaving revoked URLs mounted.
+  const [gridRevision, setGridRevision] = useState(0)
   const [syncingDrive, setSyncingDrive] = useState(false)
   const [fileViewMode, setFileViewMode] = useState<FileViewMode>(getStoredFileViewMode)
   const { uploadFiles, uploadProgress } = useUpload()
@@ -326,8 +330,10 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     setSyncingDrive(true)
     setMessage('')
     try {
-      const response = await apiFetch<{ results: { created: number; updated: number; deleted: number }[] }>('/files/sync-google', { method: 'POST', body: JSON.stringify({}) })
+      const response = await apiFetch<{ results: { created: number; updated: number; deleted: number; contentChanged: boolean }[] }>('/files/sync-google', { method: 'POST', body: JSON.stringify({}) })
 
+      const invalidated = response.results.some(result => result.deleted || result.contentChanged)
+      if (invalidated) discardThumbnails()
       let created = 0, updated = 0, deleted = 0
       for (const res of response.results) {
         created += res.created
@@ -338,6 +344,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
 
       setMessage(`Google Drive synced. ${created} added, ${updated} updated, ${deleted} removed across ${accounts} account${accounts === 1 ? '' : 's'}.`)
       await loadFiles()
+      if (invalidated) setGridRevision(value => value + 1)
       window.dispatchEvent(new Event('9drive:storage-changed'))
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Failed to sync Google Drive')
@@ -544,6 +551,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
       if (fileIds.length > maxFileBatch) throw new Error(`Delete up to ${maxFileBatch} files at a time.`)
       if (fileIds.length === 1) await apiFetch(`/files/${fileIds[0]}`, { method: 'DELETE' })
       else await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds }) })
+      discardThumbnails(fileIds)
       setDeleteTarget(null)
       forgetSelection(fileIds)
       await loadFiles()
@@ -640,8 +648,10 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
     if (!activeFolderForMenu?.id) return
     await runDialogAction(async () => {
       await apiFetch(`/folders/${activeFolderForMenu.id}`, { method: 'DELETE' })
+      discardThumbnails()
       setFolderDeleteOpen(false)
       await Promise.all([loadFolders(), loadFiles()])
+      setGridRevision(value => value + 1)
       window.dispatchEvent(new Event('9drive:storage-changed'))
     }, 'Failed to delete folder')
   }
@@ -703,9 +713,9 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
   }, [files, moveTarget])
   const allVisibleSelected = files.length > 0 && files.every((file) => file.id && selectedFileIds.has(file.id))
   const activePreviewKind = getPreviewKind(previewFile?.mimeType)
-  const media = useMemo(() => sortedFiles.filter((file): file is FileItem & { id: string } => {
+  const media = useMemo(() => sortedFiles.filter((file): file is FileItem & { id: string; thumbnailVersion: string } => {
     const kind = getPreviewKind(file.mimeType)
-    return !!file.id && (kind === 'image' || kind === 'video')
+    return !!file.id && !!file.thumbnailVersion && (kind === 'image' || kind === 'video')
   }), [sortedFiles])
   const mediaIndex = mediaId ? media.findIndex(file => file.id === mediaId) : -1
   useEffect(() => {
@@ -834,7 +844,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
             action={<Button type="button" disabled={loading || uploading} onClick={() => setUploadOpen(true)}><Upload aria-hidden="true" />Upload files</Button>} />}
         </div>
       ) : fileViewMode === 'grid' ? (
-        <FileGrid {...fileCollection} sizeScale={folderSizeScale} />
+        <FileGrid key={gridRevision} {...fileCollection} sizeScale={folderSizeScale} />
       ) : (
         <FileTable {...fileCollection} onCopy={copyFileLink} />
       )}

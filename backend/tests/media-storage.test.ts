@@ -13,7 +13,7 @@ Object.assign(process.env, {
 
 const { prisma } = require('../src/config/prisma.js')
 const { leaseDigest } = require('../src/modules/media/types.js')
-const { sourceVersion } = require('../src/modules/media/queue.js')
+const { sourceVersion } = require('../src/modules/media/version.js')
 const { publish, readOutput, cleanupOutputs } = require('../src/modules/media/storage.js')
 
 function deferred<T = void>() {

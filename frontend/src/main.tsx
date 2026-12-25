@@ -7,6 +7,10 @@ import App from './App'
 import './style.css'
 import './layouts/window-overlay.css'
 import { watchWindowOverlay } from './layouts/window-overlay'
+import { watchThumbnailSession } from './lib/thumbnail-session'
+
+const stopThumbnails = watchThumbnailSession()
+if (import.meta.hot) import.meta.hot.dispose(stopThumbnails)
 
 const stopOverlay = watchWindowOverlay()
 if (import.meta.hot) import.meta.hot.dispose(stopOverlay)

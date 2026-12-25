@@ -29,7 +29,7 @@ export const app = express()
 app.set('trust proxy', true)
 
 app.use(observeRequests)
-app.use(cors({ origin: env.FRONTEND_URL }))
+app.use(cors({ origin: env.FRONTEND_URL, exposedHeaders: ['Retry-After', 'ETag'] }))
 // Only this composition point may load the optional package. Keep it out of
 // the core TypeScript graph and fail startup if explicitly enabled but absent.
 type Extension = { mount(app: express.Express): void; start(): void }

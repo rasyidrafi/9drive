@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
+import { thumbnailVersion, type MediaSource } from '../media/version.js'
 
 export const galleryRouter = Router()
 galleryRouter.use(requireAuth)
@@ -83,7 +84,7 @@ function escapeLikeTerm(term: string): string {
   return term.replace(/[!%_]/g, (ch) => `!${ch}`)
 }
 
-type GalleryRow = {
+type GalleryRow = MediaSource & {
   id: string
   name: string
   mimeType: string
@@ -167,7 +168,10 @@ export function buildGalleryQuery(
   return Prisma.sql`
     SELECT files.id AS id, files.name AS name, files.mime_type AS mimeType,
            files.created_at AS createdAt, files.captured_at AS capturedAt,
-           files.gallery_at AS galleryAt, files.starred AS starred
+           files.gallery_at AS galleryAt, files.starred AS starred,
+           files.user_id AS userId, files.provider AS provider,
+           files.connected_account_id AS connectedAccountId, files.provider_file_id AS providerFileId,
+           files.checksum AS checksum, files.size_bytes AS sizeBytes
     FROM files ${indexHint}
     ${where}
     ORDER BY files.gallery_at ${orderDir}, files.id ${orderDir}
@@ -193,6 +197,7 @@ galleryRouter.get('/', async (req: AuthRequest, res, next) => {
         capturedAt: toIsoString(file.capturedAt),
         galleryAt: toIsoString(file.galleryAt),
         starred: file.starred,
+        thumbnailVersion: thumbnailVersion(file),
       })),
       nextCursor: hasMore ? encodeGalleryCursor(page[page.length - 1]) : null,
     })

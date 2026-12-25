@@ -1,7 +1,8 @@
 import { FileArchive, FileText, Film, Image, Music, Presentation, Sheet } from 'lucide-react'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
+import { thumbnailPath } from '@/lib/thumbnail-policy'
 
-type CoverFile = { id?: string; name: string; mimeType?: string }
+type CoverFile = { thumbnailVersion?: string; id?: string; name: string; mimeType?: string }
 
 function coverStyle(mime: string, extension: string) {
   if (mime.startsWith('image/')) return { Icon: Image, ink: '#275c59', paper: '#b6d7cf' }
@@ -39,8 +40,8 @@ export function FileCover({ file }: { file: CoverFile }) {
   const artwork = <FileArtwork file={file} />
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden">
-      {canPreview && file.id
-        ? <PrivateThumbnail path={`/files/${encodeURIComponent(file.id)}/thumbnail`} alt="" fallback={artwork} />
+      {canPreview && file.id && file.thumbnailVersion
+        ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: file.thumbnailVersion })} alt="" fallback={artwork} />
         : artwork}
       {mime.startsWith('video/') && <span className="absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>}
     </span>

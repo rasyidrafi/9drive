@@ -1,3 +1,4 @@
+import { sourceVersion } from './version.js'
 import { builtinSlots, profileVersion } from './profile.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { Prisma, type File, type MediaJob, type MediaPolicy } from '@prisma/client'
@@ -5,7 +6,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { retryDelay, workerTransaction } from '../workers/runtime.js'
 import { assertWorker, builtinStatus } from './auth.js'
-import { sourceVersion, taskFor } from './queue.js'
+import { taskFor } from './queue.js'
 import { isMediaTask, leaseDigest, mediaGrants, mediaTasks, routingModes, type MediaClaim, type MediaTask, type WorkerIdentity } from './types.js'
 
 type Tx = Prisma.TransactionClient

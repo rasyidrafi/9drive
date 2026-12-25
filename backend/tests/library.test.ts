@@ -10,6 +10,7 @@ Object.assign(process.env, {
 const { prisma } = require('../src/config/prisma.js')
 const { signAccessToken } = require('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
+const { thumbnailVersion } = require('../src/modules/media/version.js')
 const { libraryRouter } = require('../src/modules/library/library.routes.js')
 const token = signAccessToken({ sub: 'owner', sid: 'session' })
 
@@ -17,7 +18,10 @@ const token = signAccessToken({ sub: 'owner', sid: 'session' })
 // honour the `where` clauses in the handlers (owner, status, and the media
 // mime filter albums use), so cross-owner / trashed / non-media rows behave
 // like they would in MySQL.
-type FileRow = { id: string; userId: string; status: string; mimeType: string; starred: boolean; updatedAt: Date }
+type FileRow = {
+  id: string; userId: string; status: string; mimeType: string; starred: boolean; updatedAt: Date; galleryAt: Date
+  provider: string; connectedAccountId: string; providerFileId: string; checksum: string | null; sizeBytes: bigint
+}
 type AlbumRow = { id: string; userId: string; name: string; createdAt: Date }
 
 const db = {
@@ -32,7 +36,11 @@ function reset() {
   db.files.clear(); db.albums.clear(); db.albumFiles.clear(); db.calls.length = 0; db.albumSeq = 0
 }
 function addFile(over: Partial<FileRow> & { id: string }) {
-  const file: FileRow = { userId: 'owner', status: 'active', mimeType: 'image/jpeg', starred: false, updatedAt: new Date(), ...over }
+  const file: FileRow = {
+    userId: 'owner', status: 'active', mimeType: 'image/jpeg', starred: false, updatedAt: new Date(),
+    galleryAt: new Date('2026-01-01'), provider: 's3', connectedAccountId: 'account',
+    providerFileId: `private/${over.id}`, checksum: null, sizeBytes: 123n, ...over,
+  }
   db.files.set(file.id, file)
   return file
 }
@@ -72,6 +80,27 @@ function matchesAlbumFile(row: { albumId: string; fileId: string }, where: any =
 
 Reflect.set(prisma.userSession, 'findUnique', async () => ({ expiresAt: new Date(Date.now() + 60_000) }))
 
+Reflect.set(prisma, '$queryRaw', async (query: any) => {
+  const sql = String(query.sql).replace(/\s+/g, ' ')
+  assert.match(sql, /a\.user_id = \?/)
+  assert.match(sql, /f\.user_id = \? AND f\.status = 'active'/)
+  assert.match(sql, /PARTITION BY af\.album_id ORDER BY f\.gallery_at DESC, f\.id DESC/)
+  const [albumOwner, fileOwner, albumId] = query.values
+  db.calls.push({ op: '$queryRaw', where: { albumOwner, fileOwner, albumId } })
+  const rows: any[] = []
+  for (const album of db.albums.values()) {
+    if (album.userId !== albumOwner || (albumId !== undefined && album.id !== albumId)) continue
+    const members = [...db.albumFiles.values()]
+      .filter(row => row.albumId === album.id)
+      .map(row => db.files.get(row.fileId))
+      .filter((file): file is FileRow => !!file && file.userId === fileOwner && file.status === 'active'
+        && (file.mimeType.startsWith('image/') || file.mimeType.startsWith('video/')))
+      .sort((a, b) => b.galleryAt.getTime() - a.galleryAt.getTime() || b.id.localeCompare(a.id))
+    if (members[0]) rows.push({ ...members[0], albumId: album.id, mediaCount: BigInt(members.length) })
+  }
+  return rows
+})
+
 Reflect.set(prisma.file, 'findMany', async ({ where = {}, orderBy }: any = {}) => {
   db.calls.push({ op: 'file.findMany', where })
   let rows = [...db.files.values()].filter((file) => matchesFile(file, where))
@@ -90,19 +119,11 @@ Reflect.set(prisma, '$executeRaw', async (sql: TemplateStringsArray, starred: bo
   return changed
 })
 
-Reflect.set(prisma.album, 'findMany', async ({ where = {}, orderBy, select }: any = {}) => {
+Reflect.set(prisma.album, 'findMany', async ({ where = {}, orderBy }: any = {}) => {
   db.calls.push({ op: 'album.findMany', where })
   let rows = [...db.albums.values()].filter((album) => matchesAlbum(album, where))
   if (orderBy?.createdAt === 'asc') rows = rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-  const memberWhere = select?._count?.select?.files?.where
-  return rows.map((album) => ({
-    id: album.id,
-    name: album.name,
-    _count: {
-      files: [...db.albumFiles.values()]
-        .filter((row) => row.albumId === album.id && matchesAlbumFile(row, memberWhere ? { file: memberWhere.file } : {})).length,
-    },
-  }))
+  return rows.map(({ id, name }) => ({ id, name }))
 })
 Reflect.set(prisma.album, 'findFirst', async ({ where = {} }: any = {}) => {
   db.calls.push({ op: 'album.findFirst', where })
@@ -248,8 +269,8 @@ test('GET /albums lists only owned albums with active-media counts', async () =>
     status: 200,
     body: {
       albums: [
-        { id: 'trip', name: 'Trip', count: 2 },
-        { id: 'empty', name: 'Empty', count: 0 },
+        { id: 'trip', name: 'Trip', count: 2, coverFileId: 'photo', coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) },
+        { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailVersion: null },
       ],
     },
   })
@@ -257,7 +278,7 @@ test('GET /albums lists only owned albums with active-media counts', async () =>
 
 test('POST /albums creates an owned album; PATCH renames only owned albums', async () => {
   assert.deepEqual(await call('POST', '/albums', { body: { name: '  Holiday  ' } }), {
-    status: 201, body: { album: { id: 'album-1', name: 'Holiday', count: 0 } },
+    status: 201, body: { album: { id: 'album-1', name: 'Holiday', count: 0, coverFileId: null, coverThumbnailVersion: null } },
   })
   assert.equal(db.albums.get('album-1')!.userId, 'owner')
   assert.equal((await call('POST', '/albums', { body: { name: '   ' } })).status, 400)
@@ -265,7 +286,7 @@ test('POST /albums creates an owned album; PATCH renames only owned albums', asy
 
   addFile({ id: 'photo' }); link('album-1', 'photo')
   assert.deepEqual(await call('PATCH', '/albums/album-1', { body: { name: 'Summer' } }), {
-    status: 200, body: { album: { id: 'album-1', name: 'Summer', count: 1 } },
+    status: 200, body: { album: { id: 'album-1', name: 'Summer', count: 1, coverFileId: 'photo', coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) } },
   })
 
   addAlbum({ id: 'foreign-album', userId: 'someone-else', name: 'Theirs' })

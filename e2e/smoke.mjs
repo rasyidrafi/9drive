@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright-core'
+import { checkThumbnailPhase2 } from './thumbnail-phase2.mjs'
 
 // Test-only Compose service names. There is deliberately no configurable base URL.
 const origin = 'http://frontend'
@@ -143,6 +144,7 @@ try {
   assert.equal((await request('/files/batch', owner, 'DELETE', {fileIds})).deleted, 1)
   assert.equal((await request('/gallery', owner)).files.length, 0)
   assert.equal((await request('/files/batch/restore', owner, 'POST', {fileIds})).restored, 1)
+  await checkThumbnailPhase2({ page, origin, owner, other, file: gallery.files[0] })
   await page.goto(origin + '/settings')
   await page.getByRole('heading', { name: 'Administration', exact: true }).waitFor()
   await page.getByRole('link', { name: 'Workers', exact: true }).click()

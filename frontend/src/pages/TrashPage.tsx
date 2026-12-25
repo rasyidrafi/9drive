@@ -1,3 +1,4 @@
+import { discardThumbnails } from '@/lib/thumbnail-session'
 import { EmptySkeleton, useLayoutCount } from '@/components/ui/skeleton'
 import { ResourceLoading } from './folio-resource-ui'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -71,6 +72,7 @@ export function TrashPage() {
         : apiFetch<{ deleted: number; failed: Failure[] }>('/files/batch/permanent', { method: 'DELETE', body })
     })
 
+    if (action !== 'restore' && (result.succeeded || result.unconfirmed)) discardThumbnails(items.map(item => item.id))
     if (result.removedIds.length > 0) {
       setRemoved((previous) => ({
         from: listing.data,

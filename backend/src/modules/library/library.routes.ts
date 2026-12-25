@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
+import { thumbnailVersion, type MediaSource } from '../media/version.js'
 
 export const libraryRouter = Router()
 libraryRouter.use(requireAuth)
@@ -18,9 +19,6 @@ const MAX_BATCH = 100
 const mediaFilter: Prisma.FileWhereInput = {
   OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }],
 }
-
-// Same filter in the nested AlbumFile relation used by album counts.
-const mediaFileRelationFilter: Prisma.FileWhereInput = mediaFilter
 
 // Batch endpoints are idempotent and tolerant of stale/migration client
 // state: ids are deduplicated here, and ids that no longer resolve to an
@@ -45,8 +43,38 @@ const albumFilesSchema = z.object({
   action: z.enum(['add', 'remove']),
 })
 
-function serializeAlbum(album: { id: string; name: string }, count: number) {
-  return { id: album.id, name: album.name, count }
+function serializeAlbum(album: { id: string; name: string }, count: number, cover: MediaSource | undefined) {
+  return {
+    id: album.id, name: album.name, count,
+    coverFileId: cover?.id ?? null,
+    coverThumbnailVersion: cover ? thumbnailVersion(cover) : null,
+  }
+}
+
+// Resolve one cover per album in a single bounded-result query, ordered like
+// the first page of /gallery?albumId=... . Both sides of the membership are
+// owner-scoped so corrupt/cross-owner links cannot disclose a file identity.
+async function albumCovers(userId: string, albumId?: string) {
+  // Rank only keys, not provider identifiers/checksums, for each membership.
+  // Count and cover come from the same snapshot, without a second file scan.
+  const covers = await prisma.$queryRaw<(MediaSource & { albumId: string; mediaCount: bigint })[]>(Prisma.sql`
+    SELECT ranked.albumId, ranked.mediaCount, cover.id, cover.user_id AS userId, cover.provider,
+           cover.connected_account_id AS connectedAccountId, cover.provider_file_id AS providerFileId,
+           cover.checksum, cover.size_bytes AS sizeBytes, cover.mime_type AS mimeType
+    FROM (
+      SELECT af.album_id AS albumId, f.id,
+             COUNT(*) OVER (PARTITION BY af.album_id) AS mediaCount,
+             ROW_NUMBER() OVER (PARTITION BY af.album_id ORDER BY f.gallery_at DESC, f.id DESC) AS coverRank
+      FROM album_files af
+      INNER JOIN albums a ON a.id = af.album_id AND a.user_id = ${userId}
+      INNER JOIN files f ON f.id = af.file_id AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL
+      WHERE (f.mime_type LIKE 'image/%' OR f.mime_type LIKE 'video/%')
+        ${albumId ? Prisma.sql`AND a.id = ${albumId}` : Prisma.empty}
+    ) ranked
+    INNER JOIN files cover ON cover.id = ranked.id
+    WHERE ranked.coverRank = 1
+  `)
+  return new Map(covers.map((cover) => [cover.albumId, cover]))
 }
 
 function albumNotFound() {
@@ -119,20 +147,15 @@ libraryRouter.get('/albums', async (req: AuthRequest, res, next) => {
   try {
     const albums = await prisma.album.findMany({
       where: { userId: req.user!.id },
-      select: {
-        id: true,
-        name: true,
-        _count: {
-          select: {
-            files: {
-              where: { file: { userId: req.user!.id, status: 'active', ...mediaFileRelationFilter } },
-            },
-          },
-        },
-      },
+      select: { id: true, name: true },
       orderBy: { createdAt: 'asc' },
     })
-    return res.json({ albums: albums.map((album) => serializeAlbum(album, album._count.files)) })
+    if (!albums.length) return res.json({ albums: [] })
+    const covers = await albumCovers(req.user!.id)
+    return res.json({ albums: albums.map(album => {
+      const cover = covers.get(album.id)
+      return serializeAlbum(album, Number(cover?.mediaCount ?? 0), cover)
+    }) })
   } catch (error) {
     return next(error)
   }
@@ -145,7 +168,7 @@ libraryRouter.post('/albums', async (req: AuthRequest, res, next) => {
       data: { userId: req.user!.id, name: body.name },
       select: { id: true, name: true },
     })
-    return res.status(201).json({ album: serializeAlbum(album, 0) })
+    return res.status(201).json({ album: serializeAlbum(album, 0, undefined) })
   } catch (error) {
     return next(error)
   }
@@ -161,8 +184,8 @@ libraryRouter.patch('/albums/:id', async (req: AuthRequest, res, next) => {
     })
     if (result.count === 0) throw albumNotFound()
     const album = await findOwnedAlbum(req.user!.id, albumId)
-    const count = await countActiveMediaInAlbum(req.user!.id, albumId)
-    return res.json({ album: serializeAlbum(album, count) })
+    const cover = (await albumCovers(req.user!.id, albumId)).get(albumId)
+    return res.json({ album: serializeAlbum(album, Number(cover?.mediaCount ?? 0), cover) })
   } catch (error) {
     return next(error)
   }

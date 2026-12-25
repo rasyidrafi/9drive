@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+
+// Exercise the real API -> scheduler -> cache graph, not isolated stubs.
+const entry = 'thumbnail-scheduling-integration-entry'
+const bundle = await build({
+  configFile: false, envFile: false, logLevel: 'warn',
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  plugins: [{
+    name: entry,
+    resolveId: (id) => id === entry ? `\0${entry}` : null,
+    load: (id) => id === `\0${entry}`
+      ? `export { createThumbnailCache } from '@/lib/thumbnail-cache';
+         export { scheduleThumbnail, getThumbnailSchedulerStats } from '@/lib/thumbnail-queue';
+         export { setAuthSession } from '@/lib/auth'`
+      : null,
+  }],
+  build: {
+    write: false, lib: { entry, formats: ['es'], fileName: entry },
+    rollupOptions: { input: entry, output: { codeSplitting: false } },
+  },
+})
+const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
+
+let now = 0
+let nextTimer = 0
+const timers = new Map()
+const nativeSetTimeout = globalThis.setTimeout
+const nativeClearTimeout = globalThis.clearTimeout
+let modules
+try {
+  globalThis.setTimeout = (fn, delay) => {
+    const id = ++nextTimer
+    timers.set(id, { fn, at: now + delay })
+    return id
+  }
+  globalThis.clearTimeout = (id) => timers.delete(id)
+  modules = await import(`data:text/javascript;base64,${Buffer.from(output.find(item => item.type === 'chunk').code).toString('base64')}`)
+} finally {
+  globalThis.setTimeout = nativeSetTimeout
+  globalThis.clearTimeout = nativeClearTimeout
+}
+
+function advance(ms) {
+  const target = now + ms
+  for (;;) {
+    const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+    if (!next || next[1].at > target) break
+    timers.delete(next[0])
+    now = next[1].at
+    next[1].fn()
+  }
+  now = target
+}
+
+test('coalesced promoted leases retry a real 202 then reuse one authenticated decoded result', async (t) => {
+  const { createThumbnailCache, scheduleThumbnail, getThumbnailSchedulerStats, setAuthSession } = modules
+  const storage = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+  })
+  setAuthSession('access', 'refresh', { id: 'owner', name: 'Test', email: 'owner@example.test' })
+  // The cache validates a WebP header before using the mocked decoder.
+  const bytes = new Uint8Array(30)
+  const view = new DataView(bytes.buffer)
+  bytes.set(Buffer.from('RIFF'), 0)
+  view.setUint32(4, bytes.length - 8, true)
+  bytes.set(Buffer.from('WEBPVP8X'), 8)
+  view.setUint32(16, 10, true)
+  bytes[24] = bytes[27] = 7 // 8 x 8
+  let requests = 0
+  const fetch = t.mock.method(globalThis, 'fetch', (url, options) => {
+    assert.match(String(url), /\/files\/file\/thumbnail\?v=revision$/)
+    assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer access')
+    return ++requests === 1
+      ? new Response(null, { status: 202, headers: { 'Retry-After': '2' } })
+      : new Response(bytes, { headers: { 'Content-Type': 'image/webp' } })
+  })
+  const revoked = []
+  const cache = createThumbnailCache({
+    schedule: scheduleThumbnail, reuse: true, canReuse: () => true,
+    createUrl: () => 'blob:test-thumbnail', revokeUrl: url => revoked.push(url),
+    createImage: () => ({ naturalWidth: 8, naturalHeight: 8, decode: async () => {}, removeAttribute() {} }),
+  })
+  const path = '/files/file/thumbnail?v=revision'
+  const prefetch = cache.acquire(path, 'prefetch')
+  const visible = cache.acquire(path, 'visible')
+  await nextTurn()
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(getThumbnailSchedulerStats().retriesScheduled, 1)
+  // The configured scheduler's jitter is at most 25% of 2 seconds.
+  advance(2500)
+  assert.deepEqual(await Promise.all([prefetch.ready, visible.ready]), ['blob:test-thumbnail', 'blob:test-thumbnail'])
+  assert.equal(fetch.mock.callCount(), 2)
+  prefetch.release()
+  visible.release()
+  const warm = cache.acquire(path, 'visible')
+  assert.equal(warm.url, 'blob:test-thumbnail')
+  assert.equal(await warm.ready, 'blob:test-thumbnail')
+  assert.equal(fetch.mock.callCount(), 2)
+  warm.release()
+  cache.clear()
+  assert.deepEqual(revoked, ['blob:test-thumbnail'])
+})

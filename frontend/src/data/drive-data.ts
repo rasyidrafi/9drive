@@ -9,6 +9,7 @@ export type FolderItem = {
 }
 
 export type FileItem = {
+  thumbnailVersion?: string
   id?: string
   name: string
   mimeType?: string

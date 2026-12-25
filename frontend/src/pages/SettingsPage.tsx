@@ -1,3 +1,4 @@
+import { discardThumbnails } from '@/lib/thumbnail-session'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import { loadRoutingPolicy, routingPath, modeDescription } from './storage-routing'
 import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
@@ -100,6 +101,7 @@ export function SettingsPage() {
     setDisconnectError('')
     try {
       await apiFetch(`/connected-accounts/${encodeURIComponent(disconnectAccount.id)}`, { method: 'DELETE' })
+      discardThumbnails()
       setDisconnectAccount(null)
       report({ text: `${accountName(disconnectAccount)} disconnected.` })
       storageChanged()

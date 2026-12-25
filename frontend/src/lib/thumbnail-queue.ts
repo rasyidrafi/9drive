@@ -1,29 +1,12 @@
-// A fast scroll must not start one provider download for every tile passed.
-export function createThumbnailQueue(limit: number) {
-  const pending = new Set<() => void>()
-  let active = 0
+import { requestThumbnail } from './api'
+import { createThumbnailScheduler, type ThumbnailPriority, type ThumbnailSchedulerStats } from './thumbnail-scheduler'
 
-  function drain() {
-    for (const start of pending) {
-      if (active >= limit) break
-      pending.delete(start)
-      active++
-      start()
-    }
-  }
+const scheduler = createThumbnailScheduler({ request: requestThumbnail, observeNetwork: true })
 
-  return (load: () => Promise<void>, signal: AbortSignal) => {
-    if (signal.aborted) return
-    const remove = () => pending.delete(start)
-    const start = () => {
-      signal.removeEventListener('abort', remove)
-      void load().finally(() => {
-        active--
-        drain()
-      })
-    }
-    signal.addEventListener('abort', remove, { once: true })
-    pending.add(start)
-    drain()
-  }
+export function scheduleThumbnail(path: string, priority: ThumbnailPriority) {
+  return scheduler.schedule(path, priority)
+}
+
+export function getThumbnailSchedulerStats(): ThumbnailSchedulerStats {
+  return scheduler.stats()
 }

@@ -1,15 +1,34 @@
 import { imageFormats, videoFormats, profileVersion } from './profile.js'
 import { workerTransaction } from '../workers/runtime.js'
-import { createHash } from 'node:crypto'
-import type { File, MediaJob, Prisma } from '@prisma/client'
+import { performance } from 'node:perf_hooks'
+import type { MediaJob, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import type { MediaTask } from './types.js'
+import { sourceVersion, type QueueSource } from './version.js'
 
 const images = new Set<string>(imageFormats)
 const videos = new Set<string>(videoFormats)
 const filesPerBatch = 50
 const usersPerBatch = 4
 const intervalMs = 5_000
+
+// Repairs are limited independently of normal upload/backfill work. The job
+// row also stores a per-identity cooldown, so competing API processes cannot
+// repeatedly regenerate the same corrupt output. The token bucket limits a
+// mass outage's repair fan-out per process without retaining per-file state.
+const repairIntervalMs = 60_000
+const repairBurst = 20
+let repairTokens = repairBurst
+let repairTokenTime = performance.now()
+
+function takeRepairToken(): boolean {
+  const now = performance.now()
+  repairTokens = Math.min(repairBurst, repairTokens + Math.max(0, now - repairTokenTime) * repairBurst / repairIntervalMs)
+  repairTokenTime = now
+  if (repairTokens < 1) return false
+  repairTokens--
+  return true
+}
 
 export function taskFor(mime: string): MediaTask | null {
   const type = mime.toLowerCase()
@@ -18,22 +37,11 @@ export function taskFor(mime: string): MediaTask | null {
   return null
 }
 
-// Rename, move, star, upload time and capture-date enrichment are metadata,
-// not new content. Google sync records md5Checksum; S3 objects are written to
-// new app-generated keys and not replaced by 9Drive. An out-of-band same-key
-// S3 overwrite cannot be detected without a provider refresh/version check.
-export function sourceVersion(file: File): string {
-  return createHash('sha256').update(JSON.stringify([
-    file.userId, file.id, file.provider, file.connectedAccountId,
-    file.providerFileId, file.checksum, file.sizeBytes.toString(), file.mimeType.toLowerCase(),
-  ])).digest('hex')
-}
-
 // Also used inside publication transactions: a committed upload/import and its
 // job must become visible together. A crash cannot strand an accepted file.
 type RepairObservation = { outputKey: string | null; updatedAt: Date }
 
-export async function enqueueInTransaction(tx: Prisma.TransactionClient, file: File, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
+export async function enqueueInTransaction(tx: Prisma.TransactionClient, file: QueueSource, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
   if (file.status !== 'active' || file.deletedAt != null) return null
   const task = taskFor(file.mimeType)
   if (!task) return null
@@ -61,10 +69,17 @@ export async function enqueueInTransaction(tx: Prisma.TransactionClient, file: F
   if (repair && job.status === 'completed') {
     // Only reset the completion actually observed. A concurrent repair or new
     // publication must not lose a valid output or interrupt a live lease.
+    // Do not spend a token on a stale observation. The row lock makes the
+    // comparison and the transition atomic across API processes.
+    if (job.outputKey !== repair.outputKey || job.updatedAt.getTime() !== repair.updatedAt.getTime() || !takeRepairToken()) return job
     await tx.mediaJob.updateMany({
       where: { id: job.id, status: 'completed', outputKey: repair.outputKey, updatedAt: repair.updatedAt },
       data: {
-        status: 'queued', priority: Math.max(job.priority, priority), attempt: 0, availableAt: new Date(),
+        // Publication uses the database clock for updatedAt. Using it here
+        // avoids host-clock skew and bounds repeat repairs across processes;
+        // older missing outputs can be repaired immediately.
+        status: 'queued', priority: Math.max(job.priority, priority), attempt: 0,
+        availableAt: new Date(job.updatedAt.getTime() + repairIntervalMs),
         workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: null, outputKey: null, outputBytes: null,
       },
     })
@@ -77,7 +92,7 @@ export async function enqueueInTransaction(tx: Prisma.TransactionClient, file: F
   return readLocked()
 }
 
-export function enqueue(file: File, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
+export function enqueue(file: QueueSource, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
   return workerTransaction(tx => enqueueInTransaction(tx, file, priority, repair))
 }
 

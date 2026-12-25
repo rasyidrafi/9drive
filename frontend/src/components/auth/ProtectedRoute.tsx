@@ -1,6 +1,10 @@
 import { Navigate, Outlet } from 'react-router-dom'
-import { getAccessToken } from '@/lib/auth'
+import { useSyncExternalStore } from 'react'
+import { getAccessToken, onSessionChange } from '@/lib/auth'
+
+const signedIn = () => !!getAccessToken()
 
 export function ProtectedRoute() {
-  return getAccessToken() ? <Outlet /> : <Navigate to="/login" replace />
+  // Remove mounted private images as soon as a failed refresh ends the session.
+  return useSyncExternalStore(onSessionChange, signedIn, signedIn) ? <Outlet /> : <Navigate to="/login" replace />
 }

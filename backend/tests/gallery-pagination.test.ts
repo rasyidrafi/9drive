@@ -10,6 +10,7 @@ Object.assign(process.env, {
 const { prisma } = require('../src/config/prisma.js')
 const { signAccessToken } = require('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
+const { thumbnailVersion } = require('../src/modules/media/version.js')
 const {
   galleryRouter, encodeGalleryCursor, decodeGalleryCursor, localDayRangeUtc,
 } = require('../src/modules/gallery/gallery.routes.js')
@@ -26,6 +27,7 @@ const token = signAccessToken({ sub: 'owner', sid: 'session' })
 type Row = {
   id: string; userId: string; status: string; name: string; mimeType: string
   starred: boolean; createdAt: Date; capturedAt: Date | null; galleryAt: Date
+  provider: string; connectedAccountId: string; providerFileId: string; checksum: string | null; sizeBytes: bigint
 }
 type AlbumRow = { id: string; userId: string }
 
@@ -44,6 +46,7 @@ function addFile(over: Partial<Row> & { id: string }) {
   const galleryAt = over.galleryAt ?? over.createdAt ?? new Date('2026-01-01T00:00:00.000Z')
   const row: Row = {
     userId: 'owner', status: 'active', name: `${over.id}.jpg`, mimeType: 'image/jpeg',
+    provider: 's3', connectedAccountId: 'account', providerFileId: `private/${over.id}`, checksum: null, sizeBytes: 123n,
     starred: false, createdAt: galleryAt, capturedAt: null, galleryAt, ...over,
   }
   db.files.set(row.id, row)
@@ -176,6 +179,8 @@ function runGalleryQuery(query: any): any[] {
     id: row.id, name: row.name, mimeType: row.mimeType,
     createdAt: row.createdAt, capturedAt: row.capturedAt,
     galleryAt: row.galleryAt, starred: row.starred,
+    userId: row.userId, provider: row.provider, connectedAccountId: row.connectedAccountId,
+    providerFileId: row.providerFileId, checksum: row.checksum, sizeBytes: row.sizeBytes,
   }))
 }
 
@@ -252,17 +257,17 @@ test('defaults: owner-only active media, newest first, exact serialized shape', 
     {
       id: 'newest', name: 'beach.jpg', mimeType: 'image/jpeg',
       createdAt: '2026-01-04T10:00:00.000Z', capturedAt: '2025-12-25T09:00:00.000Z',
-      galleryAt: '2026-01-03T10:00:00.000Z', starred: false,
+      galleryAt: '2026-01-03T10:00:00.000Z', starred: false, thumbnailVersion: thumbnailVersion(db.files.get('newest')),
     },
     {
       id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4',
       createdAt: '2026-01-02T10:00:00.000Z', capturedAt: null,
-      galleryAt: '2026-01-02T10:00:00.000Z', starred: true,
+      galleryAt: '2026-01-02T10:00:00.000Z', starred: true, thumbnailVersion: thumbnailVersion(db.files.get('clip')),
     },
     {
       id: 'oldest', name: 'oldest.jpg', mimeType: 'image/jpeg',
       createdAt: '2026-01-01T10:00:00.000Z', capturedAt: null,
-      galleryAt: '2026-01-01T10:00:00.000Z', starred: false,
+      galleryAt: '2026-01-01T10:00:00.000Z', starred: false, thumbnailVersion: thumbnailVersion(db.files.get('oldest')),
     },
   ])
   const { sql, values } = lastSql()

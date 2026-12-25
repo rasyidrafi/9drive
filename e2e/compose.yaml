@@ -36,6 +36,7 @@ services:
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
+      THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
     volumes:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
@@ -76,7 +77,9 @@ services:
   frontend:
     build:
       context: ../frontend
-      args: { VITE_API_URL: /api }
+      args:
+        VITE_API_URL: /api
+        VITE_THUMBNAIL_REUSE: ${VITE_THUMBNAIL_REUSE:-true}
     depends_on:
       backend: {condition: service_healthy}
       media-worker: {condition: service_started}

@@ -1,3 +1,4 @@
+import { sourceVersion } from './version.js'
 import { maxResultBytes as MAX_BYTES, maxEdge as MAX_EDGE, profileVersion } from './profile.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, promises as fs, type Dir } from 'node:fs'
@@ -6,13 +7,17 @@ import { Prisma } from '@prisma/client'
 import sharp from 'sharp'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { sourceVersion } from './queue.js'
+import { taskFor } from './queue.js'
 import { checkLease, resetFailures } from './scheduler.js'
 import { leaseDigest, type WorkerIdentity } from './types.js'
 
 const STALE_MS = 60 * 60 * 1000
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000
 const CLEANUP_BATCH = 200
+const STORAGE_RETRY_MS = 60_000
+// Reserve space for the rest of the application; this is a best-effort
+// watermark, not a reservation against concurrent filesystem writers.
+const MIN_FREE_BYTES = 512n * 1024n * 1024n
 // Keep the job id in the name so cleanup can lock the *same database row* as
 // the publisher. The nonce makes every publication immutable, even on retry.
 // The complete name fits MediaJob.outputKey (128 characters).
@@ -27,6 +32,27 @@ function directory(): string | null {
 
 function invalidResult(): HttpError {
   return new HttpError(400, 'MEDIA_INVALID_RESULT', 'Invalid thumbnail result.')
+}
+
+function unavailable(): HttpError {
+  return new HttpError(503, 'MEDIA_STORAGE_UNAVAILABLE', 'Media output storage is unavailable.')
+}
+
+// Called before writes and after a missing/corrupt read, never on a warm hit.
+// statfs uses space available to an unprivileged process rather than bfree.
+// Failed checks fail closed: an unavailable mount must not trigger repairs.
+async function requireOutputSpace(dir: string, bytes: number): Promise<void> {
+  try {
+    const info = await fs.stat(dir)
+    if (!info.isDirectory()) throw unavailable()
+    const space = await fs.statfs(dir, { bigint: true })
+    if (space.bsize <= 0n || space.bavail < 0n ||
+        space.bavail * space.bsize < MIN_FREE_BYTES + BigInt(bytes) ||
+        (space.files > 0n && space.ffree <= 0n)) throw unavailable()
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    throw unavailable()
+  }
 }
 
 function staleLease(): HttpError {
@@ -112,9 +138,10 @@ async function writeOutput(dir: string, id: string, data: Buffer): Promise<strin
   const key = `v1-${id}-${randomBytes(8).toString('hex')}-${digest}.webp`
   const target = path.join(dir, key)
   const temp = path.join(dir, `.tmp-${key}`)
-  await ensureDirectory(dir)
   let handle: fs.FileHandle | undefined
   try {
+    await ensureDirectory(dir)
+    await requireOutputSpace(dir, data.length)
     handle = await fs.open(temp, 'wx', 0o600)
     await handle.writeFile(data)
     await handle.sync()
@@ -127,6 +154,12 @@ async function writeOutput(dir: string, id: string, data: Buffer): Promise<strin
     // entry have been flushed. These are durable outputs, not a cache.
     await syncDirectory(dir)
     return key
+  } catch (error) {
+    // Space or mount state can change after statfs; never commit a pointer to
+    // an output that failed to persist. Do not disclose paths or OS details.
+    if (['ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENODEV', 'ENXIO', 'ESTALE', 'EACCES', 'EPERM', 'ENOENT']
+      .includes((error as NodeJS.ErrnoException)?.code ?? '')) throw unavailable()
+    throw error
   } finally {
     if (handle) await handle.close().catch(() => {})
     await fs.unlink(temp).catch(() => {})
@@ -137,12 +170,17 @@ async function writeOutput(dir: string, id: string, data: Buffer): Promise<strin
 export async function readOutput(key: string): Promise<Buffer | null> {
   const dir = directory()
   const match = typeof key === 'string' ? KEY.exec(key) : null
-  if (!dir || !match) return null
+  if (!match) return null
+  if (!dir) throw unavailable()
+  // Preserve the completed DB pointer while the volume is unavailable or
+  // below the watermark. Retrying a mount outage as corruption would discard
+  // good derivatives and fan out unnecessary original-provider reads.
+  const repairable = async () => { await requireOutputSpace(dir, MAX_BYTES); return null }
   let handle: fs.FileHandle | undefined
   try {
     handle = await fs.open(path.join(dir, key), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = await handle.stat()
-    if (!stat.isFile() || stat.size < 20 || stat.size > MAX_BYTES) return null
+    if (!stat.isFile() || stat.size < 20 || stat.size > MAX_BYTES) return await repairable()
     // Read at most one byte beyond the stat size, even if the file grows.
     const data = Buffer.alloc(stat.size + 1)
     let length = 0
@@ -151,15 +189,37 @@ export async function readOutput(key: string): Promise<Buffer | null> {
       if (!bytesRead) break
       length += bytesRead
     }
-    if (length !== stat.size) return null
+    if (length !== stat.size) return await repairable()
     const result = data.subarray(0, length)
-    if (createHash('sha256').update(result).digest('hex') !== match[3]) return null
+    if (createHash('sha256').update(result).digest('hex') !== match[3]) return await repairable()
     return result
-  } catch {
-    return null
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    if (['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException)?.code ?? '')) return await repairable()
+    throw unavailable()
   } finally {
     if (handle) await handle.close().catch(() => {})
   }
+}
+
+// A volume outage is not a bad image. Return the fenced lease to the queue
+// with a delay, without consuming its bounded rendering attempts. Workers that
+// subsequently report the 503 as a failure will see a stale lease instead.
+// If the database or lease is already unavailable, normal expiry takes over.
+async function postponeForStorage(worker: WorkerIdentity, id: string, lease: string): Promise<void> {
+  await prisma.$transaction(async tx => {
+    await checkLease(tx, worker, id, lease)
+    // The lease can expire after checkLease's clock read; repeat the expiry
+    // predicate atomically with the update, using the database clock.
+    await tx.$executeRaw`
+      UPDATE media_jobs SET status = 'queued', attempt = GREATEST(attempt - 1, 0),
+        availableAt = TIMESTAMPADD(SECOND, ${STORAGE_RETRY_MS / 1000}, UTC_TIMESTAMP(3)),
+        workerId = NULL, leaseHash = NULL, leaseExpiresAt = NULL,
+        errorCode = 'STORAGE_UNAVAILABLE', updatedAt = UTC_TIMESTAMP(3)
+      WHERE id = ${id} AND status = 'leased' AND workerId = ${worker.id}
+        AND leaseHash = ${leaseDigest(lease)} AND leaseExpiresAt > UTC_TIMESTAMP(3)
+    `
+  }, TX_OPTIONS)
 }
 
 /** Validate, then publish only while the worker, source and lease are fenced. */
@@ -170,31 +230,37 @@ export async function publish(worker: WorkerIdentity, id: string, lease: string,
   if (initial.profileVersion !== profileVersion) throw invalidResult()
   await validate(data)
   const dir = directory()
-  if (!dir) throw new HttpError(503, 'MEDIA_STORAGE_UNAVAILABLE', 'Media output storage is not configured.')
-
-  await prisma.$transaction(async tx => {
-    // checkLease takes worker/policy, owner, file and job locks in scheduler
-    // order. In particular its file SHARE lock prevents replacement/deletion
-    // until commit, and its worker lock prevents grant/status changes.
-    const job = await checkLease(tx, worker, id, lease)
-    if (job.fileId !== initial.fileId || job.userId !== initial.userId || job.task !== initial.task ||
-        job.sourceVersion !== initial.sourceVersion || job.profileVersion !== profileVersion) throw staleLease()
-    const key = await writeOutput(dir, id, data)
-    // Filesystem flush can take long enough for the lease to expire. Check it
-    // again and use an atomic predicate immediately before completing.
-    await checkLease(tx, worker, id, lease)
-    // Use the database clock, consistently with claim/renew. A skewed API
-    // host clock must neither extend a lease nor reject a valid one.
-    const updated = await tx.$executeRaw`
-      UPDATE media_jobs SET status = 'completed', outputKey = ${key}, outputBytes = ${data.length},
-        leaseHash = NULL, leaseExpiresAt = NULL, errorCode = NULL, updatedAt = UTC_TIMESTAMP(3)
-      WHERE id = ${id} AND fileId = ${job.fileId} AND userId = ${job.userId}
-        AND sourceVersion = ${job.sourceVersion} AND profileVersion = ${profileVersion} AND status = 'leased'
-        AND workerId = ${worker.id} AND leaseHash = ${leaseDigest(lease)} AND leaseExpiresAt > UTC_TIMESTAMP(3)
-    `
-    if (updated !== 1) throw staleLease()
-    await resetFailures(tx, worker)
-  }, TX_OPTIONS)
+  try {
+    if (!dir) throw unavailable()
+    await prisma.$transaction(async tx => {
+      // checkLease takes worker/policy, owner, file and job locks in scheduler
+      // order. In particular its file SHARE lock prevents replacement/deletion
+      // until commit, and its worker lock prevents grant/status changes.
+      const job = await checkLease(tx, worker, id, lease)
+      if (job.fileId !== initial.fileId || job.userId !== initial.userId || job.task !== initial.task ||
+          job.sourceVersion !== initial.sourceVersion || job.profileVersion !== profileVersion) throw staleLease()
+      const key = await writeOutput(dir, id, data)
+      // Filesystem flush can take long enough for the lease to expire. Check it
+      // again and use an atomic predicate immediately before completing.
+      await checkLease(tx, worker, id, lease)
+      // Use the database clock, consistently with claim/renew. A skewed API
+      // host clock must neither extend a lease nor reject a valid one.
+      const updated = await tx.$executeRaw`
+        UPDATE media_jobs SET status = 'completed', outputKey = ${key}, outputBytes = ${data.length},
+          leaseHash = NULL, leaseExpiresAt = NULL, errorCode = NULL, updatedAt = UTC_TIMESTAMP(3)
+        WHERE id = ${id} AND fileId = ${job.fileId} AND userId = ${job.userId}
+          AND sourceVersion = ${job.sourceVersion} AND profileVersion = ${profileVersion} AND status = 'leased'
+          AND workerId = ${worker.id} AND leaseHash = ${leaseDigest(lease)} AND leaseExpiresAt > UTC_TIMESTAMP(3)
+      `
+      if (updated !== 1) throw staleLease()
+      await resetFailures(tx, worker)
+    }, TX_OPTIONS)
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'MEDIA_STORAGE_UNAVAILABLE') {
+      await postponeForStorage(worker, id, lease).catch(() => { /* lease expiry remains the fallback */ })
+    }
+    throw error
+  }
   // Do not unlink a final file on an error: commit acknowledgement can be
   // lost after MySQL commits. Reconciliation removes only unreferenced files.
 }
@@ -202,6 +268,25 @@ export async function publish(worker: WorkerIdentity, id: string, lease: string,
 let scan: { dir: string; handle: Dir } | undefined
 let cleaning = false
 let started = false
+let monitoring = false
+let spaceHealthy: boolean | undefined
+
+async function monitorOutputSpace(): Promise<void> {
+  if (monitoring) return
+  monitoring = true
+  try {
+    const dir = directory()
+    let healthy = false
+    if (dir) {
+      try { await requireOutputSpace(dir, MAX_BYTES); healthy = true } catch { /* report below */ }
+    }
+    if (healthy !== spaceHealthy) {
+      if (!healthy) console.warn('[media] output storage unavailable or below free-space watermark')
+      else if (spaceHealthy === false) console.info('[media] output storage free-space check recovered')
+      spaceHealthy = healthy
+    }
+  } finally { monitoring = false }
+}
 
 async function cleanupBatch(dir: string): Promise<string[]> {
   if (scan && scan.dir !== dir) {
@@ -264,7 +349,8 @@ export async function cleanupOutputs(): Promise<void> {
           const job = await tx.mediaJob.findUnique({ where: { id }, include: { file: true } })
           if (temp || !job || job.outputKey !== key) return false
           if (!candidate || job.fileId !== candidate.fileId) return false
-          if (job.file.userId === job.userId && sourceVersion(job.file) === job.sourceVersion) return false
+          if (job.file.userId === job.userId && sourceVersion(job.file) === job.sourceVersion &&
+              job.profileVersion === profileVersion && taskFor(job.file.mimeType) === job.task) return false
           const result = await tx.mediaJob.updateMany({
             where: { id, outputKey: key }, data: { outputKey: null, outputBytes: null },
           })
@@ -297,7 +383,10 @@ export async function cleanupOutputs(): Promise<void> {
 export function startCleanup(): void {
   if (started) return
   started = true
-  const tick = () => { void cleanupOutputs().catch(() => console.warn('[media] output cleanup failed')) }
+  const tick = () => {
+    void cleanupOutputs().catch(() => console.warn('[media] output cleanup failed'))
+    void monitorOutputSpace()
+  }
   tick()
   setInterval(tick, CLEANUP_INTERVAL_MS).unref()
 }

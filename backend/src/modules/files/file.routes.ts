@@ -8,7 +8,8 @@ import { hashToken, randomToken } from '../../utils/crypto.js'
 import { getAuthedGoogleClient, moveGoogleFileToAppFolder, syncGoogleAppFolderFiles, syncGoogleQuota } from '../google/google.service.js'
 import { deleteS3Object, syncS3Quota, createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { streamProviderFile } from './stream-file.js'
-import { getThumbnail } from '../media/delivery.js'
+import { fileDto } from './file-dto.js'
+import { assertThumbnailVersion, getThumbnail, lookupThumbnail, matchesThumbnailETag, thumbnailETag } from '../media/delivery.js'
 import { googleDownloadExportMimeTypes, normalizeHeaders, withExtension } from './stream-google-file.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { Readable } from 'node:stream'
@@ -31,6 +32,14 @@ fileRouter.get('/preview/:token', async (req, res, next) => {
   } catch (error) {
     return next(error)
   }
+})
+
+// Set this before auth too: an expired session or denied file must never turn
+// into a cacheable thumbnail response.
+fileRouter.use('/:id/thumbnail', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  res.vary('Authorization')
+  next()
 })
 
 fileRouter.use(requireAuth)
@@ -87,7 +96,7 @@ fileRouter.get('/', async (req: AuthRequest, res, next) => {
       },
       orderBy: { createdAt: 'desc' }
     })
-    return res.json({ files: files.map((file) => ({ ...file, sizeBytes: file.sizeBytes.toString() })) })
+    return res.json({ files: files.map(fileDto) })
   } catch (error) {
     return next(error)
   }
@@ -139,7 +148,7 @@ fileRouter.get('/trash', async (req: AuthRequest, res, next) => {
       },
       orderBy: { deletedAt: 'desc' }
     })
-    return res.json({ files: files.map((file) => ({ ...file, sizeBytes: file.sizeBytes.toString() })) })
+    return res.json({ files: files.map(fileDto) })
   } catch (error) {
     return next(error)
   }
@@ -245,7 +254,7 @@ fileRouter.get('/shared-links', async (req: AuthRequest, res, next) => {
           url,
           createdAt: share.createdAt.toISOString(),
           expiresAt: share.expiresAt?.toISOString() ?? null,
-          file: { ...share.file, sizeBytes: share.file.sizeBytes.toString() },
+          file: fileDto(share.file),
         }
       })
     })
@@ -278,7 +287,7 @@ fileRouter.get('/:id', async (req: AuthRequest, res, next) => {
   try {
     const fileId = String(req.params.id)
     const file = await prisma.file.findFirstOrThrow({ where: { id: fileId, userId: req.user!.id }, include: { connectedAccount: { select: { id: true, email: true, provider: true } }, folder: { select: { id: true, name: true } } } })
-    return res.json({ file: { ...file, sizeBytes: file.sizeBytes.toString() } })
+    return res.json({ file: fileDto(file) })
   } catch (error) {
     return next(error)
   }
@@ -294,7 +303,7 @@ fileRouter.patch('/:id', async (req: AuthRequest, res, next) => {
     if (body.name && drive) await drive.files.update({ fileId: file.providerFileId, requestBody: { name: body.name } })
     const updated = await prisma.file.update({ where: { id: file.id }, data: { ...(body.name ? { name: body.name } : {}), ...(body.folderId !== undefined ? { folderId: body.folderId } : {}) }, include: { connectedAccount: { select: { id: true, email: true, provider: true } }, folder: { select: { id: true, name: true } } } })
     await createAuditLog(req.user!.id, 'UPDATE_FILE', 'file', updated.id, { name: updated.name, updates: body })
-    return res.json({ file: { ...updated, sizeBytes: updated.sizeBytes.toString() } })
+    return res.json({ file: fileDto(updated) })
   } catch (error) {
     return next(error)
   }
@@ -383,16 +392,38 @@ fileRouter.get('/:id/view-url', async (req: AuthRequest, res, next) => {
 
 fileRouter.get('/:id/thumbnail', async (req: AuthRequest, res, next) => {
   try {
-    const file = await prisma.file.findFirstOrThrow({
-      where: { id: String(req.params.id), userId: req.user!.id, status: 'active' },
-    })
+    const { file, job } = await lookupThumbnail(req.user!.id, String(req.params.id))
     if (res.destroyed) return
-    const thumbnail = await getThumbnail(file)
-    if (!thumbnail) {
-      res.set('Retry-After', '2').set('Cache-Control', 'private, no-store')
-      return res.status(202).json({ status: 'pending' })
+    const version = req.query.v
+    if (version !== undefined && (typeof version !== 'string' || !version)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', message: 'Invalid thumbnail version.' })
     }
-    return res.set('Cache-Control', 'private, no-store').type('image/webp').send(thumbnail)
+    if (version !== undefined) assertThumbnailVersion(file, version)
+    const thumbnail = await getThumbnail(file, job)
+    if (res.destroyed) return
+    if (!thumbnail) {
+      // res.json()/send() can auto-generate an ETag and turn even a 202 into a
+      // 304 (notably for If-None-Match: *). Pending is never a representation.
+      const pending = Buffer.from('{"status":"pending"}')
+      return res.status(202).set('Retry-After', '2').type('application/json')
+        .set('Content-Length', String(pending.length)).end(pending)
+    }
+    // Unversioned requests and the rollback switch are always no-store and
+    // unconditional, including for If-None-Match: *. Authorization and the
+    // post-read version fence have both completed before considering a 304.
+    if (version !== undefined && process.env.THUMBNAIL_REVALIDATION !== 'false') {
+      const etag = thumbnailETag(file, thumbnail)
+      // If-Match takes precedence over If-None-Match and uses strong
+      // comparison. We do not publish a Last-Modified time.
+      if (req.headers['if-match'] !== undefined && !matchesThumbnailETag(req.headers['if-match'], etag, false)) {
+        return res.status(412).end()
+      }
+      res.set('Cache-Control', 'private, no-cache, no-transform').set('ETag', etag)
+      if (matchesThumbnailETag(req.headers['if-none-match'], etag)) return res.status(304).end()
+    }
+    // Use end() rather than Express send(): Express otherwise performs an
+    // implicit freshness check, even on a deliberately no-store response.
+    return res.status(200).type('image/webp').set('Content-Length', String(thumbnail.length)).end(thumbnail)
   } catch (error) {
     return next(error)
   }

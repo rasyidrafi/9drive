@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
-import { API_URL, apiBlob, apiFetch, requestThumbnail } from '@/lib/api'
+import { API_URL, apiBlob, apiFetch } from '@/lib/api'
+import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
+import { thumbnailPath } from '@/lib/thumbnail-policy'
 import { constrainPan, filmstripIndices } from '@/lib/media-viewer'
 import { saveDownload } from '@/lib/save-download'
 import { useToast } from '@/components/ui/toast'
@@ -9,7 +11,21 @@ import { FileDetails } from './FileDetailsDrawer'
 import type { DetailBox } from '@/lib/detail-box'
 import './media-viewer.css'
 
-type Media = { id: string; name: string; mimeType?: string }
+type Media = { id: string; thumbnailVersion: string; name: string; mimeType?: string }
+type Direction = -1 | 1
+
+/** Prefetch only just beyond the active item in the viewer's travel direction. */
+export function directionalPrefetchIndices(index: number, count: number, direction: Direction, distance = 2): number[] {
+  if (direction !== 1 && direction !== -1) return []
+  if (!Number.isInteger(index) || !Number.isInteger(count) || count <= 0 || index < 0 || index >= count) return []
+  const positions: number[] = []
+  const steps = Math.max(1, Math.floor(distance))
+  for (let offset = 1; offset <= steps; offset++) {
+    const position = index + direction * offset
+    if (position >= 0 && position < count) positions.push(position)
+  }
+  return positions
+}
 type Props = {
   index: number
   count: number
@@ -34,9 +50,13 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   const [downloading, setDownloading] = useState(false)
   const { toast, notify } = useToast()
   const file = fileAt(index)
+  const previousIndex = useRef(index)
+  const directionRef = useRef<Direction>(index > 0 && index === count - 1 ? -1 : 1)
+  const direction = index > previousIndex.current ? 1 : index < previousIndex.current ? -1 : directionRef.current
+  const mediaKey = `${file.id}:${file.thumbnailVersion}`
   const [details, setDetails] = useState(false)
   const [overlay, setOverlay] = useState<{ id: string; boxes: DetailBox[] }>()
-  const onBoxes = useCallback((boxes: DetailBox[]) => setOverlay({ id: file.id, boxes }), [file.id])
+  const onBoxes = useCallback((boxes: DetailBox[]) => setOverlay({ id: mediaKey, boxes }), [mediaKey])
   const info = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLElement>(null)
   const panelId = useId()
@@ -46,14 +66,14 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
   }
   useLayoutEffect(() => {
     if (details && panel.current) panel.current.scrollTop = 0
-  }, [details, file.id])
+  }, [details, mediaKey])
   const last = index === count - 1
   const multiple = count > 1 || hasMore
-  const [scale, setScale] = useState({ id: file.id, value: 1 })
-  const zoom = scale.id === file.id ? scale.value : 1
+  const [scale, setScale] = useState({ id: mediaKey, value: 1 })
+  const zoom = scale.id === mediaKey ? scale.value : 1
   const video = file.mimeType?.startsWith('video/')
   function resize(value: number) {
-    setScale({ id: file.id, value: Math.max(1, Math.min(4, value)) })
+    setScale({ id: mediaKey, value: Math.max(1, Math.min(4, value)) })
   }
   function choose(next: number) {
     if (next >= count && hasMore) { loadMore?.(); return }
@@ -86,6 +106,28 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
     return () => observer.disconnect()
   }, [file.id, count, index])
   useEffect(() => { if (last && autoLoad) loadMore?.() }, [last, autoLoad, loadMore])
+  useLayoutEffect(() => {
+    if (index === previousIndex.current) return
+    directionRef.current = index > previousIndex.current ? 1 : -1
+    previousIndex.current = index
+  }, [index])
+  const prefetchPaths: string[] = []
+  for (const position of directionalPrefetchIndices(index, count, direction)) {
+    const candidate = fileAt(position)
+    if (candidate?.thumbnailVersion) prefetchPaths.push(thumbnailPath(candidate))
+  }
+  const prefetchKey = prefetchPaths.join('\n')
+  useEffect(() => {
+    const leases: ThumbnailLease[] = []
+    if (prefetchKey) {
+      for (const path of prefetchKey.split('\n')) {
+        const lease = acquireThumbnail(path, 'prefetch')
+        leases.push(lease)
+        void lease.invalidated.then(() => lease.release())
+      }
+    }
+    return () => { for (const lease of leases) lease.release() }
+  }, [prefetchKey])
 
   async function favorite() {
     if (saving || starred === undefined) return
@@ -147,7 +189,7 @@ export function MediaViewer({ index, count, fileAt, caption, starred, onStar, se
           <button type="button" aria-label="Close preview" onClick={close}><X size={20} /></button>
         </div>
       </header>
-      <MediaStage boxes={details && overlay?.id === file.id ? overlay.boxes : []} key={file.id} file={file} zoom={zoom} resize={resize} step={delta => choose(index + delta)} />
+      <MediaStage boxes={details && overlay?.id === mediaKey ? overlay.boxes : []} key={mediaKey} file={file} zoom={zoom} resize={resize} step={delta => choose(index + delta)} />
       {multiple && <>
         <button type="button" className="media-prev" aria-label="Previous item" disabled={!index} onClick={() => choose(index - 1)}><ChevronLeft /></button>
         <button type="button" className="media-next" aria-label="Next item" disabled={last && !hasMore} onClick={() => choose(index + 1)}><ChevronRight /></button>
@@ -190,39 +232,85 @@ function MediaStage({ file, zoom, resize, step, boxes }: {
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   const video = !reduced && file.mimeType?.startsWith('video/')
   const path = `/files/${encodeURIComponent(file.id)}`
+  const thumbnail = thumbnailPath(file)
 
   useEffect(() => {
+    if (reduced) return
     const controller = new AbortController()
     const { signal } = controller
-    let blobUrl: string | undefined
-    let retry: ReturnType<typeof setTimeout> | undefined
-    let attempts = 0
+    let active = true
     async function load() {
       try {
-        if (reduced) {
-          const blob = await requestThumbnail(`${path}/thumbnail`, signal)
-          if (!blob && !signal.aborted && ++attempts <= 30) {
-            retry = setTimeout(load, 2000)
-            return
-          }
-          if (!blob) throw new Error('Thumbnail unavailable')
-          if (signal.aborted) return
-          blobUrl = URL.createObjectURL(blob)
-          setSource(blobUrl)
-        } else {
-          const token = await apiFetch<{ path?: string; url: string }>(`${path}/preview-token`, { method: 'POST', signal })
-          if (!signal.aborted) setSource(`${API_URL}${token.path ?? new URL(token.url).pathname}`)
-        }
+        const token = await apiFetch<{ path?: string; url: string }>(`${path}/preview-token`, { method: 'POST', signal })
+        if (active && !signal.aborted) setSource(`${API_URL}${token.path ?? new URL(token.url).pathname}`)
       } catch {
-        if (!signal.aborted) {
-          if (reduced) setFailed(true)
-          else setReduced(true)
-        }
+        if (!active || signal.aborted) return
+        setReady(false)
+        setSource('')
+        setReduced(true)
       }
     }
     void load()
-    return () => { clearTimeout(retry); controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl) }
+    return () => { active = false; controller.abort() }
   }, [path, reduced])
+
+  useLayoutEffect(() => {
+    if (!reduced || failed) return
+    let active = true
+    let invalidated = false
+    let lease: ThumbnailLease | undefined
+    try {
+      lease = acquireThumbnail(thumbnail, 'visible')
+    } catch {
+      setSource('')
+      setFailed(true)
+      return
+    }
+    const current = lease
+    void current.invalidated.then(() => {
+      if (!active) return
+      invalidated = true
+      active = false
+      image.current?.removeAttribute('src')
+      ambient.current?.getContext('2d')?.clearRect(0, 0, 72, 48)
+      setReady(false)
+      setSource('')
+      setFailed(true)
+      current.release()
+    })
+    if (current.url) {
+      // Warm reduced thumbnail: present it before the first paint.
+      setSource(current.url)
+      setReady(true)
+      void current.ready.then(
+        () => undefined,
+        () => {
+          if (!active || invalidated) return
+          setReady(false)
+          setSource('')
+          setFailed(true)
+        },
+      )
+    } else {
+      setSource('')
+      void current.ready.then(
+        url => {
+          if (!active || invalidated || current.url !== url) return
+          setSource(url)
+        },
+        () => {
+          if (!active || invalidated) return
+          setReady(false)
+          setSource('')
+          setFailed(true)
+        },
+      )
+    }
+    return () => {
+      active = false
+      if (!invalidated) current.release()
+    }
+  }, [thumbnail, reduced, failed])
 
   function fallback() {
     setReady(false)

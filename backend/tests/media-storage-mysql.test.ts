@@ -26,7 +26,7 @@ function deferred<T = void>() {
 
 test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }, async t => {
   const [{ prisma }, { sourceVersion }, { leaseDigest }, { publish, readOutput, cleanupOutputs }] = await Promise.all([
-    import('../src/config/prisma.js'), import('../src/modules/media/queue.js'),
+    import('../src/config/prisma.js'), import('../src/modules/media/version.js'),
     import('../src/modules/media/types.js'), import('../src/modules/media/storage.js'),
   ])
   const root = await fs.mkdtemp(path.join(tmpdir(), 'media-storage-mysql-'))

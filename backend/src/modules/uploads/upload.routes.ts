@@ -23,6 +23,7 @@ import { buildS3ObjectKey, getS3ConfigForAccount, syncS3Quota, uploadS3Object } 
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { enqueueInTransaction } from '../media/queue.js'
+import { fileDto } from '../files/file-dto.js'
 
 export const uploadRouter = Router()
 
@@ -212,15 +213,16 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
           })
           providerFileId = buildS3ObjectKey(config, req.user!.id, provisionalFile.id, fileName)
           await uploadS3Object(config, providerFileId, Readable.from(fileBuffer), mimeType)
-          await prisma.$transaction(async tx => {
+          const file = await prisma.$transaction(async tx => {
             if (capped) await recordS3Usage(tx, account.id, config.quotaBytes, meta.sizeBytes)
             const file = await tx.file.update({ where: { id: provisionalFile.id }, data: { providerFileId, status: 'active', ...await uploadPublication(tx) } })
             await enqueueInTransaction(tx, file, 50)
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
+            return file
           })
           if (capped) syncS3Quota(account.id).catch(() => undefined)
           else s3AccountsToSync.add(account.id)
-          completed.push({ ...provisionalFile, providerFileId, status: 'active', sizeBytes: provisionalFile.sizeBytes.toString() })
+          completed.push(fileDto(file))
         } else {
           const auth = await getAuthedGoogleClient(account)
           const drive = google.drive({ version: 'v3', auth })
@@ -249,7 +251,7 @@ export async function handleUpload(req: AuthRequest, res: Response, next: NextFu
             await tx.uploadSession.update({ where: { id: session.id }, data: { status: 'completed', completedAt: new Date() } })
             return published
           })
-          completed.push({ ...file, sizeBytes: file.sizeBytes.toString() })
+          completed.push(fileDto(file))
           syncQuotaInBackground(account.id)
         }
       } catch (error) {
@@ -531,7 +533,7 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
       }
       const file = await receiveS3Session(req, session, account.id)
       await createAuditLog(req.user!.id, 'UPLOAD_FILE', 'file', file.id, { name: file.name, size: file.sizeBytes.toString() })
-      return res.status(201).json({ status: 'completed', file: { ...file, sizeBytes: String(file.sizeBytes) } })
+      return res.status(201).json({ status: 'completed', file: fileDto(file) })
     }
     if (!session.googleSessionUri) return res.status(400).json({ code: 'INVALID_UPLOAD_SESSION', message: 'Upload session unavailable.' })
     const auth = await getAuthedGoogleClient(account)
@@ -557,7 +559,7 @@ uploadRouter.put('/resumable/chunk/:id', requireAuth, async (req: AuthRequest, r
 
     if (putRes.ok) {
       const existingFile = await finishGoogleUpload(session, account.id, putRes)
-      return res.status(201).json({ status: 'completed', file: { ...existingFile, sizeBytes: existingFile.sizeBytes.toString() } })
+      return res.status(201).json({ status: 'completed', file: fileDto(existingFile) })
     }
 
     const errorMsg = await putRes.text()

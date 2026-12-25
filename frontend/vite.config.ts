@@ -27,8 +27,13 @@ export default defineConfig(({ mode }) => ({
         ],
       },
       workbox: {
-        navigateFallbackDenylist: [/^\/(auth|connected-accounts|files|folders|invites|provider-configs|public|storage|uploads)(\/|$)/],
+        // Precache only the static application shell. Never add runtime caching
+        // for authenticated API, thumbnail or other private media responses.
         globPatterns: ['**/*.{js,css,html,svg,ico,png,webp,woff2}'],
+        runtimeCaching: [],
+        navigateFallbackDenylist: [
+          /^\/(api|auth|connected-accounts|files|folders|health|invites|library|media-worker|provider-configs|public|ready|storage|system|uploads|worker)(\/|$)/,
+        ],
       },
     }),
   ],

@@ -1,4 +1,5 @@
 export type GalleryFile = {
+  thumbnailVersion: string
   id: string
   name: string
   mimeType: string

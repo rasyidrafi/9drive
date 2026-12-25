@@ -89,7 +89,7 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
       const failedIds = error.failed.map((row: { fileId?: string } | null) => row?.fileId)
       throw Object.assign(new Error(error.message ?? 'Batch failed'), { failedIds })
     }
-    throw Object.assign(new Error(error?.message ?? 'Request failed'), { status: response.status })
+    throw Object.assign(new Error(error?.message ?? 'Request failed'), { status: response.status, retryAfter: response.headers.get('Retry-After') })
   }
 
   return response
@@ -103,12 +103,12 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
 }
 
 /** A missing derivative is a queued job, not an image or a permanent error. */
-export async function requestThumbnail(path: string, signal: AbortSignal): Promise<Blob | null> {
+export async function requestThumbnail(path: string, signal: AbortSignal): Promise<{ blob: Blob | null; retryAfter: string | null }> {
   const response = await request(path, { signal })
-  if (response.status === 202) return null
+  if (response.status === 202) return { blob: null, retryAfter: response.headers.get('Retry-After') }
   const blob = await response.blob()
   if (!blob.type.startsWith('image/')) throw new Error('Invalid thumbnail')
-  return blob
+  return { blob, retryAfter: null }
 }
 
 export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {

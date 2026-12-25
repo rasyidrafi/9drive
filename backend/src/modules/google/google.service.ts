@@ -1,8 +1,9 @@
+import { sourceVersion } from '../media/version.js'
 import { google } from 'googleapis'
 import type { ConnectedAccount, ProviderConfig } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { decryptText, encryptText } from '../../utils/crypto.js'
-import { enqueueInTransaction, sourceVersion } from '../media/queue.js'
+import { enqueueInTransaction } from '../media/queue.js'
 
 const googleDriveFolderMimeType = 'application/vnd.google-apps.folder'
 const appFolderName = '9drive'
@@ -105,6 +106,7 @@ export type GoogleAppFolderSyncResult = {
   created: number
   updated: number
   deleted: number
+  contentChanged: boolean
 }
 
 type DriveFileMetadata = {
@@ -159,6 +161,7 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
   let created = 0
   let updated = 0
   let deleted = 0
+  let contentChanged = false
 
   const folderIdMap = new Map(userFolders.map((f) => [f.providerFolderId, f.id]))
 
@@ -194,6 +197,7 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
         // The file lock fences any publisher still working on the replaced bytes.
         // Drop stale jobs atomically. Reconciliation reclaims unreferenced outputs.
         if (sourceVersion(existing) !== sourceVersion(file)) {
+          contentChanged = true
           await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId, sourceVersion: { not: sourceVersion(file) } } })
           await enqueueInTransaction(tx, file, 50)
         } else if (existing.status !== 'active') {
@@ -211,5 +215,5 @@ export async function syncGoogleAppFolderFiles(accountId: string, userId: string
   }
 
   await syncGoogleQuota(account.id).catch(() => undefined)
-  return { accountId: account.id, created, updated, deleted }
+  return { accountId: account.id, created, updated, deleted, contentChanged }
 }

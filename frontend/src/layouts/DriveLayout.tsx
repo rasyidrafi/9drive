@@ -88,6 +88,15 @@ function Avatar({ user }: { user: AuthUser | null }) {
 export function DriveLayout() {
   const navigate = useNavigate()
   const location = useLocation()
+  const [libraryRevision, setLibraryRevision] = useState(0)
+  useEffect(() => {
+    function refreshLibrary() {
+      if (['/gallery', '/all-files', '/trash'].includes(location.pathname)) setLibraryRevision(value => value + 1)
+      window.dispatchEvent(new Event('9drive:storage-changed'))
+    }
+    window.addEventListener('9drive:library-invalidated', refreshLibrary)
+    return () => window.removeEventListener('9drive:library-invalidated', refreshLibrary)
+  }, [location.pathname])
   const [storedUser] = useState(getStoredUser)
   const [verifiedUser, setVerifiedUser] = useState<AuthUser | null>()
   const user = verifiedUser ?? storedUser
@@ -242,7 +251,7 @@ export function DriveLayout() {
         </div>
       </header>
       <main className="folio-container">
-        <LayoutCounts.Provider value={layoutCounts}><Outlet context={outletContext satisfies DriveLayoutContext} /></LayoutCounts.Provider>
+        <LayoutCounts.Provider value={layoutCounts}><Outlet key={libraryRevision} context={outletContext satisfies DriveLayoutContext} /></LayoutCounts.Provider>
       </main>
       <UploadStatus />
     </>

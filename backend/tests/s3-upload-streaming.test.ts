@@ -174,8 +174,17 @@ async function mockMultipartS3(t: TestContext, quotaBytes: bigint | null) {
     mockDb(t, prisma.storageAccount, 'updateMany', async () => ({ count: 1 }))
   }
   mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ ...config, quotaBytes }))
-  mockDb(t, prisma.file, 'create', async ({ data }: { data: { name: string } }) => ({ ...data, id: data.name }))
-  mockDb(t, prisma.file, 'update', async () => ({}))
+  const files = new Map<string, any>()
+  mockDb(t, prisma.file, 'create', async ({ data }: { data: { name: string } }) => {
+    const file = { checksum: null, ...data, id: data.name }
+    files.set(file.id, file)
+    return file
+  })
+  mockDb(t, prisma.file, 'update', async ({ where, data }: any) => {
+    const file = { ...files.get(where.id), ...data }
+    files.set(where.id, file)
+    return file
+  })
   mockDb(t, prisma.storageAccount, 'upsert', async () => ({}))
 }
 
@@ -197,6 +206,11 @@ test('multipart uploads do not pre-scan uncapped buckets and refresh only once a
   ])
   assert.equal(status, 201)
   assert.equal(payload.files?.length, 2)
+  const { thumbnailVersion } = await import('../src/modules/media/version.js')
+  for (const file of payload.files as any[]) {
+    assert.equal(file.thumbnailVersion, thumbnailVersion({ ...file, sizeBytes: BigInt(file.sizeBytes) }))
+    assert.notEqual(file.providerFileId, 'pending')
+  }
   assert.deepEqual(payload.failed.map(({ code }) => code).sort(), ['UPLOAD_SIZE_MISMATCH', 'UPLOAD_TOO_LARGE'])
   // The response does not wait for the quota refresh.
   await new Promise<void>((resolve) => setImmediate(resolve))

@@ -1,3 +1,4 @@
+import { discardThumbnails } from '@/lib/thumbnail-session'
 import { AlbumLoading } from './GalleryLoading'
 import { useToast } from '@/components/ui/toast'
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
@@ -12,7 +13,7 @@ import type { GalleryFile } from '@/lib/gallery'
 import { AlbumCover } from './AlbumCover'
 import './GalleryActions.css'
 
-export type GalleryAlbum = { id: string; name: string; count: number }
+export type GalleryAlbum = { coverFileId: string | null; coverThumbnailVersion: string | null; id: string; name: string; count: number }
 
 /** Selected files may carry the server `starred` flag; older payloads omit it. */
 export type GalleryActionsSelectedFile = GalleryFile & { starred?: boolean }
@@ -154,11 +155,11 @@ export function GalleryActions({ children, selected, albumId, onAlbumChange, onC
       })
       setAlbums((previous) => [...previous.filter((item) => item.id !== album.id), album])
       if (!fileIds.length) return `Created album “${album.name}”.`
-      const { count } = await apiFetch<{ count: number }>(galleryAlbumFilesPath(album.id), {
+      await apiFetch(galleryAlbumFilesPath(album.id), {
         method: 'PATCH',
         body: JSON.stringify({ fileIds, action: 'add' }),
       })
-      setAlbums((previous) => previous.map((item) => (item.id === album.id ? { ...item, count } : item)))
+      await loadAlbums()
       return `Created album “${album.name}” and added ${itemText(fileIds.length)}.`
     }, 'Could not create album.')
     if (ok) setDialog(null)
@@ -213,11 +214,11 @@ export function GalleryActions({ children, selected, albumId, onAlbumChange, onC
     const targetId = bulkAlbumId
     const targetName = albums.find((album) => album.id === targetId)?.name ?? 'album'
     await run(`${action}-to-album`, async () => {
-      const { count } = await apiFetch<{ count: number }>(galleryAlbumFilesPath(targetId), {
+      await apiFetch(galleryAlbumFilesPath(targetId), {
         method: 'PATCH',
         body: JSON.stringify({ fileIds, action }),
       })
-      setAlbums((previous) => previous.map((item) => (item.id === targetId ? { ...item, count } : item)))
+      await loadAlbums()
       if (action === 'remove') onMutation({ fileIds, removedFromAlbum: targetId })
       if (action === 'remove' && targetId === albumId) onClear()
       return action === 'add'
@@ -231,6 +232,7 @@ export function GalleryActions({ children, selected, albumId, onAlbumChange, onC
     const ok = await run('trash', async () => {
       await apiFetch('/files/batch', { method: 'DELETE', body: JSON.stringify({ fileIds }) })
       onClear()
+      discardThumbnails(fileIds)
       onMutation({ fileIds, trashed: true })
       void loadAlbums()
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('9drive:storage-changed'))
@@ -258,7 +260,7 @@ export function GalleryActions({ children, selected, albumId, onAlbumChange, onC
           {albums.map(album => (
             <button type="button" key={album.id} aria-pressed={album.id === albumId} disabled={!!busy}
               title={galleryAlbumLabel(album)} onClick={() => changeFilter(album.id)}>
-              <AlbumCover id={album.id} count={album.count} />
+              <AlbumCover album={album} />
               <span className="truncate">{album.name}</span><small>{album.count}</small>
             </button>
           ))}
