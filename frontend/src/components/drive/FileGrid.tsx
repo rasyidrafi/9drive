@@ -4,6 +4,7 @@ import { FileCover } from '@/components/drive/FileCover'
 import type { FolderSizeScale } from '@/components/drive/FolderGrid'
 import { Button } from '@/components/ui/button'
 import type { FileItem } from '@/data/drive-data'
+import { useFileWindow } from './use-file-window'
 import './folio-drive.css'
 
 const fileTypes: Record<string, [string, string]> = {
@@ -36,19 +37,29 @@ export function FileGrid({ files, selectedFileIds, sizeScale = 'md', onFileConte
   listMeta?: (file: FileItem) => ReactNode
   shortcuts?: (file: FileItem) => ReactNode
 }) {
+  const windowed = useFileWindow(files.length, !!listMeta, sizeScale)
   return (
-    <div className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale}>
-      {files.map((file) => {
+    <div ref={windowed.root} style={windowed.height === undefined ? undefined : { position: 'relative', height: windowed.height, overflowAnchor: 'none' }}
+      className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale}>
+      {windowed.indices.map(index => {
+        const file = files[index]
         const selected = selectedFileIds?.has(file.id ?? '')
         const selecting = Boolean(selectedFileIds?.size)
         return (
           <article
             key={file.id ?? file.name}
             className="folio-item"
+            style={windowed.position(index)}
+            aria-posinset={index + 1}
+            aria-setsize={files.length}
+            onFocus={() => windowed.setFocused(index)}
+            onBlur={() => windowed.setFocused(-1)}
+            onDragEnd={() => windowed.setDragging(-1)}
             data-selected={selected}
             data-selecting={selecting}
             draggable={!!file.id}
             onDragStart={(event) => {
+              windowed.setDragging(index)
               event.dataTransfer.setData('text/plain', file.id ?? '')
               event.dataTransfer.effectAllowed = 'move'
             }}

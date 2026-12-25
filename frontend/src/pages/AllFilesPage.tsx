@@ -846,7 +846,7 @@ export function FileBrowser({ view }: { view: 'drive' | 'starred' | 'search' }) 
       ) : fileViewMode === 'grid' ? (
         <FileGrid key={gridRevision} {...fileCollection} sizeScale={folderSizeScale} />
       ) : (
-        <FileTable {...fileCollection} onCopy={copyFileLink} />
+        <FileTable key={gridRevision} {...fileCollection} onCopy={copyFileLink} />
       )}
       </div>
       <EmptyAreaContextMenu x={emptyContextMenu.x} y={emptyContextMenu.y} open={emptyContextMenu.open} onClose={() => setEmptyContextMenu({ x: 0, y: 0, open: false })} onUpload={() => { if (!loading) setUploadOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} onCreateFolder={() => { setFolderOpen(true); setEmptyContextMenu({ x: 0, y: 0, open: false }) }} />

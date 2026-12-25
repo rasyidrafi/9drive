@@ -35,6 +35,7 @@ const HELP = `Usage: node e2e/thumbnail-bench.mjs [options]
   --thumb-latency-ms <n> Fixed mock delay per thumbnail response (default: 25)
   --playwright <path>    playwright-core/playwright package or module path
   --chrome <path>        Chromium/Chrome executable path
+  --check-files          Check windowing, selection, focus and last row in grid and list
   --skip-mobile          Skip the mobile viewport pass
   --help                 Show this help
 
@@ -57,6 +58,7 @@ try {
       'thumb-latency-ms': { type: 'string', default: '25' },
       playwright: { type: 'string' },
       chrome: { type: 'string' },
+      'check-files': { type: 'boolean', default: false },
       'skip-mobile': { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
@@ -83,6 +85,7 @@ const config = {
   remounts: integer(args.remounts, '--remounts', 1),
   loadMorePages: integer(args['load-more-pages'], '--load-more-pages', 1),
   thumbLatencyMs: integer(args['thumb-latency-ms'], '--thumb-latency-ms', 0),
+  checkFiles: Boolean(args['check-files']),
   skipMobile: Boolean(args['skip-mobile']),
 }
 if (!existsSync(join(config.distDir, 'index.html'))) {
@@ -543,6 +546,71 @@ async function runStep(ctx, page, name, { action, scope, ready, timeout = TIMEOU
   return result
 }
 
+async function checkFileWindow(page, device) {
+  const grid = page.locator('.folio-files:not(.skeleton *)')
+  const first = grid.locator('[aria-posinset="1"]')
+  const settle = () => page.evaluate(() => new Promise(done => {
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))
+  }))
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await first.waitFor()
+  const count = Number(await first.getAttribute('aria-setsize'))
+  if (count !== config.items + 2) throw new Error(`Unexpected file count ${count}`)
+  await first.locator('.folio-select').evaluate(node => node.click())
+  for (const mode of ['grid', 'list']) {
+    if (mode === 'list') {
+      await page.getByLabel('Show files as list', { exact: true }).click()
+      await page.locator('.folio-files.folio-list').waitFor()
+    }
+    if (mode === 'grid' && device.name === 'desktop') {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2))
+      await settle()
+      const anchor = await grid.evaluate(root => [...root.children].find(item => item.getBoundingClientRect().bottom > 0)?.getAttribute('aria-posinset'))
+      if (!anchor) throw new Error('Empty window after jump')
+      await page.setViewportSize({ width: 690, height: 770 })
+      await page.waitForFunction(id => {
+        const rect = document.querySelector(`.folio-files [aria-posinset="${id}"]`)?.getBoundingClientRect()
+        return rect && rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 0
+      }, anchor)
+      await settle()
+      await page.setViewportSize(device.viewport)
+      await settle()
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await first.waitFor()
+    }
+    await first.locator('.folio-open').focus()
+    await settle()
+    const dimensions = await grid.evaluate(root => {
+      const items = root.querySelectorAll('.folio-item')
+      const columns = root.classList.contains('folio-list') ? 1 : Number(getComputedStyle(root).getPropertyValue('--columns'))
+      const first = items[0].getBoundingClientRect()
+      const last = items[columns - 1].getBoundingClientRect()
+      const next = items[columns].getBoundingClientRect()
+      if (first.width <= 0 || first.height <= 0 || Math.abs(last.right - root.getBoundingClientRect().right) > 1 ||
+          last.top !== first.top || next.top < first.bottom - 1) throw new Error('Incorrect virtual file layout')
+      return { columns, mounted: items.length }
+    })
+    if (dimensions.mounted > 100) throw new Error('Unbounded initial file window')
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await grid.locator(`[aria-posinset="${count}"]`).waitFor({ state: 'visible' })
+    await settle()
+    const mounted = await grid.evaluate(root => {
+      const items = root.querySelectorAll('.folio-item')
+      const last = items[items.length - 1].getBoundingClientRect()
+      if (last.bottom > innerHeight + 1 || last.top < 0) throw new Error(`Last file outside viewport: ${last.bottom}, root ${root.getBoundingClientRect().bottom}, scroll ${scrollY}/${document.documentElement.scrollHeight}, first/last height ${items[0].getBoundingClientRect().height}/${last.height}`)
+      if (!items[0].contains(document.activeElement)) throw new Error('Lost focus on scroll')
+      return items.length
+    })
+    if (mounted > 100) throw new Error('Unbounded end of file window')
+    await first.locator('.folio-open').evaluate(node => node.blur())
+    await first.waitFor({ state: 'detached' })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await first.waitFor()
+    if (!await first.locator('.folio-select').isChecked()) throw new Error('Lost file selection')
+    console.error(`${device.name} ${mode}: ${count} files, ${dimensions.columns} columns, mounted ${dimensions.mounted} / ${mounted} at start / end`)
+  }
+}
+
 async function runDevice(browser, device, origin) {
   const context = await browser.newContext({
     viewport: device.viewport, deviceScaleFactor: device.deviceScaleFactor,
@@ -646,7 +714,7 @@ async function runDevice(browser, device, origin) {
       })
     }
 
-    if (device.includeFiles) {
+    if (device.includeFiles || config.checkFiles) {
       await runStep(ctx, page, 'files_open', {
         action: () => page.evaluate(() => document.querySelector('a[href="/all-files"]').click()),
         scope: '.folio-files',
@@ -654,6 +722,7 @@ async function runDevice(browser, device, origin) {
       })
     }
 
+    if (config.checkFiles) await checkFileWindow(page, device)
     const finalUrlStats = await page.evaluate(() => window.__bench.urlStats())
     // Measure cleanup in the same document. A navigation/reload would hide
     // leaked object URLs by destroying the browser's URL registry for us.
