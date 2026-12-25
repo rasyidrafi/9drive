@@ -2,7 +2,28 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks } from '../../src/modules/ai/tasks.js'
+import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences } from '../../src/modules/ai/tasks.js'
+import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
+
+test('video is closed by default and enabling it admits only faces, never a new image task', t => {
+  const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  t.after(() => {
+    if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
+  })
+  delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  for (const task of tasks) {
+    for (const type of ['image/png', 'image/webp', 'image/gif']) assert.equal(mediaAllowsTask(type, task), true)
+    assert.equal(mediaAllowsTask('video/mp4', task), false)
+  }
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  for (const task of [...tasks, 'video.caption', 'image.future']) {
+    for (const type of ['video/mp4', 'VIDEO/WEBM', 'video/quicktime']) {
+      assert.equal(mediaAllowsTask(type, task), task === 'face.analysis')
+    }
+    assert.equal(mediaAllowsTask('video/unknown', task), false)
+  }
+})
 
 test('v1 contract and task grants are explicit, closed and exact', () => {
   const contract = JSON.parse(readFileSync(new URL('../../../contracts/worker/v1/openapi.json', import.meta.url), 'utf8'))
@@ -36,7 +57,7 @@ test('model-agnostic tasks queue on "" but permits/matchesGrant stay strict; exe
   assert.equal(permitsExecution({ grants: [concrete('image.ocr', 'Reader-A', 'R1')] }, bound), false)
   assert.equal(permitsExecution(runner, { ...bound, executionModelRevision: null }), false, 'half-bound never authorizes')
   assert.equal(permitsExecution({ grants: [concrete('image.ocr', 'Reader-A', 'R1')] },
-    { ...concrete('image.ocr', 'Reader-A', 'R1'), executionModelId: null, executionModelRevision: null }), true, 'legacy unbound fallback')
+    { ...concrete('image.ocr', 'Reader-A', 'R1'), executionModelId: null, executionModelRevision: null }), false, 'unbound lease')
   const enc = concrete('image.embedding', 'Enc', 'R1')
   assert.equal(permitsExecution({ grants: [enc] }, { ...enc, executionModelId: 'Other', executionModelRevision: 'R1' }), false,
     'exact tasks never rebind')
@@ -51,8 +72,8 @@ test('bounded completions preserve validated data and reject malformed or identi
   const vector = Array.from({ length: 2048 }, (_, i) => Math.sin(i))
   const valid = {
     'image.embedding': { vector },
-    'face.analysis': { faces: Array(16).fill({ box, score: 1, vector: vector.slice(0, 512) }) },
-    'image.object_detection': { objects: [{ label: 'tree', box, score: 0.8 }] },
+    'face.analysis': { faces: Array(16).fill({ frameIndex: 0, box, score: 1, vector: vector.slice(0, 512) }) },
+    'image.object_detection': { objects: [{ frameIndex: 3, label: 'tree', box, score: 0.8 }] },
     'image.ocr': { text: '  line one\nline two  ' },
     'image.caption': { caption: 'Synthetic caption' },
   }
@@ -75,8 +96,19 @@ test('bounded completions preserve validated data and reject malformed or identi
   ]) assert.equal(resultSchema.safeParse(invalid).success, false)
 })
 
-test('OCR accepts legacy text and bounded strict line detections', () => {
-  const line = { text: '😀', box: [0, 0, 1, 1], score: 0.8 }
+test('spatial results require an issued frame, not just an in-range number', () => {
+  const face = { box: [0, 0, 1, 1], score: 1, vector: [1] }
+  for (const frameIndex of [undefined, -1, 0.5, 4]) {
+    assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex }] }).success, false)
+  }
+  const result = resultSchema.parse({ faces: [{ ...face, frameIndex: 1 }] })
+  assert.equal(validFrameReferences(result, null), false)
+  assert.equal(validFrameReferences(result, ['first']), false)
+  assert.equal(validFrameReferences(result, ['first', 'second']), true)
+})
+
+test('OCR accepts text and bounded strict line detections', () => {
+  const line = { frameIndex: 0, text: '😀', box: [0, 0, 1, 1], score: 0.8 }
   const valid = (lines: { text: string }[]) => resultSchema.safeParse({ text: lines.map(line => line.text).join('\n'), lines }).success
   assert.ok(!resultSchema.safeParse({ text: 'unrelated', lines: [line] }).success)
   assert.ok(!valid([]))

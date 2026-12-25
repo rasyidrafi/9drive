@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../../config/prisma.js'
+import { eligibleMediaSql } from '../media-task-policy.js'
 import type { Source, Space } from './types.js'
 
 // A single SQL snapshot binds the result to its current file owner, admin
@@ -10,7 +11,7 @@ const eligible = Prisma.sql`
   JOIN users u ON u.id = j.user_id
   JOIN ai_vector_policies p ON p.user_id = j.user_id
   WHERE j.status = 'completed' AND f.status = 'active' AND f.deleted_at IS NULL
-    AND f.mime_type LIKE 'image/%' AND u.status = 'active' AND u.role = 'admin'
+    AND ${eligibleMediaSql()} AND u.status = 'active' AND u.role = 'admin'
     AND ((j.task = 'image.embedding' AND p.image = TRUE) OR (j.task = 'face.analysis' AND p.face = TRUE))`
 
 export type CurrentSource = Source & { updatedAt: Date }

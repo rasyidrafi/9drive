@@ -11,10 +11,11 @@ fi
 case ${1:-core} in
   core) ;;
   ai) files+=(-f compose.ai.yaml) ;;
+  visual) files+=(-f compose.ai.yaml -f compose.visual.yaml) ;;
   real) files+=(-f compose.ai.yaml -f compose.real.yaml) ;;
   vector) files+=(-f compose.ai.yaml -f compose.vector.yaml) ;;
   vector-real) files+=(-f compose.ai.yaml -f compose.real.yaml -f compose.vector.yaml) ;;
-  *) echo 'Usage: e2e/run.sh [core|ai|real|vector|vector-real|people|people-real]' >&2; exit 2 ;;
+  *) echo 'Usage: e2e/run.sh [core|ai|visual|real|vector|vector-real|people|people-real]' >&2; exit 2 ;;
 esac
 if $people; then files+=(-f compose.people.yaml); fi
 compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
@@ -28,6 +29,10 @@ if [[ ${1:-core} == core ]]; then
   exit 0
 fi
 compose up --wait --wait-timeout 150 frontend ai-redis
+if [[ $1 == visual ]]; then
+  compose exec -T -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node --input-type=module - visual <worker-smoke.mjs
+  exit 0
+fi
 # Run transactional tests against a second schema in this stack only. Use
 # the test DB container's loopback, never a host port or inherited DB URL.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE ai_job_test"'
@@ -84,10 +89,12 @@ SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
     AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
   (task = 'face.analysis' AND model_id = 'fixture/multi-2' AND model_revision = 'v2'
     AND JSON_LENGTH(result->'$.faces') = 8
+    AND result->>'$.faces[0].frameIndex' = '0'
     AND JSON_LENGTH(result->'$.faces[7].vector') = 512 AND result->'$.faces[7].vector[0]' = 0.125
     AND result->'$.faces[0].box[0]' = 0.1 AND result->'$.faces[0].score' = 0.9) OR
   (task = 'image.object_detection' AND model_id = '' AND model_revision = ''
     AND execution_model_id = 'fixture/multi-3' AND execution_model_revision = 'v3'
+    AND result->>'$.objects[0].frameIndex' = '0'
     AND result->>'$.objects[0].label' = 'fixture' AND result->'$.objects[0].box[3]' = 0.8) OR
   (task = 'image.ocr' AND model_id = '' AND model_revision = ''
     AND execution_model_id = 'fixture/multi-4' AND execution_model_revision = 'v4'
@@ -122,15 +129,18 @@ SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
   WHEN 'face.analysis' THEN j.model_id = 'fixture/auto-2' AND j.model_revision = 'auto-v2'
     AND j.execution_model_id = 'fixture/auto-2' AND j.execution_model_revision = 'auto-v2'
     AND JSON_LENGTH(j.result->'$.faces') = 8 AND JSON_LENGTH(j.result->'$.faces[7].vector') = 512
+    AND j.result->>'$.faces[7].frameIndex' = '0'
     AND j.result->>'$.faces[7].vector[0]' = '0.125'
     AND j.result->>'$.faces[0].box[0]' = '0.1' AND j.result->>'$.faces[0].score' = '0.9'
   WHEN 'image.object_detection' THEN j.model_id = '' AND j.model_revision = ''
     AND j.execution_model_id = 'fixture/auto-3' AND j.execution_model_revision = 'auto-v3'
     AND j.result->>'$.objects[0].label' = 'fixture' AND j.result->>'$.objects[0].box[3]' = '0.8'
     AND j.result->>'$.objects[0].score' = '0.7'
+    AND j.result->>'$.objects[0].frameIndex' = '0'
   WHEN 'image.ocr' THEN j.model_id = '' AND j.model_revision = ''
     AND j.execution_model_id = 'fixture/auto-4' AND j.execution_model_revision = 'auto-v4'
-    AND BINARY j.result->>'$.text' = BINARY CONCAT('  synthetic', CHAR(10), 'line two  ')
+    AND BINARY j.result->>'$.text' = BINARY 'synthetic'
+    AND j.result->>'$.lines[0].frameIndex' = '0'
   WHEN 'image.caption' THEN j.model_id = '' AND j.model_revision = ''
     AND j.execution_model_id = 'fixture/auto-5' AND j.execution_model_revision = 'auto-v5'
     AND j.result->>'$.caption' = 'Synthetic preview'

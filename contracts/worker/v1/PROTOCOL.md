@@ -15,7 +15,7 @@ admin ──create worker──► enrollment token (15m, shown once)
 worker ──register──────► credential (shown once)          [POST /worker/v1/register]
 worker ──session───────► access token (15m, 1 live/worker) [POST /worker/v1/session]
 worker ──claim─────────► {job: {…, leaseToken, leaseExpiresAt}} [POST /worker/v1/jobs/claim]
-worker ──input─────────► task-specific WebP (private)     [GET  /worker/v1/jobs/{id}/input]
+worker ──input─────────► 1–4 task-specific WebPs (private) [GET  /worker/v1/jobs/{id}/input]
 worker ──complete/fail─► {status}                          [POST /worker/v1/jobs/{id}/{complete,fail,release,renew}]
 ```
 
@@ -34,7 +34,7 @@ Conventions: all JSON is camelCase; errors are `{code, message}` (§8); `task`/`
 
 ## 3. Trust model
 
-**Isolation invariant:** an admin may only process their own images with their own workers.
+**Isolation invariant:** an admin may only process their own media with their own workers.
 Every query is scoped to the owning user. A worker can only claim approved tasks, and every lease is bound to one concrete grant of that worker.
 Foreign, other-owner, and nonexistent resources are indistinguishable → `404 NOT_FOUND`. No media/share URLs are ever returned by the admin or worker APIs.
 
@@ -60,13 +60,15 @@ Rules:
 | `GET /workers` | — | `{workers: Worker[]}` (own workers only) |
 | `POST /workers` | `{name, grants, maxConcurrency, faceConsent?}` | `201 {worker, enrollmentToken}` |
 | `PATCH /workers/{id}` | `{status: active\|paused\|revoked}` | `{worker}` |
-| `POST /jobs` | `{workerId?, grant, fileIds[1..100], faceConsent?}` | `202 {queued}` |
-| `POST /backfill` | `{workerId?, grant, cursor?, faceConsent?}` | `202 {queued, nextCursor}` (one batch of 100, ID keyset) |
+| `POST /jobs` | `{workerId?, grant, fileIds[1..100], faceConsent?, videoFaceConsent?}` | `202 {queued, skipped?}` |
+| `POST /backfill` | `{workerId?, grant, cursor?, faceConsent?, videoFaceConsent?}` | `202 {queued, skipped?, nextCursor}` (one batch of 100, ID keyset) |
+| `GET /policy` | — | `200 {consent, faceConsent, videoFaceConsent, videoFaceEnabled, tasks}` |
+| `PUT /policy` | `{consent, faceConsent, videoFaceConsent, tasks}` (all required) | `200` saved policy |
 | `GET /jobs?workerId=` | `workerId` optional (filters by worker capabilities) | `{counts:{queued,leased,completed,failed}, jobs[≤50 newest]}` |
 | `GET /jobs/{id}` | — | `{job}` |
 | `GET /taxonomy?version=` | `version` optional (admin only; defaults to current/highest) | `{taxonomy}` — immutable catalogue document |
 | `GET /taxonomy/versions` | — | `{versions:[…]}` ascending |
-| `POST /jobs/{id}/retry` | failed jobs only; `{faceConsent:true}` required for face analysis | `200 {queued: 1}` |
+| `POST /jobs/{id}/retry` | failed jobs only; `faceConsent:true` required for faces, also `videoFaceConsent:true` for videos | `200 {queued: 1}` |
 
 An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevision}`. Revoke and enroll again to change them. Queue routing, including retries of previously queued jobs, depends on the task:
 
@@ -84,9 +86,11 @@ Example worker configuration:
 
 Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 `modelId`/`modelRevision` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$` (case-sensitive).
-`POST /jobs` enqueues only owned, active images. Enqueue/backfill deduplicate by file and task for open jobs, and additionally by model and revision for pinned jobs.
+`POST /jobs` enqueues only owned, active media. Enqueue/backfill deduplicate by file and task for open jobs, and additionally by model and revision for pinned jobs.
+
+Only `face.analysis` accepts videos on the server's code allowlist, and only with `VIDEO_FACE_ANALYSIS_ENABLED=true` (default off). `videoFaceEnabled` reports this switch; it is not a consent setting. Automatic video jobs require the enabled face task and all three consent booleans. For manual video enqueue, each backfill batch including videos, retry or reprocessing, supply both `faceConsent:true` and `videoFaceConsent:true`. Reprocessing also requires `consent:true`.
 `Worker = {id, name, grants, status, lastSeenAt, createdAt, maxConcurrency, enrollmentExpiresAt}` with `status ∈ pending|active|paused|revoked`.
-`AdminJob = {id, fileId, task, status, attempt, modelId, modelRevision, taxonomyVersion, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {taxonomyVersion, labels:[…]} | null` (only classification results are returned; `taxonomyVersion` is provenance, and non-classification results stay `null`).
+`AdminJob = {id, fileId, isVideo:boolean, task, status, attempt, modelId, modelRevision, taxonomyVersion, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {taxonomyVersion, labels:[…]} | null` (only classification results are returned; `taxonomyVersion` is provenance, and non-classification results stay `null`).
 
 ## 5. Worker API (`/api/worker/v1`)
 
@@ -107,14 +111,14 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | Method & path | Returns | Notes |
 |---|---|---|
 | `POST /jobs/claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
-| `GET /jobs/{id}/input` | `200 image/webp` (claimed rendition) | Private, `Cache-Control: private, no-store`; §6 |
+| `GET /jobs/{id}/input` | `200 image/webp` or `application/json` | Private, `Cache-Control: private, no-store`; §6 |
 | `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | +120s from now |
 | `POST /jobs/{id}/release` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
 | `POST /jobs/{id}/complete` `{schemaVersion:1, result}` | `200 {status:"completed"}` | §7 |
 
 `ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
-The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition. Upgrade OCR and face workers that accept only `preview-384` before deploying a server that advertises `preview-1536`.
+The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition.
 `{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Lease-Token`.
 
 ### 5.3 Worker client requirements (SDK)
@@ -131,20 +135,23 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 - **Revoked automation:** an existing lease may complete, but on expiry/release/failure the revoked job becomes `cancelled` instead of retrying. Revoked jobs cannot be claimed.
 - **Stale-lease safety:** renew/release/fail/complete/input with an expired, superseded, completed, or foreign lease → `409 LEASE_STALE` (input, missing or foreign jobs → `404`). Stale calls never overwrite stored results. Pause/revoke releases leases the same way.
 - **Idempotent completion:** repeating `complete` with the identical result from the same accepted lease returns `200 {status:"completed"}` again; a *different* result under that lease → `409`.
-- **Input integrity:** `input` returns only a metadata-stripped WebP up to 2 MiB for the claimed rendition — never the original, never a URL. The still source is read in memory (up to 16 MiB and 40 megapixels); rendering is concurrency- and time-bounded. Lease, current session, exact grant, worker/owner, and active file version are checked before and after rendering; discard partial bytes on disconnect.
+- **Frame transport:** The claim describes each frame, not the HTTP envelope. Inspect the input response `Content-Type`. One frame is raw `image/webp`; 2–4 frames are `application/json` of the form `{"frames":["<base64 WebP>","<base64 WebP>"]}` (12 MiB maximum JSON). Each metadata-stripped WebP is at most 2 MiB decoded. Animated GIF/WebP automatically supply up to four distinct frames, except captioning selects one representative frame. Videos supply sampled frames, never a video stream.
+- **Input integrity:** Never return originals or URLs. Rendering is concurrency- and time-bounded. Lease, current session, exact grant, worker/owner, and active file version are checked before and after rendering; discard partial bytes on disconnect.
 - **Session vs lease clocks are independent:** a 15m session may span several 120s leases; a lease does not outlive a paused/revoked/superseded session.
 
 ## 7. Results & failures
 
 Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
 
+Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
+
 | `task` | Inner `result` | Limits |
 |---|---|---|
 | `image.classification` | `{taxonomyVersion, labels:[{label,score,children?:[{label,score}]}]}` | pinned-version hierarchy, see §7.1 |
 | `image.embedding` | `{vector:[number,…]}` | 1..2048 components |
-| `face.analysis` | `{faces:[{box,score,vector}]}` | 0..16 detections; each requires a biometric embedding of 1..512 finite numbers; no identities or attributes |
-| `image.object_detection` | `{objects:[{box,score,label}]}` | 0..64 detections |
-| `image.ocr` | `{text:string,lines?:{text:string,box,score}[]}` | 0..8192 units; if supplied, 1..256 trimmed nonempty single lines joined with LF must equal `text` exactly. Score is recognition confidence. |
+| `face.analysis` | `{faces:[{frameIndex,box,score,vector}]}` | 0..16 detections; each requires a biometric embedding of 1..512 finite numbers; no identities or attributes |
+| `image.object_detection` | `{objects:[{frameIndex,box,score,label}]}` | 0..64 detections |
+| `image.ocr` | `{text:string,lines?:{frameIndex,text:string,box,score}[]}` | 0..8192 units; if supplied, 1..256 trimmed nonempty single lines joined with LF must equal `text` exactly. Score is recognition confidence. |
 | `image.caption` | `{caption:string}` | 1..1024 |
 
 MySQL `ai_jobs.result` stores the full validated inner object for every task. Embeddings retain component order; negative zero becomes zero. The separate [optional similarity index](../../../docs/vector-index.md) reads completed results with owner consent. No indexing runs on the worker completion path. Only classification labels are returned to the owner-admin. All other completed jobs have `result:null` in list and detail. Workers never receive stored outputs. Never log results. Protect database access and backups as sensitive data, including biometric vectors and private text. Revocation, pausing, disabling AI and moving an image to Trash do not erase results. Permanent image deletion cascades the job and result; backups have their own retention policy.

@@ -407,7 +407,7 @@ async function convertIcc(canvas: Buffer, width: number, height: number, profile
 }
 
 async function candidate(canvas: Buffer, animation: Animation, frame: DeltaFrame, profile: Buffer | undefined,
-  signal: AbortSignal, stopAt: number): Promise<Frame> {
+  signal: AbortSignal, stopAt: number, edge: number): Promise<Frame> {
   const pixels = profile ? await convertIcc(canvas, animation.width, animation.height, profile, signal, stopAt) : canvas
   let pipeline = sharp(pixels, { raw: { width: animation.width, height: animation.height, channels: 4 },
     limitInputPixels: MAX_INPUT_PIXELS })
@@ -422,15 +422,16 @@ async function candidate(canvas: Buffer, animation: Animation, frame: DeltaFrame
     case 7: pipeline = pipeline.flop().rotate(90); break
     case 8: pipeline = pipeline.rotate(270); break
   }
-  const { data, info } = await pipeline.resize(previewEdge, previewEdge, { fit: 'inside', withoutEnlargement: true })
+  const { data, info } = await pipeline.resize(edge, edge, { fit: 'inside', withoutEnlargement: true })
     .toColourspace('srgb').ensureAlpha().raw().timeout({ seconds: SHARP_TIMEOUT_SECONDS })
     .toBuffer({ resolveWithObject: true })
-  if (info.channels !== 4 || info.width > previewEdge || info.height > previewEdge || data.length !== info.width * info.height * 4) invalid()
+  if (info.channels !== 4 || info.width > edge || info.height > edge || data.length !== info.width * info.height * 4) invalid()
   return { rgba: data, width: info.width, height: info.height, time: frame.start / animation.duration }
 }
 
 /** Decode one logical GIF/WebP cycle in order. An empty result means a still. */
-export async function animationFrames(input: Buffer, mime: string, signal: AbortSignal): Promise<Frame[]> {
+export type AnimationOptions = { edge: 384 | 1536; requireComplete: boolean }
+export async function animationFrames(input: Buffer, mime: string, signal: AbortSignal, options?: AnimationOptions): Promise<Frame[]> {
   checkAbort(signal)
   mime = mime.toLowerCase()
   if (mime === 'image/png' || mime === 'image/avif') return sequenceFrames(input, mime, signal)
@@ -475,7 +476,10 @@ export async function animationFrames(input: Buffer, mime: string, signal: Abort
   const result: Frame[] = []
   for (let i = 0; i <= lastWanted; i++) {
     checkAbort(signal)
-    if (performance.now() >= stopAt) break
+    if (performance.now() >= stopAt) {
+      if (options?.requireComplete) invalid()
+      break
+    }
     const frame = animation.frames[i]
     try {
       const { data, info } = await sharp(frameInput(animation, frame), {
@@ -489,7 +493,9 @@ export async function animationFrames(input: Buffer, mime: string, signal: Abort
       await paint(canvas, animation.width, frame, data, animation.kind, signal)
       checkAbort(signal)
       if (wanted.has(i)) {
-        result.push(await candidate(canvas, animation, frame, profile, signal, stopAt))
+        // Resize directly from the composited canvas, without a second cycle.
+        result.push(await candidate(canvas, animation, frame, profile, signal, stopAt,
+          options?.edge === 1536 ? 1536 : previewEdge))
         checkAbort(signal)
       }
       if (i < lastWanted) await dispose(canvas, animation.width, frame, saved, animation, signal)
@@ -497,7 +503,7 @@ export async function animationFrames(input: Buffer, mime: string, signal: Abort
       checkAbort(signal)
       // A decoded opening remains useful if a later compressed delta fails or
       // times out. With no valid candidate, fail rather than inventing one.
-      if (!result.length) throw error
+      if (!result.length || options?.requireComplete) throw error
       break
     }
   }

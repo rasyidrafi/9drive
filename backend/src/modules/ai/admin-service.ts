@@ -1,5 +1,6 @@
 import { workerTransaction, online } from '../workers/runtime.js'
 import { mediaGrants } from '../media/types.js'
+import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -21,12 +22,13 @@ const workerSelect = {
 } satisfies Prisma.RegisteredWorkerSelect
 
 const jobSelect = {
+  file: { select: { mimeType: true } },
   id: true, fileId: true, status: true, attempt: true, modelId: true, modelRevision: true,
   executionModelId: true, executionModelRevision: true, taxonomyVersion: true,
   errorCode: true, updatedAt: true, createdAt: true, compressionDeadline: true, task: true,
 } satisfies Prisma.AiJobSelect
 
-const clearedLease = { workerId: null, leaseHash: null, leaseExpiresAt: null }
+const clearedLease = { workerId: null, leaseHash: null, leaseExpiresAt: null, frameDigests: Prisma.DbNull }
 const clearedResult = { ...clearedLease, errorCode: null, completedAt: null, result: Prisma.DbNull }
 const manualJob = { automatic: false, automaticRevoked: false }
 const terminalStatuses = ['completed', 'failed', 'cancelled', 'deleted']
@@ -42,8 +44,8 @@ function publicWorker(worker: Prisma.RegisteredWorkerGetPayload<{ select: typeof
 }
 
 function publicJob(job: JobRow, delay: CompressionDelay | null = null) {
-  const { executionModelId, executionModelRevision, createdAt: _createdAt, compressionDeadline: _deadline, ...fields } = job
-  const rest = { ...fields, delay }
+  const { file, executionModelId, executionModelRevision, createdAt: _createdAt, compressionDeadline: _deadline, ...fields } = job
+  const rest = { ...fields, delay, isVideo: isVideo(file.mimeType) }
   if (job.status === 'queued') return isModelAgnostic(job.task) ? { ...rest, modelId: '', modelRevision: '' } : rest
   return executionModelId && executionModelRevision ? { ...rest, modelId: executionModelId, modelRevision: executionModelRevision } : rest
 }
@@ -72,7 +74,8 @@ async function jobDelays(tx: Prisma.TransactionClient, userId: string, jobs: Job
 // Retrieve only classification outputs in one bounded lookup per snapshot.
 async function publicJobs(tx: Prisma.TransactionClient, userId: string,
   jobs: Prisma.AiJobGetPayload<{ select: typeof jobSelect }>[]) {
-  const ids = jobs.filter(job => job.task === 'image.classification' && job.status === 'completed').map(job => job.id)
+  const ids = jobs.filter(job => job.task === 'image.classification' && job.status === 'completed' &&
+    mediaAllowsTask(job.file.mimeType, job.task)).map(job => job.id)
   const labels = ids.length ? await tx.aiJob.findMany({
     where: { userId, file: { userId }, id: { in: ids }, task: 'image.classification', status: 'completed' },
     select: { id: true, result: true },
@@ -171,24 +174,30 @@ export async function setWorkerStatus(userId: string, id: string, status: Worker
 
 // Hold a shared lock on eligible file rows through each write, so a concurrent
 // delete/metadata change cannot slip between the eligibility check and enqueue.
-function lockImageFiles(tx: Prisma.TransactionClient, userId: string, filter: Prisma.Sql, limit: number) {
-  return tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-    SELECT id FROM files
-    WHERE user_id = ${userId} AND status = 'active' AND mime_type LIKE 'image/%' ${filter}
+type MediaFile = { id: string; mimeType: string }
+
+function lockMediaFiles(tx: Prisma.TransactionClient, userId: string, filter: Prisma.Sql, limit: number) {
+  return tx.$queryRaw<MediaFile[]>(Prisma.sql`
+    SELECT id, mime_type AS mimeType FROM files
+    WHERE user_id = ${userId} AND status = 'active' AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%') ${filter}
     ORDER BY id ASC LIMIT ${limit} FOR SHARE
   `)
 }
 
 type EnqueueTarget =
-  | { workerId: string; grant: Grant }
+  | { workerId: string; grant: Grant; faceConsent?: boolean; videoFaceConsent?: boolean }
   | { grant: { task: typeof modelAgnosticTasks[number] } }
 
 async function enqueue(
   userId: string,
   target: EnqueueTarget,
-  selectFiles: (tx: Prisma.TransactionClient) => Promise<Array<{ id: string }>>,
+  selectFiles: (tx: Prisma.TransactionClient) => Promise<MediaFile[]>,
   batchSize: number,
+  explicit = false,
 ) {
+  if (target.grant.task === 'face.analysis' && !('faceConsent' in target && target.faceConsent))
+    throw new HttpError(400, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
+  const videoConsent = 'videoFaceConsent' in target && target.videoFaceConsent === true
   const profile = 'workerId' in target ? queueProfile(target.grant) : { task: target.grant.task, modelId: '', modelRevision: '' }
   // Pin the taxonomy version at creation; claim never re-pins (see job-service).
   const taxonomyVersion = (await loadCurrentTaxonomy()).version
@@ -200,9 +209,12 @@ async function enqueue(
         throw new HttpError(400, 'AI_GRANT_NOT_ALLOWED', 'Worker is not approved for this task and model.')
     }
     const rows = await selectFiles(tx)
-    const files = rows.slice(0, batchSize)
+    const page = rows.slice(0, batchSize)
+    const files = page.filter(file => mediaAllowsTask(file.mimeType, profile.task) && (!isVideo(file.mimeType) || videoConsent))
+    const skipped = page.length - files.length
+    if (explicit && skipped) throw new HttpError(400, 'AI_VIDEO_NOT_ALLOWED', 'Video requires enabled face analysis and explicit video consent.')
     const { count: queued } = files.length ? await tx.aiJob.createMany({
-      data: files.map(({ id: fileId }) => ({ userId, fileId, ...profile, taxonomyVersion })),
+      data: files.map(({ id: fileId, mimeType }) => ({ userId, fileId, ...profile, taxonomyVersion, videoFaceConsent: isVideo(mimeType) })),
       skipDuplicates: true,
     }) : { count: 0 }
     if (files.length) await tx.aiJob.updateMany({
@@ -213,23 +225,23 @@ async function enqueue(
       data: manualJob,
     })
     await delayAiForFiles(tx, userId, files.map(file => file.id))
-    return { queued, nextCursor: rows.length > batchSize ? files[files.length - 1].id : null }
+    return { queued, ...(skipped ? { skipped } : {}), nextCursor: rows.length > batchSize ? page[page.length - 1].id : null }
   })
   wakeQueue(result.queued)
   return result
 }
 
 export async function enqueueJobs(userId: string, target: EnqueueTarget, fileIds: string[]) {
-  const { queued } = await enqueue(userId, target,
-    (tx) => lockImageFiles(tx, userId, Prisma.sql`AND id IN (${Prisma.join([...new Set(fileIds)])})`, fileIds.length),
-    fileIds.length,
+  const { queued, skipped } = await enqueue(userId, target,
+    (tx) => lockMediaFiles(tx, userId, Prisma.sql`AND id IN (${Prisma.join([...new Set(fileIds)])})`, fileIds.length),
+    fileIds.length, new Set(fileIds).size === 1,
   )
-  return { queued }
+  return { queued, ...(skipped ? { skipped } : {}) }
 }
 
 export function backfillJobs(userId: string, target: EnqueueTarget, cursor?: string) {
   return enqueue(userId, target,
-    (tx) => lockImageFiles(tx, userId, cursor === undefined ? Prisma.empty : Prisma.sql`AND id > ${cursor}`, BACKFILL_SIZE + 1),
+    (tx) => lockMediaFiles(tx, userId, cursor === undefined ? Prisma.empty : Prisma.sql`AND id > ${cursor}`, BACKFILL_SIZE + 1),
     BACKFILL_SIZE,
   )
 }
@@ -279,7 +291,7 @@ function displayResult(task: string, value: unknown) {
     case 'image.embedding': return { dimensions: result.vector.length }
     case 'face.analysis': return {
       faceCount: result.faces.length,
-      faces: result.faces.map(({ box, score }: { box: number[]; score: number }) => ({ box, score })),
+      faces: result.faces.map(({ box, score, frameIndex }: { box: number[]; score: number; frameIndex: number }) => ({ box, score, frameIndex })),
     }
     default: return null
   }
@@ -288,21 +300,23 @@ function displayResult(task: string, value: unknown) {
 export function listFileTasks(userId: string, fileId: string, includeResults = false) {
   return prisma.$transaction(async (tx) => {
     const file = await tx.file.findFirst({
-      where: { id: fileId, userId, status: 'active', mimeType: { startsWith: 'image/' } }, select: { id: true },
+      where: { id: fileId, userId, status: 'active' }, select: { id: true, mimeType: true },
     })
-    if (!file) throw new HttpError(404, 'FILE_NOT_FOUND', 'Image not found.')
+    if (!file || !mediaAllowsTask(file.mimeType, 'face.analysis')) throw new HttpError(404, 'FILE_NOT_FOUND', 'Media not found.')
+    const where = { ...ownedJobs(userId), fileId: file.id, ...(isVideo(file.mimeType) ? { task: 'face.analysis', videoFaceConsent: true } : {}) }
 
     // Keep the status endpoint metadata-only. Only the dedicated results view reads output.
     const rows = await tx.aiJob.findMany({
-      where: { ...ownedJobs(userId), fileId: file.id }, select: jobSelect, orderBy: newestJobFirst,
+      where, select: jobSelect, orderBy: newestJobFirst,
     })
     const results = includeResults ? await tx.aiJob.findMany({
-      where: { ...ownedJobs(userId), fileId: file.id, status: 'completed' },
-      select: { id: true, task: true, result: true },
+      where: { ...where, status: 'completed' },
+      select: { id: true, task: true, result: true, frameDigests: true },
     }) : []
     const delays = await jobDelays(tx, userId, rows)
     const outputs = new Map(results.map(row => [row.id, displayResult(row.task, row.result)]))
-    return { tasks: tasks.map(task => {
+    const multiFrame = results.some(row => Array.isArray(row.frameDigests) && row.frameDigests.length > 1)
+    return { ...(includeResults && { multiFrame }), tasks: tasks.filter(task => mediaAllowsTask(file.mimeType, task)).map(task => {
       const jobs = rows.filter(job => job.task === task).map(job => includeResults
         ? { ...publicJob(job, delays.get(job.id) ?? null), output: outputs.get(job.id) ?? null } : publicJob(job, delays.get(job.id) ?? null))
       return { task, status: jobs[0]?.status ?? 'not_started', jobs }
@@ -310,7 +324,7 @@ export function listFileTasks(userId: string, fileId: string, includeResults = f
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
-async function queueAgain(userId: string, id: string, faceConsent: boolean, reprocess: boolean) {
+async function queueAgain(userId: string, id: string, faceConsent: boolean, videoFaceConsent: boolean, reprocess: boolean) {
   const where = { ...ownedJobs(userId), id }
   const conflict = () => reprocess
     ? new HttpError(409, 'AI_JOB_NOT_TERMINAL', 'Only terminal jobs can be reprocessed.')
@@ -320,12 +334,14 @@ async function queueAgain(userId: string, id: string, faceConsent: boolean, repr
     if (!job) throw jobNotFound()
     if (job.task === 'face.analysis' && !faceConsent) throw new HttpError(400, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
     if (reprocess ? !terminalStatuses.includes(job.status) : job.status !== 'failed') throw conflict()
-    const files = await lockImageFiles(tx, userId, Prisma.sql`AND id = ${job.fileId}`, 1)
-    if (files.length === 0) throw jobNotFound()
+    const [file] = await lockMediaFiles(tx, userId, Prisma.sql`AND id = ${job.fileId}`, 1)
+    if (!file) throw jobNotFound()
+    if (!mediaAllowsTask(file.mimeType, job.task) || (isVideo(file.mimeType) && !videoFaceConsent))
+      throw new HttpError(400, 'AI_VIDEO_NOT_ALLOWED', 'Video requires enabled face analysis and explicit video consent.')
 
     const { count } = await tx.aiJob.updateMany({
       where: { ...where, status: job.status, updatedAt: job.updatedAt },
-      data: { ...clearedResult, executionModelId: null, executionModelRevision: null, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
+      data: { ...clearedResult, videoFaceConsent: isVideo(file.mimeType), executionModelId: null, executionModelRevision: null, ...manualJob, status: 'queued', attempt: 0, availableAt: new Date() },
     })
     if (count !== 1) throw conflict()
     await delayAi(tx, userId, job.fileId)
@@ -334,12 +350,12 @@ async function queueAgain(userId: string, id: string, faceConsent: boolean, repr
   return { queued: 1 }
 }
 
-export function retryJob(userId: string, id: string, faceConsent = false) {
-  return queueAgain(userId, id, faceConsent, false)
+export function retryJob(userId: string, id: string, faceConsent = false, videoFaceConsent = false) {
+  return queueAgain(userId, id, faceConsent, videoFaceConsent, false)
 }
 
-export function reprocessJob(userId: string, id: string, faceConsent = false) {
-  return queueAgain(userId, id, faceConsent, true)
+export function reprocessJob(userId: string, id: string, faceConsent = false, videoFaceConsent = false) {
+  return queueAgain(userId, id, faceConsent, videoFaceConsent, true)
 }
 
 async function tombstoneJob(userId: string, id: string, status: 'cancelled' | 'deleted') {

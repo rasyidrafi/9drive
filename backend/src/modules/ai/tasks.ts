@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAX_INPUT_FRAMES } from './input-rendition.js'
 import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 
 // This is model output, not trusted UI text. Reject hidden controls, empty
@@ -13,7 +14,7 @@ const classification = hierarchicalClassificationSchema
 const component = z.number()
 const unit = z.number().min(0).max(1)
 const box = z.tuple([unit, unit, unit, unit]).refine(([left, top, right, bottom]) => left < right && top < bottom)
-const detection = z.strictObject({ box, score: unit })
+const detection = z.strictObject({ box, score: unit, frameIndex: z.int().min(0).lt(MAX_INPUT_FRAMES) })
 const text = z.string().refine(value => !/\p{Cs}/u.test(value))
 
 // Each strict result has a distinct top-level key. Parse before acquiring locks,
@@ -70,8 +71,6 @@ type ExecutableProfile = Profile & { executionModelId?: string | null; execution
 
 export function permitsExecution(worker: { grants: unknown }, job: ExecutableProfile) {
   const { executionModelId: modelId, executionModelRevision: modelRevision } = job
-  // Leases created before execution bindings used their exact queue profile.
-  if (modelId == null && modelRevision == null) return permits(worker, job)
   if (!modelId || !modelRevision || !isModelAgnostic(job.task) &&
       (modelId !== job.modelId || modelRevision !== job.modelRevision)) return false
   return permits(worker, { task: job.task, modelId, modelRevision })
@@ -82,3 +81,12 @@ export const resultSchema = z.union(tasks.map(task => results[task].transform(va
   task, json: JSON.stringify(value),
 }))))
 export type Completion = z.infer<typeof resultSchema>
+
+// Only called on schema-validated completions. A valid index must refer to a
+// frame that this exact lease retrieved, not merely fit the transport limit.
+export function validFrameReferences(result: Completion, frameDigests: unknown): boolean {
+  if (!['face.analysis', 'image.object_detection', 'image.ocr'].includes(result.task)) return true
+  const { faces, objects, lines } = JSON.parse(result.json)
+  const detections: { frameIndex: number }[] = faces ?? objects ?? lines ?? []
+  return detections.every(({ frameIndex }) => Array.isArray(frameDigests) && typeof frameDigests[frameIndex] === 'string')
+}

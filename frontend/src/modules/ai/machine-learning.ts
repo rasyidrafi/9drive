@@ -21,7 +21,7 @@ export function isModelAgnosticTask(task: Task): task is ModelAgnosticTask {
 export type Grant = { task: Task; modelId: string; modelRevision: string }
 /** Task-only grant for any-model tasks: no model ID or revision, and no worker selection. */
 export type TaskGrant = { task: ModelAgnosticTask }
-export type ExactTarget = { workerId: string; grant: Grant; faceConsent?: true }
+export type ExactTarget = { workerId: string; grant: Grant; faceConsent?: true; videoFaceConsent?: true }
 export type TaskTarget = { grant: TaskGrant }
 export type Target = ExactTarget | TaskTarget
 /** Exact targets carry an approved worker; task-only targets do not. */
@@ -46,6 +46,7 @@ export type ClassificationChild = { label: string; score: number }
 export type ClassificationLabel = { label: string; score: number; children?: ClassificationChild[] }
 export type ClassificationResult = { taxonomyVersion: number; labels: ClassificationLabel[] }
 export type ImageJob = {
+  isVideo: boolean
   task: Task
   id: string
   fileId: string
@@ -68,9 +69,10 @@ export function classificationNodeCount(result: Pick<ClassificationResult, 'labe
 export type FileTask = { task: Task; status: FileTaskStatus; jobs: ImageJob[] }
 export type FileTasks = { tasks: FileTask[] }
 export type AiPolicyTask = { task: Task; enabled: boolean; modelId: string; modelRevision: string }
-export type AiPolicy = { consent: boolean; faceConsent: boolean; tasks: AiPolicyTask[] }
+type PolicyInput = { consent: boolean; faceConsent: boolean; videoFaceConsent: boolean; tasks: AiPolicyTask[] }
+export type AiPolicy = PolicyInput & { videoFaceEnabled: boolean }
 export const taskOrder = Object.keys(taskNames) as Task[]
-export const faceDisclosure = 'Face locations and biometric vectors are stored privately until you delete the result or permanently delete the image.'
+export const faceDisclosure = 'Face locations and biometric vectors are stored privately until you delete the result or permanently delete the file.'
 export const jobStatusLabels: Record<FileTaskStatus, string> = {
   queued: 'Queued', leased: 'In progress', completed: 'Completed', failed: 'Failed',
   cancelled: 'Cancelled', deleted: 'Result deleted', not_started: 'Not started',
@@ -176,7 +178,7 @@ export function workerActions(status: WorkerStatus): WorkerAction[] {
 const root = '/system/ai'
 
 export function defaultPolicyDraft(): AiPolicy {
-  return { consent: false, faceConsent: false, tasks: taskOrder.map((task) => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
+  return { consent: false, faceConsent: false, videoFaceEnabled: false, videoFaceConsent: false, tasks: taskOrder.map((task) => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
 }
 
 /** Normalize a server policy into the editable draft: all six tasks, stable order. Any-model tasks carry no model fields. */
@@ -188,6 +190,8 @@ export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
   const draft = defaultPolicyDraft()
   draft.consent = policy?.consent === true
   draft.faceConsent = policy?.faceConsent === true
+  draft.videoFaceEnabled = policy?.videoFaceEnabled === true
+  draft.videoFaceConsent = draft.videoFaceEnabled && policy?.videoFaceConsent === true
   draft.tasks = taskOrder.map((task) => {
     const row = byTask.get(task)
     if (isModelAgnosticTask(task)) return { task, enabled: row?.enabled === true, modelId: '', modelRevision: '' }
@@ -197,7 +201,7 @@ export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
 }
 
 /** Validate a policy draft and build the exact PUT payload. Any-model tasks always submit empty model fields; exact tasks may stay blank only while disabled. */
-export function validatePolicyDraft(draft: AiPolicy): AiPolicy | string {
+export function validatePolicyDraft(draft: AiPolicy): PolicyInput | string {
   const tasks: AiPolicyTask[] = []
   for (const task of taskOrder) {
     const row = draft.tasks.find((candidate) => candidate.task === task)
@@ -215,9 +219,11 @@ export function validatePolicyDraft(draft: AiPolicy): AiPolicy | string {
     tasks.push({ task, enabled, modelId, modelRevision })
   }
   const faceEnabled = tasks.some((row) => row.task === 'face.analysis' && row.enabled)
+  const faceConsent = draft.consent === true && draft.faceConsent === true && faceEnabled
   return {
     consent: draft.consent === true,
-    faceConsent: draft.consent === true && draft.faceConsent === true && faceEnabled,
+    faceConsent,
+    videoFaceConsent: faceConsent && draft.videoFaceEnabled === true && draft.videoFaceConsent === true,
     tasks,
   }
 }
@@ -547,7 +553,8 @@ const consentBody = (consent: { consent: true; faceConsent?: true }) => JSON.str
 function targetBody(target: Target) {
   if (!isExactTarget(target)) return { grant: { task: target.grant.task } }
   const body = { workerId: target.workerId, grant: target.grant }
-  return target.faceConsent ? { ...body, faceConsent: true as const } : body
+  if (!target.faceConsent || target.grant.task !== 'face.analysis') return body
+  return { ...body, faceConsent: true, videoFaceConsent: target.videoFaceConsent || undefined }
 }
 
 export function createMachineLearningApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
@@ -575,22 +582,24 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
     }),
     recentImages: (signal: AbortSignal) => fetchJson<{ files: { id: string; name: string; galleryAt: string }[] }>(
       '/gallery?kind=photo&limit=20', { signal, cache: 'no-store' }),
+    recentVideos: (signal: AbortSignal) => fetchJson<{ files: { id: string; name: string; galleryAt: string }[] }>(
+      '/gallery?kind=video&limit=20', { signal, cache: 'no-store' }),
     enqueueImage: (target: Target, fileId: string) => fetchJson<{ queued: number }>(`${root}/jobs`, {
       method: 'POST', body: JSON.stringify({ ...targetBody(target), fileIds: [fileId] }),
     }),
     jobs: (signal: AbortSignal) => fetchJson<ImageJobs>(`${root}/jobs`, { signal, cache: 'no-store' }),
     policy: (signal: AbortSignal) => fetchJson<AiPolicy>(`${root}/policy`, { signal, cache: 'no-store' }),
-    savePolicy: (policy: AiPolicy) => fetchJson<AiPolicy>(`${root}/policy`, {
-      method: 'PUT', cache: 'no-store', body: JSON.stringify(policy),
+    savePolicy: ({ consent, faceConsent, videoFaceConsent, tasks }: PolicyInput) => fetchJson<AiPolicy>(`${root}/policy`, {
+      method: 'PUT', cache: 'no-store', body: JSON.stringify({ consent, faceConsent, videoFaceConsent, tasks }),
     }),
     fileTasks: (fileId: string, signal: AbortSignal) => fetchJson<FileTasks>(fileTasksPath(fileId), { signal, cache: 'no-store' }),
     cancelJob: (id: string) => fetchJson<{ status: 'cancelled' }>(jobPath(id, 'cancel'), {
       method: 'POST', body: JSON.stringify({}),
     }),
-    retry: (id: string, faceConsent?: true) => fetchJson<{ queued: number }>(jobPath(id, 'retry'), {
-      method: 'POST', body: faceConsent ? JSON.stringify({ faceConsent }) : JSON.stringify({}),
+    retry: (id: string, faceConsent?: true, videoFaceConsent?: true) => fetchJson<{ queued: number }>(jobPath(id, 'retry'), {
+      method: 'POST', body: faceConsent ? JSON.stringify({ faceConsent, videoFaceConsent }) : JSON.stringify({}),
     }),
-    reprocess: (id: string, consent: { consent: true; faceConsent?: true }) => fetchJson<{ queued: number }>(jobPath(id, 'reprocess'), {
+    reprocess: (id: string, consent: { consent: true; faceConsent?: true; videoFaceConsent?: true }) => fetchJson<{ queued: number }>(jobPath(id, 'reprocess'), {
       method: 'POST', body: consentBody(consent),
     }),
     deleteResult: (id: string) => fetchJson<{ status: 'deleted' }>(`${root}/jobs/${encodeURIComponent(id)}/result`, {

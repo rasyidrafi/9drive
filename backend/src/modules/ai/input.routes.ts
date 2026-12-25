@@ -1,11 +1,12 @@
 import { timingSafeEqual } from 'node:crypto'
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import type { AiJob, RegisteredWorker, ConnectedAccount, File } from '@prisma/client'
+import { Prisma, type AiJob, type RegisteredWorker, type ConnectedAccount, type File } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { createStillPreview } from './still-preview.js'
-import { inputRendition, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { createVisualFrames } from './still-preview.js'
+import { frameDigest, inputRendition, MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { requireWorker, tokenHash } from './worker-auth.js'
 import { permitsExecution } from './tasks.js'
 
@@ -59,7 +60,7 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: RegisteredWorker, l
   if (!snapshot) return false
   const { job, file, worker: current } = snapshot
   if (!current) return false
-  if (job.status !== 'leased' || (worker.managedKey === 'cloud' && job.automaticRevoked)) return false
+  if (job.status !== 'leased' || job.automaticRevoked) return false
   if (job.workerId !== worker.id || current.id !== worker.id) return false
   if (job.userId !== worker.userId || current.userId !== worker.userId) return false
   if (current.status !== 'active' || current.compressionGrants != null || current.user.status !== 'active' || current.user.role !== 'admin') return false
@@ -71,7 +72,8 @@ function leaseIsLive(snapshot: LeaseSnapshot | null, worker: RegisteredWorker, l
   if (!hashesEqual(current.sessionHash, worker.sessionHash)) return false
   if (file.connectedAccount.userId !== job.userId || file.connectedAccount.status !== 'connected') return false
   if (file.id !== job.fileId || file.userId !== job.userId || file.status !== 'active') return false
-  if (!file.mimeType.toLowerCase().startsWith('image/')) return false
+  if (!mediaAllowsTask(file.mimeType, job.task)) return false
+  if (isVideo(file.mimeType) && (!job.videoFaceConsent || current.managedKey === 'cloud')) return false
   return true
 }
 
@@ -98,17 +100,30 @@ function denyNotFound(res: Response): void {
   res.status(404).json({ code: 'AI_INPUT_NOT_FOUND', message: 'Input not found.' })
 }
 
-export async function leasedPreview(worker: RegisteredWorker, id: string, leaseHash: string, signal: AbortSignal) {
+export async function leasedFrames(worker: RegisteredWorker, id: string, leaseHash: string, signal: AbortSignal) {
   const before = await loadLease(id)
   if (!leaseIsLive(before, worker, leaseHash, new Date())) return null
   if (signal.aborted) return
   const { file, job } = before
   const { edge } = inputRendition(job.task)
 
-  const rendered = await createStillPreview(file, edge, signal).then(
-    preview => ({ ok: true, preview } as const),
-    error => ({ ok: false, error } as const),
-  )
+  const rendered = await createVisualFrames(file, job.task, edge, signal, worker.managedKey === 'cloud')
+    .then(async frames => {
+      if (signal.aborted) return null
+      if (!frames.length || frames.length > MAX_INPUT_FRAMES || frames.some(frame => frame.length > MAX_PREVIEW_BYTES || !isWebP(frame))) {
+        throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+      }
+      // Bind the ordered canvases to this attempt. A second fetch by a different
+      // replica cannot replace the basis for coordinates mid-lease.
+      const frameDigests = frames.map(frameDigest)
+      const bound = await prisma.aiJob.updateMany({
+        where: { id, workerId: worker.id, status: 'leased', leaseHash, attempt: job.attempt,
+          leaseExpiresAt: { gt: new Date() }, automaticRevoked: false,
+          OR: [{ frameDigests: { equals: Prisma.DbNull } }, { frameDigests: { equals: frameDigests } }] },
+        data: { frameDigests },
+      })
+      return bound.count === 1 ? frames : null
+    }).catch((error: unknown) => ({ error }))
   if (signal.aborted) return
 
   const after = await loadLease(id)
@@ -119,12 +134,8 @@ export async function leasedPreview(worker: RegisteredWorker, id: string, leaseH
     return null
   }
   if (signal.aborted) return
-  if (!rendered.ok) throw rendered.error
-  const { preview } = rendered
-  if (preview.length > MAX_PREVIEW_BYTES || !isWebP(preview)) {
-    throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
-  }
-  return preview
+  if (rendered && 'error' in rendered) throw rendered.error
+  return rendered
 }
 
 async function handler(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -139,12 +150,13 @@ async function handler(req: Request, res: Response, next: NextFunction): Promise
     const worker = req.aiWorker
     const leaseHash = tokenHash(leaseToken)
 
-    const preview = await leasedPreview(worker, parsed.data, leaseHash, controller.signal)
-    if (!preview) return denyNotFound(res)
+    const frames = await leasedFrames(worker, parsed.data, leaseHash, controller.signal)
+    if (!frames) return denyNotFound(res)
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')
     res.set('Vary', 'Authorization, X-Lease-Token')
-    res.type('image/webp').send(preview)
+    if (frames.length === 1) res.type('image/webp').send(frames[0])
+    else res.json({ frames: frames.map(frame => frame.toString('base64')) })
   } catch (error) {
     if (!controller.signal.aborted) next(error)
   } finally {

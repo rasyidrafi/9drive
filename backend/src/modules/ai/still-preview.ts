@@ -1,6 +1,12 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import type { ConnectedAccount, File } from '@prisma/client'
 import sharp from 'sharp'
+import { createHash } from 'node:crypto'
+import { abortable } from '../media-frames/abortable.js'
+import { sampleAnimation, sampleVideo, type ReadRange } from '../media-frames/sample.js'
+import { selectFrames } from './frame-selection.js'
+import { MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { HttpError } from '../../utils/http-error.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
@@ -22,6 +28,7 @@ const sharpMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/
 const heicMimeTypes = new Set(['image/heic', 'image/heif'])
 const maxBytes = 16 * 1024 * 1024
 let running = 0
+let videoRunning = false
 
 // MIME metadata is untrusted. Restrict libvips itself to raster buffer loaders
 // (never SVG, paths or external references), and don't cache source images.
@@ -70,10 +77,10 @@ async function fetchRange(
   file: FileWithAccount,
   range: string,
   signal: AbortSignal,
-): Promise<{ stream: AsyncIterable<Uint8Array>; destroy: () => void }> {
+) {
   if (file.provider === 's3') {
-    const config = await getS3ConfigForAccount(file.connectedAccountId, file.userId)
-    const client = createS3Client(config)
+    const config = await abortable(signal, () => getS3ConfigForAccount(file.connectedAccountId, file.userId))
+    const client = createS3Client(config, { maxAttempts: 1 })
     const destroy = () => { try { client.destroy() } catch { /* noop */ } }
     try {
       const response = await client.send(new GetObjectCommand({
@@ -81,30 +88,56 @@ async function fetchRange(
       }), { abortSignal: signal })
       if (!response.Body) throw new Error('Missing media body')
       const web = response.Body.transformToWebStream()
-      return { stream: web as unknown as AsyncIterable<Uint8Array>, destroy }
+      return { stream: web as unknown as AsyncIterable<Uint8Array>,
+        destroy: () => { void web.cancel().catch(() => {}); destroy() },
+        status: response.$metadata?.httpStatusCode, range: response.ContentRange,
+        length: response.ContentLength?.toString(), encoding: response.ContentEncoding, etag: response.ETag }
     } catch (error) {
       destroy()
       throw error
     }
   }
-  const auth = await getAuthedGoogleClient(file.connectedAccount)
-  const headers = normalizeHeaders(await auth.getRequestHeaders())
+  if (file.provider !== 'google_drive') throw unavailable()
+  const auth = await abortable(signal, () => getAuthedGoogleClient(file.connectedAccount))
+  const headers = normalizeHeaders(await abortable(signal, () => auth.getRequestHeaders()))
   const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.providerFileId)}?alt=media`, {
-    headers: { ...headers, Range: range }, signal,
+    headers: { ...headers, Range: range, 'Accept-Encoding': 'identity' }, signal,
   })
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error('Media download failed')
   }
-  return { stream: response.body, destroy: () => { response.body?.cancel().catch(() => undefined) } }
+  return { stream: response.body, destroy: () => { response.body?.cancel().catch(() => undefined) },
+    status: response.status, range: response.headers.get('content-range'), length: response.headers.get('content-length'),
+    encoding: response.headers.get('content-encoding'), etag: response.headers.get('etag') }
 }
 
-async function readStillImage(file: FileWithAccount, signal: AbortSignal) {
-  const { stream, destroy } = await fetchRange(file, `bytes=0-${maxBytes}`, signal)
-  try {
-    return await collectBounded(stream, maxBytes)
-  } finally {
-    destroy()
+function sourceReader(file: FileWithAccount, video: boolean): ReadRange {
+  let validator: string | undefined
+  return async (start, end, total, signal) => {
+    const origin = await fetchRange(file, `bytes=${start}-${end}`, signal)
+    try {
+      const size = end - start + 1
+      if (origin.encoding && origin.encoding.toLowerCase() !== 'identity') throw unavailable()
+      if (origin.length != null && origin.length !== String(size)) throw unavailable()
+      if (video || origin.status === 206 || origin.range != null) {
+        if (origin.status !== 206 || origin.range !== `bytes ${start}-${end}/${total}`) throw unavailable()
+      }
+      // No mixing source revisions across seeks. A single complete read
+      // needs no cross-request validator.
+      if (video && size !== total) {
+        if (!origin.etag || origin.etag.startsWith('W/')) throw unavailable()
+        validator ??= origin.etag
+        if (validator !== origin.etag) throw unavailable()
+      }
+      const bytes = await collectBounded(origin.stream, video ? size : maxBytes)
+      if (bytes.length !== size) throw video ? unavailable() : unsupported()
+      if (size === total && file.checksum && /^[a-f\d]{32}$/i.test(file.checksum)
+        && createHash('md5').update(bytes).digest('hex') !== file.checksum.toLowerCase()) throw unavailable()
+      return bytes
+    } finally {
+      origin.destroy()
+    }
   }
 }
 
@@ -129,27 +162,59 @@ async function withRenderSlot<T>(disconnected: AbortSignal, render: (signal: Abo
   }
 }
 
-export async function createStillPreview(file: FileWithAccount, edge: PreviewEdge, disconnected: AbortSignal) {
+export async function createVisualFrames(file: FileWithAccount, task: string, edge: PreviewEdge,
+  disconnected: AbortSignal, singleFrame = false): Promise<Buffer[]> {
   const mimeType = file.mimeType.toLowerCase()
   const isHeic = heicMimeTypes.has(mimeType)
-  if (!isHeic && !sharpMimeTypes.has(mimeType)) throw unsupported()
+  const video = isVideo(mimeType)
+  if (!mediaAllowsTask(mimeType, task) || (!video && !isHeic && !sharpMimeTypes.has(mimeType))) throw unsupported()
+  const total = Number(file.sizeBytes)
+  if (!Number.isSafeInteger(total) || total <= 0) throw unsupported()
   // Both the declared size and the actual streamed bytes are capped.
-  if (file.sizeBytes > maxBytes) throw tooLarge()
+  if (!video && file.sizeBytes > maxBytes) throw tooLarge()
 
   return withRenderSlot(disconnected, async (signal) => {
-    const input = await readStillImage(file, signal).catch(error => {
-      if (error instanceof HttpError) throw error
-      throw unavailable()
-    })
-    if (signal.aborted) throw unavailable()
-    let thumbnail: Buffer
+    const read = sourceReader(file, video)
+    let output: Buffer[]
     try {
-      const frame = isHeic ? await decodeFirstFramePng(input, signal, edge === 1536 ? edge : undefined) : input
-      thumbnail = await sharpThumbnail(frame, edge)
-    } catch {
+      if (video) {
+        // Reserve the remaining slots for images. A detailed video decode can
+        // temporarily hold up to eight 1536-edge RGBA canvases plus the decoder.
+        if (videoRunning) throw new HttpError(429, 'THUMBNAIL_BUSY', 'Retry video later.')
+        videoRunning = true
+        try {
+          const frames = await sampleVideo(total, read, signal, edge).catch(() => { throw unavailable() })
+          if (!frames.length) throw unsupported()
+          output = await selectFrames(frames, task, true, signal, singleFrame)
+        } finally {
+          videoRunning = false
+        }
+      } else {
+        const input = await read(0, total - 1, total, signal).catch(error => {
+          if (error instanceof HttpError) throw error
+          throw unavailable()
+        })
+        signal.throwIfAborted()
+        if (isHeic) {
+          // ffmpeg also accepts movies; never treat a renamed MP4 as HEIF.
+          if (input.toString('latin1', 4, 8) !== 'ftyp' || !['heic', 'heix', 'mif1'].includes(input.toString('latin1', 8, 12))) throw unsupported()
+          output = [await sharpThumbnail(await decodeFirstFramePng(input, signal, edge === 1536 ? edge : undefined), edge)]
+        } else {
+          const meta = await sharp(input, { pages: 1, limitInputPixels: MAX_INPUT_PIXELS }).metadata()
+          const actual = meta.format === 'heif' && meta.compression === 'av1' ? 'avif' : meta.format
+          if (`image/${actual}` !== mimeType) throw unsupported()
+          const frames = actual === 'gif' || actual === 'webp'
+            ? await sampleAnimation(input, mimeType, signal, { edge, requireComplete: true }) : []
+          output = frames.length ? await selectFrames(frames, task, false, signal, singleFrame) : [await sharpThumbnail(input, edge)]
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) throw unavailable()
+      if (error instanceof HttpError) throw error
       throw unsupported()
     }
     if (signal.aborted) throw unavailable()
-    return thumbnail
+    if (output.some(frame => frame.length > MAX_PREVIEW_BYTES)) throw tooLarge()
+    return output
   })
 }

@@ -10,7 +10,7 @@ import { encryptText, decryptText } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { setWorkerStatus } from './admin-service.js'
 import { cloudModels, cloudConfigSchema, classifyCloud, type CloudConfig } from './cloud.js'
-import { leasedPreview } from './input.routes.js'
+import { leasedFrames } from './input.routes.js'
 import { claimJob, actOnLease } from './job-service.js'
 import { grantSchema, grantsSchema, taskSchema, resultSchema } from './tasks.js'
 import { loadTaxonomy } from './taxonomy/repository.js'
@@ -121,10 +121,10 @@ export async function runSchedules(now: Date) {
         if (!job) break
         try {
           const taxonomy = await loadTaxonomy(job.taxonomyVersion!)
-          const preview = await leasedPreview(worker, job.id, tokenHash(job.leaseToken), signal)
-          if (!preview) throw new Error('Preview unavailable')
+          const frames = await leasedFrames(worker, job.id, tokenHash(job.leaseToken), signal)
+          if (frames?.length !== 1) throw new Error('Preview unavailable')
           // The SDK supplies WebP, but Jev and some custom endpoints accept only JPEG/PNG.
-          const image = sharp(preview).flatten({ background: '#fff' })
+          const image = sharp(frames[0]).flatten({ background: '#fff' })
           // Jev rejects either side below 280px, including wide screenshots.
           if (config.provider === 'typesafe') image.resize(384, 384, { fit: 'contain', background: '#fff' })
           const jpeg = await image.jpeg({ quality: 92 }).toBuffer()

@@ -49,7 +49,6 @@
 #define MAX_DECODED_FRAMES 120
 #define MAX_DEMUX_PACKETS 2048
 #define MAX_PACKET_BYTES (8 * 1024 * 1024)
-#define MAX_OUTPUT_EDGE 384
 #define MAX_CANDIDATES 8
 
 typedef struct {
@@ -74,6 +73,7 @@ typedef struct {
     AVPacket *packet;
     AVFrame *frame;
     int stream_index;
+    int output_edge;
     int frames;
     int packets;
     int demux_packets;
@@ -292,7 +292,7 @@ static int choose_stream(AVFormatContext *format)
 /*
  * Convert display matrix to normalized source-to-destination basis vectors.
  * This preserves the eight usual rotation/reflection transforms exactly. For
- * non-cardinal rotations, nearest-neighbour output is bounded to 384 pixels.
+ * non-cardinal rotations, nearest-neighbour output is bounded by the requested edge.
  */
 static void orientation(const AVStream *stream, const AVFrame *frame,
                         double *a, double *b, double *c, double *d)
@@ -506,14 +506,14 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
     bbox_w = fabs(a) * display_w + fabs(c) * display_h;
     bbox_h = fabs(b) * display_w + fabs(d) * display_h;
     factor = fmax(bbox_w, bbox_h);
-    factor = factor > MAX_OUTPUT_EDGE ? MAX_OUTPUT_EDGE / factor : 1;
+    factor = factor > s->output_edge ? s->output_edge / factor : 1;
     w = (int)fmax(1, floor(display_w * factor));
     h = (int)fmax(1, floor(display_h * factor));
     /* Rounding a tiny axis up to one can add a pixel to a rotated bbox. */
     for (;;) {
         ow = (int)ceil(fabs(a) * w + fabs(c) * h - 1e-9);
         oh = (int)ceil(fabs(b) * w + fabs(d) * h - 1e-9);
-        if (ow <= MAX_OUTPUT_EDGE && oh <= MAX_OUTPUT_EDGE) break;
+        if (ow <= s->output_edge && oh <= s->output_edge) break;
         if (w >= h && w > 1) w--;
         else if (h > 1) h--;
         else return 0;
@@ -774,7 +774,10 @@ int main(int argc, char **argv)
     static const int percentages[] = { 50, 10, 90, 30, 70 };
     int i, rc = 0, ret;
 
-    if (argc != 2 || !parse_size(argv[1], &input.size)) return 2;
+    if (argc != 3 || !parse_size(argv[1], &input.size)) return 2;
+    if (!strcmp(argv[2], "384")) sampler.output_edge = 384;
+    else if (!strcmp(argv[2], "1536")) sampler.output_edge = 1536;
+    else return 2;
     signal(SIGPIPE, SIG_IGN);
     av_log_set_level(AV_LOG_QUIET);
     av_max_alloc(64U * 1024 * 1024);

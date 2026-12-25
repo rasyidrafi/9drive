@@ -314,8 +314,8 @@
           "Admin — Jobs"
         ],
         "operationId": "enqueueAiJobs",
-        "summary": "Enqueue jobs for owned image files",
-        "description": "Enqueues up to 100 owned, active images. Deduplicates by file and task, plus model and revision for embedding and face analysis. Returns the number newly queued.",
+        "summary": "Enqueue jobs for owned visual media",
+        "description": "Enqueues up to 100 owned, active files. Only face.analysis supports allowlisted videos when VIDEO_FACE_ANALYSIS_ENABLED is on (default off). Video jobs require faceConsent:true and videoFaceConsent:true. Deduplicates by file and task, plus model and revision for embedding and face analysis. Returns the number newly queued.",
         "security": [
           {
             "humanAdmin": []
@@ -449,6 +449,7 @@
                       "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                       "task": "image.classification",
                       "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                      "isVideo": false,
                       "status": "completed",
                       "attempt": 1,
                       "modelId": "clip/vit-b-32",
@@ -505,8 +506,8 @@
           "Admin — Jobs"
         ],
         "operationId": "backfillAiJobs",
-        "summary": "Enqueue one keyset batch (100) of owned images",
-        "description": "Enqueues up to 100 owned, active images with the same targeting and deduplication as POST /jobs. Repeat with the returned `nextCursor` until it is `null`.",
+        "summary": "Enqueue one keyset batch (100) of owned visual media",
+        "description": "Same targeting and deduplication as POST /jobs. To include eligible videos in face analysis, send both faceConsent:true and videoFaceConsent:true on each batch. Repeat with the returned `nextCursor` until it is `null`.",
         "security": [
           {
             "humanAdmin": []
@@ -625,6 +626,7 @@
                     "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                     "task": "image.classification",
                     "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                    "isVideo": false,
                     "status": "leased",
                     "attempt": 1,
                     "modelId": "clip/vit-b-32",
@@ -671,7 +673,7 @@
       "put": {
         "operationId": "replaceAutomationPolicy", "tags": ["Admin — Jobs"], "security": [{"humanAdmin": []}],
         "description": "Model changes apply to later uploads. Withdrawing permission cancels queued automatic jobs in scope; active leases may finish.",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AutomationPolicy"}}}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AutomationPolicyInput"}}}},
         "responses": {"200": {"description": "Saved policy.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AutomationPolicy"}}}}}
       }
     },
@@ -709,10 +711,10 @@
       "parameters": [{"$ref": "#/components/parameters/JobId"}],
       "post": {
         "operationId": "reprocessAiJob", "tags": ["Admin — Jobs"], "security": [{"humanAdmin": []}],
-        "description": "Clear the old result and requeue the same profile. Face jobs require faceConsent:true.",
+        "description": "Clear the old result and requeue the same profile. Face jobs require faceConsent:true. Video jobs additionally require videoFaceConsent:true.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
           "type": "object", "additionalProperties": false, "required": ["consent"],
-          "properties": {"consent": {"const": true}, "faceConsent": {"const": true}}
+          "properties": {"consent": {"const": true}, "faceConsent": {"const": true}, "videoFaceConsent": {"const": true}}
         }}}},
         "responses": {
           "200": {"description": "Job requeued.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RetryJobResponse"}}}},
@@ -732,7 +734,7 @@
         ],
         "operationId": "retryAiJob",
         "summary": "Requeue a failed job (admin only)",
-        "description": "Failed jobs only. For face.analysis a body with faceConsent:true is required.",
+        "description": "Failed jobs only. For face.analysis a body with faceConsent:true is required. Video jobs also require videoFaceConsent:true.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -740,6 +742,7 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "videoFaceConsent": {"const": true},
                   "faceConsent": {
                     "const": true
                   }
@@ -1408,8 +1411,8 @@
           "Worker — Jobs"
         ],
         "operationId": "completeWorkerJob",
-        "summary": "Complete a leased image job",
-        "description": "Requires session bearer + X-Lease-Token and the claimed task's strict result (256 KiB total JSON). All validated outputs are stored privately in MySQL until result deletion, reprocessing or permanent file deletion. Only classification labels are returned to the owner-admin. Identical replay on the same lease returns 200; different values return 409.",
+        "summary": "Complete a leased visual media job",
+        "description": "Requires session bearer + X-Lease-Token and the claimed task's strict result (256 KiB total JSON). Before sending nonempty faces, objects or OCR lines, fetch input on this lease. Each frameIndex must identify a returned frame. All validated outputs are stored privately in MySQL until result deletion, reprocessing or permanent file deletion. Only classification labels are returned to the owner-admin. Identical replay on the same lease returns 200; different values return 409.",
         "security": [
           {
             "workerSession": []
@@ -1535,8 +1538,8 @@
           "Worker — Jobs"
         ],
         "operationId": "getWorkerJobInput",
-        "summary": "Fetch the private WebP preview for a leased job",
-        "description": "Requires session bearer + `X-Lease-Token`. Returns **only** the claimed metadata-stripped WebP rendition (up to 2 MiB) — never the original file, a media/share URL, or a cacheable shared response (`Cache-Control: private, no-store`). The live lease, current session, exact grant, worker/owner and active file version are re-checked before and after rendering. Discard partial bytes on disconnect.",
+        "summary": "Fetch private WebP frames for a leased job",
+        "description": "Requires session bearer + `X-Lease-Token`. The claim describes each frame. Inspect the response Content-Type: one raw WebP or a JSON array under frames. Animated GIF/WebP use up to four distinct frames except captioning, which selects one representative frame. Each metadata-stripped frame is at most 2 MiB. Never returns originals or URLs. The live lease, current session, exact grant, worker/owner and active file version are re-checked before and after rendering. Discard partial bytes on disconnect.",
         "security": [
           {
             "workerSession": []
@@ -1549,7 +1552,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Task-specific WebP preview bytes (private, no-store).",
+            "description": "One to four WebP frames (private, no-store).",
             "headers": {
               "Cache-Control": {
                 "description": "Must be private/no-store; previews are never shared-cached.",
@@ -1557,16 +1560,21 @@
                   "type": "string",
                   "example": "private, no-store"
                 }
-              },
-              "Content-Type": {
-                "description": "Always image/webp for this rendition.",
-                "schema": {
-                  "type": "string",
-                  "example": "image/webp"
-                }
               }
             },
             "content": {
+              "application/json": {
+                "schema": {
+                  "description": "At most 12 MiB JSON; each decoded WebP is at most 2 MiB.",
+                  "type": "object", "additionalProperties": false, "required": ["frames"],
+                  "properties": {
+                    "frames": {
+                      "type": "array", "minItems": 2, "maxItems": 4,
+                      "items": {"type": "string", "contentEncoding": "base64", "contentMediaType": "image/webp", "minLength": 1, "maxLength": 2796204}
+                    }
+                  }
+                }
+              },
               "image/webp": {
                 "schema": {
                   "type": "string",
@@ -2283,6 +2291,7 @@
           "faceConsent": {
             "const": true
           },
+          "videoFaceConsent": {"const": true},
           "fileIds": {
             "type": "array",
             "minItems": 1,
@@ -2291,7 +2300,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Owned active image file IDs. Foreign/ineligible IDs are skipped, not leaked."
+            "description": "Owned active visual media IDs. Foreign/ineligible IDs are skipped, not leaked."
           },
           "grant": {"type": "object"}
         },
@@ -2315,6 +2324,7 @@
           "queued"
         ],
         "properties": {
+          "skipped": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Selected files excluded by media or consent policy."},
           "queued": {
             "type": "integer",
             "minimum": 0,
@@ -2345,6 +2355,7 @@
             "format": "uuid"
           },
           "grant": {"type": "object"},
+          "videoFaceConsent": {"const": true},
           "faceConsent": {
             "const": true
           }
@@ -2389,6 +2400,7 @@
           "nextCursor"
         ],
         "properties": {
+          "skipped": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Files excluded by media or consent policy on this page."},
           "queued": {
             "type": "integer",
             "minimum": 0,
@@ -2412,8 +2424,17 @@
         }
       },
       "AutomationPolicy": {
-        "type": "object", "additionalProperties": false, "required": ["consent", "faceConsent", "tasks"],
+        "allOf": [{"$ref": "#/components/schemas/AutomationPolicyFields"}],
+        "type": "object", "unevaluatedProperties": false, "required": ["videoFaceEnabled"],
+        "properties": {"videoFaceEnabled": {"type": "boolean", "readOnly": true}}
+      },
+      "AutomationPolicyInput": {
+        "allOf": [{"$ref": "#/components/schemas/AutomationPolicyFields"}], "unevaluatedProperties": false
+      },
+      "AutomationPolicyFields": {
+        "type": "object", "required": ["consent", "faceConsent", "videoFaceConsent", "tasks"],
         "properties": {
+          "videoFaceConsent": {"type": "boolean"},
           "consent": {"type": "boolean"}, "faceConsent": {"type": "boolean"},
           "tasks": {"type": "array", "minItems": 6, "maxItems": 6, "description": "Each task must appear once. Open tasks ignore model fields and return empty strings.", "items": {
             "type": "object", "additionalProperties": false, "required": ["task", "enabled"],
@@ -2434,7 +2455,7 @@
             "type": "object", "required": ["task", "status", "jobs"], "properties": {
               "task": {"$ref": "#/components/schemas/Task"},
               "status": {"anyOf": [{"const": "not_started"}, {"$ref": "#/components/schemas/JobStatus"}]},
-              "jobs": {"type": "array", "items": {"type": "object", "not": {"required": ["result"]}, "required": ["id", "fileId", "task", "status", "attempt", "modelId", "modelRevision", "errorCode", "updatedAt"]}}
+              "jobs": {"type": "array", "items": {"type": "object", "not": {"required": ["result"]}, "properties": {"isVideo": {"type": "boolean"}}, "required": ["id", "fileId", "isVideo", "task", "status", "attempt", "modelId", "modelRevision", "errorCode", "updatedAt"]}}
             }
           }
         }}
@@ -2599,6 +2620,7 @@
         "required": [
           "id",
           "fileId",
+          "isVideo",
           "task",
           "status",
           "attempt",
@@ -2616,6 +2638,7 @@
           "task": {
             "$ref": "#/components/schemas/Task"
           },
+          "isVideo": {"type": "boolean"},
           "fileId": {
             "type": "string",
             "format": "uuid"
@@ -2671,6 +2694,7 @@
           "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
           "task": "image.classification",
           "fileId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+          "isVideo": false,
           "status": "completed",
           "attempt": 1,
           "modelId": "clip/vit-b-32",
@@ -3091,10 +3115,12 @@
       "Detection": {
         "type": "object",
         "required": [
+          "frameIndex",
           "box",
           "score"
         ],
         "properties": {
+          "frameIndex": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Zero-based input frame; always 0 for a single WebP."},
           "box": {
             "description": "Normalized [left, top, right, bottom], positive area.",
             "type": "array",

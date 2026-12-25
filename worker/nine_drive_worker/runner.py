@@ -10,6 +10,7 @@ import time
 import unicodedata
 
 from . import PluginError
+from .aggregation import aggregate
 from .client import ApiError, InvalidPreview, TransportError, WorkerError
 
 HEARTBEAT_INTERVAL = 60
@@ -333,6 +334,32 @@ def _report_failure(client, lease, keeper, code):
     return "job failed"
 
 
+def _infer_frames(frames, job, plugin):
+    if not 1 <= len(frames) <= 4:
+        raise PluginError('INVALID_INPUT')
+    if job.task == 'image.caption':
+        frames = frames[:1]
+    if job.task == 'image.classification' and len(frames) > 1:
+        classify = getattr(plugin, '__dict__', {}).get('classify_frames')
+        if classify is not None:
+            return validate_result(classify(frames, job), job.task, job)
+    results = [validate_result(plugin(frame, job), job.task, job) for frame in frames]
+    result = aggregate(results, job)
+    # Validate the assembled result without permitting plugins to supply frame IDs.
+    for field in ('faces', 'objects', 'lines'):
+        if field in result:
+            regions = []
+            for item in result[field]:
+                region = item.copy()
+                index = region.pop('frameIndex', None)
+                if type(index) is not int or not 0 <= index < len(frames):
+                    raise PluginError('INFERENCE_FAILED')
+                regions.append(region)
+            validate_result({**result, field: regions}, job.task, job)
+            return result
+    return validate_result(result, job.task, job)
+
+
 def process_job(client, lease, plugin):
     keeper = LeaseKeeper(client, lease)
     keeper.start()
@@ -340,7 +367,7 @@ def process_job(client, lease, plugin):
         if keeper.lost:
             return "lease lost"
         try:
-            preview = client.preview(lease)
+            frames = client.frames(lease)
         except InvalidPreview:
             return _report_failure(client, lease, keeper, "INVALID_INPUT")
         except WorkerError as error:
@@ -353,7 +380,7 @@ def process_job(client, lease, plugin):
             return "lease lost"
         try:
             job = _with_taxonomy(client, lease.job)
-            result = validate_result(plugin(preview, job), job.task, job)
+            result = _infer_frames(frames, job, plugin)
         except PluginError as error:
             code = getattr(error, "code", None)
             if type(code) is not str or code not in (

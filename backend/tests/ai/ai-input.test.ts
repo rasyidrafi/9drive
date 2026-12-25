@@ -55,7 +55,7 @@ function makeFile(overrides: Record<string, unknown> = {}) {
 function makeJob(overrides: Record<string, unknown> = {}) {
   return {
     id: JOB_ID, userId: OWNER_ID, fileId: FILE_ID, task: 'image.classification',
-    modelId: 'model-a', modelRevision: 'rev-1', executionModelId: null, executionModelRevision: null,
+    modelId: 'model-a', modelRevision: 'rev-1', executionModelId: 'model-a', executionModelRevision: 'rev-1',
     status: 'leased', priority: 10, attempt: 1,
     availableAt: new Date(), workerId: WORKER_ID, leaseHash: LEASE_HASH,
     leaseExpiresAt: new Date(Date.now() + 120_000), completedAt: null, errorCode: null,
@@ -94,6 +94,7 @@ function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
 // worker session from `prisma.registeredWorker.findFirst` (mirrors worker-auth).
 function stubDatabase(sequenceRows: any[]) {
   let load = 0
+  Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 1 }))
   Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
     load += 1
     if (where.id !== JOB_ID) return null
@@ -184,6 +185,29 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
   assert.equal(loads(), 2, 'lease checked before and after production')
 })
 
+test('animated WebP binds ordered static frames to the current lease and rejects a changed manifest', async t => {
+  const pixels = Buffer.concat([40, 140, 210].map(level => Buffer.alloc(64 * 64 * 3, level)))
+  const source = await sharp(pixels, { raw: { width: 64, height: 192, pageHeight: 64, channels: 3 } })
+    .webp({ lossless: true, delay: [100, 100, 100] }).toBuffer()
+  stubDatabase([makeContext({ file: makeFile({ mimeType: 'image/webp', sizeBytes: BigInt(source.length) }) })])
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({ Body: { transformToWebStream: () => new Response(source).body } }))
+  const bind = t.mock.fn(async (_arg: any) => ({ count: 1 }))
+  Reflect.set(prisma.aiJob, 'updateMany', bind)
+  const response = await get()
+  assert.equal(response.status, 200)
+  const frames = response.body.frames.map((encoded: string) => Buffer.from(encoded, 'base64'))
+  assert.equal(frames.length, 3)
+  const { where, data } = bind.mock.calls[0].arguments[0]
+  assert.equal(where.leaseHash, LEASE_HASH)
+  assert.deepEqual(data.frameDigests, frames.map(require('../../src/modules/ai/input-rendition.js').frameDigest))
+  for (const frame of frames) assert.equal((await sharp(frame).metadata()).pages ?? 1, 1)
+  Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 0 }))
+  assert.equal((await get()).status, 404)
+})
+
 test('OCR and face leases get detailed previews without upscaling or writing file metadata', async (t) => {
   let source = await sourcePng(2000, 1000)
   assert.ok((await sharp(source).metadata()).exif, 'source should include EXIF')
@@ -209,6 +233,7 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
     assert.equal(loads(), 2)
   }
   source = await sourcePng(80, 40)
+  stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
   const result = await get()
   assert.equal(result.status, 200)
   const { width, height } = await sharp(result.body).metadata()
@@ -271,7 +296,8 @@ test('rejects every stale or cross-owner state before production', async (t) => 
       { task: 'image.classification', modelId: 'model-b', modelRevision: 'rev-1' },
       { task: 'image.classification', modelId: 'model-a', modelRevision: 'rev-2' },
     ] }) }) },
-    { name: 'profile mismatch', context: makeContext({ file, job: { modelId: 'MODEL-A' } }) },
+    { name: 'profile mismatch', context: makeContext({ file, job: { executionModelId: 'MODEL-A' } }) },
+    { name: 'missing binding', context: makeContext({ file, job: { executionModelId: null, executionModelRevision: null } }) },
     // Bound execution profile: only the bound worker may fetch input. A
     // worker matching the queue key (or merely the task) is refused.
     { name: 'execution-bound to another model', context: makeContext({ file, job: { modelId: '', modelRevision: '', executionModelId: 'model-b', executionModelRevision: 'rev-2' } }) },
@@ -395,6 +421,6 @@ test('bounded output: oversized producer results are rejected, never served', as
     Body: { transformToWebStream: () => new Response(source).body },
   }))
   const result = await get()
-  assert.equal(result.status, 502)
-  assert.deepEqual(result.body, { code: 'AI_INPUT_UNAVAILABLE', message: 'Could not retrieve image.' })
+  assert.equal(result.status, 413)
+  assert.equal(result.body.code, 'THUMBNAIL_TOO_LARGE')
 })

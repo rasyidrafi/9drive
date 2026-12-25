@@ -1,0 +1,4 @@
+services:
+  backend:
+    environment:
+      VIDEO_FACE_ANALYSIS_ENABLED: 'true'

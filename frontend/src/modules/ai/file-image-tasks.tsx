@@ -93,7 +93,10 @@ function Result({ output, onBoxes, showing, toggle }: {
   </>
 }
 
-export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
+export function FileImageTasks({ fileId, onBoxes: showBoxes }: ImageTaskProps) {
+  const [multiFrame, setMultiFrame] = useState(false)
+  // Detections from different moments cannot share the static poster overlay.
+  const onBoxes = multiFrame ? undefined : showBoxes
   const [active, setActive] = useState<Output | null>(null)
   const [expanded, setExpanded] = useState<Partial<Record<Task, boolean>>>({})
   const [rows, setRows] = useState<Row[]>([])
@@ -111,9 +114,10 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
     const { signal } = controller
     setActive(null)
     setStatus('loading')
-    void apiFetch<{ tasks: Row[] }>(`/system/ai/files/${encodeURIComponent(fileId)}/results`, { signal, cache: 'no-store' })
+    void apiFetch<{ tasks: Row[]; multiFrame: boolean }>(`/system/ai/files/${encodeURIComponent(fileId)}/results`, { signal, cache: 'no-store' })
       .then(data => {
         if (signal.aborted) return
+        setMultiFrame(data.multiFrame)
         setRows([...data.tasks].sort((a,b) => order.indexOf(a.task) - order.indexOf(b.task)))
         setStatus('ready')
       }).catch(() => { if (!signal.aborted) setStatus('failed') })
@@ -134,6 +138,7 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
       <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.filter(r => r.status === 'completed').length} of ${rows.length} tasks completed`}</span>
       <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></button>
     </div>
+    {status === 'ready' && multiFrame && <p className="pb-2 text-xs text-dim">Results combine sampled frames. Boxes are hidden because positions change during playback.</p>}
     {status === 'ready' && sectionOrder.map(task => {
       const merged = task === detectionTask
       const row = rows.find(r => r.task === task) ?? (merged ? rows.find(r => r.task === 'face.analysis') : undefined)

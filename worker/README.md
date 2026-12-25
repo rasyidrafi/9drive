@@ -2,7 +2,11 @@
 
 First [enable v1 on the server and rebuild the web app](../docs/core-and-ai.md). A default core installation has no worker API or registration UI.
 
-The worker pulls jobs from 9Drive over HTTPS. Run it on a trusted Linux/macOS host (Python 3.10+, standard library only) reachable over your tailnet. It receives a private, metadata-stripped WebP preview, not the original image, a public download URL, or storage credentials. Previews and session/lease tokens are held in memory only. Keep the host clock synchronized.
+The worker pulls jobs from 9Drive over HTTPS. Run it on a trusted Linux/macOS host (Python 3.10+, standard library only) reachable over your tailnet. It receives private, metadata-stripped WebP frames, not original media, public download URLs or storage credentials. Previews and session/lease tokens are held in memory only. Keep the host clock synchronized.
+
+Animated GIF/WebP jobs automatically use up to four distinct frames, except captioning selects one representative frame. Only `face.analysis` can receive sampled video frames, subject to the server allowlist, `VIDEO_FACE_ANALYSIS_ENABLED=true` (default off) and separate video and face consent.
+
+The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
 
 ## Enroll and run
 
@@ -98,7 +102,7 @@ The container needs outbound HTTPS access to the coordinator via your tailnet. D
 
 ### OCR rollout
 
-Upgrade all backend instances to accept optional OCR `lines` before starting this worker. Older strict validators reject nonempty results with this field. Keep the previous worker until the backend upgrade completes; roll workers back first if reverting. Text-only plugins and empty `{"text":""}` results remain supported.
+OCR plugins can return text alone or text with detailed `lines`. The runner assigns `frameIndex` to each line before completion. Empty detections use `{"text":""}`. Deploy the API and SDK together.
 
 The built-in reader keeps lines with at least one Unicode letter or number and mean CTC emission confidence ≥ 0.60. Each line contains `text`, recognition `score`, and a normalized preview `box` (`[left, top, right, bottom]`). Newline-joined text is capped at 256 lines and 8192 UTF-16 units including separators.
 

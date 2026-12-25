@@ -1,5 +1,6 @@
 """Bounded HTTP transport; session and lease secrets never enter plugin data."""
 
+import base64
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.client import HTTPException
@@ -21,6 +22,7 @@ TOKEN = re.compile(r"[a-zA-Z0-9_.~+/-]{1,1024}={0,2}")
 ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_JSON = 64 * 1024
 MAX_IMAGE = 2 * 1024 * 1024
+MAX_FRAMES_JSON = 12 * 1024 * 1024
 
 
 class WorkerError(Exception):
@@ -49,6 +51,36 @@ class ApiError(WorkerError):
 class InvalidPreview(WorkerError):
     def __init__(self):
         super().__init__("Invalid WebP preview from the worker API.")
+
+
+def _read_frames(response):
+    mime = response.headers.get_content_type()
+    if mime == 'image/webp':
+        frames = [response.read(MAX_IMAGE + 1)]
+    elif mime == 'application/json':
+        raw = response.read(MAX_FRAMES_JSON + 1)
+        if len(raw) > MAX_FRAMES_JSON:
+            raise InvalidPreview
+        try:
+            doc = json.loads(raw)
+            if type(doc) is not dict or doc.keys() != {'frames'}:
+                raise InvalidPreview
+            values = doc['frames']
+            if type(values) is not list or not 2 <= len(values) <= 4:
+                raise InvalidPreview
+            frames = []
+            for value in values:
+                if type(value) is not str or len(value) > 4 * ((MAX_IMAGE + 2) // 3):
+                    raise InvalidPreview
+                frames.append(base64.b64decode(value, validate=True))
+        except (ValueError, RecursionError):
+            raise InvalidPreview from None
+    else:
+        raise InvalidPreview
+    for data in frames:
+        if len(data) > MAX_IMAGE or data[:4] != b'RIFF' or data[8:12] != b'WEBP':
+            raise InvalidPreview
+    return frames
 
 
 def matches(pattern, value):
@@ -228,7 +260,7 @@ class Client:
         self._taxonomies = {}
 
     def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10, image=False):
-        headers = {"Accept": "image/webp" if image else "application/json"}
+        headers = {"Accept": "image/webp, application/json" if image else "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         if lease is not None:
@@ -243,12 +275,7 @@ class Client:
         try:
             with opener.open(request, timeout=timeout) as response:
                 if image:
-                    if response.headers.get_content_type() != "image/webp":
-                        raise InvalidPreview
-                    data = response.read(MAX_IMAGE + 1)
-                    if len(data) > MAX_IMAGE or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
-                        raise InvalidPreview
-                    return data
+                    return _read_frames(response)
                 data = response.read(MAX_JSON + 1)
         except HTTPError as error:
             error.close()
@@ -365,7 +392,7 @@ class Client:
     def _job_request(self, action, lease, *, method="POST", **kwargs):
         return self._authorized(method, f"/jobs/{lease.job.id}/{action}", lease=lease, **kwargs)
 
-    def preview(self, lease):
+    def frames(self, lease) -> list[bytes]:
         return self._job_request("input", lease, method="GET", image=True, timeout=30)
 
     def renew(self, lease):

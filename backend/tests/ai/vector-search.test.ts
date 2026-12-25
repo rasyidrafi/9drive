@@ -29,7 +29,7 @@ const [imageSpace, faceSpace] = parseSpaces([imageSpaceInput, faceSpaceInput])
 
 function faceResult(vectors: number[][]) {
   return {
-    faces: vectors.map(vector => ({ box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector })),
+    faces: vectors.map(vector => ({ frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector })),
   }
 }
 

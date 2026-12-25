@@ -16,12 +16,13 @@ export const taskSettingsSchema = z.array(taskSettings).length(tasks.length)
   .refine(rows => new Set(rows.map(row => row.task)).size === tasks.length)
 
 export const policySchema = z.strictObject({
-  consent: z.boolean(), faceConsent: z.boolean(), tasks: taskSettingsSchema,
-})
+  consent: z.boolean(), faceConsent: z.boolean(), videoFaceConsent: z.boolean(), tasks: taskSettingsSchema,
+}).refine(policy => !policy.videoFaceConsent || (policy.consent && policy.faceConsent &&
+  policy.tasks.some(row => row.task === 'face.analysis' && row.enabled)))
 export type Policy = z.infer<typeof policySchema>
 
 export function defaultPolicy(): Policy {
-  return { consent: false, faceConsent: false, tasks: tasks.map(task => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
+  return { consent: false, faceConsent: false, videoFaceConsent: false, tasks: tasks.map(task => ({ task, enabled: false, modelId: '', modelRevision: '' })) }
 }
 
 function effectiveGrants(policy: Policy) {

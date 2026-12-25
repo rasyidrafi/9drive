@@ -36,7 +36,9 @@ test('policy draft defaults to all six tasks blank and disabled, and fills gaps 
 })
 
 test('policy validation: any-model tasks need no model and submit empty strings; exact tasks still require a valid pairing', () => {
-  assert.deepEqual(validatePolicyDraft(defaultPolicyDraft()), defaultPolicyDraft())
+  const { videoFaceEnabled, ...input } = defaultPolicyDraft()
+  assert.equal(videoFaceEnabled, false)
+  assert.deepEqual(validatePolicyDraft(defaultPolicyDraft()), input)
   const draft = defaultPolicyDraft()
   draft.consent = true
   draft.tasks.find((row) => row.task === 'image.caption').enabled = true
@@ -67,7 +69,14 @@ test('policy validation: any-model tasks need no model and submit empty strings;
   faceRow.modelId = 'local/faces'
   faceRow.modelRevision = 'v1'
   assert.equal(validatePolicyDraft(face).faceConsent, true)
+  face.videoFaceConsent = true
+  assert.equal(validatePolicyDraft(face).videoFaceConsent, false)
+  face.videoFaceEnabled = true
+  assert.equal(validatePolicyDraft(face).videoFaceConsent, true)
+  assert.equal(validatePolicyDraft({ ...face, faceConsent: false }).videoFaceConsent, false)
+  assert.equal(validatePolicyDraft({ ...face, consent: false }).videoFaceConsent, false)
   face.tasks.find((row) => row.task === 'face.analysis').enabled = false
+  assert.equal(validatePolicyDraft(face).videoFaceConsent, false)
   assert.equal(validatePolicyDraft(face).faceConsent, false)
   const noConsent = validatePolicyDraft({ ...face, consent: false, faceConsent: true })
   assert.equal(noConsent.faceConsent, false)

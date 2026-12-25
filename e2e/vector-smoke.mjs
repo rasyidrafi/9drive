@@ -32,6 +32,12 @@ async function call(path, token, data, expected = 200, lease, method) {
   assert.ok([expected].flat().includes(response.status), `${path.split('/').at(-1)}: unexpected HTTP ${response.status}`)
   if (path.startsWith('/worker') || path.startsWith('/system/ai')) assert.match(response.headers.get('cache-control') || '', /no-store/)
   if (response.status >= 400 || response.status === 204) return
+  if (path.endsWith('/input')) {
+    assert.equal(response.headers.get('content-type'), 'image/webp')
+    const frame = Buffer.from(await response.arrayBuffer())
+    assert.equal(frame.toString('ascii', 8, 12), 'WEBP')
+    return frame
+  }
   return response.json()
 }
 
@@ -186,7 +192,8 @@ async function claimOnly(workerToken) {
   return (await work('/jobs/claim', workerToken, { waitSeconds: 0 })).job
 }
 
-function completeJob(workerToken, job, result, expected = 200, lease = job.leaseToken) {
+async function completeJob(workerToken, job, result, expected = 200, lease = job.leaseToken) {
+  if (result.faces?.length) await work(`/jobs/${job.id}/input`, workerToken, undefined, 200, lease)
   return work(`/jobs/${job.id}/complete`, workerToken, { schemaVersion: 1, result }, expected, lease)
 }
 
@@ -301,7 +308,7 @@ async function ownerIndex(ownerId) {
 
 const imgResult = vector => ({ vector })
 const faceResult = vectors => ({
-  faces: vectors.map(vector => ({ box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector })),
+  faces: vectors.map(vector => ({ frameIndex: 0, box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector })),
 })
 
 // Deterministic fixture layout.
@@ -332,7 +339,7 @@ async function disableAutomation() {
   const tasks = ['image.classification', 'image.embedding', 'face.analysis',
     'image.object_detection', 'image.ocr', 'image.caption']
   await manage('/policy', A, {
-    consent: false, faceConsent: false,
+    consent: false, faceConsent: false, videoFaceConsent: false,
     tasks: tasks.map(task => ({ task, enabled: false, modelId: '', modelRevision: '' })),
   }, 200, undefined, 'PUT')
 }

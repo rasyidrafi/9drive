@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Prisma } from '@prisma/client'
 import { HttpError } from '../../../utils/http-error.js'
+import { eligibleMediaSql } from '../media-task-policy.js'
 import type { PeopleConfig } from './config.js'
 import type { Book, Face, Person } from './types.js'
 
@@ -46,7 +47,7 @@ export async function inventory(tx: Tx, userId: string, config: PeopleConfig) {
     FROM ai_jobs j JOIN files f ON f.id=j.file_id AND j.user_id=f.user_id
     LEFT JOIN ai_people_sources s ON s.job_id=j.id AND s.user_id=j.user_id
     LEFT JOIN ai_vector_entries e ON e.job_id=j.id AND e.user_id=j.user_id
-    WHERE j.user_id=${userId} AND j.task='face.analysis' AND j.status='completed' AND f.mime_type LIKE 'image/%'
+    WHERE j.user_id=${userId} AND j.task='face.analysis' AND j.status='completed' AND ${eligibleMediaSql()}
     ORDER BY j.id`
   for (const row of rows) {
     const space = config.spaces.find(s => s.modelId === row.modelId && s.modelRevision === row.modelRevision)

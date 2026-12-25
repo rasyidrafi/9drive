@@ -10,7 +10,7 @@ const source: Source = {
   id: 'job-1', userId: 'owner-1', fileId: 'file-1', task: image.task,
   modelId: image.modelId, modelRevision: image.modelRevision, result: { vector: [3, 4] },
 }
-const detection = { box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector: [4, 3] }
+const detection = { frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector: [4, 3] }
 
 test('spaces use exact Phase 2 profiles and dimension-bound collection names', () => {
   assert.match(imageSpace.collection, /^nine_vector_[a-f0-9]{64}$/)
@@ -80,7 +80,7 @@ test('faces use zero-based slots and share a fingerprint of the entire ordered r
   assert.notEqual(points[0].id, points[1].id)
   assert.equal(points[0].payload.fingerprint, points[1].payload.fingerprint)
 
-  const reordered = [detection, second].map(({ box, score, vector }) => ({ vector, score, box }))
+  const reordered = [detection, second].map(({ box, score, vector, frameIndex }) => ({ vector, score, box, frameIndex }))
   assert.deepEqual(derivePoints(faceSpace, { ...faceSource, result: { faces: reordered } }), points)
   for (const faces of [[detection, { ...second, score: 0.5 }], [second, detection], [detection]]) {
     const updated = derivePoints(faceSpace, { ...faceSource, result: { faces } })

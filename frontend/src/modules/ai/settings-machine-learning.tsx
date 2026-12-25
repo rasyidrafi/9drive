@@ -46,13 +46,17 @@ const taskDetails = {
 } as const
 
 /** Shared lifecycle buttons for queued/completed/terminal jobs; reprocess and face consent are explicit. */
-function JobActionButtons({ job, disabled, busy, onAction }: {
+const animationNotice = 'Animated GIF and WebP support all image tasks. Workers automatically receive up to four selected frames per task, or one representative frame for captions.'
+const videoNotice = 'Workers analyze sampled video frames for faces only. Biometric embeddings are stored for future People grouping.'
+
+function JobActionButtons({ job, disabled, busy, onAction, videoEnabled }: {
+  videoEnabled: boolean
   job: ImageJob
   disabled: boolean
   busy: boolean
   onAction: (job: ImageJob, action: JobActionKey) => void
 }) {
-  const actions = jobActions(job.status)
+  const actions = jobActions(job.status).filter(action => !job.isVideo || (videoEnabled && job.task === 'face.analysis') || action === 'cancel' || action === 'deleteResult')
   if (!actions.length) return null
   return <div className="storage-actions">
     {actions.map((action) => <Button key={action} type="button" size="sm" variant={action === 'deleteResult' ? 'danger' : 'outline'}
@@ -101,12 +105,13 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const dirty = Boolean(data && draft && isPolicyDirty(draft, data))
   const withdrawing = data?.consent && draft && (!draft.consent || (data.faceConsent && !draft.faceConsent)
+    || (data.videoFaceConsent && !draft.videoFaceConsent)
     || data.tasks.some(saved => saved.enabled && draft.tasks.some(row => row.task === saved.task && !row.enabled)))
   const disabled = Boolean(saving || loading || failed || !data)
   const enabledCount = draft?.tasks.filter((row) => row.enabled && (row.task !== 'face.analysis' || draft.faceConsent)).length ?? 0
 
   useEffect(() => {
-    if (data && !draft) setDraft(policyDraft(data))
+    if (data && (!draft || (data.videoFaceEnabled === true) !== draft.videoFaceEnabled)) setDraft(policyDraft(data))
   }, [data, draft])
 
   function updateTask(task: AiPolicy['tasks'][number]['task'], fields: Partial<AiPolicy['tasks'][number]>) {
@@ -114,6 +119,7 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
     setDraft((previous) => previous ? {
       ...previous,
       faceConsent: task === 'face.analysis' && fields.enabled === false ? false : previous.faceConsent,
+      videoFaceConsent: task === 'face.analysis' && fields.enabled === false ? false : previous.videoFaceConsent,
       tasks: previous.tasks.map((row) => row.task === task ? { ...row, ...fields } : row),
     } : previous)
   }
@@ -165,8 +171,8 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
     {draft && <form className="storage-stack" autoComplete="off" onSubmit={save}>
       <fieldset className="storage-stack" disabled={disabled}>
         <label className="storage-check cursor-pointer rounded-[10px] bg-inset px-3 py-2">
-          <input type="checkbox" checked={draft.consent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, consent: event.target.checked, faceConsent: event.target.checked ? draft.faceConsent : false }) }} />
-          <span>I allow automatic image processing for new uploads.</span>
+          <input type="checkbox" checked={draft.consent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, consent: event.target.checked, faceConsent: false, videoFaceConsent: false }) }} />
+          <span>I allow automatic image processing for new uploads. <span className="storage-meta block">{animationNotice}</span></span>
         </label>
         {[{ group: 'Worker-selected models', anyModel: true }, { group: 'Specific model required', anyModel: false }].map(({ group, anyModel }) => <div key={group}>
           <h5 className="storage-meta mb-1 font-semibold">{group}</h5>
@@ -247,8 +253,12 @@ function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: { builti
                 </div>
                 {shownPreset?.warn && <p className="storage-notice" role="status"><span>{shownPreset.warn}</span></p>}
                 {face && draft.consent && row.enabled && <label className="storage-check">
-                  <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked }) }} />
+                  <input type="checkbox" checked={draft.faceConsent} onChange={(event) => { setFeedback(null); setDraft({ ...draft, faceConsent: event.target.checked, videoFaceConsent: false }) }} />
                   <span>I consent to automatic face analysis for new uploads. <span className="storage-meta block">{faceDisclosure}</span></span>
+                </label>}
+                {face && draft.consent && row.enabled && data?.videoFaceEnabled && <label className="storage-check">
+                  <input type="checkbox" disabled={!draft.faceConsent} checked={draft.videoFaceConsent} onChange={event => setDraft({ ...draft, videoFaceConsent: event.target.checked })} />
+                  <span>I also allow face analysis on new video uploads. <span className="storage-meta block">{videoNotice}</span></span>
                 </label>}
               </div>}
             </li>
@@ -448,8 +458,9 @@ function WorkerList({ workers, changing, disabled, onAction }: {
   </ul>
 }
 
-function TryImage({ target, onClose, onFinished }: { target: Target; onClose: () => void; onFinished: () => void }) {
-  const { data, loading, failed } = useSnapshot(api.recentImages)
+function TryFile({ target, video, onClose, onFinished }: { target: Target; video: boolean; onClose: () => void; onFinished: () => void }) {
+  const kind = video ? 'video' : 'image'
+  const { data, loading, failed } = useSnapshot(video ? api.recentVideos : api.recentImages)
   const [fileId, setFileId] = useState('')
   const { task } = target.grant
   const [faceConsent, setFaceConsent] = useState(false)
@@ -460,28 +471,29 @@ function TryImage({ target, onClose, onFinished }: { target: Target; onClose: ()
     if (!fileId || saving || needsConsent) return
     setSaving(true)
     try {
-      const { queued } = await api.enqueueImage({ ...target, faceConsent: faceConsent || undefined }, fileId)
-      setFeedback({ text: queued ? 'One image queued. Refresh jobs to check its status.' : 'No new job. This image may already have a job or may no longer be available.' })
+      const { queued } = await api.enqueueImage({ ...target, faceConsent: faceConsent || undefined, videoFaceConsent: video && faceConsent || undefined }, fileId)
+      setFeedback({ text: queued ? `One ${kind} queued. Refresh jobs to check its status.` : 'No new job. This file may already have a job or may no longer be available.' })
       onFinished()
     } catch {
       setFeedback({ text: 'Could not confirm queueing. Check the jobs list before retrying.', error: true })
     } finally { setSaving(false) }
   }
-  return <Dialog open title="Try one image" className="storage-dialog" onClose={() => { if (!saving) onClose() }}
+  return <Dialog open title={`Try one ${kind}`} className="storage-dialog" onClose={() => { if (!saving) onClose() }}
     description={isExactTarget(target)
       ? `Workers matching ${describeGrant(target.grant)} can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`
       : `Any active worker with this task can receive a private preview up to ${['face.analysis', 'image.ocr'].includes(target.grant.task) ? 1536 : 384} px.`}>
     <div className="storage-stack">
-      {loading ? <Skeleton variant="field" label="Loading recent images…" /> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
-        ? <CompactEmptyState illustration="gallery" title="No images available" description="Upload an image to try this task." /> : <label className="storage-field">Recent Gallery image
+      <p className="storage-meta">{video ? videoNotice : animationNotice}</p>
+      {loading ? <Skeleton variant="field" label={`Loading recent ${kind}s…`} /> : failed ? <p role="alert">Could not load Gallery.</p> : !data?.files.length
+        ? <CompactEmptyState illustration="gallery" title={`No ${kind}s available`} description="Upload a file to try this task." /> : <label className="storage-field">Recent Gallery {kind}
           <select value={fileId} disabled={saving || Boolean(feedback)} onChange={event => { setFileId(event.target.value); setFaceConsent(false) }}>
-            <option value="">Choose one image</option>
+            <option value="">Choose one {kind}</option>
             {data.files.map(file => <option key={file.id} value={file.id}>{file.name} · {formatDate(file.galleryAt)} · {file.id.slice(0, 8)}</option>)}
           </select>
         </label>}
       {Boolean(data?.files.length) && task === 'face.analysis' && !feedback && <label className="storage-check">
         <input type="checkbox" disabled={!fileId || saving} checked={faceConsent} onChange={event => setFaceConsent(event.target.checked)} />
-        I allow face analysis on this image preview. {faceDisclosure}
+        I allow biometric face analysis on this {kind}. {faceDisclosure}
       </label>}
       <StorageNotice feedback={feedback} />
       <div className="storage-actions storage-actions--end">
@@ -510,7 +522,8 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
   const [selection, setSelection] = useState('')
   const [consent, setConsent] = useState(false)
   const [faceConsent, setFaceConsent] = useState(false)
-  const [trial, setTrial] = useState<Target | null>(null)
+  const [videoConsent, setVideoConsent] = useState(false)
+  const [trial, setTrial] = useState<'image' | 'video' | null>(null)
   const choices = runChoices(workers, policy, builtins)
   const selected = choices.find(choice => choice.task === selection)
   const current = selected?.target
@@ -519,12 +532,15 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
     setConsent(false)
     setFaceConsent(false)
     setTrial(null)
-  }, [signature, selected?.detail])
+    setVideoConsent(false)
+  }, [signature, selected?.detail, policy?.videoFaceEnabled])
   const target = progress.target ?? current
   const sameTarget = !progress.target || !current || describeGrant(progress.target.grant) === describeGrant(current.grant)
   const canRun = Boolean(current && sameTarget) && !unavailable
   const face = target?.grant.task === 'face.analysis'
-  const confirmed = consent && (!face || faceConsent)
+  const videoEnabled = face && policy?.videoFaceEnabled === true && !unavailable
+  const includesVideos = progress.target && isExactTarget(progress.target) && progress.target.videoFaceConsent
+  const confirmed = consent && (!face || faceConsent) && (!includesVideos || (videoEnabled && videoConsent))
   const inProgress = progress.phase === 'running' || progress.phase === 'pausing'
 
   useEffect(() => {
@@ -540,14 +556,14 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
     return () => { window.removeEventListener('pagehide', runner.pause); runner.cancel() }
   }, [runner])
   useEffect(() => {
-    if (inProgress && (!current || !sameTarget)) runner.pause()
-  }, [inProgress, runner, current, sameTarget])
+    if (inProgress && (!current || !sameTarget || (includesVideos && !videoEnabled))) runner.pause()
+  }, [inProgress, runner, current, sameTarget, includesVideos, videoEnabled])
 
-  function clearConsent() { setConsent(false); setFaceConsent(false) }
+  function clearConsent() { setConsent(false); setFaceConsent(false); setVideoConsent(false) }
   function queue() {
     if (!current || !canRun || !confirmed) return
     const queuedTarget: Target = isExactTarget(current)
-      ? { ...current, faceConsent: faceConsent || undefined }
+      ? { ...current, faceConsent: faceConsent || undefined, videoFaceConsent: videoEnabled && videoConsent || undefined }
       : current
     clearConsent()
     void runner.run(progress.target ?? queuedTarget, confirmed).then(onFinished)
@@ -560,7 +576,7 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
     </div>
     <div id="ml-backfill-content" hidden={!open}>
       <div className="storage-stack">
-        {target && <p className="storage-meta" id="ml-backfill-scope">Workers receive private previews of your active images only, never originals or videos.</p>}
+        {target && <p className="storage-meta" id="ml-backfill-scope">Workers receive private previews, never originals. {animationNotice}</p>}
         <label className="storage-field">Image task
           <select className="ml-run-select" value={selection} disabled={unavailable || Boolean(progress.target)} onChange={event => { setSelection(event.target.value); clearConsent() }}>
             <option value="">Choose a task</option>
@@ -572,9 +588,10 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
         {!sameTarget && <p role="alert">The saved model changed. Clear scan progress before choosing a new task.</p>}
         {choices.some(c => !c.target && !isModelAgnosticTask(c.task)) && <p className="storage-meta">Image embedding and face analysis need an online worker matching the model ID and revision saved in New uploads.</p>}
         {!progress.target && <div className="storage-actions">
-          <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial(current ?? null) }}>Try one image</Button>
+          <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial('image') }}>Try one image</Button>
+          {videoEnabled && <Button type="button" variant="outline" disabled={!canRun} onClick={() => { clearConsent(); setTrial('video') }}>Try one video</Button>}
         </div>}
-        {trial && current && <TryImage target={trial} onClose={() => setTrial(null)} onFinished={onFinished} />}
+        {trial && current && (trial === 'image' || videoEnabled) && <TryFile key={trial} video={trial === 'video'} target={current} onClose={() => setTrial(null)} onFinished={onFinished} />}
         {target && progress.phase !== 'complete' && !inProgress && <>
           <label className="storage-check items-start">
             <input type="checkbox" checked={consent && canRun} disabled={!canRun} aria-describedby="ml-backfill-scope" onChange={event => setConsent(event.target.checked)} />
@@ -583,6 +600,10 @@ function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, bui
           {face && <label className="storage-check">
             <input type="checkbox" disabled={!canRun} checked={faceConsent && canRun} onChange={event => setFaceConsent(event.target.checked)} />
             I consent to biometric processing for the entire library. {faceDisclosure}
+          </label>}
+          {videoEnabled && (!progress.target || includesVideos) && <label className="storage-check">
+            <input type="checkbox" disabled={!canRun} checked={videoConsent} onChange={event => setVideoConsent(event.target.checked)} />
+            I also allow face analysis on all eligible videos in my library. {videoNotice}
           </label>}
         </>}
         {target && <div className="storage-actions">
@@ -608,7 +629,7 @@ const jobStatuses = ['queued', 'leased', 'completed', 'failed', 'cancelled', 'de
 const aiJobStatusFilterValues = ['queued', 'leased', 'completed', 'failed', 'cancelled', 'deleted'] as const
 type AiJobStatusFilter = '' | (typeof aiJobStatusFilterValues)[number]
 
-function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<ImageJobs>> }) {
+function ImageJobsPanel({ snapshot, videoEnabled }: { snapshot: ReturnType<typeof useSnapshot<ImageJobs>>; videoEnabled: boolean }) {
   const { data, loading, failed, reload } = snapshot
   const [statusFilter, setStatusFilter] = useState<AiJobStatusFilter>('')
   const jobs = data ? (statusFilter ? data.jobs.filter(job => job.status === statusFilter) : data.jobs) : []
@@ -643,22 +664,25 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
     if (!pending || busyId) return
     const { job, action } = pending
     if (action === 'reprocess' && !confirmConsent) return
-    if (action === 'reprocess' && job.task === 'face.analysis' && !faceConfirm) return
+    if (action === 'retry' || action === 'reprocess') {
+      if (job.isVideo && (!videoEnabled || job.task !== 'face.analysis')) return
+      if (job.task === 'face.analysis' && !faceConfirm) return
+    }
     setBusyId(job.id)
     setFeedback(null)
     try {
       if (action === 'retry') {
-        await api.retry(job.id, job.task === 'face.analysis' ? true : undefined)
-        setFeedback({ text: 'Image job queued for retry.' })
+        await api.retry(job.id, job.task === 'face.analysis' ? true : undefined, job.isVideo || undefined)
+        setFeedback({ text: 'Job queued for retry.' })
       } else if (action === 'cancel') {
         await api.cancelJob(job.id)
         setFeedback({ text: 'Queued job cancelled. It will not be processed.' })
       } else if (action === 'reprocess') {
-        await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined })
+        await api.reprocess(job.id, { consent: true, faceConsent: job.task === 'face.analysis' ? true : undefined, videoFaceConsent: job.isVideo || undefined })
         setFeedback({ text: reprocessedFeedback(job) })
       } else {
         await api.deleteResult(job.id)
-        setFeedback({ text: 'AI result deleted. The image itself was kept.' })
+        setFeedback({ text: 'AI result deleted. The file itself was kept.' })
       }
       setPending(null)
       setConfirmConsent(false)
@@ -680,27 +704,28 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
         </select>
       </label>
     </div>
-    {loading && !data && <LoadingRegion className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" label="Loading image jobs…">
+    {loading && !data && <LoadingRegion className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" label="Loading AI jobs…">
       {jobStatuses.map(status => <Lines key={status} />)}
     </LoadingRegion>}
-    {failed && <StorageNotice feedback={{ text: data ? 'Could not refresh image jobs. Showing the last results.' : 'Could not load image jobs.', error: true }} />}
+    {failed && <StorageNotice feedback={{ text: data ? 'Could not refresh AI jobs. Showing the last results.' : 'Could not load AI jobs.', error: true }} />}
     <StorageNotice feedback={feedback} />
     {data && <div className="storage-stack" aria-busy={loading}>
-      {data.jobs.length > 0 && <SettingsJobCounts><dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Image job counts">
+      {data.jobs.length > 0 && <SettingsJobCounts><dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="AI job counts">
         {jobStatuses.map((status) => <div key={status}><dt className="storage-meta">{status === 'queued' ? 'Queued (includes delayed)' : jobLabels[status]}</dt><dd className="font-semibold tabular-nums">{(data.counts[status] ?? 0).toLocaleString()}</dd></div>)}
       </dl></SettingsJobCounts>}
       {jobs.length ? <ul aria-label="Recent AI jobs">
-        {jobs.map((job) => <SettingsJobRow key={job.id} fileId={job.fileId} file="Image" task={taskNames[job.task]} status={jobStatusText(job, now)} tone={job.status}
+        {jobs.map((job) => <SettingsJobRow key={job.id} fileId={job.fileId} file={job.isVideo ? 'Video' : 'Image'} task={taskNames[job.task]} status={jobStatusText(job, now)} tone={job.status}
           note={delayDescription(job, now) || (job.status === 'failed' ? workerErrorText(job.errorCode) : undefined)}>
-          <p className="storage-meta">Image ID {job.fileId} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time> · {jobModelText(job)} · Attempts: {job.attempt}</p>
-          <JobActionButtons job={job} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
+          <p className="storage-meta">{job.isVideo ? 'Video' : 'Image'} ID {job.fileId} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time> · {jobModelText(job)} · Attempts: {job.attempt}</p>
+          <JobActionButtons job={job} videoEnabled={videoEnabled} disabled={loading || failed} busy={busyId === job.id} onAction={openAction} />
         </SettingsJobRow>)}
-      </ul> : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No recent jobs with this status' : 'No image jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Jobs appear here when you run a task or automatically process new uploads.'} />}
+      </ul> : <CompactEmptyState illustration="jobs" title={statusFilter ? 'No recent jobs with this status' : 'No AI jobs yet'} description={statusFilter ? 'Try another status or refresh.' : 'Jobs appear here when you run a task or automatically process new uploads.'} />}
     </div>}
     {pending && <Dialog open title={`${jobActionLabels[pending.action]}?`} className="storage-dialog" onClose={closeAction}
-      description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The image itself is kept; reprocessing can create a new result.' : reprocessDescription(pending.job)}>
+      description={pending.action === 'cancel' ? 'A queued job will be cancelled and will not run.' : pending.action === 'deleteResult' ? 'The stored AI result will be deleted. The file itself is kept; reprocessing can create a new result.' : reprocessDescription(pending.job)}>
       <div className="storage-stack">
-        <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{describeJob(pending.job)}</p>
+        <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{describeJob(pending.job)} · File {pending.job.fileId}</p>
+        {!pending.job.isVideo && (pending.action === 'retry' || pending.action === 'reprocess') && <p className="storage-meta">{animationNotice}</p>}
         {pending.action === 'reprocess' && <>
           <label className="storage-check items-start">
             <input type="checkbox" checked={confirmConsent} disabled={Boolean(busyId)} onChange={(event) => setConfirmConsent(event.target.checked)} />
@@ -708,12 +733,12 @@ function ImageJobsPanel({ snapshot }: { snapshot: ReturnType<typeof useSnapshot<
           </label>
           {pending.job.task === 'face.analysis' && <label className="storage-check items-start">
             <input type="checkbox" checked={faceConfirm} disabled={Boolean(busyId) || !confirmConsent} onChange={(event) => setFaceConfirm(event.target.checked)} />
-            <span>I consent to face analysis for this reprocessing. {faceDisclosure}</span>
+            <span>I consent to face analysis for this reprocessing. {pending.job.isVideo && videoNotice} {faceDisclosure}</span>
           </label>}
         </>}
         {pending.action === 'retry' && pending.job.task === 'face.analysis' && <label className="storage-check items-start">
             <input type="checkbox" checked={faceConfirm} disabled={Boolean(busyId)} onChange={(event) => setFaceConfirm(event.target.checked)} />
-            <span>I allow face analysis on this private image preview again. {faceDisclosure}</span>
+            <span>I allow face analysis on this {pending.job.isVideo ? 'video' : 'private image preview'} again. {pending.job.isVideo && videoNotice} {faceDisclosure}</span>
           </label>}
         <div className="storage-actions storage-actions--end">
           <Button type="button" variant="outline" disabled={Boolean(busyId)} onClick={closeAction}>Cancel</Button>
@@ -929,7 +954,7 @@ function CloudDecisionPanel({ models, cloud, disabled, saving, deleting, onSave,
           <div role="note" className="flex items-start gap-2.5 rounded-[10px] border border-[color-mix(in_srgb,var(--focus)_45%,var(--line))] bg-[color-mix(in_srgb,var(--focus)_8%,var(--surface))] p-3">
             <AlertTriangle size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-[color:var(--focus)]" />
             <p>
-              <strong className="font-semibold">Review before enabling:</strong> Scheduled runs send image previews (up to 384 px, not originals) from existing and future classification jobs to {destination}. Previews may reveal private information. The provider’s retention policies and charges apply.
+              <strong className="font-semibold">Review before enabling:</strong> Scheduled runs send image previews (up to 384 px, not originals) from existing and future classification jobs to {destination}. Animated GIF and WebP may send up to four frames per job. Previews may reveal private information. The provider’s retention policies and charges apply.
             </p>
           </div>
           <StorageNotice feedback={error ? { text: error, error: true } : null} />
@@ -1152,7 +1177,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
       <p><Link className="settings-link" to={settingsSectionHash('processing')}>Open Processing <ArrowRight size={15} /></Link></p>
     </div>
     <div hidden={panel !== 'jobs-ai'}>
-      <ImageJobsPanel snapshot={jobs} />
+      <ImageJobsPanel snapshot={jobs} videoEnabled={!policy.failed && policy.data?.videoFaceEnabled === true} />
       <p className="mt-4"><Link className="settings-link" to={filteredHash('workers', 'ai')}>Manage AI workers <ArrowRight size={15} /></Link></p>
     </div>
     {register && <RegisterWorker onClose={closeRegistration} onRegistered={saveWorker} onUnconfirmed={reloadWorkers} />}

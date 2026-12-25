@@ -13,7 +13,14 @@ Object.assign(process.env, {
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')
-const { faceThumbnail } = require('../../src/modules/ai/people/thumbnail.js')
+const { faceThumbnail: renderFace } = require('../../src/modules/ai/people/thumbnail.js')
+const { frameDigest } = require('../../src/modules/ai/input-rendition.js')
+let fixtureSource: Buffer
+async function faceThumbnail(owner: string, id: string, box: unknown) {
+  const digest = await sharp(fixtureSource).autoOrient().resize(1536, 1536, { fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 75 }).toBuffer().then(frameDigest, () => 'invalid')
+  return renderFace(owner, id, box, digest)
+}
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
@@ -85,6 +92,7 @@ function stubFileSequence(rows: any[]) {
 }
 
 function stubS3(t: any, source: Buffer | (() => Buffer)) {
+  fixtureSource = typeof source === 'function' ? source() : source
   return t.mock.method(S3Client.prototype, 'send', async () => ({
     Body: { transformToWebStream: () => new Response(typeof source === 'function' ? source() : source).body },
   }))
@@ -230,16 +238,39 @@ test('unsupported media and undecodable bytes map to generic errors without leak
   const source = await solidPng(800, 400)
   stubS3(t, source)
   stubFileSequence([makeFile({ mimeType: 'video/mp4', sizeBytes: BigInt(source.length) })])
-  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 415)
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
   stubFileSequence([makeFile({ mimeType: 'application/pdf', sizeBytes: BigInt(source.length) })])
-  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 415)
+  await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
 
-  stubS3(t, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'))
-  stubFileSequence([makeFile({ mimeType: 'image/png', sizeBytes: 10n })])
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+  stubS3(t, svg)
+  stubFileSequence([makeFile({ mimeType: 'image/png', sizeBytes: BigInt(svg.length) })])
   await assert.rejects(
     faceThumbnail(OWNER_ID, FILE_ID, [...BOX]),
     (error: any) => error.status === 415 && !String(error.message).includes('svg'),
   )
+})
+
+test('a face cannot be cropped from an unrelated frame', async t => {
+  const source = await solidPng(800, 400)
+  stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
+  stubS3(t, source)
+  await assert.rejects(renderFace(OWNER_ID, FILE_ID, BOX, '0'.repeat(64)), (error: any) => error.status === 404)
+})
+
+test('People reconstructs the exact non-opening WebP frame selected by the worker', async t => {
+  const { createVisualFrames } = await import('../../src/modules/ai/still-preview.js')
+  const raw = Buffer.concat(['red', 'blue'].map(color => Buffer.alloc(64 * 64 * 3,
+    color === 'red' ? Buffer.from([255, 0, 0]) : Buffer.from([0, 0, 255]))))
+  const source = await sharp(raw, { raw: { width: 64, height: 128, pageHeight: 64, channels: 3 } })
+    .webp({ lossless: true, delay: [100, 100] }).toBuffer()
+  const file = makeFile({ sizeBytes: BigInt(source.length), mimeType: 'image/webp' })
+  stubFileSequence([file])
+  stubS3(t, source)
+  const frames = await createVisualFrames(file as Parameters<typeof createVisualFrames>[0], 'face.analysis', 1536, new AbortController().signal)
+  assert.equal(frames.length, 2)
+  const crop = await renderFace(OWNER_ID, FILE_ID, BOX, frameDigest(frames[1]))
+  assert.equal(await dominantColor(crop), 'blue')
 })
 
 test('does not enrich capture dates or write file metadata', async (t) => {

@@ -19,13 +19,39 @@ async function call(path, token, data, expected = 200, lease, method) {
   if (path.startsWith('/worker') || path.startsWith('/system/ai')) assert.match(response.headers.get('cache-control') || '', /no-store/)
   if (response.status >= 400 || response.status === 204) return
   if (path.endsWith('/input')) {
+    if (response.headers.get('content-type')?.split(';')[0] === 'application/json') {
+      const raw = Buffer.from(await response.arrayBuffer())
+      assert.ok(raw.length <= 12 * 1024 * 1024)
+      const payload = JSON.parse(raw.toString())
+      assert.deepEqual(Object.keys(payload), ['frames'])
+      assert.ok(Array.isArray(payload.frames) && payload.frames.length >= 2 && payload.frames.length <= 4)
+      return payload.frames.map(encoded => {
+        const frame = Buffer.from(encoded, 'base64')
+        assert.equal(frame.toString('base64'), encoded)
+        assert.ok(frame.length <= 2 * 1024 * 1024)
+        assert.equal(frame.toString('ascii', 0, 4), 'RIFF')
+        assert.equal(frame.toString('ascii', 8, 12), 'WEBP')
+        return frame
+      })
+    }
     assert.equal(response.headers.get('content-type'), 'image/webp')
     const body = Buffer.from(await response.arrayBuffer())
+    assert.ok(body.length <= 2 * 1024 * 1024)
     assert.equal(body.toString('ascii', 8, 12), 'WEBP')
     assert.ok(!body.includes('EXIF') && !body.includes('XMP '))
     return body
   }
   return response.json()
+}
+const stage = process.argv[2]
+if (stage === 'visual') {
+  const { accessToken } = await call('/auth/register', null, { email: 'owner@example.invalid', name: 'Test', password: process.env.FIXTURE_PASSWORD }, 201)
+  const bucket = `visual-${crypto.randomUUID()}`
+  assert.ok((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok)
+  await call('/connected-accounts/s3', accessToken, {
+    name: 'Visual fixtures', endpoint: 'http://s3:5000', bucket, region: 'us-east-1', forcePathStyle: true,
+    accessKeyId: 'test', secretAccessKey: 'test',
+  }, 201)
 }
 const { accessToken: admin } = await call('/auth/login', null, { email: 'owner@example.invalid', password: process.env.FIXTURE_PASSWORD })
 const manage = (path, ...args) => call(`/system/ai${path}`, admin, ...args)
@@ -66,7 +92,6 @@ function assertExecuted(job, grant) {
   assert.equal(job.modelId, grant.modelId, `${grant.task} executed modelId`)
   assert.equal(job.modelRevision, grant.modelRevision, `${grant.task} executed modelRevision`)
 }
-const stage = process.argv[2]
 const tasks = ['image.classification', 'image.embedding', 'face.analysis', 'image.object_detection', 'image.ocr', 'image.caption']
 const grants = tasks.map((task, index) => ({ task, modelId: `fixture/multi-${index}`, modelRevision: `v${index}` }))
 grants.push({ ...grants[1], modelId: 'fixture/multi-alt', modelRevision: 'v7' })
@@ -172,10 +197,10 @@ const synthetic = {
   'image.classification': { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] },
   'image.embedding': { vector: Array.from({ length: 1536 }, (_, i) => 1 / (i + 1)) },
   'face.analysis': { faces: Array.from({ length: 8 }, (_, j) => ({
-    box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector: Array.from({ length: 512 }, (_, i) => 1 / (i + j + 1)),
+    frameIndex: 0, box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector: Array.from({ length: 512 }, (_, i) => 1 / (i + j + 1)),
   })) },
-  'image.object_detection': { objects: [{ label: 'fixture', box: [0, 0.1, 1, 0.8], score: 0.7 }] },
-  'image.ocr': { text: '  synthetic\nline two  ' },
+  'image.object_detection': { objects: [{ frameIndex: 0, label: 'fixture', box: [0, 0.1, 1, 0.8], score: 0.7 }] },
+  'image.ocr': { text: 'synthetic', lines: [{ frameIndex: 0, text: 'synthetic', box: [0, 0, 1, 1], score: 0.9 }] },
   'image.caption': { caption: 'Synthetic preview' },
 }
 
@@ -187,7 +212,7 @@ async function phase2() {
     // Agnostic tasks are stored/sent ''/'' even when a legacy concrete
     // model is supplied; exact tasks keep their pinned pair.
     const policy = {
-      consent, faceConsent, tasks: autoGrants.map(grant => {
+      consent, faceConsent, videoFaceConsent: false, tasks: autoGrants.map(grant => {
         const on = enabled.includes(grant.task)
         return on && !isAgnostic(grant.task)
           ? { ...grant, enabled: true }
@@ -198,6 +223,8 @@ async function phase2() {
     const current = await manage('/policy')
     assert.equal(current.consent, consent)
     assert.equal(current.faceConsent, faceConsent)
+    assert.equal(current.videoFaceConsent, false)
+    assert.equal(current.videoFaceEnabled, false)
     const sort = rows => [...rows].sort((a, b) => a.task.localeCompare(b.task))
     assert.deepEqual(sort(current.tasks), sort(policy.tasks))
   }
@@ -206,6 +233,9 @@ async function phase2() {
   const defaultPolicy = await manage('/policy')
   assert.equal(defaultPolicy.consent, false)
   assert.equal(defaultPolicy.faceConsent, false)
+  assert.equal(defaultPolicy.videoFaceConsent, false)
+  assert.equal(defaultPolicy.videoFaceEnabled, false)
+  await manage('/policy', { consent: false, faceConsent: false, tasks: defaultPolicy.tasks }, 400, undefined, 'PUT')
   await putPolicy(false, true, tasks)
   const noConsent = await uploadFixture('phase2-no-consent.png', png)
   await waitForQueued(noConsent, [])
@@ -262,6 +292,22 @@ async function phase2() {
   assert.equal((await manage(lifecyclePath)).job.result, null)
   await checkOriginal(partial, png)
 
+  // Two distinct frames, with only automatic classification eligible.
+  const gif = Buffer.from('R0lGODlhAQABAIAAAExpcf8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFHgAAACwAAAAAAQABAAACAkwBACH5BAVGAAAALAAAAAABAAEAgExpcQAA/wICTAEAOw==', 'base64')
+  const animation = await uploadFixture('phase2-animation.gif', gif, 'image/gif')
+  const animatedRows = await waitForQueued(animation, [classification])
+  const animatedJob = await claim(token)
+  assert.equal(animatedJob.id, animatedRows[classification].jobs[0].id)
+  assert.deepEqual(animatedJob.input, { type: 'image', rendition: 'preview-384', mimeType: 'image/webp' })
+  const frames = await work(`/jobs/${animatedJob.id}/input`, token, undefined, 200, animatedJob.leaseToken)
+  assert.ok(Array.isArray(frames))
+  assert.equal(frames.length, 2)
+  assert.notDeepEqual(frames[0], frames[1])
+  await complete(animatedJob)
+  const animatedDetail = (await manage(`/jobs/${animatedJob.id}`)).job
+  assert.equal(animatedDetail.isVideo, false)
+  assert.deepEqual(animatedDetail.result, synthetic[classification])
+
   // Turn on all tasks before uploading; there must be six independent queued
   // jobs even though no worker has claimed anything and no classification exists.
   await putPolicy(true, true, tasks)
@@ -304,8 +350,20 @@ async function phase2() {
     assert.deepEqual(job.input, { type: 'image', rendition: `preview-${edge}`, mimeType: 'image/webp' })
     const path = `/jobs/${job.id}`
     await work(`${path}/input`, wrong.token, undefined, [404, 409], job.leaseToken)
+    const spatial = synthetic[job.task]
+    const regions = spatial.faces ?? spatial.objects ?? spatial.lines
+    const reject = result => work(`${path}/complete`, accessToken, { schemaVersion: 1, result }, 400, job.leaseToken)
+    if (regions) await reject(spatial) // No input bound on this lease yet.
     const bytes = await work(`${path}/input`, accessToken, undefined, 200, job.leaseToken)
     assert.deepEqual(webpDimensions(bytes), [edge, edge * originalHeight / originalWidth], job.task)
+    if (regions) {
+      const invalid = structuredClone(spatial)
+      const [region] = invalid.faces ?? invalid.objects ?? invalid.lines
+      delete region.frameIndex
+      await reject(invalid)
+      region.frameIndex = 1 // In range globally, but not for this single frame.
+      await reject(invalid)
+    }
     await complete(job, accessToken)
     await work(`${path}/input`, accessToken, undefined, [404, 409], job.leaseToken)
   }
@@ -318,6 +376,7 @@ async function phase2() {
     assert.equal(row.jobs[0].status, 'completed', task)
     assert.ok(!Object.hasOwn(row.jobs[0], 'result'), 'task summary exposed result data')
     const { job } = await manage(`/jobs/${row.jobs[0].id}`)
+    assert.equal(job.isVideo, false)
     assert.deepEqual(job.result, task === classification ? synthetic[task] : null)
     // Completed rows report the executor: alternate worker for classification,
     // the auto worker for everything else (exact tasks included).
@@ -337,7 +396,52 @@ async function phase2() {
   console.log('OK: uploads respect automatic task policy; six scoped previews and synthetic results; cancel, reprocess and delete preserve the original')
 }
 
-if (stage === 'vector-enable') {
+if (stage === 'visual') {
+  const { execFileSync } = await import('node:child_process')
+  const sharp = (await import('sharp')).default
+  const pixels = Buffer.concat([35, 110, 195].map(level => Buffer.alloc(64 * 64 * 3, level)))
+  const animation = await sharp(pixels, { raw: { width: 64, height: 192, channels: 3, pageHeight: 64 } })
+    .webp({ lossless: true, delay: [100, 100, 100] }).toBuffer()
+  const video = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=512x288:r=8:d=4',
+    '-c:v', 'mpeg4', '-q:v', '10', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
+  const animationId = await uploadFixture('animation.webp', animation, 'image/webp')
+  const videoId = await uploadFixture('video.mp4', video, 'video/mp4')
+  const { worker, token } = await onboard('Visual fixture', grants)
+  assert.equal((await manage('/policy')).videoFaceEnabled, true)
+  for (const grant of grants.slice(0, 6)) {
+    const face = grant.task === 'face.analysis'
+    const target = { workerId: worker.id, grant, ...(face && { faceConsent: true }) }
+    await manage('/jobs', { ...target, fileIds: [videoId] }, 400)
+    for (const fileId of face ? [animationId, videoId] : [animationId]) {
+      const isVideo = fileId === videoId
+      const queued = await manage('/jobs', { ...target, fileIds: [fileId], ...(isVideo && { videoFaceConsent: true }) }, 202)
+      assert.equal(queued.queued, 1)
+      const job = await claim(token)
+      assert.equal(job.task, grant.task)
+      const path = `/jobs/${job.id}`
+      const input = () => work(`${path}/input`, token, undefined, 200, job.leaseToken)
+      const frames = await input()
+      assert.deepEqual(frames, await input(), 'same lease must receive the same frame sequence')
+      if (grant.task === 'image.caption') assert.ok(Buffer.isBuffer(frames))
+      else assert.equal(frames.length, isVideo ? 4 : 3)
+      if (isVideo) assert.deepEqual(webpDimensions(frames[0]), [512, 288])
+      const result = structuredClone(synthetic[grant.task])
+      const region = (result.faces ?? result.objects ?? result.lines)?.[0]
+      if (region) {
+        region.frameIndex = frames.length
+        await work(`${path}/complete`, token, { schemaVersion: 1, result }, 400, job.leaseToken)
+        region.frameIndex = frames.length - 1
+      }
+      await work(`${path}/complete`, token, { schemaVersion: 1, result }, 200, job.leaseToken)
+      const detail = (await manage(path)).job
+      assert.equal(detail.isVideo, isVideo)
+      assert.equal(detail.status, 'completed')
+    }
+  }
+  assert.equal(await claim(token), null)
+  assert.deepEqual((await manage(`/files/${videoId}/tasks`)).tasks.map(t => t.task), ['face.analysis'])
+  console.log('OK: animated WebP all tasks, opt-in video faces only, frame binding and spatial validation')
+} else if (stage === 'vector-enable') {
   await manage('/vector/policy', { image: true, face: true }, 200, undefined, 'PUT')
 } else if (stage === 'vector-real') {
   for (let i = 0; i < 60; i++) {
@@ -370,7 +474,7 @@ if (stage === 'vector-enable') {
   const chunks = []
   for await (const chunk of process.stdin) chunks.push(chunk)
   await manage('/policy', {
-    consent: true, faceConsent: kind === 'face',
+    consent: true, faceConsent: kind === 'face', videoFaceConsent: false,
     // Agnostic tasks carry no model in policy; the external worker binds
     // its concrete profile from NINE_DRIVE_GRANTS at registration/claim.
     tasks: profiles.map(p => isAgnostic(p.task)

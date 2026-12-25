@@ -61,6 +61,15 @@ def infer(preview, job):
         return plugin(job, preview)
 
 
+def _classify_frames(frames, job):
+    from .siglip import classify_frames
+    with FAST:
+        return classify_frames(frames, job)
+
+
+infer.classify_frames = _classify_frames
+
+
 def serve(row):
     grant = row['grant']
     task = grant['task']

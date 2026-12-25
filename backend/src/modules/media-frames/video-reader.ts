@@ -13,7 +13,7 @@ const MAX_IPC_BYTES = 64 * 1024 * 1024
 
 /**
  * Run the local range-backed decoder. No source URL or path is passed to the
- * helper. Its only input, apart from the size, is bytes returned by `read`.
+ * helper. Its only inputs are the size, output edge and bytes returned by `read`.
  * Every seek shares one budgeted reader for this attempt.
  *
  * Completed frames survive malformed output, decoder failure, and budget
@@ -21,13 +21,13 @@ const MAX_IPC_BYTES = 64 * 1024 * 1024
  * a frame has already arrived, so a lost lease or changed source cannot be
  * bypassed by publishing a partial result.
  */
-export async function videoFrames(total: number, read: ReadRange, signal: AbortSignal): Promise<Frame[]> {
+export async function videoFrames(total: number, read: ReadRange, signal: AbortSignal, edge: 384 | 1536 = previewEdge): Promise<Frame[]> {
   signal.throwIfAborted()
   if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invalid video length')
 
   let child
   try {
-    child = spawn('9drive-video', [String(total)], {
+    child = spawn('9drive-video', [String(total), String(edge)], {
       stdio: ['pipe', 'pipe', 'ignore'], shell: false,
       // Do not give the decoder worker credentials, proxy configuration, or
       // dynamic-loader environment variables. PATH is needed to find it.
@@ -139,8 +139,8 @@ export async function videoFrames(total: number, read: ReadRange, signal: AbortS
         const width = Number(match[1])
         const height = Number(match[2])
         const time = Number(match[3])
-        if (!Number.isInteger(width) || width < 1 || width > previewEdge ||
-            !Number.isInteger(height) || height < 1 || height > previewEdge ||
+        if (!Number.isInteger(width) || width < 1 || width > edge ||
+            !Number.isInteger(height) || height < 1 || height > edge ||
             !Number.isFinite(time) || time < 0 || time > 1) break output
         frame = { rgba: Buffer.allocUnsafe(width * height * 4), width, height, time }
       }

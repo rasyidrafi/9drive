@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { isVideo, mediaAllowsTask, videoFaceEnabled } from './media-task-policy.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { defaultPolicy, grantApplies, policyChanges, taskSettingsSchema, type Policy } from './automation-policy.js'
@@ -37,13 +38,13 @@ async function lockPolicy(tx: Tx, userId: string) {
   return row && tx.aiAutomationPolicy.findUniqueOrThrow({ where: { userId } })
 }
 
-function visiblePolicy(row: { consent: boolean; faceConsent: boolean; tasks: Prisma.JsonValue }): Policy {
-  return { consent: row.consent, faceConsent: row.faceConsent, tasks: taskSettingsSchema.parse(row.tasks) }
+function visiblePolicy(row: { consent: boolean; faceConsent: boolean; videoFaceConsent: boolean; tasks: Prisma.JsonValue }): Policy {
+  return { consent: row.consent, faceConsent: row.faceConsent, videoFaceConsent: row.videoFaceConsent, tasks: taskSettingsSchema.parse(row.tasks) }
 }
 
 export async function readPolicy(userId: string) {
   const row = await prisma.aiAutomationPolicy.findUnique({ where: { userId } })
-  return row ? visiblePolicy(row) : defaultPolicy()
+  return { ...(row ? visiblePolicy(row) : defaultPolicy()), videoFaceEnabled: videoFaceEnabled() }
 }
 
 export function replacePolicy(userId: string, policy: Policy) {
@@ -52,6 +53,21 @@ export function replacePolicy(userId: string, policy: Policy) {
     await tx.aiAutomationPolicy.createMany({ data: [{ userId, ...defaultPolicy() }], skipDuplicates: true })
     const current = await lockPolicy(tx, userId)
     const { stopped, changed, started } = policyChanges(visiblePolicy(current), policy)
+
+    let videoFaceEffectiveAfter = policy.videoFaceConsent ? current.videoFaceEffectiveAfter : null
+    if (policy.videoFaceConsent && !videoFaceEnabled()) throw new HttpError(400, 'VIDEO_FACE_DISABLED', 'Video face analysis is disabled.')
+    if (policy.videoFaceConsent && !current.videoFaceConsent) {
+      const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
+      videoFaceEffectiveAfter = ts
+    }
+    if (current.videoFaceConsent && (!policy.videoFaceConsent || stopped.includes('face.analysis'))) {
+      // Unlike image leases, video leases must become unusable immediately.
+      await tx.aiJob.updateMany({
+        where: { userId, automatic: true, videoFaceConsent: true, status: { in: ['queued', 'leased'] } },
+        data: { status: 'cancelled', automaticRevoked: true, videoFaceConsent: false, workerId: null,
+          leaseHash: null, leaseExpiresAt: null, frameDigests: Prisma.DbNull, errorCode: 'AUTOMATION_DISABLED' },
+      })
+    }
 
     if (stopped.length) {
       // Delete permission for unscheduled backlog of the revoked tasks. Keep
@@ -78,8 +94,8 @@ export function replacePolicy(userId: string, policy: Policy) {
         data: started.map(grant => ({ userId, ...grant, effectiveAfter: ts })),
       })
     }
-    await tx.aiAutomationPolicy.update({ where: { userId }, data: policy })
-    return policy
+    await tx.aiAutomationPolicy.update({ where: { userId }, data: { ...policy, videoFaceEffectiveAfter } })
+    return { ...policy, videoFaceEnabled: videoFaceEnabled() }
   })
 }
 
@@ -95,7 +111,9 @@ export function listAutomationOwners(after?: string) {
 
 export function reconcileUploads(userId: string) {
   return write(async tx => {
-    if (!await activeAdmin(tx, userId) || !(await lockPolicy(tx, userId))?.consent) return { queued: 0, more: false }
+    if (!await activeAdmin(tx, userId)) return { queued: 0, more: false }
+    const policy = await lockPolicy(tx, userId)
+    if (!policy?.consent) return { queued: 0, more: false }
     const start = await tx.aiAutomationGrant.findFirst({
       where: { userId }, orderBy: { effectiveAfter: 'asc' }, select: { effectiveAfter: true },
     })
@@ -122,9 +140,13 @@ export function reconcileUploads(userId: string) {
     const taxonomyVersion = (await loadCurrentTaxonomy(tx)).version
     const jobs: Prisma.AiJobCreateManyInput[] = []
     for (const file of files) {
-      if (!file.mimeType.toLowerCase().startsWith('image/')) continue
+      const video = isVideo(file.mimeType)
+      if (video && !(policy.faceConsent && policy.videoFaceConsent && policy.videoFaceEffectiveAfter &&
+        file.uploadedAt > policy.videoFaceEffectiveAfter)) continue
       for (const { task, modelId, modelRevision, ...window } of grants) {
+        if (!mediaAllowsTask(file.mimeType, task)) continue
         if (grantApplies(window, file.uploadedAt)) jobs.push({
+          videoFaceConsent: video,
           userId, fileId: file.id, ...queueProfile({ task, modelId, modelRevision }), automatic: true, taxonomyVersion,
         })
       }

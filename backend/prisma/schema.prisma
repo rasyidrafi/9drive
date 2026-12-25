@@ -519,6 +519,8 @@ model AiAutomationPolicy {
   userId      String               @id @map("user_id") @db.Char(36)
   consent     Boolean              @default(false)
   faceConsent Boolean              @default(false) @map("face_consent")
+  videoFaceConsent Boolean         @default(false) @map("video_face_consent")
+  videoFaceEffectiveAfter DateTime? @map("video_face_effective_after")
   tasks       Json
   user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   grants      AiAutomationGrant[]
@@ -556,6 +558,8 @@ model AiJob {
   status         String    @default("queued") @db.VarChar(16)
   automatic      Boolean   @default(false)
   automaticRevoked Boolean @default(false) @map("automatic_revoked")
+  videoFaceConsent Boolean @default(false) @map("video_face_consent")
+  frameDigests Json? @map("frame_digests")
   priority       Int       @default(10)
   attempt        Int       @default(0)
   availableAt    DateTime  @default(now()) @map("available_at")

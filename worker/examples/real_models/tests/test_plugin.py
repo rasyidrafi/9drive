@@ -24,7 +24,7 @@ for p in (str(WORKER), str(HERE)):
 os.environ.setdefault("NINE_DRIVE_REAL_MODELS_DIR", "/tmp/9drive-real-models/models")
 
 from nine_drive_worker import Job, PluginError  # noqa: E402
-from nine_drive_worker.runner import validate_result  # noqa: E402
+from nine_drive_worker.runner import _infer_frames, validate_result  # noqa: E402
 import real_models  # noqa: E402
 
 MODELS = Path(os.environ["NINE_DRIVE_REAL_MODELS_DIR"])
@@ -102,6 +102,14 @@ class DetectionTests(unittest.TestCase):
 @unittest.skipUnless(_have("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"),
                      "YuNet/SFace weights not downloaded")
 class FaceTests(unittest.TestCase):
+    def test_late_face_and_repeated_observation(self):
+        face = _preview('face-preview-384.webp')
+        frames = [_preview('cat-preview-384.webp'), face, face]
+        result = _infer_frames(frames, _job(real_models.FACE_KEY), real_models.process)
+        self.assertEqual(len(result['faces']), 1)
+        self.assertEqual(result['faces'][0]['frameIndex'], 1)
+        self.assertEqual(len(result['faces'][0]['vector']), 128)
+
     def test_one_face_with_128d_vector(self):
         result = real_models.process(_preview("face-preview-384.webp"), _job(real_models.FACE_KEY))
         validate_result(result, "face.analysis")

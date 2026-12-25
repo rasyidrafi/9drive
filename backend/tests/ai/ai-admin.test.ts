@@ -63,7 +63,7 @@ function addJob(over: Row = {}): Row {
 }
 
 function select(row: Row, fields: Row) {
-  return Object.fromEntries(Object.keys(fields).map((key) => [key, row[key]]))
+  return Object.fromEntries(Object.keys(fields).map((key) => [key, key === 'file' ? files.get(row.fileId) : row[key]]))
 }
 
 function matches(row: Row, where: Row): boolean {
@@ -124,11 +124,11 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         for (const row of rows) workerLocks.add(row.id)
         return rows
       }
-      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND mime_type LIKE 'image\/%'/)
+      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND \(mime_type LIKE 'image\/%' OR mime_type LIKE 'video\/%'\)/)
       assert.match(sql, /ORDER BY id ASC LIMIT \? FOR SHARE$/)
       const [userId, ...rest] = values
       const limit = Number(rest.pop())
-      let eligible = find(files, { userId, status: 'active' }).filter((file) => file.mimeType.startsWith('image/'))
+      let eligible = find(files, { userId, status: 'active' }).filter((file) => /^(image|video)\//.test(file.mimeType))
       if (sql.includes('id >')) eligible = eligible.filter((file) => file.id > rest[0])
       if (sql.includes('AND id IN') || sql.includes('AND id =')) eligible = eligible.filter((file) => rest.includes(file.id))
       const rows = eligible.sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit)
@@ -289,6 +289,37 @@ test('job and file task views report the live owner/version-scoped compression d
   assert.equal((await call('GET', `/jobs/${pending.id}`)).body.job.delay, null)
 })
 
+test('video jobs require face grants and fresh consent for enqueue, backfill, retry and reprocess', async t => {
+  const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  t.after(() => {
+    if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
+  })
+  delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  const video = addFile({ mimeType: 'video/mp4' })
+  const face = { ...grant, task: 'face.analysis' }
+  const worker = addWorker({ grants: [face, grant] })
+  const target = { workerId: worker.id, grant: face, faceConsent: true }
+  const consent = { faceConsent: true, videoFaceConsent: true }
+  const input = { ...target, fileIds: [video.id] }
+  assert.equal((await call('POST', '/jobs', { ...input, ...consent })).status, 400)
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [video.id] })).status, 400)
+  assert.equal((await call('POST', '/jobs', input)).status, 400)
+  assert.equal((await call('POST', '/backfill', target)).body.skipped, 1)
+  assert.equal((await call('POST', '/backfill', { ...target, ...consent })).body.queued, 1)
+  const [job] = jobs.values()
+  assert.equal(job.videoFaceConsent, true)
+  assert.equal((await call('GET', '/jobs')).body.jobs[0].isVideo, true)
+  for (const operation of ['retry', 'reprocess']) {
+    job.status = 'failed'
+    const path = `/jobs/${job.id}/${operation}`
+    const body = operation === 'retry' ? { faceConsent: true } : { faceConsent: true, consent: true }
+    assert.equal((await call('POST', path, body)).status, 400)
+    assert.equal((await call('POST', path, { ...body, ...consent })).status, 200)
+  }
+})
+
 test('enqueue scopes workers and active images, deduplicates concurrent batches by task queue key', async () => {
   const worker = addWorker()
   const sameProfile = addWorker()
@@ -305,8 +336,8 @@ test('enqueue scopes workers and active images, deduplicates concurrent batches 
   const results = await Promise.all([send(worker.id), send(sameProfile.id)])
   assert.ok(results.every((result) => result.status === 202))
   assert.deepEqual(results.map((result) => result.body.queued).sort(), [0, 1])
-  assert.deepEqual((await send(caseVariant.id)).body, { queued: 0 }, 'agnostic classification queues on "" regardless of model casing')
-  assert.deepEqual((await send(revisionVariant.id)).body, { queued: 0 })
+  assert.deepEqual((await send(caseVariant.id)).body, { queued: 0, skipped: 1 }, 'agnostic classification queues on "" regardless of model casing')
+  assert.deepEqual((await send(revisionVariant.id)).body, { queued: 0, skipped: 1 })
   assert.equal(jobs.size, 1)
   assert.deepEqual([...jobs.values()].map(job => [job.modelId, job.modelRevision]), [['', '']])
   for (const job of jobs.values()) {
@@ -358,7 +389,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
     assert.equal((await call('POST', `/jobs/${job.id}/retry`)).status, 404)
   }
   const detail = await call('GET', `/jobs/${failed.id}`)
-  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   const retried = await Promise.all([call('POST', `/jobs/${failed.id}/retry`), call('POST', `/jobs/${failed.id}/retry`)])
   assert.deepEqual(retried.map((response) => response.status).sort(), [200, 409])
   assert.deepEqual(retried.find((response) => response.status === 200)!.body, { queued: 1 })
@@ -449,7 +480,7 @@ test('per-image status includes six tasks and recent profiles without exposing a
     assert.deepEqual(states[task], { task, status: 'not_started', jobs: [] })
   }
   for (const row of response.body.tasks.flatMap(({ jobs }: Row) => jobs)) {
-    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   }
   const empty = await call('GET', `/files/${addFile().id}/tasks`)
   assert.equal(empty.status, 200)
@@ -644,10 +675,10 @@ test('file results are private read-only summaries without biometric or embeddin
   const path = `/files/${fileId}/results`
   const outputs = {
     'image.classification': { taxonomyVersion: 1, labels: [{ label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.81 }] }] },
-    'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
-    'image.object_detection': { objects: [{ label: 'cat', score: 0.4, box: [0, 0, 1, 1] }] },
+    'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ frameIndex: 0, text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
+    'image.object_detection': { objects: [{ frameIndex: 0, label: 'cat', score: 0.4, box: [0, 0, 1, 1] }] },
     'image.embedding': { vector: [0.125, 0.875] },
-    'face.analysis': { faces: [{ box: [0, 0, 1, 1], score: 0.7, vector: [0.125, 0.875] }] },
+    'face.analysis': { faces: [{ frameIndex: 0, box: [0, 0, 1, 1], score: 0.7, vector: [0.125, 0.875] }] },
   }
   for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, status: 'completed' })
   addJob({ task: 'image.ocr', fileId, status: 'failed', result: { text: 'secret' } })
@@ -659,7 +690,7 @@ test('file results are private read-only summaries without biometric or embeddin
   assert.doesNotMatch(JSON.stringify(response.body), /vector|secret|0\.875/)
   for (const row of response.body.tasks) {
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
-    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1, faces: [{ box: [0, 0, 1, 1], score: 0.7 }] },
+    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1, faces: [{ frameIndex: 0, box: [0, 0, 1, 1], score: 0.7 }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
     assert.deepEqual(output, expected[row.task])
   }

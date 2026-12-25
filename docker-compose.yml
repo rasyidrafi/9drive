@@ -26,6 +26,7 @@ services:
         condition: service_healthy
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
       APP_PORT: 4000

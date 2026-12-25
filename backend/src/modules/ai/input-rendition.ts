@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto'
+
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+export const MAX_INPUT_FRAMES = 4
+
+export function frameDigest(frame: Buffer): string {
+  return createHash('sha256').update(frame).digest('hex')
+}
 
 // The leased task alone selects the rendition. Workers cannot request a size
 // or choose a different rendition by changing the input URL or headers.

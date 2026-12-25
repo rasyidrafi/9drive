@@ -18,7 +18,8 @@ const createWorkerSchema = z.strictObject({
   faceConsent: z.literal(true).optional(),
 }).refine(input => input.grants.some(grant => grant.task === 'face.analysis') === Boolean(input.faceConsent))
 const statusSchema = z.strictObject({ status: z.enum(['active', 'paused', 'revoked']) })
-const target = z.strictObject({ workerId: idSchema, grant: grantSchema, faceConsent: z.literal(true).optional() })
+const target = z.strictObject({ workerId: idSchema, grant: grantSchema, faceConsent: z.literal(true).optional(), videoFaceConsent: z.literal(true).optional() })
+  .refine(input => !input.videoFaceConsent || input.faceConsent)
   .refine(input => (input.grant.task === 'face.analysis') === Boolean(input.faceConsent))
 const taskTarget = z.strictObject({ grant: z.strictObject({ task: z.enum(modelAgnosticTasks) }) })
 const enqueueSchema = z.union([
@@ -29,7 +30,7 @@ const backfillSchema = z.union([
   target.safeExtend({ cursor: idSchema.optional() }),
   taskTarget.safeExtend({ cursor: idSchema.optional() }),
 ])
-const retrySchema = z.strictObject({ faceConsent: z.literal(true).optional() })
+const retrySchema = z.strictObject({ faceConsent: z.literal(true).optional(), videoFaceConsent: z.literal(true).optional() })
 const reprocessSchema = retrySchema.extend({ consent: z.literal(true) })
 const jobsQuerySchema = z.strictObject({ workerId: idSchema.optional() })
 
@@ -90,8 +91,8 @@ aiAdminRouter.get('/files/:fileId/tasks', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/jobs/:id/retry', async (req: AuthRequest, res) => {
-  const { faceConsent } = parse(retrySchema, req.body ?? {})
-  res.json(await retryJob(req.user!.id, parse(idSchema, req.params.id), faceConsent))
+  const { faceConsent, videoFaceConsent } = parse(retrySchema, req.body ?? {})
+  res.json(await retryJob(req.user!.id, parse(idSchema, req.params.id), faceConsent, videoFaceConsent))
 })
 
 aiAdminRouter.post('/jobs/:id/cancel', async (req: AuthRequest, res) => {
@@ -99,8 +100,8 @@ aiAdminRouter.post('/jobs/:id/cancel', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/jobs/:id/reprocess', async (req: AuthRequest, res) => {
-  const { faceConsent } = parse(reprocessSchema, req.body)
-  res.json(await reprocessJob(req.user!.id, parse(idSchema, req.params.id), faceConsent))
+  const { faceConsent, videoFaceConsent } = parse(reprocessSchema, req.body)
+  res.json(await reprocessJob(req.user!.id, parse(idSchema, req.params.id), faceConsent, videoFaceConsent))
 })
 
 aiAdminRouter.delete('/jobs/:id/result', async (req: AuthRequest, res) => {

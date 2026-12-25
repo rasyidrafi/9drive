@@ -115,23 +115,28 @@ export function peopleRouter(config: PeopleConfig) {
         // scanning an owner's entire book twice per visible thumbnail.
         const jobId = [id.slice(0,8), id.slice(8,12), id.slice(12,16), id.slice(16,20), id.slice(20,32)].join('-')
         const job = await tx.aiJob.findFirst({ where: { id: jobId, userId, task: 'face.analysis', status: 'completed',
-          file: { userId, status: 'active', deletedAt: null, mimeType: { startsWith: 'image/' } } },
-          select: { result: true, updatedAt: true, fileId: true, modelId: true, modelRevision: true, peopleSource: true } })
-        const source = job?.peopleSource
+          file: { userId, status: 'active', deletedAt: null } },
+          select: { result: true, updatedAt: true, fileId: true, modelId: true, modelRevision: true, peopleSource: true,
+            frameDigests: true, videoFaceConsent: true, file: { select: { mimeType: true } } } })
+        if (!job || !mediaAllowsTask(job.file.mimeType, 'face.analysis') || (isVideo(job.file.mimeType) && !job.videoFaceConsent)) throw missing()
+        const source = job.peopleSource
         if (!source || source.userId !== userId || source.version.getTime() !== job.updatedAt.getTime()
           || !config.spaces.some(s => s.collection === source.space && s.modelId === job.modelId && s.modelRevision === job.modelRevision)) throw missing()
         const face = (source.faces as Face[]).find(f => f.id === id && f.fileId === job.fileId && f.jobId === jobId)
         if (!face) throw missing()
-        const result = job?.result as {faces?: {box?:number[]}[]} | null
-        const box = result?.faces?.[face.slot]?.box
-        if (!box) throw missing()
-        return { fileId: face.fileId, box }
+        const result = job.result as {faces: {box:number[]; frameIndex:number}[]} | null
+        const detection = result?.faces[face.slot]
+        if (!detection || !Array.isArray(job.frameDigests)) throw missing()
+        const digest = job.frameDigests[detection.frameIndex]
+        if (typeof digest !== 'string') throw missing()
+        return { fileId: face.fileId, box: detection.box, digest, version: job.updatedAt.getTime() }
       })
     }
     const source = await authorize()
-    const image = await faceThumbnail(userId, source.fileId, source.box)
-    await authorize()
+    const image = await faceThumbnail(userId, source.fileId, source.box, source.digest)
+    if ((await authorize()).version !== source.version) throw missing()
     res.type('image/webp').send(image)
   })
   return router
 }
+import { isVideo, mediaAllowsTask } from '../media-task-policy.js'

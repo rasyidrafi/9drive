@@ -2,7 +2,9 @@ import type { ConnectedAccount, File } from '@prisma/client'
 import sharp from 'sharp'
 import { prisma } from '../../../config/prisma.js'
 import { HttpError } from '../../../utils/http-error.js'
-import { createStillPreview } from '../still-preview.js'
+import { createVisualFrames } from '../still-preview.js'
+import { frameDigest } from '../input-rendition.js'
+import { mediaAllowsTask } from '../media-task-policy.js'
 import { MAX_INPUT_PIXELS } from '../../media-frames/still.js'
 
 type OwnedFile = File & { connectedAccount: ConnectedAccount }
@@ -13,7 +15,7 @@ type OwnedFile = File & { connectedAccount: ConnectedAccount }
  * `box` is a normalized `[left, top, right, bottom]` detection in the
  * oriented still coordinates a face analysis was run against (the bounded
  * 1536px preview rendition). The crop is rendered from that same rendition
- * (`createStillPreview`), so box coordinates, orientation and downscaling
+ * (`createVisualFrames`), so box coordinates, orientation and downscaling
  * stay in one basis instead of re-decoding the original under a second
  * orientation. Rendering is in memory only: the still preview is bounded,
  * carries no disk cache and performs no capture-date enrichment, and the
@@ -137,13 +139,18 @@ function cropRect(
   return { left: cropLeft, top: cropTop, width: cropRight - cropLeft, height: cropBottom - cropTop }
 }
 
-export async function faceThumbnail(userId: string, fileId: string, box: readonly number[]): Promise<Buffer> {
+export async function faceThumbnail(userId: string, fileId: string, box: readonly number[], digest: string): Promise<Buffer> {
   // Validate the (untrusted, possibly stale) box before any database or
   // provider access.
   const [left, top, right, bottom] = parseBox(box)
   const file = await loadOwnedActiveFile(userId, fileId)
 
-  const preview = await createStillPreview(file, PREVIEW_EDGE, AbortSignal.timeout(15_000))
+  if (!mediaAllowsTask(file.mimeType, 'face.analysis')) throw notFound()
+  const frames = await createVisualFrames(file, 'face.analysis', PREVIEW_EDGE, AbortSignal.timeout(15_000))
+  // Selection can vary after a partial decode. Never apply a saved box to
+  // another moment, even if it occupies the same position in the sequence.
+  const preview = frames.find(frame => frameDigest(frame) === digest)
+  if (!preview) throw notFound()
 
   let thumbnail: Buffer
   try {

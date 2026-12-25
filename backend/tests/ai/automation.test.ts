@@ -35,7 +35,7 @@ function addFile(id: string, timestamp: number | null, fields: Partial<FileRow> 
 
 function configured({ consent = true, faceConsent = false, revision = 'V1' } = {}): Policy {
   return {
-    consent, faceConsent, tasks: defaultPolicy().tasks.map(row =>
+    consent, faceConsent, videoFaceConsent: false, tasks: defaultPolicy().tasks.map(row =>
       row.task === 'image.classification' || row.task === 'face.analysis'
         ? { ...row, enabled: true, modelId: 'local/Vision', modelRevision: revision } : row),
   }
@@ -120,6 +120,11 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         createMany: async () => ({ count: 0 }),
       },
       aiJob: {
+        updateMany: async ({ where, data }: Row) => {
+          assert.deepEqual(where, { userId: owner, automatic: true, videoFaceConsent: true, status: { in: ['queued', 'leased'] } })
+          for (const job of jobs) if (job.userId === owner && job.automatic && job.videoFaceConsent && where.status.in.includes(job.status))
+            Object.assign(job, data)
+        },
         createMany: async ({ data, skipDuplicates }: Row) => {
           assert.equal(skipDuplicates, true)
           let count = 0
@@ -175,12 +180,37 @@ function request(userId?: string, body?: unknown) {
   })
 }
 
+test('video opt-in starts at consent, admits only faces and revokes queued and leased work', async t => {
+  const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  t.after(() => {
+    if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
+  })
+  const images = configured({ faceConsent: true })
+  const videos = { ...images, videoFaceConsent: true }
+  delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  await assert.rejects(replacePolicy(owner, videos), /disabled/)
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  await replacePolicy(owner, images)
+  addFile('before', 1500, { mimeType: 'video/mp4' })
+  clock = 2000
+  await replacePolicy(owner, videos)
+  assert.equal((await readPolicy(owner)).videoFaceEnabled, true)
+  addFile('a', 2500, { mimeType: 'video/mp4' })
+  addFile('b', 2600, { mimeType: 'video/webm' })
+  assert.equal((await reconcileUploads(owner)).queued, 2)
+  assert.deepEqual(jobs.map(job => [job.fileId, job.task, job.videoFaceConsent]), [['a', 'face.analysis', true], ['b', 'face.analysis', true]])
+  Object.assign(jobs[1], { status: 'leased', leaseHash: 'secret' })
+  await replacePolicy(owner, images)
+  assert.ok(jobs.every(job => job.status === 'cancelled' && job.automaticRevoked && !job.videoFaceConsent && !job.leaseHash))
+})
+
 test('policy is admin-only, defaults off, and saves six independent owner settings', async () => {
   assert.equal((await request()).status, 401)
   assert.equal((await request('member', configured())).status, 403)
   const start = await request(owner)
   assert.equal(start.headers.get('cache-control'), 'private, no-store')
-  assert.deepEqual(await start.json(), defaultPolicy())
+  assert.deepEqual(await start.json(), { ...defaultPolicy(), videoFaceEnabled: false })
   const policy = configured({ consent: false, faceConsent: true })
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.slice(1) })).status, 400)
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.map((_, i) => policy.tasks[i === 1 ? 0 : i]) })).status, 400)
@@ -191,8 +221,9 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
   // Agnostic rows normalize a legacy concrete pair to '' on save; the exact
   // face row keeps its pair. Reparse so the expectation matches the stored shape.
   const normalized = policySchema.parse(policy)
-  assert.deepEqual(await saved.json(), normalized)
-  assert.deepEqual(await (await request(other)).json(), defaultPolicy())
+  assert.deepEqual(await saved.json(), { ...normalized, videoFaceEnabled: false })
+  assert.equal(policySchema.safeParse({ ...policy, videoFaceConsent: true }).success, false)
+  assert.deepEqual(await (await request(other)).json(), { ...defaultPolicy(), videoFaceEnabled: false })
   assert.equal(windows.length, 0, 'preferences and face consent alone do not grant automation')
 })
 
@@ -266,7 +297,7 @@ test('checkpoint failures recover atomically and migrated "" identities are not 
 
 test('all six tasks queue independently; global revocation stops only pending automatic work', async () => {
   const policy = {
-    consent: true, faceConsent: true,
+    consent: true, faceConsent: true, videoFaceConsent: false,
     tasks: defaultPolicy().tasks.map((row, index) => ({ ...row, enabled: true, modelId: `model/${index}`, modelRevision: 'v1' })),
   }
   await replacePolicy(owner, policy)

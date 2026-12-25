@@ -66,7 +66,7 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
     else process.env.VIDEO_READER_TEST_SECRET = previousSecret
   })
   await fixture(t, () => `
-    check(process.argv.length === 3 && process.argv[2] === '64')
+    check(process.argv.length === 4 && process.argv[2] === '64' && process.argv[3] === '384')
     check(process.env.VIDEO_READER_TEST_SECRET === undefined)
     await out('R '); await pause(5); await out('2 5\\n')
     check((await input(5)).equals(Buffer.from([2, 3, 4, 5, 6])))

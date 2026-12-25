@@ -48,7 +48,7 @@ async function render(panel, jobs = [], options = {}) {
     { provider: 'cloudflare', modelId: 'two', modelName: 'Cloud two', fields: ['accountId'] },
     { provider: 'custom', modelId: 'custom', modelName: 'Custom endpoint', fields: ['baseUrl', 'modelId', 'modelName'] },
   ] }
-  policy = { consent: true, faceConsent: false, tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
+  policy = { consent: true, faceConsent: false, videoFaceEnabled: false, videoFaceConsent: false, tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
     modelId: i === 1 ? worker.modelId : '', modelRevision: i === 1 ? 'v1' : '' })) }
   options.preparePolicy?.(policy)
   globalThis.fetch = async (input, request = {}) => {
@@ -63,10 +63,11 @@ async function render(panel, jobs = [], options = {}) {
     if (url.pathname.endsWith('/system/ai/builtins')) return Response.json(builtins)
     if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? [] : (options.workers || []) })
     if (url.pathname.endsWith('/system/ai/policy')) {
-      if (request.method === 'PUT') policy = body
+      if (request.method === 'PUT') policy = { ...body, videoFaceEnabled: policy.videoFaceEnabled }
       return Response.json(policy)
     }
-    if (url.pathname.endsWith('/system/ai/jobs')) return Response.json({ jobs, counts: {} })
+    if (path === '/gallery?kind=video&limit=20') return Response.json({ files: [{ id: 'v1', name: 'clip.mp4', galleryAt: '2026-01-01T00:00:00Z' }] })
+    if (url.pathname.endsWith('/system/ai/jobs')) return Response.json(request.method === 'POST' ? { queued: 1 } : { jobs, counts: {} })
     if (options.disableIndex && (url.pathname.endsWith('/system/ai/vector/status') || url.pathname.endsWith('/system/ai/people/status'))) return new Response('{}', { status: 404 })
     if (url.pathname.endsWith('/system/ai/vector/status')) return Response.json({ healthy: true, indexed: 10, pending: 1, failed: 0, points: 10, lastSyncAt: null, policy: { image: false, face: false } })
     if (url.pathname.endsWith('/system/ai/people/status')) return Response.json({ enabled: false, indexing: true, revision: 1, pending: 0, failed: 0, processed: 4, review: 0, lastSyncAt: null, calibrated: true, healthy: true, canUndo: false })
@@ -111,6 +112,21 @@ test('AI built-ins keep classification and initially collapsed cloud controls to
   const switchInput = section.querySelector('input[aria-label="Image classification"]')
   await act(async () => switchInput.click())
   assert.ok(calls.some(call => call.path === '/system/ai/builtins' && call.method === 'PATCH' && call.body.task === 'image.classification' && call.body.enabled === false))
+})
+
+test('video retries require deployment, a face task and explicit biometric authorization', async () => {
+  const job = { id: 'video-job', isVideo: true, fileId: 'video', task: 'face.analysis', status: 'failed', attempt: 1,
+    modelId: 'model/5', modelRevision: 'v1', updatedAt: '2026-01-01T00:00:00Z' }
+  await render('jobs-ai', [job, { ...job, id: 'invalid', task: 'image.caption' }], { preparePolicy: value => { value.videoFaceEnabled = true } })
+  assert.equal([...container.querySelectorAll('button')].filter(node => node.textContent === 'Retry job').length, 1)
+  await act(async () => button('Retry job').click())
+  const dialog = container.querySelector('dialog')
+  assert.match(dialog.textContent, /sampled video frames/)
+  const retry = [...dialog.querySelectorAll('button')].find(node => node.textContent === 'Retry job')
+  assert.equal(retry.disabled, true)
+  await act(async () => dialog.querySelector('input').click())
+  await act(async () => retry.click())
+  assert.deepEqual(calls.find(call => call.path.endsWith('/video-job/retry')).body, { faceConsent: true, videoFaceConsent: true })
 })
 
 test('AI job diagnostics and face reprocessing preserve both explicit consents', async () => {
@@ -174,6 +190,8 @@ test('exact-model accordions are exclusive; off-task preset inspection never ena
   await act(async () => button('Save automatic processing').click())
   const save = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT')
   assert.equal(save.body.faceConsent, true)
+  assert.equal(save.body.videoFaceConsent, false)
+  assert.equal('videoFaceEnabled' in save.body, false)
   assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, modelId: 'model/5', modelRevision: 'v1' })
   assert.ok(button('Try one image'))
 })
@@ -362,16 +380,34 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
   globalThis.fetch = originalFetch
 })
 
-test('face library runs still require both consents and reveal failures after collapsing', async () => {
+for (const video of [false, true]) test(`face library runs require scoped consent (videos: ${video}) and reveal failures after collapsing`, async () => {
   let finish
   const worker = { id: 'worker-5', name: 'Face worker', status: 'active', lastSeenAt: new Date().toISOString(),
     grants: [{ task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }] }
   await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
-    preparePolicy: value => Object.assign(value.tasks.find(row => row.task === 'face.analysis'), { modelId: 'model/5', modelRevision: 'v1' }) })
+    preparePolicy: value => {
+      value.videoFaceEnabled = video
+      Object.assign(value.tasks.find(row => row.task === 'face.analysis'), { modelId: 'model/5', modelRevision: 'v1' })
+    } })
   const disclosure = button('Run tasks'), panel = container.querySelector('#ml-backfill-content')
   await act(async () => disclosure.click())
   const select = panel.querySelector('select')
   await choose(select, 'face.analysis')
+  assert.equal(Boolean(button('Try one video')), video)
+  assert.match(panel.textContent, /Animated GIF and WebP/)
+  if (video) {
+    await act(async () => button('Try one video').click())
+    const dialog = container.querySelector('dialog')
+    await choose(dialog.querySelector('select'), 'v1')
+    assert.equal(button('Queue one preview').disabled, true)
+    await act(async () => dialog.querySelector('input').click())
+    await act(async () => button('Queue one preview').click())
+    assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs' && call.method === 'POST').body, {
+      workerId: worker.id, grant: worker.grants[0], fileIds: ['v1'], faceConsent: true, videoFaceConsent: true,
+    })
+    await act(async () => button('Done').click())
+    await act(async () => [...panel.querySelectorAll('label')].find(label => label.textContent.includes('all eligible videos')).querySelector('input').click())
+  }
   const general = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')
   const face = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('I consent to biometric processing for the entire library')).querySelector('input')
   const queue = button('Queue my library')
@@ -382,7 +418,7 @@ test('face library runs still require both consents and reveal failures after co
   assert.equal(queue.disabled, false)
   await act(async () => queue.click())
   const sent = calls.find(call => call.path === '/system/ai/backfill')
-  assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }, faceConsent: true })
+  assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }, faceConsent: true, ...(video && { videoFaceConsent: true }) })
   await act(async () => disclosure.click())
   assert.equal(panel.hidden, true)
   await act(async () => { finish(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
@@ -406,7 +442,8 @@ test('OCR and faces share one overlay and classification displays raw match scor
     'image.ocr': { text: 'Hello', lines: [{ text: 'Hello', box, score: 0.9 }] },
     'face.analysis': { faceCount: 1, faces: [{ box, score: 0.8 }] },
   }
-  globalThis.fetch = async () => Response.json({ tasks: Object.entries(outputs).map(([task, output]) => ({
+  let multiFrame = false
+  globalThis.fetch = async () => Response.json({ multiFrame, tasks: Object.entries(outputs).map(([task, output]) => ({
     task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }],
   })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
@@ -422,6 +459,10 @@ test('OCR and faces share one overlay and classification displays raw match scor
   assert.equal(container.querySelectorAll('[aria-pressed=true]').length, 1)
   await act(async () => face.click())
   assert.deepEqual(boxes, [])
+  multiFrame = true
+  await act(async () => container.querySelector('[aria-label="Refresh results"]').click())
+  assert.match(container.textContent, /Results combine sampled frames/)
+  assert.equal(container.querySelectorAll('button[aria-pressed]').length, 0)
 })
 
 const person = { label: 'Person', box: [0.1, 0.1, 0.9, 0.9], score: 0.78 }

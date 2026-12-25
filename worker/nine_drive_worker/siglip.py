@@ -600,7 +600,7 @@ def _prompt_embeddings(runtime: _Runtime, prompts):
         return np.stack([runtime.prompt_cache[prompt] for prompt in prompts], axis=0)
 
 
-def _classify(runtime: _Runtime, image_vector, doc: dict) -> dict:
+def _scores(runtime: _Runtime, image_vector, doc: dict):
     try:
         import numpy as np
     except ImportError:
@@ -628,7 +628,7 @@ def _classify(runtime: _Runtime, image_vector, doc: dict) -> dict:
         [_clamp_score(probs[position]) for position in positions]
         for positions in child_positions
     ]
-    return _compose_classification(doc, root_scores, child_scores)
+    return root_scores, child_scores
 
 
 def process(preview: bytes, job: Job) -> dict:
@@ -649,14 +649,40 @@ def run(job: Job, image_bytes: bytes) -> dict:
         runtime = _get_runtime(need_text=False)
         vector = _image_vector(runtime, pixels)
         return {"vector": [0.0 if value == 0.0 else float(value) for value in vector]}
-    doc = _taxonomy_for_job(job)
+    return classify_frames([image_bytes], job)
+
+
+def _frame_scores(image_bytes, doc):
     pixels = _decode_preprocess(image_bytes)
     # A spatially constant image contains no identifiable subject. Avoid
     # selecting spurious subjects from the model's flat-colour priors.
     if (pixels == pixels[:, :, :1, :1]).all():
         for root in doc["roots"]:
             if root.get("terminal"):
-                return {"taxonomyVersion": doc["version"], "labels": [{"label": root["label"], "score": 0.0}]}
+                return [0.0] * len(doc['roots']), [[0.0] * len(r.get('children', [])) for r in doc['roots']]
     runtime = _get_runtime(need_text=True)
     vector = _image_vector(runtime, pixels)
-    return _classify(runtime, vector, doc)
+    return _scores(runtime, vector, doc)
+
+
+def classify_frames(frames, job):
+    if (job.task, job.model_id, job.model_revision) not in HANDLED or job.task != 'image.classification':
+        raise PluginError('UNSUPPORTED')
+    doc = _taxonomy_for_job(job)
+    scores = [_frame_scores(frame, doc) for frame in frames]
+    if len(scores) == 1:
+        return _compose_classification(doc, *scores[0])
+
+    def pool(values):
+        top = sorted(values, reverse=True)[:2]
+        support = sum(value >= MIN_MATCH for value in values) / len(values)
+        # Match scores can be as small as .001. Keep support multiplicative:
+        # adding .2 would promote weak labels above much stronger matches.
+        return (sum(top) / 2) * (0.8 + 0.2 * support)
+
+    roots, children = zip(*scores)
+    return _compose_classification(doc, [pool(column) for column in zip(*roots)],
+                                   [[pool(column) for column in zip(*group)] for group in zip(*children)])
+
+
+process.classify_frames = classify_frames

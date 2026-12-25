@@ -1,3 +1,4 @@
+import base64
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -11,7 +12,9 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from nine_drive_worker import Job, PluginError
+from nine_drive_worker import Job, PluginError, siglip
+from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MAX_FRAMES_JSON
+from nine_drive_worker.runner import _infer_frames
 from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
 from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
@@ -42,6 +45,76 @@ TEST_TAXONOMY = {
 
 def expiry(seconds):
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+class FrameTests(unittest.TestCase):
+    region = {'box': [0, 0, 1, 1], 'score': 0.8}
+
+    def infer(self, task, *results):
+        job = Job(JOB, task, 1, 'test-model', 'V1', 1, 'preview-384', 'image/webp', 1, TEST_TAXONOMY)
+        return _infer_frames([WEBP] * len(results), job, Mock(side_effect=results))
+
+    def test_limits(self):
+        oversized = WEBP + bytes(MAX_IMAGE + 1 - len(WEBP))
+        for mime, body in [('image/webp', oversized), ('application/json', bytes(MAX_FRAMES_JSON + 1)),
+                           ('application/json', json.dumps({'frames': [base64.b64encode(x).decode()
+                                                                       for x in (WEBP, oversized)]}).encode())]:
+            response = Mock()
+            response.headers.get_content_type.return_value = mime
+            response.read.return_value = body
+            with self.assertRaises(InvalidPreview):
+                _read_frames(response)
+
+    def test_pool_and_caption(self):
+        vector = self.infer('image.embedding', {'vector': [2, 0]}, {'vector': [0, 3]})['vector']
+        for value in vector:
+            self.assertAlmostEqual(value, 0.5 ** 0.5)
+        for other in ([0, 0], [-1, 0], [1]):
+            with self.assertRaises(PluginError):
+                self.infer('image.embedding', {'vector': [1, 0]}, {'vector': other})
+        self.assertEqual(self.infer('image.caption', {'caption': 'first'}, AssertionError()), {'caption': 'first'})
+
+    def test_regions(self):
+        for task, field, data in [('face.analysis', 'faces', {'vector': [1, 0]}),
+                                  ('image.object_detection', 'objects', {'label': 'dog'})]:
+            item = {**self.region, **data}
+            self.assertEqual(self.infer(task, {field: [item]})[field], [{**item, 'frameIndex': 0}])
+            result = self.infer(task, {field: [item, item]}, {field: [{**item, 'score': 1}]})
+            self.assertEqual([x['frameIndex'] for x in result[field]], [1, 0])
+            with self.assertRaises(PluginError):
+                self.infer(task, {field: [{**item, 'frameIndex': 3}]})
+
+    def test_ocr(self):
+        def ocr(text):
+            return {'text': text, 'lines': [{**self.region, 'text': text}]}
+        result = self.infer('image.ocr', ocr('score 10'), ocr('score  10'), ocr('score 11'))
+        self.assertEqual(result['text'], 'score 10\nscore 11')
+        self.assertEqual([x['frameIndex'] for x in result['lines']], [0, 2])
+        self.assertEqual(self.infer('image.ocr', ocr('a'))['lines'][0]['frameIndex'], 0)
+
+    def test_hierarchy(self):
+        def labels(child, score):
+            return {'taxonomyVersion': 1, 'labels': [{'label': 'animal', 'score': score,
+                    'children': [{'label': child, 'score': score}]}]}
+        result = self.infer('image.classification', labels('cat', 0.5), labels('dog', 1),
+                            {'taxonomyVersion': 1, 'labels': [{'label': 'other', 'score': 1}]})
+        self.assertEqual(len(result['labels']), 1)
+        self.assertEqual(result['labels'][0]['score'], 0.75)
+        self.assertEqual([c['label'] for c in result['labels'][0]['children']], ['dog', 'cat'])
+
+    def test_siglip_before_truncation(self):
+        job = Job(JOB, 'image.classification', 1, siglip.MODEL_ID, siglip.MODEL_REVISION,
+                  1, 'preview-384', 'image/webp', 1, TEST_TAXONOMY)
+        scores = [([0, 0, 0], [[dog, cat, 0], [0, 0], []]) for dog, cat in [(1, .7), (0, .7)]]
+        with patch.object(siglip, '_frame_scores', side_effect=scores):
+            result = _infer_frames([WEBP, WEBP], job, siglip.process)
+        best = result['labels'][0]['children'][0]
+        self.assertEqual(best['label'], 'cat')
+        self.assertAlmostEqual(best['score'], .7)
+        weak = ([0, 0, 0], [[.002, .001, 0], [0, 0], []])
+        with patch.object(siglip, '_frame_scores', return_value=weak):
+            result = _infer_frames([WEBP, WEBP], job, siglip.process)
+        self.assertAlmostEqual(result['labels'][0]['score'], .002)
 
 
 class MockApi(BaseHTTPRequestHandler):
@@ -92,7 +165,8 @@ class MockApi(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer session-1":
                 self.reply(401, {"error": "sensitive upstream diagnostic"})
             else:
-                self.reply(200, WEBP)
+                self.server.accept = self.headers.get('Accept')
+                self.reply(200, getattr(self.server, 'frames', WEBP))
         elif path == f"/jobs/{JOB}/complete":
             self.reply(200, {"status": "completed"})
         elif path in (f"/jobs/{JOB}/release", f"/jobs/{JOB}/fail"):
@@ -157,6 +231,20 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("one-time-token", result.stdout + result.stderr)
         self.assertEqual([call[0] for call in self.server.calls], ["/register"])
         self.assertFalse(self.path.exists())
+
+    def test_frame_transport(self):
+        client = Client(Config(self.url, (Grant('image.classification', 'test-model', 'V1'),)),
+                        Credential(WORKER, 'test-credential'))
+        lease = client.claim(0)
+        encoded = base64.b64encode(WEBP).decode()
+        for count in (2, 3, 4):
+            self.server.frames = {'frames': [encoded] * count}
+            self.assertEqual(client.frames(lease), [WEBP] * count)
+            self.assertEqual(self.server.accept, 'image/webp, application/json')
+        for values in ([], [encoded], [encoded] * 5, [encoded, '!!!'], [encoded, 'AAAA'], [encoded, 1]):
+            self.server.frames = {'frames': values}
+            with self.assertRaises(InvalidPreview):
+                client.frames(lease)
 
     def test_task_preview_rendition_is_passed_to_the_plugin(self):
         self.server.task = "image.ocr"
@@ -345,7 +433,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_lost_lease_discards_plugin_result(self):
         client = Mock()
-        client.preview.return_value = WEBP
+        client.frames.return_value = [WEBP]
         client.renew.side_effect = ApiError(409)
         lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 1),
                       "test-lease", time.monotonic() + 120)
