@@ -46,12 +46,13 @@ const { sessionId } = await request('/uploads/resumable/init', owner, 'POST', {
 }, 201)
 const statusPath = `/uploads/resumable/status/${sessionId}`
 const cancelPath = `/uploads/resumable/${sessionId}`
-assert.deepEqual(await request(statusPath, other), { status: 'failed', offset: '0' })
-await request(cancelPath, other, 'DELETE', null, 204)
+const notFound = { code: 'NOT_FOUND', message: 'Resource not found.' }
+assert.deepEqual(await request(statusPath, other, 'GET', null, 404), notFound)
+assert.deepEqual(await request(cancelPath, other, 'DELETE'), { status: 'canceled' })
 assert.equal(Number((await request(statusPath, owner)).offset), 0)
-await request(cancelPath, owner, 'DELETE', null, 204)
-await request(cancelPath, owner, 'DELETE', null, 204)
-assert.deepEqual(await request(statusPath, owner), { status: 'failed', offset: '0' })
+assert.deepEqual(await request(cancelPath, owner, 'DELETE'), { status: 'canceled' })
+assert.deepEqual(await request(cancelPath, owner, 'DELETE'), { status: 'canceled' })
+assert.deepEqual(await request(statusPath, owner, 'GET', null, 404), notFound)
 console.log('OK: owner-only multipart progress and idempotent cancellation')
 
 const browser = await chromium.launch({
