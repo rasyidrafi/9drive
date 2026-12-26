@@ -476,6 +476,28 @@ test('Index & people displays its unavailable state when both services are disab
   assert.equal(index.children.length, 1)
 })
 
+test('video details show AI results only when the server enables video analysis', async () => {
+  const { useMediaResultsAvailable } = await vite.ssrLoadModule('/src/modules/ai/file-image-task-composition.ts')
+  const oldUser = localStorage.getItem('9drive.user')
+  const originalFetch = globalThis.fetch
+  function Probe() {
+    return useMediaResultsAvailable({ mimeType: 'video/mp4' }) ? 'visible' : 'hidden'
+  }
+  try {
+    localStorage.setItem('9drive.user', JSON.stringify({ role: 'admin' }))
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    for (const enabled of [false, true, undefined]) {
+      globalThis.fetch = async () => enabled === undefined ? new Response(null, { status: 503 }) : Response.json({ videoFaceEnabled: enabled })
+      await act(async () => root.render(createElement(Probe, { key: String(enabled) })))
+      assert.equal(container.textContent, enabled ? 'visible' : 'hidden')
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    if (oldUser === null) localStorage.removeItem('9drive.user')
+    else localStorage.setItem('9drive.user', oldUser)
+  }
+})
+
 test('AI details support eligible video formats only for admins', async () => {
   const { supportsMediaResults } = await vite.ssrLoadModule('/src/modules/ai/file-image-task-state.ts')
   const oldUser = localStorage.getItem('9drive.user')

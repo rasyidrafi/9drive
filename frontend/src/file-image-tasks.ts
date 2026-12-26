@@ -1,4 +1,4 @@
-export function supportsMediaResults(
+export function useMediaResultsAvailable(
   _file: { mimeType?: string | null; kind?: string | null } | null | undefined,
 ): boolean {
   return false

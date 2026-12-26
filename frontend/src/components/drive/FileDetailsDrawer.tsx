@@ -4,7 +4,7 @@ import { CalendarClock, Database, Folder, HardDrive, Mail, Tag } from 'lucide-re
 import { Dialog } from '@/components/ui/dialog'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FileItem } from '@/data/drive-data'
-import { FileImageTasks, supportsMediaResults } from '@file-image-tasks'
+import { FileImageTasks, useMediaResultsAvailable } from '@file-image-tasks'
 
 function DetailRow({ icon: Icon, label, value }: { icon: typeof Tag; label: string; value: string }) {
   return (
@@ -97,7 +97,8 @@ type DetailsProps = { file: DetailsFile; onBoxes?: ImageTaskProps['onBoxes'] }
 
 export function FileDetails({ file, onBoxes }: DetailsProps) {
   const { id } = file
-  if (id === undefined || id === '' || !supportsMediaResults(file)) return <FileInfo key={id} file={file} />
+  const available = useMediaResultsAvailable(file)
+  if (id === undefined || id === '' || !available) return <FileInfo key={id} file={file} />
   return <ImageDetails key={id} file={file} fileId={id} onBoxes={onBoxes} />
 }
 
