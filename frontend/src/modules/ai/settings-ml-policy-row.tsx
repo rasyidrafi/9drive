@@ -4,6 +4,7 @@ import {
   CUSTOM_MODEL_PRESET, faceDisclosure, isModelAgnosticTask, registeredForTask, taskNames,
   type AiPolicy, type AiPolicyTask, type Builtins, type ExactModelTask, type ImageWorker,
 } from './machine-learning'
+import { faceAnalysisPreset } from './machine-learning-workers'
 import { videoNotice } from './settings-ml-notices'
 import type { PolicyEditor } from './settings-ml-policy-state'
 import { resolveTaskDisplay, resolveTaskPreset, resolveTaskStatus } from './settings-ml-policy-state'
@@ -74,7 +75,7 @@ function TaskHeader({ editor, row, draft, anyModel, localModel, status }: {
     </span>
     <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} checked={row.enabled} disabled={!draft.consent} onChange={(event) => {
       editor.commands.clearInspected(row.task)
-      editor.commands.updateTask(row.task, { enabled: event.target.checked })
+      editor.commands.setTaskEnabled(row.task, event.target.checked)
     }} />
   </label>
 }
@@ -180,6 +181,13 @@ function ExactModelDetails({ editor, row, draft, presets, preset, modelName, dis
       </div>
     </div>
     {warn !== undefined && warn !== '' && <p className="storage-notice" role="status"><span>{warn}</span></p>}
+  </div>
+}
+
+function FaceModelDetails({ editor, row, draft }: { editor: PolicyEditor; row: AiPolicyTask; draft: AiPolicy }) {
+  if (!row.enabled) return null
+  return <div className="storage-stack px-3 pb-3 sm:pl-9">
+    <p className="storage-meta">Face model: {faceAnalysisPreset.label} · {faceAnalysisPreset.modelRevision}</p>
     <TaskConsents editor={editor} row={row} draft={draft} />
   </div>
 }
@@ -209,6 +217,7 @@ export function PolicyTaskRow({ editor, row, draft, workers, builtins }: {
   const { status } = resolveTaskStatus({ row, face, draft, anyModel, workers })
   return <li key={row.task} className="min-w-0 border-b border-line">
     <TaskHeader editor={editor} row={row} draft={draft} anyModel={anyModel} localModel={localModel} status={status} />
-    {!anyModel && <ExactModelDetails editor={editor} row={row} draft={draft} presets={presets} preset={preset} modelName={modelName} display={display} />}
+    {face && <FaceModelDetails editor={editor} row={row} draft={draft} />}
+    {!anyModel && !face && <ExactModelDetails editor={editor} row={row} draft={draft} presets={presets} preset={preset} modelName={modelName} display={display} />}
   </li>
 }

@@ -19,10 +19,7 @@ services:
         [
           {"task":"image.embedding","modelId":"fixture","modelRevision":"v1","dimension":3},
           {"task":"image.embedding","modelId":"fixture","modelRevision":"v2","dimension":3},
-          {"task":"face.analysis","modelId":"fixture","modelRevision":"v1","dimension":3},
-          {"task":"face.analysis","modelId":"fixture","modelRevision":"v2","dimension":3},
-          {"task":"image.embedding","modelId":"xenova/clip-vit-base-patch32","modelRevision":"quantized-6b7c52","dimension":512},
-          {"task":"face.analysis","modelId":"opencv-zoo/yunet-sface","modelRevision":"2023mar-2021dec","dimension":128}
+          {"task":"face.analysis","modelId":"nine-drive/yunet-edgeface-s-gamma","modelRevision":"yunet23mar-edgeface-s-gamma-v1","dimension":512}
         ]
 
   browser:

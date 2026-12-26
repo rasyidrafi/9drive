@@ -199,6 +199,7 @@ class FakeQdrant {
       const scored = [...collection.points.values()]
         .filter(point => owner === undefined || point.payload.ownerId === owner)
         .map(point => ({ id: point.id, payload: { ...point.payload }, score: cosine(body.vector, point.vector) }))
+        .filter(point => body.score_threshold === undefined || point.score >= body.score_threshold)
         .sort((a, b) => (b.score - a.score) || String(a.id).localeCompare(String(b.id)))
       if (this.reverseSearch) scored.reverse()
       const page = scored.slice(body.offset ?? 0, (body.offset ?? 0) + (body.limit ?? scored.length))
@@ -208,6 +209,23 @@ class FakeQdrant {
     return jsonResponse(404, { status: { error: 'unknown route' } })
   }
 }
+
+test('exact evidence search applies its score threshold within the owner filter', async (t) => {
+  const fake = new FakeQdrant()
+  fake.seed(COLLECTION, { points: [
+    makePoint(1, [1, 0, 0]),
+    makePoint(2, [0, 1, 0]),
+    makePoint(3, [1, 0, 0], { ownerId: 'another-owner' }),
+  ] })
+  const calls = installFetch(t, (call) => fake.handle(call))
+  const store = createStore(BASE, 'test-api-key')
+  const input = { space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 10, offset: 0 }
+  assert.deepEqual((await store.search({ ...input, scoreThreshold: 0.61 })).map(({ id }) => id), [pointId(1)])
+  assert.equal(calls[0].body.score_threshold, 0.61)
+  assert.deepEqual(calls[0].body.params, { exact: true })
+  await assert.rejects(store.search({ ...input, scoreThreshold: Number.NaN }))
+  assert.equal(calls.length, 1)
+})
 
 test('ensure creates a Cosine collection and keyword indexes for ownerId and jobId', async (t) => {
   const fake = new FakeQdrant()

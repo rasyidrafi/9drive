@@ -27,6 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models"
+YUNET_REV = "f12e12798e8314f7c074a6656816c048dcc95b7a"
 HF_CLIP_REV = "6b7c523703ae26e39be4b03774966f8571c7f523"
 HF_CLIP = f"https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/{HF_CLIP_REV}"
 MOBILENET_PY = (
@@ -43,11 +44,9 @@ MODELS = [
      f"{ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx",
      "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063", 35858002),
     ("face_detection_yunet_2023mar.onnx",
-     f"{ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+     f"https://media.githubusercontent.com/media/opencv/opencv_zoo/{YUNET_REV}/models/"
+     "face_detection_yunet/face_detection_yunet_2023mar.onnx",
      "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", 232589),
-    ("face_recognition_sface_2021dec.onnx",
-     f"{ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx",
-     "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79", 38696353),
     ("text_detection_en_ppocrv3_2023may.onnx",
      f"{ZOO}/text_detection_ppocr/text_detection_en_ppocrv3_2023may.onnx",
      "03f550c6b406fda8bf54bd8327815f6c7e2edd98cea02348c93d879254366587", 2423490),

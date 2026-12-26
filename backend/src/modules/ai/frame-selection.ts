@@ -1,9 +1,10 @@
 import sharp from 'sharp'
 import { rankFrames } from '../media-frames/frame-score.js'
 import type { Frame } from '../media-frames/sample.js'
+import { selectFaceVideoCandidates } from './frame-face-selection.js'
+import { MAX_INPUT_FRAMES } from './input-rendition.js'
 
 const RANKING_EDGE = 384
-const MAX_SELECTED_FRAMES = 4
 const MAX_MEAN_CHANNEL_DIFFERENCE = 2
 
 function pixels(frame: Frame) {
@@ -136,10 +137,9 @@ export async function selectFrames(
   },
 ): Promise<SelectedFrame[]> {
   const candidates = await prepareCandidates(frames, signal)
-  const selected = chooseCandidates(candidates, {
-    video,
-    exact: task === 'image.ocr',
-    limit: singleFrame || task === 'image.caption' ? 1 : MAX_SELECTED_FRAMES,
-  })
+  const limit = singleFrame || task === 'image.caption' ? 1 : MAX_INPUT_FRAMES
+  const selected = video && task === 'face.analysis'
+    ? selectFaceVideoCandidates(candidates, limit)
+    : chooseCandidates(candidates, { video, exact: task === 'image.ocr', limit })
   return await encodeCandidates(selected, signal)
 }

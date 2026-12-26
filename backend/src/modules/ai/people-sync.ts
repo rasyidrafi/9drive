@@ -1,143 +1,105 @@
 import { Prisma, type AiPeopleState } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { findSpace } from './vector/points.js'
-import { loadSources } from './vector-source.js'
+import { access, conflict, inventory, save, writer, type Tx } from './people-repository.js'
+import { autoMerge, proposeMerge } from './people/auto-merge.js'
+import { askAboutNames } from './people/questions.js'
 import type { PeopleConfig } from './people/config.js'
-import { access, digest, inventory, save, writer, type Inventory, type Tx } from './people-repository.js'
-import { activeFace, matchFace } from './people/sync-matching.js'
-import { observe } from './people/sync-observations.js'
-import type { Book, Face } from './people/types.js'
+import { match } from './people/match.js'
+import { pruneHistory, recordOperation } from './people/operations.js'
+import { cleanSources, hasIncompleteIndex, prepare, reconcileAvailability } from './people-source-work.js'
+import { getFace } from './people/match-evidence.js'
+import { batchRetriever } from './people/sync-matching.js'
+import { claim, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
 
-const INGEST_SOURCE_BATCH_SIZE = 32
-const MATCH_FACE_BATCH_SIZE = 8
 const OWNER_PAGE_SIZE = 16
+type Context = { config: PeopleConfig; userId: string }
+type Evidence = Awaited<ReturnType<ReturnType<typeof batchRetriever>>>
+type Decision = Context & { target: Target; evidence: Evidence; revision: number }
 
-type Snapshot = { state: AiPeopleState; data: Inventory }
-
-function getWorkKey(config: PeopleConfig, ordered: string[]) {
-  return digest([ordered, [...config.rules]])
-}
-
-export function work(config: PeopleConfig, { data, state }: { data: Inventory; state: AiPeopleState }) {
-  const ordered = [...data.active].sort()
-  const key = getWorkKey(config, ordered)
-  const cursor = key === state.workKey ? state.cursor : null
-  const faces = new Map(Object.entries(data.book.faces))
-  const targets = ordered.filter(id => {
-    const face = activeFace(faces, id)
-    return (Boolean(face.pending) || cursor === null || cursor === '' || id > cursor)
-      && !face.confirmed && !face.skipped && config.rules.has(face.space)
-  })
-  return { key, targets, pending: targets.length + data.need.length }
-}
-
-async function ingest(config: PeopleConfig, { state: owner, data }: Snapshot) {
-  const { userId, revision } = owner
-  const rows = await loadSources(userId, data.need.slice(0, INGEST_SOURCE_BATCH_SIZE))
-  const sources = rows.flatMap(source => {
-    const space = findSpace(config.spaces, source)
-    if (space === undefined) return []
-    const faces = observe(space, source).map(({ face }) => face)
-    return [{ userId, jobId: source.id, version: source.updatedAt, space: space.collection, faces }]
-  })
-  await prisma.$transaction(async tx => {
-    const current = await writer(tx, { userId, revision })
-    if (!current.enabled || !current.indexing) return
-    const fresh = await inventory(tx, { userId, config })
-    if (fresh.stale.length > 0) await tx.aiPeopleSource.deleteMany({ where: { userId, jobId: { in: fresh.stale } } })
-    const needed = new Set(fresh.need)
-    const insert = sources.filter(row => needed.has(row.jobId))
-    if (insert.length > 0) await tx.aiPeopleSource.createMany({ data: insert })
-    // WHY: Pending arrivals may precede the cursor; preserve old progress unless the active work set changed.
-    const continuing = work(config, { data: fresh, state: owner }).key === owner.workKey
-    const expanded = [...fresh.active, ...insert.flatMap(row => row.faces.map(face => face.id))].sort()
-    await tx.aiPeopleState.update({ where: { userId }, data: {
-      revision: { increment: 1 }, lastSyncAt: new Date(), failed: false,
-      workKey: getWorkKey(config, expanded), cursor: continuing ? owner.cursor : null,
-    } })
-  })
-}
-
-function hasUnindexedFaces(config: PeopleConfig, data: Inventory) {
-  const faces = new Map(Object.entries(data.book.faces))
-  return [...data.active].some(id => config.rules.has(activeFace(faces, id).space) && !data.indexed.has(id))
-}
-
-function hasDecisionChanges(before: Book, { next, active }: { next: Book; active: ReadonlySet<string> }) {
-  if (next.people !== before.people) return true
-  const previousFaces = new Map(Object.entries(before.faces))
-  const nextFaces = new Map(Object.entries(next.faces))
-  return [...active].some(id => nextFaces.get(id) !== previousFaces.get(id))
-}
-
-function clearPending(book: Book, batch: string[]): Book {
-  const faces = new Map(Object.entries(book.faces))
-  for (const id of batch) faces.set(id, { ...activeFace(faces, id), pending: false })
-  return { ...book, faces: Object.fromEntries(faces) }
-}
-
-function nextCursor(state: AiPeopleState, { key, batch }: { key: string; batch: string[] }) {
-  const cursor = key === state.workKey ? state.cursor : null
-  const last = batch.at(-1)
-  if (last === undefined || last === '') return cursor
-  return cursor === null || cursor === '' || last > cursor ? last : cursor
-}
-
-type Decision = Snapshot & { config: PeopleConfig; next: Book; key: string; batch: string[] }
-
-async function saveDecision(tx: Tx, { config, state, data, next, key, batch }: Decision) {
-  const { userId, revision } = state
-  const current = await writer(tx, { userId, revision })
-  if (!current.enabled || !current.indexing || current.state === null || current.state.cursor !== state.cursor) return
-  const fresh = await inventory(tx, { userId, config })
-  if (fresh.need.length > 0 || work(config, { data: fresh, state }).key !== key) return
-  const changed = hasDecisionChanges(data.book, { next, active: data.active })
-  await save(tx, { userId, before: data.book, after: clearPending(next, batch) })
-  await tx.aiPeopleState.update({ where: { userId }, data: { workKey: key,
-    cursor: nextCursor(state, { key, batch }), failed: false,
-    lastSyncAt: new Date(), revision: changed ? { increment: 1 } : undefined } })
-}
-
-async function decide(config: PeopleConfig, { state, data }: Snapshot) {
-  const { targets, key } = work(config, { data, state })
-  if (targets.length === 0 && state.workKey === key && !state.failed) return
-  const batch = targets.slice(0, MATCH_FACE_BATCH_SIZE)
-  // WHY: Wait for Qdrant catch-up before matching, without blocking ingestion or manual edits.
-  if (batch.length > 0 && hasUnindexedFaces(config, data)) return
-  const context = { config, userId: state.userId, ids: [...data.active], active: data.active }
-  let next = data.book
-  for (const id of batch) {
-    const decision = await matchFace(context, { book: next, id })
-    if (decision === undefined) return
-    next = decision
+async function gather(context: Context, batch: Target[]) {
+  const jobIds = batch.map(row => row.jobId)
+  const { book, indexed } = await inventory(prisma, { ...context, jobIds })
+  const decisions = []
+  const retrieve = batchRetriever(context)
+  for (const target of batch) {
+    const face = getFace(book.faces, target.id)
+    if (!face || !indexed.has(face.id)) throw conflict()
+    const evidence = await retrieve(face)
+    if (evidence.retry) throw new Error('People evidence temporarily unavailable')
+    decisions.push({ target, evidence })
   }
-  await prisma.$transaction(tx => saveDecision(tx, { config, state, data, next, key, batch }))
+  return decisions
 }
 
-// WHY: Clean invalidated versions even when grouping is paused. Retain Trash; permanent deletion cascades via the job.
-async function cleanup(userId: string) {
+async function lockEvidence(tx: Tx, { userId, evidence }: Decision) {
+  const ids = [...new Set(evidence.jobIds)]
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT j.id FROM ai_jobs j JOIN files f ON f.id=j.file_id AND f.user_id=j.user_id
+    JOIN ai_people_sources s ON s.job_id=j.id AND s.user_id=j.user_id AND s.version=j.updated_at
+    JOIN ai_vector_entries e ON e.job_id=j.id AND e.user_id=j.user_id AND e.source_updated_at=j.updated_at
+    WHERE j.user_id=${userId} AND j.id IN (${Prisma.join(ids)}) AND f.status='active' AND f.deleted_at IS NULL
+    AND j.status='completed' AND e.state='indexed' AND e.collection=s.space FOR SHARE`
+  if (rows.length !== ids.length) throw conflict()
+}
+
+async function commitMerge(tx: Tx, decision: Decision & { personId: string }) {
+  const { userId, config, personId, evidence, revision } = decision
+  // WHY: Only a coherent representative proposal warrants checking the whole union, including dormant vetoes.
+  const data = await inventory(tx, { userId, config })
+  const { book, active } = data
+  const proposal = proposeMerge(book, { ...evidence, target: personId, active })
+  if (proposal?.needsReview) return await askAboutNames(tx, { userId, data, proposal })
+  const merge = autoMerge(book, { ...evidence, target: personId, active })
+  if (!merge) return false
+  const delta = await save(tx, { userId, before: book, after: merge.book })
+  await recordOperation(tx, { userId, revision, kind: 'auto-merge', before: book, after: merge.book, merge })
+  await scheduleEdit(tx, { userId, revision, active, ids: Object.keys(delta.faces) })
+  return true
+}
+
+async function decide(tx: Tx, decision: Decision) {
+  const { userId, config, evidence, target, revision } = decision
+  await lockEvidence(tx, decision)
+  const { book, active, indexed } = await inventory(tx, { userId, config, jobIds: evidence.jobIds })
+  const face = getFace(book.faces, target.id)
+  if (!face || !indexed.has(face.id) || [...evidence.candidates].some(id => !indexed.has(id))) throw conflict()
+  const personId = face.personId
+  if (personId !== null && proposeMerge(book, { ...evidence, target: personId, active }) &&
+    await commitMerge(tx, { ...decision, personId })) return true
+  const next = match(book, { ...evidence, target: target.id })
+  const delta = await save(tx, { userId, before: book, after: next })
+  const changes = Object.keys(delta.faces)
+  const changed = changes.length > 0 || Object.keys(delta.people).length > 0
+  if (changed || target.pass === 0) {
+    const ids = [...evidence.candidates].filter(id => id !== target.id && !getFace(book.faces, id)?.skipped)
+    await enqueue(tx, { userId, revision, ids, pass: target.pass + 1 })
+  }
+  return changed
+}
+
+async function runBatch(config: PeopleConfig, state: AiPeopleState) {
+  const { userId, revision } = state
+  const batch = await targets(prisma, userId)
+  if (!batch.length || await hasIncompleteIndex(prisma, userId)) return
+  const decisions = await gather({ userId, config }, batch)
   await prisma.$transaction(async tx => {
-    const removed = await tx.$executeRaw`DELETE s FROM ai_people_sources s JOIN ai_jobs j ON j.id=s.job_id
-      WHERE s.user_id=${userId} AND (j.status <> 'completed' OR j.updated_at <> s.version OR j.user_id <> s.user_id)`
-    const state = await tx.aiPeopleState.findUnique({ where: { userId } })
-    if (state === null) return
-    const undo = state.undo as {faces: Record<string, Face>} | null
-    const ids = [...new Set(Object.values(undo?.faces ?? {}).map(face => face.jobId))]
-    const invalid = ids.length > 0 && await tx.aiPeopleSource.count({ where: { userId, jobId: { in: ids } } }) !== ids.length
-    if (removed !== 0 || invalid) await tx.aiPeopleState.updateMany({ where: { userId, revision: state.revision },
-      data: { revision: { increment: 1 }, undo: invalid ? Prisma.DbNull : undefined } })
-  })
+    const owner = await writer(tx, { userId, revision })
+    if (!owner.enabled || !owner.indexing || await hasIncompleteIndex(tx, userId)) return
+    await claim(tx, { userId, batch })
+    let nextRevision = revision
+    for (const decision of decisions) {
+      if (await decide(tx, { userId, config, revision: nextRevision + 1, ...decision })) nextRevision++
+    }
+    await tx.aiPeopleState.update({ where: { userId }, data: { revision: nextRevision, failed: false, lastSyncAt: new Date() } })
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
 export async function syncOwner(config: PeopleConfig, userId: string) {
-  await cleanup(userId)
-  const snapshot = await prisma.$transaction(async tx => {
-    const current = await access(tx, userId)
-    if (current.enabled && current.indexing && current.state !== null) return { state: current.state, data: await inventory(tx, { userId, config }) }
-  })
-  if (snapshot === undefined) return
-  if (snapshot.data.need.length > 0 || snapshot.data.stale.length > 0) await ingest(config, snapshot)
-  else await decide(config, snapshot)
+  await cleanSources(userId)
+  await pruneHistory(prisma, userId)
+  const owner = await access(prisma, userId)
+  if (!owner.enabled || !owner.indexing || !owner.state) return
+  if (await reconcileAvailability(owner.state)) return
+  if (!await prepare(config, owner.state)) await runBatch(config, owner.state)
 }
 
 export function startPeople(config: PeopleConfig) {

@@ -391,7 +391,7 @@ test('merge migrates membership and feedback to the target and removes the sourc
   const automaticMember = makeFace({ id: face1, personId: personB, confirmed: false, suggestion: personA })
   const confirmedMember = makeFace({ id: face2, personId: personB, confirmed: true, rejected: [personC], suggestion: personA })
   const rejectedSource = makeFace({ id: face4, rejected: [personB], suggestion: personB })
-  const rejectedTargetOnly = makeFace({ id: face5, rejected: [personA], suggestion: personA })
+  const rejectedTargetOnly = makeFace({ id: face5, rejected: [personA], suggestion: personA, alternative: personB })
   const book = makeBook([target, source], [automaticMember, confirmedMember, targetMember, rejectedSource, rejectedTargetOnly])
   const active = activeSet(automaticMember, confirmedMember, targetMember, rejectedSource, rejectedTargetOnly)
   const result = applyChecked(book, { type: 'merge', personId: personA, sourceId: personB }, active)
@@ -409,7 +409,7 @@ test('merge migrates membership and feedback to the target and removes the sourc
   assert.deepEqual(result.faces[face4], {
     ...rejectedSource, rejected: [personA], suggestion: null,
   })
-  assert.deepEqual(result.faces[face5], rejectedTargetOnly)
+  assert.deepEqual(result.faces[face5], { ...rejectedTargetOnly, suggestion: null, alternative: null })
 })
 
 test('merge repairs an invalid target cover from all resulting active members', () => {

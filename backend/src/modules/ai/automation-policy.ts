@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isFacePipeline } from './face-pipeline.js'
 import { grantSchema, isModelAgnostic, matchesGrant, queueProfile, tasks, type Grant, type Task } from './tasks.js'
 
 const modelField = z.union([grantSchema.shape.modelId, z.literal('')]).optional()
@@ -9,6 +10,8 @@ const taskSettings = z.strictObject({
   modelRevision: modelField,
 }).refine(row => isModelAgnostic(row.task) || (row.modelId !== undefined && row.modelRevision !== undefined &&
   (!row.enabled || (row.modelId !== '' && row.modelRevision !== ''))))
+  .refine(row => row.task !== 'face.analysis' || isFacePipeline(row) || (!row.enabled && row.modelId === '' && row.modelRevision === ''),
+    'Unsupported face pipeline')
   .transform(({ enabled, task, modelId = '', modelRevision = '' }) =>
     ({ enabled, ...queueProfile({ task, modelId, modelRevision }) }))
 

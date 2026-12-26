@@ -31,6 +31,7 @@ export type SearchOptions = {
   vector: number[]
   limit: number
   offset: number
+  scoreThreshold?: number
 }
 export type Store = {
   healthy(): Promise<boolean>

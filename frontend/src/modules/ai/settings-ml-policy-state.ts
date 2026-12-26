@@ -5,6 +5,7 @@ import {
   CUSTOM_MODEL_PRESET, isModelAgnosticTask, isPolicyDirty, policyDraft, policyPresets, taskIsAvailable, validatePolicyDraft,
   type AiPolicy, type AiPolicyTask, type Builtins, type ExactModelTask, type ImageWorker, type Task,
 } from './machine-learning'
+import { faceAnalysisPreset } from './machine-learning-workers'
 import { api } from './settings-ml-api'
 import type { Snapshot } from './settings-ml-snapshot'
 
@@ -43,6 +44,12 @@ function buildPolicyPayload(draft: AiPolicy, data: AiPolicy) {
     return { ...row, modelId: saved?.modelId ?? '', modelRevision: saved?.modelRevision ?? '' }
   })
   return validatePolicyDraft(draft.consent ? { ...draft, tasks } : { ...data, consent: false, faceConsent: false })
+}
+
+function taskToggle({ task, enabled, data }: { task: Task; enabled: boolean; data: AiPolicy | null }): Partial<AiPolicyTask> {
+  if (task !== 'face.analysis') return { enabled }
+  const model = enabled ? faceAnalysisPreset : data?.tasks.find(row => row.task === task)
+  return { enabled, modelId: model?.modelId ?? '', modelRevision: model?.modelRevision ?? '' }
 }
 
 function taskWithdrawal(data: AiPolicy, draft: AiPolicy): boolean {
@@ -95,6 +102,7 @@ export function usePolicyEditor(snapshot: Snapshot<AiPolicy>, onSaved: () => voi
   const derived = derivePolicyStatus({ snapshot, state })
   const commands = {
     updateTask: (task: Task, fields: Partial<AiPolicyTask>) => setState(previous => updateTaskState({ previous, task, fields })),
+    setTaskEnabled: (task: Task, enabled: boolean) => setState(previous => updateTaskState({ previous, task, fields: taskToggle({ task, enabled, data }) })),
     toggleExpanded: (task: ExactModelTask) => setState(previous => ({ ...previous, expandedModel: previous.expandedModel === task ? null : task })),
     setCustom: (task: Task, value: boolean) => setState(previous => ({ ...previous, custom: { ...previous.custom, [task]: value } })),
     setInspected: (task: Task, value: string) => setState(previous => ({ ...previous, inspectedModels: { ...previous.inspectedModels, [task]: value } })),

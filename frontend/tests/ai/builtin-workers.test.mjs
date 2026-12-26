@@ -106,7 +106,7 @@ test('retired cloud models are disabled and notices are preserved', () => {
 })
 
 test('active local grants take precedence over duplicate catalogue presets and disappear on pause', () => {
-  const face = { task: 'face.analysis', enabled: true, workerId: 'face', modelName: 'YuNet + SFace', modelId: 'opencv-zoo/yunet-sface', modelRevision: '2023mar-2021dec' }
+  const face = { task: 'face.analysis', enabled: true, workerId: 'face', modelName: 'YuNet + EdgeFace-S GAMMA', modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
   const embedding = { task: 'image.embedding', enabled: true, workerId: 'embed', modelName: 'Installed embedding', modelId: 'example/embedding', modelRevision: 'v3' }
   for (const worker of [face, embedding]) {
     const choices = policyPresets(worker.task, [face, embedding])

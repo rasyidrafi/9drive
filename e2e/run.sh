@@ -3,21 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 project="nine-e2e-$(date +%s)-$$-$RANDOM"
 files=(-f compose.yaml)
-people=false
-if [[ ${1:-} == people || ${1:-} == people-real ]]; then
-  people=true
-  set -- "${1/people/vector}"
-fi
 case ${1:-core} in
   core) ;;
   ai) files+=(-f compose.ai.yaml) ;;
   visual) files+=(-f compose.ai.yaml -f compose.visual.yaml) ;;
-  real) files+=(-f compose.ai.yaml -f compose.real.yaml) ;;
   vector) files+=(-f compose.ai.yaml -f compose.vector.yaml) ;;
-  vector-real) files+=(-f compose.ai.yaml -f compose.real.yaml -f compose.vector.yaml) ;;
-  *) echo 'Usage: e2e/run.sh [core|ai|visual|real|vector|vector-real|people|people-real]' >&2; exit 2 ;;
+  people) files+=(-f compose.ai.yaml -f compose.vector.yaml -f compose.people.yaml) ;;
+  *) echo 'Usage: e2e/run.sh [core|ai|visual|vector|people]' >&2; exit 2 ;;
 esac
-if $people; then files+=(-f compose.people.yaml); fi
 compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
 certdir=$(mktemp -d)
 cleanup() { rm -rf -- "$certdir"; compose down --volumes --remove-orphans --rmi local; }
@@ -30,22 +23,47 @@ if [[ ${1:-core} == core ]]; then
 fi
 compose up --wait --wait-timeout 150 frontend ai-redis
 if [[ $1 == visual ]]; then
-  compose exec -T -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node --input-type=module - visual <worker-smoke.mjs
+  compose cp face-fixture.mjs backend:/tmp/face-fixture.mjs
+  compose cp worker-smoke.mjs backend:/tmp/worker-smoke.mjs
+  compose exec -T -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node /tmp/worker-smoke.mjs visual
+  exit 0
+fi
+if [[ $1 == vector || $1 == people ]]; then
+  export FIXTURE_PASSWORD="$(openssl rand -hex 24)"
+  compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser
+  compose up -d --no-deps qdrant
+  compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
+UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
+SQL
+  vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node vector-smoke.mjs "$1"; }
+  if [[ $1 == people ]]; then
+    vector_test people
+    exit 0
+  fi
+  vector_test setup
+  compose stop qdrant
+  vector_test offline
+  compose start qdrant
+  vector_test recover
+  # Rebuild only the derived index of the unique disposable project.
+  compose rm -sf qdrant
+  docker volume rm "${project}_vector_test_data"
+  compose up -d --no-deps qdrant
+  vector_test rebuilt
   exit 0
 fi
 # Run transactional tests against a second schema in this stack only. Use
 # the test DB container's loopback, never a host port or inherited DB URL.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE ai_job_test"'
-docker run --rm -i --network "container:$(compose ps -q mysql)" \
+tar -C ../backend -cf - tests/ai/{ai-jobs.test,face-fixture}.ts | docker run --rm -i --network "container:$(compose ps -q mysql)" \
   -e DATABASE_URL=mysql://root:disposable-test-only@127.0.0.1:3306/ai_job_test \
   -e FRONTEND_URL=http://frontend -e JWT_ACCESS_SECRET=disposable-fixture-only-no-real-data-allowed \
   -e TOKEN_ENCRYPTION_KEY=isolated-ephemeral-fixture-only-12345 \
   "$(compose images -q backend)" sh -ec '
-    mkdir -p tests/ai
-    cat >tests/ai/ai-jobs.test.ts
+    tar -xf -
     npm run db:migrate:deploy >/dev/null
     AI_JOB_TEST_DATABASE_URL="$DATABASE_URL" node --import tsx --test tests/ai/ai-jobs.test.ts
-  ' < ../backend/tests/ai/ai-jobs.test.ts
+  '
 # Test the normal HTTPS-only SDK path. The temporary key stays in the test
 # frontend, never in a build context or in the worker's trust volume.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=frontend' \
@@ -87,11 +105,12 @@ SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
   (task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v1'
     AND execution_model_id = 'fixture/multi-1' AND execution_model_revision = 'v1'
     AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
-  (task = 'face.analysis' AND model_id = 'fixture/multi-2' AND model_revision = 'v2'
+  (task = 'face.analysis' AND model_id = 'nine-drive/yunet-edgeface-s-gamma'
+    AND model_revision = 'yunet23mar-edgeface-s-gamma-v1'
     AND JSON_LENGTH(result->'$.faces') = 8
     AND result->>'$.faces[0].frameIndex' = '0'
-    AND JSON_LENGTH(result->'$.faces[7].vector') = 512 AND result->'$.faces[7].vector[0]' = 0.125
-    AND result->'$.faces[0].box[0]' = 0.1 AND result->'$.faces[0].score' = 0.9) OR
+    AND JSON_LENGTH(result->'$.faces[7].vector') = 512
+    AND result->'$.faces[0].quality.pose' = 0.9 AND result->'$.faces[0].score' = 0.9) OR
   (task = 'image.object_detection' AND model_id = '' AND model_revision = ''
     AND execution_model_id = 'fixture/multi-3' AND execution_model_revision = 'v3'
     AND result->>'$.objects[0].frameIndex' = '0'
@@ -126,12 +145,12 @@ SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
   WHEN 'image.embedding' THEN j.model_id = 'fixture/auto-1' AND j.model_revision = 'auto-v1'
     AND j.execution_model_id = 'fixture/auto-1' AND j.execution_model_revision = 'auto-v1'
     AND JSON_LENGTH(j.result->'$.vector') = 1536 AND j.result->>'$.vector[1]' = '0.5'
-  WHEN 'face.analysis' THEN j.model_id = 'fixture/auto-2' AND j.model_revision = 'auto-v2'
-    AND j.execution_model_id = 'fixture/auto-2' AND j.execution_model_revision = 'auto-v2'
+  WHEN 'face.analysis' THEN j.model_id = 'nine-drive/yunet-edgeface-s-gamma' AND j.model_revision = 'yunet23mar-edgeface-s-gamma-v1'
+    AND j.execution_model_id = j.model_id AND j.execution_model_revision = j.model_revision
     AND JSON_LENGTH(j.result->'$.faces') = 8 AND JSON_LENGTH(j.result->'$.faces[7].vector') = 512
     AND j.result->>'$.faces[7].frameIndex' = '0'
-    AND j.result->>'$.faces[7].vector[0]' = '0.125'
-    AND j.result->>'$.faces[0].box[0]' = '0.1' AND j.result->>'$.faces[0].score' = '0.9'
+    AND j.result->>'$.faces[7].vector[7]' = '1'
+    AND j.result->>'$.faces[0].quality.pose' = '0.95' AND j.result->>'$.faces[0].score' = '0.95'
   WHEN 'image.object_detection' THEN j.model_id = '' AND j.model_revision = ''
     AND j.execution_model_id = 'fixture/auto-3' AND j.execution_model_revision = 'auto-v3'
     AND j.result->>'$.objects[0].label' = 'fixture' AND j.result->>'$.objects[0].box[3]' = '0.8'
@@ -172,74 +191,3 @@ worker_test enroll | compose run --rm --no-deps -T --entrypoint sh classifier -e
   python -m nine_drive_worker run --once --plugin palette:classify
 '
 worker_test verify
-# Deliberately start Qdrant only AFTER the upload automation outage tests.
-if [[ ${1:-} == vector* ]]; then
-  compose up -d --no-deps qdrant
-fi
-if [[ ${1:-} == real || ${1:-} == vector-real ]]; then
-  models=$(realpath ../worker/examples/real_models)
-  export NINE_DRIVE_GRANTS="$(<"$models/grants.json")"
-  compose up -d --no-deps real-worker
-  fixture() {
-    compose run --rm --no-deps -T -e FIXTURE_PASSWORD -e NINE_DRIVE_GRANTS -e REAL_FIXTURE="$1" \
-      browser node worker-smoke.mjs real < "$models/fixture/$1-preview-384.webp"
-  }
-  sdk() { compose exec -T -e NINE_DRIVE_GRANTS="$NINE_DRIVE_GRANTS" real-worker python -m nine_drive_worker "$@"; }
-  fixture cat | sdk register
-  for kind in cat cat cat cat face text; do
-    if [[ $kind != cat ]]; then fixture "$kind"; fi
-    sdk run --once --plugin real_models:process
-  done
-  test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
-SELECT COUNT(DISTINCT j.task) FROM ai_jobs j JOIN files f ON f.id=j.file_id
-WHERE f.name IN ('real-cat.webp','real-face.webp','real-text.webp') AND j.status='completed' AND j.automatic AND CASE j.task
-  WHEN 'image.classification' THEN j.result->>'$.taxonomyVersion' = '1'
-    AND j.result->>'$.labels[0].label' = 'animal'
-    AND JSON_SEARCH(j.result, 'one', 'cat') IS NOT NULL
-  WHEN 'image.embedding' THEN JSON_LENGTH(j.result->'$.vector')=512
-  WHEN 'face.analysis' THEN JSON_LENGTH(j.result->'$.faces[0].vector')=128
-  WHEN 'image.object_detection' THEN j.result->>'$.objects[0].label'='cat'
-  WHEN 'image.ocr' THEN j.result->>'$.text' LIKE '%HELLO 9DRIVE%REAL MODEL TEST%'
-  WHEN 'image.caption' THEN LOWER(j.result->>'$.caption') LIKE '%cat%' END;
-SQL
-)" = 6
-  echo 'OK: six external CPU model jobs completed over TLS and persisted expected outputs without Redis'
-fi
-
-if [[ ${1:-} == vector-real ]]; then
-  worker_test vector-enable
-  real_people() { if $people; then compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-real.mjs "$1"; fi; }
-  real_people enable
-  for kind in cat face; do
-    compose run --rm --no-deps -T -e FIXTURE_PASSWORD -e NINE_DRIVE_GRANTS -e REAL_FIXTURE="$kind" \
-      browser node worker-smoke.mjs real-copy < "$models/fixture/$kind-preview-384.webp"
-    sdk run --once --plugin real_models:process
-  done
-  worker_test vector-real
-  real_people browser
-fi
-if [[ ${1:-} == vector ]]; then
-  vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node vector-smoke.mjs "$1"; }
-  compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
-UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
-SQL
-  people_test() { if $people; then compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-smoke.mjs "$1"; fi; }
-  vector_test setup
-  people_test setup
-  compose stop qdrant
-  vector_test offline
-  people_test offline
-  if $people; then
-    compose restart backend
-    compose up -d --no-deps --wait --wait-timeout 120 backend
-  fi
-  compose start qdrant
-  vector_test recover
-  # Remove only the derived volume belonging to this unique disposable project.
-  compose rm -sf qdrant
-  docker volume rm "${project}_vector_test_data"
-  compose up -d --no-deps qdrant
-  vector_test rebuilt
-  people_test rebuilt
-  if $people; then vector_test people; fi
-fi

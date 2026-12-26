@@ -54,10 +54,12 @@ function groupFaces(faces: Face[]) {
 
 function summarizePerson(person: Person, members: Face[]) {
   const manual = members.find((member) => member.id === person.coverId)
+  const best = [...members].sort((left, right) => Number(right.confirmed) - Number(left.confirmed) ||
+    Number(!!right.core) - Number(!!left.core) || (right.quality ?? 0) - (left.quality ?? 0)).at(0)
   return {
-    ...person,
+    id: person.id, name: person.name, hidden: person.hidden, provisional: !!person.provisional,
     manualCover: manual !== undefined,
-    coverId: (manual ?? members.find((member) => member.confirmed) ?? members.at(0))?.id ?? null,
+    coverId: (manual ?? best)?.id ?? null,
     photoCount: new Set(members.map((face) => face.fileId)).size,
   }
 }
@@ -68,11 +70,12 @@ export function views(inventory: Inventory) {
   const groups = groupFaces(faces)
   const people = Object.values(book.people)
     .map((person) => summarizePerson(person, groups.get(person.id) ?? []))
+    .filter(person => person.photoCount > 0)
     .sort((left, right) => right.photoCount - left.photoCount || left.id.localeCompare(right.id))
   const byId = new Map(people.map((person) => [person.id, person]))
-  function suggestion(face: Face) {
-    if (face.suggestion === null || face.suggestion === '') return null
-    const person = byId.get(face.suggestion)
+  function choice(face: Face, id: string | null | undefined) {
+    if (id == null || id === '' || face.rejected.includes(id)) return null
+    const person = byId.get(id)
     return person !== undefined &&
       !person.hidden &&
       person.photoCount > 0 &&
@@ -81,7 +84,7 @@ export function views(inventory: Inventory) {
       ? person
       : null
   }
-  const review = faces.filter(suggestion)
+  const review = faces.filter(face => choice(face, face.suggestion) && choice(face, face.alternative))
   function list({ view, personId, offset, limit }: FaceList) {
     const person =
       view === 'person' && personId !== undefined && personId !== '' ? byId.get(personId) : null
@@ -101,7 +104,9 @@ export function views(inventory: Inventory) {
         slot: face.slot,
         personId: face.personId,
         confirmed: face.confirmed,
-        suggestion: suggestion(face),
+        skipped: face.skipped,
+        suggestion: choice(face, face.suggestion),
+        alternative: choice(face, face.alternative),
         date: dates.get(face.fileId),
       })),
     }

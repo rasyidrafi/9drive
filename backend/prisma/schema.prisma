@@ -593,6 +593,7 @@ model AiJob {
   file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
 
   @@unique([fileId, task, modelId, modelRevision])
+  @@unique([userId, id, fileId], map: "ai_job_people_source_key")
   @@index([task, status, id], map: "ai_job_vector_scan_idx")
   @@index([userId, task, modelId, modelRevision, status, priority, availableAt, id], map: "ai_job_claim_idx")
   @@index([userId, task, status, priority, availableAt, id], map: "ai_job_task_claim_idx")
@@ -644,13 +645,11 @@ model AiVectorLease {
   @@map("ai_vector_leases")
 }
 
-// Per-owner compare-and-swap boundary. Undo holds only the inverse of the
-// most recent manual edit, never pictures or embeddings.
+// Per-owner compare-and-swap boundary for decisions, history and scheduling.
 model AiPeopleState {
   userId     String    @id @map("user_id") @db.Char(36)
   enabled    Boolean   @default(false)
   revision   Int       @default(0)
-  undo       Json?
   workKey    String?   @map("work_key") @db.Char(64)
   cursor     String?   @db.Char(64)
   failed     Boolean   @default(false)
@@ -658,6 +657,7 @@ model AiPeopleState {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   persons    AiPerson[]
   sources    AiPeopleSource[]
+  operations AiPeopleOperation[]
 
   @@map("ai_people_states")
 }
@@ -668,25 +668,114 @@ model AiPerson {
   name    String? @db.VarChar(191)
   hidden  Boolean @default(false)
   coverId String? @map("cover_id") @db.Char(64)
+  provisional Boolean @default(false)
+  separated Json
   owner   AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  faces   AiPeopleFace[]
+  rejections AiPeopleRejection[]
+  firstQuestions AiPeopleQuestion[] @relation("AiPeopleQuestionFirst")
+  secondQuestions AiPeopleQuestion[] @relation("AiPeopleQuestionSecond")
 
+  @@unique([userId, id], map: "ai_person_owner_key")
   @@index([userId, hidden])
   @@map("ai_people")
 }
 
-// One bounded (0..16) array of assignments per validated face result. The
-// source version is checked on reads, even while reconciliation is offline.
+// The source version is checked on reads, even while reconciliation is offline.
 model AiPeopleSource {
   jobId     String @id @map("job_id") @db.Char(36)
   userId    String @map("user_id") @db.Char(36)
+  fileId    String @map("file_id") @db.Char(36)
   version   DateTime
   space     String @db.VarChar(76)
-  faces     Json
+  available Boolean @default(true)
+  faces     AiPeopleFace[]
   owner     AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
-  job       AiJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  job       AiJob @relation(fields: [userId, jobId, fileId], references: [userId, id, fileId], onDelete: Cascade)
 
+  @@unique([userId, jobId, fileId], map: "ai_people_source_job_key")
+  @@unique([userId, jobId, fileId, space], map: "ai_people_source_observation_key")
   @@index([userId, space])
   @@map("ai_people_sources")
+}
+
+model AiPeopleFace {
+  id          String  @id @db.Char(64)
+  userId      String  @map("user_id") @db.Char(36)
+  jobId       String  @map("job_id") @db.Char(36)
+  fileId      String  @map("file_id") @db.Char(36)
+  slot        Int
+  space       String  @db.VarChar(76)
+  personId    String? @map("person_id") @db.Char(36)
+  confirmed   Boolean @default(false)
+  core        Boolean @default(false)
+  quality     Float   @default(0)
+  evidenceKey String  @map("evidence_key") @db.VarChar(191)
+  frames      Json
+  suggestion  String? @db.Char(36)
+  alternative String? @db.Char(36)
+  skipped     Boolean @default(false)
+  rejections  AiPeopleRejection[]
+  source      AiPeopleSource @relation(fields: [userId, jobId, fileId, space], references: [userId, jobId, fileId, space], onDelete: Cascade)
+  person      AiPerson? @relation(fields: [userId, personId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+  work        AiPeopleWork?
+
+  @@unique([userId, id], map: "ai_people_face_owner_key")
+  @@unique([userId, jobId, slot], map: "ai_people_face_slot_key")
+  @@index([userId, jobId, fileId, space], map: "ai_people_face_source_idx")
+  @@index([userId, personId, space, confirmed, core], map: "ai_people_face_membership_idx")
+  @@index([userId, fileId], map: "ai_people_face_file_idx")
+  @@map("ai_people_faces")
+}
+
+model AiPeopleRejection {
+  userId   String @map("user_id") @db.Char(36)
+  personId String @map("person_id") @db.Char(36)
+  faceId   String @map("face_id") @db.Char(64)
+  person   AiPerson @relation(fields: [userId, personId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+  face     AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([userId, personId, faceId])
+  @@index([userId, faceId, personId], map: "ai_people_rejection_face_idx")
+  @@map("ai_people_rejections")
+}
+
+model AiPeopleQuestion {
+  userId   String @map("user_id") @db.Char(36)
+  firstId  String @map("first_id") @db.Char(36)
+  secondId String @map("second_id") @db.Char(36)
+  evidence String @db.Char(64)
+  first    AiPerson @relation("AiPeopleQuestionFirst", fields: [userId, firstId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+  second   AiPerson @relation("AiPeopleQuestionSecond", fields: [userId, secondId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([userId, firstId, secondId])
+  @@index([userId, secondId], map: "ai_people_question_second_idx")
+  @@map("ai_people_questions")
+}
+
+model AiPeopleOperation {
+  id        String   @id @default(uuid()) @db.Char(36)
+  userId    String   @map("user_id") @db.Char(36)
+  revision  Int
+  kind      String   @db.VarChar(32)
+  entry     Json
+  createdAt DateTime @default(now()) @map("created_at")
+  owner     AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId, revision], map: "ai_people_operation_revision_idx")
+  @@map("ai_people_operations")
+}
+
+model AiPeopleWork {
+  userId   String @map("user_id") @db.Char(36)
+  faceId   String @map("face_id") @db.Char(64)
+  pass     Int    @default(0)
+  revision Int
+  face     AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade)
+
+  @@id([userId, faceId])
+  @@index([userId, pass, faceId], map: "ai_people_work_pass_idx")
+  @@map("ai_people_work")
 }
 
 model CompressionPolicy {

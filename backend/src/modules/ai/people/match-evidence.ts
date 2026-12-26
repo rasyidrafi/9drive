@@ -1,31 +1,7 @@
-import type { Book, Calibration, Face, Person } from './types.js'
-
-export type CandidateEntry = { face: Face; similarity: number }
-export type ScoredPerson = {
-  person: Person
-  positive: number
-  sameFileConflict: boolean
-  negativeDominated: boolean
-  negativeClear: boolean
-}
-
-function validNorms({
-  dot,
-  normLeft,
-  normRight,
-}: {
-  dot: number
-  normLeft: number
-  normRight: number
-}): boolean {
-  return (
-    Number.isFinite(dot) &&
-    Number.isFinite(normLeft) &&
-    Number.isFinite(normRight) &&
-    normLeft > 0 &&
-    normRight > 0
-  )
-}
+import { FACE_DIMENSION } from '../face-pipeline.js'
+import { POLICY } from './policy.js'
+import { isAnchor, isIndependent, quality, representatives } from './representatives.js'
+import type { Book, Face, Person } from './types.js'
 
 export function cosine(left: readonly number[], right: readonly number[]): number | null {
   if (left.length !== right.length || left.length === 0) return null
@@ -35,162 +11,211 @@ export function cosine(left: readonly number[], right: readonly number[]): numbe
   for (let index = 0; index < left.length; index++) {
     const leftValue = left.at(index)
     const rightValue = right.at(index)
-    if (typeof leftValue !== 'number' || typeof rightValue !== 'number') return null
-    if (!Number.isFinite(leftValue) || !Number.isFinite(rightValue)) return null
+    if (leftValue === undefined || rightValue === undefined) return null
     dot += leftValue * rightValue
     normLeft += leftValue * leftValue
     normRight += rightValue * rightValue
   }
-  if (!validNorms({ dot, normLeft, normRight })) return null
   const value = dot / (Math.sqrt(normLeft) * Math.sqrt(normRight))
-  if (!Number.isFinite(value)) return null
-  return Math.min(1, Math.max(-1, value))
+  return Number.isFinite(value) ? Math.min(1, Math.max(-1, value)) : null
 }
 
-export function isUsableVector(vector: readonly number[]): boolean {
-  return cosine(vector, vector) !== null
+export function getFace(faces: Book['faces'], id: string): Face | undefined {
+  if (!Object.hasOwn(faces, id)) return
+  const face = Reflect.get(faces, id) as Face | undefined
+  return face?.id === id ? face : undefined
 }
 
-export function getFace(faces: Partial<Book['faces']>, faceId: string): Face | undefined {
-  const stored = Reflect.get(faces, faceId)
-  return stored?.id === faceId ? stored : undefined
+export function getPerson(people: Book['people'], id: string): Person | undefined {
+  if (!Object.hasOwn(people, id)) return
+  const person = Reflect.get(people, id) as Person | undefined
+  return person?.id === id ? person : undefined
 }
 
-export function collectCandidates(
+export function coVisible(left: Face, right: Face): boolean {
+  if (left.id === right.id || left.fileId !== right.fileId) return false
+  const leftFrames = left.frames ?? []
+  const rightFrames = right.frames ?? []
+  if (leftFrames.length === 0 || rightFrames.length === 0) return true
+  return leftFrames.some((frame) => rightFrames.includes(frame))
+}
+
+export type MatchInput = {
+  target: string
+  expanded?: ReadonlySet<string>
+  vectors: ReadonlyMap<string, number[]>
+  candidates: ReadonlySet<string>
+  complete: boolean
+}
+
+export type Evidence = {
+  expanded: ReadonlySet<string>
+  pool: Face[]
+  groups: Map<string, Group>
+  similarity: (left: Face, right: Face) => number
+}
+
+type Group = ReturnType<typeof representatives> & { members: Face[] }
+
+function relevant(face: Face): boolean {
+  return face.rejected.length > 0 || (!face.skipped && (face.personId !== null || !face.confirmed))
+}
+
+function referencesByGroup(faces: readonly Face[], ids: ReadonlySet<string>): Map<string, Face[]> {
+  const groups = new Map<string, Face[]>()
+  for (const id of ids) groups.set(id, [])
+  for (const face of faces) {
+    if (face.personId !== null) groups.get(face.personId)?.push(face)
+    for (const id of face.rejected) if (id !== face.personId) groups.get(id)?.push(face)
+  }
+  return groups
+}
+
+function groupsFor(faces: readonly Face[], pool: readonly Face[]): Map<string, Group> {
+  const ids = new Set(pool.flatMap((face) => (face.personId === null ? [] : [face.personId])))
+  const groups = new Map<string, Group>()
+  for (const [id, group] of referencesByGroup(faces, ids)) {
+    const { positive, negative } = representatives(group, id)
+    // WHY: A nearby explicit rejection is relevant even when absent from the sampled references.
+    const negatives = new Set([...negative, ...pool.filter((ref) => ref.rejected.includes(id))])
+    groups.set(id, {
+      positive,
+      negative: [...negatives],
+      members: group.filter((face) => face.personId === id),
+    })
+  }
+  return groups
+}
+
+function exactSimilarity(vectors: ReadonlyMap<string, number[]>) {
+  const cache = new Map<string, Map<string, number>>()
+  return (left: Face, right: Face): number => {
+    const [first, second] = left.id < right.id ? [left.id, right.id] : [right.id, left.id]
+    const row = cache.get(first) ?? new Map<string, number>()
+    const stored = row.get(second)
+    if (stored !== undefined) return stored
+    const leftVector = vectors.get(first)
+    const rightVector = vectors.get(second)
+    const score = leftVector && rightVector ? (cosine(leftVector, rightVector) ?? -1) : -1
+    row.set(second, score)
+    cache.set(first, row)
+    return score
+  }
+}
+
+function candidatePool(
   book: Book,
-  {
-    target,
-    targetVector,
-    vectors,
-    candidates,
-  }: {
-    target: Face
-    targetVector: number[]
-    vectors: ReadonlyMap<string, number[]>
-    candidates: ReadonlySet<string>
-  },
-): CandidateEntry[] {
-  const entries: CandidateEntry[] = []
+  { target, candidates }: { target: Face; candidates: ReadonlySet<string> },
+): Face[] | undefined {
+  const pool = [target]
   for (const id of candidates) {
     if (id === target.id) continue
     const face = getFace(book.faces, id)
-    if (!face || face.space !== target.space) continue
-    const vector = vectors.get(id)
-    if (!vector) continue
-    const similarity = cosine(targetVector, vector)
-    if (similarity !== null) entries.push({ face, similarity })
+    if (!face) return
+    if (face.space !== target.space || !relevant(face)) continue
+    pool.push(face)
   }
-  return entries
+  return pool
 }
 
-function isEligiblePartner(face: Face, target: Face): boolean {
-  return (
-    face.personId === null &&
-    !face.confirmed &&
-    !face.skipped &&
-    !Boolean(face.suggestion) &&
-    face.fileId !== target.fileId
+function referenceVectors(
+  refs: readonly Face[],
+  source: MatchInput['vectors'],
+): Map<string, number[]> | undefined {
+  const vectors = new Map<string, number[]>()
+  for (const face of refs) {
+    if (vectors.has(face.id)) continue
+    const vector = source.get(face.id)
+    if (vector?.length !== FACE_DIMENSION || cosine(vector, vector) === null) return
+    vectors.set(face.id, vector)
+  }
+  return vectors
+}
+
+export function collectEvidence(
+  book: Book,
+  { target, input }: { target: Face; input: MatchInput },
+): Evidence | undefined {
+  if (!input.complete) return
+  const pool = candidatePool(book, { target, candidates: input.candidates })
+  if (!pool) return
+  const groups = groupsFor(
+    Object.values(book.faces).filter((face) => face.space === target.space),
+    pool,
+  )
+  const direct = [...groups.values()].flatMap(({ positive, negative }) => [
+    ...positive,
+    ...negative,
+  ])
+  const vectors = referenceVectors([...pool, ...direct], input.vectors)
+  if (!vectors) return
+  return { pool, groups, expanded: input.expanded ?? input.candidates, similarity: exactSimilarity(vectors) }
+}
+
+export type PersonScore = {
+  person: Person
+  strongest: number
+  support: number
+  negative: number
+}
+
+export function hasConflict(face: Face, members: readonly Face[]): boolean {
+  return members.some(
+    (member) => member.personId !== null && !member.skipped && coVisible(face, member),
   )
 }
 
-export function strongestPartner(
-  entries: readonly CandidateEntry[],
-  target: Face,
-): CandidateEntry | undefined {
-  let partner: CandidateEntry | undefined
-  for (const entry of entries) {
-    if (!isEligiblePartner(entry.face, target)) continue
-    if (
-      !partner ||
-      entry.similarity > partner.similarity ||
-      (entry.similarity === partner.similarity && entry.face.id < partner.face.id)
-    )
-      partner = entry
-  }
-  return partner
-}
-
-export function inspectMembership(
+function possibleDestination(
   book: Book,
-  { target, candidates }: { target: Face; candidates: ReadonlySet<string> },
-) {
-  const incomplete = new Set<string>()
-  const sameFileConflicts = new Set<string>()
-  for (const face of Object.values(book.faces)) {
-    if (face.space !== target.space || face.id === target.id) continue
-    if (
-      face.personId !== null &&
-      Boolean(face.personId) &&
-      !candidates.has(face.id) &&
-      !face.skipped
-    )
-      incomplete.add(face.personId)
-    if (face.fileId === target.fileId && face.personId !== null)
-      sameFileConflicts.add(face.personId)
-  }
-  return { incomplete, sameFileConflicts }
+  { face, person }: { face: Face; person: Person },
+): boolean {
+  if (face.rejected.includes(person.id)) return false
+  if (face.personId === null || face.personId === person.id) return true
+  const incumbent = getPerson(book.people, face.personId)
+  return !person.separated?.includes(face.personId) && !incumbent?.separated?.includes(person.id)
 }
 
-function raise(map: Map<string, number>, { key, value }: { key: string; value: number }) {
-  const current = map.get(key)
-  if (current === undefined || value > current) map.set(key, value)
-}
-
-function collectEvidence(entries: readonly CandidateEntry[], target: Face) {
-  const trustedPositive = new Map<string, number>()
-  const automaticPositive = new Map<string, number>()
-  const strongestNegative = new Map<string, number>()
-  for (const { face, similarity } of entries) {
-    // WHY: A skip is no identity decision and supplies neither positive nor negative evidence.
-    if (face.skipped) continue
-    if (face.personId !== null && face.fileId !== target.fileId) {
-      if (face.confirmed) raise(trustedPositive, { key: face.personId, value: similarity })
-      else
-        automaticPositive.set(
-          face.personId,
-          Math.min(automaticPositive.get(face.personId) ?? 1, similarity),
-        )
-    }
-    for (const rejectedPersonId of face.rejected)
-      raise(strongestNegative, { key: rejectedPersonId, value: similarity })
-  }
-  return { trustedPositive, automaticPositive, strongestNegative }
+function scoreGroup(
+  evidence: Evidence,
+  { face, person, group }: { face: Face; person: Person; group: Group },
+): PersonScore | undefined {
+  const { positive, negative } = group
+  const scores = positive
+    .filter((ref) => isIndependent(face, ref))
+    .map((ref) => evidence.similarity(face, ref))
+    .sort((left, right) => right - left)
+  const strongest = scores.at(0)
+  if (strongest === undefined) return
+  const support = scores.at(quality(face) >= POLICY.coreQuality ? 1 : 2) ?? -1
+  let strongestNegative = -1
+  for (const ref of negative)
+    strongestNegative = Math.max(strongestNegative, evidence.similarity(face, ref))
+  return { person, strongest, support, negative: strongestNegative }
 }
 
 export function scorePeople(
   book: Book,
-  {
-    entries,
-    target,
-    membership,
-    rejected,
-    calibration,
-  }: {
-    entries: CandidateEntry[]
-    target: Face
-    membership: ReturnType<typeof inspectMembership>
-    rejected: ReadonlySet<string>
-    calibration: Calibration
-  },
-): ScoredPerson[] {
-  const { trustedPositive, automaticPositive, strongestNegative } = collectEvidence(entries, target)
-  const scored: ScoredPerson[] = []
-  for (const person of Object.values(book.people)) {
-    if (rejected.has(person.id)) continue
-    // WHY: Confirmed anchors take precedence. Otherwise require complete linkage, not a transitive chain.
-    const positive =
-      trustedPositive.get(person.id) ??
-      (membership.incomplete.has(person.id) ? undefined : automaticPositive.get(person.id))
-    if (positive === undefined) continue
-    const negative = strongestNegative.get(person.id)
-    // WHY: Negative evidence can suppress a win but never identify somebody else.
-    scored.push({
-      person,
-      positive,
-      sameFileConflict: membership.sameFileConflicts.has(person.id),
-      negativeDominated: negative !== undefined && negative >= positive,
-      negativeClear: negative === undefined || positive - negative >= calibration.margin,
-    })
+  { face, evidence }: { face: Face; evidence: Evidence },
+): PersonScore[] {
+  const scores: PersonScore[] = []
+  for (const [id, group] of evidence.groups) {
+    const person = getPerson(book.people, id)
+    if (!person || !possibleDestination(book, { face, person })) continue
+    if (hasConflict(face, group.members)) continue
+    const score = scoreGroup(evidence, { face, person, group })
+    if (score) scores.push(score)
   }
-  return scored
+  return scores.sort(
+    (left, right) =>
+      right.strongest - left.strongest || left.person.id.localeCompare(right.person.id),
+  )
+}
+
+export function isCoreCandidate(face: Face): boolean {
+  return (
+    !face.skipped &&
+    !isAnchor(face) &&
+    face.personId === null &&
+    quality(face) >= POLICY.coreQuality
+  )
 }

@@ -17,11 +17,11 @@ From the deployment root use `-f 9drive/compose.ai-qdrant.yml` for the overlay. 
 ```json
 [
   {"task":"image.embedding","modelId":"xenova/clip-vit-base-patch32","modelRevision":"quantized-6b7c52","dimension":512},
-  {"task":"face.analysis","modelId":"opencv-zoo/yunet-sface","modelRevision":"2023mar-2021dec","dimension":128}
+  {"task":"face.analysis","modelId":"nine-drive/yunet-edgeface-s-gamma","modelRevision":"yunet23mar-edgeface-s-gamma-v1","dimension":512}
 ]
 ```
 
-Each exact, case-sensitive task/model/revision has one allowed dimension (1–2048 for images, 1–512 for faces). Different tuples including dimension use separate cosine collections. Never reuse a revision for a different model. Unknown profiles remain in MySQL only. A missing key or invalid configuration disables this optional module and logs `ai_vector_invalid_configuration` without configuration values.
+Each exact, case-sensitive task/model/revision has one allowed dimension (1–2048 for images, exactly 512 for the face grant above). Different tuples including dimension use separate cosine collections. Never reuse a revision for a different pipeline. Unconfigured image profiles remain in MySQL only. Invalid face grants and malformed face results are rejected, not partially indexed. A missing key or invalid vector configuration disables this optional module and logs `ai_vector_invalid_configuration` without configuration values.
 
 Each owner-admin separately opts into image and face indexing. This covers existing and future results, not inference. Revocation blocks search immediately. To erase derived copies, withdraw both permissions for all owners, wait for healthy status and zero pending jobs, then stop the overlay. Stopping alone does not erase the volume.
 
@@ -30,7 +30,7 @@ Each owner-admin separately opts into image and face indexing. This covers exist
 Use an owner-admin JWT at `/system/ai/vector` (`/api/system/ai/vector` through nginx). Responses are private and no-store.
 
 - `GET /policy`, `PUT /policy`: send both flags, e.g. `{"image":true,"face":false}`.
-- `GET /status`: inspect health, pending cleanup, failed jobs, acknowledged jobs and points. Counts can outlive connectivity; a partially invalid job can retain valid slots.
+- `GET /status`: inspect health, pending cleanup, failed jobs, acknowledged jobs and points. Counts can outlive connectivity.
 - `POST /search`: `{"jobId":"<owned job UUID>","slot":0,"limit":10}`. Use slot 0 for images or 0–15 for faces. Limit 1–100. Scores are descending cosine similarity, not identity probabilities. Invalid or inaccessible references return 404; unavailable index returns 503.
 
 ## Reconciliation and recovery
@@ -39,4 +39,4 @@ MySQL tracks pending writes and revalidates results before returning matches. Tr
 
 To rebuild, stop all writers, switch Qdrant to a **fresh empty volume** and restart writers with unchanged settings and MySQL. Missing collections reset checkpoints; emptying a collection in place does not. Removing a profile retires its collection. Never delete MySQL or use `down -v`.
 
-Test in an isolated stack with `bash e2e/run.sh vector` or `vector-real` with the [model fixtures](../worker/examples/real_models/README.md).
+Test in an isolated stack with `bash e2e/run.sh vector` or `bash e2e/run.sh people`. These use synthetic vectors and do not run a recognizer.

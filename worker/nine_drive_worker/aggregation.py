@@ -3,6 +3,7 @@
 import math
 
 from . import PluginError
+from .faces import aggregate_faces
 
 
 def _unit(vector):
@@ -80,30 +81,21 @@ def _iou(a, b):
     return overlap / (area(a) + area(b) - overlap) if overlap else 0
 
 
-def _same(a, b):
-    if 'label' in a:
-        return a['label'] == b['label'] and _iou(a['box'], b['box']) >= 0.75
-    x, y = a['vector'], b['vector']
-    return (len(x) == len(y) and _iou(a['box'], b['box']) >= 0.5
-            and math.fsum(i*j for i, j in zip(_unit(x), _unit(y))) >= 0.95)
-
-
-def _regions(results, field):
+def _objects(results):
     candidates = [{**item, 'frameIndex': index} for index, result in enumerate(results)
-                  for item in result[field]]
+                  for item in result['objects']]
     kept, hits = [], []
-    cap = 16 if field == 'faces' else 64
     for item in sorted(candidates, key=lambda item: -item['score']):
         # One observation per frame per group: never collapse co-visible instances.
         index = item['frameIndex']
         for other, used in zip(kept, hits):
             if index in used:
                 continue
-            if _same(item, other):
+            if item['label'] == other['label'] and _iou(item['box'], other['box']) >= 0.75:
                 used[index] = item
                 break
         else:
-            if len(kept) < cap:
+            if len(kept) < 64:
                 kept.append(item)
                 hits.append({index: item})
     for item, group in zip(kept, hits):
@@ -112,15 +104,17 @@ def _regions(results, field):
                 {key: group[index][key] for key in ('frameIndex', 'box', 'score')}
                 for index in sorted(group)
             ]
-    return {field: kept}
+    return {'objects': kept}
 
 
 def aggregate(results, job):
     if not 1 <= len(results) <= 4:
         raise PluginError('INVALID_INPUT')
+    if job.task == 'face.analysis':
+        return aggregate_faces(results)
     if len(results) == 1:
         result = results[0]
-        for field in ('faces', 'objects', 'lines'):
+        for field in ('objects', 'lines'):
             if field in result:
                 return {**result, field: [{**item, 'frameIndex': 0} for item in result[field]]}
         return result
@@ -130,4 +124,4 @@ def aggregate(results, job):
         return _classification(results, job._taxonomy)
     if job.task == 'image.ocr':
         return _ocr(results)
-    return _regions(results, 'faces' if job.task == 'face.analysis' else 'objects')
+    return _objects(results)

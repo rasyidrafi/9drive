@@ -13,6 +13,8 @@ const undoPerson = z.strictObject({
   name: z.string().nullable(),
   hidden: z.boolean(),
   coverId: z.string().nullable(),
+  provisional: z.boolean().optional(),
+  separated: z.array(undoPersonId).optional(),
 })
 const undoFace = z.strictObject({
   id: undoFaceId,
@@ -20,26 +22,32 @@ const undoFace = z.strictObject({
   jobId: z.string(),
   slot: z.number(),
   space: z.string(),
-  pending: z.boolean().optional(),
   personId: z.string().nullable(),
   confirmed: z.boolean(),
   rejected: z.array(z.string()),
   suggestion: z.string().nullable(),
   skipped: z.boolean(),
+  core: z.boolean().optional(),
+  quality: z.number().optional(),
+  evidenceKey: z.string().optional(),
+  frames: z.array(z.number()).optional(),
+  alternative: z.string().nullable().optional(),
 })
 const undoEntry = z.strictObject({
   people: undoDictionary.pipe(z.record(undoPersonId, undoPerson.nullable())),
   faces: undoDictionary.pipe(z.record(undoFaceId, undoFace)),
+}).refine(({ people, faces }) =>
+  Object.entries(people).every(([id, row]) => row === null || row.id === id) &&
+  Object.entries(faces).every(([id, row]) => row.id === id),
+)
+
+const operation = z.strictObject({
+  before: undoEntry,
+  after: undoEntry,
+  merge: z.strictObject({ sourceId: undoPersonId, personId: undoPersonId, targetMembers: z.array(undoFaceId) }).optional(),
 })
 
-export function parseUndoEntry(entry: unknown) {
-  if (
-    typeof entry !== 'object' ||
-    entry === null ||
-    !Object.hasOwn(entry, 'people') ||
-    !Object.hasOwn(entry, 'faces')
-  )
-    return null
-  const parsed = undoEntry.safeParse(entry)
+export function parseOperation(entry: unknown) {
+  const parsed = operation.safeParse(entry)
   return parsed.success ? parsed.data : null
 }

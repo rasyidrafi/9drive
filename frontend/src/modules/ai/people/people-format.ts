@@ -5,7 +5,7 @@ export const plural = (amount: number, noun: string) =>
   `${amount} ${noun}${amount === 1 ? '' : 's'}`
 
 const SUCCESS_TEXT = new Map<Exclude<Action['type'], 'hide'>, string>([
-  ['undo', 'Your last change was undone.'],
+  ['undo', 'The latest People change was undone.'],
   ['create', 'A new person was created from the selected faces.'],
   ['confirm', 'Faces confirmed.'],
   ['reject', 'Faces rejected for that person.'],
@@ -15,6 +15,7 @@ const SUCCESS_TEXT = new Map<Exclude<Action['type'], 'hide'>, string>([
   ['rename', 'Name saved.'],
   ['cover', 'Cover updated.'],
   ['merge', 'People merged.'],
+  ['separate', 'Albums kept separate.'],
 ])
 
 export function successText(action: Action): string {
@@ -23,10 +24,24 @@ export function successText(action: Action): string {
 }
 
 export function faceStateText(face: Face): string {
+  if (face.skipped) return 'Dismissed from review'
   if (face.confirmed) return face.personId !== null ? 'Confirmed in this group' : 'Confirmed'
+  if (face.alternative !== null) return 'Two possible matches'
   if (face.suggestion !== null) return `Suggested: ${personLabel(face.suggestion)}`
   if (face.personId !== null) return 'In a group'
-  return 'Unassigned'
+  return 'Waiting for evidence'
+}
+
+const HISTORY_LABELS = new Map<string, string>([
+  ['auto-merge', 'Automatically combined duplicate albums'], ['merge', 'Merged albums'],
+  ['separate', 'Kept albums separate'],
+  ['create', 'Created an album'], ['confirm', 'Confirmed faces'], ['reject', 'Rejected a match'],
+  ['move', 'Moved faces'], ['split', 'Split faces'], ['skip', 'Dismissed a suggestion'],
+  ['rename', 'Changed a name'], ['hide', 'Changed album visibility'], ['cover', 'Changed a cover'],
+])
+
+export function historyLabel(kind: string): string {
+  return HISTORY_LABELS.get(kind) ?? 'Updated People'
 }
 
 export function faceViewFor(
@@ -58,10 +73,10 @@ export function peopleLiveSummary({
     if (total === 0) return ''
     const search = query.trim()
     const suffix = search !== '' ? ` matching “${search}”` : ''
-    return `${plural(total, 'person')} ${hidden ? 'hidden' : 'shown'}${suffix}`
+    return `${plural(total, 'album')} ${hidden ? 'hidden' : 'shown'}${suffix}`
   }
   if (view === 'review')
-    return status === null ? '' : `${plural(status.review, 'face')} waiting for review`
+    return status === null ? '' : `${plural(status.review, 'item')} waiting for review`
   return facesTotal > 0 ? plural(facesTotal, 'unassigned face') : ''
 }
 

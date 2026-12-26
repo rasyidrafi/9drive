@@ -1,143 +1,321 @@
 import { randomUUID } from 'node:crypto'
-import { collectCandidates, getFace, inspectMembership, isUsableVector, scorePeople, strongestPartner } from './match-evidence.js'
-import type { CandidateEntry, ScoredPerson } from './match-evidence.js'
-import type { Book, Calibration, Face, Person } from './types.js'
+import type { Evidence, MatchInput, PersonScore } from './match-evidence.js'
+import {
+  collectEvidence,
+  coVisible,
+  getFace,
+  getPerson,
+  hasConflict,
+  isCoreCandidate,
+  scorePeople,
+} from './match-evidence.js'
+import { POLICY } from './policy.js'
+import { isAnchor, isIndependent, quality } from './representatives.js'
+import type { Book, Face, Person } from './types.js'
 
-function isValidCalibration(calibration: Calibration | null | undefined): calibration is Calibration {
-  return calibration != null && Number.isFinite(calibration.accept)
-    && Number.isFinite(calibration.review) && Number.isFinite(calibration.margin)
-    && calibration.margin >= 0 && calibration.review <= calibration.accept
-}
+const NO_SCORE = -1
+const CORE_SOURCES = 3
 
-function withPlacement(book: Book, { target, personId, suggestion }: {
-  target: Face; personId: string | null; suggestion: string | null
-}): Book {
-  if (target.personId === personId && target.suggestion === suggestion && target.confirmed === false) return book
-  return {
-    ...book,
-    faces: { ...book.faces, [target.id]: { ...target, personId, confirmed: false, suggestion } },
-  }
-}
-
-function hasPerson(people: Partial<Book['people']>, personId: string): boolean {
-  return Reflect.get(people, personId) !== undefined
-}
-
-function bootstrap(book: Book, { target, partner }: { target: Face; partner: Face }): Book {
-  let personId = randomUUID()
-  while (hasPerson(book.people, personId)) personId = randomUUID()
-  const person: Person = { id: personId, name: null, hidden: false, coverId: null }
-  return {
-    people: { ...book.people, [personId]: person },
-    faces: {
-      ...book.faces,
-      [target.id]: { ...target, personId, confirmed: false, suggestion: null },
-      [partner.id]: { ...partner, personId, confirmed: false, suggestion: null },
-    },
-  }
-}
-
-type Competition = {
-  calibration: Calibration
-  partner: CandidateEntry | undefined
-  ranked: readonly ScoredPerson[]
-  scored: readonly ScoredPerson[]
-  contenders: readonly ScoredPerson[]
-}
-
-function cleanAuto(entry: ScoredPerson, { calibration, partner }: Competition): boolean {
-  return entry.positive >= calibration.accept && !entry.sameFileConflict && entry.negativeClear
-    && (partner === undefined || entry.positive - partner.similarity >= calibration.margin)
-}
-
-function hasWinningPartner({ partner, calibration, ranked }: Competition): boolean {
-  const topPositive = ranked.at(0)?.positive
-  return partner !== undefined && partner.similarity >= calibration.accept
-    && (topPositive === undefined || partner.similarity - topPositive >= calibration.margin)
-}
-
-function retainsScoredIncumbent(incumbent: ScoredPerson, competition: Competition): boolean {
-  const { contenders, calibration, partner } = competition
-  const beaten = contenders.some(entry => entry.person.id !== incumbent.person.id
-    && cleanAuto(entry, competition)
-    && entry.positive - incumbent.positive >= calibration.margin)
-  const partnerBeats = partner !== undefined && hasWinningPartner(competition)
-    && partner.similarity - incumbent.positive >= calibration.margin
-  return incumbent.positive >= calibration.review && !incumbent.sameFileConflict
-    && !incumbent.negativeDominated && incumbent.negativeClear && !beaten && !partnerBeats
-}
-
-function retainsIncumbent(competition: Competition, { book, target, rejected, sameFileConflicts }: {
-  book: Book; target: Face; rejected: ReadonlySet<string>; sameFileConflicts: ReadonlySet<string>
-}): boolean {
-  const incumbentId = target.personId
-  if (incumbentId === null || target.confirmed || rejected.has(incumbentId)) return false
-  const incumbent = competition.scored.find(entry => entry.person.id === incumbentId)
-  if (incumbent !== undefined) return retainsScoredIncumbent(incumbent, competition)
-  const { contenders, calibration, partner } = competition
-  const contested = contenders.some(entry => entry.positive >= calibration.review)
-    || (partner !== undefined && partner.similarity >= calibration.accept)
-  return hasPerson(book.people, incumbentId) && !sameFileConflicts.has(incumbentId) && !contested
-}
-
-function isRejectedPlacement(target: Face, rejected: ReadonlySet<string>): boolean {
-  // WHY: An explicit rejection must clear an incumbent or suggestion even when nothing scores.
-  return (target.personId !== null && rejected.has(target.personId))
-    || (target.suggestion !== null && rejected.has(target.suggestion))
-}
-
-function winsAutomaticPlacement(best: ScoredPerson, competition: Competition): boolean {
-  if (!cleanAuto(best, competition)) return false
-  const secondPositive = competition.ranked.find(entry => entry.person.id !== best.person.id)?.positive ?? -Infinity
-  return best.positive - secondPositive >= competition.calibration.margin
-}
-
-function decidePlacement(competition: Competition, { book, target, rejected }: {
-  book: Book; target: Face; rejected: ReadonlySet<string>
-}): Book {
-  const { contenders, ranked, calibration, partner } = competition
-  const best = contenders.at(0)
-  if (best !== undefined && winsAutomaticPlacement(best, competition)) {
-    return withPlacement(book, { target, personId: best.person.id, suggestion: null })
-  }
-  if (!Boolean(target.personId) && partner !== undefined && hasWinningPartner(competition)) {
-    return bootstrap(book, { target, partner: partner.face })
-  }
-  if (best !== undefined && best.positive >= calibration.review) {
-    return withPlacement(book, { target, personId: null, suggestion: best.person.id })
-  }
-  if (ranked.length > 0 || isRejectedPlacement(target, rejected)) {
-    return withPlacement(book, { target, personId: null, suggestion: null })
-  }
-  return book
-}
-
-// DESIGN: Match one owner's book within the target's model space, with injected thresholds.
-export function match(
+function validReference(
   book: Book,
-  { target: faceId, vectors, candidates, calibration }: {
-    target: string
-    vectors: ReadonlyMap<string, number[]>
-    candidates: ReadonlySet<string>
-    calibration: Calibration
+  { face, id }: { face: Face; id: string | null | undefined },
+): boolean {
+  if (id == null || face.rejected.includes(id) || !getPerson(book.people, id)) return false
+  return !hasConflict(
+    face,
+    Object.values(book.faces).filter((ref) => ref.space === face.space && ref.personId === id),
+  )
+}
+
+function writeFace(book: Book, { before, after }: { before: Face; after: Face }): Book {
+  if (
+    before.personId === after.personId &&
+    before.core === after.core &&
+    before.suggestion === after.suggestion &&
+    before.alternative === after.alternative
+  )
+    return book
+  return { ...book, faces: { ...book.faces, [after.id]: after } }
+}
+
+function cleanReferences(book: Book, face: Face): Book {
+  const personId =
+    face.confirmed || validReference(book, { face, id: face.personId }) ? face.personId : null
+  const suggestible = (id: string | null | undefined): id is string =>
+    id != null &&
+    !face.skipped &&
+    !face.confirmed &&
+    validReference(book, { face, id }) &&
+    !getPerson(book.people, id)?.hidden &&
+    !getPerson(book.people, id)?.provisional
+  const suggestion = suggestible(face.suggestion) ? face.suggestion : null
+  const alternative =
+    suggestion !== null && face.alternative !== suggestion && suggestible(face.alternative)
+      ? face.alternative
+      : face.alternative === undefined
+        ? undefined
+        : null
+  return writeFace(book, {
+    before: face,
+    after: {
+      ...face,
+      suggestion,
+      alternative,
+      personId,
+      core: personId === null && face.core ? false : face.core,
+    },
+  })
+}
+
+function place(
+  book: Book,
+  {
+    face,
+    personId,
+    suggestion = null,
+    alternative,
+  }: {
+    face: Face
+    personId: string | null
+    suggestion?: string | null
+    alternative?: string
   },
 ): Book {
-  if (!isValidCalibration(calibration)) return book
-  const target = getFace(book.faces, faceId)
-  if (!target) return book
-  const targetVector = vectors.get(faceId)
-  if (!targetVector || !isUsableVector(targetVector)) return book
-  if (target.skipped || (target.confirmed && target.personId !== null)) return book
+  return writeFace(book, {
+    before: face,
+    after: {
+      ...face,
+      personId,
+      suggestion,
+      alternative: alternative ?? (face.alternative === undefined ? undefined : null),
+    },
+  })
+}
 
-  const entries = collectCandidates(book, { target, targetVector, vectors, candidates })
-  const membership = inspectMembership(book, { target, candidates })
-  const rejected = new Set(target.rejected)
-  const scored = scorePeople(book, { entries, target, membership, rejected, calibration })
-  const ranked = [...scored].sort((left, right) => right.positive - left.positive || left.person.id.localeCompare(right.person.id))
-  const competition = {
-    calibration, scored, ranked, partner: strongestPartner(entries, target),
-    contenders: ranked.filter(entry => !entry.negativeDominated),
+function attachCore(
+  book: Book,
+  { members, person }: { members: readonly Face[]; person: Person },
+): Book {
+  const faces = { ...book.faces }
+  for (const face of members)
+    faces[face.id] = {
+      ...face,
+      personId: person.id,
+      core: true,
+      suggestion: null,
+      alternative: null,
+    }
+  return { people: { ...book.people, [person.id]: person }, faces }
+}
+
+function createPerson(book: Book, members: readonly Face[]): Book {
+  let id = randomUUID()
+  while (Object.hasOwn(book.people, id) || members.some((face) => face.rejected.includes(id)))
+    id = randomUUID()
+  return attachCore(book, {
+    members,
+    person: { id, name: null, hidden: false, coverId: null, provisional: members.length === 2 },
+  })
+}
+
+function isUnassigned(face: Face): boolean {
+  return (
+    face.personId === null &&
+    !face.skipped &&
+    !face.confirmed &&
+    quality(face) >= POLICY.minimumQuality
+  )
+}
+
+type Decision = {
+  evidence: Evidence
+  people: (face: Face) => PersonScore[]
+}
+
+function outsider(
+  decision: Decision,
+  { face, cohort }: { face: Face; cohort: readonly Face[] },
+): number {
+  let best = NO_SCORE
+  for (const ref of decision.evidence.pool) {
+    if (!isUnassigned(ref) || !isIndependent(face, ref)) continue
+    // WHY: Further observations consistent with the entire proposed core are not rival identities.
+    if (cohort.length >= CORE_SOURCES && cohort.every(member => !coVisible(member, ref) &&
+      decision.evidence.similarity(member, ref) >= POLICY.create)) continue
+    if (
+      cohort.some(
+        (member) =>
+          member.id === ref.id || (!isIndependent(member, ref) && !coVisible(member, ref)),
+      )
+    )
+      continue
+    best = Math.max(best, decision.evidence.similarity(face, ref))
   }
-  if (retainsIncumbent(competition, { book, target, rejected, sameFileConflicts: membership.sameFileConflicts })) return book
-  return decidePlacement(competition, { book, target, rejected })
+  return best
+}
+
+function reciprocal(
+  decision: Decision,
+  {
+    members,
+    threshold,
+    personId,
+  }: {
+    members: readonly Face[]
+    threshold: number
+    personId?: string
+  },
+): boolean {
+  return members.every((face) => {
+    const peers = members.filter((other) => face.id !== other.id)
+    if (!peers.every((other) => isIndependent(face, other))) return false
+    const weakest = Math.min(...peers.map((other) => decision.evidence.similarity(face, other)))
+    const people = decision.people(face)
+    const rival = people.find((score) => score.person.id !== personId)?.strongest ?? NO_SCORE
+    const negative = people.find((score) => score.person.id === personId)?.negative ?? NO_SCORE
+    return (
+      weakest >= threshold &&
+      weakest - Math.max(rival, negative, outsider(decision, { face, cohort: members })) >=
+        POLICY.margin
+    )
+  })
+}
+
+function upgrade(
+  book: Book,
+  { face, decision, score }: { face: Face; decision: Decision; score: PersonScore },
+): Book | undefined {
+  const { person } = score
+  if (!isCoreCandidate(face) || person.hidden || !person.provisional) return
+  const refs = decision.evidence.groups.get(person.id)?.positive ?? []
+  if (
+    refs.length !== 2 ||
+    refs.some((ref) => quality(ref) < POLICY.coreQuality || !isIndependent(ref, face))
+  )
+    return
+  if (
+    reciprocal(decision, {
+      members: [face, ...refs],
+      threshold: POLICY.create,
+      personId: person.id,
+    })
+  ) {
+    return attachCore(book, { members: [face], person: { ...person, provisional: false } })
+  }
+}
+
+function bestPeers(decision: Decision, target: Face): Face[] {
+  const { pool, similarity } = decision.evidence
+  const ranked = pool
+    .filter(
+      (face) =>
+        isCoreCandidate(face) &&
+        decision.evidence.expanded.has(face.id) &&
+        isIndependent(face, target) &&
+        similarity(target, face) >= POLICY.create,
+    )
+    .sort(
+      (left, right) =>
+        similarity(target, right) - similarity(target, left) || left.id.localeCompare(right.id),
+    )
+  const unique: Face[] = []
+  for (const face of ranked) {
+    if (unique.every((peer) => isIndependent(peer, face))) unique.push(face)
+    if (unique.length === POLICY.representatives) break
+  }
+  return unique
+}
+
+function discover(
+  book: Book,
+  { face, decision }: { face: Face; decision: Decision },
+): Book | undefined {
+  if (!isCoreCandidate(face)) return
+  const peers = bestPeers(decision, face)
+  for (const [index, first] of peers.entries()) {
+    for (const second of peers.slice(index + 1)) {
+      const members = [face, first, second]
+      if (reciprocal(decision, { members, threshold: POLICY.create }))
+        return createPerson(book, members)
+    }
+  }
+  const first = peers.at(0)
+  if (first && reciprocal(decision, { members: [face, first], threshold: POLICY.pair }))
+    return createPerson(book, [face, first])
+}
+
+function hasSupport(face: Face, score: PersonScore): boolean {
+  const threshold = quality(face) >= POLICY.coreQuality ? POLICY.place : POLICY.weakPlace
+  return (
+    !score.person.hidden &&
+    !score.person.provisional &&
+    quality(face) >= POLICY.minimumQuality &&
+    score.support >= threshold &&
+    score.support - score.negative >= POLICY.margin
+  )
+}
+
+function decide(book: Book, { face, decision }: { face: Face; decision: Decision }): Book {
+  const scores = decision.people(face)
+  const best = scores.at(0)
+  if (best) {
+    const upgraded = upgrade(book, { face, decision, score: best })
+    if (upgraded) return upgraded
+    const rival = scores.at(1)?.strongest ?? NO_SCORE
+    if (hasSupport(face, best) && best.support - rival >= POLICY.margin)
+      return place(book, { face, personId: best.person.id })
+  }
+  return discover(book, { face, decision }) ?? review(book, { face, scores })
+}
+
+function review(book: Book, { face, scores }: { face: Face; scores: PersonScore[] }): Book {
+  const incumbent = scores.find((score) => score.person.id === face.personId)
+  if (
+    face.personId !== null &&
+    (!incumbent ||
+      (incumbent.strongest >= POLICY.review && incumbent.strongest > incumbent.negative))
+  )
+    return book
+  const plausible = scores.filter(
+    (score) =>
+      !score.person.hidden &&
+      !score.person.provisional &&
+      score.strongest >= POLICY.review &&
+      score.strongest - score.negative >= POLICY.margin,
+  )
+  const first = plausible.at(0)
+  const second = plausible.at(1)
+  if (first && second && first.strongest - second.strongest < POLICY.margin) {
+    return place(book, {
+      face,
+      personId: null,
+      suggestion: first.person.id,
+      alternative: second.person.id,
+    })
+  }
+  return place(book, { face, personId: null })
+}
+
+export function match(book: Book, input: MatchInput): Book {
+  const original = getFace(book.faces, input.target)
+  if (!original) return book
+  const cleaned = cleanReferences(book, original)
+  const face = getFace(cleaned.faces, input.target)
+  if (!face || face.skipped || isAnchor(face)) return cleaned
+  const evidence = collectEvidence(cleaned, { target: face, input })
+  if (!evidence) return cleaned
+  const scores = new Map<string, PersonScore[]>()
+  return decide(cleaned, {
+    face,
+    decision: {
+      evidence,
+      people: (ref) => {
+        const cached = scores.get(ref.id)
+        if (cached) return cached
+        const ranked = scorePeople(cleaned, { face: ref, evidence })
+        scores.set(ref.id, ranked)
+        return ranked
+      },
+    },
+  })
 }

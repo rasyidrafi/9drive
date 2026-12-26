@@ -1,13 +1,8 @@
-import { cosine } from './people/match-evidence.js'
-
 type Observation = { score: number; frameIndex: number; box: [number, number, number, number] }
 type Region = Observation & { observations?: Observation[]; vector?: number[]; label?: string }
 type Sample = { region: Region; observation: Observation }
 
 const nearbyOverlap = 0.5
-const movingOverlap = 0.3
-const nearbySimilarity = 0.8
-const movingSimilarity = 0.95
 
 function overlap(left: Observation['box'], right: Observation['box']) {
   const width = Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0]))
@@ -16,13 +11,10 @@ function overlap(left: Observation['box'], right: Observation['box']) {
   return width * height / (area(left) + area(right) - width * height)
 }
 
-// DESIGN: Presentation only; allow more motion with stronger visual evidence.
+// WHY: Face tracks already carry the worker's unambiguous associations. Do not rejoin them here.
 function continuous(left: Sample, right: Sample) {
-  const iou = overlap(left.observation.box, right.observation.box)
-  if (left.region.label !== undefined) return left.region.label === right.region.label && iou >= nearbyOverlap
-  if (!left.region.vector || !right.region.vector) return false
-  const similarity = cosine(left.region.vector, right.region.vector) ?? -1
-  return (iou >= nearbyOverlap && similarity >= nearbySimilarity) || (iou >= movingOverlap && similarity >= movingSimilarity)
+  return left.region.label !== undefined && left.region.label === right.region.label &&
+    overlap(left.observation.box, right.observation.box) >= nearbyOverlap
 }
 
 function uniqueNeighbor(sample: Sample, candidates: Sample[]) {

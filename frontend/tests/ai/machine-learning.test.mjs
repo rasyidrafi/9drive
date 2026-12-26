@@ -170,8 +170,11 @@ test('leaving Settings aborts the request and ignores a stale response', async (
 
 test('model presets are valid, pinned (never a moving branch), and unique per task', () => {
   const part = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}$/
+  assert.ok(modelPresets['image.embedding'].length >= 2)
+  assert.deepEqual(modelPresets['face.analysis'].map(({ modelId, modelRevision }) => [modelId, modelRevision]), [
+    ['nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1'],
+  ])
   for (const [task, presets] of Object.entries(modelPresets)) {
-    assert.ok(presets.length >= 2, `${task} should list several presets`)
     assert.equal(new Set(presets.map(p => p.value)).size, presets.length, `${task} values unique`)
     assert.equal(new Set(presets.map(p => `${p.modelId}@${p.modelRevision}`)).size, presets.length, `${task} triples unique`)
     for (const p of presets) {

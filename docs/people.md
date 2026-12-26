@@ -2,25 +2,33 @@
 
 People groups observations for one owner-admin. It does not infer names or expose groups on shares.
 
-## Enable and use
+## Fresh installation
 
-1. Set up [image workers](core-and-ai.md) and the [Qdrant overlay](vector-index.md) with a valid `face.analysis` space. Keep all replicas on the same database, spaces, calibration configuration, and release. Run the shared Prisma migrations as usual.
-2. Set `AI_PEOPLE_ENABLED=true` in the private Compose environment and recreate the backend using the overlay. Build the API and frontend with `AI_ENABLED=true`. `AI_PEOPLE_CALIBRATIONS='[]'` is the safe default. There are **no approved production thresholds** bundled with this release.
-3. As the owner-admin, grant the face worker permission and consent to analysis for the chosen jobs. In **Settings → Administration → Machine learning**, enable biometric face indexing under Similarity indexing and separately enable People. Permission to process future uploads is not required for existing results. None of these choices enables the other permissions.
+1. Start with empty storage. Apply the application's Prisma migrations and use a fresh private [Qdrant overlay](vector-index.md). The migration refuses to overwrite existing People decisions. There is no face-data importer. Use the same application release and vector profiles on all replicas.
+2. Build the frontend and API with `AI_ENABLED=true`. Enable the vector overlay and `AI_PEOPLE_ENABLED=true`. Configure exactly the face tuple in the vector example. The overlay sets 2 GiB ceilings for Qdrant and the backend; check that these limits fit the host and other API work.
+3. Prepare the [verified CPU worker](../worker/examples/real_models/FACE_MODELS.md) and the exact [protocol grant](../contracts/worker/v1/PROTOCOL.md). The release needs a trusted, reproducible export and an approved fixture comparison. Do not install weights from an arbitrary ONNX mirror. Run one face job at a time with two intra-op threads, one inter-op thread, and a 2 GiB memory limit.
+4. The owner-admin must authorize a worker, consent to face analysis, enable biometric indexing and turn on People separately. For ongoing discovery, opt into automatic analysis on new uploads. Videos require `VIDEO_FACE_ANALYSIS_ENABLED=true` and their own explicit consent. Image embeddings are independent and optional.
 
-Without calibration, organize faces manually under **Unassigned**. Review suggestions before confirming. Rejection blocks one face/group pair; moving rejects the old group. Merge preserves the destination and refuses conflicting rejections. Hide does not stop matching. Edits cover up to 100 faces. Undo reverses only the latest manual edit. Refresh after a 409.
+## Decisions and corrections
 
-## Decisions and calibration
+One isolated observation waits under **Unassigned**. An exceptional reciprocal pair can appear as a candidate. Three independent, mutually consistent sources can establish an unnamed album. Multiple frames of one file are not independent. Preview digests and capture times suppress copies and short bursts; without provenance, independent crops or edited copies can still be mistaken for different sources. Co-visible tracks cannot automatically represent one person. Names are optional.
 
-`AI_PEOPLE_CALIBRATIONS` is a JSON array of objects with exactly `modelId`, `modelRevision`, `dimension`, `accept`, `review` and `margin`. Each must refer to one configured face space. Scores are cosine similarities, **not probabilities**. The decision gates require `0 < review < accept ≤ 1` and `0 < margin ≤ 1`. An absent rule disables automatic placement in that space. Duplicate, unknown or malformed rules disable all automatic placement and emit `ai_people_invalid_calibration`. Manual decisions remain available. Do not reuse synthetic fixture thresholds for a real model. See [evaluation protocol](people-evaluation.md) before supplying any real gates. An environment setting is an operator assertion, not evidence of calibration.
+The [built-in policy](../backend/src/modules/ai/people/policy.ts) uses heuristic cosine gates: 0.62 for plausible competition, 0.76 for placement, 0.82 for core creation, 0.85 for stronger low-quality support, 0.90 for merging, 0.94 for provisional pairing, and a 0.06 margin. These are **not** measured probabilities. The exact pipeline revision binds YuNet 2023mar, the pinned EdgeFace-S GAMMA checkpoint and export contract, stripped WebP previews up to 1536 px, temporal selection of up to four frames, five-point non-reflective alignment, RGB 112×112 FP32 normalization, tracking and 512-D L2 output. Change the revision and collection if any of these change. Policy and matcher versions instead schedule reevaluation without inference.
 
-Confirmed examples take precedence. Ambiguous matches go to Review; groups never merge automatically. Reprocessed observations require a fresh evaluation. MySQL stores decisions, not duplicate embeddings or crops. Benchmark large libraries before enabling: projections load assignment metadata in memory.
+Manual decisions take precedence. Only eligible confirmations and automatic cores supply positive evidence. Suggestions and peripheral assignments never extend a core. Each identity uses at most 12 diverse positive and 12 sampled negative references, with all explicit vetoes enforced separately. A move confirms the destination and rejects the prior assignment. Split removes selected members and rejects the former association. Dismissal does not erase rejections. Hiding an album suppresses it in ordinary views and Review; it does not erase examples. **Review** compares two plausible identities or asks about otherwise mergeable albums with conflicting names. **Keep separate** records a veto. Edits cover up to 100 selected faces.
+
+Automatic merging requires independent, coherent support in both directions and no contradictory decisions. The latest operation, including an automatic merge, can be undone if it still has a safe inverse. History retains up to 20 operations, not vectors or crops. Undo separates restored albums, preserves newer manual decisions and detaches later automatic additions for reevaluation. A 409 means refresh before acting. An unavailable inverse does not permit overwriting a newer edit.
+
+MySQL `ai_jobs.result` is authoritative. The normalized People tables reference source generations, memberships, vetoes, questions, operation history and queue items. Qdrant holds derived vectors. Background work ingests up to 32 jobs, reconciles up to 128 face IDs or matches up to eight targets per owner batch. Each follow-up is bounded to 32 neighbors and two passes. Large edits schedule a paged sweep. Interactive views and whole-merge validation still load owner metadata, not all embeddings.
+
+If peripheral members fill four 64-hit search pages, the matcher checks a bounded set of canonical references instead (up to 24 identities and 128 other decision-bearing observations). It checks competing identities from both albums’ representatives before merging. An incomplete search or exhausted observation cache defers the decision rather than assuming no competition. More independent evidence or a correction can trigger another pass.
 
 ## Recovery
 
 - Retry schedules evaluation, not inference. During [Qdrant recovery](vector-index.md#reconciliation-and-recovery) manual edits still work. Recover decisions from MySQL, not the index.
 - Trash excludes faces until restore. Reprocessing or erasing results invalidates previous observations. Permanent deletion removes the source.
 - Withdrawing indexing blocks reads and grouping; disabling grouping preserves decisions. **Delete People data** clears groups, decisions, undo and progress, not originals, analysis results, the vector index or backups. Erase separately before removing the overlay.
+- A cutover is a separate operation. First confirm the environment, owner, writers, database, index volumes, originals, other AI results and backups. Obtain explicit authorization for the exact scope. Prefer derived face data only; never assume a reupload is possible. Stop writers before an authorized cutover and start only a coherent release on clean matching state. No deployment or destructive command is part of these checks.
 
 ## Internal API
 
@@ -29,7 +37,7 @@ Authenticated active owner-admin only. Prefix `/system/ai/people` (`/api/system/
 | Method | Path | Input / result |
 |---|---|---|
 | GET | `/availability` | Installation probe for navigation; 404 if not mounted. |
-| GET | `/status` | Consent, revision, health, progress, undo availability, calibration coverage. |
+| GET | `/status` | Consent, revision, worker and index health, progress, review count, named-album questions, history and actual undo availability or conflict. |
 | PUT | `/policy` | `{enabled,revision}`. Both permissions must be in effect for normal operations. |
 | POST | `/retry`, `/reset` | `{revision}`. Reset also works when blocked by indexing withdrawal. |
 | GET | `/people` | `hidden=0\|1`, `offset`, `limit` (1–100). Returns `{items,total,revision}`. |
@@ -45,5 +53,4 @@ Run from the app directory, never against live resources:
 ```sh
 bash e2e/run.sh core
 bash e2e/run.sh people
-NINE_DRIVE_REAL_MODELS_DIR=/absolute/path/to/models bash e2e/run.sh people-real
 ```

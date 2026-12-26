@@ -1,5 +1,8 @@
-# Real-model weights are re-downloaded by setup_models.py (hash-pinned).
+# Runtime artifacts and trusted release metadata stay outside source control.
 models/
 fixture/originals/
 __pycache__/
 *.part
+*.pt
+*.onnx
+/edgeface-release.lock.json

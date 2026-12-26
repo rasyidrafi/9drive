@@ -2,7 +2,7 @@
   {"task": "image.classification", "modelId": "opencv-zoo/mobilenetv2", "modelRevision": "2022apr-fp32"},
   {"task": "image.embedding", "modelId": "xenova/clip-vit-base-patch32", "modelRevision": "quantized-6b7c52"},
   {"task": "image.object_detection", "modelId": "opencv-zoo/yolox-s", "modelRevision": "2022nov-fp32"},
-  {"task": "face.analysis", "modelId": "opencv-zoo/yunet-sface", "modelRevision": "2023mar-2021dec"},
+  {"task": "face.analysis", "modelId": "nine-drive/yunet-edgeface-s-gamma", "modelRevision": "yunet23mar-edgeface-s-gamma-v1"},
   {"task": "image.ocr", "modelId": "tesseract-5.5.0/eng", "modelRevision": "5.5.0-1b1"},
   {"task": "image.caption", "modelId": "xenova/clip-vit-base-patch32", "modelRevision": "quantized-6b7c52"}
 ]

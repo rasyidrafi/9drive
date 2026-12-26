@@ -5,12 +5,19 @@ import { Input } from '@/components/ui/input'
 import { formatDate } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { faceDisclosure, isModelAgnosticTask, taskNames, type DraftGrant, type ImageWorker } from './machine-learning'
+import { faceAnalysisPreset } from './machine-learning-workers'
 import {
   usePagehideClose, useRegistrationRequest, useTokenExpiry, useWorkerDraft,
   type Registration, type WorkerDraftState,
 } from './settings-ml-register-state'
 
 const MAX_GRANTS = 32
+
+function registrationTask(task: DraftGrant['task']): DraftGrant {
+  if (task !== 'face.analysis') return { task, modelId: '', modelRevision: '' }
+  const { modelId, modelRevision } = faceAnalysisPreset
+  return { task, modelId, modelRevision }
+}
 
 function GrantRow({ grant, index, grantsLength, onUpdate, onRemove }: {
   grant: WorkerDraftState['grants'][number]
@@ -19,10 +26,11 @@ function GrantRow({ grant, index, grantsLength, onUpdate, onRemove }: {
   onUpdate: (formId: number, fields: Partial<DraftGrant>) => void
   onRemove: (formId: number) => void
 }) {
+  const fixedModel = grant.task === 'face.analysis'
   return <fieldset className="storage-stack">
     <legend>Grant {index + 1}</legend>
     <label className="storage-field">Image task
-      <select required value={grant.task} onChange={event => onUpdate(grant.formId, { task: event.target.value as DraftGrant['task'] })}>
+      <select required value={grant.task} onChange={event => onUpdate(grant.formId, registrationTask(event.target.value as DraftGrant['task']))}>
         <option value="">Choose a task</option>
         {Object.entries(taskNames).map(([task, name]) => <option key={task} value={task}>{name}</option>)}
       </select>
@@ -30,8 +38,8 @@ function GrantRow({ grant, index, grantsLength, onUpdate, onRemove }: {
     {grant.task !== '' && (isModelAgnosticTask(grant.task)
       ? <p className="storage-meta">The worker reports its model when it connects.</p>
       : <div className="storage-columns">
-        <label className="storage-field">Model ID<Input required maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelId} onChange={event => onUpdate(grant.formId, { modelId: event.target.value })} /></label>
-        <label className="storage-field">Model revision<Input required maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelRevision} onChange={event => onUpdate(grant.formId, { modelRevision: event.target.value })} /></label>
+        <label className="storage-field">Model ID<Input required={!fixedModel} readOnly={fixedModel} maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelId} onChange={fixedModel ? undefined : event => onUpdate(grant.formId, { modelId: event.target.value })} /></label>
+        <label className="storage-field">Model revision<Input required={!fixedModel} readOnly={fixedModel} maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelRevision} onChange={fixedModel ? undefined : event => onUpdate(grant.formId, { modelRevision: event.target.value })} /></label>
       </div>)}
     {grantsLength > 1 && <Button type="button" variant="ghost" onClick={() => onRemove(grant.formId)}>Remove grant {index + 1}</Button>}
   </fieldset>

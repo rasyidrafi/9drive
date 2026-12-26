@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { Action, Book } from './types.js'
 import { ActionBook, mergePeople } from './action-book.js'
 import { ActionError } from './action-error.js'
+import { separate } from './feedback.js'
 
 export { ActionError } from './action-error.js'
 
@@ -24,6 +25,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('hide'), personId: personIdSchema, hidden: z.boolean() }),
   z.strictObject({ type: z.literal('cover'), personId: personIdSchema, faceId: z.union([faceIdSchema, z.null()]) }),
   z.strictObject({ type: z.literal('merge'), personId: personIdSchema, sourceId: personIdSchema }),
+  z.strictObject({ type: z.literal('separate'), personId: personIdSchema, sourceId: personIdSchema }),
   z.strictObject({ type: z.literal('undo') }),
 ])
 
@@ -70,6 +72,9 @@ function applyPersonAction(book: ActionBook, act: Exclude<ParsedAction, FaceActi
     case 'hide': book.mutablePerson(act.personId).hidden = act.hidden; return
     case 'cover': return setCover(book, act)
     case 'merge': return mergePeople(book, act)
+    case 'separate':
+      if (act.personId === act.sourceId) throw new ActionError('Choose two different albums.')
+      return separate(book.mutablePerson(act.personId), book.mutablePerson(act.sourceId))
   }
 }
 
@@ -82,7 +87,7 @@ function assertReducerInput(book: Book, active: ReadonlySet<string> | null | und
   if (typeof active?.has !== 'function') throw new ActionError('Invalid active face set.')
 }
 
-// DESIGN: The caller persists the pure reducer's result and implements one-level undo by restoring its prior snapshot.
+// DESIGN: The caller persists the pure reducer's result and handles operation history.
 export function applyAction(book: Book, { action, active }: { action: Action; active: ReadonlySet<string> }): Book {
   const parsed = actionSchema.safeParse(action)
   if (!parsed.success) throw new ActionError('Invalid action.')
@@ -92,5 +97,5 @@ export function applyAction(book: Book, { action, active }: { action: Action; ac
   if (act.type === 'undo') throw new ActionError('Undo is handled by the caller snapshot.')
   if ('ids' in act) applyFaceAction(next, act)
   else applyPersonAction(next, act)
-  return { people: Object.fromEntries(next.people), faces: Object.fromEntries(next.faces) }
+  return next.result()
 }

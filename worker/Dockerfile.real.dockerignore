@@ -5,5 +5,8 @@
 !examples/real_models/
 !examples/real_models/requirements-real.txt
 !examples/real_models/real_models.py
+!examples/real_models/face_pipeline.py
+!examples/real_models/face_artifacts.py
+!examples/real_models/FACE_MODELS.md
 !examples/real_models/grants.json
 !examples/real_models/caption_bank.json

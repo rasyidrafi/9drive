@@ -8,6 +8,7 @@ const DETAILED_EDGE_PX = 1536
 const COMPACT_EDGE_PX = 384
 
 export function frameDigest(frame: Buffer): string {
+  // WHY: Bind the exact delivered WebP canvas, not its index, PTS, or pre-encoding pixels.
   return createHash('sha256').update(frame).digest('hex')
 }
 

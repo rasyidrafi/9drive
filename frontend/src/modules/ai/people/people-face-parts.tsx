@@ -101,20 +101,27 @@ function FacesGridResult({ data, onSelectFace }: { data: PeopleCollections; onSe
   )
 }
 
+function hideEmptyReviewFaces({ nav, faces, status }: PeopleCollections) {
+  if (nav.view !== 'review' || faces.faces.length > 0 || faces.error || faces.loading) return false
+  return status.loading || status.error || (status.status !== null && status.status.review > 0)
+}
+
 function FaceViewSection({ data, interactions, busy, controlsBusy, run, onSelectFace }: {
   data: PeopleCollections; interactions: PeopleInteractions; busy: boolean; controlsBusy: boolean
   run: Run; onSelectFace: (face: Face) => void
 }) {
   const { nav, faces, derived, selection } = data
   const view = nav.view
+  if (hideEmptyReviewFaces(data)) return null
   return (
     <>
       <h2 className="mb-4 text-lg font-semibold text-ink">{view === 'review' ? 'Review faces' : 'Unassigned faces'}</h2>
       {view === 'review' && (
         <p className="mb-4 max-w-prose text-sm text-dim">
-          Click a face to review just that one, or use its checkbox to choose several. Answering “Yes” or “No” uses the suggested person; “Choose another person” and “Create person” correct the grouping.
+          Select a face to compare suggested albums. You can confirm a match, reject a specific album, choose another person, or dismiss the suggestion without deciding.
         </p>
       )}
+      {view === 'unassigned' && <p className="mb-4 max-w-prose text-sm text-dim">People automatically revisits unmatched faces when new evidence arrives. Dismissed faces stay here for manual correction.</p>}
       <FaceViewSelection chosenFaces={derived.chosenFaces} view={view} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />
       <FacesGridResult data={data} onSelectFace={onSelectFace} />
       {faces.total > 0 && (

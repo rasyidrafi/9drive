@@ -4,7 +4,7 @@
 
 ## Enroll and run
 
-In **Settings → Administration → Machine learning → Register worker**, approve the tasks this host supports. OCR, captioning, classification and object detection need only the task name in the UI. On the worker host, fill in your plugin's actual `modelId` and `modelRevision` for those tasks in the configuration below. For image embeddings and face analysis, copy the exact model and revision approved by the admin. One credential covers 1–32 distinct grants. Use the same concrete settings for `register` and `run`.
+In **Settings → Workers → AI → Register worker**, approve the tasks this host supports. OCR, captioning, classification and object detection need only the task name in the UI. On the worker host, fill in your plugin's actual `modelId` and `modelRevision` for those tasks in the configuration below. Copy the admin-approved image embedding model and revision. Face analysis is locked to the [verified YuNet + EdgeFace-S GAMMA release](examples/real_models/FACE_MODELS.md). One credential covers 1–32 distinct grants. Use the same concrete settings for `register` and `run`.
 
 ```sh
 cd worker
@@ -37,6 +37,10 @@ Use `--once` for one immediate claim (empty queue also exits 0). The runner rene
 Implement a trusted synchronous `process(preview: bytes, job)` as in [local_tasks.py](examples/local_tasks.py). Dispatch on task, model ID and revision. Return the inner [v1 result](../contracts/worker/v1/PROTOCOL.md#7-results--failures); classification must use the pinned taxonomy. Use `job.rendition` for the maximum edge: 1536 px for OCR and faces, 384 otherwise.
 
 The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
+
+For `face.analysis`, register `nine-drive/yunet-edgeface-s-gamma` at `yunet23mar-edgeface-s-gamma-v1` (YuNet + EdgeFace-S GAMMA). The plugin returns up to 64 candidates per frame, each with `box`, detector `score`, a normalized 512-element `vector`, and `quality` with `size`, `sharpness`, `exposure`, `pose`, and `visibility` in [0,1]. Do not truncate to 16 inside the plugin. The runner associates only mutually unique motion/appearance candidates between consecutive sampled frames, and leaves ambiguous or interrupted tracks separate. It picks the best face in each track by the sum of its quality signals, breaking ties by detector score and then earlier frame. It ranks tracks the same way and delivers at most 16. Only the representative carries a vector and quality; the runner adds plain `observations` for linked frames. These heuristics do not establish identity across files.
+
+Run one face job per worker process, with two CPU inference threads and one inter-op thread; avoid nested OpenCV/BLAS pools. Built-in model setup and verification are documented in the [real-model example](examples/real_models/README.md). Never log predictions, preview bytes, or embeddings.
 
 Run `python -m unittest discover -s tests` from `worker/`. See the [real-model example](examples/real_models/README.md).
 

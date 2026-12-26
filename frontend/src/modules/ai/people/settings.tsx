@@ -27,7 +27,7 @@ const actions = {
   reset: {
     label: 'Delete People data',
     description:
-      'This permanently deletes your People groups, names, memberships, corrections, undo history, profiles, covers and review queue, and turns off grouping. Your original photos, saved face analysis results and biometric index are not deleted. To remove the biometric index, turn off face indexing in Similarity indexing separately.',
+      'This permanently deletes your People albums, names, memberships, corrections, covers, history, and grouping work and progress, and turns off grouping. Originals, saved face analysis results, and the biometric index are kept. To remove the index, turn off face indexing under Similarity indexing. To erase saved face analysis results, delete them separately under AI Jobs.',
     notice: 'People data deleted and grouping turned off.',
   },
   retry: {

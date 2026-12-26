@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { digest, inverse, restore } from '../../src/modules/ai/people-repository.js'
+import { digest, inverse } from '../../src/modules/ai/people-repository.js'
+import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 import { views } from '../../src/modules/ai/people/views.js'
 
@@ -35,18 +36,28 @@ test('People undo rejects malformed or mismatched persisted rows', () => {
       faces: {},
     },
     { people: {}, faces: { [digest('other')]: face } },
-    { people: {}, faces: { [face.id]: { ...face, jobId: 'another-job' } } },
+    { people: {}, faces: { [face.id]: { ...face, pending: true } } },
     { people: {}, faces: { [face.id]: { ...face, unexpected: true } } },
   ]
-  for (const entry of invalid) assert.throws(() => restore(book, { active, entry }), /changed/)
+  for (const before of invalid) {
+    const entry = { before, after: { people: {}, faces: {} } }
+    assert.throws(() => undoOperation(book, { active, entry }), /invalid/)
+  }
+})
+
+test('People undo does not restore decisions from a different source', () => {
+  const book: Book = { people: {}, faces: { [face.id]: face } }
+  const before = { ...book, faces: { [face.id]: { ...face, skipped: true, jobId: 'another-job' } } }
+  const entry = operationEntry(before, { after: book })
+  assert.deepEqual(undoOperation(book, { active: new Set([face.id]), entry }), book)
 })
 
 test('People undo repairs inherited-looking references without modifying current or saved rows', () => {
   const book: Book = { people: {}, faces: { [face.id]: face } }
   const saved = { ...face, personId: 'constructor', suggestion: '__proto__', rejected: ['toString'] }
-  const entry = { people: {}, faces: { [face.id]: saved } }
+  const entry = operationEntry({ ...book, faces: { [face.id]: saved } }, { after: book })
   const active = new Set([face.id])
-  assert.deepEqual(restore(book, { active, entry }), book)
+  assert.deepEqual(undoOperation(book, { active, entry }), book)
   assert.equal(saved.personId, 'constructor')
   assert.equal(saved.suggestion, '__proto__')
   assert.deepEqual(saved.rejected, ['toString'])

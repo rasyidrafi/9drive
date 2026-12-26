@@ -5,6 +5,7 @@ import { workerTransaction } from '../workers/runtime.js'
 import { clearedResult, lockMediaFiles, manualJob, wakeQueue } from './admin-job-write.js'
 import { jobNotFound, ownedJobs } from './admin-jobs.js'
 import { delayAi } from './compression.js'
+import { isFacePipeline } from './face-pipeline.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 
 const terminalStatuses = ['completed', 'failed', 'cancelled', 'deleted']
@@ -55,9 +56,11 @@ async function queueAgain({
   await workerTransaction(async (tx) => {
     const job = await tx.aiJob.findFirst({
       where,
-      select: { fileId: true, status: true, task: true, updatedAt: true },
+      select: { fileId: true, status: true, task: true, modelId: true, modelRevision: true, updatedAt: true },
     })
     if (!job) throw jobNotFound()
+    if (job.task === 'face.analysis' && !isFacePipeline(job))
+      throw new HttpError(HTTP.BAD_REQUEST, 'AI_GRANT_NOT_ALLOWED', 'Unsupported face pipeline.')
     if (job.task === 'face.analysis' && !faceConsent)
       throw new HttpError(HTTP.BAD_REQUEST, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
     if (reprocess ? !terminalStatuses.includes(job.status) : job.status !== 'failed')

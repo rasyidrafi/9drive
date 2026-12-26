@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import type { ConnectedAccount } from '@prisma/client'
 import { S3Client } from '@aws-sdk/client-s3'
@@ -282,6 +283,30 @@ test('People reconstructs the exact non-opening WebP frame selected by the worke
   assert.equal(frames.length, 2)
   const crop = await renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: frameDigest(frames[1].encoded) })
   assert.equal(await dominantColor(crop), 'blue')
+})
+
+test('People renders a selected video canvas, not the black opening or a stale digest', async t => {
+  const previous = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  t.after(() => {
+    if (previous === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previous
+  })
+  const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:s=96x64:r=8:d=3',
+    '-vf', "drawbox=c=black:t=fill:enable='lt(t,0.5)'", '-c:v', 'mpeg4', '-g', '4',
+    '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
+  const file = makeFile({ sizeBytes: BigInt(source.length), mimeType: 'video/mp4' })
+  stubFileSequence([file])
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
+    $metadata: { httpStatusCode: 206 }, ContentRange: `bytes 0-${source.length - 1}/${source.length}`,
+  }))
+  const { createVisualFrames } = await import('../../src/modules/ai/still-preview.js')
+  const [frame] = await createVisualFrames({ file, task: 'face.analysis', edge: 1536, signal: new AbortController().signal })
+  assert.ok(frame.timestampMs >= 500)
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  assert.equal(await dominantColor(await renderFace(key, { box: BOX, digest: frameDigest(frame.encoded) })), 'red')
+  await assert.rejects(renderFace(key, { box: BOX, digest: '0'.repeat(64) }), { status: 404 })
 })
 
 test('does not enrich capture dates or write file metadata', async (t) => {

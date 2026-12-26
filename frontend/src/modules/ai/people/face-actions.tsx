@@ -81,8 +81,8 @@ function DecisionAction({ faces, candidate, selectedPerson, ids, mode, descripti
 }
 
 function SkipAction({ ids, description, run, busy, onClose }: SharedDialog & { ids: string[] }) {
-  return <ActionDialog title="Skip review" description={description} run={run} busy={busy} onClose={onClose} submit="Skip"
-    action={{ type: 'skip', ids }} impact="These suggestions will be skipped without confirming or rejecting a match." />
+  return <ActionDialog title="Dismiss review" description={description} run={run} busy={busy} onClose={onClose} submit="Dismiss"
+    action={{ type: 'skip', ids }} impact="These faces will leave Review without confirming or rejecting a match. You can still correct them manually." />
 }
 
 function CoverFaceAction({ selectedPerson, ids, description, run, busy, onClose }: SharedDialog & { selectedPerson: Person | null; ids: string[] }) {

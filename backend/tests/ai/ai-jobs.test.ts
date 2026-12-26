@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
+import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
 
@@ -100,7 +101,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
     ['image.object_detection', 'preview-384'], ['image.caption', 'preview-384'],
     ['image.ocr', 'preview-1536'], ['face.analysis', 'preview-1536'],
   ]) {
-    const grant = { task, modelId: 'test', modelRevision: 'V1' }
+    const grant = task === 'face.analysis' ? faceGrant : { task, modelId: 'test', modelRevision: 'V1' }
     worker.grants = [grant]
     const file = { id: 'file', userId: worker.userId, provider: 's3', connectedAccountId: 'account',
       providerFileId: 'object', checksum: null, sizeBytes: 1n, mimeType: 'image/jpeg' }
@@ -198,8 +199,8 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
   file.mimeType = 'video/mp4'
   Object.assign(job, { automaticRevoked: false, videoFaceConsent: true })
   await assert.rejects(actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'renew' } }), { code: 'LEASE_STALE' })
-  Object.assign(grant, { task: 'face.analysis' })
-  Object.assign(job, { ...grant, videoFaceConsent: false })
+  Object.assign(grant, faceGrant)
+  Object.assign(job, { ...faceGrant, executionModelId: faceGrant.modelId, executionModelRevision: faceGrant.modelRevision, videoFaceConsent: false })
   const complete = () => actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'complete', result: { task: 'face.analysis', json: '{"faces":[]}' } } })
   await assert.rejects(complete(), { code: 'LEASE_STALE' })
   Object.assign(job, { videoFaceConsent: true, automaticRevoked: true })
@@ -304,15 +305,15 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const { syncOwner } = await import('../../src/modules/ai/people-sync.js')
     const { inventory, writer } = await import('../../src/modules/ai/people-repository.js')
     const { parseSpaces, derivePoints } = await import('../../src/modules/ai/vector/points.js')
-    const profile = { task: 'face.analysis', modelId: 'fixture', modelRevision: 'v2' }
-    const spaces = parseSpaces([{ ...profile, dimension: 3 }])
+    const profile = faceGrant
+    const spaces = parseSpaces([{ ...profile, dimension: 512 }])
     const space = spaces[0]
-    const rules = new Map([[space.collection, { accept: 0.95, review: 0.8, margin: 0.05 }]])
     const where = { userId }
     await prisma.aiVectorPolicy.create({ data: { userId, face: true } })
     await prisma.aiPeopleState.create({ data: { userId, enabled: true } })
-    const left = { frameIndex: 0, box: [0,0,0.4,0.5], score: 1, vector: [1,0,0] }
-    const right = { frameIndex: 0, box: [0.6,0,1,0.5], score: 1, vector: [0,1,0] }
+    const quality = { size: 1, sharpness: 1, exposure: 1, pose: 1, visibility: 1 }
+    const left = { frameIndex: 0, box: [0,0,0.4,0.5], score: 1, vector: faceVector(1), quality }
+    const right = { frameIndex: 0, box: [0.6,0,1,0.5], score: 1, vector: faceVector(0,1), quality }
     async function source() {
       const file = await prisma.file.create({ data: { userId, connectedAccountId: accountId, provider: 's3',
         providerFileId: randomUUID(), name: 'synthetic.png', mimeType: 'image/png', sizeBytes: 1 } })
@@ -327,7 +328,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const hits = [a,b].flatMap(row => derivePoints(space, row).map(p => ({ ...p, score: 1 })))
     let duringSearch = async () => {}
     const unused = async (): Promise<never> => { throw new Error('unexpected vector mutation') }
-    const config = { spaces, rules, intervalMs: 1000, store: { async healthy() { return true },
+    const config = { spaces, intervalMs: 1000, store: { async healthy() { return true },
       async search() { await duringSearch(); return hits }, collections: unused, ensure: unused, replace: unused, drop: unused } }
     const scan = () => syncOwner(config, userId)
     const snapshot = () => prisma.$transaction(tx => inventory(tx, { userId, config }))
@@ -350,6 +351,25 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal(await prisma.aiPerson.count({ where }), 2)
     await scan()
     assert.equal(await prisma.aiPerson.count({ where }), 2)
+    const { readDecisionSet, readAnchors } = await import('../../src/modules/ai/people-retrieval-rows.js')
+    const scope = { userId, space }
+    const core = await readDecisionSet(scope, { identities: 2, observations: 4 })
+    assert.equal(core?.length, 4)
+    const [one, two] = await prisma.aiPerson.findMany({ where })
+    const example = core?.find(face => face.personId === one.id)
+    assert.ok(example)
+    await prisma.aiPeopleRejection.create({ data: { userId, personId: two.id, faceId: example.id } })
+    const negatives = await readAnchors(scope, [two.id])
+    assert.deepEqual(negatives.find(face => face.id === example.id)?.rejected, [two.id])
+    assert.equal(await readDecisionSet(scope, { identities: 1, observations: 4 }), undefined)
+    await prisma.file.update({ where: { id: a.fileId }, data: { deletedAt: new Date() } })
+    await scan()
+    assert.equal((await snapshot()).active.size, 2)
+    await prisma.file.update({ where: { id: a.fileId }, data: { deletedAt: null } })
+    await scan()
+    await scan()
+    assert.equal((await snapshot()).active.size, 4)
+    assert.equal(await prisma.aiPeopleRejection.count({ where }), 1)
     await prisma.aiJob.update({ where: { id: a.id }, data: { result: { faces: [right, left] } } })
     await prisma.aiJob.update({ where: { id: b.id }, data: { result: { faces: [] } } })
     assert.equal((await snapshot()).active.size, 0)
@@ -434,7 +454,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const u = await owner(ctx)
     const a = await worker(u.userId)
     const pending = await job(u, a.row)
-    const grant = { task: 'face.analysis', modelId: pending.modelId, modelRevision: pending.modelRevision }
+    const grant = faceGrant
     const where = { id: pending.id }
     await prisma.aiJob.update({ where, data: grant })
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
@@ -442,7 +462,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const path = `/jobs/${pending.id}`
     await prisma.aiJob.update({ where, data: { frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }] } })
     const best = { frameIndex: 0, box: [0.1, 0.2, 0.5, 0.6], score: 0.95 }
-    const face = { ...best, vector: [0.25, -0.5], observations: [best, { ...best, frameIndex: 1, score: 0.8 }] }
+    const face = { ...best, vector: faceVector(0.6, -0.8), quality: faceQuality, observations: [best, { ...best, frameIndex: 1, score: 0.8 }] }
     const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [
       { ...grant, modelId: 'Other' }, { ...grant, modelRevision: 'Other' },
@@ -456,7 +476,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal((await complete([face])).status, 200)
     assert.equal((await complete([face])).status, 200)
     assert.deepEqual((await prisma.aiJob.findUniqueOrThrow({ where })).result, { faces: [face] })
-    assert.equal((await complete([{ ...face, vector: [0.25, 0.5] }])).status, 409)
+    assert.equal((await complete([{ ...face, vector: faceVector(0.6, 0.8) }])).status, 409)
     await prisma.file.delete({ where: { id: pending.fileId } })
     assert.equal(await prisma.aiJob.count({ where }), 0)
   })

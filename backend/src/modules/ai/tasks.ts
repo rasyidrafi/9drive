@@ -1,11 +1,11 @@
 import { z } from 'zod'
+import { FACE_DIMENSION, isFacePipeline, isUnitFaceVector } from './face-pipeline.js'
 import { MAX_INPUT_FRAMES } from './input-rendition.js'
 import { parseFrameSamples } from './frame-samples.js'
 import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 
 const MAX_LABEL_LENGTH = 80
 const MAX_EMBEDDING_COMPONENTS = 2048
-const MAX_FACE_VECTOR_COMPONENTS = 512
 const MAX_FACES = 16
 const MAX_OBJECTS = 64
 const MAX_OCR_TEXT_LENGTH = 8192
@@ -29,19 +29,20 @@ function hasValidObservations(row: Representative) {
   const { observations } = row
   if (!observations) return true
   return new Set(observations.map(({ frameIndex }) => frameIndex)).size === observations.length &&
-    observations.every(({ score }) => score <= row.score) &&
     observations.some(({ frameIndex, box, score }) => frameIndex === row.frameIndex && score === row.score &&
       box.every((coordinate, index) => coordinate === row.box.at(index)))
 }
 
 const observations = z.array(detection).min(2).max(MAX_INPUT_FRAMES).optional()
+const faceQuality = z.strictObject({ size: unit, sharpness: unit, exposure: unit, pose: unit, visibility: unit })
 
 export const resultPayloads = {
   'image.classification': hierarchicalClassificationSchema,
   'image.embedding': z.strictObject({ vector: z.array(component).min(1).max(MAX_EMBEDDING_COMPONENTS) }),
   'face.analysis': z.strictObject({
     faces: z.array(detection.extend({
-      vector: z.array(component).min(1).max(MAX_FACE_VECTOR_COMPONENTS),
+      vector: z.array(component).length(FACE_DIMENSION).refine(isUnitFaceVector),
+      quality: faceQuality,
       observations,
     }).refine(hasValidObservations)).max(MAX_FACES),
   }),
@@ -49,7 +50,7 @@ export const resultPayloads = {
     objects: z.array(detection.extend({
       label,
       observations,
-    }).refine(hasValidObservations)).max(MAX_OBJECTS),
+    }).refine(row => hasValidObservations(row) && (row.observations?.every(({ score }) => score <= row.score) ?? true))).max(MAX_OBJECTS),
   }),
   'image.ocr': z.strictObject({
     text: text.max(MAX_OCR_TEXT_LENGTH),
@@ -72,6 +73,7 @@ export function isModelAgnostic(task: string): boolean {
 }
 const modelPart = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/)
 export const grantSchema = z.strictObject({ task: taskSchema, modelId: modelPart, modelRevision: modelPart })
+  .refine(row => row.task !== 'face.analysis' || isFacePipeline(row), 'Unsupported face pipeline')
 export type Grant = z.infer<typeof grantSchema>
 export const grantsSchema = z.array(grantSchema).min(1).max(MAX_WORKER_GRANTS)
   .refine(rows => new Set(rows.map(row => JSON.stringify(row))).size === rows.length)
@@ -87,7 +89,8 @@ export function matchesGrant(grant: Grant, job: Profile) {
 }
 
 export function permits(worker: { grants: unknown }, job: Profile) {
-  return grantsSchema.parse(worker.grants).some(grant => matchesGrant(grant, job))
+  const grants = grantsSchema.safeParse(worker.grants)
+  return grants.success && grants.data.some(grant => matchesGrant(grant, job))
 }
 
 type ExecutableProfile = Profile & { executionModelId?: string | null; executionModelRevision?: string | null }

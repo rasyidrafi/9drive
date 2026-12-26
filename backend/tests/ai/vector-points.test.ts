@@ -2,15 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { derivePoints, findSpace, parseSpaces } from '../../src/modules/ai/vector/points.js'
 import type { Source } from '../../src/modules/ai/vector/types.js'
+import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 
 const image = { task: 'image.embedding', modelId: 'org/model', modelRevision: 'V1', dimension: 2 }
-const face = { ...image, task: 'face.analysis' }
+const face = { ...faceGrant, dimension: 512 }
 const [imageSpace, faceSpace] = parseSpaces([image, face])
 const source: Source = {
   id: 'job-1', userId: 'owner-1', fileId: 'file-1', task: image.task,
   modelId: image.modelId, modelRevision: image.modelRevision, result: { vector: [3, 4] },
 }
-const detection = { frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector: [4, 3] }
+const detection = { frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector: faceVector(0.8, 0.6), quality: faceQuality }
 
 test('spaces use exact worker profiles and dimension-bound collection names', () => {
   assert.match(imageSpace.collection, /^nine_vector_[a-f0-9]{64}$/)
@@ -21,7 +22,8 @@ test('spaces use exact worker profiles and dimension-bound collection names', ()
   }
   const spaces = [imageSpace, faceSpace]
   assert.equal(findSpace(spaces, source), imageSpace)
-  assert.equal(findSpace(spaces, { ...source, task: face.task }), faceSpace)
+  assert.equal(findSpace(spaces, faceGrant), faceSpace)
+  assert.equal(findSpace(spaces, { ...source, task: face.task }), undefined)
   assert.equal(findSpace(spaces, { ...source, task: 'image.caption' }), undefined)
   assert.equal(findSpace(spaces, { ...source, modelId: 'org/Model' }), undefined)
   assert.equal(findSpace(spaces, { ...source, modelRevision: 'v1' }), undefined)
@@ -32,7 +34,7 @@ test('spaces use exact worker profiles and dimension-bound collection names', ()
     [image, image], [image, { ...image, dimension: 3 }], [{ ...image, collection: 'secret' }],
     [{ ...image, task: 'image.ocr' }], [{ ...image, modelId: 'not a model' }], [{ ...image, modelRevision: 'v1\n' }],
     ...[undefined, 0, '2', 1.5, NaN, Infinity, 2049].map(dimension => [{ ...image, dimension }]),
-    [{ ...face, dimension: 513 }],
+    [{ ...face, dimension: 513 }], [{ ...face, dimension: 128 }], [{ ...face, modelRevision: 'other' }],
   ]) assert.throws(() => parseSpaces(input), { message: 'Invalid vector spaces configuration' })
 })
 
@@ -72,15 +74,17 @@ test('normalization handles extreme finite inputs without losing the norm', () =
 })
 
 test('faces use zero-based slots and share a fingerprint of the entire ordered result', () => {
-  const second = { ...detection, vector: [0, 2] }
-  const faceSource = { ...source, task: face.task, result: { faces: [detection, second] } }
+  const second = { ...detection, vector: faceVector(0, 1) }
+  const faceSource = { ...source, ...faceGrant, result: { faces: [detection, second] } }
   const points = derivePoints(faceSpace, faceSource)
   assert.deepEqual(points.map(point => point.payload.slot), [0, 1])
-  assert.deepEqual(points.map(point => point.vector), [[0.8, 0.6], [0, 1]])
+  assert.ok(Math.abs(points[0].vector[1] - 0.6) < 1e-15)
+  assert.ok(Math.abs(Math.hypot(...points[0].vector) - 1) < 1e-15)
+  assert.deepEqual(points[1].vector, faceVector(0, 1))
   assert.notEqual(points[0].id, points[1].id)
   assert.equal(points[0].payload.fingerprint, points[1].payload.fingerprint)
 
-  const reordered = [detection, second].map(({ box, score, vector, frameIndex }) => ({ vector, score, box, frameIndex }))
+  const reordered = [detection, second].map(({ box, score, vector, frameIndex, quality }) => ({ quality, vector, score, box, frameIndex }))
   assert.deepEqual(derivePoints(faceSpace, { ...faceSource, result: { faces: reordered } }), points)
   for (const faces of [[detection, { ...second, score: 0.5 }], [second, detection], [detection]]) {
     const updated = derivePoints(faceSpace, { ...faceSource, result: { faces } })
@@ -99,15 +103,16 @@ test('malformed, incompatible, zero and nonfinite results are rejected without d
   for (const faces of [
     [{ ...detection, score: 2 }], [{ ...detection, box: [0.4, 0.3, 0.2, 0.1] }],
     [{ ...detection, identity: 'sensitive result' }], Array(17).fill(detection),
-  ]) assert.throws(() => derivePoints(faceSpace, { ...source, task: face.task, result: { faces } }), /^Error: Invalid (vector result|vector dimension|zero vector)$/)
+  ]) assert.throws(() => derivePoints(faceSpace, { ...source, ...faceGrant, result: { faces } }), { message: 'Invalid vector result' })
 
   for (const profile of [{ task: face.task }, { modelId: 'another/model' }, { modelRevision: 'v1' }]) {
     assert.throws(() => derivePoints(imageSpace, { ...source, ...profile }), { message: 'Incompatible vector space' })
   }
 })
 
-test('invalid individual face vectors do not hide or renumber valid siblings', () => {
-  const faces = [{ ...detection, vector: [1] }, detection, { ...detection, vector: [0, 0] }, detection]
-  const points = derivePoints(faceSpace, { ...source, task: face.task, result: { faces } })
-  assert.deepEqual(points.map(p => p.payload.slot), [1, 3])
+test('invalid individual face vectors reject the entire result', () => {
+  for (const vector of [[1], faceVector(), faceVector(2)]) {
+    const faces = [detection, { ...detection, vector }, detection]
+    assert.throws(() => derivePoints(faceSpace, { ...source, ...faceGrant, result: { faces } }), { message: 'Invalid vector result' })
+  }
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
+import { faceGrant, faceResult } from './face-fixture.mjs'
 
 const origin = 'http://frontend/api'
 // Run only on the disposable internal Compose network, through nginx like a
@@ -93,10 +94,12 @@ function assertExecuted(job, grant) {
   assert.equal(job.modelRevision, grant.modelRevision, `${grant.task} executed modelRevision`)
 }
 const tasks = ['image.classification', 'image.embedding', 'face.analysis', 'image.object_detection', 'image.ocr', 'image.caption']
-const grants = tasks.map((task, index) => ({ task, modelId: `fixture/multi-${index}`, modelRevision: `v${index}` }))
+const grants = tasks.map((task, index) => task === faceGrant.task ? faceGrant :
+  { task, modelId: `fixture/multi-${index}`, modelRevision: `v${index}` })
 grants.push({ ...grants[1], modelId: 'fixture/multi-alt', modelRevision: 'v7' })
 
-const autoGrants = tasks.map((task, i) => ({ task, modelId: `fixture/auto-${i}`, modelRevision: `auto-v${i}` }))
+const autoGrants = tasks.map((task, i) => task === faceGrant.task ? faceGrant :
+  { task, modelId: `fixture/auto-${i}`, modelRevision: `auto-v${i}` })
 const originalWidth = 1800
 const originalHeight = 1200
 const marker = 'automation-private-source-metadata'
@@ -196,9 +199,7 @@ async function waitForQueued(fileId, expectedTasks) {
 const synthetic = {
   'image.classification': { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] },
   'image.embedding': { vector: Array.from({ length: 1536 }, (_, i) => 1 / (i + 1)) },
-  'face.analysis': { faces: Array.from({ length: 8 }, (_, j) => ({
-    frameIndex: 0, box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector: Array.from({ length: 512 }, (_, i) => 1 / (i + j + 1)),
-  })) },
+  'face.analysis': faceResult(Array.from({ length: 8 }, (_, j) => Array.from({ length: j + 1 }, (_, i) => Number(i === j)))),
   'image.object_detection': { objects: [{ frameIndex: 0, label: 'fixture', box: [0, 0.1, 1, 0.8], score: 0.7 }] },
   'image.ocr': { text: 'synthetic', lines: [{ frameIndex: 0, text: 'synthetic', box: [0, 0, 1, 1], score: 0.9 }] },
   'image.caption': { caption: 'Synthetic preview' },
@@ -431,6 +432,13 @@ if (stage === 'visual') {
         region.frameIndex = frames.length
         await work(`${path}/complete`, token, { schemaVersion: 1, result }, 400, job.leaseToken)
         region.frameIndex = frames.length - 1
+        if (face) {
+          const { frameIndex, box, score } = region
+          region.observations = [{ frameIndex: 0, box, score }, { frameIndex, box, score }]
+          const invalid = structuredClone(result)
+          invalid.faces[0].observations[0].quality = region.quality
+          await work(`${path}/complete`, token, { schemaVersion: 1, result: invalid }, 400, job.leaseToken)
+        }
       }
       await work(`${path}/complete`, token, { schemaVersion: 1, result }, 200, job.leaseToken)
       const detail = (await manage(path)).job
@@ -441,49 +449,6 @@ if (stage === 'visual') {
   assert.equal(await claim(token), null)
   assert.deepEqual((await manage(`/files/${videoId}/tasks`)).tasks.map(t => t.task), ['face.analysis'])
   console.log('OK: animated WebP all tasks, opt-in video faces only, frame binding and spatial validation')
-} else if (stage === 'vector-enable') {
-  await manage('/vector/policy', { image: true, face: true }, 200, undefined, 'PUT')
-} else if (stage === 'vector-real') {
-  for (let i = 0; i < 60; i++) {
-    const status = await manage('/vector/status')
-    if (status.healthy && status.points === 4 && !status.pending && !status.failed) break
-    assert.ok(i < 59, 'expected four indexed real-model points')
-    await delay(500)
-  }
-  const { jobs } = await manage('/jobs')
-  for (const task of ['image.embedding', 'face.analysis']) {
-    // Embedding/face stay exact: executed model must match the pinned space.
-    const pair = jobs.filter(j => j.task === task && j.status === 'completed' && /^(xenova|opencv-zoo)\//.test(j.modelId))
-    assert.equal(pair.length, 2)
-    const { matches } = await manage('/vector/search', { jobId: pair[0].id, slot: 0, limit: 5 })
-    assert.equal(matches.length, 1)
-    assert.ok(matches[0].jobId === pair[1].id && matches[0].fileId === pair[1].fileId && matches[0].slot === 0)
-    assert.ok(matches[0].score > 0.999 && matches[0].score <= 1.00001)
-  }
-  console.log('OK: real CLIP and SFace results indexed from existing and new jobs; duplicate fixtures ranked first')
-} else if (stage === 'real' || stage === 'real-copy') {
-  // Only public test fixtures enter this disposable stack. Pass a one-time
-  // enrollment token, never the owner session, to the external SDK process.
-  const profiles = JSON.parse(process.env.NINE_DRIVE_GRANTS)
-  assert.deepEqual(profiles.map(p => p.task).sort(), [...tasks].sort())
-  const kind = process.env.REAL_FIXTURE
-  const selected = {
-    cat: stage === 'real-copy' ? ['image.embedding'] : ['image.classification', 'image.embedding', 'image.object_detection', 'image.caption'],
-    face: ['face.analysis'], text: ['image.ocr'],
-  }[kind]
-  const chunks = []
-  for await (const chunk of process.stdin) chunks.push(chunk)
-  await manage('/policy', {
-    consent: true, faceConsent: kind === 'face', videoFaceConsent: false,
-    // Agnostic tasks carry no model in policy; the external worker binds
-    // its concrete profile from NINE_DRIVE_GRANTS at registration/claim.
-    tasks: profiles.map(p => isAgnostic(p.task)
-      ? { task: p.task, enabled: selected.includes(p.task), modelId: '', modelRevision: '' }
-      : { ...p, enabled: selected.includes(p.task) }),
-  }, 200, undefined, 'PUT')
-  const file = await uploadFixture(`real-${kind}${stage === 'real-copy' ? '-copy' : ''}.webp`, Buffer.concat(chunks), 'image/webp')
-  await waitForQueued(file, selected)
-  if (kind === 'cat' && stage === 'real') process.stdout.write((await create('External CPU fixture', profiles)).enrollmentToken)
 } else if (stage === 'grants') {
   process.stdout.write(JSON.stringify(grants))
 } else if (stage === 'multi') {
@@ -531,7 +496,7 @@ if (stage === 'visual') {
 } else if (stage === 'multi-verify') {
   const { jobs } = await manage('/jobs')
   const completed = jobs.filter(job => job.status === 'completed')
-  assert.equal(completed.filter(job => job.modelId.startsWith('fixture/multi-')).length, grants.length)
+  assert.equal(completed.filter(job => grants.some(g => g.task === job.task && g.modelId === job.modelId)).length, grants.length)
   for (const grant of grants) {
     const job = completed.find(candidate => Object.entries(grant).every(([key, value]) => candidate[key] === value))
     assert.ok(job, grant.task)

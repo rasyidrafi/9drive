@@ -26,11 +26,16 @@ const {
 } = await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
 
 const person = (overrides = {}) => ({
-  id: 'person-1', name: 'Andi', hidden: false, coverId: 'face-cover', photoCount: 3, manualCover: false, ...overrides,
+  id: 'person-1', name: 'Andi', hidden: false, coverId: 'face-cover', photoCount: 3, manualCover: false, provisional: false, ...overrides,
 })
 const face = (overrides = {}) => ({
-  id: 'face-1', fileId: 'file-1', personId: null, confirmed: false, suggestion: null,
+  id: 'face-1', fileId: 'file-1', personId: null, confirmed: false, suggestion: null, alternative: null, skipped: false,
   date: '2026-01-02T03:04:05.000Z', slot: 0, ...overrides,
+})
+const status = (overrides = {}) => ({
+  enabled: true, indexing: true, revision: 9, pending: 0, pendingIndex: 2, failed: 0, processed: 1,
+  review: 2, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: true, undoConflict: null,
+  history: [{ kind: 'auto-merge', createdAt: '2026-01-02T03:04:05.000Z' }], mergeQuestions: [], ...overrides,
 })
 
 test('people and face list paths keep hidden, search, view and paging explicit', () => {
@@ -47,10 +52,11 @@ test('people and face list paths keep hidden, search, view and paging explicit',
 
 test('people api validates payloads and keeps names out of URLs', async () => {
   const calls = []
+  const reviewFace = face({ suggestion: person(), alternative: person({ id: 'person-2', provisional: true }) })
   const payloads = [
     { items: [person()], total: 1, revision: 7 },
-    { items: [face()], total: 1, revision: 8, person: null },
-    { enabled: true, indexing: true, revision: 9, pending: 0, failed: 0, processed: 1, review: 2, lastSyncAt: null, calibrated: true, healthy: true, canUndo: true },
+    { items: [reviewFace], total: 1, revision: 8, person: null },
+    status(),
     { revision: 10 },
   ]
   const api = createPeopleApi({ fetchJson: async (path, options) => {
@@ -59,8 +65,8 @@ test('people api validates payloads and keeps names out of URLs', async () => {
   } })
   const { signal } = new AbortController()
   assert.deepEqual(await api.listPeople({ hidden: false, query: ' andi ', offset: 0, signal }), { items: [person()], total: 1, revision: 7 })
-  assert.equal((await api.listFaces({ view: 'review', personId: null, offset: 0, signal })).items[0].id, 'face-1')
-  assert.equal((await api.getStatus({ signal })).enabled, true)
+  assert.deepEqual((await api.listFaces({ view: 'review', personId: null, offset: 0, signal })).items, [reviewFace])
+  assert.deepEqual(await api.getStatus({ signal }), status())
   assert.deepEqual(await api.postAction({ revision: 9, action: { type: 'undo' } }), { revision: 10 })
   assert.deepEqual(calls.map(([url, options]) => [url, options?.method ?? 'GET', options?.body && JSON.parse(options.body)]), [
     ['/system/ai/people/people/search?hidden=0&offset=0&limit=40', 'POST', { q: 'andi' }],
@@ -77,6 +83,29 @@ test('people api rejects malformed lists instead of rendering fabricated people'
   await assert.rejects(bad.listPeople({ hidden: false, query: '', offset: 0 }), /Invalid people list/)
   const badFaces = createPeopleApi({ fetchJson: async () => ({ items: [], total: 0, revision: 0, person: { id: 1 } }) })
   await assert.rejects(badFaces.listFaces({ view: 'review', personId: null, offset: 0 }), /Invalid face list/)
+  const badAlternative = createPeopleApi({ fetchJson: async () => ({
+    items: [face({ alternative: person({ provisional: undefined }) })], total: 1, revision: 0, person: null,
+  }) })
+  await assert.rejects(badAlternative.listFaces({ view: 'review', personId: null, offset: 0 }), /Invalid face list/)
+})
+
+test('status requires distinct processing states and valid history, regardless of undo availability', async () => {
+  const blocked = status({ canUndo: false, undoConflict: 'A newer correction conflicts.' })
+  assert.deepEqual(await createPeopleApi({ fetchJson: async () => blocked }).getStatus(), blocked)
+  for (const invalid of [
+    status({ workerAvailable: undefined }), status({ pendingIndex: -1 }),
+    status({ undoConflict: false }), status({ history: [{ kind: 'merge', createdAt: 'not-a-date' }] }),
+  ]) await assert.rejects(createPeopleApi({ fetchJson: async () => invalid }).getStatus(), /Invalid people status/)
+})
+
+test('status requires canonical merge questions with two complete albums', async () => {
+  const first = person()
+  const second = person({ id: 'person-2', name: 'Budi' })
+  const withQuestion = status({ mergeQuestions: [{ first, second }] })
+  assert.deepEqual(await createPeopleApi({ fetchJson: async () => withQuestion }).getStatus(), withQuestion)
+  for (const mergeQuestions of [undefined, null, [{ first }], [{ first, second: first }]]) {
+    await assert.rejects(createPeopleApi({ fetchJson: async () => status({ mergeQuestions }) }).getStatus(), /Invalid people status/)
+  }
 })
 
 test('named request options preserve uncached availability, paging and revision bodies', async () => {

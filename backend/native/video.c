@@ -798,13 +798,21 @@ int main(int argc, char **argv)
     uint8_t *io_buffer = NULL;
     const AVCodec *decoder;
     AVDictionary *options = NULL;
-    static const int percentages[] = { 50, 10, 90, 30, 70 };
-    int i, rc = 0, ret;
+    static const int poster_targets[] = { 50, 10, 90, 30, 70 };
+    static const int face_targets[] = { 45, 19, 89, 6, 72, 32, 58 };
+    static const int face_batches[] = { 4, 8, 12, 16, 20, 24, 28 };
+    const int *targets;
+    int i, rc = 0, ret, face_sampling, target_count, batch_count;
 
-    if (argc != 3 || !parse_size(argv[1], &input.size)) return 2;
+    if ((argc != 3 && argc != 4) || !parse_size(argv[1], &input.size)) return 2;
     if (!strcmp(argv[2], "384")) sampler.output_edge = 384;
     else if (!strcmp(argv[2], "1536")) sampler.output_edge = 1536;
     else return 2;
+    face_sampling = argc == 4;
+    if (face_sampling && strcmp(argv[3], "face")) return 2;
+    targets = face_sampling ? face_targets : poster_targets;
+    target_count = face_sampling ? FF_ARRAY_ELEMS(face_targets) : FF_ARRAY_ELEMS(poster_targets);
+    batch_count = face_sampling ? FF_ARRAY_ELEMS(face_batches) : 4;
     signal(SIGPIPE, SIG_IGN);
     av_log_set_level(AV_LOG_QUIET);
     av_max_alloc(64U * 1024 * 1024);
@@ -878,11 +886,10 @@ int main(int argc, char **argv)
     /* Always retain an accessible opening before attempting random seeks. */
     if (sample(&sampler, 0, 0, 1) < 0) { rc = 1; goto done; }
     if (sampler.duration > 0 && sampler.start <= INT64_MAX - sampler.duration) {
-        for (i = 0; i < (int)(sizeof(percentages) / sizeof(percentages[0])); i++) {
-            int64_t target = sampler.start + av_rescale(sampler.duration, percentages[i], 100);
+        for (i = 0; i < target_count; i++) {
+            int64_t target = sampler.start + av_rescale(sampler.duration, targets[i], 100);
             int64_t key_pos = sync_position(sampler.stream, target);
-            int limit = target_frame_limit(&sampler,
-                (int)(sizeof(percentages) / sizeof(percentages[0])) - i);
+            int limit = target_frame_limit(&sampler, target_count - i);
             if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
                 sampler.pixels >= MAX_DECODE_PIXELS) break;
             if (key_pos >= 0 && key_pos == sampler.seek_key_pos &&
@@ -907,9 +914,13 @@ int main(int argc, char **argv)
             if (sample(&sampler, target, 1, limit) < 0) { rc = 1; goto done; }
         }
     } else {
-        /* Unknown duration: bounded forward-only coverage over timed frames. */
-        for (i = 0; i < 4; i++) {
-            if (sample(&sampler, 0, 0, 12) < 0) { rc = 1; goto done; }
+        /* Unknown duration: short early batches, then wider forward-only
+           coverage. Frame, packet and pixel budgets still apply to all batches. */
+        for (i = 0; i < batch_count; i++) {
+            if (sample(&sampler, 0, 0, face_sampling ? face_batches[i] : 12) < 0) {
+                rc = 1;
+                goto done;
+            }
             if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
                 sampler.pixels >= MAX_DECODE_PIXELS) break;
         }

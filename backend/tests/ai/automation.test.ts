@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
+import { faceGrant } from './face-fixture.js'
 import express from 'express'
 import { defaultPolicy, policySchema, type Policy } from '../../src/modules/ai/automation-policy.js'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
@@ -36,7 +37,7 @@ function addFile(id: string, timestamp: number | null, fields: Partial<FileRow> 
 function configured({ consent = true, faceConsent = false, revision = 'V1' } = {}): Policy {
   return {
     consent, faceConsent, videoFaceConsent: false, tasks: defaultPolicy().tasks.map(row =>
-      row.task === 'image.classification' || row.task === 'face.analysis'
+      row.task === 'face.analysis' ? { ...faceGrant, enabled: true } : row.task === 'image.classification'
         ? { ...row, enabled: true, modelId: 'local/Vision', modelRevision: revision } : row),
   }
 }
@@ -298,7 +299,8 @@ test('checkpoint failures recover atomically and migrated "" identities are not 
 test('all six tasks queue independently; global revocation stops only pending automatic work', async () => {
   const policy = {
     consent: true, faceConsent: true, videoFaceConsent: false,
-    tasks: defaultPolicy().tasks.map((row, index) => ({ ...row, enabled: true, modelId: `model/${index}`, modelRevision: 'v1' })),
+    tasks: defaultPolicy().tasks.map((row, index) => row.task === 'face.analysis'
+      ? { ...faceGrant, enabled: true } : { ...row, enabled: true, modelId: `model/${index}`, modelRevision: 'v1' }),
   }
   await replacePolicy(owner, policy)
   addFile('six-tasks', 1100)

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import Job
+from .faces import MODEL_ID as FACE_MODEL_ID, MODEL_REVISION as FACE_MODEL_REVISION
 
 TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
 RENDITIONS = ("preview-384", "preview-1536")
@@ -166,6 +167,10 @@ class Grant:
     def payload(self):
         return {"task": self.task, "modelId": self.model_id, "modelRevision": self.model_revision}
 
+    def has_supported_pipeline(self):
+        return self.task != 'face.analysis' or (self.model_id, self.model_revision) == (
+            FACE_MODEL_ID, FACE_MODEL_REVISION)
+
 
 def parse_grants(raw):
     try:
@@ -178,7 +183,10 @@ def parse_grants(raw):
                     or item["task"] not in TASKS or not matches(MODEL, item["modelId"])
                     or not matches(MODEL, item["modelRevision"])):
                 raise ValueError
-            grants.add(Grant(item["task"], item["modelId"], item["modelRevision"]))
+            grant = Grant(item["task"], item["modelId"], item["modelRevision"])
+            if not grant.has_supported_pipeline():
+                raise WorkerError(f"Use {FACE_MODEL_ID} at revision {FACE_MODEL_REVISION} for face analysis.")
+            grants.add(grant)
         if len(grants) != len(entries):
             raise ValueError
         return tuple(sorted(grants))
@@ -380,9 +388,11 @@ class Client:
         elif taxonomy_version is not None:
             raise ProtocolError
         if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
+                or not grant.has_supported_pipeline()
                 or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
                 or input_info.get("type") != "image" or input_info.get("rendition") not in RENDITIONS
+                or grant.task == "face.analysis" and input_info.get("rendition") != "preview-1536"
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
         job = Job(job_id, grant.task, 1, grant.model_id, grant.model_revision, attempt,

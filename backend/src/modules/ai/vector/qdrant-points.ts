@@ -237,7 +237,13 @@ function readHits(data: unknown, ownerId: string): Hit[] {
   )
 }
 
-export async function searchPoints(request: Request, input: SearchOptions) {
+function readSearchThreshold(scoreThreshold: SearchOptions['scoreThreshold']) {
+  if (scoreThreshold !== undefined && (!Number.isFinite(scoreThreshold) || Math.abs(scoreThreshold) > 1))
+    fail('Invalid search score threshold')
+  return scoreThreshold
+}
+
+function validateSearch(input: SearchOptions) {
   const space = validateSpace(input.space)
   const ownerId = readBoundedString(input.ownerId) ?? fail('Invalid owner ID')
   const vector = readVector(input.vector, space.dimension)
@@ -247,6 +253,11 @@ export async function searchPoints(request: Request, input: SearchOptions) {
     fail('Invalid search limit')
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_SEARCH_OFFSET)
     fail('Invalid search offset')
+  return { space, ownerId, vector, limit, offset, scoreThreshold: readSearchThreshold(input.scoreThreshold) }
+}
+
+export async function searchPoints(request: Request, input: SearchOptions) {
+  const { space, ownerId, vector, limit, offset, scoreThreshold } = validateSearch(input)
   const data = await request(`${collectionPath(space)}/points/search`, {
     method: 'POST',
     body: {
@@ -254,12 +265,14 @@ export async function searchPoints(request: Request, input: SearchOptions) {
       filter: { must: [{ key: 'ownerId', match: { value: ownerId } }] },
       limit,
       offset,
+      ...(scoreThreshold === undefined ? {} : { score_threshold: scoreThreshold }),
       params: { exact: true },
       with_payload: true,
       with_vector: false,
     },
   })
   const hits = readHits(data, ownerId)
+  if (scoreThreshold !== undefined && hits.length > limit) fail(INVALID_RESPONSE)
   // WHY: A server honoring limit/offset never returns more than limit hits; slice defensively otherwise.
   return hits.length > limit ? hits.slice(offset, offset + limit) : hits
 }

@@ -70,6 +70,7 @@ An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevis
 
 - **Open within the owner:** `image.ocr`, `image.caption`, `image.classification`, `image.object_detection`. For `/jobs` and `/backfill`, send e.g. `"grant":{"task":"image.ocr"}` without `workerId`, even before a worker exists. Older requests with a worker ID and concrete grant are still checked but do not reserve work for that model. Admin job model fields are empty while queued. On each claim the server selects a concrete grant of the claiming worker and records it with the job. A retry can use another model.
 - **Pinned:** `image.embedding` and `face.analysis` require a `workerId` and one exact grant for manual jobs. Only workers with that entire triple may claim them. Never combine models or revisions across grants.
+- The only face grant is `{ "task": "face.analysis", "modelId": "nine-drive/yunet-edgeface-s-gamma", "modelRevision": "yunet23mar-edgeface-s-gamma-v1" }`. Treat the revision as an immutable pipeline identifier: changes to artifact hashes, rendition, sampling, alignment, preprocessing or normalization require a new revision. People matching and decision policies are versioned separately.
 
 For `POST /workers`, the admin can approve an open task by task name alone (model fields omitted or empty). Do not combine that approval with other grants for the same task. Explicit concrete enrollments still work, including multiple models per task.
 
@@ -121,7 +122,7 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 
 - Configured HTTPS base URL above; internal URL only via explicit unsafe opt-in. No redirects, no server-supplied URLs, no storage credentials.
 - Keep session/lease tokens in memory only; never in argv or logs.
-- Plugin handler receives preview **bytes + job descriptor only** (no tokens) and must return the inner result for `(job.task, job.model_id, job.model_revision)` (or raise an allowlisted failure, §7). The built-in synthetic plugin is for tests only; no real model ships in this milestone.
+- Plugin handler receives preview **bytes + job descriptor only** (no tokens) and must return the inner result for `(job.task, job.model_id, job.model_revision)` (or raise an allowlisted failure, §7). The synthetic plugin is for tests only.
 
 ## 6. Lease behaviour
 
@@ -141,16 +142,18 @@ Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB
 
 Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
 
-Face and object entries may also carry `observations`: 2–4 `{frameIndex,box,score}` records from distinct delivered frames, including the exact representative, which must have the highest score (ties allowed). Without this field the entry describes only its own frame. Do not repeat embeddings or labels here.
+Face and object entries may also carry `observations`: 2–4 plain `{frameIndex,box,score}` detections from distinct delivered frames, including the exact representative detection. The object representative must have the highest detector score (ties allowed). The face representative is selected by recognition quality and need not have the highest detector score; its box, score, vector and quality must come from the same frame. Do not include embeddings, labels or quality in observations. Without this field the entry describes only its own frame. Repeated frames of a track are not independent identity evidence.
 
 | `task` | Inner `result` | Limits |
 |---|---|---|
 | `image.classification` | `{taxonomyVersion, labels:[{label,score,children?:[{label,score}]}]}` | pinned-version hierarchy, see §7.1 |
 | `image.embedding` | `{vector:[number,…]}` | 1..2048 components |
-| `face.analysis` | `{faces:[{frameIndex,box,score,vector}]}` | 0..16 detections; each requires a biometric embedding of 1..512 finite numbers; no identities or attributes |
+| `face.analysis` | `{faces:[{frameIndex,box,score,quality,vector}]}` | 0..16 representatives; 512 finite numbers per embedding with L2 norm within 0.001 of 1; no identities or attributes |
 | `image.object_detection` | `{objects:[{frameIndex,box,score,label}]}` | 0..64 detections |
 | `image.ocr` | `{text:string,lines?:{frameIndex,text:string,box,score}[]}` | 0..8192 units; if supplied, 1..256 trimmed nonempty single lines joined with LF must equal `text` exactly. Score is recognition confidence. |
 | `image.caption` | `{caption:string}` | 1..1024 |
+
+Face `quality` contains exactly `size`, `sharpness`, `exposure`, `pose`, and `visibility`, each a finite number in [0,1], higher is better. These signals describe suitability for recognition (including clipping in visibility); neither these signals nor `score` are identity confidence. Associate only unambiguous faces across frames, preserve co-visible faces, and rank and cap after tracking.
 
 MySQL `ai_jobs.result` stores the full validated inner object for every task. Embeddings retain component order; negative zero becomes zero. The separate [optional similarity index](../../../docs/vector-index.md) reads completed results with owner consent. No indexing runs on the worker completion path. Only classification labels are returned to the owner-admin. All other completed jobs have `result:null` in list and detail. Workers never receive stored outputs. Never log results. Protect database access and backups as sensitive data, including biometric vectors and private text. Revocation, pausing, disabling AI and moving an image to Trash do not erase results. Permanent image deletion cascades the job and result; backups have their own retention policy.
 

@@ -1,16 +1,12 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { FACE_DIMENSION, isFacePipeline } from '../face-pipeline.js'
 import { grantSchema, resultSchema } from '../tasks.js'
 import type { Point, Source, Space } from './types.js'
 
 const collectionPrefix = 'nine_vector_'
 // WHY: Match the result size limits for the two vector result schemas.
 const MAX_IMAGE_DIMENSION = 2048
-const MAX_FACE_DIMENSION = 512
-const maxDimension = new Map<string, number>([
-  ['image.embedding', MAX_IMAGE_DIMENSION],
-  ['face.analysis', MAX_FACE_DIMENSION],
-])
 const MAX_SPACES = 32
 const HEX_RADIX = 16
 const UUID_VARIANT_NIBBLE = 16
@@ -18,16 +14,16 @@ const UUID_VARIANT_PAYLOAD_MASK = 0b0011
 const UUID_RFC_VARIANT_BITS = 0b1000
 const SHA256_UUID_PREFIX = /^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/
 
-function isValidDimension(task: string, dimension: number) {
-  const max = maxDimension.get(task)
-  return max !== undefined && Number.isInteger(dimension) && dimension >= 1 && dimension <= max
+function isValidSpace({ task, dimension, modelId, modelRevision }: Profile & { dimension: number }) {
+  if (task === 'face.analysis') return dimension === FACE_DIMENSION && isFacePipeline({ modelId, modelRevision })
+  return task === 'image.embedding' && Number.isInteger(dimension) && dimension >= 1 && dimension <= MAX_IMAGE_DIMENSION
 }
 const spaceSchema = grantSchema
-  .extend({
+  .safeExtend({
     task: z.enum(['image.embedding', 'face.analysis']),
     dimension: z.number().int().min(1),
   })
-  .refine((space) => isValidDimension(space.task, space.dimension))
+  .refine(isValidSpace)
 const spacesSchema = z.array(spaceSchema).min(1).max(MAX_SPACES)
 
 function sha256(value: string) {
@@ -94,7 +90,7 @@ function normalize(vector: number[], dimension: number): number[] {
 export function derivePoints(space: Space, source: Source): Point[] {
   if (!findSpace([space], source)) throw new Error('Incompatible vector space')
   const { task, dimension } = space
-  if (!isValidDimension(task, dimension)) {
+  if (!isValidSpace(space)) {
     throw new Error('Invalid vector space')
   }
   const { id: jobId, userId: ownerId, fileId } = source
@@ -115,19 +111,9 @@ export function derivePoints(space: Space, source: Source): Point[] {
       ? [(JSON.parse(json) as { vector: number[] }).vector]
       : (JSON.parse(json) as { faces: { vector: number[] }[] }).faces.map((face) => face.vector)
 
-  // WHY: One invalid detection must not renumber or suppress valid sibling slots.
-  return vectors.flatMap((vector, slot) => {
-    if (
-      task === 'face.analysis' &&
-      (vector.length !== dimension || vector.every((component) => component === 0))
-    )
-      return []
-    return [
-      {
-        id: pointId(jobId, slot),
-        payload: { ownerId, jobId, fileId, slot, fingerprint },
-        vector: normalize(vector, dimension),
-      },
-    ]
-  })
+  return vectors.map((vector, slot) => ({
+    id: pointId(jobId, slot),
+    payload: { ownerId, jobId, fileId, slot, fingerprint },
+    vector: normalize(vector, dimension),
+  }))
 }

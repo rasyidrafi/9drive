@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HttpError } from '../../src/utils/http-error.js'
+import { FACE_DIMENSION } from '../../src/modules/ai/face-pipeline.js'
 import { derivePoints, parseSpaces } from '../../src/modules/ai/vector/points.js'
-import { searchSimilar } from '../../src/modules/ai/vector-search.js'
+import { searchEvidence, searchSimilar } from '../../src/modules/ai/vector-search.js'
 import type { Hit, Source, Space, Store, VectorConfig } from '../../src/modules/ai/vector/types.js'
+import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 
 // The Prisma client is replaced below before Prisma-backed modules load. Its
 // $queryRaw stub mirrors loadSources(): only jobs that are completed, backed
@@ -24,12 +26,15 @@ function makeSource(overrides: Partial<Source> = {}): Source {
 }
 
 const imageSpaceInput = { task: 'image.embedding', modelId: 'org/model', modelRevision: 'V1', dimension: 2 }
-const faceSpaceInput = { task: 'face.analysis', modelId: 'org/model', modelRevision: 'V1', dimension: 2 }
+const faceSpaceInput = { ...faceGrant, dimension: FACE_DIMENSION }
 const [imageSpace, faceSpace] = parseSpaces([imageSpaceInput, faceSpaceInput])
 
 function faceResult(vectors: number[][]) {
   return {
-    faces: vectors.map(vector => ({ frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, vector })),
+    faces: vectors.map(components => ({
+      frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9, quality: faceQuality,
+      vector: faceVector(...components.map((value) => value / Math.hypot(...components))),
+    })),
   }
 }
 
@@ -64,6 +69,20 @@ function fakeStore(hits: Hit[], options: { healthy?: boolean; fail?: boolean } =
 function config(store: Store, spaces: Space[] = [imageSpace, faceSpace]): VectorConfig {
   return { spaces, store, intervalMs: 1000 }
 }
+
+test('bounded evidence search reports exhaustion separately from a saturated search', async () => {
+  const source = makeSource()
+  const hit = hitFor(imageSpace, source, 0, 0.9)
+  const hits = Array.from({ length: 256 }, (_, index) => ({ ...hit, id: `hit-${index}` }))
+  const options = { ownerId: source.userId, space: imageSpace, vector: [0.6, 0.8], floor: 0.7 }
+  const full = fakeStore(hits)
+  assert.equal((await searchEvidence(full, options)).complete, false)
+  assert.deepEqual(full.searches.map(({ offset }) => offset), [0, 64, 128, 192])
+  const exhausted = await searchEvidence(fakeStore(hits.slice(0, 101)), options)
+  assert.equal(exhausted.complete, true)
+  assert.equal(exhausted.hits.length, 101)
+  assert.equal((await searchEvidence(fakeStore([...hits.slice(0, 64), hits[0]]), options)).complete, false)
+})
 
 async function expectHttpError(promise: Promise<unknown>, status: number, message: string) {
   await assert.rejects(promise, (error: unknown) => {
@@ -135,8 +154,8 @@ test('image search returns owner-only, revalidated matches sorted by score and e
 })
 
 test('face search is zero-based per slot and never crosses into the image space', async (t) => {
-  const reference = makeSource({ task: 'face.analysis', result: faceResult([[3, 4], [0, 2]]) })
-  const sameFace = makeSource({ id: 'job-face', fileId: 'file-face', task: 'face.analysis', result: faceResult([[4, 3]]) })
+  const reference = makeSource({ ...faceGrant, result: faceResult([[3, 4], [0, 2]]) })
+  const sameFace = makeSource({ ...faceGrant, id: 'job-face', fileId: 'file-face', result: faceResult([[4, 3]]) })
   const imageCandidate = makeSource({ id: 'job-img', fileId: 'file-img', result: { vector: [4, 3] } })
   const jobs = new Map([
     ['job-ref', { source: reference, eligibility: alwaysEligible }],
@@ -166,7 +185,7 @@ test('missing, foreign, ineligible or out-of-range references are a uniform 404'
     ['job-deleted', { source: makeSource({ id: 'job-deleted', fileId: 'file-gone' }), eligibility: { ...alwaysEligible, activeFile: false } }],
     ['job-noconsent', { source: makeSource({ id: 'job-noconsent' }), eligibility: { ...alwaysEligible, consented: false } }],
     ['job-pending', { source: makeSource({ id: 'job-pending' }), eligibility: { ...alwaysEligible, completed: false } }],
-    ['job-face-ref', { source: makeSource({ id: 'job-face-ref', task: 'face.analysis', result: faceResult([[3, 4]]) }), eligibility: alwaysEligible }],
+    ['job-face-ref', { source: makeSource({ ...faceGrant, id: 'job-face-ref', result: faceResult([[3, 4]]) }), eligibility: alwaysEligible }],
   ])
   const { prisma, original } = await loadModules(jobs)
   t.after(() => Reflect.set(prisma, '$queryRaw', original))

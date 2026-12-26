@@ -13,12 +13,17 @@ const eligible = Prisma.sql`
     AND ${eligibleMediaSql()} AND u.status = 'active' AND u.role = 'admin'
     AND ((j.task = 'image.embedding' AND p.image = TRUE) OR (j.task = 'face.analysis' AND p.face = TRUE))`
 
-export type CurrentSource = Source & { updatedAt: Date }
+export type CurrentSource = Source & {
+  updatedAt: Date
+  capturedAt?: Date | null
+  frameDigests?: unknown
+}
 export async function loadSources(userId: string, jobIds: string[]): Promise<CurrentSource[]> {
   if (!jobIds.length) return []
   return await prisma.$queryRaw<CurrentSource[]>`
     SELECT j.id, j.user_id AS userId, j.file_id AS fileId, j.task, j.model_id AS modelId,
-           j.model_revision AS modelRevision, j.result, j.updated_at AS updatedAt
+           j.model_revision AS modelRevision, j.result, j.updated_at AS updatedAt,
+           f.captured_at AS capturedAt, j.frame_digests AS frameDigests
     ${eligible} AND j.user_id = ${userId} AND j.id IN (${Prisma.join(jobIds)})`
 }
 

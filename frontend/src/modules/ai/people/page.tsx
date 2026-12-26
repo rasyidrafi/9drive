@@ -6,30 +6,45 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { API_URL, apiFetch } from '@/lib/api'
 import { PersonControls, FaceControls } from './controls'
-import { PEOPLE_PAGE_SIZE, isStaleError, peopleApi, personLabel, type Face, type Person, type Run } from './api'
+import { PEOPLE_PAGE_SIZE, isStaleError, peopleApi, personLabel, type Action, type Face, type Person, type Run } from './api'
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
 import { PeopleViewContent } from './people-face-parts'
-import { PeopleNotice, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
+import { PeopleHistory, PeopleNotice, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
+import { NamedAlbumQuestions } from './named-album-questions'
 
 type PeopleActionState = { busy: boolean; run: Run }
 
 function actionFailureNotice(error: unknown) {
+  if (error instanceof Error && 'code' in error && error.code === 'PEOPLE_UNDO_CONFLICT') {
+    return { clearSelection: false, text: `Couldn’t undo the latest People change. ${error.message}` }
+  }
   if (isStaleError(error)) return { clearSelection: true, text: 'These people changed before your edit could be saved. The lists were refreshed — review and try again.' }
   return { clearSelection: false, text: 'Couldn’t save that change. Nothing was changed — please try again.' }
+}
+
+function actionRevision({ type, questionRevision, statusRevision, listRevision }: {
+  type: Action['type']; questionRevision: number | undefined; statusRevision: number | null; listRevision: number | null
+}) {
+  if (questionRevision !== undefined || type === 'separate') {
+    return questionRevision === statusRevision ? statusRevision : null
+  }
+  return type === 'undo' ? statusRevision : listRevision
 }
 
 function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const { nav, selection, status } = data
-  const statusRevision = status.status?.revision ?? null
+  const statusReady = data.allowed && !status.error && !status.loading
+  const statusRevision = statusReady ? status.status?.revision ?? null : null
+  const canUndo = statusReady && status.status?.canUndo === true
   const updateBusy = useCallback((value: boolean) => { busyRef.current = value; setBusy(value) }, [])
-  const run: Run = useCallback(async (action) => {
-    if (busyRef.current) return false
-    const revision = action.type === 'undo' ? statusRevision : nav.revisionRef.current
+  const run: Run = useCallback(async (action, questionRevision) => {
+    if (busyRef.current || (action.type === 'undo' && !canUndo)) return false
+    const revision = actionRevision({ type: action.type, questionRevision, statusRevision, listRevision: nav.revisionRef.current })
     if (revision === null) {
       nav.setNotice({ text: 'People status has not loaded yet. Refresh and try again.', error: true })
       return false
@@ -51,7 +66,7 @@ function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
     } finally {
       updateBusy(false)
     }
-  }, [actions, nav, selection, statusRevision, updateBusy])
+  }, [actions, canUndo, nav, selection, statusRevision, updateBusy])
   return { busy, run }
 }
 
@@ -84,7 +99,7 @@ function PeopleHeader({ data, actions, action, controlsBusy }: {
   return (
     <PageHeader title="People" actions={<>
       {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} onClear={nav.clearQuery} />}
-      {canUndo && <Button type="button" variant="outline" disabled={controlsBusy} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo</Button>}
+      {canUndo && <Button type="button" variant="outline" disabled={controlsBusy || status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>}
       <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" disabled={action.busy} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
         <RefreshCw size={18} aria-hidden="true" className={spinning ? 'animate-spin' : undefined} />
       </Button>
@@ -146,7 +161,8 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
       <Button type="button" variant="ghost" size="sm" className="-ml-2 mb-3" onClick={actions.backToPeople}><ArrowLeft size={16} aria-hidden="true" /> Back to people</Button>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id="people-detail-title" ref={nav.detailHeadingRef} tabIndex={-1} className="text-lg font-semibold text-ink outline-none">{personLabel(detailPerson)}</h2>
-        <span className="text-sm text-dim">{plural(detailPerson.photoCount, 'photo')}</span>
+        <span className="text-sm text-dim">{plural(detailPerson.photoCount, 'file')}</span>
+        {detailPerson.provisional && <span className="text-sm text-dim">· Candidate pair</span>}
         {detailPerson.hidden && <span className="text-sm text-dim">· Hidden</span>}
         {detailPerson.manualCover && <span className="text-sm text-dim">· Manual cover</span>}
       </div>
@@ -240,12 +256,14 @@ export default function PeoplePage() {
     <div className="people-page">
       <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
+      <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
       {nav.detailPerson !== null ? (
         <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} onSelectFace={onSelectFace} />
       ) : (
         <>
           <PeopleViewTabs data={data} actions={actions} />
+          <ReviewAlbumQuestions data={data} action={action} />
           <PeopleViewContent data={data} interactions={actions} busy={action.busy} controlsBusy={controlsBusy} run={action.run} onSelectFace={onSelectFace} />
         </>
       )}
@@ -258,6 +276,13 @@ export default function PeoplePage() {
       <PeopleSaving busy={action.busy} />
     </div>
   )
+}
+
+function ReviewAlbumQuestions({ data, action }: { data: PeopleCollections; action: PeopleActionState }) {
+  const { nav, status } = data
+  if (nav.view !== 'review' || status.status === null) return null
+  return <NamedAlbumQuestions questions={status.status.mergeQuestions} revision={status.status.revision}
+    busy={action.busy || status.loading || status.error} run={action.run} />
 }
 
 export { PEOPLE_PAGE_SIZE }

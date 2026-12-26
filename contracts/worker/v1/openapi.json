@@ -1970,6 +1970,11 @@
           "modelId",
           "modelRevision"
         ],
+        "if": {"properties": {"task": {"const": "face.analysis"}}},
+        "then": {"properties": {
+          "modelId": {"const": "nine-drive/yunet-edgeface-s-gamma"},
+          "modelRevision": {"const": "yunet23mar-edgeface-s-gamma-v1"}
+        }},
         "properties": {
           "task": {
             "$ref": "#/components/schemas/Task"
@@ -2939,6 +2944,12 @@
           "leaseExpiresAt",
           "input"
         ],
+        "if": {"properties": {"task": {"const": "face.analysis"}}},
+        "then": {"properties": {
+          "modelId": {"const": "nine-drive/yunet-edgeface-s-gamma"},
+          "modelRevision": {"const": "yunet23mar-edgeface-s-gamma-v1"},
+          "input": {"properties": {"rendition": {"const": "preview-1536"}}}
+        }},
         "properties": {
           "id": {
             "type": "string",
@@ -3141,7 +3152,7 @@
       },
       "RegionObservations": {
         "type": "array",
-        "description": "Distinct delivered frames, including the exact highest-scoring representative. No labels or vectors on observations.",
+        "description": "Distinct delivered frames, including the exact representative detection. For objects the representative has the highest score. Observations are plain detections, without labels, vectors or quality.",
         "minItems": 2,
         "maxItems": 4,
         "items": {"$ref": "#/components/schemas/Detection", "unevaluatedProperties": false}
@@ -3163,9 +3174,23 @@
           }
         }
       },
+      "FaceQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Recognition quality signals, higher is better. Independent of detector confidence and identity similarity.",
+        "required": ["size", "sharpness", "exposure", "pose", "visibility"],
+        "properties": {
+          "size": {"type": "number", "minimum": 0, "maximum": 1},
+          "sharpness": {"type": "number", "minimum": 0, "maximum": 1},
+          "exposure": {"type": "number", "minimum": 0, "maximum": 1},
+          "pose": {"type": "number", "minimum": 0, "maximum": 1},
+          "visibility": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      },
       "FaceResult": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Only for nine-drive/yunet-edgeface-s-gamma at yunet23mar-edgeface-s-gamma-v1. Choose a track representative by recognition quality before applying the result cap; it need not have the highest detector score.",
         "required": [
           "faces"
         ],
@@ -3177,16 +3202,18 @@
               "$ref": "#/components/schemas/Detection",
               "unevaluatedProperties": false,
               "required": [
-                "vector"
+                "vector", "quality"
               ],
               "properties": {
                 "observations": {"$ref": "#/components/schemas/RegionObservations"},
+                "quality": {"$ref": "#/components/schemas/FaceQuality"},
                 "vector": {
                   "type": "array",
+                  "description": "512 finite numbers with L2 norm within 0.001 of 1 (checked by the server).",
                   "items": {
                     "type": "number"
                   },
-                  "minItems": 1,
+                  "minItems": 512,
                   "maxItems": 512
                 }
               }

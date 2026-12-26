@@ -18,9 +18,9 @@ To disable, revoke unwanted workers and consent first. Stop external workers and
 
 ## Upload processing and consent
 
-Only owner-admins can opt in for their own future uploads. Manual jobs, backfill, retry and registration do not grant ongoing consent. Under **Settings → Administration → Machine learning**:
+Only owner-admins can opt in for their own future uploads. Manual jobs, backfill, retry and registration do not grant ongoing consent. Register workers in **Settings → Workers → AI**. Configure automatic tasks in **Settings → Processing → AI features**:
 
-- OCR, captions, classification and object detection can use any approved worker for that task. Revoke untrusted workers before enabling. Pin the exact model and revision for embeddings and faces.
+- OCR, captions, classification and object detection can use any approved worker for that task. Revoke untrusted workers before enabling. Pin the exact model and revision for embeddings. Face analysis automatically selects the one supported [People pipeline](people.md).
 - Face analysis requires biometric consent. Video supports only `face.analysis` and requires `VIDEO_FACE_ANALYSIS_ENABLED=true` plus separate video consent. Manual video requests, retries, reprocessing and each backfill batch require both `faceConsent` and `videoFaceConsent`. Automatic work also requires general consent and the enabled task.
 - GIF/WebP and eligible videos use up to four sampled frames, not exhaustive coverage. Captioning and managed cloud classification use one. Deploy API, native helper and SDK together. AI workers receive stripped WebP previews, never originals.
 - In the private viewer, open **File details → AI results** to load sampled detections. A marker or **Show** pauses the player at that sample. Boxes use the sample’s own coordinates and appear only on its presented frame; gaps are not interpolated. The timeline is not an exhaustive record. Videos show consented faces only. GIF/WebP can also show object detections. Low-confidence objects stay collapsed until requested.

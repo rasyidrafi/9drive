@@ -11,8 +11,9 @@ export async function sampleVideo({
   read,
   signal,
   edge,
+  faceSampling,
 }: VideoFrameOptions): Promise<Frame[]> {
-  const frames = await videoFrames({ total, read: videoBudget({ total, read }), signal, edge })
+  const frames = await videoFrames({ total, read: videoBudget({ total, read }), signal, edge, faceSampling })
   signal.throwIfAborted()
   return frames.sort(compareTime)
 }

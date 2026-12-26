@@ -15,8 +15,8 @@ export function GroupingSummary({ status, isCurrent }: { status: Status; isCurre
         {groupingDescription(status)}
       </p>
       {!status.healthy && <p>The grouping service is temporarily unavailable.</p>}
-      {status.enabled && status.indexing && !status.calibrated && (
-        <p>Automatic grouping is waiting for a calibrated face model.</p>
+      {status.enabled && status.indexing && !status.workerAvailable && (
+        <p>No compatible face analysis worker is available. Check face analysis and the YuNet + EdgeFace-S GAMMA worker.</p>
       )}
     </div>
   )
@@ -24,7 +24,8 @@ export function GroupingSummary({ status, isCurrent }: { status: Status; isCurre
 
 export function GroupingProgress({ status }: { status: Status }) {
   const counts = {
-    Pending: status.pending,
+    'Pending grouping': status.pending,
+    'Pending indexing': status.pendingIndex,
     Failed: status.failed,
     Processed: status.processed,
     'To review': status.review,

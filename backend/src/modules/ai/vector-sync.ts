@@ -20,6 +20,13 @@ async function syncJob({ store, spaces }: VectorConfig, { id, userId }: Work) {
   if (previous && previous.collection !== space?.collection) {
     const old = spaces.find((candidate) => candidate.collection === previous.collection)
     if (old) await store.replace({ space: old, jobId: id, points: [] })
+    // WHY: Cascades can bypass availability checks. Schedule a sweep before discarding the cleanup intent.
+    if (old?.task === 'face.analysis') {
+      await prisma.aiPeopleState.updateMany({
+        where: { userId: previous.userId, workKey: { not: null } },
+        data: { workKey: null, revision: { increment: 1 } },
+      })
+    }
     await prisma.aiVectorEntry.deleteMany({ where: { jobId: id } })
   }
   if (!source || !space) return

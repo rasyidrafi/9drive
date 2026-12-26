@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
+import { faceGrant, faceResult } from './face-fixture.mjs'
 
-// Synthetic vector index E2E (dimension 3, model "fixture", revisions v1/v2).
+// Synthetic vector index E2E (fixture embeddings and canonical face space).
 // Stages: setup (Qdrant up) -> offline (Qdrant stopped) -> recover
 // (restarted, data kept) -> rebuilt (data volume emptied, restarted).
 // Cross-stage state is deterministic "vector-*.png" filenames only; job and
@@ -12,7 +13,7 @@ import { crc32, deflateSync } from 'node:zlib'
 const origin = 'http://frontend/api'
 const qdrantOrigin = 'http://qdrant:6333'
 const stage = process.argv[2]
-assert.ok(['setup', 'offline', 'recover', 'rebuilt', 'people'].includes(stage), 'usage: node vector-smoke.mjs <setup|offline|recover|rebuilt>')
+assert.ok(['setup', 'offline', 'recover', 'rebuilt', 'people'].includes(stage), 'usage: node vector-smoke.mjs <setup|offline|recover|rebuilt|people>')
 const password = process.env.FIXTURE_PASSWORD
 assert.ok(password, 'FIXTURE_PASSWORD is required')
 const modelId = 'fixture'
@@ -112,23 +113,28 @@ function pngChunk(type, bytes) {
   return chunk
 }
 
-function fixturePng() {
-  const width = 16
-  const height = 16
+function fixturePng(seed) {
+  const width = 96
+  const height = 96
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width)
   header.writeUInt32BE(height, 4)
   header[8] = 8 // 8-bit grayscale, non-interlaced
   const pixels = Buffer.alloc((width + 1) * height, 75)
-  for (let y = 0; y < height; y++) pixels[y * (width + 1)] = 0
+  for (let y = 0; y < height; y++) {
+    pixels[y * (width + 1)] = 0
+    if (seed) for (let x = 0; x < width; x++) {
+      pixels[y * (width + 1) + x + 1] = (x * (seed + 13) ^ y * (seed * 7 + 3)) & 255
+    }
+  }
   return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
     pngChunk('IDAT', deflateSync(pixels)), pngChunk('IEND', Buffer.alloc(0)),
   ])
 }
 
-async function upload(token, fileName) {
-  const bytes = fixturePng()
+async function upload(token, fileName, seed = 0) {
+  const bytes = fixturePng(seed)
   const { sessionId } = await call('/uploads/resumable/init', token,
     { fileName, mimeType: 'image/png', sizeBytes: String(bytes.length) }, 201)
   const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
@@ -161,13 +167,14 @@ async function tasksFor(token, fileId) {
 async function jobOf(token, fileName, task, revision) {
   const fileId = await fileByName(token, fileName)
   const row = (await tasksFor(token, fileId)).find(entry => entry.task === task)
-  const job = row?.jobs.find(entry => entry.modelId === modelId && entry.modelRevision === revision)
+  const profile = grant(task, revision)
+  const job = row?.jobs.find(entry => entry.modelId === profile.modelId && entry.modelRevision === profile.modelRevision)
   assert.ok(job, `missing ${task} ${revision} job for ${fileName}`)
   return { jobId: job.id, fileId }
 }
 
 function grant(task, revision) {
-  return { task, modelId, modelRevision: revision }
+  return task === faceGrant.task ? faceGrant : { task, modelId, modelRevision: revision }
 }
 
 async function makeWorker(token, task, revision) {
@@ -307,9 +314,6 @@ async function ownerIndex(ownerId) {
 }
 
 const imgResult = vector => ({ vector })
-const faceResult = vectors => ({
-  faces: vectors.map(vector => ({ frameIndex: 0, box: [0.1, 0.2, 0.5, 0.7], score: 0.9, vector })),
-})
 
 // Deterministic fixture layout.
 const filesA = {
@@ -392,7 +396,6 @@ async function setup() {
     imgV1: await makeWorker(A, 'image.embedding', 'v1'),
     faceV1: await makeWorker(A, 'face.analysis', 'v1'),
     imgV2: await makeWorker(A, 'image.embedding', 'v2'),
-    faceV2: await makeWorker(A, 'face.analysis', 'v2'),
   }
   const workersB = {
     imgV1: await makeWorker(B, 'image.embedding', 'v1'),
@@ -413,7 +416,6 @@ async function setup() {
   jobs.delImgV1 = await runJob(A, workersA.imgV1, filesA.del, imgResult([0.6, 0.8, 0]))
   // Owner A faces (stored, but not indexed while face policy is off).
   jobs.a1FaceV1 = await runJob(A, workersA.faceV1, filesA.a1, faceResult([[1, 0, 0], [0, 1, 0]]))
-  jobs.a1FaceV2 = await runJob(A, workersA.faceV2, filesA.a1, faceResult([[0, 0, 1]]))
   jobs.a2FaceV1 = await runJob(A, workersA.faceV1, filesA.a2, faceResult([[0.96, 0.28, 0], [0, 0, 1]]))
   jobs.a3FaceV1 = await runJob(A, workersA.faceV1, filesA.a3, faceResult([]))
   jobs.delFaceV1 = await runJob(A, workersA.faceV1, filesA.del, faceResult([[0.6, 0.8, 0]]))
@@ -472,9 +474,7 @@ async function setup() {
 
   // Revision spaces never mix, even at equal dimension.
   assert.deepEqual(await search(A, jobs.a1ImgV2, 0, 10), [], 'v2 image search must stay in v2 space')
-  assert.deepEqual(await search(A, jobs.a1FaceV2, 0, 10), [], 'v2 face search must stay in v2 space')
   assert.ok(!ranked.some(m => m.jobId === jobs.a1ImgV2), 'v1 image search leaked v2 space')
-  assert.ok(!faces.some(m => m.jobId === jobs.a1FaceV2), 'v1 face search leaked v2 space')
   console.log('OK: model revision spaces are isolated at equal dimension')
 
   // Foreign and missing references are indistinguishable 404s.
@@ -550,7 +550,7 @@ async function setup() {
   // Each opt-in gates only its own space.
   await putPolicy(A, false, true)
   await search(A, jobs.a1ImgV1, 0, 10, 404)
-  await pollRawPoints(ownerSession.user.id, 4, 'image opt-out purges image points')
+  await pollRawPoints(ownerSession.user.id, 3, 'image opt-out purges image points')
   assert.ok((await search(A, jobs.a1FaceV1, 0, 10)).length >= 1, 'face search must survive image opt-out')
   await putPolicy(A, true, true)
   await pollSearch(A, jobs.a1ImgV1, 0, rows => rows.length === 4, 'image search restored after opt-in')
@@ -561,8 +561,8 @@ async function setup() {
     { fileId: id.a2, score: 0.8 }, { fileId: id.del, score: 0.6 },
     { fileId: id.a3, score: 0 }, { fileId: id.a4, score: -1 },
   ], 'setup final ranking')
-  await pollStatusPoints(A, 10, 'setup status points for primary owner')
-  await pollRawPoints(ownerSession.user.id, 10, 'setup raw points for primary owner')
+  await pollStatusPoints(A, 9, 'setup status points for primary owner')
+  await pollRawPoints(ownerSession.user.id, 9, 'setup raw points for primary owner')
   await pollStatusPoints(B, 4, 'setup status points for second owner')
   await pollRawPoints(secondSession.user.id, 4, 'setup raw points for second owner')
   const settled = await status(A)
@@ -614,8 +614,6 @@ async function recover() {
   }
   const ranked = await pollSearch(A, a1.jobId, 0, rows =>
     rows.length === 4 && hasMatch(rows, idRel.off1, 0) && !rows.some(m => m.jobId === stale.jobId),
-    // The People suite also restarts the writer mid-outage. Its old MySQL
-    // lease can remain in force for 60 seconds before another writer takes over.
     'recover catchup for outage completions', 90_000)
   assertRanking(ranked, [
     { fileId: idRel.a2, score: 0.8 }, { fileId: idRel.del, score: 0.6 },
@@ -633,9 +631,9 @@ async function recover() {
     { fileId: idRel.b2, score: 0.96 }, { fileId: idRel.boff, score: 0.8 },
   ], 'second owner recover ranking')
 
-  await pollStatusPoints(A, 11, 'recover status points for primary owner')
+  await pollStatusPoints(A, 10, 'recover status points for primary owner')
   await pollStatusPoints(B, 5, 'recover status points for second owner')
-  const rawA = await pollRawPoints(ownerSession.user.id, 11, 'recover raw points for primary owner')
+  const rawA = await pollRawPoints(ownerSession.user.id, 10, 'recover raw points for primary owner')
   assert.ok(rawA.byJob.get(off1.jobId) === 1, 'outage image point must appear exactly once')
   assert.equal(rawA.byJob.get(a2Face.jobId), 1, 'shrunk face job must stay at one point after recovery')
   const a4 = await jobOf(A, filesA.a4, 'image.embedding', 'v1')
@@ -673,9 +671,9 @@ async function rebuilt() {
     { fileId: idRel.b2, score: 0.96 }, { fileId: idRel.boff, score: 0.8 },
   ], 'rebuilt second owner ranking')
 
-  await pollStatusPoints(A, 11, 'rebuilt status points for primary owner', 60_000)
+  await pollStatusPoints(A, 10, 'rebuilt status points for primary owner', 60_000)
   await pollStatusPoints(B, 5, 'rebuilt status points for second owner', 60_000)
-  const rawA = await pollRawPoints(ownerSession.user.id, 11, 'rebuilt raw points for primary owner', 60_000)
+  const rawA = await pollRawPoints(ownerSession.user.id, 10, 'rebuilt raw points for primary owner', 60_000)
   assert.equal(rawA.byJob.get(a5.jobId) || 0, 0, 'wrong-dimension vector indexed during rebuild')
   await pollRawPoints(secondSession.user.id, 5, 'rebuilt raw points for second owner', 60_000)
   await search(A, a5.jobId, 0, 10, 404)
@@ -684,8 +682,8 @@ async function rebuilt() {
 }
 
 if (stage === 'people') {
-  const { adaptive } = await import('./people-adaptive.mjs')
-  await adaptive({ A, call, until, makeWorker, runJob, upload, fileByName, faceResult, reprocess, claimJob, completeJob, deleteResult, putPolicy })
+  const { peopleSmoke } = await import('./people-smoke.mjs')
+  await peopleSmoke({ A, B, call, until, makeWorker, runJob, upload, deleteResult, putPolicy, pollSearch })
 } else if (stage === 'setup') await setup()
 else if (stage === 'offline') await offline()
 else if (stage === 'recover') await recover()

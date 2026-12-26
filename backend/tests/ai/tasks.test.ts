@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences } from '../../src/modules/ai/tasks.js'
 import { parseFrameSamples } from '../../src/modules/ai/frame-samples.js'
 import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
+import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 
 test('video is closed by default and enabling it admits only faces, never a new image task', t => {
   const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
@@ -37,11 +38,17 @@ test('v1 contract and task grants are explicit, closed and exact', () => {
     assert.equal(grantsSchema.safeParse(invalid).success, false)
   }
   for (const task of tasks) {
+    if (task === 'face.analysis') continue
     const job = { ...profile, task }
     const worker = { grants: [job, { ...job, modelId: 'Fixture', modelRevision: 'v1' }] }
     assert.equal(permits(worker, job), true)
     assert.equal(permits(worker, { ...job, modelRevision: 'v1' }), false)
     assert.equal(permits(worker, { ...job, modelId: 'Fixture' }), false)
+  }
+  assert.ok(permits({ grants: [faceGrant] }, faceGrant))
+  for (const invalid of [{ ...faceGrant, ...profile }, { ...faceGrant, modelRevision: 'V1' }]) {
+    assert.ok(!grantsSchema.safeParse([invalid]).success)
+    assert.ok(!permits({ grants: [invalid] }, invalid))
   }
 })
 
@@ -74,7 +81,7 @@ test('bounded completions preserve validated data and reject malformed or identi
   const vector = Array.from({ length: 2048 }, (_, i) => Math.sin(i))
   const valid = {
     'image.embedding': { vector },
-    'face.analysis': { faces: Array(16).fill({ frameIndex: 0, box, score: 1, vector: vector.slice(0, 512) }) },
+    'face.analysis': { faces: Array(16).fill({ frameIndex: 0, box, score: 1, vector: faceVector(1), quality: faceQuality }) },
     'image.object_detection': { objects: [{ frameIndex: 3, label: 'tree', box, score: 0.8 }] },
     'image.ocr': { text: '  line one\nline two  ' },
     'image.caption': { caption: 'Synthetic caption' },
@@ -98,8 +105,20 @@ test('bounded completions preserve validated data and reject malformed or identi
   ]) assert.equal(resultSchema.safeParse(invalid).success, false)
 })
 
+test('faces require a 512-D unit vector and bounded quality signals', () => {
+  const face = { frameIndex: 0, box: [0, 0, 1, 1], score: 1, vector: faceVector(1), quality: faceQuality }
+  for (const vector of [faceVector(0.9995), faceVector(1.0005)]) {
+    assert.ok(resultSchema.safeParse({ faces: [{ ...face, vector }] }).success)
+  }
+  for (const invalid of [
+    { vector: [1] }, { vector: faceVector() }, { vector: faceVector(1.002) }, { vector: faceVector(Infinity) },
+    { quality: undefined }, { quality: { ...faceQuality, size: -0.01 } },
+    { quality: { ...faceQuality, pose: 1.01 } }, { quality: { ...faceQuality, extra: 1 } },
+  ]) assert.ok(!resultSchema.safeParse({ faces: [{ ...face, ...invalid }] }).success)
+})
+
 test('spatial results require an issued frame, not just an in-range number', () => {
-  const face = { box: [0, 0, 1, 1], score: 1, vector: [1] }
+  const face = { box: [0, 0, 1, 1], score: 1, vector: faceVector(1), quality: faceQuality }
   for (const frameIndex of [undefined, -1, 0.5, 4]) {
     assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex }] }).success, false)
   }
@@ -126,11 +145,11 @@ test('OCR accepts text and bounded strict line detections', () => {
   }
 })
 
-test('face and object observations preserve the exact highest-score representative and require delivered frames', () => {
+test('observations preserve the exact representative and require delivered frames; only objects require peak score', () => {
   const best = { frameIndex: 0, box: [0, 0, 1, 1], score: 0.8 }
   const other = { ...best, frameIndex: 1, score: 0.7 }
   const tracked = { ...best, observations: [other, best] }
-  const face = { ...tracked, vector: [1] }
+  const face = { ...tracked, vector: faceVector(1), quality: faceQuality }
   const object = { ...tracked, label: 'tree' }
   for (const payload of [{ faces: [face] }, { objects: [object] }]) {
     const result = resultSchema.parse(payload)
@@ -144,11 +163,14 @@ test('face and object observations preserve the exact highest-score representati
   for (const observations of [
     [best], [best, other, best, other, best], [best, best],
     [other, { ...best, box: [0, 0, 0.9, 1] }], [other, { ...best, score: 0.7 }],
-    [best, { ...other, score: 0.9 }], [best, { ...other, vector: [1] }],
+    [best, { ...other, vector: [1] }], [best, { ...other, quality: faceQuality }],
   ]) {
     assert.ok(!resultSchema.safeParse({ faces: [{ ...face, observations }] }).success)
     assert.ok(!resultSchema.safeParse({ objects: [{ ...object, observations }] }).success)
   }
+  const higherScore = [best, { ...other, score: 0.9 }]
+  assert.ok(resultSchema.safeParse({ faces: [{ ...face, observations: higherScore }] }).success)
+  assert.ok(!resultSchema.safeParse({ objects: [{ ...object, observations: higherScore }] }).success)
 })
 
 test('frame samples parse strictly: chronological objects only, malformed lists fail closed', () => {

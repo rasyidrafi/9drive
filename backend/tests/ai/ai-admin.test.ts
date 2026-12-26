@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
+import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 import { Prisma } from '@prisma/client'
 import express from 'express'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
@@ -53,7 +54,7 @@ function addJob(over: Row = {}): Row {
   const row = {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
     // Agnostic classification queues on the '' key; exact tasks stay concrete.
-    ...(over.task === 'face.analysis' || over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
+    ...(over.task === 'face.analysis' ? faceGrant : over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
     executionModelId: null, executionModelRevision: null, taxonomyVersion: 1,
     status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), createdAt: new Date(), compressionDeadline: null, ...over,
     automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
@@ -297,7 +298,7 @@ test('video jobs require face grants and fresh consent for enqueue, backfill, re
   })
   delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
   const video = addFile({ mimeType: 'video/mp4' })
-  const face = { ...grant, task: 'face.analysis' }
+  const face = faceGrant
   const worker = addWorker({ grants: [face, grant] })
   const target = { workerId: worker.id, grant: face, faceConsent: true }
   const consent = { faceConsent: true, videoFaceConsent: true }
@@ -400,7 +401,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
 })
 
 test('face jobs require explicit grant and consent, including manual retry and backfill', async () => {
-  const grants = [{ ...grant, task: 'face.analysis' }]
+  const grants = [faceGrant]
   const config = { ...workerInput, grants }
   assert.equal((await call('POST', '/workers', config)).status, 400)
   const worker = addWorker({ grants })
@@ -414,6 +415,11 @@ test('face jobs require explicit grant and consent, including manual retry and b
   assert.equal(failed.status, 'failed')
   assert.equal((await call('POST', retry, { faceConsent: true })).status, 200)
   assert.equal(failed.status, 'queued')
+  const unsupported = addJob({ ...faceGrant, modelRevision: 'unsupported', status: 'failed' })
+  const rejected = await call('POST', `/jobs/${unsupported.id}/retry`, { faceConsent: true })
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.body.code, 'AI_GRANT_NOT_ALLOWED')
+  assert.equal(unsupported.status, 'failed')
 })
 
 test('pause and revoke invalidate sessions and held leases without touching completion results', async () => {
@@ -681,7 +687,7 @@ test('file results are private read-only summaries without biometric or embeddin
     'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ frameIndex: 0, text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
     'image.object_detection': { objects: [{ ...tracked, label: 'cat' }] },
     'image.embedding': { vector: [0.125, 0.875] },
-    'face.analysis': { faces: [{ ...tracked, vector: [0.125, 0.875] }, { ...later, vector: [0.5, 0.875] }] },
+    'face.analysis': { faces: [{ ...tracked, vector: faceVector(0.6, 0.8), quality: faceQuality }, { ...later, vector: faceVector(0.8, 0.6), quality: faceQuality }] },
   }
   const frameDigests = [0, 150, 330].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
   for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, frameDigests, status: 'completed' })
@@ -691,12 +697,16 @@ test('file results are private read-only summaries without biometric or embeddin
   assert.equal((await call('GET', `/files/${addFile({ userId: other }).id}/results`)).status, 404)
   const response = await call('GET', path)
   assert.equal(response.status, 200)
-  assert.doesNotMatch(JSON.stringify(response.body), /vector|secret|0\.875/)
+  assert.doesNotMatch(JSON.stringify(response.body), /vector|quality|secret|0\.875/)
   for (const row of response.body.tasks) {
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
     const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 },
-      'face.analysis': { detections: [{ isFace: true, box: { label: 'Face', box: later.box, score: later.score },
-        frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }, { frameIndex: 2, score: 0.9, box: spatial.box, timestampMs: 330 }] }] },
+      'face.analysis': { detections: [
+        { isFace: true, box: { label: 'Face', box: spatial.box, score: spatial.score },
+          frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] },
+        { isFace: true, box: { label: 'Face', box: later.box, score: later.score },
+          frames: [{ frameIndex: 2, score: 0.9, box: spatial.box, timestampMs: 330 }] },
+      ] },
       'image.object_detection': { detections: [{ isFace: false, box: { label: 'cat', box: spatial.box, score: spatial.score },
         frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] }] },
       'image.classification': { labels: outputs['image.classification'].labels } }

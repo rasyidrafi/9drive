@@ -8,14 +8,15 @@ import time
 
 from . import Job, PluginError
 from .client import Client, Config, Credential, Grant, WorkerError
+from .faces import MODEL_ID as FACE_MODEL_ID, MODEL_REVISION as FACE_MODEL_REVISION
 from .runner import process_job, validate_result
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = Path(os.getenv('NINE_MODELS', Path.home() / '.local/share/9drive/models'))
-os.environ['NINE_DRIVE_REAL_MODELS_DIR'] = str(MODELS / 'face')
 
 
 def face(job, preview):
+    os.environ.setdefault('NINE_DRIVE_REAL_MODELS_DIR', str(MODELS / 'face'))
     from examples.real_models.real_models import process
     return process(preview, job)
 
@@ -42,7 +43,7 @@ REGISTRY = {
     'image.caption': ('Florence-2 Base', 'microsoft/Florence-2-base', 'cpu-v1', caption),
     'image.object_detection': ('RTMDet-S', 'openmmlab/rtmdet-s', 'cpu-v1', detection),
     'image.embedding': ('SigLIP 2 Base · 768 dimensions', 'google/siglip2-base-patch16-224', 'cpu-v1', siglip),
-    'face.analysis': ('YuNet + SFace', 'opencv-zoo/yunet-sface', '2023mar-2021dec', face),
+    'face.analysis': ('YuNet + EdgeFace-S GAMMA', FACE_MODEL_ID, FACE_MODEL_REVISION, face),
 }
 FAST = Lock()
 SLOW = Lock()
@@ -97,11 +98,12 @@ def smoke(taxonomy, tasks):
         _, model, revision, _ = REGISTRY[task]
         fixture = {'face.analysis': 'face', 'image.ocr': 'text'}.get(task, 'cat')
         preview = (ROOT / f'examples/real_models/fixture/{fixture}-preview-384.webp').read_bytes()
-        job = Job('fixture', task, 1, model, revision, 1, 'preview-384', 'image/webp',
+        rendition = 'preview-1536' if task in ('face.analysis', 'image.ocr') else 'preview-384'
+        job = Job('fixture', task, 1, model, revision, 1, rendition, 'image/webp',
                   **({'taxonomy_version': taxonomy['version'], '_taxonomy': taxonomy} if task == 'image.classification' else {}))
         start = time.monotonic()
-        result = validate_result(infer(preview, job), task, job)
-        print(task, round(time.monotonic() - start, 3), str(result)[:165], flush=True)
+        validate_result(infer(preview, job), task, job)
+        print(task, 'ok', round(time.monotonic() - start, 3), flush=True)
 
 
 def main():
@@ -116,6 +118,8 @@ def main():
         rows = json.loads(path.read_text())
         if not rows or any(row['grant'] not in [entry['grant'] for entry in manifest()] for row in rows):
             raise ValueError('Reinstall workers after changing the registry')
+        if sum(row['grant']['task'] == 'face.analysis' for row in rows) > 1:
+            raise ValueError('Only one built-in face grant may run per worker process')
         threads = [Thread(target=serve, args=(row,), daemon=True) for row in rows]
         for thread in threads:
             thread.start()

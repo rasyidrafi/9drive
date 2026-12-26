@@ -1,4 +1,6 @@
-# Optional E2E target only. Weights come from setup_models.py, not the SDK.
+# Missing build contexts must not resolve to unrelated registry images.
+FROM scratch AS weights
+FROM scratch AS release
 FROM python:3.12-slim-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr-eng tesseract-ocr libgomp1 \
     && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 worker
@@ -6,8 +8,11 @@ WORKDIR /opt/worker
 COPY examples/real_models/requirements-real.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements-real.txt
 COPY --from=weights / /opt/worker/models/
-COPY examples/real_models/real_models.py examples/real_models/caption_bank.json examples/real_models/grants.json ./
+COPY --from=release --chmod=0444 /edgeface-release.lock.json ./edgeface-release.lock.json
+COPY examples/real_models/real_models.py examples/real_models/face_pipeline.py examples/real_models/face_artifacts.py examples/real_models/caption_bank.json examples/real_models/grants.json examples/real_models/FACE_MODELS.md ./
 COPY nine_drive_worker/ nine_drive_worker/
 ENV HOME=/home/worker PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
 USER 10001:10001
+RUN python -c 'import face_artifacts as a; from pathlib import Path; root=Path("models"); a.verified_bytes(root/a.EDGEFACE_FILE, a.release_digest()); a.verified_bytes(root/a.YUNET_FILE, a.YUNET_SHA256)'
 CMD ["sleep", "infinity"]

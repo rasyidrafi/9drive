@@ -1,48 +1,23 @@
-import { z } from 'zod'
+import { FACE_DIMENSION, FACE_MODEL_ID, FACE_MODEL_REVISION } from '../face-pipeline.js'
 import type { VectorConfig } from '../vector/types.js'
-import type { Calibration } from './types.js'
 
-export type PeopleConfig = VectorConfig & { rules: Map<string, Calibration> }
-const MAX_CALIBRATIONS = 32
-const score = z.number().positive().max(1)
-const rule = z
-  .strictObject({
-    modelId: z.string(),
-    modelRevision: z.string(),
-    dimension: z.int(),
-    accept: score,
-    review: score,
-    margin: score,
-  })
-  .refine((entry) => entry.accept > entry.review)
+export type PeopleConfig = VectorConfig
 
-// WHY: No production thresholds are inferred from an embedding dimension or a model name.
 export function peopleConfig(vector?: VectorConfig, env = process.env): PeopleConfig | undefined {
   if (!vector || env.AI_PEOPLE_ENABLED !== 'true') return
   const spaces = vector.spaces.filter((space) => space.task === 'face.analysis')
-  if (!spaces.length) return
-  const rules = new Map<string, Calibration>()
-  try {
-    for (const entry of z
-      .array(rule)
-      .max(MAX_CALIBRATIONS)
-      .parse(JSON.parse(env.AI_PEOPLE_CALIBRATIONS ?? '[]'))) {
-      const space = spaces.find(
-        (space) =>
-          space.dimension === entry.dimension &&
-          space.modelId === entry.modelId &&
-          space.modelRevision === entry.modelRevision,
-      )
-      if (!space || rules.has(space.collection)) throw new Error()
-      rules.set(space.collection, {
-        accept: entry.accept,
-        review: entry.review,
-        margin: entry.margin,
-      })
-    }
-  } catch {
-    rules.clear()
-    console.warn('{"event":"ai_people_invalid_calibration"}')
+  if (
+    spaces.length !== 1 ||
+    !spaces.every(
+      (space) =>
+        space.modelId === FACE_MODEL_ID &&
+        space.modelRevision === FACE_MODEL_REVISION &&
+        space.dimension === FACE_DIMENSION,
+    )
+  ) {
+    throw new Error(
+      `People requires exactly one face vector space for ${FACE_MODEL_ID}@${FACE_MODEL_REVISION} (${FACE_DIMENSION} dimensions); check the vector space configuration`,
+    )
   }
-  return { ...vector, spaces, rules }
+  return { ...vector, spaces }
 }

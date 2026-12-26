@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { faceGrant } from './face-fixture.js'
 import type { Prisma, RegisteredWorker } from '@prisma/client'
 
 process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/ai_compression_test'
@@ -59,7 +60,7 @@ test('enqueue hook stamps only a matching version and preserves an earlier deadl
 
 test('replacement deletes stale jobs and requeues only upload-eligible current consent', async () => {
   let policy = { ...defaultPolicy(), consent: true, faceConsent: false,
-    tasks: defaultPolicy().tasks.map(row => row.task === 'image.classification' || row.task === 'face.analysis'
+    tasks: defaultPolicy().tasks.map(row => row.task === 'face.analysis' ? { ...faceGrant, enabled: true } : row.task === 'image.classification'
       ? { ...row, enabled: true, modelId: 'current', modelRevision: 'v2' } : row) }
   const events: Array<[string, any]> = []
   const tx = {

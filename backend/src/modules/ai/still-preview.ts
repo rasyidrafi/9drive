@@ -85,7 +85,7 @@ async function renderVideo({ file, task, edge, singleFrame, total, signal }: Ren
   videoRunning = true
   try {
     const read = sourceReader({ file, video: true })
-    const frames = await sampleVideo({ total, read, signal, edge }).catch(() => {
+    const frames = await sampleVideo({ total, read, signal, edge, faceSampling: task === 'face.analysis' }).catch(() => {
       throw unavailable()
     })
     if (!frames.length) throw unsupported()

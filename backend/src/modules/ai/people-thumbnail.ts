@@ -4,7 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { MAX_INPUT_PIXELS } from '../media-frames/still.js'
-import { frameDigest } from './input-rendition.js'
+import { frameDigest, inputRendition } from './input-rendition.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { createVisualFrames } from './still-preview.js'
 
@@ -12,7 +12,6 @@ type OwnedFile = File & { connectedAccount: ConnectedAccount }
 
 const EDGE = 192
 const HEADROOM = 0.35
-const PREVIEW_EDGE = 1536
 const PREVIEW_TIMEOUT_MS = 15_000
 const BOX_COORDINATE_COUNT = 4
 type FaceBox = [number, number, number, number]
@@ -168,7 +167,7 @@ export async function faceThumbnail(
   const frames = await createVisualFrames({
     file,
     task: 'face.analysis',
-    edge: PREVIEW_EDGE,
+    edge: inputRendition('face.analysis').edge,
     signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
   })
   // WHY: Partial decode can shift frame positions; only the original rendition shares the saved coordinates.

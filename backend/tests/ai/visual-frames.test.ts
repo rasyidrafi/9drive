@@ -88,8 +88,22 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   assert.deepEqual(frames, await render())
   assert.ok(frames.every((frame, i) => frame.timestampMs >= 0 && (i === 0 || frame.timestampMs >= frames[i - 1].timestampMs)),
     `chronological: ${frames.map(frame => frame.timestampMs)}`)
-  assert.equal(frames[0].timestampMs, 0)
   assert.equal((await sharp(frames[0].encoded).metadata()).width, 512, 'face sampling must not use the 384px poster limit')
+})
+
+test('live WebM samples beyond the black opening without decoding the unbounded timeline', async t => {
+  const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=192x128:r=24:d=8',
+    '-vf', "drawbox=c=black:t=fill:enable='lt(t,1)'", '-c:v', 'libvpx-vp9', '-g', '24',
+    '-live', '1', '-f', 'webm', 'pipe:1'])
+  assert.equal(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_entries', 'format=duration',
+    '-of', 'default=nw=1:nk=1', 'pipe:0'], { input: source }).toString().trim(), 'N/A')
+  t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: body(source), $metadata: { httpStatusCode: 206 }, ContentRange: `bytes 0-${source.length - 1}/${source.length}`,
+  }))
+  const frames = await createVisualFrames({ file: file(source, 'video/webm'), task: 'face.analysis', edge: 1536, signal })
+  assert.ok(frames.length > 1 && frames.length <= 4)
+  assert.ok(frames.every(({ timestampMs }) => timestampMs >= 1000 && timestampMs < 5000))
+  assert.ok(frames.some(({ timestampMs }) => timestampMs >= 2100), 'reach past the former 49-frame scan')
 })
 
 test('video rejects a source revision change across seeks', async t => {

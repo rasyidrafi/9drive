@@ -32,8 +32,9 @@ export function invalidLease() {
 
 export function claimableProfile(worker: RegisteredWorker) {
   // DESIGN: Exact tasks match whole triples on utf8mb4_bin columns; model-agnostic tasks bind the concrete grant at claim time.
-  const profiles = grantsSchema
-    .parse(worker.grants)
+  const grants = grantsSchema.safeParse(worker.grants)
+  if (!grants.success) return Prisma.sql`FALSE`
+  const profiles = grants.data
     .map(({ task, modelId, modelRevision }) =>
       isModelAgnostic(task)
         ? Prisma.sql`(j.task = ${task})`
@@ -173,11 +174,12 @@ async function lockClaimCandidate(
 
 function bindExecutionGrant(worker: RegisteredWorker, candidate: Candidate) {
   // DESIGN: Exact match wins; same-task fallback only for model-agnostic tasks.
-  const grants = grantsSchema.parse(worker.grants)
+  const grants = grantsSchema.safeParse(worker.grants)
+  if (!grants.success) throw invalidLease()
   const bound =
-    grants.find((grant) => matchesGrant(grant, candidate)) ??
+    grants.data.find((grant) => matchesGrant(grant, candidate)) ??
     (isModelAgnostic(candidate.task)
-      ? grants.find((grant) => grant.task === candidate.task)
+      ? grants.data.find((grant) => grant.task === candidate.task)
       : undefined)
   if (!bound) throw invalidLease()
   return bound

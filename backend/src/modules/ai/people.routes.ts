@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -8,8 +7,14 @@ import { HTTP } from '../../utils/http-status.js'
 import { authorizedThumbnailSource } from './people-thumbnail-access.js'
 import { actionSchema, ActionError, applyAction } from './people/actions.js'
 import type { PeopleConfig } from './people/config.js'
-import { access, conflict, inventory, locked, missing, restore, save, writer } from './people-repository.js'
-import { work } from './people-sync.js'
+import { access, conflict, inventory, locked, missing, save, writer, type Tx } from './people-repository.js'
+import { listWorkers } from './admin-workers.js'
+import { historyStatus, latest, recordOperation } from './people/operations.js'
+import { mergeQuestions } from './people/questions.js'
+import { undoOperation } from './people/history.js'
+import { indexingStatus } from './people-source-work.js'
+import { scheduleEdit } from './people/work.js'
+import type { Action, Book } from './people/types.js'
 import { faceThumbnail } from './people-thumbnail.js'
 import { views } from './people/views.js'
 
@@ -32,15 +37,22 @@ function parse<T>(schema: z.ZodType<T>, data: unknown) {
 function statusHandler(config: PeopleConfig) {
   return async (req: AuthRequest, res: Response) => {
     const userId = authenticatedUser(req).id
-    const healthy = await config.store.healthy().catch(() => false)
+    const [healthy, workers] = await Promise.all([config.store.healthy().catch(() => false), listWorkers(userId)])
+    const workerAvailable = workers.some(worker => worker.online && worker.grants.some(grant => grant.task === 'face.analysis'))
     res.json(await prisma.$transaction(async tx => {
       const { enabled, indexing, state, revision } = await access(tx, userId)
-      const basic = { enabled, indexing, revision, healthy, calibrated: config.rules.size === config.spaces.length,
+      const basic = { enabled, indexing, revision, healthy, workerAvailable,
         lastSyncAt: state?.lastSyncAt ?? null, failed: state?.failed ? 1 : 0 }
-      if (!enabled || !indexing || !state) return { ...basic, pending: 0, processed: 0, review: 0, canUndo: false }
+      if (!enabled || !indexing || !state) return { ...basic, pending: 0, pendingIndex: 0, processed: 0, review: 0,
+        history: [], mergeQuestions: [], undoConflict: null, canUndo: false }
       const data = await inventory(tx, { userId, config })
-      return { ...basic, pending: work(config, { data, state }).pending, processed: data.active.size,
-        review: views(data).review, canUndo: Boolean(state.undo) }
+      const queued = await tx.aiPeopleWork.count({ where: { userId } })
+      const { pendingIndex, failed } = await indexingStatus(tx, userId)
+      const { people, review } = views(data)
+      const questions = await mergeQuestions(tx, { userId, data, people })
+      return { ...basic, pending: queued + data.need.length, pendingIndex, failed: failed + basic.failed,
+        processed: data.active.size, review: review + questions.length, mergeQuestions: questions,
+        ...await historyStatus(tx, { userId, data }) }
     }))
   }
 }
@@ -57,15 +69,40 @@ function registerPolicyRoutes(router: Router) {
         const owner = await writer(tx, { userId, revision })
         if (enabled && (!owner.indexing || (kind === 'retry' && !owner.enabled))) throw locked()
         if (kind === 'reset') {
+          await tx.aiPeopleOperation.deleteMany({ where: { userId } })
           await tx.aiPeopleSource.deleteMany({ where: { userId } })
           await tx.aiPerson.deleteMany({ where: { userId } })
         }
         await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 }, enabled,
-          workKey: null, cursor: null, failed: false, ...(kind === 'reset' ? { undo: Prisma.DbNull, lastSyncAt: null } : {}) } })
+          workKey: null, cursor: null, failed: false, ...(kind === 'reset' ? { lastSyncAt: null } : {}) } })
       })
       res.json({ revision: revision + 1 })
     })
   }
+}
+
+function affectedFaces(next: Book, delta: Awaited<ReturnType<typeof save>>) {
+  const affected = new Set(Object.keys(delta.faces))
+  const people = new Set(Object.keys(delta.people))
+  for (const face of Object.values(next.faces)) {
+    if (face.personId !== null && people.has(face.personId) && (face.confirmed || face.core)) affected.add(face.id)
+  }
+  return affected
+}
+
+async function editBook(tx: Tx, { userId, revision, config, action }: {
+  userId: string; revision: number; config: PeopleConfig; action: Action
+}) {
+  const { book, active } = await inventory(tx, { userId, config })
+  const operation = action.type === 'undo' ? await latest(tx, userId) : null
+  if (action.type === 'undo' && !operation) throw conflict()
+  const next = operation ? undoOperation(book, { active, entry: operation.entry }) : applyAction(book, { action, active })
+  const delta = await save(tx, { userId, before: book, after: next })
+  if (operation) await tx.aiPeopleOperation.delete({ where: { userId, id: operation.id } })
+  else await recordOperation(tx, { userId, revision, kind: action.type, before: book, after: next,
+    merge: action.type === 'merge' ? action : undefined })
+  if (action.type !== 'cover' && action.type !== 'skip')
+    await scheduleEdit(tx, { userId, revision, active, ids: affectedFaces(next, delta) })
 }
 
 function actionHandler(config: PeopleConfig) {
@@ -75,18 +112,13 @@ function actionHandler(config: PeopleConfig) {
     await prisma.$transaction(async tx => {
       const owner = await writer(tx, { userId, revision })
       if (!owner.enabled || !owner.indexing) throw locked()
-      const { book, active } = await inventory(tx, { userId, config })
-      const undoing = action.type === 'undo'
-      let next
-      try { next = undoing ? restore(book, { active, entry: owner.state?.undo }) : applyAction(book, { action, active }) }
+      try { await editBook(tx, { userId, revision: revision + 1, config, action }) }
       catch (error) {
+        if (error instanceof ActionError && action.type === 'undo') throw new HttpError(HTTP.CONFLICT, 'PEOPLE_UNDO_CONFLICT', error.message)
         if (error instanceof ActionError) throw conflict()
         throw error
       }
-      const delta = await save(tx, { userId, before: book, after: next })
-      await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 },
-        undo: undoing ? Prisma.DbNull : delta,
-        ...(['rename', 'hide', 'cover', 'skip'].includes(action.type) ? {} : { workKey: null, cursor: null }) } })
+      await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 } } })
     })
     res.json({ revision: revision + 1 })
   }

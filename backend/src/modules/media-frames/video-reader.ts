@@ -23,12 +23,14 @@ const RGBA_BYTES_PER_PIXEL = 4
 const DETAILED_EDGE = 1536
 type VideoEdge = typeof previewEdge | typeof DETAILED_EDGE
 type RangeRequest = { offset: number; size: number }
-type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge }
+type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge; faceSampling?: boolean }
 export type VideoFrameOptions = Omit<VideoSource, 'edge'> & { edge?: VideoEdge }
 
-function spawnVideo({ total, edge }: VideoSource) {
+function spawnVideo({ total, edge, faceSampling }: VideoSource) {
   // WHY: The helper gets no source URL/path, credentials, proxy or loader environment.
-  return spawn('9drive-video', [String(total), String(edge)], {
+  const args = [String(total), String(edge)]
+  if (faceSampling) args.push('face')
+  return spawn('9drive-video', args, {
     stdio: ['pipe', 'pipe', 'ignore'],
     shell: false,
     env: { PATH: mediaConfig.executablePath ?? '/usr/local/bin:/usr/bin:/bin' },
@@ -254,10 +256,11 @@ export async function videoFrames({
   read,
   signal,
   edge = previewEdge,
+  faceSampling,
 }: VideoFrameOptions): Promise<Frame[]> {
   signal.throwIfAborted()
   if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invalid video length')
-  const source = { total, read, signal, edge }
+  const source = { total, read, signal, edge, faceSampling }
   let child: ReturnType<typeof spawnVideo>
   try {
     child = spawnVideo(source)

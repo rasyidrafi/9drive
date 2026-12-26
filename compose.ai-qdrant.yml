@@ -1,6 +1,8 @@
 services:
   qdrant:
     image: qdrant/qdrant:v1.15.5
+    mem_limit: 2g
+    cpus: 2.0
     restart: unless-stopped
     networks: [vector-internal]
     environment:
@@ -9,12 +11,12 @@ services:
       - qdrant_data:/qdrant/storage
 
   backend:
+    mem_limit: 2g
     # Qdrant is optional at runtime; it must not gate backend startup.
     networks: [default, vector-internal]
     environment:
       AI_VECTOR_ENABLED: 'true'
       AI_PEOPLE_ENABLED: ${AI_PEOPLE_ENABLED:-false}
-      AI_PEOPLE_CALIBRATIONS: ${AI_PEOPLE_CALIBRATIONS:-[]}
       AI_QDRANT_URL: http://qdrant:6333
       AI_QDRANT_API_KEY: ${AI_QDRANT_API_KEY:?Set AI_QDRANT_API_KEY to enable Qdrant}
       AI_VECTOR_SPACES: ${AI_VECTOR_SPACES:?Set AI_VECTOR_SPACES to a JSON array of embedding spaces}

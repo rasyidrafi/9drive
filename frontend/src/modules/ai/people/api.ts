@@ -1,16 +1,9 @@
 import { apiFetch } from '@/lib/api'
 import { facesPath, peoplePath, root, type FacesPathOptions, type PeoplePathOptions } from './people-paths'
+import { isCount, isId, isRecord, validPerson, validStatus, type Person, type Status } from './people-status-contract'
 
 export { PEOPLE_PAGE_SIZE, clampOffset, faceThumbnailPath, facesPath, peoplePath, root, type FaceView } from './people-paths'
-
-export type Person = {
-  id: string
-  name: string | null
-  hidden: boolean
-  coverId: string | null
-  photoCount: number
-  manualCover: boolean
-}
+export type { Person, Status } from './people-status-contract'
 
 export type Face = {
   id: string
@@ -18,22 +11,10 @@ export type Face = {
   personId: string | null
   confirmed: boolean
   suggestion: Person | null
+  alternative: Person | null
+  skipped: boolean
   date: string
   slot: number
-}
-
-export type Status = {
-  enabled: boolean
-  indexing: boolean
-  revision: number
-  pending: number
-  failed: number
-  processed: number
-  review: number
-  lastSyncAt: string | null
-  calibrated: boolean
-  healthy: boolean
-  canUndo: boolean
 }
 
 export type Action =
@@ -43,10 +24,10 @@ export type Action =
   | { type: 'rename'; personId: string; name: string }
   | { type: 'hide'; personId: string; hidden: boolean }
   | { type: 'cover'; personId: string; faceId: string | null }
-  | { type: 'merge'; personId: string; sourceId: string }
+  | { type: 'merge' | 'separate'; personId: string; sourceId: string }
   | { type: 'undo' }
 
-export type Run = (action: Action) => Promise<boolean>
+export type Run = (action: Action, questionRevision?: number) => Promise<boolean>
 
 export type PeopleList = { items: Person[]; total: number; revision: number }
 export type FaceList = { items: Face[]; total: number; revision: number; person: Person | null }
@@ -58,28 +39,9 @@ const HTTP_CONFLICT = 409
 
 type FetchJson = <T>(path: string, options?: RequestInit) => Promise<T>
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && value !== ''
-}
-
-function validPerson(value: unknown): value is Person {
-  return (
-    isRecord(value) &&
-    isId(value.id) &&
-    (value.name === null || typeof value.name === 'string') &&
-    typeof value.hidden === 'boolean' &&
-    (value.coverId === null || isId(value.coverId)) &&
-    isCount(value.photoCount) &&
-    typeof value.manualCover === 'boolean'
-  )
+function validFaceDecision(value: Record<string, unknown>): boolean {
+  return typeof value.confirmed === 'boolean' && typeof value.skipped === 'boolean' &&
+    [value.suggestion, value.alternative].every((person) => person === null || validPerson(person))
 }
 
 function validFace(value: unknown): value is Face {
@@ -88,8 +50,7 @@ function validFace(value: unknown): value is Face {
     isId(value.id) &&
     isId(value.fileId) &&
     (value.personId === null || isId(value.personId)) &&
-    typeof value.confirmed === 'boolean' &&
-    (value.suggestion === null || validPerson(value.suggestion)) &&
+    validFaceDecision(value) &&
     typeof value.date === 'string' &&
     isCount(value.slot)
   )
@@ -113,18 +74,6 @@ function validFaceList(value: unknown): value is FaceList {
     isCount(value.total) &&
     isCount(value.revision) &&
     (value.person === null || validPerson(value.person))
-  )
-}
-
-function validStatus(value: unknown): value is Status {
-  return (
-    isRecord(value) &&
-    [value.enabled, value.indexing, value.calibrated, value.healthy, value.canUndo].every(
-      (flag) => typeof flag === 'boolean',
-    ) &&
-    [value.revision, value.pending, value.failed, value.processed, value.review].every(isCount) &&
-    (value.lastSyncAt === null ||
-      (typeof value.lastSyncAt === 'string' && Number.isFinite(Date.parse(value.lastSyncAt))))
   )
 }
 

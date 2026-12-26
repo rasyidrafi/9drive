@@ -56,7 +56,7 @@ function currentSource(
   return source
 }
 
-function thumbnailFrame(job: ThumbnailJob, face: Face) {
+function thumbnailFrame(job: ThumbnailJob, face: Pick<Face, 'slot' | 'fileId'>) {
   const result = job.result as { faces: { box: number[]; frameIndex: number }[] } | null
   const detection = result?.faces[face.slot]
   if (!detection) throw missing()
@@ -72,16 +72,14 @@ export function authorizedThumbnailSource(
   return prisma.$transaction(async (tx) => {
     const owner = await access(tx, userId)
     if (!owner.enabled || !owner.indexing) throw missing()
-    // WHY: The UUID prefix avoids scanning the owner's book twice per thumbnail. It is a lookup hint, never an access grant.
-    const jobIdHint = id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
-    const job = await thumbnailJob({ id: jobIdHint, userId }, tx)
-    if (!job || !hasThumbnailConsent(job)) throw missing()
-    const source = currentSource(job, { userId, spaces: config.spaces })
-    const face = (source.faces as Face[]).find(
-      (candidate) =>
-        candidate.id === id && candidate.fileId === job.fileId && candidate.jobId === jobIdHint,
-    )
+    const face = await tx.aiPeopleFace.findFirst({
+      where: { userId, id }, select: { jobId: true, fileId: true, slot: true, space: true },
+    })
     if (!face) throw missing()
+    const job = await thumbnailJob({ id: face.jobId, userId }, tx)
+    if (!job || face.fileId !== job.fileId || !hasThumbnailConsent(job)) throw missing()
+    const source = currentSource(job, { userId, spaces: config.spaces })
+    if (source.space !== face.space) throw missing()
     return thumbnailFrame(job, face)
   })
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
+import { faceGrant } from './face-fixture.js'
 import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { Request, Response as ExpressResponse } from 'express'
 import sharp from 'sharp'
@@ -224,8 +225,10 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
   Reflect.set(prisma.file, 'updateMany', writeFile)
   t.after(() => Reflect.set(prisma.file, 'updateMany', original))
   for (const task of ['image.ocr', 'face.analysis']) {
-    const worker = makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] })
-    const loads = stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job: { task }, worker })])
+    const grant = task === 'face.analysis' ? faceGrant : { task, modelId: 'model-a', modelRevision: 'rev-1' }
+    const worker = makeWorkerRow({ grants: [grant] })
+    const job = { ...grant, executionModelId: grant.modelId, executionModelRevision: grant.modelRevision }
+    const loads = stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job, worker })])
     const result = await get({ query: '?rendition=preview-384' })
     assert.equal(result.status, 200, task)
     assert.equal(result.headers['cache-control'], 'private, no-store')

@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import type { Person } from './api'
 import { FaceActionWithDescription } from './face-actions'
 import { PersonButtons } from './person-dialogs'
 import { faceControlState } from './people-format'
 import type { FaceMode, FaceProps, PersonProps } from './people-types'
+import { ReviewCandidates } from './review-candidates'
 
 const MAX_SELECTED_FACES = 100
 
@@ -28,24 +30,35 @@ function FaceControlButtons({ busy, showDecision, confirmDisabled, moveMode, mov
       <Button type="button" variant="outline" disabled={busy} onClick={() => open(moveMode)}>{moveLabel}</Button>
       {showCreate && <Button type="button" variant="outline" disabled={busy} onClick={() => open('create')}>Create person</Button>}
       {showCover && <Button type="button" variant="outline" disabled={busy} onClick={() => open('cover')}>Use as cover</Button>}
-      {canSkip && <Button type="button" variant="ghost" disabled={busy} onClick={() => open('skip')}>Skip</Button>}
+      {canSkip && <Button type="button" variant="ghost" disabled={busy} onClick={() => open('skip')}>Dismiss suggestion</Button>}
     </div>
   )
 }
 
+function ReviewPrompt({ comparison, alternative, reviewLabel, busy, onDecision }: {
+  comparison: Person | null; alternative: Person | null; reviewLabel: string | null; busy: boolean
+  onDecision: (mode: 'confirm' | 'reject', target: Person) => void
+}) {
+  if (comparison !== null) return <ReviewCandidates candidate={comparison} alternative={alternative} busy={busy} onDecision={onDecision} />
+  if (reviewLabel !== null) return <p className="text-sm font-semibold break-words">Are these faces {reviewLabel}?</p>
+  return null
+}
+
 function FaceControlsBody({ faces, person, run, busy }: FaceProps) {
-  const [active, setActive] = useState<FaceMode | null>(null)
+  const [active, setActive] = useState<{ mode: FaceMode; target?: Person } | null>(null)
   const control = faceControlState({ faces, person, busy })
   const { candidate, isReview, canSkip, reviewLabel } = control
-  const open = (mode: FaceMode) => setActive(mode)
+  const comparison = person === null && faces.length === 1 ? candidate : null
+  const open = (mode: FaceMode) => setActive({ mode })
   return (
     <div className="grid gap-2">
-      {reviewLabel !== null && <p className="text-sm font-semibold break-words">{faces.length === 1 ? 'Is this' : 'Are these faces'} {reviewLabel}?</p>}
+      <ReviewPrompt comparison={comparison} alternative={faces[0]?.alternative ?? null} reviewLabel={reviewLabel} busy={busy}
+        onDecision={(mode, target) => setActive({ mode, target })} />
       {canSkip && candidate === null && <p className="text-sm text-dim">To confirm or reject a suggestion, select faces with the same suggested person.</p>}
-      <FaceControlButtons busy={busy} showDecision={control.showDecision} confirmDisabled={control.confirmDisabled}
+      <FaceControlButtons busy={busy} showDecision={control.showDecision && comparison === null} confirmDisabled={control.confirmDisabled}
         moveMode={control.moveMode} moveLabel={control.moveLabel} showCreate={control.showCreate} showCover={control.showCover}
         canSkip={control.canSkip} isReview={isReview} open={open} />
-      {active !== null && <FaceActionWithDescription faces={faces} person={person} candidate={candidate} mode={active} run={run} busy={busy} onClose={() => setActive(null)} />}
+      {active !== null && <FaceActionWithDescription faces={faces} person={person} candidate={active.target ?? candidate} mode={active.mode} run={run} busy={busy} onClose={() => setActive(null)} />}
     </div>
   )
 }
@@ -58,6 +71,6 @@ export function FaceControls(props: FaceProps) {
   const { faces } = props
   if (faces.length === 0) return null
   if (faces.length > MAX_SELECTED_FACES) return <p role="status" className="text-sm text-dim">Select at most 100 faces to make changes.</p>
-  const context = JSON.stringify([props.person?.id, faces.map((face) => [face.id, face.personId, face.suggestion?.id])])
+  const context = JSON.stringify([props.person?.id, faces.map((face) => [face.id, face.personId, face.suggestion?.id, face.alternative?.id, face.skipped])])
   return <FaceControlsBody key={context} {...props} />
 }

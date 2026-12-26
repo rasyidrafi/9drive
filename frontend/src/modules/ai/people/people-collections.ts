@@ -13,7 +13,7 @@ export function usePeopleStatus() {
   const [error, setError] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
   const [reload, setReload] = useState(0)
-  const refresh = useCallback(() => setReload((value) => value + 1), [])
+  const refresh = useCallback(() => { setLoading(true); setReload((value) => value + 1) }, [])
   const retry = useCallback(() => { setUnavailable(false); setReload((value) => value + 1) }, [])
 
   useEffect(() => {

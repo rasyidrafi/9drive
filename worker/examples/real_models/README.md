@@ -2,9 +2,11 @@
 
 Use [grants.json](grants.json) for the exact task/model/revision combinations. The plugin runs ONNX and Tesseract locally. The caption task retrieves from a fixed bank. [Fixture provenance](fixture/SOURCES.json).
 
+Face analysis requires [the separate EdgeFace export and release gate](FACE_MODELS.md). The example intentionally refuses face jobs while the ONNX digest is unpinned. `setup_models.py` does not fetch the EdgeFace checkpoint or an ONNX substitute. Register only the tasks whose artifacts are ready. Use concurrency 1 and run a single face worker instance per CPU budget.
+
 ## Local setup
 
-From the application root, fetch hash-pinned public weights and fixtures, then run offline:
+From the application root, fetch hash-pinned public weights, then run offline using the checked-in fixtures:
 
 ```bash
 cd worker/examples/real_models
@@ -14,36 +16,23 @@ export UV_CACHE_DIR=/tmp/9drive-real-models/uv-cache
 export UV_PYTHON_INSTALL_DIR=/tmp/9drive-real-models/uv-python
 ./setup_venv.sh /tmp/9drive-real-models/venv-ref
 
-# 2) pinned weights + fixture originals (~270 MB models) + Tesseract debs (extracted, not installed)
+# 2) pinned weights and Tesseract debs (extracted, not installed)
 python3 setup_models.py \
   --models-dir /tmp/9drive-real-models/models \
-  --fixture-dir fixture/originals \
+  --skip-fixture \
   --tesseract-debs /tmp/9drive-real-models/tess-debs
 
-# 3) build previews
-python3 build_fixture.py   # uses the venv python if PIL is missing: /tmp/9drive-real-models/venv-ref/bin/python build_fixture.py
-
-# 4) run all six tasks offline
+# 3) run configured tasks offline (add face.analysis only after its release gate)
 export NINE_DRIVE_REAL_MODELS_DIR=/tmp/9drive-real-models/models
 export NINE_DRIVE_TESSERACT_BIN=/tmp/9drive-real-models/tess-root/usr/bin/tesseract
 export NINE_DRIVE_TESSDATA_PREFIX=/tmp/9drive-real-models/tess-root/usr/share/tesseract-ocr/5/tessdata
 export LD_LIBRARY_PATH=/tmp/9drive-real-models/tess-root/usr/lib/x86_64-linux-gnu
-PYTHONPATH="$PWD/../../:$PWD" /tmp/9drive-real-models/venv-ref/bin/python cli.py
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
+PYTHONPATH="$PWD/../../:$PWD" /tmp/9drive-real-models/venv-ref/bin/python cli.py \
+  --tasks image.classification,image.embedding,image.object_detection,image.ocr,image.caption
 
-# 5) tests
-PYTHONPATH="$PWD/../../:$PWD" /tmp/9drive-real-models/venv-ref/bin/python -m unittest tests.test_plugin -v
+# 4) tests
+PYTHONPATH="$PWD/../../:$PWD" /tmp/9drive-real-models/venv-ref/bin/python -m unittest tests.test_face_pipeline tests.test_plugin -v
 ```
 
-## Isolated upload-to-MySQL test
-
-From `9drive/` with Docker Compose and BuildKit, use a dedicated directory
-containing **only** these public weights. It is sent as a build context to
-the Docker daemon. No host Python environment or system Tesseract is needed.
-
-```bash
-export NINE_DRIVE_REAL_MODELS_DIR="$(mktemp -d)"
-python3 worker/examples/real_models/setup_models.py --models-dir "$NINE_DRIVE_REAL_MODELS_DIR" --skip-fixture
-bash e2e/run.sh real
-```
-
-Keep model weights, credentials and virtual environments out of Git. Only send public weights to the test build context.
+Keep model weights, release locks, credentials and virtual environments out of Git. If building `Dockerfile.real`, supply `--build-context weights=/path/to/runtime-weights` and a separate `--build-context release=/trusted/path/to/approved-release`. The `weights` context is for selected runtime artifacts only, never checkpoints, private data, or stale weights. The trusted `release` context supplies only the approved face lock to the image; see [Face model identities and export](FACE_MODELS.md).

@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import type { Status } from './api'
 import { PeopleLoading } from './loading'
 import type { PeopleCollections, PeopleStatusState } from './people-collections'
-import { plural } from './people-format'
+import { historyLabel, plural } from './people-format'
 import type { Notice } from './people-types'
 
 function StatusErrorBanner({ state, busy, onRetry }: { state: PeopleStatusState; busy: boolean; onRetry: () => void }) {
@@ -20,12 +20,20 @@ function StatusErrorBanner({ state, busy, onRetry }: { state: PeopleStatusState;
   )
 }
 
-function CalibrationBanner({ status }: { status: Status | null }) {
-  if (status === null || !status.enabled || !status.indexing || status.calibrated) return null
+function ProcessingBanners({ status }: { status: Status | null }) {
+  if (status === null || !status.enabled || !status.indexing) return null
   return (
-    <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
-      Some models lack calibration. Their faces can be organized manually under Unassigned.
-    </p>
+    <>
+      {!status.workerAvailable && <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+        No compatible face analysis worker is available. Check face analysis and the YuNet + EdgeFace-S GAMMA worker in <a className="underline" href="/settings#ml-people-title">Settings</a>.
+      </p>}
+      {status.pendingIndex > 0 && <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+        Waiting for biometric indexing: {plural(status.pendingIndex, 'face')}.
+      </p>}
+      {status.failed > 0 && <p role="alert" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+        People processing failed for {plural(status.failed, 'item')}. Check indexing or retry grouping in <a className="underline" href="/settings#ml-people-title">People settings</a>.
+      </p>}
+    </>
   )
 }
 
@@ -52,9 +60,37 @@ export function PeopleStatusBanners({ state, allowed, busy }: { state: PeopleSta
   return (
     <>
       <StatusErrorBanner state={state} busy={busy} onRetry={state.retry} />
-      <CalibrationBanner status={state.status} />
+      <ProcessingBanners status={state.status} />
       <UnhealthyBanner status={state.status} allowed={allowed} />
       <PendingBanner status={state.status} allowed={allowed} />
+    </>
+  )
+}
+
+function keyedHistory(history: Status['history']) {
+  const occurrences = new Map<string, number>()
+  return history.map((entry) => {
+    const key = JSON.stringify([entry.kind, entry.createdAt])
+    const occurrence = (occurrences.get(key) ?? 0) + 1
+    occurrences.set(key, occurrence)
+    return { ...entry, key: `${key}:${occurrence}` }
+  })
+}
+
+export function PeopleHistory({ status }: { status: Status }) {
+  return (
+    <>
+      {!status.canUndo && status.undoConflict !== null && <p role="status" className="mb-4 text-sm text-dim">
+        Can’t undo the latest change: {status.undoConflict}
+      </p>}
+      {status.history.length > 0 && <details className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+        <summary className="cursor-pointer font-semibold">People history</summary>
+        <ol className="mt-2 grid gap-1 text-dim">
+          {keyedHistory(status.history).map(({ kind, createdAt, key }) => <li key={key}>
+            {historyLabel(kind)} · <time dateTime={createdAt}>{new Date(createdAt).toLocaleString()}</time>
+          </li>)}
+        </ol>
+      </details>}
     </>
   )
 }
@@ -100,7 +136,7 @@ function DisabledContent({ data, busy, statusValue }: { data: PeopleCollections;
         title={statusValue.enabled ? 'Face indexing is off' : 'People grouping is off'}
         description={needsIndex
           ? 'To group photos by person, first allow biometric face indexing under Similarity indexing. Your photos are unchanged.'
-          : 'Turn on People grouping in Settings to organize your photos by person. Your originals stay unchanged.'}
+          : 'Turn on People grouping in Settings to resume organizing your photos. Turning grouping off keeps your saved albums and corrections.'}
         action={<a className={buttonVariants()} href="/settings#processing-index"><Settings aria-hidden="true" />Open Settings</a>} />
     </>
   )

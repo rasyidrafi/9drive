@@ -8,7 +8,7 @@ import { createVectorIndexApi, createVectorIndexSettings } from '../../src/modul
 
 const status = (overrides = {}) => ({
   enabled: false, indexing: false, revision: 7, pending: 1, failed: 2, processed: 3, review: 4,
-  lastSyncAt: null, calibrated: false, healthy: true, canUndo: false, ...overrides,
+  lastSyncAt: null, pendingIndex: 0, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: [], ...overrides,
 })
 const httpError = (status) => Object.assign(new Error('Request failed'), { status })
 const mockSettings = (fetchJson) => createPeopleSettings(createPeopleSettingsApi({ fetchJson }))

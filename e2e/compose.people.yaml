@@ -2,6 +2,3 @@ services:
   backend:
     environment:
       AI_PEOPLE_ENABLED: 'true'
-      # Synthetic geometry only. Never use these gates as a biometric calibration.
-      AI_PEOPLE_CALIBRATIONS: >-
-        [{"modelId":"fixture","modelRevision":"v2","dimension":3,"accept":0.95,"review":0.8,"margin":0.05}]

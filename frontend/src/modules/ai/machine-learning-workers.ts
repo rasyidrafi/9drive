@@ -168,6 +168,11 @@ export function taskIsAvailable({ task, workers, modelId = '', modelRevision = '
 export type ExactModelTask = 'image.embedding' | 'face.analysis'
 export type ModelPreset = { builtin?: boolean; value: string; label: string; modelId: string; modelRevision: string; meta: string; note?: string; warn?: string }
 export const CUSTOM_MODEL_PRESET = '__custom'
+export const faceAnalysisPreset: ModelPreset = {
+  value: 'yunet-edgeface-s-gamma', label: 'YuNet + EdgeFace-S GAMMA (512-d)', modelId: 'nine-drive/yunet-edgeface-s-gamma',
+  modelRevision: 'yunet23mar-edgeface-s-gamma-v1', meta: 'People pipeline · CPU ONNX · 512 dimensions',
+  warn: 'EdgeFace-S GAMMA weights are licensed CC BY-NC-SA 4.0 (noncommercial).',
+}
 
 // WHY: Presets only fill editable text. Their pinned revisions keep the policy and worker grant
 // WHY: in the same vector space; a moving revision could silently change it.
@@ -181,11 +186,7 @@ export const modelPresets: Record<ExactModelTask, readonly ModelPreset[]> = {
     { value: 'dinov2b', label: 'DINOv2 Base — Meta (768-d, vision-only)', modelId: 'facebook/dinov2-base', modelRevision: 'f9e44c814b77203eaa57a6bdbbd535f21ede1415', meta: 'Image-to-image only · near-duplicates · no text search', note: 'No text tower. Best for duplicate / visual-similarity matching, not text queries.' },
     { value: 'dinov2s', label: 'DINOv2 Small — Meta (384-d, vision-only)', modelId: 'facebook/dinov2-small', modelRevision: 'ed25f3a31f01632728cabb09d1542f84ab7b0056', meta: 'Image-to-image only · lightest DINOv2' },
   ],
-  'face.analysis': [
-    { value: 'yunet-sface', label: 'YuNet + SFace — OpenCV Zoo (128-d)', modelId: 'opencv-zoo/yunet-sface', modelRevision: '2023mar-2021dec', meta: 'Default in this repo · Apache-2.0 · commercial-safe · proven in real_models', note: 'YuNet detector + SFace embedding. The only commercial-safe preset here.' },
-    { value: 'buffalo_l', label: 'InsightFace buffalo_l — SCRFD + ArcFace (512-d)', modelId: 'insightface/buffalo_l', modelRevision: 'buffalo_l', meta: 'ONNX · ~326 MB pack · SCRFD-10GF + ArcFace R50', warn: 'Upstream buffalo weights are non-commercial research only. Don’t use for a paid service without upstream permission.' },
-    { value: 'buffalo_s', label: 'InsightFace buffalo_s — SCRFD + MobileFaceNet (512-d)', modelId: 'insightface/buffalo_s', modelRevision: 'buffalo_s', meta: 'ONNX · ~159 MB pack · lighter CPU option', warn: 'Upstream buffalo weights are non-commercial research only.' },
-  ],
+  'face.analysis': [faceAnalysisPreset],
 }
 
 type ModelPresetOptions = { task: ExactModelTask; modelId: string; modelRevision: string }

@@ -12,6 +12,7 @@ import unicodedata
 from . import PluginError
 from .aggregation import aggregate
 from .client import ApiError, InvalidPreview, TransportError, WorkerError
+from .faces import MAX_FACES, MAX_FRAME_CANDIDATES, QUALITY_FIELDS, UNIT_NORM_TOLERANCE, VECTOR_DIMENSION
 
 HEARTBEAT_INTERVAL = 60
 RENEW_INTERVAL = 30
@@ -23,8 +24,14 @@ def _synthetic(preview, job):
         return {"vector": [1 / (i + 1) for i in range(1536)]}
     if job.task == "face.analysis":
         # A multi-face fixture large enough to exercise the completion body cap.
-        return {"faces": [{"box": [0.1, 0.2, 0.5, 0.7], "score": 0.9,
-                           "vector": [1 / (i + j + 1) for i in range(512)]} for j in range(8)]}
+        faces = []
+        for j in range(8):
+            vector = [1 / (i + j + 1) for i in range(VECTOR_DIMENSION)]
+            norm = math.hypot(*vector)
+            faces.append({"box": [j / 10, 0.2, (j + 0.8) / 10, 0.4], "score": 0.9,
+                          "quality": dict.fromkeys(QUALITY_FIELDS, 0.9),
+                          "vector": [value / norm for value in vector]})
+        return {"faces": faces}
     if job.task == "image.classification":
         version = getattr(job, "taxonomy_version", None)
         if type(version) is not int or version < 1:
@@ -70,7 +77,8 @@ def load_plugin(spec):
 
 
 def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    return (type(value) is float and math.isfinite(value)
+            or type(value) is int and abs(value) <= sys.float_info.max)
 
 
 def _vector(value, maximum):
@@ -84,6 +92,17 @@ def _validate_region(item):
             or not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1
             or not _number(item["score"]) or not 0 <= item["score"] <= 1):
         raise PluginError("INFERENCE_FAILED")
+
+
+def _validate_face(face):
+    quality = face['quality']
+    if (type(quality) is not dict or quality.keys() != set(QUALITY_FIELDS)
+            or not all(_number(value) and 0 <= value <= 1 for value in quality.values())):
+        raise PluginError('INFERENCE_FAILED')
+    vector = face['vector']
+    _vector(vector, VECTOR_DIMENSION)
+    if len(vector) != VECTOR_DIMENSION or abs(math.hypot(*vector) - 1) > UNIT_NORM_TOLERANCE:
+        raise PluginError('INFERENCE_FAILED')
 
 
 def validate_result(result, task, job=None):
@@ -126,9 +145,9 @@ def validate_result(result, task, job=None):
     elif field == "vector":
         _vector(value, 2048)
     else:
-        if type(value) is not list or len(value) > (16 if field == "faces" else 64):
+        if type(value) is not list or len(value) > (MAX_FRAME_CANDIDATES if field == "faces" else 64):
             raise PluginError("INFERENCE_FAILED")
-        keys = {"box", "score", "label"} if field == "objects" else {"box", "score", "vector"}
+        keys = {"box", "score", "label"} if field == "objects" else {"box", "score", "vector", "quality"}
         for item in value:
             if type(item) is not dict or item.keys() != keys:
                 raise PluginError("INFERENCE_FAILED")
@@ -136,7 +155,7 @@ def validate_result(result, task, job=None):
             if field == "objects":
                 _label_value(item["label"], item["score"])
             else:
-                _vector(item["vector"], 512)
+                _validate_face(item)
     return result
 
 
@@ -334,7 +353,7 @@ def _report_failure(client, lease, keeper, code):
     return "job failed"
 
 
-def _validate_observations(region, index, frame_count):
+def _validate_observations(region, index, frame_count, *, highest_score_required):
     observations = region.pop('observations')
     if type(observations) is not list or not 2 <= len(observations) <= frame_count:
         raise PluginError('INFERENCE_FAILED')
@@ -345,7 +364,7 @@ def _validate_observations(region, index, frame_count):
         _validate_region(observation)
         frame = observation['frameIndex']
         if (type(frame) is not int or not 0 <= frame < frame_count or frame in frames
-                or observation['score'] > region['score']):
+                or highest_score_required and observation['score'] > region['score']):
             raise PluginError('INFERENCE_FAILED')
         frames.add(frame)
     if {'frameIndex': index, 'box': region['box'], 'score': region['score']} not in observations:
@@ -366,6 +385,8 @@ def _infer_frames(frames, job, plugin):
     # Validate the assembled result without permitting plugins to supply frame IDs.
     for field in ('faces', 'objects', 'lines'):
         if field in result:
+            if field == 'faces' and len(result[field]) > MAX_FACES:
+                raise PluginError('INFERENCE_FAILED')
             regions = []
             for item in result[field]:
                 region = item.copy()
@@ -374,7 +395,7 @@ def _infer_frames(frames, job, plugin):
                     raise PluginError('INFERENCE_FAILED')
                 if field in ('faces', 'objects') and 'observations' in region:
                     _validate_region(region)
-                    _validate_observations(region, index, len(frames))
+                    _validate_observations(region, index, len(frames), highest_score_required=field == 'objects')
                 regions.append(region)
             validate_result({**result, field: regions}, job.task, job)
             return result

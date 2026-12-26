@@ -15,6 +15,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 WORKER = HERE.parent.parent
@@ -99,8 +100,11 @@ class DetectionTests(unittest.TestCase):
         self.assertTrue(0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1)
 
 
-@unittest.skipUnless(_have("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"),
-                     "YuNet/SFace weights not downloaded")
+from face_artifacts import EDGEFACE_FILE, RELEASE_LOCK, YUNET_FILE
+
+
+@unittest.skipUnless(RELEASE_LOCK.is_file() and _have(YUNET_FILE, EDGEFACE_FILE),
+                     "Requires YuNet and the verified, release-pinned EdgeFace ONNX")
 class FaceTests(unittest.TestCase):
     def test_late_face_and_repeated_observation(self):
         face = _preview('face-preview-384.webp')
@@ -108,14 +112,15 @@ class FaceTests(unittest.TestCase):
         result = _infer_frames(frames, _job(real_models.FACE_KEY), real_models.process)
         self.assertEqual(len(result['faces']), 1)
         self.assertEqual(result['faces'][0]['frameIndex'], 1)
-        self.assertEqual(len(result['faces'][0]['vector']), 128)
+        self.assertEqual(len(result['faces'][0]['vector']), 512)
 
-    def test_one_face_with_128d_vector(self):
-        result = real_models.process(_preview("face-preview-384.webp"), _job(real_models.FACE_KEY))
-        validate_result(result, "face.analysis")
+    def test_one_face_with_512d_vector(self):
+        result = _infer_frames([_preview("face-preview-384.webp")], _job(real_models.FACE_KEY), real_models.process)
         self.assertEqual(len(result["faces"]), 1)
         face = result["faces"][0]
-        self.assertEqual(len(face["vector"]), 128)
+        self.assertEqual(len(face["vector"]), 512)
+        self.assertAlmostEqual(sum(v * v for v in face["vector"]), 1)
+        self.assertEqual(set(face["quality"]), {"size", "sharpness", "exposure", "pose", "visibility"})
         self.assertGreater(face["score"], 0.5)
 
 
@@ -190,6 +195,13 @@ def _ppocr_crnn_ocr(preview: bytes) -> str:
 
 
 class DispatchTests(unittest.TestCase):
+    def test_builtin_loads_package_plugin(self):
+        from nine_drive_worker import builtins
+        job = _job(real_models.FACE_KEY)
+        with patch("examples.real_models.real_models.process", return_value={"faces": []}) as process:
+            self.assertEqual(builtins.face(job, b"preview"), {"faces": []})
+        process.assert_called_once_with(b"preview", job)
+
     def test_unknown_triple_is_unsupported(self):
         job = Job(id="t", task="image.ocr", schema_version=1, model_id="nope", model_revision="v1",
                   attempt=1, rendition="preview-384", mime_type="image/webp")

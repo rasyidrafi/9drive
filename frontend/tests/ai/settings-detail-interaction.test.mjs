@@ -8,6 +8,7 @@ let dom, vite, createElement, act, createRoot, MemoryRouter, AdminExtension, Set
 let root, container, calls, builtins, policy
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
+const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
 
 before(async () => {
   process.env.NODE_ENV = 'development'
@@ -42,7 +43,7 @@ test('AI results reserve a row per visible section and announce loading without 
 
 async function render(panel, jobs = [], options = {}) {
   calls = []
-  const local = tasks.map((task, i) => ({ task, modelName: modelNames[i], modelId: `model/${i}`, modelRevision: 'v1', enabled: true, online: true, workerId: `worker-${i}` }))
+  const local = tasks.map((task, i) => ({ task, modelName: modelNames[i], ...(task === 'face.analysis' ? faceModel : { modelId: `model/${i}`, modelRevision: 'v1' }), enabled: true, online: true, workerId: `worker-${i}` }))
   builtins = { local, cloud: null, cloudModels: [
     { provider: 'google', modelId: 'one', modelName: 'Cloud one', fields: [] },
     { provider: 'cloudflare', modelId: 'two', modelName: 'Cloud two', fields: ['accountId'] },
@@ -70,7 +71,7 @@ async function render(panel, jobs = [], options = {}) {
     if (url.pathname.endsWith('/system/ai/jobs')) return Response.json(request.method === 'POST' ? { queued: 1 } : { jobs, counts: {} })
     if (options.disableIndex && (url.pathname.endsWith('/system/ai/vector/status') || url.pathname.endsWith('/system/ai/people/status'))) return new Response('{}', { status: 404 })
     if (url.pathname.endsWith('/system/ai/vector/status')) return Response.json({ healthy: true, indexed: 10, pending: 1, failed: 0, points: 10, lastSyncAt: null, policy: { image: false, face: false } })
-    if (url.pathname.endsWith('/system/ai/people/status')) return Response.json({ enabled: false, indexing: true, revision: 1, pending: 0, failed: 0, processed: 4, review: 0, lastSyncAt: null, calibrated: true, healthy: true, canUndo: false })
+    if (url.pathname.endsWith('/system/ai/people/status')) return Response.json({ enabled: false, indexing: true, revision: 1, pending: 0, pendingIndex: 0, failed: 0, processed: 4, review: 0, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: [] })
     if (url.pathname.endsWith('/system/ai/backfill') && options.backfill) return options.backfill(body)
     if (url.pathname.endsWith('/system/ai/jobs/face-job/reprocess')) return Response.json({ queued: 1 })
     return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
@@ -83,6 +84,20 @@ const button = text => [...container.querySelectorAll('button')].find(node => no
 async function choose(select, value) {
   await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
 }
+
+test('worker registration prefills the pinned face pipeline without opting the owner in', async () => {
+  const { RegisterWorker } = await vite.ssrLoadModule('/src/modules/ai/settings-ml-register.tsx')
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(RegisterWorker, { onClose() {}, onRegistered() {}, onUnconfirmed() {} })))
+  const select = container.querySelector('form select')
+  await choose(select, 'face.analysis')
+  const modelFields = () => [...container.querySelectorAll('input[maxlength="96"]')].map(input => [input.value, input.readOnly])
+  assert.deepEqual(modelFields(), [[faceModel.modelId, true], [faceModel.modelRevision, true]])
+  assert.equal(container.querySelector('input[type="checkbox"]').checked, false)
+  assert.equal(container.querySelector('button[type="submit"]').disabled, true)
+  await choose(select, 'image.embedding')
+  assert.deepEqual(modelFields(), [['', false], ['', false]])
+})
 
 test('pagehide scrubs a revealed worker token before the dialog close commits', async () => {
   const { RegisterWorker } = await vite.ssrLoadModule('/src/modules/ai/settings-ml-register.tsx')
@@ -193,8 +208,8 @@ test('AI job diagnostics and face reprocessing preserve both explicit consents',
   assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs/face-job/reprocess')?.body, { consent: true, faceConsent: true })
 })
 
-test('exact-model accordions are exclusive; off-task preset inspection never enables or saves a task', async () => {
-  await render('processing-ai')
+test('automatic face analysis uses the pinned model and keeps face and video opt-ins separate', async () => {
+  await render('processing-ai', [], { preparePolicy: value => { value.videoFaceEnabled = true } })
   const grid = container.querySelector('.ai-policy-grid')
   assert.equal(grid.children.length, 4)
   assert.equal(grid.querySelectorAll('select, button[aria-expanded]').length, 0)
@@ -204,37 +219,31 @@ test('exact-model accordions are exclusive; off-task preset inspection never ena
   const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
   const embedRow = embed.closest('li'), faceRow = face.closest('li')
   const embedToggle = embedRow.querySelector('button[aria-expanded]')
-  const faceToggle = faceRow.querySelector('button[aria-expanded]')
   assert.match(embedToggle.textContent, /Embedding/)
-  assert.match(faceToggle.textContent, /No model selected/)
   assert.equal(face.checked, false)
-  await act(async () => faceToggle.click())
-  assert.equal(faceToggle.getAttribute('aria-expanded'), 'true')
-  const preset = faceRow.querySelector('select')
-  await choose(preset, 'local:worker-5')
-  assert.equal(face.checked, false)
-  assert.equal(faceRow.querySelector('input[maxlength="96"]').value, 'model/5')
-  assert.match(faceRow.textContent, /Preview only/)
-  assert.equal(calls.some(call => call.method === 'PUT'), false)
+  assert.equal(faceRow.querySelectorAll('input').length, 1)
   assert.equal(button('Save automatic processing'), undefined)
   await act(async () => embedToggle.click())
-  assert.equal(embedToggle.getAttribute('aria-expanded'), 'true')
-  assert.equal(faceToggle.getAttribute('aria-expanded'), 'false')
-  await act(async () => faceToggle.click())
-  assert.equal(embedToggle.getAttribute('aria-expanded'), 'false')
-  assert.equal(faceToggle.getAttribute('aria-expanded'), 'true')
+  assert.match(embedRow.querySelector('select').textContent, /Custom…/)
   await act(async () => face.click())
-  assert.equal(preset.value, '') // inspection did not change the draft
-  await choose(preset, 'local:worker-5')
-  const consent = [...faceRow.querySelectorAll('input[type="checkbox"]')].find(input => input.getAttribute('role') !== 'switch')
-  assert.ok(consent && !consent.checked)
+  await act(async () => face.click())
+  assert.equal(button('Save automatic processing'), undefined)
+  await act(async () => face.click())
+  assert.equal(faceRow.querySelector('select, input[maxlength="96"]'), null)
+  assert.ok(faceRow.textContent.includes(faceModel.modelRevision))
+  const [, consent, video] = faceRow.querySelectorAll('input[type="checkbox"]')
+  assert.equal(consent.checked, false)
+  assert.equal(video.checked, false)
+  assert.equal(video.disabled, true)
   await act(async () => consent.click())
+  assert.equal(video.checked, false)
+  assert.equal(video.disabled, false)
   await act(async () => button('Save automatic processing').click())
   const save = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT')
   assert.equal(save.body.faceConsent, true)
   assert.equal(save.body.videoFaceConsent, false)
   assert.equal('videoFaceEnabled' in save.body, false)
-  assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, modelId: 'model/5', modelRevision: 'v1' })
+  assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, ...faceModel })
   assert.ok(button('Try one image'))
 })
 
@@ -261,9 +270,9 @@ test('preset inspection remains available with global automatic processing off',
   const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   assert.equal(face.disabled, true)
   assert.equal(embed.disabled, true)
-  const row = face.closest('li')
+  const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  await choose(row.querySelector('select'), 'local:worker-5')
+  await choose(row.querySelector('select'), 'dinov2s')
   assert.equal(face.checked, false)
   assert.match(row.textContent, /Preview only/)
   await act(async () => button('Save automatic processing').click())
@@ -425,11 +434,11 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
 for (const video of [false, true]) test(`face library runs require scoped consent (videos: ${video}) and reveal failures after collapsing`, async () => {
   let finish
   const worker = { id: 'worker-5', name: 'Face worker', status: 'active', lastSeenAt: new Date().toISOString(),
-    grants: [{ task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }] }
+    grants: [{ task: 'face.analysis', ...faceModel }] }
   await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
     preparePolicy: value => {
       value.videoFaceEnabled = video
-      Object.assign(value.tasks.find(row => row.task === 'face.analysis'), { modelId: 'model/5', modelRevision: 'v1' })
+      Object.assign(value.tasks.find(row => row.task === 'face.analysis'), faceModel)
     } })
   const disclosure = button('Run tasks'), panel = container.querySelector('#ml-backfill-content')
   await act(async () => disclosure.click())
@@ -460,7 +469,7 @@ for (const video of [false, true]) test(`face library runs require scoped consen
   assert.equal(queue.disabled, false)
   await act(async () => queue.click())
   const sent = calls.find(call => call.path === '/system/ai/backfill')
-  assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', modelId: 'model/5', modelRevision: 'v1' }, faceConsent: true, ...(video && { videoFaceConsent: true }) })
+  assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', ...faceModel }, faceConsent: true, ...(video && { videoFaceConsent: true }) })
   await act(async () => disclosure.click())
   assert.equal(panel.hidden, true)
   await act(async () => { finish(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })

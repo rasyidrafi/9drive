@@ -19,6 +19,10 @@ export type SimilarityResult = { matches: SimilarityMatch[] }
 const MAX_LIMIT = 100
 const SEARCH_PAGE_SIZE = 100
 const MAX_SEARCH_PAGES = 200
+const EVIDENCE_PAGE_SIZE = 64
+const MAX_EVIDENCE_PAGES = 4
+// WHY: Qdrant compares float32 vectors; the matcher compares canonical vectors.
+const SCORE_ROUNDING_BUFFER = 0.0001
 const NOT_FOUND_STATUS = 404
 const UNAVAILABLE_STATUS = 503
 
@@ -167,4 +171,29 @@ export async function searchSimilar(
       right.score - left.score || left.jobId.localeCompare(right.jobId) || left.slot - right.slot,
   )
   return { matches: matches.slice(0, limit) }
+}
+
+export async function searchEvidence(
+  store: Store,
+  options: Omit<SearchOptions, 'limit' | 'offset' | 'scoreThreshold'> & { floor: number },
+): Promise<{ hits: Hit[]; complete: boolean; saturated?: boolean }> {
+  const { floor, ...scope } = options
+  const hits: Hit[] = []
+  const seen = new Set<string>()
+  for (let page = 0; page < MAX_EVIDENCE_PAGES; page++) {
+    const next = await store.search({
+      ...scope,
+      limit: EVIDENCE_PAGE_SIZE,
+      offset: page * EVIDENCE_PAGE_SIZE,
+      scoreThreshold: Math.max(-1, floor - SCORE_ROUNDING_BUFFER),
+    })
+    if (next.length > EVIDENCE_PAGE_SIZE) return { hits, complete: false }
+    for (const hit of next) {
+      if (seen.has(hit.id) || !hasOwner(hit.payload, scope.ownerId)) return { hits, complete: false }
+      seen.add(hit.id)
+      hits.push(hit)
+    }
+    if (next.length < EVIDENCE_PAGE_SIZE) return { hits, complete: true }
+  }
+  return { hits, complete: false, saturated: true }
 }

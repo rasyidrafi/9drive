@@ -40,7 +40,7 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
   const label = personLabel(person)
   return (
     <article className="min-w-0">
-      <button type="button" onClick={() => onOpen(person)} className="group block w-full text-left" aria-label={`View ${label}: ${plural(person.photoCount, 'photo')}`}>
+      <button type="button" onClick={() => onOpen(person)} className="group block w-full text-left" aria-label={`View ${label}: ${plural(person.photoCount, 'file')}`}>
         <span className="relative block aspect-[16/10] overflow-hidden rounded-xl bg-inset shadow-[var(--shadow-paper)] transition-transform duration-200 group-hover:-translate-y-[3px] motion-reduce:transform-none">
           {person.coverId !== null && person.coverId !== '' ? (
             <Thumbnail id={person.coverId} alt="" className="size-full" />
@@ -55,16 +55,16 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
         </span>
         <span className="mt-2 block truncate text-sm font-semibold text-ink" title={label}>{label}</span>
         <span className="block text-xs text-dim tabular-nums">
-          {plural(person.photoCount, 'photo')}{person.manualCover ? ' · Manual cover' : ''}
+          {plural(person.photoCount, 'file')}{person.manualCover ? ' · Manual cover' : ''}
         </span>
       </button>
     </article>
   )
 }
 
-function PeopleCards({ people, hidden, onOpen }: { people: Person[]; hidden: boolean; onOpen: (person: Person) => void }) {
+function PeopleCards({ people, label, onOpen }: { people: Person[]; label: string; onOpen: (person: Person) => void }) {
   return (
-    <div className={peopleGrid} aria-label={hidden ? 'Hidden people' : 'People'}>
+    <div className={peopleGrid} aria-label={label}>
       {people.map((person) => <PersonCard key={person.id} person={person} onOpen={onOpen} />)}
     </div>
   )
@@ -80,7 +80,7 @@ function PeopleEmpty({ hidden, searchText, onClear }: { hidden: boolean; searchT
   }
   return (
     <EmptyState illustration="people" title={hidden ? 'No hidden people' : 'No people yet'}
-      description={hidden ? 'People you hide will appear here.' : 'Groups will appear here once faces from your photos have been processed.'} />
+      description={hidden ? 'People you hide will appear here.' : 'Albums appear when faces recur across enough files. Naming people is optional.'} />
   )
 }
 
@@ -98,10 +98,17 @@ function PeopleGridResult({ data, interactions }: { data: PeopleCollections; int
   if (people.people.length === 0) {
     return <PeopleEmpty hidden={nav.hidden} searchText={nav.deferredQuery.trim()} onClear={nav.clearQuery} />
   }
+  const established = people.people.filter((person) => !person.provisional)
+  const candidates = people.people.filter((person) => person.provisional)
   return (
     <>
       {people.error && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh people. Showing the last loaded list.</p>}
-      <PeopleCards people={people.people} hidden={nav.hidden} onOpen={interactions.openPerson} />
+      {established.length > 0 && <PeopleCards people={established} label={nav.hidden ? 'Hidden people' : 'Established people'} onOpen={interactions.openPerson} />}
+      {candidates.length > 0 && <section className="mt-6" aria-labelledby="people-candidates-title">
+        <h3 id="people-candidates-title" className="mb-1 text-base font-semibold">Candidate pairs</h3>
+        <p className="mb-3 text-sm text-dim">These pairs are still waiting for more evidence. No action is required.</p>
+        <PeopleCards people={candidates} label="Candidate pairs" onOpen={interactions.openPerson} />
+      </section>}
     </>
   )
 }

@@ -74,33 +74,29 @@ class FrameTests(unittest.TestCase):
                 self.infer('image.embedding', {'vector': [1, 0]}, {'vector': other})
         self.assertEqual(self.infer('image.caption', {'caption': 'first'}, AssertionError()), {'caption': 'first'})
 
-    def test_regions(self):
-        for task, field, data in [('face.analysis', 'faces', {'vector': [1, 0]}),
-                                  ('image.object_detection', 'objects', {'label': 'dog'})]:
-            item = {**self.region, **data}
-            self.assertEqual(self.infer(task, {field: [item]})[field], [{**item, 'frameIndex': 0}])
-            result = self.infer(task, {field: [item, item]}, {field: [{**item, 'score': 1}]})
-            self.assertEqual([x['frameIndex'] for x in result[field]], [1, 0])
-            self.assertEqual(result[field][0]['observations'], [
-                {**self.region, 'frameIndex': 0}, {**self.region, 'frameIndex': 1, 'score': 1},
-            ])
-            self.assertNotIn('observations', result[field][1])
-            for metadata in ({'frameIndex': 3}, {'observations': []}):
-                with self.assertRaises(PluginError):
-                    self.infer(task, {field: [{**item, **metadata}]})
+    def test_objects(self):
+        task = 'image.object_detection'
+        item = {**self.region, 'label': 'dog'}
+        self.assertEqual(self.infer(task, {'objects': [item]})['objects'], [{**item, 'frameIndex': 0}])
+        result = self.infer(task, {'objects': [item, item]}, {'objects': [{**item, 'score': 1}]})['objects']
+        self.assertEqual([x['frameIndex'] for x in result], [1, 0])
+        self.assertEqual(result[0]['observations'], [
+            {**self.region, 'frameIndex': 0}, {**self.region, 'frameIndex': 1, 'score': 1},
+        ])
+        self.assertNotIn('observations', result[1])
+        for metadata in ({'frameIndex': 3}, {'observations': []}):
+            with self.assertRaises(PluginError):
+                self.infer(task, {'objects': [{**item, **metadata}]})
 
     def test_observations_after_cap(self):
-        for task, field, cap, data in [
-            ('face.analysis', 'faces', 16, {'vector': [1, 0]}),
-            ('image.object_detection', 'objects', 64, {'label': 'dog'}),
-        ]:
-            item = {**self.region, **data}
-            hit = {'box': [0, 0, 0.9, 1], 'score': 0.5}
-            result = self.infer(task, {field: [item] * cap}, {field: [{**item, **hit}]})[field]
-            self.assertEqual(result[0], {**item, 'frameIndex': 0, 'observations': [
-                {**self.region, 'frameIndex': 0}, {**hit, 'frameIndex': 1},
-            ]})
-            self.assertEqual(result[1:], [{**item, 'frameIndex': 0}] * (cap - 1))
+        item = {**self.region, 'label': 'dog'}
+        hit = {'box': [0, 0, 0.9, 1], 'score': 0.5}
+        result = self.infer('image.object_detection', {'objects': [item] * 64},
+                            {'objects': [{**item, **hit}]})['objects']
+        self.assertEqual(result[0], {**item, 'frameIndex': 0, 'observations': [
+            {**self.region, 'frameIndex': 0}, {**hit, 'frameIndex': 1},
+        ]})
+        self.assertEqual(result[1:], [{**item, 'frameIndex': 0}] * 63)
 
     def test_rejects_observations_above_representative_score(self):
         item = {**self.region, 'label': 'dog'}
@@ -396,7 +392,6 @@ class WorkerTests(unittest.TestCase):
             "image.embedding": {"vector": [0.5] * 1536},
             "image.ocr": {"text": ""},
             "image.caption": {"caption": "test"},
-            "face.analysis": {"faces": [{**detection, "vector": [0.5] * 512}]},
             "image.object_detection": {"objects": [{**detection, "label": "test"}]},
         }.items():
             self.assertEqual(validate_result(result, task), result)
@@ -405,10 +400,6 @@ class WorkerTests(unittest.TestCase):
         for vector in ([], [float("nan")], [True], [1] * 2049):
             with self.assertRaises(PluginError):
                 validate_result({"vector": vector}, "image.embedding")
-
-        for face in [detection, {**detection, "vector": []}, {**detection, "vector": [1] * 513}]:
-            with self.assertRaises(PluginError):
-                validate_result({"faces": [face]}, "face.analysis")
 
     def test_classification_attaches_catalog_and_rejects_semantic_mismatch(self):
         client = Client(self.config, Credential(WORKER, "test-credential"))

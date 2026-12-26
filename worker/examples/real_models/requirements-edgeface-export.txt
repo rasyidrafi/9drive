@@ -1,0 +1,10 @@
+# Offline build environment only; never install these in the runtime image.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.7.1+cpu
+torchvision==0.22.1+cpu
+timm==1.0.15
+onnx==1.18.0
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0

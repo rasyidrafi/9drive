@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { FACE_DIMENSION } from '../../src/modules/ai/face-pipeline.js'
+import { match } from '../../src/modules/ai/people/match.js'
+import { cosine } from '../../src/modules/ai/people/match-evidence.js'
+import { createRetriever } from '../../src/modules/ai/people/sync-matching.js'
+import { observe } from '../../src/modules/ai/people/sync-observations.js'
+import type { Face, Person } from '../../src/modules/ai/people/types.js'
+import { derivePoints, parseSpaces } from '../../src/modules/ai/vector/points.js'
+import type { Store } from '../../src/modules/ai/vector/types.js'
+import type { CurrentSource } from '../../src/modules/ai/vector-source.js'
+import { faceGrant, faceVector } from './face-fixture.js'
+
+const [space] = parseSpaces([{ ...faceGrant, dimension: FACE_DIMENSION }])
+const userId = 'owner'
+const person = (id: string): Person => ({ id, name: null, hidden: false, coverId: null, provisional: false })
+
+function fixture() {
+  const sources: CurrentSource[] = []
+  const faces: Face[] = []
+  const searches: { vector: number[]; offset: number }[] = []
+  const people: Record<string, Person> = {}
+  let indexCurrent = true
+  let unavailable = false
+
+  function add(score: number, changes: Partial<Face> = {}) {
+    const id = `job-${String(sources.length).padStart(4, '0')}`
+    const source = {
+      ...faceGrant, id, userId, fileId: changes.fileId ?? `file-${id}`, updatedAt: new Date(0),
+      result: { faces: [{
+        frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9,
+        quality: { size: 1, sharpness: 1, exposure: 1, pose: 1, visibility: 1 },
+        vector: faceVector(score, Math.sqrt(1 - score * score)),
+      }] },
+    }
+    const observed = observe(space, source)[0]
+    assert.ok(observed)
+    const face = { ...observed.face, ...changes }
+    faces.push(face)
+    sources.push(source)
+    if (face.personId !== null) people[face.personId] = person(face.personId)
+    return face
+  }
+
+  const store: Store = {
+    async healthy() { return true },
+    async ensure() {},
+    async replace() {},
+    async collections() { return [] },
+    async drop() {},
+    async search({ vector, offset, limit, ownerId, scoreThreshold }) {
+      assert.equal(ownerId, userId)
+      searches.push({ vector, offset })
+      if (unavailable) throw new Error('index unavailable')
+      return sources.flatMap((source) => derivePoints(space, source))
+        .map(({ vector: candidate, ...point }) => ({ ...point, score: cosine(vector, candidate) ?? -1 }))
+        .filter((hit) => hit.score >= (scoreThreshold ?? -1))
+        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+        .slice(offset, offset + limit)
+    },
+  }
+  const retrieve = createRetriever({
+    async isIndexCurrent() { return indexCurrent },
+    async readDecisionSet(scope, limits) {
+      assert.equal(scope.userId, userId)
+      const rows = faces.filter(face => face.confirmed || face.core || face.personId === null || face.rejected.length)
+      if (rows.length > limits.observations) return
+      return rows
+    },
+    async readAnchors(scope, personIds) {
+      assert.equal(scope.userId, userId)
+      return faces.filter((face) => face.personId !== null && personIds.includes(face.personId) &&
+        (face.confirmed || face.core)).map((face) => ({ ...face, provisional: false }))
+    },
+    async readJobFaces(scope, jobIds) {
+      assert.equal(scope.userId, userId)
+      assert.ok(jobIds.length <= 64)
+      return faces.filter(({ jobId }) => jobIds.includes(jobId))
+    },
+    async readFileFaces(scope, { fileIds, limit }) {
+      assert.equal(scope.userId, userId)
+      return faces.filter(({ fileId }) => fileIds.includes(fileId)).slice(0, limit)
+    },
+    async loadSources(ownerId, jobIds) {
+      assert.equal(ownerId, userId)
+      assert.ok(jobIds.length <= 64)
+      return sources.filter(({ id }) => jobIds.includes(id))
+    },
+  })
+
+  async function run(target: Face) {
+    const evidence = await retrieve({ userId, config: { spaces: [space], store, intervalMs: 1000 } }, target)
+    const scoped = faces.filter((face) => evidence.jobIds.includes(face.jobId))
+    const book = { people, faces: Object.fromEntries(scoped.map((face) => [face.id, face])) }
+    const decision = match(book, { target: target.id, ...evidence })
+    return { evidence, book, decision, placement: decision.faces[target.id]?.personId }
+  }
+  return { add, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true } }
+}
+
+function largePerson() {
+  const setup = fixture()
+  const target = setup.add(1)
+  for (let index = 0; index < 98; index++) setup.add(1, { personId: 'incumbent' })
+  for (let index = 0; index < 3; index++) setup.add(0.98, { personId: 'incumbent', core: true })
+  return { ...setup, target }
+}
+
+test('a 101-member automatic group places from independent anchors rather than all members', async () => {
+  const setup = largePerson()
+  const { evidence, placement } = await setup.run(setup.target)
+  assert.equal(evidence.complete, true)
+  assert.deepEqual(setup.searches.map(({ offset }) => offset), [0, 64])
+  assert.equal(evidence.candidates.size, 4)
+  assert.equal(placement, 'incumbent')
+})
+
+test('automatic merge checks competing identities from every representative of both albums', async () => {
+  const setup = fixture()
+  const target = setup.add(1, { personId: 'first', core: true })
+  setup.add(.99, { personId: 'first', core: true })
+  setup.add(.98, { personId: 'first', core: true })
+  setup.add(.97, { personId: 'other', core: true })
+  setup.add(.96, { personId: 'other', core: true })
+  setup.add(.95, { personId: 'other', core: true })
+  const { evidence } = await setup.run(target)
+  assert.ok(evidence.complete && evidence.mergePeers.has('other'))
+  assert.equal(new Set(setup.searches.map(search => search.vector[0])).size, 6)
+})
+
+test('later pages cover a hard negative and a runner-up after a burst', async () => {
+  const negative = largePerson()
+  const veto = negative.add(0.99, { skipped: true, rejected: ['incumbent'] })
+  const vetoed = await negative.run(negative.target)
+  assert.equal(vetoed.evidence.complete, true)
+  assert.equal(vetoed.evidence.candidates.has(veto.id), true)
+  assert.equal(vetoed.placement, null)
+
+  const rival = largePerson()
+  for (let index = 0; index < 2; index++) rival.add(0.97, { confirmed: true, personId: 'rival' })
+  const contested = await rival.run(rival.target)
+  assert.equal(contested.evidence.complete, true)
+  assert.equal(contested.placement, null)
+})
+
+test('a saturated search checks the canonical decision set and does not miss a veto', async () => {
+  const setup = fixture()
+  const target = setup.add(1, { suggestion: 'incumbent' })
+  setup.add(0.95, { confirmed: true, personId: 'incumbent' })
+  setup.add(0.95, { confirmed: true, personId: 'incumbent' })
+  for (let index = 0; index < 256; index++) setup.add(1, { personId: 'incumbent', evidenceKey: 'burst' })
+  setup.add(0.94, { rejected: ['incumbent'] })
+  const { evidence, placement } = await setup.run(target)
+  assert.equal(evidence.complete, true)
+  assert.equal(placement, null)
+  // Both the target and its unassigned neighbor receive a reciprocal check.
+  assert.deepEqual(setup.searches.map(({ offset }) => offset), [0, 64, 128, 192, 0, 64, 128, 192])
+})
+
+test('peripheral hits cannot stop growth and an incomplete decision set cannot authorize it', async () => {
+  const setup = largePerson()
+  for (let index = 0; index < 300; index++) setup.add(1, { personId: 'incumbent' })
+  assert.equal((await setup.run(setup.target)).placement, 'incumbent')
+  for (let index = 0; index < 130; index++) setup.add(0.2)
+  const deferred = await setup.run(setup.target)
+  assert.equal(deferred.evidence.complete, false)
+  assert.equal(deferred.placement, null)
+})
+
+test('a batch of independent lookalike observations can form a coherent core without treating peers as rivals', async () => {
+  const setup = fixture()
+  const target = setup.add(1)
+  for (let index = 0; index < 9; index++) setup.add(0.93)
+  const result = await setup.run(target)
+  assert.ok(result.placement)
+  assert.equal(result.evidence.expanded.size, 6)
+})
+
+test('reciprocal expansion checks the partner against people close to that endpoint', async () => {
+  const setup = fixture()
+  const target = setup.add(1)
+  setup.add(0.95)
+  setup.add(0.80, { personId: 'known', confirmed: true })
+  const { evidence, placement } = await setup.run(target)
+  assert.equal(evidence.complete, true)
+  assert.equal(setup.searches.length, 2)
+  assert.notDeepEqual(setup.searches[0]?.vector, setup.searches[1]?.vector)
+  assert.equal(placement, null)
+})
+
+test('duplicate sources do not seed a core, and a clean three-source cohort can', async () => {
+  const setup = fixture()
+  const target = setup.add(1)
+  setup.add(0.90, { evidenceKey: 'burst' })
+  setup.add(0.90, { evidenceKey: 'burst' })
+  assert.equal((await setup.run(target)).placement, null)
+  setup.add(0.90, { evidenceKey: 'independent' })
+  const { evidence, placement } = await setup.run(target)
+  assert.equal(evidence.complete, true)
+  assert.notEqual(placement, null)
+})
+
+test('incomplete index does not authorize a placement; same-file conflict still clears an incumbent', async () => {
+  const setup = largePerson()
+  setup.stale()
+  const missed = await setup.run(setup.target)
+  assert.equal(missed.evidence.complete, false)
+  assert.equal(missed.placement, null)
+
+  const conflict = fixture()
+  const target = conflict.add(1, { personId: 'incumbent' })
+  conflict.add(0, { fileId: target.fileId, personId: 'incumbent', confirmed: true })
+  conflict.offline()
+  const result = await conflict.run(target)
+  assert.equal(result.evidence.complete, false)
+  assert.equal(result.evidence.jobIds.length, 2)
+  assert.equal(result.placement, null)
+})
+
+test('explicit incumbent and alternate references are fetched outside the score window', async () => {
+  const setup = fixture()
+  const target = setup.add(1, { personId: 'incumbent', suggestion: 'alternate' })
+  const incumbent = setup.add(0.2, { confirmed: true, personId: 'incumbent' })
+  const alternate = setup.add(0.4, { confirmed: true, personId: 'alternate' })
+  const { evidence } = await setup.run(target)
+  assert.equal(evidence.complete, true)
+  assert.deepEqual(evidence.candidates, new Set([target.id, incumbent.id, alternate.id]))
+})
+
+test('equal known competitors do not choose a winner in either arrival order', async () => {
+  for (const order of [['first', 'second'], ['second', 'first']]) {
+    const setup = fixture()
+    const target = setup.add(1)
+    for (const id of order) {
+      setup.add(0.89, { personId: id, confirmed: true })
+      setup.add(0.89, { personId: id, confirmed: true })
+    }
+    const { evidence, placement } = await setup.run(target)
+    assert.equal(evidence.complete, true)
+    assert.equal(placement, null)
+  }
+})

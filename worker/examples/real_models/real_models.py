@@ -14,7 +14,7 @@ Models (all public, weights only, no untrusted code execution):
   image.classification  OpenCV Zoo MobileNetV2 ONNX (fp32)          -> top-5 ImageNet labels mapped to taxonomy v1
   image.embedding       Xenova CLIP ViT-B/32 ONNX quantized vision  -> 512-d unit vector
   image.object_detection OpenCV Zoo YOLOX-S ONNX (fp32)             -> COCO boxes (NMS)
-  face.analysis         OpenCV Zoo YuNet (detect) + SFace (embed)   -> faces with 128-d vectors
+  face.analysis         YuNet 2023mar + EdgeFace-S GAMMA            -> faces with 512-D unit vectors
   image.ocr             Tesseract 5.5.0 binary (eng) via subprocess -> exact text
   image.caption         Xenova CLIP ViT-B/32 quantized (retrieval)  -> caption = best-matching
                         sentence from a vendored, fixed template bank (see caption_bank.json).
@@ -33,7 +33,7 @@ Configuration (env vars, all optional):
   NINE_DRIVE_TESSDATA_PREFIX  TESSDATA_PREFIX for that executable (else inherit env/PATH default)
 
 Model files must already be present on disk (see setup_models.py). Missing
-weights raise PluginError("TEMPORARY") so the lease is retried, never faked.
+weights are never substituted.
 
 Grant IDs/revisions match ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$ (backend tasks.ts
 + SDK MODEL regex); '+' is NOT allowed, hence e.g. "5.5.0-1b1" not "5.5.0-1+b1".
@@ -50,6 +50,10 @@ from io import BytesIO
 from pathlib import Path
 
 from nine_drive_worker import Job, PluginError
+if __package__:
+    from .face_pipeline import FacePipeline, MAX_PREVIEW_SIDE
+else:
+    from face_pipeline import FacePipeline, MAX_PREVIEW_SIDE
 
 HERE = Path(__file__).resolve().parent
 MODELS_DIR = Path(os.environ.get("NINE_DRIVE_REAL_MODELS_DIR", str(HERE / "models"))).expanduser()
@@ -58,7 +62,7 @@ MODELS_DIR = Path(os.environ.get("NINE_DRIVE_REAL_MODELS_DIR", str(HERE / "model
 CLASSIFICATION_KEY = ("image.classification", "opencv-zoo/mobilenetv2", "2022apr-fp32")
 EMBEDDING_KEY = ("image.embedding", "xenova/clip-vit-base-patch32", "quantized-6b7c52")
 DETECTION_KEY = ("image.object_detection", "opencv-zoo/yolox-s", "2022nov-fp32")
-FACE_KEY = ("face.analysis", "opencv-zoo/yunet-sface", "2023mar-2021dec")
+FACE_KEY = ("face.analysis", "nine-drive/yunet-edgeface-s-gamma", "yunet23mar-edgeface-s-gamma-v1")
 OCR_KEY = ("image.ocr", "tesseract-5.5.0/eng", "5.5.0-1b1")
 CAPTION_KEY = ("image.caption", "xenova/clip-vit-base-patch32", "quantized-6b7c52")
 
@@ -76,7 +80,7 @@ def _need(path: Path) -> Path:
     return path
 
 
-def _load_image(preview: bytes):
+def _load_image(preview: bytes, *, max_side: int | None = None):
     """Decode a preview WebP exactly like the server sends it.
 
     Core may send preview-384 or preview-1536
@@ -84,13 +88,12 @@ def _load_image(preview: bytes):
     with a generous decompression cap; handlers downscale as needed. An
     animated WebP is rejected (no single still preview)."""
     try:
-        import cv2
         import numpy as np
         from PIL import Image
 
         Image.MAX_IMAGE_PIXELS = 64 * 1024 * 1024
         with Image.open(BytesIO(preview), formats=["WEBP"]) as im:
-            if getattr(im, "is_animated", False):
+            if getattr(im, "is_animated", False) or (max_side is not None and max(im.size) > max_side):
                 raise PluginError("INVALID_INPUT")
             rgb = np.array(im.convert("RGB"))
     except PluginError:
@@ -581,48 +584,7 @@ def _yolox(rgb) -> dict:
     return {"objects": objects}
 
 
-# --- Face analysis: YuNet detection + SFace embedding ----------------------
-def _faces(rgb) -> dict:
-    import cv2
-    import numpy as np
-
-    if "yunet" not in _cache:
-        _need(MODELS_DIR / "face_detection_yunet_2023mar.onnx")
-        _need(MODELS_DIR / "face_recognition_sface_2021dec.onnx")
-        _cache["yunet"] = cv2.FaceDetectorYN.create(
-            str(MODELS_DIR / "face_detection_yunet_2023mar.onnx"), "", (0, 0), 0.6, 0.3, 5000
-        )
-        _cache["sface"] = cv2.FaceRecognizerSF.create(
-            str(MODELS_DIR / "face_recognition_sface_2021dec.onnx"), ""
-        )
-    detector, recognizer = _cache["yunet"], _cache["sface"]
-    h, w = rgb.shape[:2]
-    detector.setInputSize((w, h))
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    _, detections = detector.detect(bgr)
-    if detections is None:
-        return {"faces": []}
-    faces = []
-    for det in detections[:16]:
-        x, y, bw, bh = float(det[0]), float(det[1]), float(det[2]), float(det[3])
-        score = float(det[14])
-        left = max(0.0, min(1.0, x / w))
-        top = max(0.0, min(1.0, y / h))
-        right = max(0.0, min(1.0, (x + bw) / w))
-        bottom = max(0.0, min(1.0, (y + bh) / h))
-        if not (left < right and top < bottom):
-            continue
-        aligned = recognizer.alignCrop(bgr, det)
-        vec = recognizer.feature(aligned)[0].astype(np.float64)
-        norm = float(np.linalg.norm(vec)) or 1.0
-        vec = vec / norm
-        faces.append({
-            "box": [left, top, right, bottom],
-            "score": score,
-            "vector": [float(v) for v in vec[:512]],
-        })
-    faces.sort(key=lambda f: -f["score"])
-    return {"faces": faces}
+_faces = FacePipeline(MODELS_DIR)
 
 
 # --- OCR via Tesseract binary ----------------------------------------------
@@ -669,7 +631,7 @@ def process(preview: bytes, job: Job) -> dict:
         raise PluginError("UNSUPPORTED")
     if type(preview) is not bytes or not preview:
         raise PluginError("INVALID_INPUT")
-    rgb = _load_image(preview)
+    rgb = _load_image(preview, max_side=MAX_PREVIEW_SIDE if key == FACE_KEY else None)
     try:
         result = handler(rgb)
     except PluginError:

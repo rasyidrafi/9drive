@@ -29,6 +29,7 @@ if str(HERE) not in sys.path:
 
 from nine_drive_worker import Job  # noqa: E402
 from nine_drive_worker.runner import validate_result  # noqa: E402
+from face_pipeline import ArtifactError  # noqa: E402
 import real_models  # noqa: E402
 
 FIXTURE_FOR_TASK = {
@@ -70,15 +71,15 @@ def main() -> int:
             validated = validate_result(result, task, job)
         except Exception as exc:  # PluginError or SDK validation error
             failures += 1
-            print(json.dumps({"task": task, "error": type(exc).__name__, "detail": str(exc)[:300]}))
+            detail = exc.__cause__ if isinstance(exc.__cause__, ArtifactError) else exc
+            print(json.dumps({"task": task, "error": type(exc).__name__, "detail": str(detail)[:300]}))
             continue
         # Summarize large vectors so the terminal output stays reviewable.
         shown = dict(validated)
         if task == "image.embedding":
             shown = {"vector_len": len(shown["vector"]), "vector_head": shown["vector"][:8]}
-        if task == "face.analysis" and shown["faces"]:
-            shown = {"faces": [{"box": f["box"], "score": f["score"], "vector_len": len(f["vector"]),
-                                "vector_head": f["vector"][:6]} for f in shown["faces"]]}
+        if task == "face.analysis":
+            shown = {"face_count": len(shown["faces"]), "vector_lengths": [len(f["vector"]) for f in shown["faces"]]}
         print(json.dumps({"task": task, "fixture": FIXTURE_FOR_TASK[task], "result": shown}))
     return 1 if failures else 0
 
