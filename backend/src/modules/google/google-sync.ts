@@ -109,7 +109,7 @@ function buildUpdate(existing: File, { remote, moved, replaced, rediscovered }: 
       ...(moved ? { folderId: remote.folderId } : {}),
       ...(replaced ? {
         originalSha256: null, originalSizeBytes: null, contentSha256: null, pendingSha256: null,
-        visualHash: null, compressedVersion: null, verifyAfter: remote.checksum === null ? null : new Date(),
+        compressedVersion: null, verifyAfter: remote.checksum === null ? null : new Date(),
         mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, capturedAt: null, galleryAt: existing.createdAt } : {}),
     },
   }

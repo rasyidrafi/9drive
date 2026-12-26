@@ -7,19 +7,12 @@ import { sha256Schema } from './upload-request.js'
 
 const MAX_DUPLICATE_LOOKUP_FILES = 100
 const duplicateRequest = z.object({
-  files: z
-    .array(
-      z.object({
-        sha256: sha256Schema,
-        visualHash: z.string().regex(/^[0-9a-f]{16}$/).optional(),
-      }),
-    )
-    .max(MAX_DUPLICATE_LOOKUP_FILES),
+  files: z.array(z.strictObject({ sha256: sha256Schema })).max(MAX_DUPLICATE_LOOKUP_FILES),
 })
 
 type Candidate = {
   sha256: string
-  kind: 'original' | 'current' | 'pending' | 'similar'
+  kind: 'original' | 'current' | 'pending'
   fileId: string
   name: string
   folderId: string | null
@@ -30,11 +23,9 @@ type Candidate = {
 }
 
 const inputSha = Prisma.sql`input.sha256 COLLATE utf8mb4_unicode_ci`
-const inputVisual = Prisma.sql`input.visual_hash COLLATE utf8mb4_unicode_ci`
 const originalMatch = Prisma.sql`f.original_sha256 = ${inputSha}`
 const currentMatch = Prisma.sql`f.content_sha256 = ${inputSha}`
 const pendingMatch = Prisma.sql`f.pending_sha256 = ${inputSha}`
-const visualMatch = Prisma.sql`f.visual_hash = ${inputVisual}`
 
 function firstActiveFile(
   userId: string,
@@ -56,19 +47,16 @@ async function findCandidates(userId: string, files: z.infer<typeof duplicateReq
       CASE
         WHEN ${originalMatch} THEN 'original'
         WHEN ${currentMatch} THEN 'current'
-        WHEN ${pendingMatch} THEN 'pending'
-        ELSE 'similar'
+        ELSE 'pending'
       END AS kind
     FROM JSON_TABLE(${JSON.stringify(files)}, '$[*]' COLUMNS (
       input_index FOR ORDINALITY,
-      sha256 VARCHAR(64) CHARACTER SET utf8mb4 PATH '$.sha256',
-      visual_hash VARCHAR(16) CHARACTER SET utf8mb4 PATH '$.visualHash'
+      sha256 VARCHAR(64) CHARACTER SET utf8mb4 PATH '$.sha256'
     )) AS input
     JOIN files AS f ON f.id = COALESCE(
       ${firstActiveFile(userId, { index: Prisma.sql`files_user_id_original_sha256_idx`, match: originalMatch })},
       ${firstActiveFile(userId, { index: Prisma.sql`files_user_id_content_sha256_idx`, match: currentMatch })},
-      ${firstActiveFile(userId, { index: Prisma.sql`files_user_id_pending_sha256_idx`, match: pendingMatch })},
-      ${firstActiveFile(userId, { index: Prisma.sql`files_user_id_visual_hash_idx`, match: visualMatch })}
+      ${firstActiveFile(userId, { index: Prisma.sql`files_user_id_pending_sha256_idx`, match: pendingMatch })}
     )
     LEFT JOIN folders AS folder ON folder.id = f.folder_id
       AND folder.user_id = f.user_id AND folder.deleted_at IS NULL

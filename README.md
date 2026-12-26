@@ -61,7 +61,7 @@ Send `filesMeta` **before** all file fields. It is a required JSON array with on
 
 For resumable uploads, `POST /uploads/resumable/init` also requires `sha256` in the JSON body. Hash the entire file before starting the session, not each chunk. The optional JSON boolean `allowDuplicate` also defaults to `false`. Duplicate admission returns HTTP 409 (`DUPLICATE_FILE` or `UPLOAD_IN_PROGRESS`); a partially successful multipart request returns HTTP 201 with `files` and `failed` arrays.
 
-The browser hashes each selection in a worker, groups identical bytes, then calls the authenticated `POST /uploads/duplicates` with up to 100 `{ sha256, visualHash? }` entries in `files`. Lookup is limited to the owner's active files across folders and accounts. Only exact matches are skipped by default. Visual suggestions compare 64-bit difference hashes for supported images and are not proof of identity.
+The browser hashes each selection in a worker, groups identical bytes, then calls the authenticated `POST /uploads/duplicates` with up to 100 `{ sha256 }` entries in `files`. Lookup is limited to the owner's active files across folders and accounts. Only identical SHA-256 digests count as duplicates. A renamed copy matches; a file with different bytes uploads normally, regardless of appearance.
 
 Form uploads verify the incoming stream. Resumable uploads publish a pending claim, then the backend reads the stored object to verify its contents. This adds provider read traffic. Pending matches are shown for review, never automatically skipped. Compression preserves the verified original SHA-256 and size, and records the verified compressed SHA-256 separately.
 

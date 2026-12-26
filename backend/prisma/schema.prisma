@@ -246,7 +246,6 @@ model File {
   originalSizeBytes  BigInt?          @map("original_size_bytes")
   contentSha256      String?          @map("content_sha256") @db.Char(64)
   pendingSha256      String?          @map("pending_sha256") @db.Char(64)
-  visualHash         String?          @map("visual_hash") @db.Char(16)
   verifyAfter        DateTime?        @map("verify_after")
   checksum           String?          @db.VarChar(191)
   status             String           @default("active") @db.VarChar(32)
@@ -283,7 +282,6 @@ model File {
   @@index([userId, originalSha256])
   @@index([userId, contentSha256])
   @@index([userId, pendingSha256])
-  @@index([userId, visualHash])
   @@index([status, contentSha256, verifyAfter])
   @@map("files")
 }

@@ -117,8 +117,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   })
   const saved = { userId, connectedAccountId, name: 'sample.png', provider: 's3', mimeType: 'image/png', sizeBytes: BigInt(original.length) }
   const pendingSha256 = '0'.repeat(64)
-  const visualHash = '0123456789abcdef'
-  const file = await prisma.file.create({ data: { ...saved, starred: true, providerFileId: 'src', pendingSha256, visualHash } })
+  const file = await prisma.file.create({ data: { ...saved, starred: true, providerFileId: 'src', pendingSha256 } })
   objects.set('src', original)
   await prisma.file.create({ data: { ...saved, name: 'sample.webp', providerFileId: 'other' } })
   const call = async (path: string, token: string, body?: unknown, lease?: string, method = body ? 'POST' : 'GET') => {
@@ -185,7 +184,6 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.equal(updated.originalSizeBytes, BigInt(original.length))
   assert.equal(updated.contentSha256, hash(output))
   assert.equal(updated.pendingSha256, null)
-  assert.equal(updated.visualHash, visualHash)
   assert.ok(objects.has('src'), 'publication commits before deletion')
   await maintainCompression()
   await prisma.compressionObject.updateMany({ where: { jobId: id }, data: { nextCheck: new Date(0) } })
@@ -196,7 +194,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.ok(!(await fetch(`${base}${path}/output?token=${preview}`)).ok)
   const firstSource = Buffer.concat([original, original])
   const next = await prisma.file.create({ data: { ...saved, providerFileId: 'second', originalSha256: hash(firstSource),
-    originalSizeBytes: BigInt(firstSource.length), contentSha256: hash(original), visualHash } })
+    originalSizeBytes: BigInt(firstSource.length), contentSha256: hash(original) } })
   objects.set('second', original)
   assert.equal((await queue(next.id, 'replace')).queued, 1)
   const auto = await upload()
@@ -206,7 +204,6 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.equal(recompressed.originalSha256, hash(firstSource))
   assert.equal(recompressed.originalSizeBytes, BigInt(firstSource.length))
   assert.equal(recompressed.contentSha256, hash(output))
-  assert.equal(recompressed.visualHash, visualHash)
 
   // No available video worker does not consume an attempt. Start the exact
   // shipped engine under a separate, video-only external registration.

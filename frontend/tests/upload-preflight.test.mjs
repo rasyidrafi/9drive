@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -93,7 +94,6 @@ test('hashes files serially and looks up at most 100 unique hashes per request',
       if (file.name === 'file-0') {
         started.resolve()
         await first.promise
-        return { ...makeHash(file), visualHash: 'visual-example' }
       }
       return makeHash(file)
     },
@@ -109,7 +109,7 @@ test('hashes files serially and looks up at most 100 unique hashes per request',
   first.resolve()
   await upload
   assert.deepEqual(requests.map(chunk => chunk.length), [100, 1])
-  assert.deepEqual(requests[0][0], { sha256: 'file-0', visualHash: 'visual-example' })
+  assert.deepEqual(requests[0][0], { sha256: 'file-0' })
   assert.equal(reviews.at(-2).checked, 101)
   assert.equal(reviews.at(-1), null)
   assert.equal(submissions.length, 1)
@@ -121,25 +121,25 @@ test('hashes files serially and looks up at most 100 unique hashes per request',
 test('reviews server and same-batch matches before forwarding aligned files and identities', async t => {
   const { preflight, ready, requests, submissions } = setup(t, {
     hash: file => ({ sha256: file.name.startsWith('batch') ? 'batch' : file.name }),
-    lookup: () => [serverMatch('original', 'exact'), serverMatch('pending', 'pending'), serverMatch('similar', 'similar')],
+    lookup: () => [serverMatch('original', 'exact'), serverMatch('pending', 'pending')],
   })
-  const files = ['exact', 'batch-first', 'pending', 'batch-copy', 'similar'].map(makeFile)
+  const files = ['exact', 'batch-first', 'pending', 'batch-copy', 'new'].map(makeFile)
   const upload = preflight.uploadFiles({ files, folderId: null })
   const review = await ready
   assert.equal(requests[0].length, 4)
   assert.equal(submissions.length, 0)
   assert.deepEqual(review.rows.map(({ index, kind, name }) => [index, kind, name]), [
-    [0, 'original', 'exact-stored'], [2, 'pending', 'pending-stored'], [3, 'batch', 'batch-first'], [4, 'similar', 'similar-stored'],
+    [0, 'original', 'exact-stored'], [2, 'pending', 'pending-stored'], [3, 'batch', 'batch-first'],
   ])
   assert.equal(review.rows[0].compressed, true)
   assert.equal(review.rows[0].folderId, 'saved-folder')
 
   review.onConfirm([4, 3, 2, 1, 1, 99])
   await upload
-  assert.deepEqual(submissions[0].files.map(file => file.name), ['batch-first', 'pending', 'batch-copy', 'similar'])
+  assert.deepEqual(submissions[0].files.map(file => file.name), ['batch-first', 'pending', 'batch-copy', 'new'])
   assert.deepEqual(submissions[0].identities, [
     { sha256: 'batch', allowDuplicate: true }, { sha256: 'pending', allowDuplicate: true },
-    { sha256: 'batch', allowDuplicate: true }, { sha256: 'similar', allowDuplicate: false },
+    { sha256: 'batch', allowDuplicate: true }, { sha256: 'new', allowDuplicate: false },
   ])
 })
 
@@ -212,15 +212,13 @@ test('lookup failure rejects instead of bypassing duplicate checks', async t => 
   assert.equal(submissions.length, 0)
 })
 
-
-test('different bytes with the same visual hash are suggestions, not exact batch duplicates', { timeout: 3000 }, async t => {
-  const { preflight, ready, submissions } = setup(t, {
-    hash: file => ({ ...makeHash(file), visualHash: '123456789abcdef0' }),
+test('same name, size and MIME but different bytes upload without review', { timeout: 3000 }, async t => {
+  const { preflight, submissions, reviews } = setup(t, {
+    hash: async file => ({ sha256: createHash('sha256').update(new Uint8Array(await file.arrayBuffer())).digest('hex') }),
   })
-  const upload = preflight.uploadFiles({ files: ['photo', 'resized'].map(makeFile), folderId: null })
-  const review = await ready
-  assert.deepEqual(review.rows, [{ index: 1, kind: 'similar', name: 'photo' }])
-  review.onConfirm([0, 1])
-  await upload
+  const files = ['abc', 'abd'].map(bytes => new File([bytes], 'same.mp4', { type: 'video/mp4' }))
+  await preflight.uploadFiles({ files, folderId: null })
+  assert.equal(submissions[0].files.length, 2)
+  assert.ok(reviews.every(review => !review?.rows))
   assert.deepEqual(submissions[0].identities.map(identity => identity.allowDuplicate), [false, false])
 })

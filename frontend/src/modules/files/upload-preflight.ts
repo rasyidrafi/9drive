@@ -4,7 +4,7 @@ import type { UploadContentHash as ContentHash } from './content-hash-core'
 
 export type DuplicateRow = {
   index: number
-  kind: 'batch' | 'original' | 'current' | 'pending' | 'similar'
+  kind: 'batch' | 'original' | 'current' | 'pending'
   name: string
   fileId?: string
   folderId?: string | null
@@ -20,17 +20,9 @@ type DuplicateMatch = Required<Omit<DuplicateRow, 'index' | 'kind'>> & {
 
 const MAX_DUPLICATE_LOOKUP_FILES = 100
 
-function uniqueHashes(hashes: ContentHash[]) {
-  const byDigest = new Map<string, ContentHash>()
-  for (const hash of hashes) {
-    if (!byDigest.has(hash.sha256) || hash.visualHash !== undefined) byDigest.set(hash.sha256, hash)
-  }
-  return [...byDigest.values()]
-}
-
 async function lookupDuplicates(hashes: ContentHash[], signal: AbortSignal) {
-  const byDigest = new Map<string, Omit<DuplicateRow, 'index'>[]>()
-  const unique = uniqueHashes(hashes)
+  const byDigest = new Map<string, Omit<DuplicateRow, 'index'>>()
+  const unique = [...new Map(hashes.map(hash => [hash.sha256, hash])).values()]
   for (let start = 0; start < unique.length; start += MAX_DUPLICATE_LOOKUP_FILES) {
     signal.throwIfAborted()
     const { matches } = await apiFetch<{ matches: DuplicateMatch[] }>('/uploads/duplicates', {
@@ -38,30 +30,21 @@ async function lookupDuplicates(hashes: ContentHash[], signal: AbortSignal) {
       body: JSON.stringify({ files: unique.slice(start, start + MAX_DUPLICATE_LOOKUP_FILES) }),
     })
     signal.throwIfAborted()
-    for (const { sha256, ...match } of matches) {
-      const rows = byDigest.get(sha256)
-      if (rows) rows.push(match)
-      else byDigest.set(sha256, [match])
-    }
+    for (const { sha256, ...match } of matches) byDigest.set(sha256, match)
   }
   return byDigest
 }
 
 function duplicateRows(entries: { file: File; hash: ContentHash }[], matches: Awaited<ReturnType<typeof lookupDuplicates>>) {
   const firstNames = new Map<string, string>()
-  const appearances = new Map<string, string>()
   const rows: DuplicateRow[] = []
   entries.forEach(({ file, hash }, index) => {
     const firstName = firstNames.get(hash.sha256)
     if (firstName === undefined) firstNames.set(hash.sha256, file.name)
     else rows.push({ index, kind: 'batch', name: firstName })
 
-    if (hash.visualHash !== undefined && firstName === undefined) {
-      const similar = appearances.get(hash.visualHash)
-      if (similar === undefined) appearances.set(hash.visualHash, file.name)
-      else rows.push({ index, kind: 'similar', name: similar })
-    }
-    for (const match of matches.get(hash.sha256) ?? []) rows.push({ ...match, index })
+    const match = matches.get(hash.sha256)
+    if (match) rows.push({ ...match, index })
   })
   return rows
 }
@@ -89,7 +72,7 @@ export async function checkUploadFiles({ files, signal, onChecked }: {
 
 export function selectUploads({ entries, rows }: Awaited<ReturnType<typeof checkUploadFiles>>, included?: number[]) {
   const selected = included === undefined ? undefined : new Set(included)
-  const allowed = new Set(rows.filter(row => row.kind !== 'similar').map(row => row.index))
+  const allowed = new Set(rows.map(row => row.index))
   const repeated = new Set(rows.filter(row => row.kind === 'batch' && selected?.has(row.index)).map(row => row.index))
   // WHY: Explicitly included batch copies can reach admission before the first copy.
   const allowedDigests = new Set(entries.filter((_entry, index) => repeated.has(index)).map(({ hash }) => hash.sha256))

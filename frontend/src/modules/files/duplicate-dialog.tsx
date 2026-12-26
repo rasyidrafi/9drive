@@ -17,7 +17,6 @@ const matchLabels: Record<DuplicateRow['kind'], string> = {
   original: 'Matches an existing original',
   current: 'Matches an existing file',
   pending: 'Match still processing',
-  similar: 'Similar file',
 }
 
 function isExactDuplicate(row: DuplicateRow) {
@@ -166,7 +165,7 @@ export function DuplicateDialog({ files, checked, rows, onCancel, onConfirm }: D
       title={checking ? 'Checking for duplicates' : 'Review upload matches'}
       description={checking
         ? 'Nothing is uploaded until the check finishes.'
-        : 'Exact duplicates are skipped by default. Similar or in-progress matches alone won’t be skipped.'}
+        : 'Exact duplicates are skipped by default. Files awaiting hash verification stay selected.'}
       className="max-w-xl"
       onClose={onCancel}
     >

@@ -69,23 +69,22 @@ test('checking reports progress and allows cancellation without confirming an up
 })
 
 test('review groups multiple matches per file, describes existing copies and only skips exact duplicates by default', async context => {
-  const files = ['unique.png', 'duplicate.png', 'pending.png', 'similar.png', 'copy.png'].map(file)
+  const files = ['unique.png', 'duplicate.png', 'pending.png', 'new.png', 'copy.png'].map(file)
   const rows = [
     { index: 1, kind: 'original', name: 'stored.png', fileId: 'stored&one', folderId: 'family and friends', folderName: 'Family', uploadedAt: '2025-11-20T10:30:00.000Z', compressed: true },
     { index: 2, kind: 'pending', name: 'processing.png' },
-    { index: 3, kind: 'similar', name: 'nearby.png' },
     { index: 4, kind: 'batch', name: 'duplicate.png' },
     { index: 4, kind: 'current', name: 'copy-stored.png', fileId: 'copy-stored' },
   ]
   const { calls, click, container, render, summary } = mount(context, files)
   await render({ rows })
   const options = [...container.querySelectorAll('input[aria-label^="Upload anyway"]')]
-  const suggestions = [...container.querySelectorAll('input[aria-label^="Include in upload"]')]
-  assert.equal(suggestions.length, 2)
-  assert.ok(suggestions.every(input => input.checked))
-  await act(async () => suggestions[0].click())
+  const pendingOptions = [...container.querySelectorAll('input[aria-label^="Include in upload"]')]
+  assert.equal(pendingOptions.length, 1)
+  assert.ok(pendingOptions.every(input => input.checked))
+  await act(async () => pendingOptions[0].click())
   assert.match(summary(), /2 of 5 to upload/)
-  await act(async () => suggestions[0].click())
+  await act(async () => pendingOptions[0].click())
   assert.deepEqual(options.map(input => input.getAttribute('aria-label')), ['Upload anyway: duplicate.png', 'Upload anyway: copy.png'])
   assert.equal(options.every(input => !input.checked), true)
   assert.match(container.textContent, /2 exact duplicates/)

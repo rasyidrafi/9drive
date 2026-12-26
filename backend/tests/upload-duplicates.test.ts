@@ -65,12 +65,12 @@ test('requires authentication and validates every hash and the batch size before
   Reflect.set(prisma, '$queryRaw', async () => { lookups++; return [] })
 
   const sha256 = 'a'.repeat(64)
-  const valid = { sha256, visualHash: 'b'.repeat(16) }
+  const valid = { sha256 }
   assert.equal((await post({ files: [valid] })).status, 401)
   for (const body of [
-    {}, { files: [{ visualHash: valid.visualHash }] },
+    {}, { files: [{}] },
     { files: [{ sha256: sha256.toUpperCase() }] }, { files: [{ sha256: 'a'.repeat(63) }] },
-    { files: [{ sha256, visualHash: 'B'.repeat(16) }] }, { files: [{ sha256, visualHash: 'b'.repeat(17) }] },
+    { files: [{ sha256, unexpected: true }] },
     { files: Array.from({ length: 101 }, () => valid) },
   ]) {
     const response = await post(body, token)
@@ -111,24 +111,22 @@ test('ranks indexed matches and returns only the authenticated owner’s active 
   const pendingSha256 = 'c'.repeat(64)
   const noExact = 'd'.repeat(64)
   const excludedHash = 'e'.repeat(64)
-  const visualHash = 'f'.repeat(16)
-  const excludedVisual = '0'.repeat(16)
   const seed = (data: Partial<Prisma.FileCreateManyInput>) => prisma.file.create({ data: {
     ...owner, provider: 's3', providerFileId: randomUUID(), mimeType: 'image/jpeg', sizeBytes: 10n,
     name: 'Photo', createdAt, ...data,
   } })
   const exact = await seed({ originalSha256, contentSha256, folderId: folder.id, uploadedAt, compressedVersion: '1'.repeat(64) })
   const pending = await seed({ pendingSha256, contentSha256: originalSha256 })
-  const similar = await seed({ visualHash, pendingSha256: contentSha256 })
-  await seed({ ...other, originalSha256: excludedHash, visualHash: excludedVisual })
-  await seed({ originalSha256: excludedHash, visualHash: excludedVisual, status: 'trashed' })
-  await seed({ originalSha256: excludedHash, visualHash: excludedVisual, deletedAt: uploadedAt })
+  await seed({ pendingSha256: contentSha256 })
+  await seed({ ...other, originalSha256: excludedHash })
+  await seed({ originalSha256: excludedHash, status: 'trashed' })
+  await seed({ originalSha256: excludedHash, deletedAt: uploadedAt })
 
   const post = await duplicateLookup(t)
   const response = await post({ files: [
-    { sha256: originalSha256, visualHash }, { sha256: contentSha256, visualHash },
-    { sha256: pendingSha256, visualHash }, { sha256: noExact, visualHash },
-    { sha256: noExact }, { sha256: excludedHash, visualHash: excludedVisual },
+    { sha256: originalSha256 }, { sha256: contentSha256 },
+    { sha256: pendingSha256 }, { sha256: noExact },
+    { sha256: excludedHash },
   ] }, signAccessToken({ sub: owner.userId, sid: session.id }))
   assert.equal(response.status, 200)
   const inFolder = {
@@ -142,7 +140,6 @@ test('ranks indexed matches and returns only the authenticated owner’s active 
     { sha256: originalSha256, kind: 'original', ...inFolder },
     { sha256: contentSha256, kind: 'current', ...inFolder },
     { sha256: pendingSha256, kind: 'pending', fileId: pending.id, ...atRoot },
-    { sha256: noExact, kind: 'similar', fileId: similar.id, ...atRoot },
   ] })
 })
 

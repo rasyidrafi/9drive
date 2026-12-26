@@ -49,7 +49,7 @@ function makeFile(overrides: Partial<FileWithAccount> = {}): FileWithAccount {
     starred: false, capturedAt: null, galleryAt: new Date(), animationDelaysMs: null, mediaIndexedAt: null,
     uploadedAt: null, aiAutomationProcessedAt: null, localPlacement: false, providerMissing: false,
     originalSha256: null, originalSizeBytes: null, contentSha256: null,
-    pendingSha256: null, visualHash: null, verifyAfter: null,
+    pendingSha256: null, verifyAfter: null,
     compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
     thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     createdAt: new Date(), updatedAt: new Date('2025-01-01T00:00:00.000Z'), deletedAt: null,

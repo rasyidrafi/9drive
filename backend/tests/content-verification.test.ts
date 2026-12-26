@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
-import sharp from 'sharp'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -30,7 +29,7 @@ function file(overrides: Partial<File> = {}): File {
     id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 's3', providerFileId: 'object',
     status: 'active', deletedAt: null, sizeBytes: sizing, mimeType: 'application/octet-stream', checksum: null,
     compressedVersion: null, contentSha256: null, pendingSha256: '0'.repeat(64),
-    originalSha256: null, originalSizeBytes: null, visualHash: null,
+    originalSha256: null, originalSizeBytes: null,
     ...overrides,
   } as File
 }
@@ -91,7 +90,7 @@ test('hashes stored S3 bytes, clears an incorrect claim and fences publication t
   assert.deepEqual(calls, ['HEAD', 'GET', 'HEAD'])
   assert.deepEqual(writes, [{ where: reads[0].where, data: {
     contentSha256: sha256(bytes), originalSha256: sha256(bytes), originalSizeBytes: sizing,
-    pendingSha256: null, verifyAfter: null, visualHash: null,
+    pendingSha256: null, verifyAfter: null,
   } }])
   assert.equal(writes[0].where?.userId, 'owner')
   assert.equal(writes[0].where?.status, 'active')
@@ -106,7 +105,7 @@ test('verifies a zero-byte object without changing original fields on a compress
   mockS3(t, { size: 0, body: Readable.from([]) })
   const { writes } = mockDatabase(t, source)
   await verifyFileContent(source, new AbortController().signal)
-  assert.deepEqual(writes[0].data, { contentSha256: sha256(Buffer.alloc(0)), pendingSha256: null, verifyAfter: null, visualHash: null })
+  assert.deepEqual(writes[0].data, { contentSha256: sha256(Buffer.alloc(0)), pendingSha256: null, verifyAfter: null })
 })
 
 test('does not read the provider after the active owner/version snapshot is lost', async t => {
@@ -174,16 +173,4 @@ test('hashes Drive media rather than metadata and rejects a same-size mismatchin
   media = Buffer.alloc(bytes.length)
   await assert.rejects(verifyFileContent(source, new AbortController().signal), /could not be verified/)
   assert.equal(writes.length, 1)
-})
-
-test('stores row-major left-greater-than-right dHash with the first comparison as the MSB', async t => {
-  const pixels = Buffer.alloc(9 * 8 * 3)
-  pixels.fill(255, 0, 3)
-  pixels.fill(255, (9 * 8 - 2) * 3, (9 * 8 - 1) * 3)
-  const png = await sharp(pixels, { raw: { width: 9, height: 8, channels: 3 } }).png().toBuffer()
-  const source = file({ mimeType: 'image/png', sizeBytes: BigInt(png.length) })
-  mockS3(t, { size: png.length, body: Readable.from([png]), mimeType: 'image/png' })
-  const { writes } = mockDatabase(t, source)
-  await verifyFileContent(source, new AbortController().signal)
-  assert.equal(writes[0].data.visualHash, '8000000000000001')
 })
