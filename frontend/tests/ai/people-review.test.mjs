@@ -108,7 +108,7 @@ test('named album review confirms either direction and saves using the status re
   assert.equal(actions.length, 0)
   await click('Merge albums')
   assert.match(window.document.body.textContent, /review and try again/)
-  assert.equal(window.document.querySelector('dialog'), null)
+  assert.ok(window.document.querySelector('dialog') === null)
   await click('Merge into Grace')
   assert.match(window.document.querySelector('dialog').textContent, /keep the name “Grace”/)
   await click('Cancel')
@@ -130,7 +130,7 @@ test('named album review confirms either direction and saves using the status re
   assert.equal(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]').disabled, true)
   statusError = 403
   await refresh()
-  assert.equal(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]'), null)
+  assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
 })
 
 test('provisional albums appear separately with counts of distinct source files', async () => {

@@ -126,7 +126,7 @@ test('private images paint thumbnail then medium, and request the original only 
   assert.match(container.querySelector('img[src="/preview/original-a"]').style.transform, /scale\(1\.5\)/)
   assert.equal(container.querySelector('.media-info').textContent.trim(), '150%')
   await click('Zoom out')
-  assert.equal(container.querySelector('.media-info'), null, 'no empty badge at 100% with original loaded')
+  assert.ok(container.querySelector('.media-info') === null, 'no empty badge at 100% with original loaded')
   assert.equal(container.querySelector('img[src="/preview/original-a"]').dataset.visible, 'true')
 })
 
@@ -153,7 +153,7 @@ test('navigation cancels stale tokens and directional medium prefetch, without p
   assert.equal(oldRequest.signal.aborted, true)
   assert.equal(lease('medium', 'a'), undefined)
   assert.equal(harness.requests.at(-1).id, 'a')
-  assert.equal(container.querySelector('img[src="/preview/original-b"]'), null)
+  assert.ok(container.querySelector('img[src="/preview/original-b"]') === null)
 })
 
 test('a failed medium falls back to the original and leaves a visible retry on failure', async () => {
@@ -192,7 +192,7 @@ test('an old decode completing after navigation cannot paint the new item', asyn
     await act(async () => root.render(createElement(MediaViewer, props(files, 1))))
     await act(async () => gate.resolve())
     assert.equal(old.isConnected, false)
-    assert.equal(container.querySelector('img[src="blob:old"]'), null)
+    assert.ok(container.querySelector('img[src="blob:old"]') === null)
     assert.equal(container.querySelector('.media-stage').dataset.ready, 'false')
   } finally { dom.window.HTMLImageElement.prototype.decode = originalDecode }
 })
@@ -219,7 +219,7 @@ test('private video receives a thumbnail poster, refresh and user/version scoped
   await act(async () => harness.requests[2].resolve({ url: '/preview/replaced', version: 'new-revision' }))
   await rejected
   await act(async () => auth.clearAuthSession())
-  assert.equal(container.querySelector('[data-mock-player]'), null)
+  assert.ok(container.querySelector('[data-mock-player]') === null)
   assert.match(container.textContent, /no longer available/)
 })
 
@@ -234,7 +234,7 @@ test('public images use manifest media before original and public videos have no
   assert.ok(medium)
   await load(medium)
   assert.equal(medium.dataset.visible, 'true')
-  assert.equal(container.querySelector('img[src$="/preview"]'), null)
+  assert.ok(container.querySelector('img[src$="/preview"]') === null)
   await click('Zoom in')
   assert.ok(container.querySelector('img[src$="/public/files/share/preview"]'))
   await act(async () => root.unmount())

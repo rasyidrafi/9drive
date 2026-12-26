@@ -254,7 +254,7 @@ test('static images render nothing and report not animated', async () => {
   const calls = []
   try {
     await render({ src: '/still.gif', mimeType: 'image/gif', title: 'Still', onAnimated: (value) => calls.push(value), onThumbnailAction: () => {}, captureRef: { current: null } })
-    assert.equal(container.querySelector('canvas'), null)
+    assert.ok(container.querySelector('canvas') === null)
     assert.deepEqual(calls, [false])
   } finally { fakes.restore() }
 })

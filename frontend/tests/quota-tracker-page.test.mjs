@@ -150,7 +150,7 @@ test('a failed routing load shows an error without hiding accounts and can be re
   assert.deepEqual(quotaAccounts(), ['Backup', 'Archive', 'Drive'])
 
   await act(async () => button('Retry routing').click())
-  assert.equal(container.querySelector('[role="alert"]'), null)
+  assert.ok(container.querySelector('[role="alert"]') === null)
   assert.equal(select('Routing mode').value, 'most_available')
 })
 

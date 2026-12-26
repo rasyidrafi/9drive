@@ -190,7 +190,7 @@ for (const action of ['replace', 'discard']) {
       assert.equal(calls.length, 1)
       await click('Cancel')
       assert.equal(calls.length, 1)
-      assert.equal(container.querySelector('[role="group"]'), null)
+      assert.ok(container.querySelector('[role="group"]') === null)
       await click('Replace original')
       assert.equal(calls.length, 1)
     }

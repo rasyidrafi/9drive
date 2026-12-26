@@ -125,7 +125,7 @@ test('pagehide scrubs a revealed worker token before the dialog close commits', 
     assert.equal(input.defaultValue, '')
   })
   assert.doesNotMatch(container.innerHTML, /mock-enrollment-token/)
-  assert.equal(container.querySelector('dialog'), null)
+  assert.ok(container.querySelector('dialog') === null)
 })
 
 test('Cloud schedule restores a saved model by provider as well as model ID', async () => {
@@ -229,7 +229,7 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   await act(async () => face.click())
   assert.equal(button('Save automatic processing'), undefined)
   await act(async () => face.click())
-  assert.equal(faceRow.querySelector('select, input[maxlength="96"]'), null)
+  assert.ok(faceRow.querySelector('select, input[maxlength="96"]') === null)
   assert.ok(faceRow.textContent.includes(faceModel.modelRevision))
   const [, consent, video] = faceRow.querySelectorAll('input[type="checkbox"]')
   assert.equal(consent.checked, false)
@@ -355,7 +355,7 @@ test('Index & people keeps independent refresh actions and explicit indexing con
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing-index'] },
     createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
   await act(async () => {})
-  assert.equal(container.querySelector('.processing-view .settings-detail-header button'), null)
+  assert.ok(container.querySelector('.processing-view .settings-detail-header button') === null)
   const index = button('Refresh index status'), people = button('Refresh People status')
   assert.ok(index && !index.disabled && people && !people.disabled)
   const indexSection = index.closest('section')
@@ -735,7 +735,7 @@ test('video markers only seek verified faces and never persist across a file swi
   await act(async () => root.render(player('one', 799)))
   await act(async () => controls.setMarkers([face, object]))
   assert.equal(container.querySelectorAll('button').length, 1)
-  assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
+  assert.ok(container.querySelector('[data-testid="timed-overlay"]') === null)
   await act(async () => controls.show(object))
   assert.equal(controls.seek, null)
   await act(async () => container.querySelector('button').click())

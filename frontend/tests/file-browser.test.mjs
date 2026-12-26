@@ -134,7 +134,7 @@ test('clearing file selection permits opening and closing a URL-backed document 
     .map(({ url, method }) => [method, url.pathname]), [['POST', '/files/guide/preview-token']])
   await click(container, 'dialog[open] [aria-label="Close dialog"]')
   assert.equal(search().has('fileId'), false)
-  assert.equal(container.querySelector('dialog, iframe, object'), null)
+  assert.ok(container.querySelector('dialog, iframe, object') === null)
   assert.match(container.textContent, /Guide\.pdf/)
 })
 
@@ -151,7 +151,7 @@ test('file and folder renames keep distinct selection, payload and pending behav
     assert.ok(action)
     await act(async () => action.click())
     const field = container.querySelector('dialog[open] input[data-rename]')
-    assert.equal(document.activeElement, field)
+    assert.ok(document.activeElement === field)
     assert.equal(field.value.slice(field.selectionStart, field.selectionEnd), selection)
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
     await act(async () => {
@@ -165,10 +165,10 @@ test('file and folder renames keep distinct selection, payload and pending behav
   await click(container, 'dialog[open] [aria-label="Close dialog"]')
   assert.ok(container.querySelector('dialog[open] input[data-rename="file"]'))
   await act(async () => pending.resolve(Response.json({ status: 'ok' })))
-  assert.equal(container.querySelector('dialog[open]'), null)
+  assert.ok(container.querySelector('dialog[open]') === null)
   await rename('Reports', 'Receipts', 'Reports')
   assert.equal(changes[1].path, '/folders/reports')
   assert.equal(changes[1].body.name, 'Receipts')
   assert.deepEqual(Object.keys(changes[1].body).sort(), ['color', 'iconUrl', 'name'])
-  assert.equal(container.querySelector('dialog[open]'), null)
+  assert.ok(container.querySelector('dialog[open]') === null)
 })

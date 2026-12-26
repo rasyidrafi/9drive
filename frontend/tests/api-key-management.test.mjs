@@ -100,7 +100,7 @@ test('a session change closes the dialog, aborts a pending create and ignores it
   assert.equal(container.querySelector('dialog form').getAttribute('aria-busy'), 'true')
   await act(async () => signIn('two'))
   assert.equal(signal.aborted, true)
-  assert.equal(container.querySelector('dialog'), null)
+  assert.ok(container.querySelector('dialog') === null)
   await act(async () => pending.resolve(Response.json({ apiKey: fixture, secret: fakeSecret })))
   assert.equal(listRequests, 2)
   assert.ok(!container.textContent.includes(fixture.name))

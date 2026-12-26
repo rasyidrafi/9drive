@@ -46,12 +46,12 @@ test('removing a preview restores the opener, the timeline, or the surviving tab
   await click('preview')
   await render(['opener'])
   assert.equal(document.activeElement.id, 'opener')
-  assert.equal(document.getElementById('preview'), null)
+  assert.ok(document.getElementById('preview') === null)
 
   await render(['opener', 'other'])
   await click('opener')
   await render(['other'])
-  assert.equal(document.activeElement, document.querySelector('section'))
+  assert.ok(document.activeElement === document.querySelector('section'))
 
   await click('other')
   await render([])

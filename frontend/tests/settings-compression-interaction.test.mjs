@@ -121,7 +121,7 @@ test('bulk replacement waits for each job and reloads once after partial failure
 test('history exposes filter and expandable retry without mixing bulk review controls', async () => {
   await render('#compression-history')
   assert.ok(calls.some(call => call.path === '/compression'))
-  assert.equal(container.querySelector('input[aria-label="Select one.jpg"]'), null)
+  assert.ok(container.querySelector('input[aria-label="Select one.jpg"]') === null)
   const filter = container.querySelector('select')
   await act(async () => { filter.value = 'failed'; filter.dispatchEvent(new window.Event('change', { bubbles: true })) })
   assert.ok(calls.some(call => call.path === '/compression?status=failed'))
@@ -135,8 +135,8 @@ test('history exposes filter and expandable retry without mixing bulk review con
 test('admin jobs retry only failed jobs and keep review in personal Compression', async () => {
   await render('#jobs-compression', { component: CompressionJobsAdmin })
   assert.match(container.textContent, /Your account only/)
-  assert.equal(container.querySelector('button[aria-label="Review one.jpg"]'), null)
-  assert.equal(container.querySelector('input[aria-label="Select one.jpg"]'), null)
+  assert.ok(container.querySelector('button[aria-label="Review one.jpg"]') === null)
+  assert.ok(container.querySelector('input[aria-label="Select one.jpg"]') === null)
   const failed = container.querySelector('button[aria-label="Retry failed.jpg"]')
   failed.closest('details').open = true
   await act(async () => failed.click())
@@ -229,7 +229,7 @@ test('compression workers remain separated with lifecycle and registration contr
   const local = container.querySelector('ul[aria-label="Built-in compression worker"]')
   const external = container.querySelector('ul[aria-label="External compression workers"]')
   assert.match(local.textContent, /Local/)
-  assert.equal(local.querySelector('button'), null)
+  assert.ok(local.querySelector('button') === null)
   assert.match(external.textContent, /Remote/)
   assert.ok(button('Register worker'))
   await act(async () => external.querySelector('button[aria-label="Pause Remote"]').click())
@@ -268,6 +268,6 @@ test('worker registration sends exact approved grants and only shows the token o
   assert.deepEqual(requests, [{ path: '/compression/workers', method: 'POST', cache: 'no-store', body: { name: 'Studio encoder', tasks: ['image.compress', 'video.compress'] } }])
   assert.equal(container.querySelector('dialog[open] input[readonly]').value, token)
   await act(async () => button('Done').click())
-  assert.equal(container.querySelector('input[readonly]'), null)
+  assert.ok(container.querySelector('input[readonly]') === null)
   assert.doesNotMatch(container.innerHTML, /mock-compression-worker-token/)
 })
