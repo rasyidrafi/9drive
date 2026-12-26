@@ -17,7 +17,7 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
         aria-keyshortcuts="Shift+P"
         title="Previous item (Shift+P)"
         disabled={!viewer.index}
-        onClick={() => viewer.choose(viewer.index - 1)}
+        onClick={() => viewer.move(-1)}
       >
         <ChevronLeft />
       </button>
@@ -28,7 +28,7 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
         aria-keyshortcuts="Shift+N"
         title="Next item (Shift+N)"
         disabled={viewer.last && !viewer.hasMore}
-        onClick={() => viewer.choose(viewer.index + 1)}
+        onClick={() => viewer.move(1)}
       >
         <ChevronRight />
       </button>

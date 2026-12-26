@@ -1,3 +1,4 @@
+import { animationDelaysMs } from '../media-frames/animation-timing.js'
 import { extractCaptureDate } from '../files/capture-date.js'
 
 const imageBrands = new Map([
@@ -38,11 +39,13 @@ export function uploadMimeType(declared: string, bytes: Buffer) {
 export async function uploadCaptureFields(mimeType: string, bytes: Buffer) {
   if (
     bytes.length > CAPTURE_INDEX_MAX_BYTES ||
-    !/^image\/(jpeg|webp|png|heic|heif|avif)$/i.test(mimeType)
+    !/^image\/(jpeg|webp|gif|png|heic|heif|avif)$/i.test(mimeType)
   )
     return {}
   const capturedAt = await extractCaptureDate(bytes).catch(() => null)
-  return capturedAt
-    ? { capturedAt, galleryAt: capturedAt, mediaIndexedAt: new Date() }
-    : { mediaIndexedAt: new Date() }
+  return {
+    ...(capturedAt ? { capturedAt, galleryAt: capturedAt } : {}),
+    animationDelaysMs: await animationDelaysMs(mimeType, bytes),
+    mediaIndexedAt: new Date(),
+  }
 }

@@ -114,10 +114,10 @@
   background: rgb(28 28 28 / 80%);
   backdrop-filter: blur(12px);
   box-shadow: inset 0 0 0 1px #ffffff24;
-  transition: opacity 150ms, background 150ms;
+  touch-action: manipulation;
+  transition: background 100ms;
 }
 .media-viewer .media-player-host:fullscreen .media-next { right: max(12px, env(safe-area-inset-right)); }
 .media-viewer .media-player-host:fullscreen .media-prev { left: max(12px, env(safe-area-inset-left)); }
 .media-player-host:fullscreen :is(.media-prev, .media-next):enabled:hover { background: #ffffff40; }
-.media-player-host:fullscreen:has(.video-skin:not([data-controls-visible]) .media-play-button[data-started]:not([data-paused]))
-  :is(.media-prev, .media-next):not(:focus-visible, :hover) { opacity: 0; pointer-events: none; }
+.media-player-host:fullscreen :is(.media-prev, .media-next):enabled:active { background: #ffffff65; }

@@ -63,6 +63,7 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
     .set('Cache-Control', 'no-store')
     .json({
       ...issuePreview(file, user.sessionId),
+      animationDelaysMs: file.animationDelaysMs ?? undefined,
       driveUrl,
       directUrl,
     })

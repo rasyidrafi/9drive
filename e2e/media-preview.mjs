@@ -530,9 +530,20 @@ test('preview shortcuts work before any player click and fullscreen survives ite
   const forward = await next.isEnabled()
   const title = dialog.locator('header h2')
   const initial = await title.textContent()
+  const stableButton = await next.elementHandle()
+  await page.keyboard.press('Space')
+  await page.mouse.move(2, 2)
+  await skin.evaluate(el => el.blur())
+  await host.locator('.video-skin:not([data-controls-visible])').waitFor({ timeout: 10000 })
+  const arrow = forward ? next : prev
+  assert.ok(await arrow.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  }), 'fullscreen navigation remains clickable when playback controls fade')
   await page.keyboard.press(forward ? 'Shift+n' : 'Shift+p')
   await waitFor(async () => await title.textContent() !== initial, 'fullscreen navigation shortcut', 5000)
   await host.waitFor()
+  assert.ok(await stableButton.evaluate(el => el.isConnected), 'navigation survives player replacement')
   await page.keyboard.press(forward ? 'Shift+p' : 'Shift+n')
   await waitFor(async () => await title.textContent() === initial, 'return to previous item with shortcut', 5000)
   await host.locator('.video-skin:focus').waitFor()
@@ -570,6 +581,10 @@ for (const extension of ['gif', 'webp']) {
     const file = (await json('/files', owner)).files.find(item => item.name === name)
     assert.ok(file, 'animation upload must be published')
     await page.goto(origin + '/gallery')
+    const timing = await json(`/files/${file.id}/preview-token`, owner, 'POST', undefined, 201)
+    assert.ok(timing.animationDelaysMs?.length > 1, 'upload must publish the whole animation timing index')
+    const total = timing.animationDelaysMs.reduce((sum, delay) => sum + delay, 0) / 1000
+    assert.ok(total > 4)
     const gate = Promise.withResolvers()
     const access = Promise.withResolvers()
     await page.route('**/files/*/preview-token', async route => {
@@ -596,6 +611,8 @@ for (const extension of ['gif', 'webp']) {
       await page.keyboard.press('Space')
       access.resolve()
       await waitFor(() => requests === 1, 'one original download', 5000)
+      await waitFor(async () => Number(await skin.locator('.media-time-slider [role=slider]').getAttribute('aria-valuemax')) === total,
+        'final timeline duration before any original bytes', 5000)
     } finally { access.resolve(); gate.resolve() }
     await canvas.waitFor()
     await waitFor(async () => isBlue(await centerPixel(canvas)), 'queued play during animation loading', 10000)
@@ -603,6 +620,7 @@ for (const extension of ['gif', 'webp']) {
     await skin.locator('.media-play-button[data-paused]').first().waitFor()
     assert.equal(requests, 1)
     await page.unroute(original, stall)
+    assert.equal(Number(await skin.locator('.media-time-slider [role=slider]').getAttribute('aria-valuemax')), total)
     await page.keyboard.press('ArrowLeft')
     assert.equal(await dialog.locator('.animation-controls, .animation-thumbnail-actions, input[type=range]').count(), 0)
     const play = skin.locator('.media-play-button:visible').first()

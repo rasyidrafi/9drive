@@ -4,6 +4,8 @@ import type { MediaFile } from './preview'
 type MediaPreviewProps = {
   mediaIndex: number
   media: MediaFile[]
+  hasMore: boolean
+  loadMore: () => void
   starred: ReadonlySet<string> | null
   onStar: (id: string) => Promise<boolean>
   onSelect: (index: number) => void
@@ -13,6 +15,8 @@ type MediaPreviewProps = {
 export function MediaPreview({
   mediaIndex,
   media,
+  hasMore,
+  loadMore,
   starred,
   onStar,
   onSelect,
@@ -25,6 +29,8 @@ export function MediaPreview({
     <MediaViewer
       index={mediaIndex}
       count={media.length}
+      hasMore={hasMore}
+      loadMore={loadMore}
       fileAt={(index: number) => {
         const file = media.at(index)
         if (file === undefined) throw new Error('Media preview index out of range')

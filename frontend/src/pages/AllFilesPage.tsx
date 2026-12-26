@@ -75,6 +75,8 @@ export function FileBrowser({ view }: { view: BrowserView }) {
       <MediaPreview
         mediaIndex={preview.mediaIndex}
         media={preview.media}
+        hasMore={listing.hasNextCursor && preview.linkedFile === undefined}
+        loadMore={listing.loadMore}
         starred={stars}
         onStar={toggleStar}
         onSelect={preview.selectMediaAt}

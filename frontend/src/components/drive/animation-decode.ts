@@ -1,7 +1,7 @@
 // WHY: ImageDecoder's per-frame VideoFrame durations make variable-duration frames seekable by presentation time.
 
 export type AnimationFrame = { index: number; startMs: number; durationMs: number; source: VideoFrame }
-export type AnimationClip = { complete: boolean; width: number; height: number; frames: AnimationFrame[]; durationMs: number }
+export type AnimationClip = { complete: boolean; width: number; height: number; frames: AnimationFrame[]; decodedMs: number }
 
 const bytesPerMebibyte = 1_048_576
 const maxImageMebibytes = 16
@@ -57,6 +57,7 @@ export function releaseAnimationFrames(frames: readonly AnimationFrame[]) {
 type AnimationRequest = {
   src: string
   mimeType: string
+  delaysMs?: number[]
   signal?: AbortSignal
   onProgress?: (clip: AnimationClip) => void
 }
@@ -70,17 +71,17 @@ function canRetainFrame(clip: AnimationClip, frame: AnimationFrame) {
     (!frame.index || (clip.width === width && clip.height === height))
 }
 
-async function appendFrame(decoder: ImageDecoder, clip: AnimationClip) {
+async function appendFrame(decoder: ImageDecoder, { clip, request }: DecodeState) {
   const index = clip.frames.length
   const { image } = await decoder.decode({ frameIndex: index, completeFramesOnly: true })
-  const frame = { index, startMs: clip.durationMs, durationMs: frameDurationMs(image), source: image }
+  const frame = { index, startMs: clip.decodedMs, durationMs: request.delaysMs?.at(index) ?? frameDurationMs(image), source: image }
   if (!canRetainFrame(clip, frame)) {
     image.close()
     throw new RangeError('Animation exceeds playback limits')
   }
   clip.width = image.displayWidth
   clip.height = image.displayHeight
-  clip.durationMs += frame.durationMs
+  clip.decodedMs += frame.durationMs
   clip.frames.push(frame)
 }
 
@@ -90,9 +91,12 @@ function checkCancellation(request: AnimationRequest) {
 
 const progressIntervalMs = 100
 
-async function readNextFrame(decoder: ImageDecoder, { clip, track }: { clip: AnimationClip; track: ImageTrack }) {
+type DecodeState = { clip: AnimationClip; track: ImageTrack; request: AnimationRequest }
+
+async function readNextFrame(decoder: ImageDecoder, state: DecodeState) {
+  const { clip, track } = state
   try {
-    await appendFrame(decoder, clip)
+    await appendFrame(decoder, state)
     return true
   } catch (error) {
     if (error instanceof RangeError && decoder.complete && clip.frames.length === track.frameCount) return false
@@ -100,14 +104,14 @@ async function readNextFrame(decoder: ImageDecoder, { clip, track }: { clip: Ani
   }
 }
 
-async function readFrames(decoder: ImageDecoder, options: { clip: AnimationClip; track: ImageTrack; request: AnimationRequest }) {
+async function readFrames(decoder: ImageDecoder, options: DecodeState) {
   const { clip, track, request } = options
   let lastUpdate = 0
   // WHY: While streaming, decode waits for the next frame. EOF may arrive during that wait.
   while (!decoder.complete || clip.frames.length < track.frameCount) {
     checkCancellation(request)
     if (track.frameCount > maxAnimationFrames || clip.frames.length === maxAnimationFrames) return
-    if (!(await readNextFrame(decoder, { clip, track }))) return
+    if (!(await readNextFrame(decoder, options))) return
     checkCancellation(request)
     const now = performance.now()
     if (clip.frames.length <= 2 || now - lastUpdate >= progressIntervalMs) {
@@ -118,7 +122,7 @@ async function readFrames(decoder: ImageDecoder, options: { clip: AnimationClip;
 }
 
 async function decodeFrames(decoder: ImageDecoder, request: AnimationRequest) {
-  const clip: AnimationClip = { complete: false, width: 0, height: 0, frames: [], durationMs: 0 }
+  const clip: AnimationClip = { complete: false, width: 0, height: 0, frames: [], decodedMs: 0 }
   try {
     await decoder.tracks.ready
     const track = decoder.tracks.selectedTrack
@@ -186,8 +190,15 @@ export async function loadAnimationClip(request: AnimationRequest): Promise<Anim
   }
 }
 
+export function animationDurationMs(delaysMs?: number[]) {
+  if (!Array.isArray(delaysMs) || delaysMs.length < 2 || delaysMs.length > maxAnimationFrames) return 0
+  if (!delaysMs.every(delay => Number.isSafeInteger(delay) && delay > 0)) return 0
+  const total = delaysMs.reduce((sum, delay) => sum + delay, 0)
+  return total <= maxAnimationDurationMs ? total : 0
+}
+
 export function animationFrameAt(clip: AnimationClip, timeMs: number): AnimationFrame | undefined {
-  if (clip.durationMs <= 0 || clip.frames.length === 0) return undefined
+  if (clip.decodedMs <= 0 || clip.frames.length === 0) return undefined
   let current = clip.frames[0]
   for (const frame of clip.frames) {
     if (frame.startMs > timeMs) break

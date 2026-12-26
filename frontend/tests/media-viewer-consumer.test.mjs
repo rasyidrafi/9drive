@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { createElement } from 'react'
+import { act, createElement } from 'react'
+import { JSDOM } from 'jsdom'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
@@ -43,6 +44,45 @@ test('directional prefetch only warms nearby items ahead in the navigation direc
   for (const [index, count, direction] of [[-1, 5, 1], [5, 5, -1], [0, 0, 1], [1.5, 5, 1], [1, 5, 2]]) {
     assert.deepEqual(directionalPrefetchIndices({ index, count, direction }), [])
   }
+})
+
+test('rapid navigation follows the latest request and crosses a loading page with one press', async t => {
+  const { useChoose } = await vite.ssrLoadModule('/src/components/drive/media-viewer-navigation.ts')
+  const dom = new JSDOM('<main></main>')
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.querySelector('main'))
+  t.after(async () => {
+    await act(async () => root.unmount())
+    dom.window.close()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT
+  })
+  const selections = []
+  let loads = 0, navigation
+  function Viewer({ index, count }) {
+    navigation = useChoose({ index, count, hasMore: true, loadMore: () => loads++,
+      select: value => selections.push(value), resize() {} })
+    return null
+  }
+  const render = (index, count) => act(async () => root.render(createElement(Viewer, { index, count })))
+  await render(0, 3)
+  navigation.move(1)
+  navigation.move(1)
+  navigation.move(1)
+  assert.deepEqual(selections, [1, 2])
+  assert.equal(loads, 1)
+  await render(2, 3)
+  await render(2, 5)
+  assert.deepEqual(selections, [1, 2, 3])
+  await render(4, 5)
+  navigation.move(1)
+  navigation.move(-1)
+  await render(3, 6)
+  assert.deepEqual(selections, [1, 2, 3, 3], 'back cancels the pending page advance')
 })
 
 test('viewer first paint keeps the stage placeholder and filmstrip thumbnail boxes stable', (t) => {

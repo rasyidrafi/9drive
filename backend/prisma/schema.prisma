@@ -247,6 +247,7 @@ model File {
   starred            Boolean          @default(false)
   capturedAt         DateTime?        @map("captured_at")
   galleryAt          DateTime         @default(now()) @map("gallery_at")
+  animationDelaysMs  Json?            @map("animation_delays_ms")
   mediaIndexedAt     DateTime?        @map("media_indexed_at")
   uploadedAt         DateTime?        @map("uploaded_at")
   aiAutomationProcessedAt DateTime?   @map("ai_automation_processed_at")

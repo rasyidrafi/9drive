@@ -23,7 +23,7 @@ function file(id = 'file', fields: Partial<File> = {}): File {
     name: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
     compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
     thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
-    capturedAt: null, galleryAt: new Date(0), mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
+    capturedAt: null, galleryAt: new Date(0), animationDelaysMs: null, mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null, ...fields,
   }
 }

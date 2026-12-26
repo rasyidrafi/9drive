@@ -1,6 +1,6 @@
 import { HTTP } from '../../utils/http-status.js'
 import { mediaConfig } from '../../config/media.js'
-import type { CompressionJob, Prisma } from '@prisma/client'
+import { type CompressionJob, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction, retryDelay } from '../workers/runtime.js'
@@ -85,7 +85,7 @@ async function replace(job: Job) {
     const version = sourceVersion({ ...file, ...replacement })
     await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
-      mediaIndexedAt: null } })
+      mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull } })
     await retireAi({ tx, userId: job.userId, fileId: file.id })
     await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,

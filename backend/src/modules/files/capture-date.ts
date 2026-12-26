@@ -1,3 +1,4 @@
+import { animationDelaysMs } from '../media-frames/animation-timing.js'
 import type { File } from '@prisma/client'
 import exifr from 'exifr'
 import { prisma } from '../../config/prisma.js'
@@ -153,6 +154,7 @@ export async function recordCaptureDate(file: File, input: Buffer): Promise<void
       data: {
         ...(capturedAt ? { capturedAt } : {}),
         ...(galleryAt ? { galleryAt } : {}),
+        animationDelaysMs: await animationDelaysMs(file.mimeType, input),
         mediaIndexedAt: new Date(),
         // WHY: Pin Prisma's @updatedAt so metadata enrichment does not invalidate media caches.
         updatedAt: file.updatedAt,

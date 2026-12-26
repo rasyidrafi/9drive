@@ -170,7 +170,7 @@ test('loadAnimationClip sums variable durations and closes every frame', async (
     const clip = await loadAnimationClip({ src: '/anim.gif', mimeType: 'image/gif' })
     assert.ok(clip)
     assert.deepEqual(clip.frames.map((frame) => [frame.startMs, frame.durationMs]), [[0, 1000], [1000, 2000], [3000, 500]])
-    assert.equal(clip.durationMs, 3500)
+    assert.equal(clip.decodedMs, 3500)
     assert.equal(animationFrameAt(clip, 999).index, 0)
     assert.equal(animationFrameAt(clip, 1000).index, 1)
     assert.equal(animationFrameAt(clip, 2999).index, 1)
@@ -189,8 +189,10 @@ test('first frame and playback are available while the final frame is still deco
   const captureRef = { current: null }
   const actions = []
   try {
-    await render({ src: '/stream.webp', mimeType: 'image/webp', title: 'Stream', onAnimated() {},
+    await render({ src: '/stream.webp', delaysMs: [20, 500, 500], mimeType: 'image/webp', title: 'Stream', onAnimated() {},
       onThumbnailAction: (...args) => actions.push(args), captureRef })
+    const timelineMax = () => Number(slider().querySelector('[role="slider"]').getAttribute('aria-valuemax'))
+    assert.equal(timelineMax(), 1.02, 'the undecoded last frame is already included')
     assert.equal(fakes.images.length, 2)
     assert.equal(fakes.contexts[0].draws[0][0], fakes.images[0])
     await act(async () => button('Play').click())
@@ -199,6 +201,7 @@ test('first frame and playback are available while the final frame is still deco
     assert.equal(actions[0][1].timestampMs, 20)
     await act(async () => gate.resolve())
     assert.equal(fakes.images.length, 3)
+    assert.equal(timelineMax(), 1.02)
     await act(async () => root.unmount())
     root = undefined
     assert.ok(fakes.images.every(frame => frame.closed))

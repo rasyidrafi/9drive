@@ -1,3 +1,4 @@
+import { animationDelaysMs } from '../src/modules/media-frames/animation-timing.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import sharp from 'sharp'
@@ -160,6 +161,7 @@ test('GIF composes interlacing, local palettes, transparency, background and pre
     { x: 0, y: 2, width: 2, height: 2, pixels: [2, 2, 2, 2], disposal: 2, delay: 400 },
     { x: 4, y: 2, width: 2, height: 2, pixels: [3, 3, 3, 3], delay: 500 },
   ])
+  assert.deepEqual(await animationDelaysMs('image/gif', source), [100, 300, 200, 400, 500])
   await matchesReference(source, 'image/gif', [0, 100, 400, 600, 1000], 1500)
 })
 
@@ -184,6 +186,7 @@ test('WebP composes alpha blend, source replacement and background disposal', as
     { x: 4, y: 2, width: 2, height: 2, rgba: solid(2, 2, [255, 255, 80, 200]), delay: 400 },
     { x: 0, y: 2, width: 2, height: 2, rgba: solid(2, 2, [80, 50, 240, 255]), delay: 500 },
   ])
+  assert.deepEqual(await animationDelaysMs('image/webp', source), [100, 300, 200, 400, 500])
   await matchesReference(source, 'image/webp', [0, 100, 400, 600, 1000], 1500, 1)
 })
 

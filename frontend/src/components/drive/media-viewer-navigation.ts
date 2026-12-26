@@ -14,47 +14,55 @@ export function useViewerDirection(index: number, count: number) {
   return direction
 }
 
-export function useChoose({
-  index,
-  count,
-  hasMore,
-  loadMore,
-  select,
-  resize,
-}: {
+const prefetchLookahead = 3
+
+type NavigationOptions = {
   index: number
   count: number
-  hasMore: boolean | undefined
-  loadMore: (() => void) | undefined
+  hasMore?: boolean
+  autoLoad?: boolean
+  loadMore?: () => void
   select: (index: number) => void
   resize: (zoom: number) => void
-}) {
-  return useCallback(
-    (next: number) => {
-      if (next >= count && hasMore) {
-        loadMore?.()
-        return
-      }
-      if (next < 0 || next >= count || next === index) return
-      resize(1)
-      select(next)
-    },
-    [count, hasMore, index, loadMore, resize, select],
-  )
 }
 
-export function useAutoLoad({
-  last,
-  autoLoad,
-  loadMore,
-}: {
-  last: boolean
-  autoLoad: boolean | undefined
-  loadMore: (() => void) | undefined
-}) {
+export function useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize }: NavigationOptions) {
+  const requested = useRef(index)
+  const pendingPage = useRef<number | null>(null)
+  const choose = useCallback((next: number) => {
+    pendingPage.current = null
+    if (next < 0 || next >= count || next === requested.current) return
+    requested.current = next
+    resize(1)
+    select(next)
+  }, [count, resize, select])
+
+  const move = useCallback((direction: Direction) => {
+    const next = requested.current + direction
+    if (next === count && hasMore) {
+      pendingPage.current = next
+      loadMore?.()
+      return
+    }
+    choose(next)
+  }, [choose, count, hasMore, loadMore])
+
+  useLayoutEffect(() => {
+    requested.current = index
+  }, [index])
+
+  useLayoutEffect(() => {
+    const pending = pendingPage.current
+    if (pending === null) return
+    if (index !== pending - 1) pendingPage.current = null
+    else if (pending < count) choose(pending)
+    else if (!hasMore) pendingPage.current = null
+  }, [index, count, hasMore, choose])
+
   useEffect(() => {
-    if (last && autoLoad) loadMore?.()
-  }, [autoLoad, last, loadMore])
+    if (autoLoad && count - index <= prefetchLookahead) loadMore?.()
+  }, [index, count, autoLoad, loadMore])
+  return { choose, move }
 }
 
 export function useRailCenter({

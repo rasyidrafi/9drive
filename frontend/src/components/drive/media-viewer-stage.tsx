@@ -111,8 +111,8 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       driveUrl={access.driveUrl}
       directUrl={initialVideo.remux ?? access.directUrl}
       onRefresh={refresh}
-      onPrevious={viewer.index > 0 ? () => viewer.choose(viewer.index - 1) : undefined}
-      onNext={!viewer.last || !!viewer.hasMore ? () => viewer.choose(viewer.index + 1) : undefined}
+      onPrevious={viewer.index > 0 ? () => viewer.move(-1) : undefined}
+      onNext={!viewer.last || !!viewer.hasMore ? () => viewer.move(1) : undefined}
     />
   )
 }
@@ -194,7 +194,7 @@ function MediaImageStage({ viewer, runtime }: StageViewProps) {
   }, [onAnimated, src])
   if (mimeType !== undefined && !runtime.state.accessFailed && (src === undefined || staticSrc !== src)) {
     return <Suspense fallback={<MediaVideoPoster runtime={runtime} />}>
-      <AnimationPlayer key={runtime.state.attempt} src={src} poster={runtime.state.thumb} mimeType={mimeType} title={viewer.file.name}
+      <AnimationPlayer key={runtime.state.attempt} src={src} delaysMs={runtime.state.access?.animationDelaysMs} poster={runtime.state.thumb} mimeType={mimeType} title={viewer.file.name}
         onAnimated={resolved} captureRef={viewer.captureRef} onThumbnailAction={viewer.editThumbnail} />
     </Suspense>
   }

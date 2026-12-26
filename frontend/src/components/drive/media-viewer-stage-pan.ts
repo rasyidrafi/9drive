@@ -6,7 +6,7 @@ import {
   useState,
 } from 'react'
 import { constrainPan } from '@/lib/media-viewer'
-import type { Pan } from './media-viewer-types'
+import type { Direction, Pan } from './media-viewer-types'
 import type { StageDrag } from './media-viewer-stage-state'
 
 const swipeThresholdPx = 40
@@ -98,7 +98,7 @@ export function layerPointerHandlers({
   zoom: number
   clamp: (offsetX: number, offsetY: number) => void
   resize: (zoom: number) => void
-  step: (delta: number) => void
+  step: (delta: Direction) => void
 }) {
   return {
     onPointerDown: (event: ReactPointerEvent<HTMLImageElement>) => {

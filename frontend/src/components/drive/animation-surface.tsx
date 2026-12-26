@@ -17,7 +17,7 @@ class AnimationMedia extends EventTarget {
   load() { this.player.pause(); this.player.seekToTime(0) }
   get paused() { return !this.player.playing }
   get ended() { return this.player.clip?.complete === true && !this.loop && this.currentTime >= this.duration }
-  get duration() { return (this.player.clip?.durationMs ?? 0) / msPerSecond }
+  get duration() { return this.player.durationMs / msPerSecond }
   get currentTime() { return this.player.timeMs / msPerSecond }
   set currentTime(value: number) { this.player.seekToTime(value * msPerSecond) }
   get playbackRate() { return this.player.rate }
@@ -25,20 +25,28 @@ class AnimationMedia extends EventTarget {
   get loop() { return this.player.loop }
   set loop(value: boolean) { this.player.setLoop(value) }
   get seeking() { return false }
-  get readyState() { return this.player.clip ? HTMLMediaElement.HAVE_ENOUGH_DATA : HTMLMediaElement.HAVE_NOTHING }
+  get readyState() {
+    if (this.player.clip?.complete) return HTMLMediaElement.HAVE_ENOUGH_DATA
+    if (this.player.clip && !this.player.waiting) return HTMLMediaElement.HAVE_FUTURE_DATA
+    return this.duration ? HTMLMediaElement.HAVE_METADATA : HTMLMediaElement.HAVE_NOTHING
+  }
   get videoWidth() { return this.player.clip?.width ?? 0 }
   get videoHeight() { return this.player.clip?.height ?? 0 }
   play() { this.player.play(); return Promise.resolve() }
   pause() { this.player.pause() }
 
   private syncClip(previous: AnimationPlayerState) {
-    if (!this.player.clip || this.player.clip === previous.clip) return
-    if (previous.clip) {
+    if (this.player.durationMs && !previous.durationMs) {
       this.dispatchEvent(new Event('durationchange'))
-      return
+      this.dispatchEvent(new Event('loadedmetadata'))
     }
-    for (const event of ['durationchange', 'loadedmetadata', 'loadeddata', 'canplay']) this.dispatchEvent(new Event(event))
-    if (this.player.playing) this.dispatchEvent(new Event('playing'))
+    if (this.player.clip && !previous.clip) {
+      this.dispatchEvent(new Event('loadeddata'))
+      this.dispatchEvent(new Event('canplay'))
+    }
+    if (this.player.playing && this.player.waiting !== previous.waiting) {
+      this.dispatchEvent(new Event(this.player.waiting ? 'waiting' : 'playing'))
+    }
   }
 
   update(player: AnimationPlayerState) {

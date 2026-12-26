@@ -34,7 +34,7 @@ export function MediaImageLayer({
     zoom: viewer.zoom,
     clamp: runtime.clamp,
     resize: viewer.resize,
-    step: (delta) => viewer.choose(viewer.index + delta),
+    step: viewer.move,
   })
   const current = layerRank === runtime.rank
   return (

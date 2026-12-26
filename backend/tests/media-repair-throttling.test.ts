@@ -17,7 +17,7 @@ function fixture(index: number): File {
     sizeBytes: 100n, checksum: null, status: 'active', starred: false, capturedAt: null,
     localPlacement: false, providerMissing: false, compressedVersion: null,
     thumbnailPositionX: 0.5, thumbnailPositionY: 0.5, thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
-    galleryAt: new Date(0), mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
+    galleryAt: new Date(0), animationDelaysMs: null, mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null,
   }
 }

@@ -21,17 +21,16 @@ function MediaViewerDialog({ viewer }: { viewer: MediaViewerController }) {
       data-details={viewer.details || viewer.editingNow}
       data-editing={viewer.editingNow}
       onCancel={viewer.onCancel}
-      onKeyDownCapture={viewer.onKeyDownCapture}
       onKeyDown={viewer.onKeyDown}
     >
       <div className="media-player-host" tabIndex={-1}>
         <TimedDetectionsProvider key={mediaKey} playable={viewer.playable} video={viewer.video}>
           <MediaViewerHeader viewer={viewer} />
           <MediaStage key={mediaKey} viewer={viewer} />
-          <MediaViewerNav viewer={viewer} />
-          <MediaViewerRail viewer={viewer} />
           <MediaViewerDetails viewer={viewer} />
         </TimedDetectionsProvider>
+        <MediaViewerNav viewer={viewer} />
+        <MediaViewerRail viewer={viewer} />
       </div>
       {viewer.toast}
     </dialog>

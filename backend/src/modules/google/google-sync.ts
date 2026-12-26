@@ -107,7 +107,7 @@ function buildUpdate(existing: File, { remote, moved, replaced, rediscovered }: 
       ...fileProperties(remote),
       ...(rediscovered ? { status: 'active', deletedAt: null, providerMissing: false } : {}),
       ...(moved ? { folderId: remote.folderId } : {}),
-      ...(replaced ? { mediaIndexedAt: null, capturedAt: null, galleryAt: existing.createdAt } : {}),
+      ...(replaced ? { mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, capturedAt: null, galleryAt: existing.createdAt } : {}),
     },
   }
 }

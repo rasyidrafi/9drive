@@ -8,9 +8,8 @@ import {
   useThumbnailEditing,
   useViewerReport,
 } from './media-viewer-dialog-hooks'
-import { viewerDialogEvents } from './media-viewer-keyboard'
+import { useNavigationShortcuts, viewerDialogEvents } from './media-viewer-keyboard'
 import {
-  useAutoLoad,
   useChoose,
   useRailCenter,
   useViewerDirection,
@@ -55,13 +54,12 @@ function useViewerActionFlow({
   const { index, count, hasMore, loadMore, select, starred, onStar, autoLoad, fileAt } = props
   const direction = useViewerDirection(index, count)
   const { zoom, resize } = useViewerZoom(view.mediaKey)
-  const choose = useChoose({ index, count, hasMore, loadMore, select, resize })
+  const { choose, move } = useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize })
   const { saving, favorite } = useStarAction({ starred, onStar, notify })
   const { downloading, download } = useDownloadAction({ file: view.file, notify })
   const toggleFullscreen = useFullscreenToggle({ requestedFullscreen, notify })
-  useAutoLoad({ last: view.last, autoLoad, loadMore })
   useMediaPrefetch({ index, count, fileAt }, direction)
-  return { zoom, resize, choose, saving, favorite, downloading, download, toggleFullscreen }
+  return { zoom, resize, choose, move, saving, favorite, downloading, download, toggleFullscreen }
 }
 
 function useViewerEditingFlow({ view, notify }: { view: ViewerFrameView; notify: Notify }) {
@@ -100,6 +98,7 @@ export function useMediaViewerController(props: MediaViewerProps) {
     requestedFullscreen,
   })
   const flow = useViewerEditingFlow({ view: core.view, notify: core.notify })
+  useNavigationShortcuts({ dialog: core.view.dialog, editingNow: flow.editingNow, move: actions.move })
   const dialogEvents = viewerDialogEvents({
     editingNow: flow.editingNow,
     savingThumbnail: flow.savingThumbnail,
@@ -109,8 +108,7 @@ export function useMediaViewerController(props: MediaViewerProps) {
     close: props.close,
     video: core.view.playable,
     zoom: actions.zoom,
-    choose: actions.choose,
-    index: props.index,
+    move: actions.move,
     resize: actions.resize,
   })
   return {

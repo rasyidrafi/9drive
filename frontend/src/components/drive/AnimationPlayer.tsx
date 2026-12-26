@@ -19,6 +19,7 @@ import './animation-player.css'
 export type AnimationPlayerProps = {
   src?: string
   poster?: string
+  delaysMs?: number[]
   mimeType: string
   title: string
   captureRef: RefObject<(() => boolean) | null>
@@ -87,8 +88,9 @@ function containedRect(options: { stage: { width: number; height: number }; widt
 
 export function AnimationPlayer(props: AnimationPlayerProps) {
   const { src, mimeType, title, captureRef, onThumbnailAction, onAnimated } = props
-  const player = useAnimationPlayer({ src, mimeType, onAnimated })
-  const { clip, rate, loop, frame, frameStartMs } = player
+  const player = useAnimationPlayer({ src, mimeType, onAnimated, delaysMs: props.delaysMs })
+  const { clip, rate, loop, frame, frameStartMs, waiting } = player
+  const frameReady = clip !== undefined && !waiting
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const handledSeek = useRef<number | null>(null)
   const { seek } = useTimedDetections()
@@ -96,19 +98,19 @@ export function AnimationPlayer(props: AnimationPlayerProps) {
   useDrawAnimationFrame({ canvasRef, frame })
 
   useEffect(() => {
-    if (!seek || seek.id === handledSeek.current || !clip?.complete) return
+    if (!seek || seek.id === handledSeek.current || !player.durationMs) return
     handledSeek.current = seek.id
     player.pause()
     player.seekToTime(seek.timestampMs)
-  }, [clip, player.pause, player.seekToTime, seek])
+  }, [player.durationMs, player.pause, player.seekToTime, seek])
 
   const captureFrame = useCallback(() => {
     const canvas = canvasRef.current
-    if (!clip || !canvas || !frame) return false
+    if (!frameReady || !canvas || !frame) return false
     player.pause()
     onThumbnailAction('frame', { timestampMs: frame.startMs, src: framePreview(canvas) })
     return true
-  }, [clip, frame, onThumbnailAction, player.pause])
+  }, [frameReady, frame, onThumbnailAction, player.pause])
 
   useImperativeHandle(captureRef, () => captureFrame, [captureFrame])
 
@@ -131,17 +133,17 @@ export function AnimationPlayer(props: AnimationPlayerProps) {
       <section className="folio-video" aria-label={`Animation player: ${title}`}>
         <div className="folio-video-screen">
           <MediaControls title={title} nativeRef={canvasRef} downloadUrl={src} rate={rate}
-            onRateChange={player.setRate} onThumbnailAction={clip ? act : undefined} subtitleTools={null}
+            onRateChange={player.setRate} onThumbnailAction={frameReady ? act : undefined} subtitleTools={null}
             surface={<>
               {!frame && props.poster !== undefined && props.poster !== '' && <img className="media-video-poster" data-visible="true" src={props.poster} alt="" referrerPolicy="no-referrer" />}
               <AnimationSurface canvasRef={canvasRef} player={player} />
             </>}
-            timeline={clip?.complete && <DetectionMarkers durationMs={clip.durationMs} currentMs={frameStartMs} />}
-            overlay={clip && <div className="folio-video-frame-overlay" style={rect}>
+            timeline={<DetectionMarkers durationMs={player.durationMs} currentMs={frameStartMs} />}
+            overlay={frameReady && <div className="folio-video-frame-overlay" style={rect}>
               <TimedOverlay timestampMs={frameStartMs} />
             </div>}>
             <LoopButton loop={loop} onToggle={() => player.setLoop(!loop)} />
-            <FrameStepButtons disabled={!clip} step={player.step} />
+            <FrameStepButtons disabled={!frameReady} step={player.step} />
           </MediaControls>
         </div>
       </section>

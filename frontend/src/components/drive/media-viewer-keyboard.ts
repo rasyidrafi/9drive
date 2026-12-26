@@ -1,7 +1,8 @@
-import type { KeyboardEvent as ReactKeyboardEvent, SyntheticEvent } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, type RefObject, type SyntheticEvent, useLayoutEffect } from 'react'
+import type { Direction } from './media-viewer-types'
 import { zoomFromKey } from './media-viewer-zoom'
 
-function isViewerShortcut(event: ReactKeyboardEvent<HTMLDialogElement>) {
+function isViewerShortcut(event: ReactKeyboardEvent<HTMLDialogElement> | KeyboardEvent) {
   if (event.altKey || event.metaKey || event.ctrlKey) return false
   return !(
     event.target instanceof HTMLElement &&
@@ -38,15 +39,13 @@ export function viewerKeyDownHandler({
   editingNow,
   video,
   zoom,
-  choose,
-  index,
+  move,
   resize,
 }: {
   editingNow: boolean
   video: boolean
   zoom: number
-  choose: (next: number) => void
-  index: number
+  move: (direction: Direction) => void
   resize: (zoom: number) => void
 }) {
   return (event: ReactKeyboardEvent<HTMLDialogElement>) => {
@@ -55,7 +54,7 @@ export function viewerKeyDownHandler({
     if ((event.target as Element).closest('[data-media-player]')) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
-      choose(index + (event.key === 'ArrowLeft' ? -1 : 1))
+      move(event.key === 'ArrowLeft' ? -1 : 1)
       return
     }
     const nextZoom = video ? undefined : zoomFromKey(event.key, zoom)
@@ -74,8 +73,7 @@ export function viewerDialogEvents({
   close,
   video,
   zoom,
-  choose,
-  index,
+  move,
   resize,
 }: {
   editingNow: boolean
@@ -86,8 +84,7 @@ export function viewerDialogEvents({
   close: () => void
   video: boolean
   zoom: number
-  choose: (next: number) => void
-  index: number
+  move: (direction: Direction) => void
   resize: (zoom: number) => void
 }) {
   const onCancel = dialogCancelHandler({
@@ -102,17 +99,35 @@ export function viewerDialogEvents({
     editingNow,
     video,
     zoom,
-    choose,
-    index,
+    move,
     resize,
   })
-  const onKeyDownCapture = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (editingNow || !event.shiftKey || !isViewerShortcut(event)) return
-    const key = event.key.toLowerCase()
-    if (key !== 'n' && key !== 'p') return
-    event.preventDefault()
-    event.stopPropagation()
-    if (!event.repeat) choose(index + (key === 'n' ? 1 : -1))
-  }
-  return { onCancel, onKeyDown, onKeyDownCapture }
+  return { onCancel, onKeyDown }
+}
+
+function ownsShortcut(dialog: HTMLDialogElement, target: EventTarget | null) {
+  if (target instanceof Element && target.closest('dialog') === dialog) return true
+  // WHY: Focus can temporarily land on body while replacing a fullscreen player.
+  return target === document.body && dialog.contains(document.fullscreenElement)
+}
+
+export function useNavigationShortcuts({ dialog, editingNow, move }: {
+  dialog: RefObject<HTMLDialogElement | null>
+  editingNow: boolean
+  move: (direction: Direction) => void
+}) {
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!element || editingNow) return
+    const navigate = (event: KeyboardEvent) => {
+      if (!element.open || !event.shiftKey || !isViewerShortcut(event) || !ownsShortcut(element, event.target)) return
+      const key = event.key.toLowerCase()
+      if (key !== 'n' && key !== 'p') return
+      event.preventDefault()
+      event.stopPropagation()
+      move(key === 'n' ? 1 : -1)
+    }
+    document.addEventListener('keydown', navigate, true)
+    return () => document.removeEventListener('keydown', navigate, true)
+  }, [dialog, editingNow, move])
 }
