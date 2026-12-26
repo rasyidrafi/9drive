@@ -140,7 +140,8 @@ test('release is idempotent and retirement waits for the last lease', async t =>
   third.release()
 
   second.release({ retire: true })
-  assert.ok(destroyed.has(first.client) && destroyed.size === 1, 'retire destroys once the last lease is gone')
+  assert.ok(destroyed.has(first.client), 'retire destroys once the last lease is gone')
+  assert.equal(destroyed.size, 1, 'only the retired client is destroyed')
   const fresh = acquireS3Client(config)
   assert.notEqual(track(fresh.client), first.client)
   fresh.release({ retire: true })
@@ -233,18 +234,18 @@ test('uploadS3Object and the other service operations reuse (and retire) pooled 
 
   await testS3Connection({ ...connection, bucket: 'test-bucket' })
   await measureS3Quota({ ...connection, bucket: 'test-bucket', quotaBytes: 10n })
-  await uploadS3Object(config, 'key-one', Readable.from([Buffer.from('one')]), 'text/plain')
-  await uploadS3Object(config, 'key-two', Readable.from([Buffer.from('two')]), 'text/plain')
+  await uploadS3Object(config, { key: 'key-one', body: Readable.from([Buffer.from('one')]), mimeType: 'text/plain' })
+  await uploadS3Object(config, { key: 'key-two', body: Readable.from([Buffer.from('two')]), mimeType: 'text/plain' })
   assert.equal(seen.size, 1, 'every service operation shared one pooled client')
   assert.equal(destroyed.size, 0)
 
   state.mode = 'transport'
-  await assert.rejects(uploadS3Object(config, 'key-three', Readable.from([Buffer.from('three')]), 'text/plain'))
+  await assert.rejects(uploadS3Object(config, { key: 'key-three', body: Readable.from([Buffer.from('three')]), mimeType: 'text/plain' }))
   assert.equal(seen.size, 1)
   assert.equal(destroyed.size, 1, 'the client behind a failed upload is retired, not reused')
 
   state.mode = 'ok'
-  await uploadS3Object(config, 'key-four', Readable.from([Buffer.from('four')]), 'text/plain')
+  await uploadS3Object(config, { key: 'key-four', body: Readable.from([Buffer.from('four')]), mimeType: 'text/plain' })
   assert.equal(seen.size, 2, 'the next upload uses a fresh client')
   assert.equal(destroyed.size, 1)
   assert.ok([...seen].every(client => client instanceof S3Client))

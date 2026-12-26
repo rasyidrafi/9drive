@@ -1,14 +1,28 @@
 import { getStoredUser } from '@/lib/auth'
 
-export const S3_MULTIPART_THRESHOLD = 16 * 1024 * 1024
+export const BYTES_PER_MIB = 1_048_576
+export const MILLISECONDS_PER_SECOND = 1_000
+const S3_MULTIPART_THRESHOLD_MIB = 16
+export const S3_MULTIPART_THRESHOLD = S3_MULTIPART_THRESHOLD_MIB * BYTES_PER_MIB
 export const CHECKPOINTS_CHANGED = '9drive:upload-checkpoints-changed'
-const CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000
-const HASH_SLICE_SIZE = 8 * 1024 * 1024
+const SECONDS_PER_DAY = 86_400
+const CHECKPOINT_TTL_MS = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND
+const HASH_SLICE_MIB = 8
+const HASH_SLICE_SIZE = HASH_SLICE_MIB * BYTES_PER_MIB
+const SHA256_DIGEST_BYTES = 32
+const HEX_RADIX = 16
+
+export function isNonEmptyUploadString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
 
 export type UploadCheckpoint = { fingerprint: string; sessionId: string; partSize: number; expiresAt: number }
 
 export function getUploadOwner() {
-  try { return getStoredUser()?.id || null } catch { return null }
+  try {
+    const owner = getStoredUser()?.id
+    return isNonEmptyUploadString(owner) ? owner : null
+  } catch { return null }
 }
 
 function storageKey(owner: string) {
@@ -19,18 +33,26 @@ export function notifyCheckpointChange() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CHECKPOINTS_CHANGED))
 }
 
+function isIntegerAbove(value: unknown, minimum: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > minimum
+}
+
+function isCheckpoint(entry: unknown, now: number): entry is UploadCheckpoint {
+  if (entry === null || typeof entry !== 'object') return false
+  const { fingerprint, sessionId, partSize, expiresAt } = entry as Record<string, unknown>
+  return typeof fingerprint === 'string' && /^[0-9a-f]{64}$/.test(fingerprint) &&
+    isNonEmptyUploadString(sessionId) && isIntegerAbove(partSize, 0) && isIntegerAbove(expiresAt, now)
+}
+
 function validCheckpoints(parsed: unknown): UploadCheckpoint[] {
   const now = Date.now()
-  return Array.isArray(parsed) ? parsed.filter(entry =>
-    typeof entry?.fingerprint === 'string' && /^[0-9a-f]{64}$/.test(entry.fingerprint) &&
-    typeof entry.sessionId === 'string' && entry.sessionId.length > 0 &&
-    Number.isSafeInteger(entry.partSize) && entry.partSize > 0 &&
-    Number.isSafeInteger(entry.expiresAt) && entry.expiresAt > now,
-  ).map(({ fingerprint, sessionId, partSize, expiresAt }) => ({ fingerprint, sessionId, partSize, expiresAt })) : []
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter((entry: unknown) => isCheckpoint(entry, now))
+    .map(({ fingerprint, sessionId, partSize, expiresAt }) => ({ fingerprint, sessionId, partSize, expiresAt }))
 }
 
 export function listUploadCheckpoints(owner: string | null): UploadCheckpoint[] {
-  if (!owner) return []
+  if (!isNonEmptyUploadString(owner)) return []
   try { return validCheckpoints(JSON.parse(localStorage.getItem(storageKey(owner)) ?? '[]')) } catch { return [] }
 }
 
@@ -43,18 +65,15 @@ function editCheckpoints(owner: string, edit: (entries: UploadCheckpoint[]) => U
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, value)
     notifyCheckpointChange()
-  } catch {
-    // Storage may be restricted, unavailable or at quota. In-memory retry still works.
-  }
+  } catch { return }
 }
 
 export function pruneUploadCheckpoints(owner: string | null) {
-  if (!owner) return
+  if (!isNonEmptyUploadString(owner)) return
   const prune = () => editCheckpoints(owner, entries => entries)
-  // Serialize this read/modify/write with saves and removals from other tabs.
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   if (locks?.request) {
-    void locks.request(`9drive:upload-checkpoints:${encodeURIComponent(owner)}`, prune).catch(() => {})
+    void locks.request(`9drive:upload-checkpoints:${encodeURIComponent(owner)}`, prune).catch(() => undefined)
   } else prune()
 }
 
@@ -65,50 +84,77 @@ export function saveUploadCheckpoint(owner: string, entry: Omit<UploadCheckpoint
 }
 
 export function removeUploadCheckpoint(owner: string | null, sessionId: string) {
-  if (owner) editCheckpoints(owner, entries => entries.filter(entry => entry.sessionId !== sessionId))
+  if (isNonEmptyUploadString(owner)) editCheckpoints(owner, entries => entries.filter(entry => entry.sessionId !== sessionId))
 }
 
-export async function fingerprintUpload(
-  owner: string, file: File, mimeType: string, folderId: string | null, targetAccountId: string | null,
-  shouldStop: () => boolean, signal?: AbortSignal,
-) {
+// WHY: Blob reads and WebCrypto cannot be interrupted. Stop waiting without publishing a partial digest.
+function awaitFingerprintOperation<T>(operation: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'))
+    const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('Aborted', 'AbortError')) }
+    signal.addEventListener('abort', abort, { once: true })
+    void operation.then(value => { signal.removeEventListener('abort', abort); resolve(value) }, error => {
+      signal.removeEventListener('abort', abort)
+      reject(error instanceof Error ? error : new Error('Upload fingerprint operation failed', { cause: error }))
+    })
+  })
+}
+
+type FingerprintInput = {
+  owner: string
+  file: File
+  mimeType: string
+  folderId: string | null
+  targetAccountId: string | null
+  shouldStop: () => boolean
+  signal: AbortSignal
+}
+
+type SliceFingerprintOptions = {
+  file: File
+  crypto: SubtleCrypto
+  stopped: () => boolean
+  signal: AbortSignal
+}
+
+async function digestSlice(slice: Blob, { crypto, stopped, signal }: SliceFingerprintOptions) {
+  const bytes = await awaitFingerprintOperation(slice.arrayBuffer(), signal)
+  if (stopped()) return undefined
+  return await awaitFingerprintOperation(crypto.digest('SHA-256', bytes), signal)
+}
+
+async function* digestFileSlices(options: SliceFingerprintOptions) {
+  const { file, stopped } = options
+  for (let offset = 0; offset < file.size && !stopped(); offset += HASH_SLICE_SIZE) {
+    yield digestSlice(file.slice(offset, offset + HASH_SLICE_SIZE), options)
+  }
+}
+
+export async function fingerprintUpload({ owner, file, mimeType, folderId, targetAccountId, shouldStop, signal }: FingerprintInput) {
   try {
-    const crypto = globalThis.crypto?.subtle
-    if (!crypto || signal?.aborted || shouldStop()) return undefined
+    if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.subtle === 'undefined') return undefined
+    const crypto = globalThis.crypto.subtle
+    const stopped = () => signal.aborted || shouldStop()
+    if (stopped()) return undefined
 
-    // WebCrypto and Blob reads cannot themselves be interrupted. Stop waiting
-    // for them on cancellation, and never start another slice or publish a digest.
-    const cancellable = <T>(operation: Promise<T>) => {
-      if (!signal) return operation
-      return new Promise<T>((resolve, reject) => {
-        if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'))
-        const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('Aborted', 'AbortError')) }
-        signal.addEventListener('abort', abort, { once: true })
-        void operation.then(value => { signal.removeEventListener('abort', abort); resolve(value) }, error => {
-          signal.removeEventListener('abort', abort); reject(error)
-        })
-      })
-    }
+    const cancellable = <T>(operation: Promise<T>) => awaitFingerprintOperation(operation, signal)
 
-    // Hash every byte, not samples or just metadata. Fixed slices bound memory even
-    // for multi-GiB browser files; only the final digest is ever written to storage.
-    const digests = new Uint8Array((Math.ceil(file.size / HASH_SLICE_SIZE) + 1) * 32)
+    const digests = new Uint8Array((Math.ceil(file.size / HASH_SLICE_SIZE) + 1) * SHA256_DIGEST_BYTES)
     const metadata = new TextEncoder().encode(JSON.stringify([
       owner, folderId, targetAccountId, file.name, mimeType, file.size,
     ]))
     digests.set(new Uint8Array(await cancellable(crypto.digest('SHA-256', metadata))))
-    for (let offset = 0, index = 1; offset < file.size; offset += HASH_SLICE_SIZE, index++) {
-      if (signal?.aborted || shouldStop()) return undefined
-      const bytes = await cancellable(file.slice(offset, offset + HASH_SLICE_SIZE).arrayBuffer())
-      if (signal?.aborted || shouldStop()) return undefined
-      digests.set(new Uint8Array(await cancellable(crypto.digest('SHA-256', bytes))), index * 32)
+    let digestOffset = SHA256_DIGEST_BYTES
+    for await (const sliceDigest of digestFileSlices({ file, crypto, stopped, signal })) {
+      if (sliceDigest === undefined) return undefined
+      digests.set(new Uint8Array(sliceDigest), digestOffset)
+      digestOffset += SHA256_DIGEST_BYTES
     }
-    if (signal?.aborted || shouldStop()) return undefined
+    if (digestOffset !== digests.length || stopped()) return undefined
     const digest = await cancellable(crypto.digest('SHA-256', digests))
-    if (signal?.aborted || shouldStop()) return undefined
-    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    if (stopped()) return undefined
+    return Array.from(new Uint8Array(digest), byte => byte.toString(HEX_RADIX).padStart(2, '0')).join('')
   } catch {
-    // Insecure contexts and files the browser can no longer read cannot be checkpointed.
     return undefined
   }
 }

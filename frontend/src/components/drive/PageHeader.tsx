@@ -7,9 +7,9 @@ export function PageHeader({ title, description, actions }: PageHeaderProps) {
     <header className="folio-hero">
       <div className="min-w-0 max-w-full">
         <h1 className="folio-title">{title}</h1>
-        {description && <p className="mt-2 text-sm text-dim">{description}</p>}
+        {Boolean(description) ? <p className="mt-2 text-sm text-dim">{description}</p> : description}
       </div>
-      {actions && <div className="folio-actions">{actions}</div>}
+      {Boolean(actions) ? <div className="folio-actions">{actions}</div> : actions}
     </header>
   )
 }

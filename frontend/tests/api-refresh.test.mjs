@@ -19,7 +19,7 @@ const bundle = await build({
   build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
-const { apiFetch, apiBlob, setAuthSession, clearAuthSession, getAccessToken, getRefreshToken, getStoredUser, onSessionChange, setAccessToken } =
+const { apiFetch, apiBlob, setAuthSession, clearAuthSession, getAccessToken, getSessionId, getStoredUser, onSessionChange, setAccessToken } =
   await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
 
 const user = { id: 'user', name: 'Test User', email: 'user@example.test' }
@@ -35,7 +35,7 @@ beforeEach(() => {
       removeItem: (key) => storage.delete(key),
     },
   })
-  setAuthSession('expired', 'refresh', user)
+  setAuthSession({ accessToken: 'expired', sessionId: 'refresh', user })
 })
 
 function deferred() {
@@ -58,7 +58,9 @@ for (const accessToken of ['renewed', 'expired']) {
       const isRetry = calls.some(([calledPath]) => calledPath === path)
       calls.push([path, auth])
       if (path === '/auth/refresh') {
-        assert.deepEqual(JSON.parse(options.body), { refreshToken: 'refresh' })
+        assert.deepEqual(JSON.parse(options.body), { sessionId: 'refresh' })
+        assert.equal(options.credentials, 'include')
+        assert.equal(new Headers(options.headers).get('X-9drive-Browser'), '1')
         return refresh.promise
       }
       if (isRetry) {
@@ -110,7 +112,7 @@ for (const status of [503, 429]) {
     }))
     await failures
     assert.equal(getAccessToken(), 'expired')
-    assert.equal(getRefreshToken(), 'refresh')
+    assert.equal(getSessionId(), 'refresh')
     assert.deepEqual(getStoredUser(), user)
     assert.equal(onChange.mock.callCount(), 0)
 
@@ -132,7 +134,7 @@ test('network and invalid refresh responses leave the session intact', async (t)
   await assert.rejects(apiFetch('/auth/me'), (error) => error === networkFailure)
   await assert.rejects(apiFetch('/auth/me'), { message: 'Invalid session refresh response' })
   assert.equal(getAccessToken(), 'expired')
-  assert.equal(getRefreshToken(), 'refresh')
+  assert.equal(getSessionId(), 'refresh')
   assert.deepEqual(getStoredUser(), user)
 })
 
@@ -143,7 +145,7 @@ test('a rejected refresh clears only its own credentials and is not repeated by 
   t.mock.method(globalThis, 'fetch', (url, options) => {
     const path = pathOf(url)
     if (path === '/auth/refresh') {
-      refreshCalls.push(JSON.parse(options.body).refreshToken)
+      refreshCalls.push(JSON.parse(options.body).sessionId)
       return refresh.promise
     }
     return path === '/late' ? late.promise : unauthorized()
@@ -156,7 +158,7 @@ test('a rejected refresh clears only its own credentials and is not repeated by 
   refresh.resolve(unauthorized('Refresh rejected'))
   await Promise.all([first, second])
   assert.equal(getAccessToken(), null)
-  assert.equal(getRefreshToken(), null)
+  assert.equal(getSessionId(), null)
   assert.equal(getStoredUser(), null)
   late.resolve(unauthorized('Late unauthorized'))
   await last
@@ -168,11 +170,11 @@ test('a refresh rejection for a previous login does not clear the replacement se
   t.mock.method(globalThis, 'fetch', (url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
   const request = assert.rejects(apiFetch('/old'), { status: 401 })
   await nextTurn()
-  setAuthSession('new-access', 'new-refresh', replacementUser)
+  setAuthSession({ accessToken: 'new-access', sessionId: 'new-refresh', user: replacementUser })
   refresh.resolve(unauthorized('Refresh rejected'))
   await request
   assert.equal(getAccessToken(), 'new-access')
-  assert.equal(getRefreshToken(), 'new-refresh')
+  assert.equal(getSessionId(), 'new-refresh')
   assert.deepEqual(getStoredUser(), replacementUser)
 })
 
@@ -187,19 +189,19 @@ test('logout during a refresh does not restore credentials or retry the old requ
   await request
   assert.equal(fetch.mock.callCount(), 2)
   assert.equal(getAccessToken(), null)
-  assert.equal(getRefreshToken(), null)
+  assert.equal(getSessionId(), null)
 })
 
 test('an old request that first gets a 401 after login cannot refresh or replay as the new user', async (t) => {
   const oldResponse = deferred()
   const fetch = t.mock.method(globalThis, 'fetch', () => oldResponse.promise)
   const request = assert.rejects(apiFetch('/old'), /Unauthorized/)
-  setAuthSession('new-access', 'new-refresh', replacementUser)
+  setAuthSession({ accessToken: 'new-access', sessionId: 'new-refresh', user: replacementUser })
   oldResponse.resolve(unauthorized())
   await request
   assert.equal(fetch.mock.callCount(), 1)
   assert.equal(getAccessToken(), 'new-access')
-  assert.equal(getRefreshToken(), 'new-refresh')
+  assert.equal(getSessionId(), 'new-refresh')
 })
 
 test('an old refresh cannot overwrite a new login or interfere with its in-flight refresh', async (t) => {
@@ -209,9 +211,9 @@ test('an old refresh cannot overwrite a new login or interfere with its in-fligh
   t.mock.method(globalThis, 'fetch', (url, options) => {
     const path = pathOf(url)
     if (path === '/auth/refresh') {
-      const { refreshToken } = JSON.parse(options.body)
-      refreshCalls.push(refreshToken)
-      return refreshToken === 'refresh' ? oldRefresh.promise : newRefresh.promise
+      const { sessionId } = JSON.parse(options.body)
+      refreshCalls.push(sessionId)
+      return sessionId === 'refresh' ? oldRefresh.promise : newRefresh.promise
     }
     const auth = new Headers(options.headers).get('Authorization')
     return auth === 'Bearer new-renewed' ? Response.json({ path }) : unauthorized()
@@ -219,7 +221,7 @@ test('an old refresh cannot overwrite a new login or interfere with its in-fligh
 
   const old = assert.rejects(apiFetch('/old'), /Unauthorized/)
   await nextTurn()
-  setAuthSession('new-expired', 'new-refresh', replacementUser)
+  setAuthSession({ accessToken: 'new-expired', sessionId: 'new-refresh', user: replacementUser })
   const current = apiFetch('/current')
   await nextTurn()
   oldRefresh.resolve(Response.json({ accessToken: 'old-renewed' }))
@@ -249,7 +251,7 @@ test('a stale retry 401 does not clear newer credentials or refresh a second tim
   await request
   assert.equal(fetch.mock.callCount(), 3)
   assert.equal(getAccessToken(), 'newer')
-  assert.equal(getRefreshToken(), 'refresh')
+  assert.equal(getSessionId(), 'refresh')
 })
 
 test('a skipAuth 401 neither refreshes nor clears an existing session', async (t) => {
@@ -261,7 +263,7 @@ test('a skipAuth 401 neither refreshes nor clears an existing session', async (t
   await assert.rejects(apiFetch('/public', { skipAuth: true }), /Public request rejected/)
   assert.equal(fetch.mock.callCount(), 1)
   assert.equal(getAccessToken(), 'expired')
-  assert.equal(getRefreshToken(), 'refresh')
+  assert.equal(getSessionId(), 'refresh')
 })
 
 test('apiFetch retains the HTTP status of a missing optional endpoint', async (t) => {

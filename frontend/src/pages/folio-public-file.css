@@ -99,6 +99,18 @@
 
 .folio-public-document { background: var(--surface); }
 
+.folio-public-document-embed {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.folio-public-document-actions {
+  display: flex;
+  justify-content: end;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
 .folio-public-image { overflow: hidden; }
 .folio-public-image .folio-public-image-layer {
   position: absolute; inset: 0; opacity: 0; pointer-events: none;

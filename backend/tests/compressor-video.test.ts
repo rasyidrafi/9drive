@@ -66,7 +66,7 @@ test('balanced output is playable, fast-start, and preserves tags and both AAC t
     // Ordinary libx264 inputs include an encoder-identification SEI.
     await makeVideo(input, { audio: true, sei: true })
     const original = await readFile(input)
-    assert.equal(await compressVideo(input, output, signal()), 'encoded')
+    assert.equal(await compressVideo(input, { output, signal: signal() }), 'encoded')
     assert.deepEqual(await readFile(input), original)
     const bytes = await readFile(output)
     assert.ok(bytes.length > 0 && bytes.length * 100 <= original.length * 95)
@@ -88,13 +88,13 @@ test('encoded output passes independent server-side validation', async t => {
     const input = join(dir, 'input.mp4'), output = join(dir, 'output.mp4')
     // The server currently rejects source SEI, even the x264 technical SEI.
     await makeVideo(input)
-    assert.equal(await compressVideo(input, output, signal()), 'encoded')
+    assert.equal(await compressVideo(input, { output, signal: signal() }), 'encoded')
     const asset = async (path: string) => ({
       size: BigInt((await stat(path)).size), mimeType: 'video/mp4',
       open: async (start: bigint, end: bigint) => createReadStream(path, { start: Number(start), end: Number(end) }),
     })
     const hash = createHash('sha256').update(await readFile(output)).digest('hex')
-    await validate(await asset(input), await asset(output), hash, signal())
+    await validate({ source: await asset(input), output: await asset(output), expectedHash: hash, signal: signal() })
   })
 })
 
@@ -103,7 +103,7 @@ test('variable frame timestamps survive, or the worker conservatively skips', as
   await temporary(async dir => {
     const input = join(dir, 'vfr.mp4'), output = join(dir, 'vfr-output.mp4')
     await makeVideo(input, { vfr: true })
-    const result = await compressVideo(input, output, signal())
+    const result = await compressVideo(input, { output, signal: signal() })
     assert.ok(result === 'encoded' || result === 'unsupported')
     if (result === 'encoded') {
       const times = async (file: string) => (await exec('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_frames',
@@ -141,7 +141,7 @@ test('does not lose opaque metadata, SEI, subtitle tracks, or HDR/10-bit video',
       '-bsf:v', 'filter_units=remove_types=6', hdr])
     for (const [index, input] of [unknown, sei, custom, subtitle, hdr].entries()) {
       const before = await readFile(input), output = join(dir, `skip-${index}.mp4`)
-      assert.equal(await compressVideo(input, output, signal()), 'unsupported')
+      assert.equal(await compressVideo(input, { output, signal: signal() }), 'unsupported')
       assert.deepEqual(await readFile(input), before)
       await assert.rejects(stat(output), { code: 'ENOENT' })
     }
@@ -154,17 +154,17 @@ test('low savings, oversized sparse inputs, symlinks and pre-aborts leave no out
   await temporary(async dir => {
     const small = join(dir, 'small.mp4'), output = join(dir, 'output.mp4')
     await makeVideo(small, { tiny: true })
-    assert.equal(await compressVideo(small, output, signal()), 'insufficient')
+    assert.equal(await compressVideo(small, { output, signal: signal() }), 'insufficient')
     await assert.rejects(stat(output), { code: 'ENOENT' })
     const large = join(dir, 'large.mp4')
     await writeFile(large, '')
     await truncate(large, 4 * 1024 * 1024 * 1024 + 1)
-    assert.equal(await compressVideo(large, output, signal()), 'unsupported')
+    assert.equal(await compressVideo(large, { output, signal: signal() }), 'unsupported')
     const alias = join(dir, 'alias.mp4')
     await symlink(small, alias)
-    assert.equal(await compressVideo(alias, output, signal()), 'unsupported')
+    assert.equal(await compressVideo(alias, { output, signal: signal() }), 'unsupported')
     const controller = new AbortController(); controller.abort()
-    await assert.rejects(compressVideo(small, output, controller.signal), /aborted/)
+    await assert.rejects(compressVideo(small, { output, signal: controller.signal }), /aborted/)
     await noPartials(dir)
   })
 })
@@ -175,7 +175,7 @@ test('resource arguments, cancellation and child reaping; existing outputs are n
     const input = join(dir, 'input.mp4'), output = join(dir, 'existing.mp4')
     await makeVideo(input)
     await writeFile(output, 'do not replace')
-    await assert.rejects(compressVideo(input, output, signal()), { code: 'EEXIST' })
+    await assert.rejects(compressVideo(input, { output, signal: signal() }), { code: 'EEXIST' })
     assert.equal(await readFile(output, 'utf8'), 'do not replace')
     await noPartials(dir)
 
@@ -187,7 +187,7 @@ test('resource arguments, cancellation and child reaping; existing outputs are n
     const oldPath = process.env.PATH
     process.env.PATH = `${bin}:${oldPath ?? ''}`
     const controller = new AbortController()
-    const run = compressVideo(input, join(dir, 'aborted.mp4'), controller.signal)
+    const run = compressVideo(input, { output: join(dir, 'aborted.mp4'), signal: controller.signal })
     try {
       let pid = 0
       for (let i = 0; i < 400; i++) {

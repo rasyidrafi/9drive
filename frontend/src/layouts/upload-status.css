@@ -60,7 +60,7 @@
 .upload-bulk-retry { background: var(--selected); color: var(--accent); }
 .upload-bulk-retry:hover { background: var(--inset); }
 .upload-cancel-all { margin-left: auto; background: transparent; color: var(--danger); }
-.upload-confirm { border-top: 1px solid var(--line); padding: 12px 15px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--inset); }
+.upload-confirm { position: static; width: auto; margin: 0; color: inherit; border-top: 1px solid var(--line); padding: 12px 15px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--inset); }
 .upload-confirm strong { display: block; font-weight: 600; }
 .upload-confirm p { margin-top: 3px; color: var(--dim); font-size: 12px; line-height: 1.5; }
 .upload-confirm-actions { gap: 8px; margin-top: 10px; flex-wrap: wrap; }

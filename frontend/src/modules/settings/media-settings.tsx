@@ -1,690 +1,150 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Film, Image as ImageIcon, Database, AlertTriangle, ArrowRight, Check, Copy, Plus } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowRight, Film, Image as ImageIcon } from 'lucide-react'
+import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { CompactEmptyState } from '@/components/ui/empty-state'
-import { apiFetch, formatBytes } from '@/lib/api'
-import { StorageNotice, errorMessage, type Feedback } from '@/modules/storage/storage-ui'
+import { StorageNotice } from '@/modules/storage/storage-ui'
+import { apiFetch } from '@/lib/api'
+import { SettingsRefresh } from './detail'
+import { filteredHash } from './navigation'
+import { WorkerTokenDialog } from './worker-token-dialog'
+import { hasIssuedWorkerToken } from './worker-registration'
 import {
-  MEDIA_CHANGED_EVENT,
-  buildAutomationPatch,
-  buildRoutingPatch,
-  failedMediaJobCount,
-  formatMediaDate,
-  formatMediaFormats,
-  isAutomationDirty,
-  isRoutingDirty,
-  jobCountEntries,
-  jobStatusLabel,
-  mediaTaskLabels,
-  mediaTasks,
-  mediaWorkerActionLabel,
-  mediaWorkerActions,
-  mediaWorkerStatusLabels,
   notifyMediaChanged,
-  routingChoices,
-  routingDescription,
   validateMediaWorkerDraft,
-  type AutomationDraft,
   type MediaOverview,
   type MediaWorker,
-  type MediaWorkerDraft,
+  type MediaWorkerConfig,
   type MediaWorkerRegistration,
   type MediaWorkerStatus,
-  type RoutingDraft,
-  type RoutingMode,
+  type PolicyPatch,
 } from './media'
-import { Link } from 'react-router-dom'
-import { filteredHash } from './navigation'
-import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from './detail'
+import { useMediaOverview } from './media-settings-overview'
+import { OverviewError, ProcessingLoading, WorkersLoading } from './media-settings-parts'
+import { useRoutingEditor } from './media-settings-routing'
+import { useIssuedWorkerToken, useWorkerLifecycle } from './media-settings-workers-state'
+import { MediaBuiltinSection, MediaExternalWorkersSection, MediaRoutingSection } from './media-settings-workers-parts'
+import { RegisterWorkerDialog, RevokeWorkerDialog } from './media-settings-worker-dialogs'
+import { useRetryFailedJobs } from './media-settings-jobs'
+import { MediaJobsList, MediaJobsRetry } from './media-settings-jobs-parts'
+import { useAutomationEditor, useBackfillAction } from './media-settings-processing'
+import { MediaBackfillSection, MediaStorageCacheSection } from './media-settings-processing-parts'
 import './media-settings.css'
 
-const REFRESH_INTERVAL_MS = 15_000
-
-function blankWorkerDraft(): MediaWorkerDraft {
-  return { name: '', tasks: [], maxConcurrency: '1' }
+async function loadMediaOverview(signal: AbortSignal) {
+  return await apiFetch<MediaOverview>('/system/media/overview', { signal, cache: 'no-store' })
 }
 
-function useMediaOverview() {
-  const [data, setData] = useState<MediaOverview | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const request = useRef<AbortController | null>(null)
-  const sequence = useRef(0)
-
-  const refresh = useCallback(async () => {
-    request.current?.abort()
-    const controller = new AbortController()
-    request.current = controller
-    const attempt = ++sequence.current
-    setLoading(true)
-    try {
-      const overview = await apiFetch<MediaOverview>('/system/media/overview', { signal: controller.signal, cache: 'no-store' })
-      if (controller.signal.aborted || attempt !== sequence.current) return
-      setData(overview)
-      setError('')
-    } catch (reason) {
-      if (controller.signal.aborted || attempt !== sequence.current) return
-      setError(errorMessage(reason, 'Could not load media settings.'))
-    } finally {
-      if (!controller.signal.aborted && attempt === sequence.current) setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void refresh()
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refresh()
-    }, REFRESH_INTERVAL_MS)
-    const onChanged = () => { void refresh() }
-    const onVisibility = () => { if (document.visibilityState === 'visible') void refresh() }
-    window.addEventListener(MEDIA_CHANGED_EVENT, onChanged)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.clearInterval(timer)
-      window.removeEventListener(MEDIA_CHANGED_EVENT, onChanged)
-      document.removeEventListener('visibilitychange', onVisibility)
-      request.current?.abort()
-      sequence.current++
-    }
-  }, [refresh])
-
-  return { data, setData, loading, error, refresh }
+async function saveMediaPolicy(patch: PolicyPatch) {
+  return await apiFetch<void>('/system/media/policy', { method: 'PATCH', body: JSON.stringify(patch) })
 }
 
-function TimeText({ value, fallback }: { value: string | null | undefined; fallback: string }) {
-  if (!value || !Number.isFinite(Date.parse(value))) return <>{fallback}</>
-  return <time dateTime={value}>{formatMediaDate(value)}</time>
+async function startMediaBackfill() {
+  return await apiFetch<void>('/system/media/backfill', { method: 'POST', body: JSON.stringify({}) })
 }
 
-function OverviewError({ error, data, loading, onRetry }: {
-  error: string
-  data: MediaOverview | null
-  loading: boolean
-  onRetry: () => void
-}) {
-  if (!error) return null
-  return <div className="storage-row">
-    <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
-    <Button type="button" variant="outline" size="sm" disabled={loading} onClick={onRetry}>{loading ? 'Retrying…' : 'Retry'}</Button>
-  </div>
+async function retryFailedMediaJobs() {
+  return await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })
 }
 
-function WorkersLoading() {
-  return <LoadingRegion label="Loading media workers…" className="storage-stack">
-    <div className="settings-media-facts">
-      {Array.from({ length: 4 }, (_, index) => <Lines key={index} />)}
-    </div>
-    <div className="storage-stack">
-      <Bone w={172} h={21} />
-      <Lines width="78%" />
-      <Bone w={132} h={36} />
-    </div>
-  </LoadingRegion>
+async function registerMediaWorker(config: MediaWorkerConfig) {
+  const registration = await apiFetch<MediaWorkerRegistration>('/system/media/workers', { method: 'POST', cache: 'no-store', body: JSON.stringify(config) })
+  if (!hasIssuedWorkerToken(registration)) throw new Error('Registration returned no one-time token')
+  return registration
 }
 
-function ProcessingLoading() {
-  return <LoadingRegion label="Loading media processing…" className="storage-stack">
-    <Bone w={190} h={21} />
-    <div className="storage-stack">
-      <Lines width="68%" />
-      <Lines width="54%" />
-    </div>
-    <div className="settings-media-facts">
-      {Array.from({ length: 2 }, (_, index) => <Lines key={index} />)}
-    </div>
-    <Bone w={154} h={36} />
-  </LoadingRegion>
+async function updateMediaWorker(worker: MediaWorker, status: MediaWorkerStatus) {
+  return await apiFetch<void>(`/system/media/workers/${encodeURIComponent(worker.id)}`, { method: 'PATCH', body: JSON.stringify({ status }) })
 }
 
-/** Built-in worker health, external registration per task, and thumbnail routing. */
 export function MediaWorkers() {
-  const { data, setData, loading, error, refresh } = useMediaOverview()
-  const [routingDraft, setRoutingDraft] = useState<RoutingDraft | null>(null)
-  const [routingFeedback, setRoutingFeedback] = useState<Feedback | null>(null)
-  const [savingRouting, setSavingRouting] = useState(false)
+  const overview = useMediaOverview(loadMediaOverview)
+  const route = useRoutingEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
+  const lifecycle = useWorkerLifecycle({ setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, updateWorker: updateMediaWorker })
+  const token = useIssuedWorkerToken()
   const [registerOpen, setRegisterOpen] = useState(false)
-  const [registerDraft, setRegisterDraft] = useState<MediaWorkerDraft>(blankWorkerDraft)
-  const [registerError, setRegisterError] = useState('')
-  const [registerFailed, setRegisterFailed] = useState(false)
-  const [registering, setRegistering] = useState(false)
-  const [issued, setIssued] = useState<MediaWorkerRegistration | null>(null)
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
-  const [workerFeedback, setWorkerFeedback] = useState<Feedback | null>(null)
-  const [changingWorker, setChangingWorker] = useState<string | null>(null)
-  const [revokeTarget, setRevokeTarget] = useState<MediaWorker | null>(null)
-  const [revokeError, setRevokeError] = useState('')
+  const readBlocked = overview.loading || overview.error !== ''
+  const actionsDisabled = readBlocked || lifecycle.changingWorker !== null
 
-  const savedRouting: RoutingDraft | null = data
-    ? { imageRouting: data.policy.imageRouting, videoRouting: data.policy.videoRouting }
-    : null
-  const routing = routingDraft ?? savedRouting
-
-  useEffect(() => {
-    if (!data) return
-    const saved = { imageRouting: data.policy.imageRouting, videoRouting: data.policy.videoRouting }
-    setRoutingDraft((previous) => previous === null || !isRoutingDirty(previous, saved) ? saved : previous)
-  }, [data?.policy.imageRouting, data?.policy.videoRouting])
-
-  const routingDirty = Boolean(data && routing && isRoutingDirty(routing, data.policy))
-  const readBlocked = loading || Boolean(error)
-  const workerActionsDisabled = readBlocked || Boolean(changingWorker)
-
-  async function saveRouting(event: FormEvent) {
-    event.preventDefault()
-    if (!data || !routing || savingRouting || readBlocked) return
-    const patch = buildRoutingPatch(routing, data.policy)
-    if (!Object.keys(patch).length) return
-    setSavingRouting(true)
-    setRoutingFeedback(null)
-    try {
-      await apiFetch<void>('/system/media/policy', { method: 'PATCH', body: JSON.stringify(patch) })
-      setData((previous) => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
-      setRoutingDraft(routing)
-      setRoutingFeedback({ text: 'Thumbnail routing saved.' })
-      notifyMediaChanged()
-    } catch {
-      setRoutingFeedback({ text: 'Could not save routing. Refresh to check the current policy.', error: true })
-      void refresh()
-    } finally {
-      setSavingRouting(false)
-    }
-  }
-
-  function resetRouting() {
-    if (!savedRouting) return
-    setRoutingDraft(savedRouting)
-    setRoutingFeedback(null)
-  }
-
-  function changeRouting(field: keyof RoutingDraft, value: RoutingMode) {
-    if (!routing) return
-    setRoutingFeedback(null)
-    setRoutingDraft({ ...routing, [field]: value })
-  }
-
-  function openRegister() {
-    setRegisterDraft(blankWorkerDraft())
-    setRegisterError('')
-    setRegisterFailed(false)
-    setRegisterOpen(true)
-  }
-
-  function closeRegister() {
-    if (registering) return
+  function handleRegistered(registration: MediaWorkerRegistration) {
     setRegisterOpen(false)
-    setRegisterError('')
-    setRegisterFailed(false)
+    token.show(registration)
+    lifecycle.setFeedback({ text: 'Worker registered and active.' })
+    notifyMediaChanged()
   }
-
-  function toggleTask(task: MediaWorkerDraft['tasks'][number], checked: boolean) {
-    setRegisterError('')
-    setRegisterDraft((previous) => ({
-      ...previous,
-      tasks: checked
-        ? mediaTasks.filter((candidate) => candidate === task || previous.tasks.includes(candidate))
-        : previous.tasks.filter((candidate) => candidate !== task),
-    }))
-  }
-
-  async function registerWorker(event: FormEvent) {
-    event.preventDefault()
-    if (registering || registerFailed) return
-    const config = validateMediaWorkerDraft(registerDraft)
-    if (typeof config === 'string') {
-      setRegisterError(config)
-      return
-    }
-    setRegistering(true)
-    setRegisterError('')
-    try {
-      const registration = await apiFetch<MediaWorkerRegistration>('/system/media/workers', {
-        method: 'POST',
-        cache: 'no-store',
-        body: JSON.stringify(config),
-      })
-      if (!registration?.token) throw new Error('Registration returned no token')
-      setRegisterOpen(false)
-      setRegisterDraft(blankWorkerDraft())
-      setRegisterError('')
-      setRegisterFailed(false)
-      setIssued(registration)
-      setCopyState('idle')
-      setWorkerFeedback({ text: 'Worker registered and active.' })
-      notifyMediaChanged()
-    } catch {
-      setRegisterFailed(true)
-      setRegisterError('Could not confirm registration. Check the workers list before trying again. If a worker was created, revoke it before registering a replacement.')
-      notifyMediaChanged()
-    } finally {
-      setRegistering(false)
-    }
-  }
-
-  function closeIssued() {
-    setIssued(null)
-    setCopyState('idle')
-  }
-
-  async function copyToken() {
-    if (!issued) return
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
-      await navigator.clipboard.writeText(issued.token)
-      setCopyState('copied')
-    } catch {
-      setCopyState('error')
-    }
-  }
-
-  async function changeWorkerStatus(worker: MediaWorker, status: MediaWorkerStatus) {
-    if (changingWorker || readBlocked) return
-    setChangingWorker(worker.id)
-    setWorkerFeedback(null)
-    setRevokeError('')
-    try {
-      await apiFetch<void>(`/system/media/workers/${encodeURIComponent(worker.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      })
-      setData((previous) => previous ? {
-        ...previous,
-        workers: previous.workers.map((candidate) => candidate.id === worker.id ? { ...candidate, status } : candidate),
-      } : previous)
-      const message = status === 'paused' ? `${worker.name} paused.` : status === 'active' ? `${worker.name} resumed.` : `${worker.name} revoked.`
-      setWorkerFeedback({ text: message })
-      if (status === 'revoked') setRevokeTarget(null)
-      notifyMediaChanged()
-    } catch {
-      const message = 'Could not change worker status. Refresh to check its current state.'
-      if (status === 'revoked') setRevokeError(message)
-      else setWorkerFeedback({ text: message, error: true })
-      void refresh()
-    } finally {
-      setChangingWorker(null)
-    }
-  }
-
 
   return <div id="media-workers" className="storage-stack settings-media">
-    <SettingsRefresh scope="workers-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
-
-    {loading && !data && <WorkersLoading />}
-    <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
-
-    {data && <div className="storage-stack" aria-busy={loading}>
-      <div className="settings-media-section" aria-labelledby="media-builtin-title">
-        <div className="storage-row">
-          <div className="settings-media-heading">
-            <h4 id="media-builtin-title" className="font-semibold">Built-in worker</h4>
-            <p className="storage-meta">Runs image and video thumbnail jobs on this server.</p>
-          </div>
-          <span className="settings-media-status" data-online={data.builtin.online}>
-            <span className="settings-media-dot" data-online={data.builtin.online} aria-hidden="true" />
-            {data.builtin.online ? 'Online' : 'Offline'}
-          </span>
-        </div>
-        <details className="mt-3"><summary className="cursor-pointer text-[13px] font-medium text-accent">Health &amp; capabilities</summary>
-        <dl className="settings-media-facts mt-3" aria-label="Built-in worker health">
-          <div><dt>Last seen</dt><dd><TimeText value={data.builtin.lastSeenAt} fallback="Never" /></dd></div>
-          <div><dt>Capacity</dt><dd>{data.builtin.capacity} {data.builtin.capacity === 1 ? 'job' : 'jobs'}</dd></div>
-          <div><dt>Formats</dt><dd>{formatMediaFormats(data.builtin.formats)}</dd></div>
-          <div><dt>Tasks</dt><dd>{mediaTasks.map((task) => mediaTaskLabels[task]).join(', ')}</dd></div>
-        </dl></details>
-      </div>
-
-      <details className="settings-media-section">
-        <summary id="media-routing-title" className="font-semibold cursor-pointer">Thumbnail routing{routingDirty ? ' · Unsaved changes' : ''}</summary>
-        <form className="storage-stack mt-3" onSubmit={saveRouting} aria-labelledby="media-routing-title">
-        {routing && <div className="storage-columns">
-          <label className="storage-field" htmlFor="media-image-routing">Image thumbnail routing
-            <select id="media-image-routing" value={routing.imageRouting} disabled={savingRouting || readBlocked}
-              aria-describedby="media-image-routing-help" onChange={(event) => changeRouting('imageRouting', event.target.value as RoutingMode)}>
-              {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-            </select>
-            <span className="storage-meta" id="media-image-routing-help">{routingDescription(routing.imageRouting)}</span>
-            {!data.policy.imageEnabled && <span className="storage-meta">Automatic image thumbnails are off in Processing.</span>}
-          </label>
-          <label className="storage-field" htmlFor="media-video-routing">Video thumbnail routing
-            <select id="media-video-routing" value={routing.videoRouting} disabled={savingRouting || readBlocked}
-              aria-describedby="media-video-routing-help" onChange={(event) => changeRouting('videoRouting', event.target.value as RoutingMode)}>
-              {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-            </select>
-            <span className="storage-meta" id="media-video-routing-help">{routingDescription(routing.videoRouting)}</span>
-            {!data.policy.videoEnabled && <span className="storage-meta">Automatic video thumbnails are off in Processing.</span>}
-          </label>
-        </div>}
-        <StorageNotice feedback={routingFeedback} />
-        {routingDirty && <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={savingRouting || readBlocked} onClick={resetRouting}>Reset changes</Button>
-          <Button type="submit" disabled={savingRouting || readBlocked}>{savingRouting ? 'Saving…' : 'Save routing'}</Button>
-        </div>}
-        </form>
-      </details>
-
-      <div className="settings-media-section" aria-labelledby="media-external-title">
-        <div className="storage-row">
-          <div className="settings-media-heading">
-            <h4 id="media-external-title" className="font-semibold">External workers</h4>
-            <p className="storage-meta">Only approved thumbnail tasks are shared.</p>
-          </div>
-          <Button type="button" size="sm" disabled={workerActionsDisabled} onClick={openRegister}>
-            <Plus size={16} aria-hidden="true" />Register worker
-          </Button>
-        </div>
-        <StorageNotice feedback={workerFeedback} />
-        {data.workers.length === 0
-          ? <CompactEmptyState illustration="workers" title="No external workers" description="Register a trusted worker to generate previews elsewhere." />
-          : <ul className="settings-media-list" aria-label="External media workers">
-            {data.workers.map((worker) => <li key={worker.id}>
-              <div className="storage-row">
-                <div className="settings-media-worker-main">
-                  <div className="settings-media-worker-name">
-                    <p className="font-semibold">{worker.name}</p>
-                    <span className="settings-media-badge" data-status={worker.status}>{mediaWorkerStatusLabels[worker.status]}</span>
-                    <span className="settings-media-status" data-online={worker.online}>
-                      <span className="settings-media-dot" data-online={worker.online} aria-hidden="true" />{worker.online ? 'Online' : 'Offline'}
-                    </span>
-                  </div>
-                  <p className="storage-meta">
-                    {worker.grants.length ? worker.grants.map((grant) => mediaTaskLabels[grant.task]).join(' · ') : 'No task grants'}
-                    {' · '}Capacity {worker.capacity} {worker.capacity === 1 ? 'job' : 'jobs'}
-                  </p>
-                  <p className="storage-meta">
-                    Last seen <TimeText value={worker.lastSeenAt} fallback="Never" /> · Formats {formatMediaFormats(worker.formats)}
-                  </p>
-                </div>
-                <div className="storage-actions">
-                  {mediaWorkerActions(worker.status).map((action) => <Button key={action} type="button" size="sm"
-                    variant={action === 'revoked' ? 'danger' : 'outline'}
-                    aria-label={`${mediaWorkerActionLabel(action)} ${worker.name}`}
-                    disabled={workerActionsDisabled}
-                    onClick={() => {
-                      if (action === 'revoked') {
-                        setWorkerFeedback(null)
-                        setRevokeError('')
-                        setRevokeTarget(worker)
-                      } else {
-                        void changeWorkerStatus(worker, action)
-                      }
-                    }}>{changingWorker === worker.id ? 'Updating…' : mediaWorkerActionLabel(action)}</Button>)}
-                </div>
-              </div>
-            </li>)}
-          </ul>}
-        {data.workers.length > 0 && <p className="storage-meta">Pausing or revoking a worker releases its unfinished jobs to other eligible workers.</p>}
-      </div>
-
+    <SettingsRefresh scope="workers-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
+    {overview.loading && overview.data === null && <WorkersLoading />}
+    <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
+    {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
+      <MediaBuiltinSection builtin={overview.data.builtin} />
+      <MediaRoutingSection editor={route} policy={overview.data.policy} title="Thumbnail routing" />
+      <MediaExternalWorkersSection workers={overview.data.workers} disabled={actionsDisabled} changingWorker={lifecycle.changingWorker} feedback={lifecycle.feedback}
+        onRegister={() => setRegisterOpen(true)} onStatus={(worker, status) => void lifecycle.changeStatus(worker, status)} onRevoke={lifecycle.requestRevoke} />
     </div>}
-
     <p><Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link></p>
-
-    <Dialog open={registerOpen} title="Register external worker"
-      description="External workers run thumbnail jobs outside this server and need explicit approval for source access."
-      className="storage-dialog" onClose={closeRegister}>
-      <form className="storage-stack" autoComplete="off" onSubmit={registerWorker}>
-        <fieldset className="storage-stack" disabled={registering || registerFailed}>
-          <label className="storage-field">Worker name<Input required maxLength={80} value={registerDraft.name}
-            onChange={(event) => { setRegisterError(''); setRegisterDraft((previous) => ({ ...previous, name: event.target.value })) }} /></label>
-          <fieldset className="settings-media-task-choices">
-            <legend className="font-semibold">Approved tasks</legend>
-            {mediaTasks.map((task) => <label key={task} className="storage-check items-start">
-              <input type="checkbox" checked={registerDraft.tasks.includes(task)} onChange={(event) => toggleTask(task, event.target.checked)} />
-              <span>
-                <strong className="block font-semibold">{mediaTaskLabels[task]}</strong>
-                <span className="storage-meta block">{task === 'image.thumbnail'
-                  ? 'Read image content to generate thumbnails.'
-                  : 'Read video content to extract representative thumbnail frames.'}</span>
-              </span>
-            </label>)}
-          </fieldset>
-          <label className="storage-field">Maximum concurrent jobs<Input required type="number" min={1} max={8} step={1}
-            value={registerDraft.maxConcurrency} onChange={(event) => { setRegisterError(''); setRegisterDraft((previous) => ({ ...previous, maxConcurrency: event.target.value })) }} /></label>
-          <div className="settings-media-warning" role="note">
-            <AlertTriangle size={17} aria-hidden="true" />
-            <p>External workers receive lease-scoped access to the original image or video content for the tasks you approve. They never receive your storage credentials. Only register software you trust.</p>
-          </div>
-        </fieldset>
-        <StorageNotice feedback={registerError ? { text: registerError, error: true } : null} />
-        <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={registering} onClick={closeRegister}>{registerFailed ? 'Close' : 'Cancel'}</Button>
-          {!registerFailed && <Button type="submit" disabled={registering}>{registering ? 'Registering…' : 'Approve and register'}</Button>}
-        </div>
-      </form>
-    </Dialog>
-
-    <Dialog open={Boolean(revokeTarget)} title="Revoke worker?"
-      description="This permanently disables the worker’s credentials. To reconnect it, register a new worker."
-      className="storage-dialog" onClose={() => { if (!changingWorker) { setRevokeError(''); setRevokeTarget(null) } }}>
-      {revokeTarget && <div className="storage-stack">
-        <p className="storage-inset font-semibold">{revokeTarget.name}</p>
-        <p className="storage-meta">Any job leased by this worker is released to another eligible worker. No new jobs are granted to it.</p>
-        {revokeError && <StorageNotice feedback={{ text: revokeError, error: true }} />}
-        <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={Boolean(changingWorker)} onClick={() => { setRevokeError(''); setRevokeTarget(null) }}>Cancel</Button>
-          <Button type="button" variant="danger" disabled={Boolean(changingWorker) || readBlocked}
-            onClick={() => void changeWorkerStatus(revokeTarget, 'revoked')}>{changingWorker === revokeTarget.id ? 'Revoking…' : 'Revoke worker'}</Button>
-        </div>
-      </div>}
-    </Dialog>
-
-    <Dialog open={Boolean(issued)} title="Worker registered"
-      description="Copy this one-time token now. It is not stored and cannot be shown again."
-      className="storage-dialog" onClose={closeIssued}>
-      {issued && <div className="storage-stack">
-        <div className="storage-inset">
-          <p className="font-semibold">{issued.worker.name}</p>
-          <p className="storage-meta">Active · Worker ID <code className="settings-media-code">{issued.worker.id}</code></p>
-        </div>
-        <label className="storage-field" htmlFor="media-worker-token">Worker token
-          <Input id="media-worker-token" readOnly value={issued.token} autoComplete="off" spellCheck={false}
-            onFocus={(event) => event.target.select()} />
-        </label>
-        <p className="storage-meta">Give this token to the worker over a secure channel. Revoke the worker in this list to invalidate it.</p>
-        {copyState === 'error' && <StorageNotice feedback={{ text: 'Could not copy automatically. Select the token and copy it manually.', error: true }} />}
-        <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" onClick={() => void copyToken()}>
-            {copyState === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-            {copyState === 'copied' ? 'Copied' : 'Copy token'}
-          </Button>
-          <Button type="button" onClick={closeIssued}>Done</Button>
-        </div>
-      </div>}
-    </Dialog>
+    {registerOpen && <RegisterWorkerDialog validateDraft={validateMediaWorkerDraft} onSubmit={registerMediaWorker}
+      onRegistered={handleRegistered} onFailed={notifyMediaChanged} onClose={() => setRegisterOpen(false)} submitLabel="Approve and register" />}
+    <RevokeWorkerDialog target={lifecycle.revokeTarget} changingWorker={lifecycle.changingWorker} readBlocked={readBlocked}
+      error={lifecycle.revokeError} onChange={(worker, status) => void lifecycle.changeStatus(worker, status)} onCancel={lifecycle.closeRevoke} />
+    <WorkerTokenDialog tokenInputId="media-worker-token" copyState={token.copyState} onCopy={() => void token.copyToken()} onClose={token.close}
+      worker={token.issued && { name: token.issued.worker.name, token: token.issued.token, detail: <>Active · Worker ID <code className="settings-media-code">{token.issued.worker.id}</code></> }} />
   </div>
 }
 
-/** Recent thumbnail jobs, counts and failed-job retry (admin Jobs). */
 export function MediaJobs() {
-  const { data, loading, error, refresh } = useMediaOverview()
-  const [busy, setBusy] = useState(false)
-  const [retryFeedback, setRetryFeedback] = useState<Feedback | null>(null)
-  const failedCount = data ? failedMediaJobCount(data) : 0
-  const readBlocked = loading || Boolean(error)
-  const countEntries = data ? jobCountEntries(data.counts) : []
-
-  async function retryFailed() {
-    if (!data || busy || readBlocked || failedCount === 0) return
-    setBusy(true)
-    setRetryFeedback(null)
-    try {
-      await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })
-      setRetryFeedback({ text: 'Failed media jobs queued for retry.' })
-      notifyMediaChanged()
-    } catch {
-      setRetryFeedback({ text: 'Could not retry failed jobs. Refresh to check the current job counts.', error: true })
-      void refresh()
-    } finally {
-      setBusy(false)
-    }
-  }
-
+  const overview = useMediaOverview(loadMediaOverview)
+  const retry = useRetryFailedJobs({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, retry: retryFailedMediaJobs })
   return <section className="storage-stack settings-media" aria-label="Media jobs">
-    <SettingsRefresh scope="jobs-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
+    <SettingsRefresh scope="jobs-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
     <h4 className="font-semibold">Recent jobs</h4>
-    {loading && !data && <WorkersLoading />}
-    <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
-    {data && <div className="storage-stack" aria-busy={loading}>
-      <div className="settings-media-section">
-        {countEntries.length > 0 && <SettingsJobCounts><dl className="settings-media-counts" aria-label="Media job counts">
-          {countEntries.map((entry) => <div key={entry.status}>
-            <dt className="storage-meta">{entry.label}</dt>
-            <dd className="font-semibold tabular-nums">{entry.count.toLocaleString()}</dd>
-          </div>)}
-        </dl></SettingsJobCounts>}
-        {data.jobs.length === 0
-          ? <CompactEmptyState illustration="jobs" title="No thumbnail jobs yet" description="Thumbnail jobs will appear here as previews are generated." />
-          : <ul aria-label="Recent media jobs">
-            {data.jobs.map((job) => <SettingsJobRow key={job.id} fileId={job.fileId} file={job.fileName || 'Untitled file'} task={mediaTaskLabels[job.task]} status={jobStatusLabel(job.status)} tone={job.status}>
-              <dl className="settings-media-job-meta">
-                <div><dt>Attempt</dt><dd>{job.attempt}</dd></div>
-                <div><dt>Worker</dt><dd>{job.workerId ? <code className="settings-media-code">{job.workerId}</code> : '—'}</dd></div>
-                <div><dt>Error</dt><dd>{job.errorCode ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
-                <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
-              </dl>
-            </SettingsJobRow>)}
-          </ul>}
-      </div>
-      {failedCount > 0 && <div className="storage-row" aria-labelledby="media-retry-title">
-        <div className="settings-media-heading">
-          <h4 id="media-retry-title" className="font-semibold">Retry failed jobs</h4>
-          <p className="storage-meta">{failedCount > 0
-            ? `${failedCount} failed ${failedCount === 1 ? 'job is' : 'jobs are'} ready to retry with the current routing policy.`
-            : 'No failed media jobs need retry.'}</p>
-        </div>
-        <Button type="button" variant="outline" disabled={failedCount === 0 || busy || readBlocked} onClick={() => void retryFailed()}>
-          {busy ? 'Retrying…' : 'Retry failed jobs'}
-        </Button>
-      </div>}
-      <StorageNotice feedback={retryFeedback} />
+    {overview.loading && overview.data === null && <WorkersLoading />}
+    <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
+    {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
+      <div className="settings-media-section"><MediaJobsList data={overview.data} /></div>
+      <MediaJobsRetry title="Retry failed jobs" failedCount={retry.failedCount} busy={retry.busy} disabled={retry.readBlocked} onRetry={() => void retry.retryFailed()} />
+      <StorageNotice feedback={retry.feedback} />
     </div>}
     <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>
   </section>
 }
 
-/** Automatic thumbnail generation, derivative storage and resumable backfill. */
 export function MediaProcessing() {
-  const { data, setData, loading, error, refresh } = useMediaOverview()
-  const [automationDraft, setAutomationDraft] = useState<AutomationDraft | null>(null)
-  const [automationFeedback, setAutomationFeedback] = useState<Feedback | null>(null)
-  const [savingAutomation, setSavingAutomation] = useState(false)
-  const [busy, setBusy] = useState<'backfill' | null>(null)
-  const [backfillFeedback, setBackfillFeedback] = useState<Feedback | null>(null)
-
-  const automation = automationDraft ?? (data
-    ? { imageEnabled: data.policy.imageEnabled, videoEnabled: data.policy.videoEnabled }
-    : null)
-
-  useEffect(() => {
-    if (!data) return
-    const saved = { imageEnabled: data.policy.imageEnabled, videoEnabled: data.policy.videoEnabled }
-    setAutomationDraft((previous) => previous === null || !isAutomationDirty(previous, saved) ? saved : previous)
-  }, [data?.policy.imageEnabled, data?.policy.videoEnabled])
-
-  const automationDirty = Boolean(data && automation && isAutomationDirty(automation, data.policy))
-  const readBlocked = loading || Boolean(error)
-  const actionsDisabled = readBlocked || Boolean(busy) || savingAutomation
-
-  async function saveAutomation(event: FormEvent) {
-    event.preventDefault()
-    if (!data || !automation || savingAutomation || readBlocked) return
-    const patch = buildAutomationPatch(automation, data.policy)
-    if (!Object.keys(patch).length) return
-    setSavingAutomation(true)
-    setAutomationFeedback(null)
-    try {
-      await apiFetch<void>('/system/media/policy', { method: 'PATCH', body: JSON.stringify(patch) })
-      setData((previous) => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
-      setAutomationDraft({ ...automation, ...patch })
-      setAutomationFeedback({ text: 'Automatic generation saved.' })
-      notifyMediaChanged()
-    } catch {
-      setAutomationFeedback({ text: 'Could not save automatic generation. Refresh to check the current policy.', error: true })
-      void refresh()
-    } finally {
-      setSavingAutomation(false)
-    }
-  }
-
-  function resetAutomation() {
-    if (!data) return
-    setAutomationDraft({ imageEnabled: data.policy.imageEnabled, videoEnabled: data.policy.videoEnabled })
-    setAutomationFeedback(null)
-  }
-
-  async function startBackfill() {
-    if (!data || busy || savingAutomation || readBlocked || data.policy.backfillActive) return
-    setBusy('backfill')
-    setBackfillFeedback(null)
-    try {
-      await apiFetch<void>('/system/media/backfill', { method: 'POST', body: JSON.stringify({}) })
-      setBackfillFeedback({ text: 'Backfill started. Missing thumbnails are queued in bounded, resumable batches.' })
-      notifyMediaChanged()
-    } catch {
-      setBackfillFeedback({ text: 'Could not start backfill. Refresh to check its current state.', error: true })
-      void refresh()
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const turningOff = Boolean(data && automation && (
-    (data.policy.imageEnabled && !automation.imageEnabled) ||
-    (data.policy.videoEnabled && !automation.videoEnabled)
-  ))
-
+  const overview = useMediaOverview(loadMediaOverview)
+  const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
+  const backfill = useBackfillAction({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', savingAutomation: automation.saving, refresh: overview.refresh, start: startMediaBackfill })
   return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
-    <SettingsRefresh scope="processing-thumbnails" busy={loading} disabled={loading} onClick={() => void refresh()} />
+    <SettingsRefresh scope="processing-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
     <h4 id="media-automation-title" className="font-semibold">New uploads &amp; imports</h4>
-
-    {loading && !data && <ProcessingLoading />}
-    <OverviewError error={error} data={data} loading={loading} onRetry={() => void refresh()} />
-
-    {data && <div className="storage-stack" aria-busy={loading}>
-      <form className="settings-media-section storage-stack" onSubmit={saveAutomation} aria-labelledby="media-automation-title">
-        {automation && <fieldset className="policy-rows" disabled={savingAutomation || readBlocked}>
+    {overview.loading && overview.data === null && <ProcessingLoading />}
+    <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
+    {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
+      <form className="settings-media-section storage-stack" onSubmit={event => void automation.save(event)} aria-labelledby="media-automation-title">
+        {automation.automation && <fieldset className="policy-rows" disabled={automation.disabled}>
           <label className="policy-row">
             <ImageIcon size={18} aria-hidden="true" />
             <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
-            <input type="checkbox" role="switch" className="policy-switch" checked={automation.imageEnabled}
-              onChange={(event) => { setAutomationFeedback(null); setAutomationDraft({ ...automation, imageEnabled: event.target.checked }) }} />
+            <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.imageEnabled}
+              onChange={(event) => automation.change('imageEnabled', event.target.checked)} />
           </label>
           <label className="policy-row">
             <Film size={18} aria-hidden="true" />
             <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
-            <input type="checkbox" role="switch" className="policy-switch" checked={automation.videoEnabled}
-              onChange={(event) => { setAutomationFeedback(null); setAutomationDraft({ ...automation, videoEnabled: event.target.checked }) }} />
+            <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.videoEnabled}
+              onChange={(event) => automation.change('videoEnabled', event.target.checked)} />
           </label>
         </fieldset>}
         <p className="storage-meta">384 px WebP previews · Originals stay unchanged.</p>
-        {turningOff && <p className="storage-meta">Turning off automatic generation stops queuing new jobs for that type. Queued jobs may finish, and existing thumbnails stay available.</p>}
-        <StorageNotice feedback={automationFeedback} />
-        {automationDirty && <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={savingAutomation || readBlocked} onClick={resetAutomation}>Reset changes</Button>
-          <Button type="submit" disabled={savingAutomation || readBlocked}>{savingAutomation ? 'Saving…' : 'Save automatic generation'}</Button>
+        {automation.turningOff && <p className="storage-meta">Turning off automatic generation stops queuing new jobs for that type. Queued jobs may finish, and existing thumbnails stay available.</p>}
+        <StorageNotice feedback={automation.feedback} />
+        {automation.automationDirty && <div className="storage-actions storage-actions--end">
+          <Button type="button" variant="outline" disabled={automation.disabled} onClick={automation.reset}>Reset changes</Button>
+          <Button type="submit" disabled={automation.disabled}>{automation.saving ? 'Saving…' : 'Save automatic generation'}</Button>
         </div>}
       </form>
-
-      <div className="settings-media-section storage-row" aria-labelledby="media-backfill-title">
-        <div className="settings-media-heading">
-          <h4 id="media-backfill-title" className="font-semibold">Existing library</h4>
-          <p className="storage-meta">Generate missing previews for images and videos.</p>
-        </div>
-        <Button type="button" size="sm" disabled={data.policy.backfillActive || actionsDisabled} onClick={() => void startBackfill()}>
-          {busy === 'backfill' ? 'Starting…' : data.policy.backfillActive ? 'Generating…' : 'Generate missing'}
-        </Button>
-      </div>
-      <StorageNotice feedback={backfillFeedback} />
-      <div aria-labelledby="media-storage-title">
-        <h4 id="media-storage-title" className="font-semibold">Storage</h4>
-        <div className="policy-row">
-          <Database size={18} aria-hidden="true" />
-          <span>Thumbnail cache<span className="storage-meta block">Stored on this server</span></span>
-          <span>{formatBytes(data.outputBytes)}</span>
-        </div>
-      </div>
+      <MediaBackfillSection policy={overview.data.policy} busy={backfill.busy} disabled={backfill.actionsDisabled} onStart={() => void backfill.startBackfill()} />
+      <StorageNotice feedback={backfill.feedback} />
+      <MediaStorageCacheSection outputBytes={overview.data.outputBytes} />
     </div>}
     <div className="flex gap-5 flex-wrap">
       <Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link>

@@ -1,9 +1,9 @@
 import type { TaxonomyDocument } from './types.js'
 
-// Default seed v1: 12 roots (the last one terminal), max depth 2.
-// `requiresChild` roots are the ones whose bare L1 label is not actionable alone:
-// animal / food / document / vehicle. Catalogue may list > maxChildrenPerRoot
-// children; only emitted children per image are capped.
+/* WHY: Default seed v1 has 12 roots (the last one terminal) and max depth 2.
+ * `requiresChild` roots are the ones whose bare L1 label is not actionable alone:
+ * animal / food / document / vehicle. Catalogue may list > maxChildrenPerRoot
+ * children; only emitted children per image are capped. */
 export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
   version: 1,
   maxRoots: 12,
@@ -11,7 +11,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
   maxNodesPerImage: 64,
   roots: [
     {
-      id: 'person', label: 'person', requiresChild: false,
+      id: 'person',
+      label: 'person',
+      requiresChild: false,
       children: [
         { id: 'single_person', label: 'single person' },
         { id: 'group_of_people', label: 'group of people' },
@@ -21,7 +23,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'animal', label: 'animal', requiresChild: true,
+      id: 'animal',
+      label: 'animal',
+      requiresChild: true,
       children: [
         { id: 'dog', label: 'dog' },
         { id: 'cat', label: 'cat' },
@@ -34,7 +38,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'plant', label: 'plant', requiresChild: false,
+      id: 'plant',
+      label: 'plant',
+      requiresChild: false,
       children: [
         { id: 'tree', label: 'tree' },
         { id: 'flower', label: 'flower' },
@@ -45,7 +51,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'food', label: 'food', requiresChild: true,
+      id: 'food',
+      label: 'food',
+      requiresChild: true,
       children: [
         { id: 'dish_or_meal', label: 'dish or meal' },
         { id: 'fruit', label: 'fruit' },
@@ -57,7 +65,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'document', label: 'document', requiresChild: true,
+      id: 'document',
+      label: 'document',
+      requiresChild: true,
       children: [
         { id: 'letter_or_paperwork', label: 'letter or paperwork' },
         { id: 'receipt_or_invoice', label: 'receipt or invoice' },
@@ -68,7 +78,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'screenshot', label: 'screenshot', requiresChild: false,
+      id: 'screenshot',
+      label: 'screenshot',
+      requiresChild: false,
       children: [
         { id: 'app_or_phone_ui', label: 'app or phone UI' },
         { id: 'chat_or_social_media', label: 'chat or social media' },
@@ -80,7 +92,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'vehicle', label: 'vehicle', requiresChild: true,
+      id: 'vehicle',
+      label: 'vehicle',
+      requiresChild: true,
       children: [
         { id: 'car', label: 'car' },
         { id: 'motorcycle', label: 'motorcycle' },
@@ -93,7 +107,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'landscape', label: 'landscape', requiresChild: false,
+      id: 'landscape',
+      label: 'landscape',
+      requiresChild: false,
       children: [
         { id: 'mountain_or_hill', label: 'mountain or hill' },
         { id: 'beach_or_coast', label: 'beach or coast' },
@@ -105,7 +121,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'building', label: 'building', requiresChild: false,
+      id: 'building',
+      label: 'building',
+      requiresChild: false,
       children: [
         { id: 'house', label: 'house' },
         { id: 'city_building', label: 'city building' },
@@ -117,7 +135,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'interior', label: 'interior', requiresChild: false,
+      id: 'interior',
+      label: 'interior',
+      requiresChild: false,
       children: [
         { id: 'living_area', label: 'living area' },
         { id: 'bedroom', label: 'bedroom' },
@@ -129,7 +149,9 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'everyday_object', label: 'everyday object', requiresChild: false,
+      id: 'everyday_object',
+      label: 'everyday object',
+      requiresChild: false,
       children: [
         { id: 'furniture', label: 'furniture' },
         { id: 'clothing_and_accessories', label: 'clothing and accessories' },
@@ -142,7 +164,10 @@ export const DEFAULT_TAXONOMY_V1: TaxonomyDocument = {
       ],
     },
     {
-      id: 'other', label: 'other', requiresChild: false, terminal: true,
+      id: 'other',
+      label: 'other',
+      requiresChild: false,
+      terminal: true,
       children: [],
     },
   ],

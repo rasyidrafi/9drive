@@ -436,8 +436,18 @@ test('face, unversioned, malformed and disabled-reuse requests are never retaine
   const paths = [
     '/system/ai/people/faces/face/thumbnail',
     '/files/file/thumbnail',
+    '/files/file/thumbnail?',
+    '/files/file/thumbnail?v=',
     '/files/file/thumbnail?v=one&v=two',
+    '/files/file/thumbnail?v=one&extra=two',
     '/files/%ZZ/thumbnail?v=one',
+    '/files//thumbnail?v=one',
+    '/files/sub/file/thumbnail?v=one',
+    '/files/file/medium?v=one',
+    '/files/file/thumbnail/?v=one',
+    '/files/file/%74humbnail?v=one',
+    '/files/file/thumbnail?v=one#fragment',
+    '/files/file#fragment/thumbnail?v=one',
   ]
   for (const requestPath of paths) {
     const start = h.requests.length

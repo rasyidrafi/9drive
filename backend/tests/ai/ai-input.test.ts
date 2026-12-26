@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
-import { S3Client } from '@aws-sdk/client-s3'
+import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { Request, Response as ExpressResponse } from 'express'
 import sharp from 'sharp'
 
@@ -105,9 +105,8 @@ function stubDatabase(sequenceRows: any[]) {
 }
 
 async function sourcePng(width = 800, height = 400) {
-  const exif = { DateTimeOriginal: ['2024:01:01 00:00:00'] }
   return sharp({ create: { width, height, channels: 3, background: 'red' } })
-    .withMetadata({ exif }).png().toBuffer()
+    .withExif({ IFD2: { DateTimeOriginal: '2024:01:01 00:00:00' } }).png().toBuffer()
 }
 
 // Runs the real router in memory (session auth through worker-auth, like media.test.ts).
@@ -168,7 +167,7 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
   t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
   const result = await get({ query: '?rendition=preview-1536&width=99999' })
   assert.equal(result.status, 200)
@@ -193,7 +192,7 @@ test('animated WebP binds ordered static frames to the current lease and rejects
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({ Body: { transformToWebStream: () => new Response(source).body } }))
+  t.mock.method(S3Client.prototype, 'send', async () => ({ Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }))
   const bind = t.mock.fn(async (_arg: any) => ({ count: 1 }))
   Reflect.set(prisma.aiJob, 'updateMany', bind)
   const response = await get()
@@ -215,7 +214,7 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
   t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
   const writeFile = t.mock.fn(async () => ({ count: 1 }))
   const original = prisma.file.updateMany
@@ -249,7 +248,7 @@ test('missing, malformed or wrong lease and unknown job fail uniformly as 404', 
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
   t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
   for (const options of [
     { leaseToken: null },
@@ -275,7 +274,7 @@ test('rejects every stale or cross-owner state before production', async (t) => 
   }))
   t.mock.method(S3Client.prototype, 'send', async () => {
     providerCalls += 1
-    return { Body: { transformToWebStream: () => new Response(source).body } }
+    return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
   })
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const cases: Array<{ name: string; context: any; sessionWorker?: any }> = [
@@ -323,7 +322,7 @@ test('re-checks after production: changes during production fail closed', async 
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
   t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const before = makeContext({ file })
@@ -364,11 +363,11 @@ test('client disconnect during production sends nothing', async (t) => {
   let startSend!: () => void
   const started = new Promise<void>((r) => { startSend = r })
   let providerSignal: AbortSignal | undefined
-  t.mock.method(S3Client.prototype, 'send', async (_command, options) => {
+  t.mock.method(S3Client.prototype, 'send', async (_command: GetObjectCommand, options: { abortSignal?: AbortSignal }) => {
     providerSignal = options.abortSignal
     startSend()
     await gate
-    return { Body: { transformToWebStream: () => new Response(source).body } }
+    return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
   })
   let resRef: any
   const pending = get({ onClose: (res) => { resRef = res } })
@@ -392,7 +391,7 @@ test('byte cap is enforced before provider access and when the provider ignores 
   }))
   const payload = Buffer.alloc(limit + 1)
   const send = t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(payload).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(payload)).body },
   }))
   const task = 'image.ocr'
   const worker = makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] })
@@ -418,7 +417,7 @@ test('bounded output: oversized producer results are rejected, never served', as
   })])
   assert.equal(MAX_PREVIEW_BYTES, 2 * 1024 * 1024)
   t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
   const result = await get()
   assert.equal(result.status, 413)

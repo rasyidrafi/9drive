@@ -1,21 +1,7 @@
-import { createContext, useContext, useLayoutEffect, type CSSProperties, type ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import './skeleton.css'
 
-// Only geometry survives route changes. Never cache names, thumbnails or API results.
-export const LayoutCounts = createContext<Map<string, number> | null>(null)
-
-export function useLayoutCount(key: string | null, resolved: number | undefined, fallback: number) {
-  const counts = useContext(LayoutCounts)
-  useLayoutEffect(() => {
-    if (!counts || !key || resolved === undefined) return
-    counts.delete(key)
-    if (counts.size >= 80) counts.delete(counts.keys().next().value!)
-    counts.set(key, resolved)
-  }, [counts, key, resolved])
-  return resolved ?? (key ? counts?.get(key) : undefined) ?? fallback
-}
-
-/** Keep the real page layout in the DOM. Only its content slots are placeholders. */
+// DESIGN: Keep the real page layout in the DOM. Only its content slots are placeholders.
 export function LoadingRegion({ label, children, className = '', style }: {
   label: string; children: ReactNode; className?: string; style?: CSSProperties
 }) {
@@ -25,8 +11,8 @@ export function LoadingRegion({ label, children, className = '', style }: {
   </div>
 }
 
-export function Bone({ w, h, className = '' }: { w?: string | number; h?: string | number; className?: string }) {
-  return <span className={`skeleton-bone ${className}`} style={{ width: w, height: h }} />
+export function Bone(props: { w?: string | number; h?: string | number; className?: string }) {
+  return <span className={`skeleton-bone ${props.className ?? ''}`} style={{ width: props.w, height: props.h }} />
 }
 
 export function Lines({ width = '65%' }: { width?: string }) {
@@ -51,7 +37,7 @@ export function Skeleton({ label, variant, count = 1 }: {
   )
   if (variant === 'field') return <LoadingRegion label={label} className="storage-field"><Bone w="36%" h={21} /><Bone h={40} /></LoadingRegion>
   return <LoadingRegion label={label} className="storage-stack">
-    {Array.from({ length: count }, (_, i) => <div key={i} className="storage-check">
+    {Array.from({ length: count }, (_slot, index) => <div key={index} className="storage-check">
       <Bone w={16} h={16} /><Bone w="62%" h={12} />
     </div>)}
   </LoadingRegion>

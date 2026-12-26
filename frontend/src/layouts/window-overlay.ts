@@ -1,6 +1,9 @@
 type Overlay = EventTarget & { readonly visible: boolean; getTitlebarAreaRect(): DOMRect }
 
-// The available title bar can change without a window resize (OS buttons, zoom or app menu).
+const WIDE_TITLEBAR_MIN_WIDTH_PX = 860
+const SPLIT_TITLEBAR_MIN_WIDTH_PX = 410
+
+// WHY: The available title bar can change without a window resize (OS buttons, zoom or app menu).
 export function watchWindowOverlay(
   overlay = (navigator as Navigator & { windowControlsOverlay?: Overlay }).windowControlsOverlay,
   root = document.documentElement,
@@ -11,7 +14,8 @@ export function watchWindowOverlay(
       return
     }
     const { width } = overlay.getTitlebarAreaRect()
-    root.dataset.titlebar = width >= 860 ? 'wide' : width >= 410 ? 'split' : 'narrow'
+    root.dataset.titlebar = width >= WIDE_TITLEBAR_MIN_WIDTH_PX ? 'wide'
+      : width >= SPLIT_TITLEBAR_MIN_WIDTH_PX ? 'split' : 'narrow'
   }
   update()
   overlay?.addEventListener('geometrychange', update)

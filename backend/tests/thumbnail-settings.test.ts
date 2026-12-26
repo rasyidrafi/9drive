@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { test } from 'node:test'
 import express from 'express'
+import type { ThumbnailOverride } from '@prisma/client'
+
+type FrameRequest = Pick<ThumbnailOverride, 'fileId' | 'requestId' | 'requestSource' | 'requestTimestampMs' |
+  'requestX' | 'requestY' | 'requestStatus' | 'attempts' | 'availableAt' | 'claimToken' | 'claimExpiresAt'>
+type OverrideRow = FrameRequest & Pick<ThumbnailOverride, 'version' | 'timestampMs'> & { thumbnail?: Buffer; poster?: Buffer }
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -20,7 +25,11 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
     checksum: 'first', sizeBytes: 100n, mimeType: 'video/mp4', status: 'active', deletedAt: null,
     thumbnailPositionX: 0.5, thumbnailPositionY: 0.5, thumbnailOverrideSource: null, thumbnailOverrideVersion: null,
   }
-  let row: any = null
+  let row: OverrideRow | null = null
+  const requireRow = () => {
+    assert.ok(row)
+    return row
+  }
   let connected = true
   const tx = {
     $queryRaw: async () => [],
@@ -30,8 +39,11 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
       update: async ({ data }: any) => Object.assign(file, data),
     },
     thumbnailOverride: {
-      upsert: async ({ create, update }: any) => { row = row ? { ...row, ...update } : { version: null, timestampMs: null, ...create }; return row },
-      update: async ({ data }: any) => { Object.assign(row, data); return row },
+      upsert: async ({ create, update }: { create: FrameRequest; update: Omit<FrameRequest, 'fileId'> }) => {
+        row = row ? { ...row, ...update } : { version: null, timestampMs: null, ...create }
+        return row
+      },
+      update: async ({ data }: { data: Pick<FrameRequest, 'requestX' | 'requestY'> }) => Object.assign(requireRow(), data),
       deleteMany: async () => { row = null; return { count: 1 } },
     },
   }
@@ -77,17 +89,20 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
 
   result = await (await put({ x: 0.2, y: 0.3, timestampMs: 12.5 })).json() as any
   assert.deepEqual(result, { x: 0, y: 1, timestampMs: null, status: 'pending', thumbnailVersion: initialVersion })
-  assert.equal(row.requestTimestampMs, 12.5)
-  assert.match(row.requestId, /^[a-f0-9]{64}$/)
-  assert.equal(row.requestSource, sourceVersion(file))
+  const queued = requireRow()
+  assert.equal(queued.requestTimestampMs, 12.5)
+  assert.ok(typeof queued.requestId === 'string')
+  assert.match(queued.requestId, /^[a-f0-9]{64}$/)
+  assert.equal(queued.requestSource, sourceVersion(file))
   result = await (await put({ x: 0.7, y: 0.8 })).json() as any
   assert.equal(result.status, 'pending')
-  assert.deepEqual([result.x, result.y, row.requestX, row.requestY], [0.7, 0.8, 0.7, 0.8])
+  const repositioned = requireRow()
+  assert.deepEqual([result.x, result.y, repositioned.requestX, repositioned.requestY], [0.7, 0.8, 0.7, 0.8])
 
   // Simulate an already-published result; a later failed request must leave it visible.
   file.thumbnailOverrideVersion = 'a'.repeat(64)
   file.thumbnailOverrideSource = sourceVersion(file)
-  Object.assign(row, { version: file.thumbnailOverrideVersion, timestampMs: 12.5, thumbnail: Buffer.from('old'), poster: Buffer.from('old-poster'), requestStatus: 'failed' })
+  Object.assign(requireRow(), { version: file.thumbnailOverrideVersion, timestampMs: 12.5, thumbnail: Buffer.from('old'), poster: Buffer.from('old-poster'), requestStatus: 'failed' })
   result = await (await get()).json() as any
   assert.equal(result.status, 'failed')
   assert.equal(result.timestampMs, 12.5)
@@ -95,7 +110,9 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
   result = await (await put({ x: 0.1, y: 0.4, timestampMs: 99 })).json() as any
   assert.equal(result.status, 'pending')
   assert.deepEqual([result.x, result.y, result.timestampMs, result.thumbnailVersion], [0.7, 0.8, 12.5, manualVersion])
-  assert.equal(row.thumbnail.toString(), 'old')
+  const { thumbnail } = requireRow()
+  assert.ok(thumbnail)
+  assert.equal(thumbnail.toString(), 'old')
   result = await (await put({ x: 0.3, y: 0.6, timestampMs: null })).json() as any
   assert.deepEqual(result, { x: 0.3, y: 0.6, timestampMs: null, status: 'ready', thumbnailVersion: initialVersion })
   assert.equal(row, null)

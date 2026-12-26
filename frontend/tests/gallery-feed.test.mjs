@@ -44,13 +44,13 @@ function manualScheduler() {
 }
 
 test('builds the /gallery path with limit, cursor, filters and tzOffset (starred omitted when false)', () => {
-  const path = buildGalleryFeedPath({ kind: 'photo', order: 'asc', q: ' beach ', starred: true, albumId: ' a1 ' }, 'cur/+1', -330)
+  const path = buildGalleryFeedPath({ kind: 'photo', order: 'asc', q: ' beach ', starred: true, albumId: ' a1 ' }, { cursor: 'cur/+1', tzOffset: -330 })
   assert.equal(path, `/gallery?${new URLSearchParams({ limit: '60', cursor: 'cur/+1', kind: 'photo', order: 'asc', q: 'beach', starred: '1', albumId: 'a1', tzOffset: '-330' })}`)
   const url = new URL(path, 'https://example.test')
   assert.equal(url.searchParams.get('limit'), '60')
   assert.equal(url.searchParams.get('cursor'), 'cur/+1')
   assert.equal(url.searchParams.get('starred'), '1')
-  const plain = new URL(buildGalleryFeedPath({ ...base }, null, 0), 'https://example.test')
+  const plain = new URL(buildGalleryFeedPath({ ...base }, { cursor: null, tzOffset: 0 }), 'https://example.test')
   assert.equal(plain.searchParams.has('starred'), false)
   assert.equal(plain.searchParams.has('cursor'), false)
   assert.equal(plain.searchParams.has('q'), false)
@@ -69,9 +69,9 @@ test('normalizes params so equivalent filters share one key', () => {
 })
 
 test('merge dedupes by id and a first page replaces loaded items', () => {
-  assert.deepEqual(mergeGalleryPage([file(1)], [file(1), file(2)], 'more').map((f) => f.id), ['1', '2'])
-  assert.deepEqual(mergeGalleryPage([file(1), file(2)], [file(2)], 'first').map((f) => f.id), ['2'])
-  assert.deepEqual(mergeGalleryPage([file(1)], [file(1), file(1, { name: 'dup.jpg' })], 'more').map((f) => f.name), ['1.jpg'])
+  assert.deepEqual(mergeGalleryPage([file(1)], { incoming: [file(1), file(2)], mode: 'more' }).map((f) => f.id), ['1', '2'])
+  assert.deepEqual(mergeGalleryPage([file(1), file(2)], { incoming: [file(2)], mode: 'first' }).map((f) => f.id), ['2'])
+  assert.deepEqual(mergeGalleryPage([file(1)], { incoming: [file(1), file(1, { name: 'dup.jpg' })], mode: 'more' }).map((f) => f.name), ['1.jpg'])
 })
 
 test('reducer preserves loaded files and cursor on failure; rejects duplicate loadMore starts', () => {
@@ -687,7 +687,7 @@ test('changing filters during a bounded refresh aborts it without splicing stale
 test('mergeGalleryPage fast path appends against a supplied id index without rescanning existing', () => {
   const existing = Array.from({ length: 1000 }, (_, i) => file(i))
   const existingIds = new Set(existing.map((f) => f.id))
-  const result = mergeGalleryPage(existing, [file(999), file(1000), file(1000, { name: 'dup.jpg' })], 'more', existingIds)
+  const result = mergeGalleryPage(existing, { incoming: [file(999), file(1000), file(1000, { name: 'dup.jpg' })], mode: 'more', existingIds })
   assert.equal(result.length, 1001)
   assert.equal(result[0], existing[0])
   assert.equal(result.at(-1).id, '1000')

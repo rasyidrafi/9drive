@@ -24,13 +24,13 @@ type Props = {
   onDelete: () => void
 }
 
-export function FileContextMenu({ x, y, file, onClose, starred, starStatus, starSaving, onToggleStar, onView, onDownload, onCompress, onRename, onMove, onDetails, onShare, onCopyLink, onInvite, onDelete }: Props) {
+export function FileContextMenu({ x: anchorX, y: anchorY, file, onClose, starred, starStatus, starSaving, onToggleStar, onView, onDownload, onCompress, onRename, onMove, onDetails, onShare, onCopyLink, onInvite, onDelete }: Props) {
   if (!file) return null
 
   return (
-    <ActionMenu x={x} y={y} label={file.name} detail={[file.size, file.folderName ?? 'My drive'].join(' · ')} onClose={onClose}>
+    <ActionMenu x={anchorX} y={anchorY} label={file.name} detail={[file.size, file.folderName ?? 'My drive'].join(' · ')} onClose={onClose}>
       <MenuItem icon={Eye} label="Preview" onClick={onView} />
-      {starStatus ? <p className="flex min-h-10 items-center gap-3 px-3 py-2 text-sm text-dim"><Star size={16} aria-hidden="true" />{starStatus}</p>
+      {Boolean(starStatus) ? <p className="flex min-h-10 items-center gap-3 px-3 py-2 text-sm text-dim"><Star size={16} aria-hidden="true" />{starStatus}</p>
         : <MenuItem icon={Star} iconFilled={starred} disabled={starSaving} label={starred ? 'Remove star' : 'Add star'} onClick={onToggleStar} />}
       <MenuItem icon={Download} label="Download" onClick={onDownload} />
       {onCompress && <MenuItem icon={Minimize2} label="Compress" onClick={onCompress} />}

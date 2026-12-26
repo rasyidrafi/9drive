@@ -53,11 +53,11 @@ test('buildS3ObjectKey fits providerFileId without splitting Unicode code points
   const fileId = '00000000-0000-4000-8000-000000000002'
   const parent = `9drive/📁/${userId}/${fileId}/`
   const config = { prefix: '/9drive/📁/' }
-  assert.equal(buildS3ObjectKey(config, userId, fileId, 'long/😀.mp4'), `${parent}long-😀.mp4`)
-  const key = buildS3ObjectKey(config, userId, fileId, '😀'.repeat(150) + '.mp4')
+  assert.equal(buildS3ObjectKey(config, { userId, fileId, fileName: 'long/😀.mp4' }), `${parent}long-😀.mp4`)
+  const key = buildS3ObjectKey(config, { userId, fileId, fileName: '😀'.repeat(150) + '.mp4' })
   assert.equal(Array.from(key).length, 191)
   assert.equal(key, parent + '😀'.repeat(191 - Array.from(parent).length))
-  assert.throws(() => buildS3ObjectKey({ prefix: 'a'.repeat(191) }, userId, fileId, 'test.mp4'), /prefix is too long/)
+  assert.throws(() => buildS3ObjectKey({ prefix: 'a'.repeat(191) }, { userId, fileId, fileName: 'test.mp4' }), /prefix is too long/)
 })
 
 test('measureS3Quota accepts an unsaved config and uses every LIST page', async (t) => {
@@ -98,7 +98,7 @@ for (const { name, upstreamStatus, contentRange, range, expectedStatus } of [
     })
 
     const res = new StreamResponse()
-    await streamS3File(file, range, res as unknown as Response, { disposition: 'inline' })
+    await streamS3File(file, { range, res: res as unknown as Response, disposition: 'inline' })
     assert.equal(res.statusCode, expectedStatus)
     assert.equal(res.headers.get('content-range'), contentRange)
     assert.equal(res.headers.get('accept-ranges'), 'bytes')
@@ -120,7 +120,7 @@ test('streamS3File stops reading from S3 when the downstream socket closes', asy
     return { $metadata: { httpStatusCode: 200 }, Body: upstream }
   })
 
-  await streamS3File(file, undefined, res as unknown as Response)
+  await streamS3File(file, { res: res as unknown as Response })
   assert.ok(upstream.destroyed)
 })
 
@@ -131,7 +131,7 @@ test('streamS3File surfaces a provider 416 as a range error', async (t) => {
     throw new S3ServiceException({ name: 'InvalidRange', $fault: 'client', $metadata: { httpStatusCode: 416 } })
   })
 
-  await assert.rejects(streamS3File(file, 'bytes=99-', new StreamResponse() as unknown as Response), {
+  await assert.rejects(streamS3File(file, { range: 'bytes=99-', res: new StreamResponse() as unknown as Response }), {
     status: 416, code: 'S3_RANGE_NOT_SATISFIABLE',
   })
 })

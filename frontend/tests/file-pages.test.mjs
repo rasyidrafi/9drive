@@ -5,9 +5,9 @@ import { JSDOM } from 'jsdom'
 import { appendFilePage, filePagePath } from '../src/lib/file-pages.ts'
 
 test('server sort and Starred scope apply to the full filtered listing', () => {
-  assert.equal(filePagePath('/files', 'Newest first', false), '/files?limit=100&sort=newest')
-  assert.equal(filePagePath('/files?q=a%26b&folderId=f', 'Name', true), '/files?q=a%26b&folderId=f&limit=100&sort=name&starred=1')
-  assert.equal(filePagePath('/files', 'Oldest first', false), '/files?limit=100&sort=oldest')
+  assert.equal(filePagePath({ path: '/files', order: 'Newest first', starred: false }), '/files?limit=100&sort=newest')
+  assert.equal(filePagePath({ path: '/files?q=a%26b&folderId=f', order: 'Name', starred: true }), '/files?q=a%26b&folderId=f&limit=100&sort=name&starred=1')
+  assert.equal(filePagePath({ path: '/files', order: 'Oldest first', starred: false }), '/files?limit=100&sort=oldest')
 })
 
 test('appending a page retains folder totals and server order without duplicating a moved row', () => {
@@ -42,7 +42,7 @@ test('paging is demand-driven, retryable, and ignores a late response after navi
   }
   let view
   function Probe({ path }) {
-    view = useFilePages(path, path === '/files?limit=100', load)
+    view = useFilePages({ path, counts: path === '/files?limit=100', load })
     return createElement('div', { ref: view.sentinel })
   }
   const render = path => act(async () => root.render(createElement(Probe, { path })))

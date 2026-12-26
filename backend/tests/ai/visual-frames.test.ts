@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
-import { S3Client } from '@aws-sdk/client-s3'
+import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 
 Object.assign(process.env, {
@@ -18,9 +18,9 @@ Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
 }))
 const signal = new AbortController().signal
 function file(source: Buffer, mimeType: string) {
-  return { provider: 's3', sizeBytes: BigInt(source.length), mimeType } as Parameters<typeof createVisualFrames>[0]
+  return { provider: 's3', sizeBytes: BigInt(source.length), mimeType } as Parameters<typeof createVisualFrames>[0]['file']
 }
-const body = (source: Buffer) => ({ transformToWebStream: () => new Response(source).body })
+const body = (source: Buffer) => ({ transformToWebStream: () => new Response(Uint8Array.from(source)).body })
 
 for (const format of ['gif', 'webp'] as const) {
   test(`${format}: deterministic chronological detailed frames, smart captions and cloud stills`, async t => {
@@ -31,9 +31,9 @@ for (const format of ['gif', 'webp'] as const) {
       .toFormat(format, { delay: levels.map(() => 100), lossless: true }).toBuffer()
     t.mock.method(S3Client.prototype, 'send', async () => ({ Body: body(source) }))
     const input = file(source, `image/${format}`)
-    const faces = await createVisualFrames(input, 'face.analysis', 1536, signal)
-    assert.deepEqual(faces, await createVisualFrames(input, 'face.analysis', 1536, signal))
-    assert.deepEqual(faces, await createVisualFrames(input, 'image.ocr', 1536, signal))
+    const faces = await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal })
+    assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal }))
+    assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal }))
     assert.equal(faces.length, 3)
     for (const [i, bytes] of faces.entries()) {
       const meta = await sharp(bytes).metadata()
@@ -43,13 +43,13 @@ for (const format of ['gif', 'webp'] as const) {
       const level = (await sharp(bytes).raw().toBuffer())[0]
       assert.ok(Math.abs(level - [50, 120, 200][i]) <= 3, `slot ${i}: ${level}`)
     }
-    const caption = await createVisualFrames(input, 'image.caption', 384, signal)
+    const caption = await createVisualFrames({ file: input, task: 'image.caption', edge: 384, signal })
     assert.equal(caption.length, 1)
-    assert.deepEqual(caption, await createVisualFrames(input, 'image.classification', 384, signal, true))
+    assert.deepEqual(caption, await createVisualFrames({ file: input, task: 'image.classification', edge: 384, signal, singleFrame: true }))
     assert.equal((await sharp(caption[0]).metadata()).width, 384)
     assert.ok((await sharp(caption[0]).raw().toBuffer())[0] > 30)
     for (const task of ['image.classification', 'image.embedding', 'image.object_detection']) {
-      assert.equal((await createVisualFrames(input, task, 384, signal)).length, 3)
+      assert.equal((await createVisualFrames({ file: input, task, edge: 384, signal })).length, 3)
     }
   })
 }
@@ -58,12 +58,12 @@ test('static WebP stays single; reject incorrect metadata, cancellation and non-
   const source = await sharp({ create: { width: 10, height: 8, channels: 3, background: 'red' } }).webp().toBuffer()
   const send = t.mock.method(S3Client.prototype, 'send', async () => ({ Body: body(source) }))
   const input = file(source, 'image/webp')
-  await assert.rejects(createVisualFrames(input, 'image.ocr', 1536, AbortSignal.abort()))
-  await assert.rejects(createVisualFrames(file(source, 'video/mp4'), 'image.embedding', 384, signal))
+  await assert.rejects(createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal: AbortSignal.abort() }))
+  await assert.rejects(createVisualFrames({ file: file(source, 'video/mp4'), task: 'image.embedding', edge: 384, signal }))
   assert.equal(send.mock.callCount(), 0)
-  await assert.rejects(createVisualFrames(file(source, 'image/png'), 'image.ocr', 1536, signal))
-  await assert.rejects(createVisualFrames({ ...input, sizeBytes: 1n }, 'image.ocr', 1536, signal))
-  const output = await createVisualFrames(input, 'image.ocr', 1536, signal)
+  await assert.rejects(createVisualFrames({ file: file(source, 'image/png'), task: 'image.ocr', edge: 1536, signal }))
+  await assert.rejects(createVisualFrames({ file: { ...input, sizeBytes: 1n }, task: 'image.ocr', edge: 1536, signal }))
+  const output = await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal })
   assert.equal(output.length, 1)
   assert.equal((await sharp(output[0]).metadata()).width, 10)
 })
@@ -72,11 +72,11 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=512x288:r=8:d=4',
     '-c:v', 'mpeg4', '-q:v', '10', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
   let status = 200
-  const send = t.mock.method(S3Client.prototype, 'send', async command => {
+  const send = t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
     assert.equal(command.input.Range, `bytes=0-${source.length - 1}`)
     return { Body: body(source), $metadata: { httpStatusCode: status }, ContentRange: `bytes 0-${source.length - 1}/${source.length}` }
   })
-  const render = () => createVisualFrames(file(source, 'video/mp4'), 'face.analysis', 1536, signal)
+  const render = () => createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal })
   await assert.rejects(render())
   assert.equal(send.mock.callCount(), 1)
   status = 206
@@ -91,11 +91,13 @@ test('video rejects a source revision change across seeks', async t => {
     '-c:v', 'mpeg4', '-q:v', '2', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
   { maxBuffer: 8 * 1024 * 1024 })
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async command => {
-    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(command.input.Range)!
+  t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(command.input.Range ?? '')
+    assert.ok(range)
+    const [, start, end] = range
     return { Body: body(source.subarray(Number(start), Number(end) + 1)), $metadata: { httpStatusCode: 206 },
       ContentRange: `bytes ${start}-${end}/${source.length}`, ETag: `"version-${++reads}"` }
   })
-  await assert.rejects(createVisualFrames(file(source, 'video/mp4'), 'face.analysis', 1536, signal), { status: 502 })
+  await assert.rejects(createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal }), { status: 502 })
   assert.equal(reads, 2)
 })

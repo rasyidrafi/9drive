@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { ConnectedAccount } from '@prisma/client'
 import { S3Client } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
+import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
 
 // Isolated fixtures only: env is set before any app module is required and
 // Prisma/S3 are stubbed. Rendering stays in memory; nothing touches disk.
@@ -13,13 +15,14 @@ Object.assign(process.env, {
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')
-const { faceThumbnail: renderFace } = require('../../src/modules/ai/people/thumbnail.js')
-const { frameDigest } = require('../../src/modules/ai/input-rendition.js')
+const { faceThumbnail: renderFace }: typeof import('../../src/modules/ai/people-thumbnail.js') =
+  require('../../src/modules/ai/people-thumbnail.js')
+const { frameDigest }: typeof import('../../src/modules/ai/input-rendition.js') = require('../../src/modules/ai/input-rendition.js')
 let fixtureSource: Buffer
-async function faceThumbnail(owner: string, id: string, box: unknown) {
+async function faceThumbnail(owner: string, id: string, box: readonly number[]) {
   const digest = await sharp(fixtureSource).autoOrient().resize(1536, 1536, { fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 75 }).toBuffer().then(frameDigest, () => 'invalid')
-  return renderFace(owner, id, box, digest)
+  return renderFace({ userId: owner, fileId: id }, { box, digest })
 }
 
 const encrypted = encryptText('fixture')
@@ -27,7 +30,7 @@ const OWNER_ID = '11111111-1111-4111-8111-111111111111'
 const FILE_ID = '33333333-3333-4333-8333-333333333333'
 const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
 
-function makeConnectedAccount(overrides: Record<string, unknown> = {}) {
+function makeConnectedAccount(overrides: Partial<ConnectedAccount> = {}): ConnectedAccount {
   return {
     id: ACCOUNT_ID, userId: OWNER_ID, providerConfigId: 'config', provider: 's3',
     providerAccountId: 'provider-account', email: 'owner@example.test', displayName: null,
@@ -37,12 +40,15 @@ function makeConnectedAccount(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeFile(overrides: Record<string, unknown> = {}) {
+function makeFile(overrides: Partial<FileWithAccount> = {}): FileWithAccount {
   return {
     id: FILE_ID, userId: OWNER_ID, connectedAccountId: ACCOUNT_ID, folderId: null,
     provider: 's3', providerFileId: 'provider-file-1', name: 'fixture-secret-name.png',
     mimeType: 'image/png', sizeBytes: 10n, checksum: null, status: 'active',
     starred: false, capturedAt: null, galleryAt: new Date(), mediaIndexedAt: null,
+    uploadedAt: null, aiAutomationProcessedAt: null, localPlacement: false, providerMissing: false,
+    compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
+    thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     createdAt: new Date(), updatedAt: new Date('2025-01-01T00:00:00.000Z'), deletedAt: null,
     connectedAccount: makeConnectedAccount(), ...overrides,
   }
@@ -71,7 +77,7 @@ async function quadrantPng(width = 800, height = 400) {
 
 async function solidPng(width: number, height: number, background = 'red') {
   return sharp({ create: { width, height, channels: 3, background } })
-    .withMetadata({ exif: { DateTimeOriginal: ['2024:01:01 00:00:00'] } })
+    .withExif({ IFD2: { DateTimeOriginal: '2024:01:01 00:00:00' } })
     .png().toBuffer()
 }
 
@@ -94,7 +100,7 @@ function stubFileSequence(rows: any[]) {
 function stubS3(t: any, source: Buffer | (() => Buffer)) {
   fixtureSource = typeof source === 'function' ? source() : source
   return t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(typeof source === 'function' ? source() : source).body },
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(typeof source === 'function' ? source() : source)).body },
   }))
 }
 
@@ -166,7 +172,7 @@ test('invalid boxes are rejected before any database or provider access', async 
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const loads = stubFileSequence([file])
   const send = stubS3(t, source)
-  const invalid: any[] = [
+  const invalid: unknown[] = [
     [0.6, 0.4, 0.4, 0.6], // left >= right
     [0.4, 0.6, 0.6, 0.4], // top >= bottom
     [0.5, 0.5, 0.5, 0.9], // zero width
@@ -183,7 +189,7 @@ test('invalid boxes are rejected before any database or provider access', async 
   ]
   for (const box of invalid) {
     await assert.rejects(
-      faceThumbnail(OWNER_ID, FILE_ID, box),
+      faceThumbnail(OWNER_ID, FILE_ID, box as readonly number[]),
       (error: any) => error.status === 400 && error.code === 'VALIDATION_ERROR',
       JSON.stringify(box),
     )
@@ -255,7 +261,7 @@ test('a face cannot be cropped from an unrelated frame', async t => {
   const source = await solidPng(800, 400)
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
   stubS3(t, source)
-  await assert.rejects(renderFace(OWNER_ID, FILE_ID, BOX, '0'.repeat(64)), (error: any) => error.status === 404)
+  await assert.rejects(renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: '0'.repeat(64) }), (error: any) => error.status === 404)
 })
 
 test('People reconstructs the exact non-opening WebP frame selected by the worker', async t => {
@@ -267,9 +273,14 @@ test('People reconstructs the exact non-opening WebP frame selected by the worke
   const file = makeFile({ sizeBytes: BigInt(source.length), mimeType: 'image/webp' })
   stubFileSequence([file])
   stubS3(t, source)
-  const frames = await createVisualFrames(file as Parameters<typeof createVisualFrames>[0], 'face.analysis', 1536, new AbortController().signal)
+  const frames = await createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    signal: new AbortController().signal,
+  })
   assert.equal(frames.length, 2)
-  const crop = await renderFace(OWNER_ID, FILE_ID, BOX, frameDigest(frames[1]))
+  const crop = await renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: frameDigest(frames[1]) })
   assert.equal(await dominantColor(crop), 'blue')
 })
 

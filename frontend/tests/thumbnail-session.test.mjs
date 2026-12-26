@@ -19,7 +19,7 @@ test('resident thumbnail reuse is bound to owner, refresh session and unexpired 
   const stop = auth.onSessionChange(() => { resets++; bindThumbnailSession() })
   t.after(stop)
   assert.equal(canReuseSession(), false)
-  auth.setAuthSession(token('a'), 'first', { id: 'a', role: 'admin' })
+  auth.setAuthSession({ accessToken: token('a'), sessionId: 'first', user: { id: 'a', role: 'admin' } })
   assert.equal(canReuseSession(), true)
   auth.updateStoredUser({ id: 'a', role: 'admin', name: 'new display name' })
   assert.equal(resets, 1)
@@ -30,9 +30,10 @@ test('resident thumbnail reuse is bound to owner, refresh session and unexpired 
   auth.setAccessToken(token('a'))
   assert.equal(canReuseSession(), true)
   assert.equal(resets, 1, 'routine refresh does not evict')
-  store.set('9drive.refreshToken', 'other-tab')
+  store.set('9drive.sessionId', 'other-tab')
+  assert.equal(auth.getAccessToken(), null, 'the old access token is no longer available')
   assert.equal(canReuseSession(), false, 'even before the storage event')
-  auth.setAuthSession(token('b'), 'second', { id: 'b', role: 'admin' })
+  auth.setAuthSession({ accessToken: token('b'), sessionId: 'second', user: { id: 'b', role: 'admin' } })
   assert.equal(resets, 2)
   auth.updateStoredUser({ id: 'b', role: 'user' })
   assert.equal(resets, 3)
@@ -76,7 +77,7 @@ test('session boundaries cancel active leases and propagate changes without iden
   globalThis.fetch = async () => new Promise(() => {})
   t.after(() => { globalThis.fetch = originalFetch })
   stop = watchThumbnailSession()
-  auth.setAuthSession(token('owner'), 'refresh', { id: 'owner' })
+  auth.setAuthSession({ accessToken: token('owner'), sessionId: 'refresh', user: { id: 'owner' } })
   const pending = id => acquireThumbnail(`/files/${id}/thumbnail?v=version`, 'visible').ready
   const a = pending('secret'), b = pending('other')
   const medium = acquireMedium('/files/secret/medium?v=version', 'visible').ready
@@ -91,7 +92,7 @@ test('session boundaries cancel active leases and propagate changes without iden
   const c = pending('secret')
   auth.clearAuthSession()
   await assert.rejects(c, { name: 'AbortError' })
-  for (const key of ['9drive.accessToken', '9drive.refreshToken']) {
+  for (const key of ['9drive.user', '9drive.sessionId']) {
     browser.dispatchEvent(Object.assign(new Event('storage'), { storageArea: localStorage, key }))
   }
   assert.equal(reloads, 1)

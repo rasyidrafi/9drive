@@ -1,12 +1,13 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router'
 import { apiFetch } from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
 import { createStarStore, emptyStarState, legacyStarKey } from '@/lib/starred-files'
 
 function currentUserId() {
   try {
-    return getStoredUser()?.id || undefined
+    const id = getStoredUser()?.id
+    return id === '' ? undefined : id
   } catch {
     return undefined
   }
@@ -18,17 +19,21 @@ function subscribeToAccount(onChange: () => void) {
 }
 
 const unavailableStore = {
-  subscribe: () => () => {},
+  subscribe: () => () => undefined,
   getSnapshot: () => emptyStarState,
-  reload: async () => {},
-  revalidate: async () => {},
-  toggleStar: async () => false,
+  reload: () => Promise.resolve(),
+  revalidate: () => Promise.resolve(),
+  toggleStar: () => Promise.resolve(false),
 }
 
 let current: { userId: string; store: ReturnType<typeof createStarStore> } | undefined
 
+function withBrowserMigrationLock({ locks }: { locks?: LockManager }, { key, task }: { key: string; task: () => Promise<void> }) {
+  return locks ? locks.request(`${key}:migration`, task) : task()
+}
+
 function getStore(userId: string | undefined) {
-  if (!userId) {
+  if (userId === undefined) {
     current = undefined
     return unavailableStore
   }
@@ -52,7 +57,7 @@ function getStore(userId: string | undefined) {
       setItem: (key, value) => localStorage.setItem(key, value),
       removeItem: (key) => localStorage.removeItem(key),
     },
-    lock: (key, task) => navigator.locks ? navigator.locks.request(`${key}:migration`, task) : task(),
+    lock: (key, task) => withBrowserMigrationLock(navigator, { key, task }),
   })
   current = { userId, store }
   return store
@@ -61,20 +66,18 @@ function getStore(userId: string | undefined) {
 function retryAfterStorageChange() {
   const userId = currentUserId()
   try {
-    if (userId && localStorage.getItem(legacyStarKey(userId)) !== null) void getStore(userId).revalidate()
+    if (userId !== undefined && localStorage.getItem(legacyStarKey(userId)) !== null) void getStore(userId).revalidate()
   } catch {
-    // A subsequent visit to My drive or Starred can retry if storage is available.
+    return
   }
 }
 
-// Trash emits this event after restore, while neither file page is mounted.
 if (typeof window !== 'undefined') {
   window.addEventListener('9drive:storage-changed', retryAfterStorageChange)
   import.meta.hot?.dispose(() => window.removeEventListener('9drive:storage-changed', retryAfterStorageChange))
 }
 
 export function useStarredFiles() {
-  // My drive and Starred share in-flight changes; navigation revalidates.
   const { key: navigationKey } = useLocation()
   const userId = useSyncExternalStore(subscribeToAccount, currentUserId)
   const store = getStore(userId)

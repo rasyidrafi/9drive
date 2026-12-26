@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, createElement, act, createRoot, MemoryRouter, CompressionSettings, CompressionWorkersAdmin, MediaJobs, MediaWorkers
+let dom, vite, createElement, act, createRoot, MemoryRouter, CompressionSettings, CompressionJobsAdmin, CompressionWorkersAdmin, MediaJobs, MediaWorkers
 let root, container, calls, jobs
 const item = (id, status = 'review') => ({ id, fileId: `file-${id}`, name: `${id}.jpg`, task: 'image.compress', status,
   mimeType: 'image/jpeg', outputMime: 'image/webp', originalBytes: '1000', outputBytes: '500',
@@ -21,20 +21,20 @@ before(async () => {
   globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} }
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
-  ;({ MemoryRouter } = await import('react-router-dom'))
+  ;({ MemoryRouter } = await import('react-router'))
   vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
-  ;({ CompressionSettings, CompressionWorkersAdmin } = await vite.ssrLoadModule('/src/modules/settings/compression-settings.tsx'))
+  ;({ CompressionSettings, CompressionJobsAdmin, CompressionWorkersAdmin } = await vite.ssrLoadModule('/src/modules/settings/compression-settings.tsx'))
   ;({ MediaJobs, MediaWorkers } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 after(async () => { await vite?.close(); dom?.window.close() })
 
-async function render(hash, paginated = false) {
+async function render(hash, { paginated = false, component = CompressionSettings, isAdmin = true } = {}) {
   calls = []; jobs = [item('one'), item('two'), item('failed', 'failed')]
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
-    calls.push({ path: url.pathname + url.search, method: options.method || 'GET' })
+    calls.push({ path: url.pathname + url.search, method: options.method || 'GET', ...(options.body && { body: JSON.parse(options.body) }) })
     if (url.pathname.endsWith('/compression') && !options.method) {
       const status = url.searchParams.get('status')
       const rows = status ? jobs.filter(job => job.status === status) : jobs
@@ -45,7 +45,7 @@ async function render(hash, paginated = false) {
     return new Response('{}', { status: 404 })
   }
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-  await act(async () => { root.render(createElement(MemoryRouter, { initialEntries: [`/settings${hash}`] }, createElement(CompressionSettings, { isAdmin: true }))) })
+  await act(async () => { root.render(createElement(MemoryRouter, { initialEntries: [`/settings${hash}`] }, createElement(component, { isAdmin }))) })
   await act(async () => {})
 }
 const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
@@ -72,12 +72,12 @@ test('review requests the review-only queue, selects rows and confirms bulk repl
   assert.match(container.querySelector('dialog').textContent, /permanently deletes originals/i)
   assert.equal(calls.filter(call => call.method === 'POST').length, 0)
   await act(async () => button('Replace originals').click())
-  assert.ok(calls.some(call => call.path === '/compression/jobs/one/replace' && call.method === 'POST'))
+  assert.deepEqual(calls.find(call => call.path === '/compression/jobs/one/replace'), { path: '/compression/jobs/one/replace', method: 'POST', body: {} })
   assert.ok(!calls.some(call => call.path === '/compression/jobs/two/replace'))
 })
 
 test('review pagination retains selections and selects only loaded rows', async () => {
-  await render('#compression-review', true)
+  await render('#compression-review', { paginated: true })
   await act(async () => container.querySelector('input[aria-label="Select one.jpg"]').click())
   await act(async () => button('Load more').click())
   assert.ok(calls.some(call => call.path === '/compression?cursor=next&status=review'))
@@ -86,6 +86,35 @@ test('review pagination retains selections and selects only loaded rows', async 
   assert.equal(selectAll.indeterminate, true)
   await act(async () => selectAll.click())
   assert.match(container.textContent, /2 selected/)
+})
+
+test('bulk replacement waits for each job and reloads once after partial failure', async () => {
+  await render('#compression-review')
+  const originalFetch = globalThis.fetch
+  const submitted = []
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  globalThis.fetch = (input, options) => {
+    if (options?.method !== 'POST') return originalFetch(input, options)
+    const path = new URL(String(input), 'https://9drive.test').pathname
+    submitted.push(path)
+    return path.endsWith('/one/replace') ? first.promise : second.promise
+  }
+  await act(async () => {
+    container.querySelector('input[aria-label="Select two.jpg"]').click()
+    container.querySelector('input[aria-label="Select one.jpg"]').click()
+  })
+  await act(async () => button('Replace selected').click())
+  calls.length = 0
+  await act(async () => button('Replace originals').click())
+  assert.deepEqual(submitted, ['/compression/jobs/one/replace'])
+  assert.deepEqual(calls, [])
+  await act(async () => first.resolve(new Response('{}', { status: 500 })))
+  assert.deepEqual(submitted, ['/compression/jobs/one/replace', '/compression/jobs/two/replace'])
+  assert.deepEqual(calls, [])
+  await act(async () => second.resolve(Response.json({})))
+  assert.deepEqual(calls, [{ path: '/compression?status=review', method: 'GET' }])
+  assert.match(container.textContent, /Replaced 1 job; 1 could not be replaced/)
 })
 
 test('history exposes filter and expandable retry without mixing bulk review controls', async () => {
@@ -100,6 +129,31 @@ test('history exposes filter and expandable retry without mixing bulk review con
   details.open = true
   await act(async () => button('Retry').click())
   assert.ok(calls.some(call => call.path === '/compression/jobs/failed/retry' && call.method === 'POST'))
+})
+
+test('admin jobs retry only failed jobs and keep review in personal Compression', async () => {
+  await render('#jobs-compression', { component: CompressionJobsAdmin })
+  assert.match(container.textContent, /Your account only/)
+  assert.equal(container.querySelector('button[aria-label="Review one.jpg"]'), null)
+  assert.equal(container.querySelector('input[aria-label="Select one.jpg"]'), null)
+  const failed = container.querySelector('button[aria-label="Retry failed.jpg"]')
+  failed.closest('details').open = true
+  await act(async () => failed.click())
+  assert.deepEqual(calls.find(call => call.method === 'POST'), { path: '/compression/jobs/failed/retry', method: 'POST', body: {} })
+})
+
+test('owner retains last known policy after a refresh error and pauses writes', async () => {
+  await render('#compression', { isAdmin: false })
+  const automatic = container.querySelector('input[role="switch"]')
+  assert.equal(automatic.checked, true)
+  assert.doesNotMatch(container.textContent, /Manage workers|View jobs/)
+  await act(async () => automatic.click())
+  assert.equal(button('Save policy').disabled, false)
+  globalThis.fetch = async () => new Response('{}', { status: 503 })
+  await act(async () => button('Refresh').click())
+  assert.match(container.textContent, /Showing the last known values/)
+  assert.equal(automatic.checked, false)
+  assert.equal(button('Save policy').disabled, true)
 })
 
 async function renderMedia(component, empty = false) {
@@ -166,4 +220,32 @@ test('compression workers remain separated with lifecycle and registration contr
   const revoke = [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === 'Revoke worker')
   await act(async () => revoke.click())
   assert.ok(calls.some(call => call.path === '/compression/workers/external/revoke' && call.method === 'POST'))
+})
+
+test('worker registration sends exact approved grants and only shows the token once', async () => {
+  const token = 'mock-compression-worker-token'
+  const requests = []
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(String(input), 'https://9drive.test')
+    if (!options.method) return Response.json(overview([]))
+    requests.push({ path: url.pathname, method: options.method, cache: options.cache, body: JSON.parse(options.body) })
+    return Response.json({ token })
+  }
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(MemoryRouter, null, createElement(CompressionWorkersAdmin))))
+  await act(async () => button('Register worker').click())
+  const form = container.querySelector('dialog form')
+  const name = form.querySelector('input[required]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(name, '  Studio encoder  ')
+    name.dispatchEvent(new window.Event('input', { bubbles: true }))
+    form.querySelector('input[value="video.compress"]').click()
+    form.querySelector('input[value="image.compress"]').click()
+  })
+  await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+  assert.deepEqual(requests, [{ path: '/compression/workers', method: 'POST', cache: 'no-store', body: { name: 'Studio encoder', tasks: ['image.compress', 'video.compress'] } }])
+  assert.equal(container.querySelector('dialog[open] input[readonly]').value, token)
+  await act(async () => button('Done').click())
+  assert.equal(container.querySelector('input[readonly]'), null)
+  assert.doesNotMatch(container.innerHTML, /mock-compression-worker-token/)
 })

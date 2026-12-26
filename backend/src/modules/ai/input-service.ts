@@ -1,10 +1,22 @@
 import { timingSafeEqual } from 'node:crypto'
-import { Prisma, type AiJob, type RegisteredWorker, type ConnectedAccount, type File } from '@prisma/client'
+import {
+  type AiJob,
+  type ConnectedAccount,
+  type File,
+  Prisma,
+  type RegisteredWorker,
+} from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { createVisualFrames } from './still-preview.js'
-import { frameDigest, inputRendition, MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { HTTP } from '../../utils/http-status.js'
+import {
+  frameDigest,
+  inputRendition,
+  MAX_INPUT_FRAMES,
+  MAX_PREVIEW_BYTES,
+} from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
+import { createVisualFrames } from './still-preview.js'
 import { permitsExecution } from './tasks.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
@@ -26,86 +38,203 @@ async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
 }
 
 function hashesEqual(stored: string, presented: string): boolean {
-  const a = Buffer.from(stored, 'utf8')
-  const b = Buffer.from(presented, 'utf8')
-  return a.length === b.length && timingSafeEqual(a, b)
+  const expected = Buffer.from(stored, 'utf8')
+  const supplied = Buffer.from(presented, 'utf8')
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied)
 }
 
-// Strict (case-sensitive) re-checks: MySQL collations may compare loosely,
-// so equality here is enforced in JS against the freshly loaded row.
-function leaseIsLive(snapshot: LeaseSnapshot | null, worker: RegisteredWorker, leaseHash: string, now: Date): snapshot is LeaseSnapshot {
-  if (!snapshot) return false
-  const { job, file, worker: current } = snapshot
-  if (!current) return false
-  if (job.status !== 'leased' || job.automaticRevoked) return false
-  if (job.workerId !== worker.id || current.id !== worker.id) return false
-  if (job.userId !== worker.userId || current.userId !== worker.userId) return false
-  if (current.status !== 'active' || current.compressionGrants != null || current.user.status !== 'active' || current.user.role !== 'admin') return false
-  if (!permitsExecution(current, job)) return false
-  if (!job.leaseHash || !job.leaseExpiresAt || job.leaseExpiresAt.getTime() <= now.getTime()) return false
-  if (!hashesEqual(job.leaseHash, leaseHash)) return false
-  if (!current.sessionHash || !current.sessionExpiresAt || current.sessionExpiresAt.getTime() <= now.getTime()) return false
-  if (!worker.sessionHash || !worker.sessionExpiresAt || worker.sessionExpiresAt.getTime() <= now.getTime()) return false
-  if (!hashesEqual(current.sessionHash, worker.sessionHash)) return false
-  if (file.connectedAccount.userId !== job.userId || file.connectedAccount.status !== 'connected') return false
-  if (file.id !== job.fileId || file.userId !== job.userId || file.status !== 'active') return false
-  if (!mediaAllowsTask(file.mimeType, job.task)) return false
-  if (isVideo(file.mimeType) && (!job.videoFaceConsent || current.managedKey === 'cloud')) return false
-  return true
+/* WHY: Strict (case-sensitive) re-checks: MySQL collations may compare loosely,
+ * so equality here is enforced in JS against the freshly loaded row. */
+function isAuthorizedWorker(current: LeaseWorker, worker: RegisteredWorker): boolean {
+  return (
+    current.id === worker.id &&
+    current.userId === worker.userId &&
+    current.status === 'active' &&
+    current.compressionGrants == null &&
+    current.user.status === 'active' &&
+    current.user.role === 'admin'
+  )
 }
 
-function sameFileVersion(a: PreviewFile, b: PreviewFile): boolean {
-  return a.id === b.id
-    && a.userId === b.userId
-    && a.connectedAccountId === b.connectedAccountId
-    && a.provider === b.provider
-    && a.providerFileId === b.providerFileId
-    && a.checksum === b.checksum
-    && a.mimeType.toLowerCase() === b.mimeType.toLowerCase()
-    && String(a.sizeBytes) === String(b.sizeBytes)
-    && a.updatedAt.getTime() === b.updatedAt.getTime()
+function hasLiveToken(
+  token: { hash: string | null; expiresAt: Date | null },
+  now: Date,
+): token is { hash: string; expiresAt: Date } {
+  return (
+    token.hash != null &&
+    token.hash !== '' &&
+    token.expiresAt != null &&
+    !(token.expiresAt.getTime() <= now.getTime())
+  )
 }
+
+function sessionsMatch(
+  { current, worker }: { current: LeaseWorker; worker: RegisteredWorker },
+  now: Date,
+): boolean {
+  const stored = { hash: current.sessionHash, expiresAt: current.sessionExpiresAt }
+  const presented = { hash: worker.sessionHash, expiresAt: worker.sessionExpiresAt }
+  return (
+    hasLiveToken(stored, now) &&
+    hasLiveToken(presented, now) &&
+    hashesEqual(stored.hash, presented.hash)
+  )
+}
+
+function filePermitsPreview({
+  file,
+  job,
+  worker,
+}: LeaseSnapshot & { worker: LeaseWorker }): boolean {
+  return (
+    file.connectedAccount.userId === job.userId &&
+    file.connectedAccount.status === 'connected' &&
+    file.id === job.fileId &&
+    file.userId === job.userId &&
+    file.status === 'active' &&
+    mediaAllowsTask(file.mimeType, job.task) &&
+    (!isVideo(file.mimeType) || (job.videoFaceConsent && worker.managedKey !== 'cloud'))
+  )
+}
+
+type LeaseRequest = { worker: RegisteredWorker; leaseHash: string; now: Date }
+
+function isAssignedLease(job: LeaseSnapshot['job'], worker: RegisteredWorker): boolean {
+  return (
+    job.status === 'leased' &&
+    !job.automaticRevoked &&
+    job.workerId === worker.id &&
+    job.userId === worker.userId
+  )
+}
+
+function leaseIsLive(
+  snapshot: LeaseSnapshot | null,
+  { worker, leaseHash, now }: LeaseRequest,
+): snapshot is LeaseSnapshot {
+  if (!snapshot?.worker) return false
+  const { job, worker: current } = snapshot
+  const token = { hash: job.leaseHash, expiresAt: job.leaseExpiresAt }
+  return (
+    isAssignedLease(job, worker) &&
+    isAuthorizedWorker(current, worker) &&
+    permitsExecution(current, job) &&
+    hasLiveToken(token, now) &&
+    hashesEqual(token.hash, leaseHash) &&
+    sessionsMatch({ current, worker }, now) &&
+    filePermitsPreview({ ...snapshot, worker: current })
+  )
+}
+
+function sameFileVersion(before: PreviewFile, after: PreviewFile): boolean {
+  return (
+    before.id === after.id &&
+    before.userId === after.userId &&
+    before.connectedAccountId === after.connectedAccountId &&
+    before.provider === after.provider &&
+    before.providerFileId === after.providerFileId &&
+    before.checksum === after.checksum &&
+    before.mimeType.toLowerCase() === after.mimeType.toLowerCase() &&
+    String(before.sizeBytes) === String(after.sizeBytes) &&
+    before.updatedAt.getTime() === after.updatedAt.getTime()
+  )
+}
+
+const WEBP_FOURCC_OFFSET = 8
+const WEBP_HEADER_BYTES = 12
 
 function isWebP(data: Buffer): boolean {
-  return data.length >= 12
-    && data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46 // RIFF
-    && data[8] === 0x57 && data[9] === 0x45 && data[10] === 0x42 && data[11] === 0x50 // WEBP
+  return (
+    data.length >= WEBP_HEADER_BYTES &&
+    data.toString('latin1', 0, 'RIFF'.length) === 'RIFF' &&
+    data.toString('latin1', WEBP_FOURCC_OFFSET, WEBP_HEADER_BYTES) === 'WEBP'
+  )
 }
 
-export async function leasedFrames(worker: RegisteredWorker, id: string, leaseHash: string, signal: AbortSignal) {
-  const before = await loadLease(id)
-  if (!leaseIsLive(before, worker, leaseHash, new Date())) return null
-  if (signal.aborted) return
-  const { file, job } = before
+type RenderRequest = {
+  worker: RegisteredWorker
+  id: string
+  leaseHash: string
+  signal: AbortSignal
+}
+
+async function bindFrames(
+  { file, job }: LeaseSnapshot,
+  { worker, id, leaseHash, signal }: RenderRequest,
+) {
   const { edge } = inputRendition(job.task)
 
-  const rendered = await createVisualFrames(file, job.task, edge, signal, worker.managedKey === 'cloud')
-    .then(async frames => {
+  return await createVisualFrames({
+    file,
+    task: job.task,
+    edge,
+    signal,
+    singleFrame: worker.managedKey === 'cloud',
+  })
+    .then(async (frames) => {
       if (signal.aborted) return null
-      if (!frames.length || frames.length > MAX_INPUT_FRAMES || frames.some(frame => frame.length > MAX_PREVIEW_BYTES || !isWebP(frame))) {
-        throw new HttpError(502, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+      if (
+        !frames.length ||
+        frames.length > MAX_INPUT_FRAMES ||
+        frames.some((frame) => frame.length > MAX_PREVIEW_BYTES || !isWebP(frame))
+      ) {
+        throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
       }
-      // Bind the ordered canvases to this attempt. A second fetch by a different
-      // replica cannot replace the basis for coordinates mid-lease.
+      /* WHY: Bind the ordered canvases to this attempt. A second fetch by a different
+       * replica cannot replace the basis for coordinates mid-lease. */
       const frameDigests = frames.map(frameDigest)
       const bound = await prisma.aiJob.updateMany({
-        where: { id, workerId: worker.id, status: 'leased', leaseHash, attempt: job.attempt,
-          leaseExpiresAt: { gt: new Date() }, automaticRevoked: false,
-          OR: [{ frameDigests: { equals: Prisma.DbNull } }, { frameDigests: { equals: frameDigests } }] },
+        where: {
+          id,
+          workerId: worker.id,
+          status: 'leased',
+          leaseHash,
+          attempt: job.attempt,
+          leaseExpiresAt: { gt: new Date() },
+          automaticRevoked: false,
+          OR: [
+            { frameDigests: { equals: Prisma.DbNull } },
+            { frameDigests: { equals: frameDigests } },
+          ],
+        },
         data: { frameDigests },
       })
       return bound.count === 1 ? frames : null
-    }).catch((error: unknown) => ({ error }))
-  if (signal.aborted) return
+    })
+    .catch((error: unknown) => ({ error }))
+}
 
+function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
+  return (
+    before.id === after.id &&
+    before.attempt === after.attempt &&
+    before.task === after.task &&
+    before.modelId === after.modelId &&
+    before.modelRevision === after.modelRevision &&
+    before.executionModelId === after.executionModelId &&
+    before.executionModelRevision === after.executionModelRevision
+  )
+}
+
+function isAborted(signal: AbortSignal): boolean {
+  return signal.aborted
+}
+
+export async function leasedFrames({ worker, id, leaseHash, signal }: RenderRequest) {
+  const before = await loadLease(id)
+  if (!leaseIsLive(before, { worker, leaseHash, now: new Date() })) return null
+  if (isAborted(signal)) return
+  const rendered = await bindFrames(before, { worker, id, leaseHash, signal })
+  if (isAborted(signal)) return
   const after = await loadLease(id)
-  if (!leaseIsLive(after, worker, leaseHash, new Date()) || !sameFileVersion(file, after.file)
-      || job.id !== after.job.id || job.attempt !== after.job.attempt || job.task !== after.job.task
-      || job.modelId !== after.job.modelId || job.modelRevision !== after.job.modelRevision
-      || job.executionModelId !== after.job.executionModelId || job.executionModelRevision !== after.job.executionModelRevision) {
+  if (
+    !leaseIsLive(after, { worker, leaseHash, now: new Date() }) ||
+    !sameFileVersion(before.file, after.file) ||
+    !sameJob(before.job, after.job)
+  ) {
     return null
   }
-  if (signal.aborted) return
+  if (isAborted(signal)) return
   if (rendered && 'error' in rendered) throw rendered.error
   return rendered
 }

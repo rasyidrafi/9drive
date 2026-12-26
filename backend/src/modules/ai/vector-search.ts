@@ -1,0 +1,170 @@
+import { HttpError } from '../../utils/http-error.js'
+import { derivePoints, findSpace } from './vector/points.js'
+import { loadSources } from './vector-source.js'
+import type {
+  Hit,
+  Payload,
+  Point,
+  SearchOptions,
+  Source,
+  Space,
+  Store,
+  VectorConfig,
+} from './vector/types.js'
+
+export type SimilarityInput = { jobId: string; slot: number; limit: number }
+export type SimilarityMatch = { fileId: string; jobId: string; slot: number; score: number }
+export type SimilarityResult = { matches: SimilarityMatch[] }
+
+const MAX_LIMIT = 100
+const SEARCH_PAGE_SIZE = 100
+const MAX_SEARCH_PAGES = 200
+const NOT_FOUND_STATUS = 404
+const UNAVAILABLE_STATUS = 503
+
+const notFound = () =>
+  new HttpError(NOT_FOUND_STATUS, 'AI_SIMILARITY_NOT_FOUND', 'Similarity reference not found.')
+const unavailable = () =>
+  new HttpError(
+    UNAVAILABLE_STATUS,
+    'AI_SIMILARITY_UNAVAILABLE',
+    'Similarity search is unavailable.',
+  )
+
+function isExactPayload(payload: Payload, point: Point) {
+  return (
+    payload.ownerId === point.payload.ownerId &&
+    payload.jobId === point.payload.jobId &&
+    payload.fileId === point.payload.fileId &&
+    payload.slot === point.payload.slot &&
+    payload.fingerprint === point.payload.fingerprint
+  )
+}
+
+async function current(userId: string, ids: string[]): Promise<Source[]> {
+  try {
+    return await loadSources(userId, ids)
+  } catch {
+    throw unavailable()
+  }
+}
+
+function validateInput(input: SimilarityInput) {
+  const { jobId, slot, limit } = input
+  if (
+    !jobId ||
+    !Number.isSafeInteger(slot) ||
+    slot < 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_LIMIT
+  ) {
+    throw notFound()
+  }
+}
+
+async function loadReference(
+  spaces: Space[],
+  { userId, jobId, slot }: Omit<SimilarityInput, 'limit'> & { userId: string },
+) {
+  const source = (await current(userId, [jobId])).at(0)
+  if (!source) throw notFound()
+  const space = findSpace(spaces, source)
+  if (!space || source.userId !== userId || source.id !== jobId) throw notFound()
+  let reference: Point | undefined
+  try {
+    reference = derivePoints(space, source).find((point) => point.payload.slot === slot)
+  } catch {
+    throw notFound()
+  }
+  if (!reference) throw notFound()
+  return { space, reference }
+}
+
+async function searchPage(store: Store, options: SearchOptions) {
+  try {
+    return await store.search(options)
+  } catch {
+    throw unavailable()
+  }
+}
+
+function hasOwner(payload: Payload | null | undefined, userId: string) {
+  return payload?.ownerId === userId
+}
+
+async function recheckCandidates(
+  candidates: Hit[],
+  {
+    userId,
+    spaces,
+    space,
+    reference,
+  }: {
+    userId: string
+    spaces: Space[]
+    space: Space
+    reference: Point
+  },
+) {
+  // WHY: Recheck the reference and earlier pages in one current snapshot after every remote call.
+  const ids = [...new Set([reference.payload.jobId, ...candidates.map((hit) => hit.payload.jobId)])]
+  const canonical = new Map<string, Point>()
+  for (const row of await current(userId, ids)) {
+    if (row.userId !== userId || findSpace(spaces, row) !== space) continue
+    try {
+      for (const point of derivePoints(space, row)) canonical.set(point.id, point)
+    } catch {
+      continue
+    }
+  }
+  const fresh = canonical.get(reference.id)
+  if (!fresh || !isExactPayload(reference.payload, fresh)) throw notFound()
+  return candidates.filter((hit) => {
+    const point = canonical.get(hit.id)
+    if (!point || !isExactPayload(hit.payload, point)) return false
+    canonical.delete(hit.id)
+    return true
+  })
+}
+
+export async function searchSimilar(
+  { store, spaces }: VectorConfig,
+  { userId, input }: { userId: string; input: SimilarityInput },
+): Promise<SimilarityResult> {
+  validateInput(input)
+  const { jobId, slot, limit } = input
+  const { space, reference } = await loadReference(spaces, { userId, jobId, slot })
+  if (!(await store.healthy().catch(() => false))) throw unavailable()
+
+  let accepted: Hit[] = []
+  for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
+    const hits = await searchPage(store, {
+      space,
+      ownerId: userId,
+      vector: reference.vector,
+      limit: SEARCH_PAGE_SIZE,
+      offset: page * SEARCH_PAGE_SIZE,
+    })
+    const candidates = [
+      ...accepted,
+      ...hits.filter(
+        (hit) =>
+          hasOwner(hit.payload, userId) && hit.id !== reference.id && Number.isFinite(hit.score),
+      ),
+    ]
+    accepted = await recheckCandidates(candidates, { userId, spaces, space, reference })
+    if (accepted.length >= limit || hits.length < SEARCH_PAGE_SIZE) break
+  }
+  const matches = accepted.map(({ payload: { jobId, fileId, slot }, score }) => ({
+    jobId,
+    fileId,
+    slot,
+    score,
+  }))
+  matches.sort(
+    (left, right) =>
+      right.score - left.score || left.jobId.localeCompare(right.jobId) || left.slot - right.slot,
+  )
+  return { matches: matches.slice(0, limit) }
+}

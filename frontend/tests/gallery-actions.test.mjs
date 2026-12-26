@@ -23,7 +23,7 @@ const bundle = await build({
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,
     load: (id) => id === `\0${entry}`
-      ? `export * from '@/components/gallery/GalleryActions'`
+      ? `export * from '@/components/gallery/GalleryActions'; export * from '@/components/gallery/gallery-actions-model'`
       : null,
   }],
   build: {
@@ -112,9 +112,11 @@ test('rename and delete are offered only for the filtered album', () => {
 
 test('wiring uses the library, stars and existing batch trash endpoints via apiFetch', () => {
   const source = read('GalleryActions.tsx')
-  for (const text of [`'/library/albums'`, `'/library/stars'`, `'/files/batch'`, 'encodeURIComponent', 'method: \'DELETE\'', 'method: \'PATCH\'', 'method: \'POST\'']) {
-    assert.ok(source.includes(text), `expected ${text} in GalleryActions.tsx`)
+  const requests = read('gallery-actions-albums.ts') + read('gallery-actions-selection.ts')
+  for (const text of [`'/library/albums'`, `'/library/stars'`, `'/files/batch'`, 'method: \'DELETE\'', 'method: \'PATCH\'', 'method: \'POST\'']) {
+    assert.ok(requests.includes(text), `expected ${text} in gallery action requests`)
   }
+  assert.ok(read('gallery-actions-model.ts').includes('encodeURIComponent'))
   assert.match(source, /export function GalleryActions/)
   assert.match(source, /onAlbumChange/)
   assert.match(source, /onClear/)

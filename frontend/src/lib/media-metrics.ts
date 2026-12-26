@@ -1,233 +1,260 @@
+import { type PaintClock, READY_ATTRIBUTE, STAGE, THUMBNAIL, type VideoClock, VIEWER, trackImages, trackVideos, trackViewers } from './media-metrics-elements.ts'
+
 export const MEDIA_METRICS_STORAGE_KEY = '9drive:media-metrics'
 export const MEDIA_METRICS_GLOBAL = '__9driveMediaMetrics'
-const BOUNDS = [25, 100, 500, 1000, 3000, 10_000, 30_000]
+const BUCKETS = [{ upperMs: 25 }, { upperMs: 100 }, { upperMs: 500 }, { upperMs: 1000 }, { upperMs: 3000 }, { upperMs: 10_000 }, { upperMs: 30_000 }]
+const MAX_SAMPLE_MS = 86_400_000
+const MEDIAN = 0.5
+const P95 = 0.95
 const EVENTS = ['click', 'close', 'load', 'error', 'loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'pause', 'ended', 'waiting', 'stalled', 'seeking', 'seeked', 'ratechange', 'quality-change']
-const SELECTOR = 'img, video, .media-viewer, .media-stage, .private-thumbnail'
+const SELECTOR = `img, video, ${VIEWER}, ${STAGE}, ${THUMBNAIL}`
+const COUNTERS = ['viewerOpens', 'viewerCloses', 'imageLoads', 'imageFailures', 'imageDecodes', 'imagePaints', 'thumbnailPaints', 'videoElements', 'videoMetadata', 'videoFirstFrames', 'videoPlays', 'videoSeeks', 'videoStalls', 'videoErrors', 'videoQualityChanges', 'videoSourceChanges', 'longTasks']
+const ERRORS = ['mediaAborted', 'mediaNetwork', 'mediaDecode', 'mediaUnsupported', 'mediaOther']
+const TIMINGS = ['viewerOpen', 'viewerPaint', 'viewerReady', 'thumbnailPaint', 'imageLoad', 'imageDecode', 'imagePaint', 'videoMetadata', 'videoFirstFrame', 'videoPlayStart', 'videoSeek', 'videoStall', 'longTask']
 export type MetricSummary = { count: number; total: number; min: number | null; max: number | null; mean: number | null; p50: number | null; p95: number | null }
 export type ResourceSummary = { requests: number; cached: number; bytes: number; ttfb: MetricSummary; duration: MetricSummary }
 export type MediaMetricsSnapshot = { version: number; enabled: boolean; uptimeMs: number; counters: Record<string, number>; errors: Record<string, number>; timings: Record<string, MetricSummary>; resources: { total: ResourceSummary; image: ResourceSummary; video: ResourceSummary } }
 export type MediaMetricsOptions = { enabled?: boolean; document?: Document; now?: () => number; exposeGlobal?: boolean }
 
 function histogram() {
-  const buckets = new Array<number>(BOUNDS.length + 1).fill(0); let count = 0, total = 0, min = 0, max = 0
+  const buckets = BUCKETS.map(({ upperMs }) => ({ upperMs, count: 0 }))
+  let count = 0, total = 0, min = 0, max = 0
+  const percentile = (quantile: number) => {
+    let seen = 0
+    const target = Math.max(1, Math.ceil(quantile * count))
+    for (const bucket of buckets) {
+      seen += bucket.count
+      if (seen >= target) return bucket.upperMs
+    }
+    return max
+  }
   return {
     add(value: number) {
       if (!Number.isFinite(value) || value < 0) return
-      const v = Math.min(value, 86_400_000); let i = 0
-      while (i < BOUNDS.length && v > BOUNDS[i]) i++
-      buckets[i]++; count++; total += v; if (count === 1 || v < min) min = v; if (v > max) max = v
+      const sample = Math.min(value, MAX_SAMPLE_MS)
+      const bucket = buckets.find(({ upperMs }) => sample <= upperMs)
+      if (bucket) bucket.count++
+      count++
+      total += sample
+      min = count === 1 ? sample : Math.min(min, sample)
+      max = Math.max(max, sample)
     },
     summary(): MetricSummary {
       if (!count) return { count: 0, total: 0, min: null, max: null, mean: null, p50: null, p95: null }
-      const p = (q: number) => { let seen = 0; const target = Math.max(1, Math.ceil(q * count)); for (let i = 0; i < buckets.length; i++) if ((seen += buckets[i]) >= target) return i < BOUNDS.length ? BOUNDS[i] : max; return max }
-      return { count, total, min, max, mean: total / count, p50: p(.5), p95: p(.95) }
+      return { count, total, min, max, mean: total / count, p50: percentile(MEDIAN), p95: percentile(P95) }
     },
-    reset() { buckets.fill(0); count = total = min = max = 0 },
+    reset() { for (const bucket of buckets) bucket.count = 0; count = total = min = max = 0 },
   }
 }
+
 function resourceStats() {
-  let requests = 0, cached = 0, bytes = 0; const ttfb = histogram(), duration = histogram()
+  let requests = 0, cached = 0, bytes = 0
+  const ttfb = histogram(), duration = histogram()
   return {
-    add(s: { ttfb: number | null; duration: number | null; bytes: number; cached: boolean }) {
-      requests++; if (s.cached) cached++
-      if (Number.isFinite(s.bytes) && s.bytes > 0) bytes = Math.min(Number.MAX_SAFE_INTEGER, bytes + s.bytes)
-      if (s.ttfb !== null) ttfb.add(s.ttfb); if (s.duration !== null) duration.add(s.duration)
+    add(sample: { ttfb: number | null; duration: number | null; bytes: number; cached: boolean }) {
+      requests++
+      if (sample.cached) cached++
+      if (Number.isFinite(sample.bytes) && sample.bytes > 0) bytes = Math.min(Number.MAX_SAFE_INTEGER, bytes + sample.bytes)
+      if (sample.ttfb !== null) ttfb.add(sample.ttfb)
+      if (sample.duration !== null) duration.add(sample.duration)
     },
     summary(): ResourceSummary { return { requests, cached, bytes, ttfb: ttfb.summary(), duration: duration.summary() } },
     reset() { requests = cached = bytes = 0; ttfb.reset(); duration.reset() },
   }
 }
+
 export function mediaMetricsOptedIn() {
   try {
-    const env = import.meta.env as Record<string, unknown> | undefined
-    if (env?.VITE_MEDIA_METRICS === '1' || env?.VITE_MEDIA_METRICS === 'true') return true
+    const env = (import.meta.env as Record<string, unknown> | undefined)?.VITE_MEDIA_METRICS
+    if (env === '1' || env === 'true') return true
     const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(MEDIA_METRICS_STORAGE_KEY) : null
-    if (stored === '1' || stored === 'true' || stored === 'on') return true
+    if (['1', 'true', 'on'].some(value => value === stored)) return true
     const flag = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('media-metrics') : null
-    return flag !== null && flag !== '0' && flag !== 'false'
+    return ![null, '0', 'false'].includes(flag)
   } catch { return false }
 }
-function blankSnapshot(): MediaMetricsSnapshot { const r = () => resourceStats().summary(); return { version: 1, enabled: false, uptimeMs: 0, counters: {}, errors: {}, timings: {}, resources: { total: r(), image: r(), video: r() } } }
 
-export function watchMediaMetrics(options: MediaMetricsOptions = {}) {
-  if (!(options.enabled ?? mediaMetricsOptedIn())) return () => {}
-  const doc = options.document ?? document, win = doc.defaultView
-  const now = options.now ?? (() => performance.now())
-  const counts: Record<string, number> = { viewerOpens: 0, viewerCloses: 0, imageLoads: 0, imageFailures: 0, imageDecodes: 0, imagePaints: 0, thumbnailPaints: 0, videoElements: 0, videoMetadata: 0, videoFirstFrames: 0, videoPlays: 0, videoSeeks: 0, videoStalls: 0, videoErrors: 0, videoQualityChanges: 0, videoSourceChanges: 0, longTasks: 0 }
-  const errors: Record<string, number> = { mediaAborted: 0, mediaNetwork: 0, mediaDecode: 0, mediaUnsupported: 0, mediaOther: 0 }
-  const timings = { viewerOpen: histogram(), viewerPaint: histogram(), viewerReady: histogram(), thumbnailPaint: histogram(), imageLoad: histogram(), imageDecode: histogram(), imagePaint: histogram(), videoMetadata: histogram(), videoFirstFrame: histogram(), videoPlayStart: histogram(), videoSeek: histogram(), videoStall: histogram(), longTask: histogram() }
-  const resources = { total: resourceStats(), image: resourceStats(), video: resourceStats() }
-  type ImageState = { start: number; loaded: boolean; failed: boolean; thumb: boolean; thumbPainted: boolean }
-  type VideoState = { start: number; meta: boolean; presented: boolean; first: boolean; playStart: number | null; seekStart: number | null; stallStart: number | null; frameHandle: number | null; failed: boolean }
-  const images = new WeakMap<Element, ImageState>(), videos = new WeakMap<Element, VideoState>()
-  let live = true, lastClick: number | null = null
-  let viewer: { el: Element; start: number; painted: boolean; ready: boolean; closed: boolean } | null = null
-  const started = now(), bump = (key: string) => { counts[key] = (counts[key] ?? 0) + 1 }
-  const raf = (cb: () => void) => win?.requestAnimationFrame ? win.requestAnimationFrame(cb) : setTimeout(cb, 0) as unknown as number, afterPaint = (fn: () => void) => { raf(() => raf(() => { if (live) fn() })) }
-  const closeViewer = () => { if (viewer && !viewer.closed) { viewer.closed = true; bump('viewerCloses') } viewer = null }
-  const markReady = (el: Element) => { if (viewer && viewer.el === el && !viewer.closed && !viewer.ready) { viewer.ready = true; timings.viewerReady.add(now() - viewer.start) } }
-  const openViewer = (el: Element) => {
-    if (viewer) { if (viewer.el === el && !viewer.closed) return; closeViewer() }
-    const opened = now(), recent = lastClick !== null && opened - lastClick >= 0 && opened - lastClick <= 5000
-    const start = recent ? lastClick! : opened; lastClick = null
-    viewer = { el, start, painted: false, ready: false, closed: false }
-    bump('viewerOpens'); timings.viewerOpen.add(opened - start)
-    afterPaint(() => { if (viewer?.el === el && !viewer.closed && !viewer.painted) { viewer.painted = true; timings.viewerPaint.add(now() - start) } })
-    if (el.querySelector('.media-stage[data-ready="true"]')) markReady(el)
+const createResources = () => ({ total: resourceStats(), image: resourceStats(), video: resourceStats() })
+function summarizeResources(resources: ReturnType<typeof createResources>) {
+  return { total: resources.total.summary(), image: resources.image.summary(), video: resources.video.summary() }
+}
+function createRecorder(now: () => number) {
+  const counters = new Map(COUNTERS.map(key => [key, 0]))
+  const errors = new Map(ERRORS.map(key => [key, 0]))
+  const timings = new Map(TIMINGS.map(key => [key, histogram()]))
+  const resources = createResources()
+  const started = now()
+  return {
+    bump(key: string) { counters.set(key, (counters.get(key) ?? 0) + 1) },
+    error(key: string) { errors.set(key, (errors.get(key) ?? 0) + 1) },
+    measure(key: string, duration: number) { timings.get(key)?.add(duration) },
+    resources,
+    snapshot: (): MediaMetricsSnapshot => {
+      const summary = Object.fromEntries(Array.from(timings, ([key, timing]) => [key, timing.summary()]))
+      return { version: 1, enabled: true, uptimeMs: Math.max(0, now() - started), counters: Object.fromEntries(counters), errors: Object.fromEntries(errors), timings: summary, resources: summarizeResources(resources) }
+    },
+    reset() {
+      for (const key of counters.keys()) counters.set(key, 0)
+      for (const key of errors.keys()) errors.set(key, 0)
+      for (const timing of timings.values()) timing.reset()
+      for (const resource of Object.values(resources)) resource.reset()
+    },
   }
-  const onImageLoad = (img: HTMLImageElement, s: ImageState) => {
-    if (!live || s.loaded || s.failed) return
-    s.loaded = true; bump('imageLoads'); timings.imageLoad.add(now() - s.start)
-    if (s.thumb) return
-    const paint = () => afterPaint(() => { bump('imagePaints'); timings.imagePaint.add(now() - s.start) })
-    if (typeof img.decode === 'function') { const start = now(); img.decode().then(() => { if (!live) return; bump('imageDecodes'); timings.imageDecode.add(now() - start); paint() }, () => {}) }
-    else paint()
-  }
-  const observeImage = (img: HTMLImageElement, force = false) => { let s = images.get(img); if (!s || force) { s = { start: now(), loaded: false, failed: false, thumb: !!img.closest('.private-thumbnail'), thumbPainted: false }; images.set(img, s); if (img.complete && img.naturalWidth > 0) onImageLoad(img, s) } return s }
-  const recordThumbnail = (el: Element) => {
-    const img = el.querySelector<HTMLImageElement>('img'); if (!img) return
-    const s = observeImage(img); if (s.thumbPainted) return
-    s.thumbPainted = true; bump('thumbnailPaints'); timings.thumbnailPaint.add(now() - s.start)
-  }
-  const videoState = (el: Element): VideoState => { let s = videos.get(el); if (!s) { s = { start: now(), meta: false, presented: false, first: false, playStart: null, seekStart: null, stallStart: null, frameHandle: null, failed: false }; videos.set(el, s); bump('videoElements') } return s }
-  const resetVideo = (el: Element, s: VideoState) => {
-    const video = el as HTMLVideoElement
-    if (s.frameHandle !== null && typeof video.cancelVideoFrameCallback === 'function') video.cancelVideoFrameCallback(s.frameHandle)
-    Object.assign(s, { start: now(), meta: false, presented: false, first: false, playStart: null, seekStart: null, stallStart: null, frameHandle: null, failed: false })
-  }
-  const presented = (s: VideoState) => {
-    if (s.failed) return
-    const at = now()
-    if (!s.first) { s.first = true; bump('videoFirstFrames'); timings.videoFirstFrame.add(at - (s.playStart ?? s.start)) }
-    if (s.playStart !== null) { timings.videoPlayStart.add(at - s.playStart); s.playStart = null }
-    if (s.seekStart !== null) { timings.videoSeek.add(at - s.seekStart); s.seekStart = null }
-    s.presented = true
-  }
-  const frameWatch = (el: Element, s: VideoState) => {
-    const video = el as HTMLVideoElement
-    if (typeof video.requestVideoFrameCallback !== 'function' || s.frameHandle !== null) return
-    const handle = video.requestVideoFrameCallback(() => { if (!live || s.frameHandle !== handle) return; s.frameHandle = null; presented(s) })
-    s.frameHandle = handle
-  }
-  const mediaEvent = (el: Element, s: VideoState, type: string, event: Event) => {
-    const at = now(), hasRvfc = typeof (el as HTMLVideoElement).requestVideoFrameCallback === 'function'
-    if (type === 'loadedmetadata') { if (!s.meta) { s.meta = true; bump('videoMetadata'); timings.videoMetadata.add(at - s.start) } }
-    else if (type === 'play') { bump('videoPlays'); s.playStart = at; frameWatch(el, s) }
-    else if (type === 'playing') {
-      if (s.stallStart !== null) { timings.videoStall.add(at - s.stallStart); s.stallStart = null }
-      if (hasRvfc) { if (!s.presented || s.playStart !== null || s.seekStart !== null) frameWatch(el, s) } else presented(s)
-    } else if (type === 'waiting' || type === 'stalled') {
-      if (s.presented && s.seekStart === null && s.stallStart === null) { s.stallStart = at; bump('videoStalls') }
-    } else if (type === 'seeking') {
-      if (s.stallStart !== null) s.stallStart = null
-      if (s.seekStart === null) { s.seekStart = at; bump('videoSeeks'); frameWatch(el, s) }
-    } else if (type === 'seeked') {
-      if (hasRvfc) frameWatch(el, s)
-      else if (s.seekStart !== null) { timings.videoSeek.add(at - s.seekStart); s.seekStart = null }
-    } else if (type === 'pause' || type === 'ended') { s.playStart = null; s.stallStart = null }
-    else if (type === 'error' && !s.failed) {
-      s.failed = true; bump('videoErrors')
-      const detail = (event as Event & { detail?: { code?: number } }).detail, code = (el as HTMLVideoElement).error?.code ?? detail?.code
-      errors[code === 1 ? 'mediaAborted' : code === 2 ? 'mediaNetwork' : code === 3 ? 'mediaDecode' : code === 4 ? 'mediaUnsupported' : 'mediaOther']++
+}
+
+function resourceKind(initiator: string) {
+  if (initiator === 'img' || initiator === 'image') return 'image'
+  if (initiator === 'video' || initiator === 'audio' || initiator === 'media') return 'video'
+  return null
+}
+function sampleResources(entries: PerformanceEntryList, resources: ReturnType<typeof createResources>) {
+  for (const entry of entries) {
+    const resource = entry as PerformanceResourceTiming
+    const kind = resourceKind(resource.initiatorType)
+    if (!kind) continue
+    const sample = {
+      bytes: typeof resource.transferSize === 'number' ? resource.transferSize : 0,
+      cached: typeof resource.transferSize === 'number' && resource.transferSize === 0,
+      ttfb: resource.responseStart > 0 ? Math.max(0, resource.responseStart - resource.startTime) : null,
+      duration: Number.isFinite(resource.duration) ? resource.duration : null,
     }
+    resources.total.add(sample)
+    if (kind === 'image') resources.image.add(sample)
+    else resources.video.add(sample)
   }
-  const visit = (el: Element) => {
-    if (el.tagName === 'IMG') observeImage(el as HTMLImageElement); else if (el.tagName === 'VIDEO') videoState(el)
-    if (el.matches('.media-viewer')) { if (el.hasAttribute('open')) openViewer(el); else if (viewer?.el === el) closeViewer() }
-    if (el.matches('.media-stage') && el.getAttribute('data-ready') === 'true') { const dialog = el.closest('.media-viewer'); if (dialog) markReady(dialog) }
-    if (el.matches('.private-thumbnail') && el.getAttribute('data-ready') === 'true') recordThumbnail(el)
-  }
-  const scan = (root: Document | Element) => { if (root.nodeType === 1 && (root as Element).matches(SELECTOR)) visit(root as Element); root.querySelectorAll(SELECTOR).forEach(el => visit(el)) }
-  const onEvent = (event: Event) => {
-    if (!live) return
+}
+function observePerformance(doc: Document, { recorder, isLive }: { recorder: ReturnType<typeof createRecorder>; isLive: () => boolean }) {
+  const PerfCtor = doc.defaultView?.PerformanceObserver ?? (typeof PerformanceObserver !== 'undefined' ? PerformanceObserver : null)
+  const observers: PerformanceObserver[] = []
+  if (!PerfCtor) return observers
+  const observe = (type: string, sample: (entries: PerformanceEntryList) => void) => {
     try {
-      const target = event.target as Node | null
-      if (!target || target.nodeType !== 1) return
-      const el = target as Element, type = event.type
-      if (type === 'click') { if (!el.closest('.media-viewer')) lastClick = now(); return }
-      if (type === 'close') { if (el.matches('.media-viewer')) closeViewer(); return }
-      if (el.tagName === 'IMG') {
-        if (type !== 'load' && type !== 'error') return
-        const s = images.get(el) ?? observeImage(el as HTMLImageElement)
-        if (type === 'load') onImageLoad(el as HTMLImageElement, s)
-        else if (!s.failed) { s.failed = true; bump('imageFailures') }
-        return
-      }
-      if (type === 'quality-change' && el.tagName === 'VIDEO') { bump('videoQualityChanges'); return }
-      if (el.tagName === 'VIDEO') { mediaEvent(el, videoState(el), type, event); return }
-
-    } catch { /* instrumentation must never affect the app */ }
+      const observer = new PerfCtor(list => {
+        if (!isLive()) return
+        try { sample(list.getEntries()) } catch { /* WHY: Ignore malformed entries. */ }
+      })
+      try { observer.observe({ type, buffered: true }) } catch { observer.observe({ entryTypes: [type] }) }
+      observers.push(observer)
+    } catch { /* WHY: Not all browsers support every entry type. */ }
   }
-  const mutationObserver = new (win?.MutationObserver ?? MutationObserver)((records) => {
-    if (!live) return
-    for (const record of records) {
-      try {
-        if (record.type === 'attributes') {
-          const el = record.target as Element; if (el.nodeType !== 1) continue
-          if (record.attributeName === 'src') {
-            if (el.tagName === 'IMG') observeImage(el as HTMLImageElement, true)
-            else if (el.tagName === 'VIDEO') { resetVideo(el, videoState(el)); bump('videoSourceChanges') }
-          } else if (record.attributeName === 'open' && el.matches('.media-viewer')) {
-            if (el.hasAttribute('open')) openViewer(el); else closeViewer()
-          } else if (record.attributeName === 'data-ready' && el.getAttribute('data-ready') === 'true') {
-            if (el.matches('.media-stage')) { const dialog = el.closest('.media-viewer'); if (dialog) markReady(dialog) }
-            if (el.matches('.private-thumbnail')) recordThumbnail(el)
-          }
-        } else {
-          record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node as Element) })
-          record.removedNodes.forEach(node => { if (viewer && (node === viewer.el || node.nodeType === 1 && (node as Element).contains(viewer.el))) closeViewer() })
-        }
-      } catch { /* ignore malformed mutations */ }
+  observe('resource', entries => sampleResources(entries, recorder.resources))
+  observe('longtask', entries => {
+    for (const { duration } of entries) {
+      if (!Number.isFinite(duration) || duration <= 0) continue
+      recorder.bump('longTasks')
+      recorder.measure('longTask', duration)
     }
   })
-  mutationObserver.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'open', 'data-ready'] })
+  return observers
+}
+
+function trackElements(clock: PaintClock & VideoClock) {
+  const viewers = trackViewers(clock), images = trackImages(clock), videos = trackVideos(clock)
+  const markReady = (el: Element) => {
+    if (el.getAttribute(READY_ATTRIBUTE) !== 'true') return
+    const dialog = el.matches(STAGE) ? el.closest(VIEWER) : null
+    if (dialog) viewers.ready(dialog)
+    if (el.matches(THUMBNAIL)) images.thumbnail(el)
+  }
+  const visit = (el: Element) => {
+    if (el.tagName === 'IMG') images.observe(el as HTMLImageElement)
+    else if (el.tagName === 'VIDEO') videos.observe(el as HTMLVideoElement)
+    if (el.matches(VIEWER)) {
+      if (el.hasAttribute('open')) viewers.open(el)
+      else if (viewers.isCurrent(el)) viewers.close()
+    }
+    markReady(el)
+  }
+  return {
+    viewers,
+    scan: (root: Document | Element) => {
+      if (root.nodeType === 1 && (root as Element).matches(SELECTOR)) visit(root as Element)
+      root.querySelectorAll(SELECTOR).forEach(visit)
+    },
+    attribute: (el: Element, name: string | null) => {
+      if (el.nodeType !== 1) return
+      if (name === 'src') {
+        if (el.tagName === 'IMG') images.observe(el as HTMLImageElement, true)
+        else if (el.tagName === 'VIDEO') videos.sourceChanged(el as HTMLVideoElement)
+      } else if (name === 'open' && el.matches(VIEWER)) {
+        if (el.hasAttribute('open')) viewers.open(el)
+        else viewers.close()
+      } else if (name === READY_ATTRIBUTE) markReady(el)
+    },
+    event: (input: Event) => {
+      const target = input.target as Node | null
+      if (target?.nodeType !== 1) return
+      const el = target as Element
+      if (input.type === 'click') viewers.click(el)
+      else if (input.type === 'close') { if (el.matches(VIEWER)) viewers.close() }
+      else if (el.tagName === 'IMG') images.event(el as HTMLImageElement, input.type)
+      else if (el.tagName === 'VIDEO') videos.event(el as HTMLVideoElement, input)
+    },
+  }
+}
+
+function observeElements(doc: Document, clock: PaintClock & VideoClock) {
+  const { viewers, scan, attribute, event } = trackElements(clock)
+  const onEvent = (input: Event) => {
+    if (!clock.isLive()) return
+    try { event(input) } catch { /* WHY: Instrumentation must never affect the app. */ }
+  }
+  const observer = new (doc.defaultView?.MutationObserver ?? MutationObserver)(records => {
+    if (!clock.isLive()) return
+    for (const record of records) {
+      try {
+        if (record.type === 'attributes') attribute(record.target as Element, record.attributeName)
+        else {
+          record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node as Element) })
+          record.removedNodes.forEach(viewers.removed)
+        }
+      } catch { /* WHY: One malformed mutation must not skip the rest. */ }
+    }
+  })
+  observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'open', READY_ATTRIBUTE] })
   for (const type of EVENTS) doc.addEventListener(type, onEvent, true)
   scan(doc)
-  const perfObservers: { disconnect(): void }[] = []
-  const PerfCtor = win?.PerformanceObserver ?? (typeof PerformanceObserver !== 'undefined' ? PerformanceObserver : null)
-  if (PerfCtor) {
-    const observeType = (type: string, fn: (entries: PerformanceEntryList) => void) => {
-      try {
-        const po = new PerfCtor(list => { if (live) try { fn(list.getEntries()) } catch { /* ignore */ } })
-        try { po.observe({ type, buffered: true } as PerformanceObserverInit) } catch { po.observe({ entryTypes: [type] }) }
-        perfObservers.push(po)
-      } catch { /* unsupported entry type */ }
-    }
-    observeType('resource', entries => {
-      for (const entry of entries) {
-        const e = entry as PerformanceResourceTiming, i = e.initiatorType
-        const kind = i === 'img' || i === 'image' ? 'image' : i === 'video' || i === 'audio' || i === 'media' ? 'video' : null
-        if (!kind) continue
-        const bytes = typeof e.transferSize === 'number' ? e.transferSize : 0
-        const sample = { bytes, cached: typeof e.transferSize === 'number' && e.transferSize === 0, ttfb: e.responseStart > 0 ? Math.max(0, e.responseStart - e.startTime) : null, duration: Number.isFinite(e.duration) ? e.duration : null }
-        resources.total.add(sample); resources[kind].add(sample)
-      }
-    })
-    observeType('longtask', entries => { for (const entry of entries) { const d = (entry as PerformanceEntry).duration; if (Number.isFinite(d) && d > 0) { bump('longTasks'); timings.longTask.add(d) } } })
+  return {
+    viewers,
+    disconnect() {
+      observer.disconnect()
+      for (const type of EVENTS) doc.removeEventListener(type, onEvent, true)
+    },
   }
-  const snapshot = (): MediaMetricsSnapshot => {
-    const t: Record<string, MetricSummary> = {}; for (const key of Object.keys(timings) as (keyof typeof timings)[]) t[key] = timings[key].summary()
-    return { version: 1, enabled: true, uptimeMs: Math.max(0, now() - started), counters: { ...counts }, errors: { ...errors }, timings: t, resources: { total: resources.total.summary(), image: resources.image.summary(), video: resources.video.summary() } }
-  }
-  const reset = () => {
-    for (const key of Object.keys(counts)) counts[key] = 0; for (const key of Object.keys(errors)) errors[key] = 0
-    for (const key of Object.keys(timings) as (keyof typeof timings)[]) timings[key].reset()
-    for (const key of Object.keys(resources) as (keyof typeof resources)[]) resources[key].reset(); lastClick = null
-  }
-  const api = { version: 1, snapshot, reset }, host = (doc.defaultView ?? (typeof globalThis !== 'undefined' ? globalThis : null)) as Record<string, unknown> | null
-  if (options.exposeGlobal !== false && host) host[MEDIA_METRICS_GLOBAL] = api
-  const current = { snapshot, reset }; activeRecorder = current
+}
+
+export function watchMediaMetrics(options: MediaMetricsOptions = {}) {
+  if (!(options.enabled ?? mediaMetricsOptedIn())) return () => undefined
+  const doc = options.document ?? document, win = doc.defaultView
+  const now = options.now ?? (() => performance.now())
+  const recorder = createRecorder(now)
+  let live = true
+  const isLive = () => live
+  const raf = (callback: () => void) => win?.requestAnimationFrame ? win.requestAnimationFrame(callback) : setTimeout(callback, 0)
+  const afterPaint = (callback: () => void) => { raf(() => raf(() => { if (live) callback() })) }
+  const elements = observeElements(doc, { ...recorder, now, isLive, afterPaint })
+  const observers = observePerformance(doc, { recorder, isLive })
+  const { snapshot } = recorder
+  const reset = () => { recorder.reset(); elements.viewers.reset() }
+  const api = { version: 1, snapshot, reset }
+  const host = doc.defaultView ?? globalThis
+  if (options.exposeGlobal !== false) Reflect.set(host, MEDIA_METRICS_GLOBAL, api)
+  const current = { snapshot, reset }
+  activeRecorder = current
   return () => {
     if (!live) return
-    live = false; mutationObserver.disconnect()
-    for (const type of EVENTS) doc.removeEventListener(type, onEvent, true)
-    for (const po of perfObservers) po.disconnect()
-    if (viewer && !viewer.closed) { viewer.closed = true; bump('viewerCloses') }
-    if (host && host[MEDIA_METRICS_GLOBAL] === api) delete host[MEDIA_METRICS_GLOBAL]
+    live = false
+    elements.disconnect()
+    for (const observer of observers) observer.disconnect()
+    elements.viewers.close()
+    if (Reflect.get(host, MEDIA_METRICS_GLOBAL) === api) Reflect.deleteProperty(host, MEDIA_METRICS_GLOBAL)
     if (activeRecorder === current) activeRecorder = null
   }
 }
-let activeRecorder: { snapshot: () => MediaMetricsSnapshot; reset: () => void } | null = null
-export function getMediaMetricsSnapshot(): MediaMetricsSnapshot { return activeRecorder?.snapshot() ?? blankSnapshot() }
+
+let activeRecorder: { snapshot(): MediaMetricsSnapshot; reset(): void } | null = null
+export function getMediaMetricsSnapshot(): MediaMetricsSnapshot {
+  return activeRecorder?.snapshot() ?? { version: 1, enabled: false, uptimeMs: 0, counters: {}, errors: {}, timings: {}, resources: summarizeResources(createResources()) }
+}
 export function resetMediaMetrics() { activeRecorder?.reset() }
-declare global { interface Window { __9driveMediaMetrics?: { version: number; snapshot(): MediaMetricsSnapshot; reset(): void } } }
+declare global { var __9driveMediaMetrics: { version: number; snapshot(): MediaMetricsSnapshot; reset(): void } | undefined }

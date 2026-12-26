@@ -1,0 +1,185 @@
+import { mediaConfig } from '../../config/media.js'
+import { spawn } from 'node:child_process'
+import { check, transfer, unsafe } from './validate-io.js'
+import { type Readable, Writable } from 'node:stream'
+import type { Asset } from './validate.js'
+
+export const MAX_PROBE_BYTES = 16_777_216
+export const MAX_LOG_BYTES = 262_144
+export const MAX_VIDEO_PIXELS = 8_294_400
+const EXIT_SUCCESS = 0
+const PIPE = 'pipe'
+const SIGKILL = 'SIGKILL'
+const PROCESS_PATH_FALLBACK = '/usr/bin:/bin'
+
+// WHY: Restrict demuxers, codecs, protocols, allocations, decode threads and external references.
+// WHY: Processes receive bytes through pipes only: no paths, URLs, inherited environment, shell or temp files.
+export const RESTRICTED_MOV_INPUT_ARGS = [
+  '-protocol_whitelist', PIPE, '-format_whitelist', 'mov', '-enable_drefs', '0', '-use_absolute_path', '0',
+  '-max_streams', '4', '-codec_whitelist', 'h264,hevc,mpeg4,aac', '-threads', '1',
+  '-max_pixels', String(MAX_VIDEO_PIXELS), '-err_detect', 'explode', '-f', 'mov',
+]
+
+export type ProcessOptions = {
+  program: 'ffmpeg' | 'ffprobe'
+  args: string[]
+  assets: Asset[]
+  signal: AbortSignal
+  outputLimit: number
+  consume?: (bytes: Buffer) => void
+}
+export type ProcessResult = { stdout: string; stderr: string; hashes: string[] }
+type ProcessState = {
+  overflow: boolean
+  failed: boolean
+  outLength: number
+  errLength: number
+  out: Buffer[]
+  err: Buffer[]
+  consume: ((bytes: Buffer) => void) | undefined
+  outputLimit: number
+}
+type ProcessStreams = {
+  child: ReturnType<typeof spawn>
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable
+  secondInput: Writable | undefined
+}
+type ProcessContext = {
+  child: ReturnType<typeof spawn>
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable
+  secondInput: Writable | undefined
+  signal: AbortSignal
+  state: ProcessState
+  kill: () => void
+  abort: () => void
+  closed: Promise<number | null>
+}
+
+function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(options.program, options.args, {
+      stdio: options.assets.length === 2 ? [PIPE, PIPE, PIPE, PIPE] : [PIPE, PIPE, PIPE],
+      env: { PATH: mediaConfig.executablePath ?? PROCESS_PATH_FALLBACK, LANG: 'C', LC_ALL: 'C' },
+    })
+  } catch { unsafe() }
+  const { stdin, stdout, stderr } = child
+  const [, , , extraPipe] = child.stdio
+  const secondInput = extraPipe instanceof Writable ? extraPipe : undefined
+  if (!stdin || !stdout || !stderr || (options.assets.length === 2 && !secondInput)) {
+    child.kill(SIGKILL)
+    unsafe()
+  }
+  return { child, stdin, stdout, stderr, secondInput }
+}
+
+function wireFailureEvents(context: ProcessContext): void {
+  const fail = () => {
+    context.state.failed = true
+    context.kill()
+  }
+  context.child.once('error', fail)
+  context.stdin.on('error', fail)
+  context.secondInput?.on('error', fail)
+  context.stdout.on('error', fail)
+  context.stderr.on('error', fail)
+}
+
+function wireOutputEvents(context: ProcessContext): void {
+  context.stdout.on('data', (chunk: Buffer) => {
+    const { state } = context
+    state.outLength += chunk.length
+    if (state.outLength > state.outputLimit) {
+      state.overflow = true
+      context.kill()
+    } else if (state.consume !== undefined) {
+      try {
+        state.consume(chunk)
+      } catch {
+        state.failed = true
+        context.kill()
+      }
+    } else state.out.push(chunk)
+  })
+  context.stderr.on('data', (chunk: Buffer) => {
+    const { state } = context
+    state.errLength += chunk.length
+    if (state.errLength > MAX_LOG_BYTES) {
+      state.overflow = true
+      context.kill()
+    } else state.err.push(chunk)
+  })
+}
+
+function launchProcess(options: ProcessOptions): ProcessContext {
+  check(options.signal)
+  const streams = spawnProcessStreams(options)
+  const state: ProcessState = {
+    overflow: false,
+    failed: false,
+    outLength: 0,
+    errLength: 0,
+    out: [],
+    err: [],
+    consume: options.consume,
+    outputLimit: options.outputLimit,
+  }
+  const kill = () => {
+    try {
+      streams.child.kill(SIGKILL)
+    } catch {
+      return
+    }
+  }
+  const abort = () => kill()
+  const context: ProcessContext = {
+    ...streams,
+    signal: options.signal,
+    state,
+    kill,
+    abort,
+    closed: new Promise<number | null>(resolve => streams.child.once('close', code => resolve(code))),
+  }
+  options.signal.addEventListener('abort', abort, { once: true })
+  if (options.signal.aborted) abort()
+  wireFailureEvents(context)
+  wireOutputEvents(context)
+  return context
+}
+
+function destinationFor(context: ProcessContext, index: number): Writable {
+  if (index === 0) return context.stdin
+  return context.secondInput ?? unsafe()
+}
+
+function validateProcessResult(state: ProcessState, results: PromiseSettledResult<string | number | null>[]): void {
+  if (state.failed || state.overflow || results.some(result => result.status === 'rejected')) unsafe()
+  const exit = results[results.length - 1]
+  if (exit.status !== 'fulfilled' || exit.value !== EXIT_SUCCESS) unsafe()
+}
+
+function formatProcessResult(state: ProcessState, results: PromiseSettledResult<string | number | null>[]): ProcessResult {
+  return {
+    stdout: state.consume !== undefined ? '' : Buffer.concat(state.out, state.outLength).toString('utf8'),
+    stderr: Buffer.concat(state.err, state.errLength).toString('utf8'),
+    hashes: results.slice(0, -1).map(result => (result as PromiseFulfilledResult<string>).value),
+  }
+}
+
+export async function runProcess(options: ProcessOptions): Promise<ProcessResult> {
+  const context = launchProcess(options)
+  const feeds = options.assets.map((asset, index) =>
+    transfer(asset, { dest: destinationFor(context, index), signal: options.signal }).catch(error => {
+      context.kill()
+      throw error
+    }))
+  const results = await Promise.allSettled([...feeds, context.closed])
+  context.signal.removeEventListener('abort', context.abort)
+  check(context.signal)
+  validateProcessResult(context.state, results)
+  return formatProcessResult(context.state, results)
+}

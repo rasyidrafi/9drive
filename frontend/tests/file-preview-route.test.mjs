@@ -6,7 +6,7 @@ import { driveFilesPath } from '../src/lib/drive-listing.ts'
 process.env.NODE_ENV = 'development'
 const { act, createElement } = await import('react')
 const { createRoot } = await import('react-dom/client')
-const { MemoryRouter, useLocation, useNavigate } = await import('react-router-dom')
+const { MemoryRouter, useLocation, useNavigate } = await import('react-router')
 const { useFilePreviewRoute } = await import('../src/lib/use-file-preview-route.ts')
 
 async function mount(t, initialEntries) {

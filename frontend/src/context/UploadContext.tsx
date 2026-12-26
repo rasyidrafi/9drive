@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { createUploadActions, initialUploadProgress, type UploadProgressState } from '@/lib/resumable-upload'
 import { getUploadOwner } from '@/lib/upload-checkpoints'
 
@@ -7,7 +7,9 @@ export type { UploadProgressStatus, UploadProgressFile, UploadProgressState } fr
 type UploadContextType = { uploadProgress: UploadProgressState } & ReturnType<typeof createUploadActions>
 type OwnedUploadContext = UploadContextType & { owner: string | null }
 
-// Keep pickers and the drive layout out of high-frequency progress renders.
+const UPLOAD_REFRESH_DELAY_MS = 350
+
+// WHY: Keep pickers and the drive layout out of high-frequency progress renders.
 const ActionsContext = createContext<ReturnType<typeof createUploadActions> | undefined>(undefined)
 
 export function useUploadActions() {
@@ -21,8 +23,7 @@ const UploadContext = createContext<OwnedUploadContext | undefined>(undefined)
 export function UploadProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState({ uploadProgress: initialUploadProgress, owner: null as string | null })
   const [actions] = useState(() => {
-    // A burst of completed photos should trigger one listing and quota refresh,
-    // not a new set of requests for every file. Keep long batches incremental.
+    // WHY: Coalesce listing and quota refreshes during bursts while keeping long batches incremental.
     let refreshScheduled = false
     return createUploadActions((uploadProgress, owner) => setSnapshot({ uploadProgress, owner }), () => {
       if (refreshScheduled) return
@@ -31,7 +32,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         refreshScheduled = false
         window.dispatchEvent(new Event('9drive:storage-changed'))
         window.dispatchEvent(new Event('9drive:upload-completed'))
-      }, 350)
+      }, UPLOAD_REFRESH_DELAY_MS)
     })
   })
 
@@ -47,9 +48,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('beforeunload', warn)
   }, [actions, pending])
 
+  const contextValue = useMemo(() => ({ ...snapshot, ...actions }), [snapshot, actions])
+
   return (
     <ActionsContext.Provider value={actions}>
-      <UploadContext.Provider value={{ ...snapshot, ...actions }}>
+      <UploadContext.Provider value={contextValue}>
         {children}
       </UploadContext.Provider>
     </ActionsContext.Provider>

@@ -67,7 +67,7 @@ test('coalesced promoted leases retry a real 202 then reuse one authenticated de
       removeItem: key => storage.delete(key),
     },
   })
-  setAuthSession('access', 'refresh', { id: 'owner', name: 'Test', email: 'owner@example.test' })
+  setAuthSession({ accessToken: 'access', sessionId: 'refresh', user: { id: 'owner', name: 'Test', email: 'owner@example.test' } })
   // The cache validates a WebP header before using the mocked decoder.
   const bytes = new Uint8Array(30)
   const view = new DataView(bytes.buffer)

@@ -184,7 +184,7 @@ function jwt(subject) {
 
 const owner = { id: 'bench-owner', name: 'Bench Owner', email: 'bench@example.invalid', role: 'user' }
 const accessToken = jwt(owner.id)
-const refreshToken = 'bench-refresh-token'
+const sessionId = 'bench-session'
 const media = Array.from({ length: config.items }, (_, index) => {
   const id = `bench-media-${String(index).padStart(5, '0')}`
   const video = index % 5 === 4
@@ -227,6 +227,7 @@ function mockApi(ctx, request, url) {
   const method = request.method()
   const path = url.pathname.replace(/^\/api/, '')
   const query = url.searchParams
+  if (path === '/auth/refresh' && method === 'POST') return json({ accessToken })
   if (path === '/auth/me' && method === 'GET') return json({ user: owner })
   if (path === '/auth/logout' && method === 'POST') return noContent()
   if (path === '/connected-accounts' && method === 'GET') return json({ accounts: [] })
@@ -269,11 +270,10 @@ function mockApi(ctx, request, url) {
   return { status: 404, contentType: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify({ message: `Unmocked endpoint: ${method} ${path}` })), unmocked: true }
 }
 
-function instrumentation({ token, refreshToken, user }) {
+function instrumentation({ sessionId, user }) {
   try {
     if (location.protocol === 'http:' || location.protocol === 'https:') {
-      localStorage.setItem('9drive.accessToken', token)
-      localStorage.setItem('9drive.refreshToken', refreshToken)
+      localStorage.setItem('9drive.sessionId', sessionId)
       localStorage.setItem('9drive.user', JSON.stringify(user))
     }
   } catch { /* about:blank */ }
@@ -617,7 +617,7 @@ async function runDevice(browser, device, origin) {
     isMobile: device.isMobile, hasTouch: device.hasTouch,
     serviceWorkers: 'block', locale: 'en-US', colorScheme: 'light', reducedMotion: 'reduce',
   })
-  await context.addInitScript(instrumentation, { token: accessToken, refreshToken, user: owner })
+  await context.addInitScript(instrumentation, { sessionId, user: owner })
   const ctx = {
     device: device.name, origin, currentStepName: 'gallery_initial',
     inFlightThumbs: 0, galleryPages: 0, requests: [], steps: [],

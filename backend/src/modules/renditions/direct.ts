@@ -1,6 +1,7 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import type { File } from '@prisma/client'
+import { mediaConfig } from '../../config/media.js'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 
 export const DEFAULT_DIRECT_PLAYBACK_TTL_SECONDS = 300
@@ -12,36 +13,36 @@ function normalizeHostname(hostname: string) {
   return hostname.toLowerCase().replace(/\.$/, '')
 }
 
-// Allowlist entries are HTTPS origins only: no credentials, paths, query or
-// fragment. A malformed entry invalidates the whole allowlist so a typo cannot
-// silently widen or enable direct delivery.
-function parseTrustedEndpoint(value: string): TrustedEndpoint | undefined {
+function parseHttpsUrl(value: string): URL | undefined {
   try {
     const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password) return undefined
-    if (url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return undefined
-    if (!url.hostname) return undefined
-    return { hostname: normalizeHostname(url.hostname), port: url.port }
-  } catch {
-    return undefined
-  }
-}
-
-function parseEndpoint(value: string): URL | undefined {
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password) return undefined
-    if (url.search || url.hash || !url.hostname) return undefined
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined
     return url
   } catch {
     return undefined
   }
 }
 
+function parseEndpoint(value: string): URL | undefined {
+  const url = parseHttpsUrl(value)
+  if (url?.search !== '' || url.hash !== '') return undefined
+  return url
+}
+
+function parseTrustedEndpoint(value: string): TrustedEndpoint | undefined {
+  const url = parseEndpoint(value)
+  if (url?.pathname !== '/') return undefined
+  return { hostname: normalizeHostname(url.hostname), port: url.port }
+}
+
+// WHY: Reject the whole allowlist if any entry is malformed so a typo cannot enable direct delivery.
 function parseAllowlist(raw: string | undefined): TrustedEndpoint[] | undefined {
-  if (typeof raw !== 'string' || !raw.trim()) return undefined
-  const entries = raw.split(',').map(entry => entry.trim()).filter(Boolean)
-  if (!entries.length) return undefined
+  if (raw === undefined) return undefined
+  const entries = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (entries.length === 0) return undefined
   const allowed: TrustedEndpoint[] = []
   for (const entry of entries) {
     const parsed = parseTrustedEndpoint(entry)
@@ -59,80 +60,87 @@ function parseExpiry(raw: string | undefined): number | undefined {
   return Math.min(value, MAX_DIRECT_PLAYBACK_TTL_SECONDS)
 }
 
-function isTrustedHost(hostname: string, port: string, bucket: string, allowlist: TrustedEndpoint[]) {
-  const actualHostname = normalizeHostname(hostname)
-  const virtualHostPrefix = `${normalizeHostname(bucket)}.`
-  for (const allowed of allowlist) {
-    if (port !== allowed.port) continue
-    if (actualHostname === allowed.hostname) return true
-    // Virtual-hosted S3 endpoints prepend the bucket to the trusted provider host.
-    if (actualHostname === `${virtualHostPrefix}${allowed.hostname}`) return true
+type EndpointTrust = { bucket: string; allowlist: readonly TrustedEndpoint[] }
+
+function isTrustedHost(url: URL, { bucket, allowlist }: EndpointTrust) {
+  const hostname = normalizeHostname(url.hostname)
+  return allowlist.some(
+    (allowed) =>
+      url.port === allowed.port &&
+      (hostname === allowed.hostname ||
+        hostname === `${normalizeHostname(bucket)}.${allowed.hostname}`),
+  )
+}
+
+function isNonemptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+function hasAvailableS3Object(file: Partial<File>): boolean {
+  return (
+    file.provider === 's3' &&
+    isNonemptyString(file.connectedAccountId) &&
+    isNonemptyString(file.providerFileId) &&
+    (file.status === undefined || file.status === 'active') &&
+    file.deletedAt == null
+  )
+}
+
+function isEligibleVideo(value: unknown) {
+  if (value === null || typeof value !== 'object') return false
+  const file = value as Partial<File>
+  return (
+    hasAvailableS3Object(file) &&
+    typeof file.mimeType === 'string' &&
+    file.mimeType.split(';', 1)[0].trim().toLowerCase().startsWith('video/')
+  )
+}
+
+type SigningOptions = {
+  config: NonNullable<Awaited<ReturnType<typeof getS3ConfigForAccount>>>
+  expiresIn: number
+  trust: EndpointTrust
+}
+
+async function signPlaybackUrl(key: string, { config, expiresIn, trust }: SigningOptions) {
+  const { client, release } = acquireS3Client(config)
+  try {
+    const signed = await getSignedUrl(
+      client,
+      new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+      { expiresIn },
+    )
+    const url = parseHttpsUrl(signed)
+    return url && isTrustedHost(url, trust) ? url.href : undefined
+  } finally {
+    release()
   }
-  return false
 }
 
-function isEligibleVideo(file: File) {
-  if (!file || typeof file !== 'object') return false
-  if (file.provider !== 's3') return false
-  if (typeof file.connectedAccountId !== 'string' || !file.connectedAccountId) return false
-  if (typeof file.providerFileId !== 'string' || !file.providerFileId) return false
-  if (file.status !== undefined && file.status !== 'active') return false
-  if (file.deletedAt !== undefined && file.deletedAt !== null) return false
-  if (typeof file.mimeType !== 'string') return false
-  const mimeType = file.mimeType.split(';', 1)[0].trim().toLowerCase()
-  return mimeType.startsWith('video/')
+function isAllowedEndpoint(value: string, trust: EndpointTrust) {
+  if (value === '') return true
+  const endpoint = parseEndpoint(value)
+  return endpoint !== undefined && isTrustedHost(endpoint, trust)
 }
 
-/**
- * Return a short-lived presigned S3 GET URL for an already-authorized private
- * video, or undefined when direct playback is disabled, ineligible or unsafe.
- *
- * Callers must authorize the file for the current user before calling this.
- * Never use it for public shares or unauthenticated previews: a signed URL
- * cannot be revoked and remains valid until its short expiry elapses. The
- * caller must fall back to the authenticated proxy stream when undefined is
- * returned.
- */
+// DESIGN: Only for already-authorized private videos. Signed URLs cannot be revoked;
+// DESIGN: callers must use the authenticated proxy when signing fails or is disabled.
 export async function directPlaybackUrl(file: File): Promise<string | undefined> {
   try {
-    if (!isEligibleVideo(file)) return undefined
-    if (process.env.S3_DIRECT_PLAYBACK_ENABLED?.trim().toLowerCase() !== 'true') return undefined
+    if (!mediaConfig.directPlayback || !isEligibleVideo(file)) return undefined
 
-    const allowlist = parseAllowlist(process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST)
+    const allowlist = parseAllowlist(mediaConfig.playbackEndpoints)
     if (!allowlist) return undefined
-    const expiresIn = parseExpiry(process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS)
+    const expiresIn = parseExpiry(mediaConfig.playbackTtlSeconds)
     if (expiresIn === undefined) return undefined
 
     const config = await getS3ConfigForAccount(file.connectedAccountId)
-    if (!config || typeof config.bucket !== 'string' || !config.bucket) return undefined
-
-    if (config.endpoint) {
-      const endpoint = parseEndpoint(config.endpoint)
-      if (!endpoint || !isTrustedHost(endpoint.hostname, endpoint.port, config.bucket, allowlist)) return undefined
-    }
-
-    const { client, release } = acquireS3Client(config)
-    try {
-      const signed = await getSignedUrl(
-        client,
-        new GetObjectCommand({ Bucket: config.bucket, Key: file.providerFileId }),
-        { expiresIn },
-      )
-      let url: URL
-      try {
-        url = new URL(signed)
-      } catch {
-        return undefined
-      }
-      if (url.protocol !== 'https:' || url.username || url.password) return undefined
-      if (!isTrustedHost(url.hostname, url.port, config.bucket, allowlist)) return undefined
-      return url.href
-    } finally {
-      release()
-    }
+    if (!isNonemptyString(config.bucket)) return undefined
+    const trust = { bucket: config.bucket, allowlist }
+    if (!isAllowedEndpoint(config.endpoint ?? '', trust)) return undefined
+    return await signPlaybackUrl(file.providerFileId, { config, expiresIn, trust })
   } catch {
-    // Fail closed to the authenticated proxy stream. Never log signed URLs,
-    // credentials or provider error details from this path.
+    // WHY: Fail closed without logging signed URLs, credentials or provider errors.
     return undefined
   }
 }

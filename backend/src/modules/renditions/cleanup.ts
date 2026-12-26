@@ -5,34 +5,48 @@ import type { File } from '@prisma/client'
 import { artifactDirectory, directoryAgeMs, ensureRoot, jobDirectory, loadJob, readJson, readManifest, releaseSlot, renditionRoot, renditionVersion, setting, writeJsonAtomic, type RenditionKind } from './queue.js'
 
 const hash = /^[a-f0-9]{64}$/
-const orphanMs = () => setting('RENDITION_ORPHAN_MS', 15 * 60_000, 60_000, 24 * 60 * 60_000)
+const MINUTE_MS = 60_000
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+const ORPHAN_MINUTES = 15
+const PLAYBACK_PIN_MINUTES = 6
+const RETENTION_DAYS = 30
+const MAX_CACHE_AGE_DAYS = 3650
+const DEFAULT_ORPHAN_MS = ORPHAN_MINUTES * MINUTE_MS
+const PLAYBACK_PIN_MS = PLAYBACK_PIN_MINUTES * MINUTE_MS
+const RETENTION_MS = RETENTION_DAYS * DAY_MS
+const MAX_CACHE_AGE_MS = MAX_CACHE_AGE_DAYS * DAY_MS
+const DEFAULT_EVICTION_GRACE_MS = 2 * HOUR_MS
+const MAX_QUOTA_BYTES = 10_995_116_277_760
+const DEFAULT_QUOTA_BYTES = 21_474_836_480
+const DEFAULT_CLEANUP_BATCH = 100
+const MAX_CLEANUP_BATCH = 10_000
+const VERSION_LENGTH = 64
+const orphanMs = () => setting('RENDITION_ORPHAN_MS', { fallback: DEFAULT_ORPHAN_MS, min: MINUTE_MS, max: DAY_MS })
 
 async function entries(dir: string) {
   try { return await readdir(dir, { withFileTypes: true }) } catch { return [] }
 }
 
-/**
- * Playback users can retain an artifact across requests. The returned lease is
- * filesystem-backed, so a separate cleanup process sees it. Renew before its
- * bounded expiry and always release on session close. If no lease is held the
- * access grace period is only a best-effort protection, not an active session.
- */
-export async function retainRendition(file: File, ttlMs = 60 * 60_000): Promise<{ renew: () => Promise<boolean>; release: () => Promise<void> } | undefined> {
+// DESIGN: Filesystem leases let a separate cleanup process see active playback sessions.
+// DESIGN: Renew before expiry and release on close; without a lease, grace is only best effort.
+export async function retainRendition(file: File, ttlMs = HOUR_MS): Promise<{ renew: () => Promise<boolean>; release: () => Promise<void> } | undefined> {
   const root = renditionRoot()
-  if (!root) return undefined
+  if (root === undefined) return undefined
   const version = renditionVersion(file)
   const pinDir = path.join(root, 'pins', version)
   const guard = path.join(root, 'evicting', version)
   const pin = path.join(pinDir, randomUUID())
-  const ttl = Number.isFinite(ttlMs) ? Math.max(60_000, Math.min(ttlMs, 24 * 60 * 60_000)) : 60 * 60_000
+  const ttl = Number.isFinite(ttlMs) ? Math.max(MINUTE_MS, Math.min(ttlMs, DAY_MS)) : HOUR_MS
   let closed = false
+  const isClosed = () => closed
   try {
     await mkdir(pinDir, { recursive: true, mode: 0o700 })
     const renew = async () => {
       try {
-        if (closed) return false
+        if (isClosed()) return false
         await writeJsonAtomic(pin, Date.now() + ttl)
-        if (closed) { await rm(pin, { force: true }); return false }
+        if (isClosed()) { await rm(pin, { force: true }); return false }
         try { await stat(guard); await rm(pin, { force: true }); return false } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }
@@ -43,151 +57,200 @@ export async function retainRendition(file: File, ttlMs = 60 * 60_000): Promise<
     if (!await renew()) return undefined
     return { renew, release: async () => {
       closed = true
-      await rm(pin, { force: true }).catch(() => {})
-      await rmdir(pinDir).catch(() => {}) // only if no other session is pinned
+      await rm(pin, { force: true }).catch(() => undefined)
+      await rmdir(pinDir).catch(() => undefined) // WHY: Only succeeds if no other session is pinned.
     } }
   } catch { return undefined }
 }
 
-// One expiring pin shared by every viewer of a version. No credentials or
-// per-segment rows; a crashed tab stops renewing and releases it by expiry.
+// WHY: One expiring pin shared by every viewer of a version. No credentials or
+// WHY: per-segment rows; a crashed tab stops renewing and releases it by expiry.
 export async function refreshPlaybackPin(file: File): Promise<void> {
   const root = renditionRoot()
-  if (!root) return
+  if (root === undefined) return
   const dir = path.join(root, 'pins', renditionVersion(file))
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  await writeJsonAtomic(path.join(dir, 'playback'), Date.now() + 6 * 60_000)
+  await writeJsonAtomic(path.join(dir, 'playback'), Date.now() + PLAYBACK_PIN_MS)
 }
 
-async function hasLivePins(root: string, version: string, now: number): Promise<boolean> {
+async function hasLivePins(root: string, { version, now }: { version: string; now: number }): Promise<boolean> {
   const dir = path.join(root, 'pins', version)
   let live = false
   for (const entry of await entries(dir)) {
     if (!entry.isFile() || (entry.name !== 'playback' && !/^[a-f0-9-]{36}$/.test(entry.name))) continue
     const pin = path.join(dir, entry.name)
-    // Pin files are tiny decimal expiry timestamps, not credentials.
+    // WHY: Pin files are tiny decimal expiry timestamps, not credentials.
     let expires = 0
-    try { expires = Number(await readFile(pin, 'utf8')) } catch { /* expired */ }
+    try { expires = Number(await readFile(pin, 'utf8')) } catch { /* WHY: An unreadable pin is expired. */ }
     if (Number.isFinite(expires) && expires > now) live = true
-    else await rm(pin, { force: true }).catch(() => {})
+    else await rm(pin, { force: true }).catch(() => undefined)
   }
-  if (!live) await rmdir(dir).catch(() => {})
+  if (!live) await rmdir(dir).catch(() => undefined)
   return live
 }
 
-async function evict(root: string, version: string, graceMs: number): Promise<boolean> {
+async function evict(root: string, { version, graceMs }: { version: string; graceMs: number }): Promise<boolean> {
   const guard = path.join(root, 'evicting', version)
   try { await mkdir(guard, { mode: 0o700 }) } catch { return false }
   try {
     const target = path.join(root, 'artifacts', version)
-    // Recheck after taking the eviction guard: a viewer may have just touched
-    // or retained the item while the candidates were being sorted.
-    if (await hasLivePins(root, version, Date.now()) || await directoryAgeMs(target) < graceMs) return false
+    // WHY: Recheck after taking the eviction guard: a viewer may have just touched
+    // WHY: A viewer may also retain it while the candidates are being sorted.
+    if (await hasLivePins(root, { version, now: Date.now() }) || await directoryAgeMs(target) < graceMs) return false
     const trash = path.join(root, 'trash', `${version}-${randomUUID()}`)
     try { await rename(target, trash) } catch { return false }
-    await rm(trash, { recursive: true, force: true }).catch(() => {})
+    await rm(trash, { recursive: true, force: true }).catch(() => undefined)
     return true
-  } finally { await rm(guard, { recursive: true, force: true }).catch(() => {}) }
+  } finally { await rm(guard, { recursive: true, force: true }).catch(() => undefined) }
 }
 
-/** One bounded eviction/repair pass; never visits or deletes provider originals. */
-export async function cleanupRenditions(root: string, kind: RenditionKind): Promise<void> {
-  await ensureRoot(root)
-  await Promise.all(['pins', 'evicting'].map(dir => mkdir(path.join(root, dir), { recursive: true, mode: 0o700 })))
-  // Exactly one worker runs each kind. Restrict recovery of jobs and scratch
-  // to its own kind; the other kind may actively be transcoding.
+async function repairJobs(root: string, kind: RenditionKind) {
+  // WHY: Exactly one worker runs each kind. Restrict recovery of jobs and scratch
+  // WHY: The other kind may actively be transcoding.
   const jobs = path.join(root, 'jobs', kind)
-  const failedTtl = setting('RENDITION_FAILED_TTL_MS', 24 * 60 * 60_000, 60_000, 30 * 24 * 60 * 60_000)
+  const failedTtl = setting('RENDITION_FAILED_TTL_MS', { fallback: DAY_MS, min: MINUTE_MS, max: RETENTION_MS })
   for (const entry of await entries(jobs)) {
     if (!entry.isDirectory() || !hash.test(entry.name)) continue
     const dir = path.join(jobs, entry.name)
     const job = await loadJob(dir)
-    if (!job && await directoryAgeMs(dir) > orphanMs()) await rm(dir, { recursive: true, force: true }).catch(() => {})
+    if (!job && await directoryAgeMs(dir) > orphanMs()) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
     else if (job?.status === 'failed') {
-      await releaseSlot(root, job.slot, job.slotToken)
-      if (Date.now() - job.updatedAt > failedTtl) await rm(dir, { recursive: true, force: true }).catch(() => {})
+      await releaseSlot(root, { slot: job.slot, token: job.slotToken })
+      if (Date.now() - job.updatedAt > failedTtl) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
     }
   }
+}
+
+async function repairScratch(root: string, kind: RenditionKind) {
   for (const entry of await entries(path.join(root, 'scratch'))) {
     if (!entry.isDirectory() || !entry.name.startsWith(`${kind}-`) || await directoryAgeMs(path.join(root, 'scratch', entry.name)) < orphanMs()) continue
-    const version = entry.name.slice(kind.length + 1, kind.length + 65)
+    const versionStart = kind.length + 1
+    const version = entry.name.slice(versionStart, versionStart + VERSION_LENGTH)
     if (!hash.test(version)) continue
-    const job = await loadJob(jobDirectory(root, kind, version))
-    if (job?.status !== 'running') await rm(path.join(root, 'scratch', entry.name), { recursive: true, force: true }).catch(() => {})
+    const job = await loadJob(jobDirectory(root, { kind, version }))
+    if (job?.status !== 'running') await rm(path.join(root, 'scratch', entry.name), { recursive: true, force: true }).catch(() => undefined)
   }
-  // Reclaim a reservation left by a crash between mkdir/slot/job or between
-  // job completion and slot release. Young reservations may still be in use.
+}
+
+type Reservation = { kind?: string; version?: string | null; token?: string | null }
+
+function isValidReservation(value: Reservation | undefined): value is { kind: RenditionKind; version: string; token: string } {
+  return value !== undefined && (value.kind === 'image' || value.kind === 'video') &&
+    value.version != null && hash.test(value.version) && value.token != null && value.token !== ''
+}
+
+// WHY: A job directory with no record can still belong to an API writer.
+async function isYoungJobDirectory(dir: string): Promise<boolean> {
+  try { await stat(dir) } catch { return false }
+  return await directoryAgeMs(dir) < orphanMs()
+}
+
+function ownsReservation(job: Awaited<ReturnType<typeof loadJob>>, { slot, token }: { slot: number; token: string }): boolean {
+  return !!job && job.slot === slot && job.slotToken === token && job.status !== 'failed'
+}
+
+async function repairReservations(root: string, kind: RenditionKind) {
+  // WHY: Reclaim a reservation left by a crash between mkdir/slot/job or between
+  // WHY: Job completion can also leave a slot behind; young reservations may still be in use.
   for (const entry of await entries(path.join(root, 'slots'))) {
     if (!entry.isFile() || !/^\d+$/.test(entry.name)) continue
     const slotPath = path.join(root, 'slots', entry.name)
     if (await directoryAgeMs(slotPath) < orphanMs()) continue
-    const value = await readJson(slotPath) as { kind?: string; version?: string; token?: string } | undefined
-    if (!value || (value.kind !== 'image' && value.kind !== 'video') || !value.version || !hash.test(value.version) || !value.token) {
-      await rm(slotPath, { force: true }).catch(() => {})
+    const value = await readJson(slotPath) as Reservation | undefined
+    if (!isValidReservation(value)) {
+      await rm(slotPath, { force: true }).catch(() => undefined)
       continue
     }
     if (value.kind !== kind) continue
-    const dir = jobDirectory(root, kind, value.version)
+    const dir = jobDirectory(root, { kind, version: value.version })
     const job = await loadJob(dir)
-    // A job directory with no record can still be an API writer. Only reclaim
-    // it after its own age also exceeds the orphan threshold.
-    if (!job) {
-      let exists = false
-      try { await stat(dir); exists = true } catch { /* absent */ }
-      if (exists && await directoryAgeMs(dir) < orphanMs()) continue
-    }
-    if (!job || job.slot !== Number(entry.name) || job.slotToken !== value.token || job.status === 'failed') await releaseSlot(root, Number(entry.name), value.token)
+    if (!job && await isYoungJobDirectory(dir)) continue
+    const slot = Number(entry.name)
+    if (!ownsReservation(job, { slot, token: value.token })) await releaseSlot(root, { slot, token: value.token })
   }
+}
+
+async function clearAbandonedEvictions(root: string) {
   for (const entry of await entries(path.join(root, 'trash'))) {
     const target = path.join(root, 'trash', entry.name)
-    if (await directoryAgeMs(target) > orphanMs()) await rm(target, { recursive: true, force: true }).catch(() => {})
+    if (await directoryAgeMs(target) > orphanMs()) await rm(target, { recursive: true, force: true }).catch(() => undefined)
   }
   for (const entry of await entries(path.join(root, 'evicting'))) {
     const target = path.join(root, 'evicting', entry.name)
-    if (entry.isDirectory() && await directoryAgeMs(target) > orphanMs()) await rm(target, { recursive: true, force: true }).catch(() => {})
+    if (entry.isDirectory() && await directoryAgeMs(target) > orphanMs()) await rm(target, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  // Each worker can reach this pass. Serialize global quota decisions.
+}
+
+async function readCandidate(dir: string, version: string) {
+  const manifest = await readManifest(dir, version)
+  // WHY: Corrupt/incomplete directories are not trusted and are recoverable.
+  return {
+    version, bytes: manifest?.bytes ?? 0, age: await directoryAgeMs(dir), invalid: !manifest,
+    account: manifest?.account ?? '', cost: Math.min(manifest?.renderMs ?? 0, HOUR_MS),
+  }
+}
+
+async function scanArtifacts(root: string) {
+  const candidates: Awaited<ReturnType<typeof readCandidate>>[] = []
+  const byAccount = new Map<string, number>()
+  let total = 0
+  for (const entry of await entries(path.join(root, 'artifacts'))) {
+    if (!entry.isDirectory() || !hash.test(entry.name)) continue
+    const dir = path.join(root, 'artifacts', entry.name)
+    const item = await readCandidate(dir, entry.name)
+    const { bytes, account } = item
+    total += bytes
+    byAccount.set(account, (byAccount.get(account) ?? 0) + bytes)
+    candidates.push(item)
+  }
+  // WHY: Give expensive encodes up to an hour of recency credit under pressure.
+  candidates.sort((first, second) => (second.age - second.cost) - (first.age - first.cost) || second.bytes - first.bytes)
+  return { candidates, byAccount, total }
+}
+
+function exceedsLimit(value: number, limit: number): boolean {
+  return limit !== 0 && !(value <= limit)
+}
+
+async function enforceQuotas(root: string): Promise<void> {
+  const { candidates, byAccount, total } = await scanArtifacts(root)
+  let remaining = total
+  const accountQuota = setting('RENDITION_ACCOUNT_MAX_BYTES', { fallback: 0, min: 0, max: MAX_QUOTA_BYTES })
+  const quota = setting('RENDITION_CACHE_MAX_BYTES', { fallback: DEFAULT_QUOTA_BYTES, min: 0, max: MAX_QUOTA_BYTES })
+  const maxAge = setting('RENDITION_CACHE_MAX_AGE_MS', { fallback: RETENTION_MS, min: 0, max: MAX_CACHE_AGE_MS })
+  const grace = setting('RENDITION_EVICTION_GRACE_MS', { fallback: DEFAULT_EVICTION_GRACE_MS, min: 0, max: RETENTION_MS })
+  const batch = setting('RENDITION_CLEANUP_BATCH', { fallback: DEFAULT_CLEANUP_BATCH, min: 1, max: MAX_CLEANUP_BATCH })
+  let removed = 0
+  for (const item of candidates) {
+    if (removed >= batch) break
+    const used = byAccount.get(item.account) ?? 0
+    if (!item.invalid && !exceedsLimit(item.age, maxAge) && !exceedsLimit(remaining, quota) && !exceedsLimit(used, accountQuota)) continue
+    if (await evict(root, { version: item.version, graceMs: grace })) {
+      remaining -= item.bytes
+      byAccount.set(item.account, used - item.bytes)
+      removed++
+    }
+  }
+}
+
+// DESIGN: One bounded eviction/repair pass; never visits or deletes provider originals.
+export async function cleanupRenditions(root: string, kind: RenditionKind): Promise<void> {
+  await ensureRoot(root)
+  await Promise.all(['pins', 'evicting'].map(dir => mkdir(path.join(root, dir), { recursive: true, mode: 0o700 })))
+  await repairJobs(root, kind)
+  await repairScratch(root, kind)
+  await repairReservations(root, kind)
+  await clearAbandonedEvictions(root)
+  // WHY: Each worker can reach this pass. Serialize global quota decisions.
   const lock = path.join(root, 'locks', 'cleanup')
   try { await mkdir(lock, { mode: 0o700 }) } catch {
-    // A crashed cleaner cannot hold the lock forever. Normal passes are short;
-    // configure a larger orphan threshold for exceptionally large libraries.
-    if (await directoryAgeMs(lock) > orphanMs()) await rm(lock, { recursive: true, force: true }).catch(() => {})
+    // WHY: A crashed cleaner cannot hold the lock forever. Normal passes are short;
+    // WHY: Configure a larger orphan threshold for exceptionally large libraries.
+    if (await directoryAgeMs(lock) > orphanMs()) await rm(lock, { recursive: true, force: true }).catch(() => undefined)
     return
   }
   try {
-    const candidates: Array<{ version: string; bytes: number; age: number; invalid: boolean; account: string; cost: number }> = []
-    const byAccount = new Map<string, number>()
-    let total = 0
-    for (const entry of await entries(path.join(root, 'artifacts'))) {
-      if (!entry.isDirectory() || !hash.test(entry.name)) continue
-      const dir = path.join(root, 'artifacts', entry.name)
-      const manifest = await readManifest(dir, entry.name)
-      // Corrupt/incomplete directories are not trusted and are recoverable.
-      const bytes = manifest?.bytes ?? 0
-      total += bytes
-      const account = manifest?.account ?? ''
-      byAccount.set(account, (byAccount.get(account) ?? 0) + bytes)
-      candidates.push({ version: entry.name, bytes, age: await directoryAgeMs(dir), invalid: !manifest,
-        account, cost: Math.min(manifest?.renderMs ?? 0, 60 * 60_000) })
-    }
-    // Give expensive encodes up to an hour of recency credit under pressure.
-    candidates.sort((a, b) => (b.age - b.cost) - (a.age - a.cost) || b.bytes - a.bytes)
-    const accountQuota = setting('RENDITION_ACCOUNT_MAX_BYTES', 0, 0, 10 * 1024 ** 4)
-    const quota = setting('RENDITION_CACHE_MAX_BYTES', 20 * 1024 ** 3, 0, 10 * 1024 ** 4)
-    const maxAge = setting('RENDITION_CACHE_MAX_AGE_MS', 30 * 24 * 60 * 60_000, 0, 3650 * 24 * 60 * 60_000)
-    const grace = setting('RENDITION_EVICTION_GRACE_MS', 2 * 60 * 60_000, 0, 30 * 24 * 60 * 60_000)
-    const batch = setting('RENDITION_CLEANUP_BATCH', 100, 1, 10_000)
-    let removed = 0
-    for (const item of candidates) {
-      if (removed >= batch) break
-      const used = byAccount.get(item.account) ?? 0
-      if (!item.invalid && (!maxAge || item.age <= maxAge) && (!quota || total <= quota) && (!accountQuota || used <= accountQuota)) continue
-      if (await evict(root, item.version, grace)) {
-        total -= item.bytes
-        byAccount.set(item.account, used - item.bytes)
-        removed++
-      }
-    }
-  } finally { await rm(lock, { recursive: true, force: true }).catch(() => {}) }
+    await enforceQuotas(root)
+  } finally { await rm(lock, { recursive: true, force: true }).catch(() => undefined) }
 }

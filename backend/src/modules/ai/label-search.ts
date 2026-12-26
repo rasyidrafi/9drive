@@ -3,8 +3,8 @@ import { prisma } from '../../config/prisma.js'
 
 function labelRows(owner: string, term: string) {
   const pattern = `%${term.toLowerCase().replace(/[!%_]/g, '!$&')}%`
-  // Only label strings are searchable. Never match model metadata, scores,
-  // coordinates or unrelated tasks. Return no result payloads to the file API.
+  /* WHY: Only label strings are searchable. Never match model metadata, scores,
+   * coordinates or unrelated tasks. Return no result payloads to the file API. */
   return Prisma.sql`
     FROM ai_jobs j
     JOIN users u ON u.id = j.user_id AND u.role = 'admin' AND u.status = 'active'
@@ -24,8 +24,8 @@ export function labelQuery(owner: string, term: string) {
   return Prisma.sql`SELECT DISTINCT j.file_id AS fileId, j.task ${labelRows(owner, term)} ORDER BY j.file_id, j.task`
 }
 
-// Keep filtering in MySQL before the gallery's cursor and LIMIT. Never
-// materialize every matching ID on each page of the timeline.
+/* WHY: Keep filtering in MySQL before the gallery's cursor and LIMIT. Never
+ * materialize every matching ID on each page of the timeline. */
 export function galleryLabels(owner: string, term: string) {
   return Prisma.sql`EXISTS (SELECT 1 ${labelRows(owner, term)} AND j.file_id = files.id)`
 }
@@ -33,6 +33,6 @@ export function galleryLabels(owner: string, term: string) {
 export async function searchLabels(owner: string, term: string) {
   const rows = await prisma.$queryRaw<{ fileId: string; task: string }[]>(labelQuery(owner, term))
   const matches = new Map<string, string[]>()
-  for (const { fileId, task } of rows) matches.set(fileId, [...matches.get(fileId) ?? [], task])
+  for (const { fileId, task } of rows) matches.set(fileId, [...(matches.get(fileId) ?? []), task])
   return matches
 }

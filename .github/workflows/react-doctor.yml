@@ -1,0 +1,29 @@
+name: React Doctor
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ["frontend/**", ".github/workflows/react-doctor.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: react-doctor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  react-doctor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Report new findings without blocking the PR
+        run: npm run doctor -- --scope changed --base "${{ github.event.pull_request.base.sha }}" --blocking none

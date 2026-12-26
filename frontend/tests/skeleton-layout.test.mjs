@@ -39,10 +39,10 @@ test('drive loading and loaded grids use the same density, thumbnail and metadat
 })
 
 test('gallery placeholder CSS uses measured timeline geometry at mobile and desktop widths', async () => {
-  const { galleryGeometry } = await vite.ssrLoadModule('/src/components/gallery/GalleryLoading.tsx')
+  const { galleryGeometry } = await vite.ssrLoadModule('/src/components/gallery/gallery-geometry.ts')
   for (const width of [320, 390, 540, 541, 760, 761, 960, 1024, 1440]) {
     for (const compact of [false, true]) {
-      const metrics = timelineMetrics(width * .9 - (width > 760 ? 205 : 0), width, compact)
+      const metrics = timelineMetrics({ width: width * .9 - (width > 760 ? 205 : 0), viewportWidth: width, compact })
       const css = galleryGeometry(metrics)
       assert.equal(css['--gallery-columns'], metrics.columns)
       assert.equal(css['--gallery-tile-height'], `${metrics.tileHeight}px`)

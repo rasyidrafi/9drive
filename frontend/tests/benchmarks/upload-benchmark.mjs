@@ -12,7 +12,7 @@ Object.defineProperty(globalThis, 'localStorage', { value: {
   setItem: (key, value) => storage.set(key, String(value)),
   removeItem: key => storage.delete(key),
 } })
-setAuthSession('offline', 'offline', { id: 'benchmark' })
+setAuthSession({ accessToken: 'offline', sessionId: 'offline', user: { id: 'benchmark' } })
 const MiB = 1024 ** 2
 const photos = Array.from({ length: 6 }, (_, i) => new File([new Uint8Array(1.5 * MiB)], `${i}.jpg`, { type: 'image/jpeg' }))
 const movie = new File([new Uint8Array(Math.round(16.34 * MiB))], 'video.mov', { type: 'video/quicktime' })
@@ -42,8 +42,8 @@ async function measure(label, files, serial = false) {
   const queue = createUploadActions(snapshot => { progress = snapshot }, () => commits++)
   const start = performance.now()
   if (serial) {
-    for (const file of files) await queue.uploadFiles([file], null)
-  } else await queue.uploadFiles(files, null)
+    for (const file of files) await queue.uploadFiles({ files: [file], folderId: null })
+  } else await queue.uploadFiles({ files, folderId: null })
   const ms = Math.round(performance.now() - start)
   assert.equal(progress.status, 'done')
   assert.equal(commits, files.length)

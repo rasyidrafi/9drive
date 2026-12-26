@@ -1,19 +1,27 @@
 import { createHash } from 'node:crypto'
 
-export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+const BYTES_PER_MIB = 1_048_576
+const PREVIEW_LIMIT_MIB = 2
+export const MAX_PREVIEW_BYTES = PREVIEW_LIMIT_MIB * BYTES_PER_MIB
 export const MAX_INPUT_FRAMES = 4
+const DETAILED_EDGE_PX = 1536
+const COMPACT_EDGE_PX = 384
 
 export function frameDigest(frame: Buffer): string {
   return createHash('sha256').update(frame).digest('hex')
 }
 
-// The leased task alone selects the rendition. Workers cannot request a size
-// or choose a different rendition by changing the input URL or headers.
+/* WHY: The leased task alone selects the rendition. Workers cannot request a size
+ * or choose a different rendition by changing the input URL or headers. */
 export function inputRendition(task: string) {
-  // Only call after matching the job's task/model/revision to a valid grant.
+  // DESIGN: Only call after matching the job's task/model/revision to a valid grant.
   const detailed = task === 'image.ocr' || task === 'face.analysis'
   return {
-    edge: detailed ? 1536 : 384,
-    descriptor: { type: 'image', rendition: detailed ? 'preview-1536' : 'preview-384', mimeType: 'image/webp' },
+    edge: detailed ? DETAILED_EDGE_PX : COMPACT_EDGE_PX,
+    descriptor: {
+      type: 'image',
+      rendition: detailed ? 'preview-1536' : 'preview-384',
+      mimeType: 'image/webp',
+    },
   } as const
 }

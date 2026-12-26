@@ -1,11 +1,14 @@
+import { aiConfig } from './config.js'
 import type { Queue } from 'bullmq'
 import { lookup } from 'node:dns/promises'
 import { AUTOMATION_OWNER_BATCH, listAutomationOwners, reconcileUploads } from './automation-service.js'
 import { reapExpiredJobLeases } from './job-service.js'
 
-// Never mirror individual leases in Redis. A committed MySQL row is the job;
-// the broker only carries coalesced notifications and periodic housekeeping.
-// Polling and request-time lease recovery work on their own after a broker loss.
+const MAX_QUEUE_WAIT_MS = 20_000
+const AUTOMATION_POLL_MS = 5_000
+const AUTOMATION_BACKLOG_POLL_MS = 50
+
+// DESIGN: MySQL owns all leases. Redis carries only wakeups and housekeeping.
 const waiters = new Set<() => void>()
 function wake() {
   for (const done of waiters) done()
@@ -19,13 +22,14 @@ export async function waitForQueue(ms: number, signal: AbortSignal) {
       signal.removeEventListener('abort', done)
       resolve()
     }
-    const timer = setTimeout(done, Math.min(20_000, ms))
+    const timer = setTimeout(done, Math.min(MAX_QUEUE_WAIT_MS, ms))
     waiters.add(done)
     signal.addEventListener('abort', done, { once: true })
   })
 }
 
 let queue: Queue | undefined
+let brokerStarting = false
 let degraded = false
 function offline() {
   if (!degraded) console.warn('{"event":"ai_scheduler_unavailable"}')
@@ -46,7 +50,7 @@ function startAutomation() {
   let after: string | undefined
   let backlog = false
   const run = async () => {
-    let delay = 5_000
+    let delay = AUTOMATION_POLL_MS
     try {
       const owners = await listAutomationOwners(after)
       for (const { userId } of owners) {
@@ -60,10 +64,10 @@ function startAutomation() {
       }
       if (owners.length === AUTOMATION_OWNER_BATCH) {
         after = owners[owners.length - 1].userId
-        delay = 50
+        delay = AUTOMATION_BACKLOG_POLL_MS
       } else {
         after = undefined
-        if (backlog) delay = 50
+        if (backlog) delay = AUTOMATION_BACKLOG_POLL_MS
         backlog = false
       }
     } catch {
@@ -72,21 +76,25 @@ function startAutomation() {
       setTimeout(() => void run(), delay).unref()
     }
   }
-  // MySQL is the durable upload signal. Redis failure (or its absence) must
-  // not stop reconciliation, and no scheduler work lies on the upload path.
+  // WHY: Upload reconciliation runs independently of Redis and off the upload path.
   setImmediate(() => void run()).unref()
 }
 
 export function startQueue() {
   startAutomation()
-  const host = process.env.AI_REDIS_HOST
-  if (!host || queue) return
-  const { Queue, QueueEvents, Worker } = require('bullmq') as typeof import('bullmq')
+  const host = aiConfig.redisHost
+  if (host === undefined || host === '' || queue || brokerStarting) return
+  brokerStarting = true
+  void startBroker(host).catch(offline).finally(() => { brokerStarting = false })
+}
+
+async function startBroker(host: string) {
+  const [{ Queue, QueueEvents, Worker }, { StandaloneConnector }] = await Promise.all([
+    import('bullmq'),
+    import('ioredis/built/connectors/index.js'),
+  ])
   const name = 'nine-drive-index-v1'
-  // BullMQ maintains four connections. Resolving a missing broker independently
-  // on every reconnect can occupy *all* default libuv threads and stall S3 DNS,
-  // file reads and image decoding. Share only in-flight lookups (no stale IPs).
-  const { default: StandaloneConnector } = require('ioredis/built/connectors/StandaloneConnector') as typeof import('ioredis/built/connectors/StandaloneConnector')
+  // WHY: Share in-flight DNS lookups to avoid saturating libuv threads during a broker outage.
   const resolveHost = () => lookup(host).finally(() => { resolving = undefined })
   let resolving: ReturnType<typeof resolveHost> | undefined
   class BrokerConnector extends StandaloneConnector {
@@ -94,7 +102,7 @@ export function startQueue() {
     override async connect(emit: Parameters<InstanceType<typeof StandaloneConnector>['connect']>[0]) {
       const { address, family } = await (resolving ??= resolveHost())
       this.options = { ...this.options, host: address, family }
-      return super.connect(emit)
+      return await super.connect(emit)
     }
   }
   const connection = { host, port: 6379, connectTimeout: 2500, Connector: BrokerConnector }

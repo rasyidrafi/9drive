@@ -1,3 +1,5 @@
+import { privateResponse } from '../../middleware/private-response.middleware.js'
+import { aiConfig } from './config.js'
 import { installDependencies } from '../compression/dependencies.js'
 import { delayAi, retireAi } from './compression.js'
 import { installEvidenceSearch } from '../files/search.js'
@@ -11,23 +13,23 @@ import { inputRouter } from './input.routes.js'
 import { jobRouter } from './job.routes.js'
 import { startQueue } from './queue.js'
 import { vectorConfig } from './vector/config.js'
-import { vectorRouter } from './vector/routes.js'
-import { startSync } from './vector/sync.js'
+import { vectorRouter } from './vector.routes.js'
+import { startSync } from './vector-sync.js'
 
 import { peopleConfig } from './people/config.js'
-import { peopleRouter } from './people/routes.js'
-import { startPeople } from './people/sync.js'
+import { peopleRouter } from './people.routes.js'
+import { startPeople } from './people-sync.js'
 
-import { ensureDefaultTaxonomy } from './taxonomy/repository.js'
-import { taxonomyAdminRouter, taxonomyWorkerRouter } from './taxonomy/routes.js'
+import { ensureDefaultTaxonomy } from './taxonomy-repository.js'
+import { taxonomyAdminRouter, taxonomyWorkerRouter } from './taxonomy.routes.js'
 
 const vectors = vectorConfig()
 const people = peopleConfig(vectors)
 export function start() {
-  // Classification taxonomy is cold-start seeded; loads also self-heal an empty table.
-  void ensureDefaultTaxonomy().catch(() => {})
+  // DESIGN: Seed at startup; reads also recover an empty taxonomy table.
+  void ensureDefaultTaxonomy().catch(() => undefined)
   startQueue()
-  if (process.env.AI_CLOUD_CLOCK !== 'external') startCloudScheduler()
+  if (!aiConfig.externalClock) startCloudScheduler()
   if (vectors) startSync(vectors)
   if (people) startPeople(people)
 }
@@ -35,12 +37,9 @@ export function start() {
 export function mount(app: express.Express) {
   installDependencies({ delayAi, retireAi })
   installEvidenceSearch(searchLabels, galleryLabels)
-  // Keep enrollment, credentials, leases and analysis private, including errors.
-  app.use(['/worker/v1', '/system/ai'], (_req, res, next) => {
-    res.set('Cache-Control', 'private, no-store')
-    next()
-  })
-  // Up to 16 faces × 512 finite components, including JSON decimal overhead.
+  // WHY: Enrollment, credentials, leases and analysis must remain private, even on errors.
+  app.use(['/worker/v1', '/system/ai'], privateResponse())
+  // WHY: Completion accepts up to 16 faces × 512 finite components plus JSON overhead.
   app.post('/worker/v1/jobs/:id/complete', express.json({ limit: '256kb', inflate: false }))
   app.use(['/worker/v1', '/system/ai'], express.json({ limit: '64kb', inflate: false }))
   app.use('/worker/v1', workerAuthRouter, taxonomyWorkerRouter(), inputRouter, jobRouter)

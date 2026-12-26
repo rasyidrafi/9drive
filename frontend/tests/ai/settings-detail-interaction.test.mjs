@@ -19,7 +19,7 @@ before(async () => {
   globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} }
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
-  ;({ MemoryRouter } = await import('react-router-dom'))
+  ;({ MemoryRouter } = await import('react-router'))
   vite = await createServer({ configFile: false, envFile: false, resolve: { alias: [{ find: '@admin-extension', replacement: fileURLToPath(new URL('../../src/modules/ai/settings-machine-learning.tsx', import.meta.url)) }, { find: '@', replacement: fileURLToPath(new URL('../../src', import.meta.url)) }] },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ AdminExtension } = await vite.ssrLoadModule('/src/modules/ai/settings-machine-learning.tsx'))
@@ -83,6 +83,48 @@ const button = text => [...container.querySelectorAll('button')].find(node => no
 async function choose(select, value) {
   await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
 }
+
+test('pagehide scrubs a revealed worker token before the dialog close commits', async () => {
+  const { RegisterWorker } = await vite.ssrLoadModule('/src/modules/ai/settings-ml-register.tsx')
+  const token = 'mock-enrollment-token'
+  globalThis.fetch = async () => Response.json({
+    enrollmentToken: token, worker: { enrollmentExpiresAt: new Date(Date.now() + 60_000).toISOString() },
+  })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  function onClose() { root.render(null) }
+  await act(async () => root.render(createElement(RegisterWorker, { onClose, onRegistered() {}, onUnconfirmed() {} })))
+  const form = container.querySelector('form')
+  const name = form.querySelector('input')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(name, 'Test worker')
+    name.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await choose(form.querySelector('select'), 'image.ocr')
+  await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+  await act(async () => button('Reveal token').click())
+  const input = container.querySelector('input[readonly]')
+  assert.equal(input.value, token)
+  await act(async () => {
+    window.dispatchEvent(new window.Event('pagehide'))
+    assert.equal(input.value, '')
+    assert.equal(input.defaultValue, '')
+  })
+  assert.doesNotMatch(container.innerHTML, /mock-enrollment-token/)
+  assert.equal(container.querySelector('dialog'), null)
+})
+
+test('Cloud schedule restores a saved model by provider as well as model ID', async () => {
+  const { cloudFieldsFor, initialCloudForm } = await vite.ssrLoadModule('/src/modules/ai/cloud-schedule-form.ts')
+  const models = [
+    { provider: 'custom', modelId: 'shared', modelName: 'Custom', fields: ['modelId', 'accountId'] },
+    { provider: 'cloudflare', modelId: 'shared', modelName: 'Cloudflare', fields: ['accountId'] },
+  ]
+  const cloud = { provider: 'Cloudflare', modelId: 'shared', accountId: 'saved-account', cron: '15 * * * *' }
+  assert.deepEqual(initialCloudForm(models, cloud), {
+    selection: 'cloudflare:shared', apiKey: '', fields: { accountId: 'saved-account' }, cron: '15 * * * *',
+  })
+  assert.deepEqual(cloudFieldsFor(models[0], cloud), { modelId: '', accountId: '', baseUrl: '', modelName: '' })
+})
 
 test('AI built-ins keep classification and initially collapsed cloud controls together, including when filtered', async () => {
   await render('workers-ai')

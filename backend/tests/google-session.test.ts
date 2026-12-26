@@ -24,9 +24,9 @@ test('a recovered Google completion is published once, never without metadata', 
       create: async ({ data }: any) => { writes++; file = data; return file },
     },
   }))
-  await assert.rejects(commitGoogleSession(session, 'account', Response.json({})), { code: 'UPLOAD_METADATA_MISSING' })
+  await assert.rejects(commitGoogleSession(session, { accountId: 'account', response: Response.json({}) }), { code: 'UPLOAD_METADATA_MISSING' })
   assert.equal(writes, 0)
-  const complete = () => commitGoogleSession(session, 'account', Response.json({ id: 'object' }))
+  const complete = () => commitGoogleSession(session, { accountId: 'account', response: Response.json({ id: 'object' }) })
   assert.equal((await complete()).first, true)
   assert.equal((await complete()).first, false)
   assert.equal(writes, 1)

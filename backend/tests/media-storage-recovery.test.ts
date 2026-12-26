@@ -131,7 +131,7 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
     return (original as any)(...args)
   }) as any)
   for (mode of ['bytes', 'inodes'] as const) {
-    await assert.rejects(publish(worker, job.id, lease, image), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
+    await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
     assert.deepEqual(await fs.readdir(dir), [])
     assert.equal(commits, 0)
     assert.equal(job.status, 'queued')
@@ -143,7 +143,7 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
   }
   mode = 'normal'
   t.mock.method(fs, 'link', (async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }) as any)
-  await assert.rejects(publish(worker, job.id, lease, image), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
   assert.equal(commits, 0)
   assert.equal(job.outputKey, null)
   assert.equal(job.status, 'queued')
@@ -156,7 +156,7 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
   expireBeforePostpone = true
   Object.assign(job, { status: 'leased', attempt: 1, workerId: worker.id,
     leaseHash: leaseDigest(lease), leaseExpiresAt: new Date(clock.getTime() + 60_000) })
-  await assert.rejects(publish(worker, job.id, lease, image), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
   assert.equal(job.status, 'leased')
   assert.equal(job.attempt, 1)
 })

@@ -19,7 +19,18 @@ Use independent random secrets. Back up the encryption key with the database: lo
 - **Storage:** Add an S3 account in Settings or configure Google below. Virtual moves do not reorganize provider folders. Test upload, download and quota reporting before importing a library.
 - **Google Drive:** Enable the Drive API and configure a web OAuth client. Register `http://localhost:4000/connected-accounts/google/callback` or the exact public API equivalent. Save credentials in Settings or run `docker compose exec backend npm run seed:google-config` after configuring the Google variables. The app uses the encrypted database copy.
 - **HTTPS:** Keep services on loopback behind a reverse proxy. Set `FRONTEND_URL`, `VITE_API_URL` and the Google redirect URI to match public routes. Rebuild after changing Vite variables. Do not log credentials or query strings.
-- **Upgrades:** Back up MySQL, provider data and secrets. Backend startup applies migrations; investigate drift rather than resetting. Check `/health` (process), `/ready` (database) and admin-only `/system/health`. For legacy public Google permissions, inspect `docker compose exec backend npm run drive:revoke-public -- --dry-run` before removing access.
+- **Upgrades:** Back up MySQL, provider data and secrets. Backend startup applies migrations; investigate drift rather than resetting. Check `/health` (process), `/ready` (database) and admin-only `/system/health`. For legacy public Google permissions, inspect `docker compose exec backend npm run drive:revoke-public -- --dry-run` before removing access. Without `--dry-run`, the command revokes non-reader public permissions. `--all` includes reader links; preview that scope with `--dry-run --all` first.
+
+### Browser sessions
+
+Set `FRONTEND_URL` to the exact browser origin (scheme, host and port). Use
+HTTPS in production and serve the API on the same site, preferably under
+`/api`. Browser sign-in and refresh check the origin and use a host-only,
+HttpOnly, SameSite=Strict refresh cookie. HTTPS uses a Secure `__Host-` cookie.
+An access token lives only in memory; reloading verifies the session ID with
+the cookie before opening private routes. Existing browser users must sign in
+once after upgrading from local-storage tokens. Nonbrowser clients can still
+use the original JSON refresh-token API.
 
 ## Development
 

@@ -4,7 +4,7 @@ import test from 'node:test'
 import { applyAction } from '../../src/modules/ai/people/actions.js'
 import { peopleConfig } from '../../src/modules/ai/people/config.js'
 import { match } from '../../src/modules/ai/people/match.js'
-import { digest, inverse, restore } from '../../src/modules/ai/people/repository.js'
+import { digest, inverse, restore } from '../../src/modules/ai/people-repository.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 import { views } from '../../src/modules/ai/people/views.js'
 import { parseSpaces } from '../../src/modules/ai/vector/points.js'
@@ -43,7 +43,7 @@ test('Andi and Budi: eight bulk corrections change held-out synthetic decisions,
     faces: Object.fromEntries(observations.map(f => [f.id, f])) }
   const ids = observations.slice(92).map(f => f.id)
   const active = new Set(Object.keys(initial.faces))
-  const corrected = applyAction(initial, { type: 'create', ids, name: 'Budi' }, active)
+  const corrected = applyAction(initial, { action: { type: 'create', ids, name: 'Budi' }, active })
   const budi = corrected.faces[ids[0]].personId!
   assert.notEqual(budi, andi)
   for (const id of ids) {
@@ -53,17 +53,17 @@ test('Andi and Budi: eight bulk corrections change held-out synthetic decisions,
   const vectors = new Map(observations.map((face, i) => [face.id, i < 92 ? [1,0,0] : [0.87,0.493,0]]))
   vectors.set(heldOut.id, [0.84,0.543,0])
   const decide = (book: Book) => match({ people: book.people, faces: { ...book.faces, [heldOut.id]: heldOut } },
-    heldOut.id, vectors, active, gates)
+    { target: heldOut.id, vectors, candidates: active, calibration: gates })
   assert.equal(decide(initial).faces[heldOut.id].personId, null)
   const after = decide(corrected)
   assert.equal(after.faces[heldOut.id].personId, budi)
   assert.equal(after.faces[heldOut.id].confirmed, false)
   const inverseEdit = inverse(initial, corrected)
-  const undone = restore(after, active, inverseEdit)
+  const undone = restore(after, { active, entry: inverseEdit })
   assert.ok(!undone.people[budi] && undone.faces[heldOut.id].personId === null)
   assert.ok(ids.every(id => undone.faces[id].personId === andi && !undone.faces[id].confirmed))
   active.delete(ids[0])
-  assert.throws(() => restore(after, active, inverseEdit), /changed/)
+  assert.throws(() => restore(after, { active, entry: inverseEdit }), /changed/)
 })
 
 test('Trash excludes manual covers and suggestions immediately and never leaks hidden groups in review', () => {

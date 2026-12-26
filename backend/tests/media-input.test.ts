@@ -60,7 +60,7 @@ Reflect.set(prisma.connectedAccount, 'findFirst', async ({ where }: any) =>
   where.id === 'account' && where.userId === 'owner' && where.provider === state.provider && where.status === 'connected'
     ? { id: 'account', userId: 'owner', provider: state.provider, status: 'connected' } : null)
 Reflect.set(prisma.file, 'updateMany', async (args: any) => { state.updates.push(args); return { count: 1 } })
-Reflect.set(scheduler, 'checkLease', async (_tx: unknown, identity: typeof worker, id: string, lease: string) => {
+Reflect.set(scheduler, 'checkLease', async (_tx: unknown, { worker: identity, id, lease }: Parameters<typeof import('../src/modules/media/scheduler.js').checkLease>[1]) => {
   state.checks++
   if (!state.valid || state.failOnCheck === state.checks || identity.id !== 'worker' || identity.userId !== 'owner' || id !== 'job' || lease !== 'valid-lease') {
     throw new HttpError(403, 'LEASE_INVALID', 'Lease is not valid.')
@@ -145,8 +145,8 @@ async function request(range?: string, lease = 'valid-lease') {
 
 before(async () => {
   const app = express()
-  app.get('/input', async (req, res) => serveInput(req, res, worker, 'job', req.get('X-Media-Lease') ?? ''))
-  app.get('/jobs/:id/input', async (req, res) => serveInput(req, res, worker, req.params.id, req.get('X-Media-Lease') ?? ''))
+  app.get('/input', async (req, res) => serveInput({ req, res }, { worker, id: 'job', lease: req.get('X-Media-Lease') ?? '' }))
+  app.get('/jobs/:id/input', async (req, res) => serveInput({ req, res }, { worker, id: req.params.id, lease: req.get('X-Media-Lease') ?? '' }))
   app.use((error: any, _req: any, res: any, _next: any) => {
     if (res.headersSent) return res.destroy()
     res.status(error.status ?? 500).json({ code: error.code ?? 'INTERNAL_SERVER_ERROR' })
@@ -239,10 +239,10 @@ test('built-in worker range client accepts image and video inputs from both prov
   for (const provider of ['google_drive', 's3']) {
     state.provider = provider
     state.mime = 'video/mp4'
-    assert.equal((await client.readRange(job, 3, 7, 10, new AbortController().signal)).toString(), '34567')
+    assert.equal((await client.readRange(job, { start: 3, end: 7, total: 10, signal: new AbortController().signal })).toString(), '34567')
     state.mime = 'image/jpeg'
     state.indexed = false
-    assert.equal((await client.readRange(job, 0, 9, 10, new AbortController().signal)).toString(), '0123456789')
+    assert.equal((await client.readRange(job, { start: 0, end: 9, total: 10, signal: new AbortController().signal })).toString(), '0123456789')
   }
 })
 

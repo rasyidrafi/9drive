@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 
 type SwitchOption<T extends string> = { value: T; label: string; icon: LucideIcon }
 
-/** Mutually exclusive display choices. Use navigation links instead for routes. */
+// DESIGN: Pressed buttons change the current display mode; route changes use navigation links.
 export function ViewSwitch<T extends string>({ label, options, value, onChange }: {
   label: string
   options: readonly SwitchOption<T>[]

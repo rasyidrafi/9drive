@@ -254,7 +254,7 @@ test('admin routes are protected by the mounted auth and admin middleware', asyn
 })
 
 test('overview returns policy defaults and managed metadata with scoped workers and jobs', async () => {
-  await heartbeat({ id: 'builtin', userId: null }, 3, ['image/png', 'video/mp4'])
+  await heartbeat({ worker: { id: 'builtin', userId: null }, capacity: 3, formats: ['image/png', 'video/mp4'] })
   const empty = await call('GET', '/overview')
   assert.equal(empty.status, 200)
   assert.deepEqual(empty.body.policy, {

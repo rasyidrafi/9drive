@@ -56,7 +56,7 @@ const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
 const { MediaWorkers, MediaProcessing, MediaJobs } = await import(bundleFile)
 const { createElement, Fragment } = await import('react')
-const { MemoryRouter } = await import('react-router-dom')
+const { MemoryRouter } = await import('react-router')
 const withRouter = (el) => createElement(MemoryRouter, null, el)
 const { renderToString } = await import('react-dom/server')
 
@@ -122,6 +122,7 @@ test('worker lifecycle and job management formatting stay media-specific', () =>
   assert.equal(jobStatusLabel('custom'), 'custom')
   assert.deepEqual(jobCountEntries({ failed: 2, other: 1, queued: 3 }).map((entry) => entry.status), ['queued', 'failed', 'other'])
   assert.equal(failedMediaJobCount({ counts: { failed: 4 }, jobs: [] }), 4)
+  assert.equal(failedMediaJobCount({ counts: { failed: 0 }, jobs: [{ status: 'failed' }] }), 0)
   assert.equal(failedMediaJobCount({ counts: {}, jobs: [{ status: 'failed' }, { status: 'completed' }] }), 1)
   assert.equal(formatMediaFormats(['image/jpeg', 'image/webp']), 'image/jpeg, image/webp')
   assert.equal(formatMediaFormats([]), 'None reported')

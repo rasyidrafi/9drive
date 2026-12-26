@@ -1,30 +1,27 @@
 const fileSearchKeys = ['folderId', 'q', 'kind', 'accountId', 'minSize', 'maxSize', 'startDate', 'endDate'] as const
 
 export function hasFileFilters(search: URLSearchParams) {
-  return fileSearchKeys.some(key => key !== 'folderId' && !!search.get(key)?.trim())
+  return fileSearchKeys.some(key => key !== 'folderId' && (search.get(key)?.trim() ?? '') !== '')
 }
 
 export function driveLocation(params: URLSearchParams, clear = false) {
   const search = new URLSearchParams()
   const folder = params.get('folderId')
-  if (folder) search.set('folderId', folder)
+  if (folder !== null && folder !== '') search.set('folderId', folder)
   if (!clear && hasFileFilters(params)) return { pathname: '/search', search: params.toString() }
   return { pathname: '/all-files', search: search.toString() }
 }
 
 export function driveDateFieldValue(raw: string | null) {
-  // Older links stored the selected calendar day as a UTC timestamp.
   const day = raw?.split('T')[0] ?? ''
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return ''
   const date = new Date(`${day}T00:00:00Z`)
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? day : ''
+  return Number.isFinite(date.getTime()) && date.toISOString().split('T')[0] === day ? day : ''
 }
 
 function driveDateBound(raw: string | null, endExclusive: boolean) {
   const day = driveDateFieldValue(raw)
   if (!day) return ''
-  // Advance the calendar day before interpreting it as local midnight, not by
-  // adding 24 hours to a local instant (days can be shorter or longer at DST).
   const date = new Date(`${day}T00:00:00Z`)
   if (endExclusive) date.setUTCDate(date.getUTCDate() + 1)
   return new Date(`${date.toISOString().split('T')[0]}T00:00:00`).toISOString()
@@ -37,12 +34,17 @@ export function driveFilesPath(search: URLSearchParams) {
     const value = key === 'startDate' || key === 'endDate'
       ? driveDateBound(raw, key === 'endDate')
       : key === 'q' ? raw?.trim() : raw
-    if (value) params.set(key, value)
+    if (value != null && value !== '') params.set(key, value)
   }
   return params.size ? `/files?${params}` : '/files'
 }
 
-// Replacing a request also invalidates its result, even if the loader ignores abort.
+type DriveRequestOptions<T> = {
+  load: (signal: AbortSignal) => Promise<T>
+  onSuccess: (data: T) => void
+  onError?: (error: unknown) => void
+}
+
 export function createLatestDriveRequest() {
   let active: AbortController | undefined
   function cancel() {
@@ -51,7 +53,7 @@ export function createLatestDriveRequest() {
   }
   return {
     cancel,
-    async run<T>(load: (signal: AbortSignal) => Promise<T>, onSuccess: (data: T) => void, onError?: (error: unknown) => void) {
+    async run<T>({ load, onSuccess, onError }: DriveRequestOptions<T>) {
       cancel()
       const request = new AbortController()
       active = request

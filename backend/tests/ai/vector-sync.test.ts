@@ -3,7 +3,7 @@ import test from 'node:test'
 import { prisma } from '../../src/config/prisma.js'
 import { parseSpaces } from '../../src/modules/ai/vector/points.js'
 import { vectorConfig } from '../../src/modules/ai/vector/config.js'
-import { createSync } from '../../src/modules/ai/vector/sync.js'
+import { createSync } from '../../src/modules/ai/vector-sync.js'
 import type { Store } from '../../src/modules/ai/vector/types.js'
 
 const profile = { task: 'image.embedding', modelId: 'test', modelRevision: 'v1', dimension: 2 }
@@ -27,7 +27,7 @@ test('a lost write acknowledgement followed by source deletion still leaves resu
   const writes: number[] = []
   const store: Store = {
     async collections() { return [spaces[0].collection] }, async ensure() {}, async healthy() { return true },
-    async replace(_, id, points) {
+    async replace({ jobId: id, points }) {
       assert.equal(id, job.id)
       assert.equal(intent?.state, 'pending')
       writes.push(points.length)

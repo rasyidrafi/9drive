@@ -10,9 +10,16 @@ const scopes = [
 async function main() {
   const clientId = process.env.GOOGLE_CLIENT_ID
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET
-  const redirectUri = process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:4000/connected-accounts/google/callback'
+  const redirectUri =
+    process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:4000/connected-accounts/google/callback'
 
-  if (!clientId || !clientSecret) throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required.')
+  if (
+    clientId === undefined ||
+    clientId === '' ||
+    clientSecret === undefined ||
+    clientSecret === ''
+  )
+    throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required.')
 
   await prisma.providerConfig.updateMany({
     where: { userId: null, provider: 'google_drive', status: 'active' },
@@ -31,12 +38,12 @@ async function main() {
     },
   })
 
-  console.log(`Seeded global Google Drive config: ${config.id}`)
+  process.stdout.write(`Seeded global Google Drive config: ${config.id}\n`)
 }
 
 main()
-  .catch((error) => {
-    console.error(error)
+  .catch(() => {
+    console.error('seed-google-config failed.')
     process.exit(1)
   })
   .finally(async () => {

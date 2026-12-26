@@ -5,7 +5,7 @@ import { createServer } from 'vite'
 test('private playback access uses an authenticated POST and the API-relative capability path', async t => {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const originalFetch = globalThis.fetch
-  const values = new Map([['9drive.accessToken', 'access'], ['9drive.refreshToken', 'refresh']])
+  const values = new Map()
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key),
   } })
@@ -22,6 +22,8 @@ test('private playback access uses an authenticated POST and the API-relative ca
     else delete globalThis.localStorage
   })
   const { requestPreviewAccess } = await vite.ssrLoadModule('/src/lib/media-access.ts')
+  const { setAuthSession } = await vite.ssrLoadModule('/src/lib/auth.ts')
+  setAuthSession({ sessionId: 'session', accessToken: 'access', user: { id: 'owner' } })
   const signal = new AbortController().signal
   const value = await requestPreviewAccess('file/id', signal)
   assert.match(calls[0].url, /\/files\/file%2Fid\/preview-token$/)

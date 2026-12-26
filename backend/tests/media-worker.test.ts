@@ -52,13 +52,15 @@ async function within<T>(promise: Promise<T>, timeout = 4_000): Promise<T> {
   })
 }
 
-function mockClient(overrides: Record<string, unknown> = {}) {
+type MockClient = Parameters<typeof processMediaJob>[0]
+
+function mockClient(overrides: Partial<MockClient> = {}): MockClient {
   return {
     heartbeat: async () => {}, claim: async () => null,
     renew: async () => new Date(Date.now() + 2_000).toISOString(),
     readRange: async () => Buffer.alloc(0), result: async () => {}, fail: async () => {},
     ...overrides,
-  } as unknown as MediaWorkerClient
+  }
 }
 
 test('built-in worker heartbeats, claims, renews, range-reads and uploads a real thumbnail', async t => {
@@ -106,10 +108,10 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
   t.after(() => close(fixture.instance))
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const worker = runMediaWorker(new MediaWorkerClient(fixture.url, credential), controller.signal, {
+  const worker = runMediaWorker(new MediaWorkerClient(fixture.url, credential), { signal: controller.signal, timing: {
     heartbeatMs: 20, idlePollMs: 10, errorPollMs: 10, renewMaxMs: 20,
-    render: async (item, read, signal) => { await sleep(100); return renderThumbnail(item, read, signal) },
-  })
+    render: async (item, options) => { await sleep(100); return renderThumbnail(item, options) },
+  } })
   const output = await within(completed).catch(error => {
     throw new Error(`completion failed: ${String(error)}; heartbeat=${heartbeats}, claims=${claims}, renewals=${renewals}, ranges=${ranges}, fixture=${fixture.errors.map(String)}`)
   })
@@ -140,13 +142,14 @@ test('input requires the exact requested range and stops on malformed or oversiz
   t.after(() => close(fixture.instance))
   const client = new MediaWorkerClient(fixture.url, credential)
   const signal = new AbortController().signal
-  await assert.rejects(client.readRange(job(), 0, 16 * 1024 * 1024, 16 * 1024 * 1024 + 1, signal), { code: 'INPUT_TOO_LARGE' })
-  assert.equal((await client.readRange(job(), 0, 3, 4, signal)).toString(), 'abcd')
+  await assert.rejects(client.readRange(job(), { start: 0, end: 16 * 1024 * 1024, total: 16 * 1024 * 1024 + 1, signal }), { code: 'INPUT_TOO_LARGE' })
+  const range = { start: 0, end: 3, total: 4, signal }
+  assert.equal((await client.readRange(job(), range)).toString(), 'abcd')
   for (mode of ['ignored', 'wrong-range', 'wrong-length', 'short', 'overlong', 'encoded']) {
-    await assert.rejects(client.readRange(job(), 0, 3, 4, signal), { code: 'INPUT_UNAVAILABLE' }, mode)
+    await assert.rejects(client.readRange(job(), range), { code: 'INPUT_UNAVAILABLE' }, mode)
   }
   mode = 'revoked'
-  await assert.rejects(client.readRange(job(), 0, 3, 4, signal), { code: 'LEASE_LOST' })
+  await assert.rejects(client.readRange(job(), range), { code: 'LEASE_LOST' })
   assert.deepEqual(fixture.errors, [])
 })
 
@@ -163,9 +166,9 @@ test('revoked lease or shutdown aborts active decoding without result or failure
       renew: async () => { renewals++; throw new MediaWorkerError('LEASE_LOST') },
       result: async () => { results++ }, fail: async () => { failures++ },
     })
-    const processing = processMediaJob(client, job(), controller.signal, {
+    const processing = processMediaJob(client, { job: job(), shutdown: controller.signal, timing: {
       renewMaxMs: action === 'revoked' ? 10 : 1_000,
-      render: async (_item, _read, signal) => {
+      render: async (_item, { signal }) => {
         started()
         await new Promise<void>(resolve => {
           if (signal.aborted) return resolve()
@@ -174,7 +177,7 @@ test('revoked lease or shutdown aborts active decoding without result or failure
         aborted = signal.aborted
         return Buffer.from('not published')
       },
-    })
+    } })
     await within(rendering)
     if (action === 'shutdown') controller.abort()
     await within(processing)
@@ -195,14 +198,14 @@ test('a hanging renewal cannot let work continue past the lease deadline', async
     },
     result: async () => { results++ },
   })
-  await within(processMediaJob(client, job({ expiresAt: new Date(Date.now() + 100).toISOString() }), new AbortController().signal, {
+  await within(processMediaJob(client, { job: job({ expiresAt: new Date(Date.now() + 100).toISOString() }), shutdown: new AbortController().signal, timing: {
     renewMaxMs: 10,
-    render: async (_item, _read, signal) => {
+    render: async (_item, { signal }) => {
       await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
       stopped = true
       return Buffer.alloc(1)
     },
-  }))
+  } }))
   assert.equal(stopped, true)
   assert.equal(results, 0)
 })
@@ -212,13 +215,13 @@ test('render failure reports only a stable code; an already expired job does not
   let renders = 0
   let results = 0
   const client = mockClient({
-    fail: async (_item: MediaClaim, code: string) => { codes.push(code) },
+    fail: async (_item, { code }) => { codes.push(code) },
     result: async () => { results++ },
   })
   const render = async () => { renders++; throw new Error(`secret ${credential} ${lease}`) }
-  await processMediaJob(client, job(), new AbortController().signal, { render })
+  await processMediaJob(client, { job: job(), shutdown: new AbortController().signal, timing: { render } })
   assert.deepEqual(codes, ['RENDER_FAILED'])
-  await processMediaJob(client, job({ expiresAt: new Date(Date.now() - 1_000).toISOString() }), new AbortController().signal, { render })
+  await processMediaJob(client, { job: job({ expiresAt: new Date(Date.now() - 1_000).toISOString() }), shutdown: new AbortController().signal, timing: { render } })
   assert.equal(renders, 1)
   assert.equal(results, 0)
   assert.deepEqual(codes, ['RENDER_FAILED'])
@@ -239,9 +242,9 @@ test('worker retries claim/heartbeat failures and resumes processing', async () 
     result: async () => { finish() },
   })
   const controller = new AbortController()
-  const worker = runMediaWorker(client, controller.signal, {
+  const worker = runMediaWorker(client, { signal: controller.signal, timing: {
     heartbeatMs: 5, idlePollMs: 5, errorPollMs: 5, render: async () => Buffer.from('rendered'),
-  })
+  } })
   await within(published)
   await sleep(15)
   controller.abort()
@@ -254,7 +257,7 @@ test('job access rejected by server is not followed by a fail or result', async 
   const paths: string[] = []
   const fixture = await server((req, res) => { paths.push(req.url ?? ''); res.writeHead(403).end() })
   t.after(() => close(fixture.instance))
-  await processMediaJob(new MediaWorkerClient(fixture.url, credential), job(), new AbortController().signal)
+  await processMediaJob(new MediaWorkerClient(fixture.url, credential), { job: job(), shutdown: new AbortController().signal })
   assert.deepEqual(paths, ['/media-worker/v1/jobs/job-1/input'])
 })
 
@@ -264,7 +267,7 @@ test('worker never follows redirects with bearer credentials', async t => {
   t.after(() => close(target.instance))
   const origin = await server((_req, res) => { res.writeHead(302, { Location: target.url }).end() })
   t.after(() => close(origin.instance))
-  await assert.rejects(new MediaWorkerClient(origin.url, credential).heartbeat([], new AbortController().signal), { code: 'INPUT_UNAVAILABLE' })
+  await assert.rejects(new MediaWorkerClient(origin.url, credential).heartbeat({ formats: [], signal: new AbortController().signal }), { code: 'INPUT_UNAVAILABLE' })
   assert.equal(redirected, 0)
 })
 

@@ -1,0 +1,221 @@
+import { SharedVideoPlayer } from './SharedVideoPlayer'
+import { ThumbnailWorkflow } from './ThumbnailWorkflow'
+import type { MediaViewerController } from './media-viewer-controller'
+import { DetectionOverlay, MediaImageLayer } from './media-viewer-stage-image'
+import { type StageRuntime, useStageRuntime } from './media-viewer-stage-runtime'
+import { ambientHeight, ambientWidth, layerRanks } from './media-viewer-stage-state'
+
+const percentPerUnit = 100
+
+type StageViewProps = {
+  viewer: MediaViewerController
+  runtime: StageRuntime
+}
+
+export function MediaStage({ viewer }: { viewer: MediaViewerController }) {
+  const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom })
+  const edit = viewer.editingNow ? viewer.editing : undefined
+  return (
+    <>
+      {!runtime.video && (
+        <canvas
+          ref={runtime.refs.ambient}
+          width={ambientWidth}
+          height={ambientHeight}
+          className="media-ambient"
+          aria-hidden="true"
+        />
+      )}
+      <div
+        ref={runtime.refs.stage}
+        inert={!!edit}
+        className="media-stage"
+        data-ready={runtime.ready}
+        data-zoomed={viewer.zoom > 1}
+      >
+        {runtime.state.invalidated ? (
+          <p role="alert">This preview is no longer available. Close and reopen it to try again.</p>
+        ) : (
+          <MediaStageContent viewer={viewer} runtime={runtime} />
+        )}
+      </div>
+      {edit && <StageThumbnailEditor viewer={viewer} runtime={runtime} edit={edit} />}
+    </>
+  )
+}
+
+function MediaStageContent({ viewer, runtime }: StageViewProps) {
+  const { state, video, initialVideo, rank } = runtime
+  return (
+    <>
+      {!rank && !(video && state.access && initialVideo) && !state.accessFailed && (
+        <div className="media-placeholder" role="status">
+          <span className="sr-only">Loading preview…</span>
+        </div>
+      )}
+      {video ? (
+        <MediaVideoStage viewer={viewer} runtime={runtime} />
+      ) : (
+        <MediaImageStage viewer={viewer} runtime={runtime} />
+      )}
+      {(state.accessFailed || state.originalFailed) && (
+        <div className="media-error" role="alert">
+          Unable to {video ? 'open video' : 'load original preview'}.{' '}
+          <button type="button" onClick={runtime.retry}>
+            Retry
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+function MediaVideoPoster({ runtime }: { runtime: StageRuntime }) {
+  const { state, initialVideo } = runtime
+  const { thumb } = state
+  if ((state.access && initialVideo) || thumb === '') return null
+  return (
+    <img
+      className="media-video-poster"
+      data-visible={state.thumbReady}
+      src={thumb}
+      alt=""
+      referrerPolicy="no-referrer"
+      onLoad={() => state.setThumbReady(true)}
+      onError={() => {
+        state.setThumb('')
+        state.setThumbReady(false)
+      }}
+    />
+  )
+}
+
+function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
+  const { state, initialVideo, manifestSources, accountId, refresh } = runtime
+  const access = state.access
+  if (!access || !initialVideo) return null
+  return (
+    <SharedVideoPlayer
+      captureRef={viewer.captureRef}
+      onThumbnailAction={viewer.editThumbnail}
+      src={access.url}
+      hls={initialVideo.hls}
+      poster={(manifestSources.poster ?? state.thumb) || undefined}
+      storyboard={manifestSources.storyboard}
+      title={viewer.file.name}
+      resumeKey={`${viewer.file.id}:${access.version}`}
+      accountId={accountId}
+      driveUrl={access.driveUrl}
+      directUrl={initialVideo.remux ?? access.directUrl}
+      onRefresh={refresh}
+      onPrevious={viewer.index > 0 ? () => viewer.choose(viewer.index - 1) : undefined}
+      onNext={!viewer.last || !!viewer.hasMore ? () => viewer.choose(viewer.index + 1) : undefined}
+    />
+  )
+}
+
+function MediaVideoStage({ viewer, runtime }: StageViewProps) {
+  return (
+    <>
+      <MediaVideoPoster runtime={runtime} />
+      <MediaVideoPlayer viewer={viewer} runtime={runtime} />
+    </>
+  )
+}
+
+function MediaImageLayers({ viewer, runtime }: StageViewProps) {
+  const { state } = runtime
+  return (
+    <>
+      <MediaImageLayer
+        viewer={viewer}
+        runtime={runtime}
+        src={state.thumb}
+        layerRank={layerRanks.thumbnail}
+        loaded={state.thumbReady}
+      />
+      <MediaImageLayer
+        viewer={viewer}
+        runtime={runtime}
+        src={state.preview}
+        layerRank={layerRanks.medium}
+        loaded={state.previewReady}
+      />
+      <MediaImageLayer
+        viewer={viewer}
+        runtime={runtime}
+        src={state.access?.url ?? ''}
+        layerRank={layerRanks.original}
+        loaded={state.originalReady}
+      />
+    </>
+  )
+}
+
+function MediaDetection({ viewer, runtime }: StageViewProps) {
+  const boxes = viewer.details && viewer.overlay?.id === viewer.mediaKey ? viewer.overlay.boxes : []
+  if (runtime.rank === 0 || boxes.length === 0) return null
+  return (
+    <DetectionOverlay
+      key={runtime.rank}
+      image={runtime.refs.image}
+      boxes={boxes}
+      zoom={viewer.zoom}
+      pan={runtime.pan}
+    />
+  )
+}
+
+function MediaZoomInfo({ viewer, runtime }: StageViewProps) {
+  if (runtime.rank === 0 || (viewer.zoom === 1 && runtime.needOriginal)) return null
+  return (
+    <div className="media-info">
+      {viewer.zoom > 1 && <span>{Math.round(viewer.zoom * percentPerUnit)}% </span>}
+      {!runtime.needOriginal && (
+        <button type="button" onClick={() => runtime.state.setWantOriginal(true)}>
+          Show original
+        </button>
+      )}
+    </div>
+  )
+}
+
+function MediaImageStage({ viewer, runtime }: StageViewProps) {
+  return (
+    <>
+      <MediaImageLayers viewer={viewer} runtime={runtime} />
+      <MediaDetection viewer={viewer} runtime={runtime} />
+      <MediaZoomInfo viewer={viewer} runtime={runtime} />
+    </>
+  )
+}
+
+function StageThumbnailEditor({
+  viewer,
+  runtime,
+  edit,
+}: {
+  viewer: MediaViewerController
+  runtime: StageRuntime
+  edit: NonNullable<MediaViewerController['editing']>
+}) {
+  const { state } = runtime
+  const imageSrc = runtime.video
+    ? undefined
+    : state.originalReady
+      ? state.access?.url
+      : state.previewReady
+        ? state.preview
+        : undefined
+  return (
+    <ThumbnailWorkflow
+      fileId={viewer.file.id}
+      action={edit.action}
+      frame={edit.frame}
+      imageSrc={imageSrc}
+      close={viewer.closeEditor}
+      report={viewer.report}
+      onSaving={viewer.setSavingThumbnail}
+    />
+  )
+}

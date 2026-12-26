@@ -7,7 +7,11 @@ function setup() {
   const target = new EventTarget()
   target.document = { querySelector: () => null }
   const state = { visible: false, drops: [] }
-  const stop = listenForFileDrops(target, value => { state.visible = value }, data => state.drops.push(data))
+  const stop = listenForFileDrops({
+    target,
+    show: value => { state.visible = value },
+    onDrop: data => state.drops.push(data),
+  })
   function fire(type, dataTransfer = { types: ['Files'] }) {
     const event = Object.assign(new Event(type, { cancelable: true }), { dataTransfer })
     target.dispatchEvent(event)

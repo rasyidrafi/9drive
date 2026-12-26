@@ -29,7 +29,7 @@ beforeEach(() => {
       removeItem: (key) => storage.delete(key),
     },
   })
-  setAuthSession('access', 'refresh', { id: 'user', name: 'Test', email: 'test@example.test' })
+  setAuthSession({ accessToken: 'access', sessionId: 'refresh', user: { id: 'user', name: 'Test', email: 'test@example.test' } })
 })
 
 test('202 preserves Retry-After without treating a pending response as an image', async (t) => {

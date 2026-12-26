@@ -41,7 +41,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
       maxConcurrency: capacity, status: 'active', credentialHash: leaseDigest(randomUUID()),
     } })
     const identity = { id: row.id, userId }
-    await heartbeat(identity, capacity, types)
+    await heartbeat({ worker: identity, capacity, formats: types })
     return identity
   }
 
@@ -50,7 +50,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
       userId: who.id, connectedAccountId: who.accountId, provider: 's3', providerFileId: randomUUID(),
       name: 'fixture', mimeType, sizeBytes: 123n, checksum: 'original',
     } })
-    const queued = await enqueue(file, priority)
+    const queued = await enqueue({ file, priority })
     assert.ok(queued)
     return { file, job: queued }
   }
@@ -67,7 +67,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     await prisma.mediaRuntime.deleteMany({ where: { id: 'builtin' } })
   }
   async function builtinOnline(capacity = 1, types = ['image/jpeg', 'video/mp4']) {
-    await heartbeat(builtin, capacity, types)
+    await heartbeat({ worker: builtin, capacity, formats: types })
   }
   async function builtinSince(seconds: number, capacity = 1) {
     const original = Date.now
@@ -107,11 +107,11 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     let acquired = await claim(builtin)
     assert.equal(acquired?.id, queued.job.id)
     await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
-    await heartbeat(external, 1, ['video/mp4'])
+    await heartbeat({ worker: external, capacity: 1, formats: ['video/mp4'] })
     acquired = await claim(builtin)
     assert.equal(acquired?.id, queued.job.id)
     await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
-    await heartbeat(external, 1, ['image/jpeg'])
+    await heartbeat({ worker: external, capacity: 1, formats: ['image/jpeg'] })
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { status: 'paused' } })
     acquired = await claim(builtin)
     assert.equal(acquired?.id, queued.job.id)
@@ -171,7 +171,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const external = await worker(who.id, 1, ['image/*', 'image.thumbnail', '*/*'])
     await job(who)
     assert.equal(await claim(external), null)
-    await heartbeat(external, 1, ['image/jpeg'])
+    await heartbeat({ worker: external, capacity: 1, formats: ['image/jpeg'] })
     assert.ok(await claim(external))
   })
 
@@ -242,18 +242,18 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const stored = await prisma.mediaJob.findUnique({ where: { id: acquired.id } })
     assert.equal(stored.leaseHash, leaseDigest(acquired.lease))
     assert.notEqual(stored.leaseHash, acquired.lease)
-    await assert.rejects(renew(external, acquired.id, 'wrong'), { code: 'LEASE_STALE' })
-    await assert.rejects(renew(stranger, acquired.id, acquired.lease), { code: 'LEASE_STALE' })
-    const extended = await renew(external, acquired.id, acquired.lease)
+    await assert.rejects(renew({ worker: external, id: acquired.id, lease: 'wrong' }), { code: 'LEASE_STALE' })
+    await assert.rejects(renew({ worker: stranger, id: acquired.id, lease: acquired.lease }), { code: 'LEASE_STALE' })
+    const extended = await renew({ worker: external, id: acquired.id, lease: acquired.lease })
     assert.ok(extended.getTime() > Date.now() + 55_000)
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { status: 'revoked' } })
-    await assert.rejects(renew(external, acquired.id, acquired.lease), { code: 'MEDIA_AUTH_INVALID' })
+    await assert.rejects(renew({ worker: external, id: acquired.id, lease: acquired.lease }), { code: 'MEDIA_AUTH_INVALID' })
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { status: 'active' } })
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { grants: [{ task: 'video.thumbnail' }] } })
-    await assert.rejects(renew(external, acquired.id, acquired.lease), { code: 'MEDIA_AUTH_INVALID' })
+    await assert.rejects(renew({ worker: external, id: acquired.id, lease: acquired.lease }), { code: 'MEDIA_AUTH_INVALID' })
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { grants: [{ task: 'image.thumbnail' }] } })
     await prisma.file.update({ where: { id: queued.file.id }, data: { checksum: 'replacement' } })
-    await assert.rejects(renew(external, acquired.id, acquired.lease), { code: 'LEASE_STALE' })
+    await assert.rejects(renew({ worker: external, id: acquired.id, lease: acquired.lease }), { code: 'LEASE_STALE' })
   })
 
   await t.test('superseded queued sources do not block new work and can become current again', async () => {
@@ -261,7 +261,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const external = await worker(who.id)
     const original = await job(who, 100)
     const changed = await prisma.file.update({ where: { id: original.file.id }, data: { checksum: 'replacement' } })
-    const replacement = await enqueue(changed, 10)
+    const replacement = await enqueue({ file: changed, priority: 10 })
     const lease = await claim(external)
     assert.equal(lease?.id, replacement.id)
     await prisma.mediaJob.update({ where: { id: lease.id }, data: {
@@ -278,12 +278,12 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const acquired = await claim(external)
     assert.equal(acquired?.id, video.job.id)
     assert.ok(new Date(acquired.expiresAt).getTime() > Date.now() + 175_000)
-    assert.ok((await renew(external, acquired.id, acquired.lease)).getTime() > Date.now() + 175_000)
+    assert.ok((await renew({ worker: external, id: acquired.id, lease: acquired.lease })).getTime() > Date.now() + 175_000)
     await builtinOnline()
     await job(who)
     const builtInLease = await claim(builtin)
     assert.ok(builtInLease)
-    await fail(builtin, builtInLease.id, builtInLease.lease, 'WORKER_FAILED')
+    await fail({ worker: builtin, id: builtInLease.id, lease: builtInLease.lease, code: 'WORKER_FAILED' })
     const state = await prisma.mediaRuntime.findUnique({ where: { id: 'builtin' } })
     assert.equal(state.failures, 1)
     assert.ok(state.cooldownUntil > new Date())
@@ -302,8 +302,8 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const lease2 = await claim(second)
     assert.equal(lease2?.id, queued.job.id)
     assert.notEqual(lease1.lease, lease2.lease)
-    await assert.rejects(renew(first, lease1.id, lease1.lease), { code: 'LEASE_STALE' })
-    await fail(second, lease2.id, lease2.lease, 'WORKER_FAILED')
+    await assert.rejects(renew({ worker: first, id: lease1.id, lease: lease1.lease }), { code: 'LEASE_STALE' })
+    await fail({ worker: second, id: lease2.id, lease: lease2.lease, code: 'WORKER_FAILED' })
     let row = await prisma.mediaJob.findUnique({ where: { id: lease2.id } })
     assert.equal(row.status, 'queued')
     assert.equal(row.attempt, 2)
@@ -313,7 +313,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     await prisma.mediaJob.update({ where: { id: lease2.id }, data: { availableAt: new Date(Date.now() - 1000) } })
     const lease3 = await claim(first)
     assert.equal(lease3?.id, queued.job.id)
-    await fail(first, lease3.id, lease3.lease, 'WORKER_FAILED')
+    await fail({ worker: first, id: lease3.id, lease: lease3.lease, code: 'WORKER_FAILED' })
     row = await prisma.mediaJob.findUnique({ where: { id: lease3.id } })
     assert.deepEqual([row.status, row.attempt, row.errorCode, row.leaseHash], ['failed', 3, 'WORKER_FAILED', null])
   })
@@ -352,7 +352,7 @@ test('media scheduler MySQL integration', { skip: !url }, async t => {
     const lease = await claim(external)
     assert.ok(lease)
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { mediaFailures: 2, mediaCooldownUntil: new Date(Date.now() - 1000) } })
-    await prisma.$transaction(async (tx: any) => { await checkLease(tx, external, lease.id, lease.lease); await resetFailures(tx, external) })
+    await prisma.$transaction(async (tx: any) => { await checkLease(tx, { worker: external, id: lease.id, lease: lease.lease }); await resetFailures(tx, external) })
     const row = await prisma.registeredWorker.findUnique({ where: { id: external.id } })
     assert.equal(row.mediaFailures, 0)
     assert.equal(row.mediaCooldownUntil, null)

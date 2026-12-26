@@ -39,11 +39,14 @@ async function run(i) {
   const worker = new AbortController()
   try {
     const output = await renderThumbnail({ id: 'test', lease: 'none', task: i === 3 ? 'video.thumbnail' : 'image.thumbnail',
-      mimeType, sizeBytes: String(data.length), profileVersion: 1 }, async (a, b) => {
-      reads++; bytes += b - a + 1
-      await new Promise(resolve => setTimeout(resolve, 25))
-      return data.subarray(a, b + 1)
-    }, worker.signal)
+      mimeType, sizeBytes: String(data.length), profileVersion: 1 }, {
+      signal: worker.signal,
+      read: async ({ start: a, end: b }) => {
+        reads++; bytes += b - a + 1
+        await new Promise(resolve => setTimeout(resolve, 25))
+        return data.subarray(a, b + 1)
+      },
+    })
     stat.timings.push(performance.now() - start)
     const pixels = await sharp(output).resize(12, 12).removeAlpha().raw().toBuffer()
     if (!pixels.some(v => v > 32)) stat.blank++

@@ -1,15 +1,8 @@
-import { google } from 'googleapis'
+import { type drive_v3, google } from 'googleapis'
 import { prisma } from '../config/prisma.js'
 import { getAuthedGoogleClient } from '../modules/google/google.service.js'
 
-// Older versions of 9Drive gave every uploaded Google Drive file an
-// "anyone with the link can edit" permission. This script removes those
-// public permissions from files tracked by 9Drive.
-//
-//   npm run drive:revoke-public -- --dry-run   # report only, change nothing
-//   npm run drive:revoke-public                # remove public edit access
-//   npm run drive:revoke-public -- --all       # also remove public view-only links
-
+// WHY: Legacy uploads granted public edit access. Keep reader links unless explicitly requested.
 const args = new Set(process.argv.slice(2))
 const dryRun = args.has('--dry-run')
 const includeReaders = args.has('--all')
@@ -19,56 +12,72 @@ function shouldRevoke(permission: { type?: string | null; role?: string | null }
   return includeReaders || permission.role !== 'reader'
 }
 
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+type Totals = { checked: number; revoked: number; failed: number }
+type TrackedFile = { id: string; providerFileId: string }
+
+async function checkPermissions(
+  drive: drive_v3.Drive,
+  { file, totals }: { file: TrackedFile; totals: Totals },
+) {
+  totals.checked += 1
+  const fileId = file.providerFileId
+  try {
+    const { data } = await drive.permissions.list({ fileId, fields: 'permissions(id,type,role)' })
+    for (const permission of data.permissions ?? []) {
+      const permissionId = permission.id
+      if (permissionId == null || permissionId === '' || !shouldRevoke(permission)) continue
+      if (!dryRun) await drive.permissions.delete({ fileId, permissionId })
+      totals.revoked += 1
+      process.stdout.write(
+        `  ${dryRun ? 'would revoke' : 'revoked'} anyone/${permission.role} on file ${file.id}\n`,
+      )
+    }
+  } catch {
+    totals.failed += 1
+    console.error(`  failed on file ${file.id}`)
+  }
 }
 
 async function main() {
-  console.log(`Revoking public Google Drive permissions${dryRun ? ' (dry run)' : ''}; scope: ${includeReaders ? 'all public links' : 'public edit access only'}`)
-
-  const accounts = await prisma.connectedAccount.findMany({ where: { provider: 'google_drive', status: 'connected' } })
-  let checked = 0
-  let revoked = 0
-  let failed = 0
+  process.stdout.write(
+    `Revoking public Google Drive permissions${dryRun ? ' (dry run)' : ''}; scope: ${includeReaders ? 'all public links' : 'public edit access only'}\n`,
+  )
+  const accounts = await prisma.connectedAccount.findMany({
+    where: { provider: 'google_drive', status: 'connected' },
+  })
+  const totals = { checked: 0, revoked: 0, failed: 0 }
 
   for (const account of accounts) {
     let drive
     try {
       drive = google.drive({ version: 'v3', auth: await getAuthedGoogleClient(account) })
-    } catch (error) {
-      console.error(`[${account.email}] skipped: could not authenticate (${errorMessage(error)})`)
+    } catch {
+      console.error(`[${account.id}] skipped: could not authenticate`)
       continue
     }
 
     const files = await prisma.file.findMany({
-      where: { connectedAccountId: account.id, provider: 'google_drive', status: { in: ['active', 'deleted'] } },
-      select: { id: true, name: true, providerFileId: true },
+      where: {
+        connectedAccountId: account.id,
+        provider: 'google_drive',
+        status: { in: ['active', 'deleted'] },
+      },
+      select: { id: true, providerFileId: true },
     })
-    console.log(`[${account.email}] checking ${files.length} file(s)`)
+    process.stdout.write(`[${account.id}] checking ${files.length} file(s)\n`)
 
-    for (const file of files) {
-      checked += 1
-      try {
-        const { data } = await drive.permissions.list({ fileId: file.providerFileId, fields: 'permissions(id,type,role)' })
-        for (const permission of data.permissions ?? []) {
-          if (!permission.id || !shouldRevoke(permission)) continue
-          if (!dryRun) await drive.permissions.delete({ fileId: file.providerFileId, permissionId: permission.id })
-          revoked += 1
-          console.log(`  ${dryRun ? 'would revoke' : 'revoked'} anyone/${permission.role} on "${file.name}"`)
-        }
-      } catch (error) {
-        failed += 1
-        console.error(`  failed on "${file.name}": ${errorMessage(error)}`)
-      }
-    }
+    for (const file of files) await checkPermissions(drive, { file, totals })
   }
 
-  console.log(`Done. Files checked: ${checked}. Permissions ${dryRun ? 'to revoke' : 'revoked'}: ${revoked}. Failures: ${failed}.`)
+  const { checked, revoked, failed } = totals
+  process.stdout.write(
+    `Done. Files checked: ${checked}. Permissions ${dryRun ? 'to revoke' : 'revoked'}: ${revoked}. Failures: ${failed}.\n`,
+  )
 }
 
 main()
-  .catch((error) => {
-    console.error(error)
+  .catch(() => {
+    console.error('revoke-public-drive-permissions failed.')
     process.exitCode = 1
   })
   .finally(async () => {

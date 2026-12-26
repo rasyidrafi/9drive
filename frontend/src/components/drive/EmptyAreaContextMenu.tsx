@@ -11,10 +11,10 @@ type Props = {
   onCreateFolder: () => void
 }
 
-export function EmptyAreaContextMenu({ x, y, open, onClose, onUpload, onCreateFolder }: Props) {
+export function EmptyAreaContextMenu({ x: anchorX, y: anchorY, open, onClose, onUpload, onCreateFolder }: Props) {
   if (!open) return null
   return (
-    <ActionMenu x={x} y={y} label="Drive actions" onClose={onClose}>
+    <ActionMenu x={anchorX} y={anchorY} label="Drive actions" onClose={onClose}>
       <MenuItem icon={Upload} label="Upload File" onClick={onUpload} />
       <MenuItem icon={FolderPlus} label="New Folder" onClick={onCreateFolder} />
     </ActionMenu>

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences } from '../../src/modules/ai/tasks.js'
@@ -26,7 +27,7 @@ test('video is closed by default and enabling it admits only faces, never a new 
 })
 
 test('v1 contract and task grants are explicit, closed and exact', () => {
-  const contract = JSON.parse(readFileSync(new URL('../../../contracts/worker/v1/openapi.json', import.meta.url), 'utf8'))
+  const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../contracts/worker/v1/openapi.json'), 'utf8'))
   assert.deepEqual(contract.components.schemas.Task.enum, tasks)
   assert.equal(contract.components.schemas.CompleteJobRequest.properties.result.oneOf.length, tasks.length)
   const profile = { modelId: 'fixture', modelRevision: 'V1' }

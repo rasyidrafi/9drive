@@ -1,161 +1,262 @@
-import { abortable } from './abortable.js'
-import { previewEdge, maxSamples } from './timeline.js'
 import { spawn } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
+import { mediaConfig } from '../../config/media.js'
+import { abortable } from './abortable.js'
 import { BudgetExceeded } from './budget.js'
+import { maxSamples, previewEdge } from './timeline.js'
 import type { Frame, ReadRange } from './types.js'
 
 const MAX_HEADER_BYTES = 128
-const MAX_READ_BYTES = 512 * 1024
-// The provider budget also limits uncached reads. Bound IPC work separately:
-// repeatedly requesting the same cached bytes must not run indefinitely.
+const BYTES_PER_KIB = 1024
+const BYTES_PER_MIB = 1_048_576
+const MAX_READ_KIB = 512
+const MAX_READ_BYTES = MAX_READ_KIB * BYTES_PER_KIB
+// WHY: Bound IPC separately from the provider budget so cached reads cannot run indefinitely.
 const MAX_IPC_READS = 4096
-const MAX_IPC_BYTES = 64 * 1024 * 1024
+const MAX_IPC_MIB = 64
+const MAX_IPC_BYTES = MAX_IPC_MIB * BYTES_PER_MIB
+const FRAME_HEADER_FIELDS = 4
+const LINE_FEED = 10
+const ASCII_SPACE = 32
+const ASCII_TILDE = 126
+const RGBA_BYTES_PER_PIXEL = 4
+const DETAILED_EDGE = 1536
+type VideoEdge = typeof previewEdge | typeof DETAILED_EDGE
+type RangeRequest = { offset: number; size: number }
+type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge }
+export type VideoFrameOptions = Omit<VideoSource, 'edge'> & { edge?: VideoEdge }
 
-/**
- * Run the local range-backed decoder. No source URL or path is passed to the
- * helper. Its only inputs are the size, output edge and bytes returned by `read`.
- * Every seek shares one budgeted reader for this attempt.
- *
- * Completed frames survive malformed output, decoder failure, and budget
- * exhaustion. Provider/read failures are different: propagate them even if
- * a frame has already arrived, so a lost lease or changed source cannot be
- * bypassed by publishing a partial result.
- */
-export async function videoFrames(total: number, read: ReadRange, signal: AbortSignal, edge: 384 | 1536 = previewEdge): Promise<Frame[]> {
+function spawnVideo({ total, edge }: VideoSource) {
+  // WHY: The helper gets no source URL/path, credentials, proxy or loader environment.
+  return spawn('9drive-video', [String(total), String(edge)], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    shell: false,
+    env: { PATH: mediaConfig.executablePath ?? '/usr/local/bin:/usr/bin:/bin' },
+  })
+}
+
+function destroyPipe(pipe: Readable | Writable) {
+  try {
+    pipe.destroy()
+  } catch {
+    // WHY: A broken pipe must not prevent termination.
+  }
+}
+
+function observeVideo(child: ReturnType<typeof spawnVideo>) {
+  let closed = false
+  const reaped = new Promise<void>((resolve) =>
+    child.once('close', () => {
+      closed = true
+      resolve()
+    }),
+  )
+  const hasExited = () => closed || child.exitCode !== null || child.signalCode !== null
+  for (const emitter of [child, child.stdin, child.stdout]) emitter.on('error', () => undefined)
+  const stop = () => {
+    destroyPipe(child.stdin)
+    destroyPipe(child.stdout)
+    if (hasExited()) return
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // WHY: The close event still owns reaping if the child already exited.
+    }
+  }
+  return { child, hasExited, reaped, stop }
+}
+
+function parseDimension(text: string, edge: VideoEdge) {
+  const value = Number(text)
+  return /^[0-9]+$/.test(text) && Number.isInteger(value) && value >= 1 && value <= edge
+    ? value
+    : undefined
+}
+
+function parseTime(text: string) {
+  const parts = text.split(/[eE]/)
+  const [mantissa] = parts
+  const exponent = parts.at(1)
+  if (parts.length > 2 || !/^[+-]?(?:[0-9]+|[0-9]+\.[0-9]*|\.[0-9]+)$/.test(mantissa))
+    return undefined
+  if (exponent !== undefined && !/^[+-]?[0-9]+$/.test(exponent)) return undefined
+  const time = Number(text)
+  return Number.isFinite(time) && time >= 0 && time <= 1 ? time : undefined
+}
+
+function parseFrame(line: string, edge: VideoEdge): Frame | undefined {
+  const fields = line.split(' ')
+  if (fields.length !== FRAME_HEADER_FIELDS) return undefined
+  const [kind, widthText, heightText, timeText] = fields
+  if (kind !== 'F') return undefined
+  const width = parseDimension(widthText, edge)
+  const height = parseDimension(heightText, edge)
+  const time = parseTime(timeText)
+  if (width === undefined || height === undefined || time === undefined) return undefined
+  return { rgba: Buffer.allocUnsafe(width * height * RGBA_BYTES_PER_PIXEL), width, height, time }
+}
+
+function isValidRange({ offset, size }: RangeRequest, total: number) {
+  return (
+    Number.isSafeInteger(offset) &&
+    Number.isSafeInteger(size) &&
+    size >= 1 &&
+    size <= MAX_READ_BYTES &&
+    size <= total &&
+    offset <= total - size
+  )
+}
+
+function writeRange(stdin: Writable, bytes: Buffer) {
+  return new Promise<boolean>((resolve) => {
+    if (stdin.destroyed) return resolve(false)
+    try {
+      stdin.write(bytes, (error) => resolve(!error))
+    } catch {
+      resolve(false)
+    }
+  })
+}
+
+function createRangeSession(source: VideoSource, process: ReturnType<typeof observeVideo>) {
+  let reads = 0
+  let ipcBytes = 0
+  let failure: { error: unknown } | undefined
+  const { read, total, signal } = source
+  const { child, hasExited } = process
+
+  function allowRead(request: RangeRequest) {
+    if (!isValidRange(request, total) || ++reads > MAX_IPC_READS) return false
+    ipcBytes += request.size
+    // WHY: A decoder that already exited must not trigger a new provider read.
+    return ipcBytes <= MAX_IPC_BYTES && !hasExited() && !child.stdin.destroyed
+  }
+
+  async function serve(request: RangeRequest) {
+    if (!allowRead(request)) return false
+    const { offset, size } = request
+    let bytes: Buffer
+    try {
+      bytes = await abortable(signal, () =>
+        read({ start: offset, end: offset + size - 1, total, signal }),
+      )
+      if (!Buffer.isBuffer(bytes) || bytes.length !== size) throw new Error('Incomplete range')
+    } catch (error) {
+      // WHY: Never publish partial output after a lost lease, changed source or other read failure.
+      if (!(error instanceof BudgetExceeded)) failure = { error }
+      return false
+    }
+    return await abortable(signal, () => writeRange(child.stdin, bytes))
+  }
+  return { serve, failure: () => failure }
+}
+
+class FrameOutput {
+  private readonly header = Buffer.allocUnsafe(MAX_HEADER_BYTES)
+  private headerLength = 0
+  private pending?: { frame: Frame; offset: number }
+  readonly frames: Frame[] = []
+
+  constructor(private readonly edge: VideoEdge) {}
+
+  consume(chunk: Buffer, at: number): { next: number; range?: RangeRequest } | null {
+    if (this.pending) return { next: this.appendFrame(chunk, at) }
+    const header = this.appendHeader(chunk, at)
+    if (!header || header.line === undefined) return header
+    const request = /^R ([0-9]+) ([0-9]+)$/.exec(header.line)
+    if (request)
+      return { next: header.next, range: { offset: Number(request[1]), size: Number(request[2]) } }
+    const frame = parseFrame(header.line, this.edge)
+    if (!frame) return null
+    this.pending = { frame, offset: 0 }
+    return header
+  }
+
+  private appendFrame(chunk: Buffer, at: number) {
+    const pending = this.pending
+    if (!pending) return at
+    const { frame, offset } = pending
+    const length = Math.min(chunk.length - at, frame.rgba.length - offset)
+    chunk.copy(frame.rgba, offset, at, at + length)
+    pending.offset += length
+    if (pending.offset === frame.rgba.length) {
+      this.frames.push(frame)
+      this.pending = undefined
+    }
+    return at + length
+  }
+
+  private appendHeader(chunk: Buffer, at: number) {
+    const newline = chunk.indexOf(LINE_FEED, at)
+    const end = newline < 0 ? chunk.length : newline
+    const length = end - at
+    if (this.headerLength + length > MAX_HEADER_BYTES) return null
+    chunk.copy(this.header, this.headerLength, at, end)
+    this.headerLength += length
+    if (newline < 0) return { next: end }
+    const bytes = this.header.subarray(0, this.headerLength)
+    this.headerLength = 0
+    // WHY: Buffer's ASCII decoder masks the high bit, so validate before conversion.
+    if (bytes.some((byte) => byte < ASCII_SPACE || byte > ASCII_TILDE)) return null
+    return { next: newline + 1, line: bytes.toString('ascii') }
+  }
+}
+
+async function consumeVideo(
+  { signal, stdout }: { signal: AbortSignal; stdout: Readable },
+  { output, ranges }: { output: FrameOutput; ranges: ReturnType<typeof createRangeSession> },
+) {
+  for await (const data of stdout) {
+    const chunk = data as Buffer
+    let at = 0
+    while (at < chunk.length) {
+      if (signal.aborted) return
+      const step = output.consume(chunk, at)
+      if (!step || output.frames.length === maxSamples) return
+      if (step.range && !(await ranges.serve(step.range))) return
+      at = step.next
+    }
+  }
+}
+
+async function runVideo(source: VideoSource, process: ReturnType<typeof observeVideo>) {
+  const { signal } = source
+  const { child, reaped, stop } = process
+  signal.addEventListener('abort', stop, { once: true })
+  if (signal.aborted) stop()
+  const output = new FrameOutput(source.edge)
+  const ranges = createRangeSession(source, process)
+  try {
+    await consumeVideo({ signal, stdout: child.stdout }, { output, ranges })
+  } catch {
+    // WHY: Decoder or pipe failure leaves complete frames usable; cancellation is checked after reaping.
+  } finally {
+    stop()
+    // WHY: Keep the worker slot until the subprocess has closed, even after killing it.
+    await reaped
+    signal.removeEventListener('abort', stop)
+  }
+  const failure = ranges.failure()
+  if (failure) throw failure.error
+  signal.throwIfAborted()
+  return output.frames
+}
+
+export async function videoFrames({
+  total,
+  read,
+  signal,
+  edge = previewEdge,
+}: VideoFrameOptions): Promise<Frame[]> {
   signal.throwIfAborted()
   if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invalid video length')
-
-  let child
+  const source = { total, read, signal, edge }
+  let child: ReturnType<typeof spawnVideo>
   try {
-    child = spawn('9drive-video', [String(total), String(edge)], {
-      stdio: ['pipe', 'pipe', 'ignore'], shell: false,
-      // Do not give the decoder worker credentials, proxy configuration, or
-      // dynamic-loader environment variables. PATH is needed to find it.
-      env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' },
-    })
+    child = spawnVideo(source)
   } catch {
-    // A failed spawn cannot yield a valid frame.
     signal.throwIfAborted()
     return []
   }
-
-  let closed = false
-  const childClosed = new Promise<void>(resolve => child.once('close', () => { closed = true; resolve() }))
-  // Spawn failure and broken pipes are decoder failures, not provider errors.
-  child.on('error', () => {})
-  child.stdin.on('error', () => {})
-  child.stdout.on('error', () => {})
-  const stop = () => {
-    try { child.stdin.destroy() } catch { /* already closed */ }
-    try { child.stdout.destroy() } catch { /* already closed */ }
-    if (!closed && child.exitCode === null && child.signalCode === null) {
-      try { child.kill('SIGKILL') } catch { /* already exited */ }
-    }
-  }
-  const onAbort = () => stop()
-  signal.addEventListener('abort', onAbort, { once: true })
-  if (signal.aborted) stop()
-
-  const frames: Frame[] = []
-  const header = Buffer.allocUnsafe(MAX_HEADER_BYTES)
-  let headerLength = 0
-  let frame: Frame | undefined
-  let frameOffset = 0
-  let reads = 0
-  let ipcBytes = 0
-  let readFailed = false
-  let readFailure: unknown
-
-  try {
-    output: for await (const data of child.stdout) {
-      const chunk = data as Buffer
-      let at = 0
-      while (at < chunk.length) {
-        if (signal.aborted) break output
-        if (frame) {
-          const length = Math.min(chunk.length - at, frame.rgba.length - frameOffset)
-          chunk.copy(frame.rgba, frameOffset, at, at + length)
-          at += length
-          frameOffset += length
-          if (frameOffset === frame.rgba.length) {
-            frames.push(frame)
-            frame = undefined
-            frameOffset = 0
-            if (frames.length === maxSamples) break output
-          }
-          continue
-        }
-
-        const newline = chunk.indexOf(10, at)
-        const end = newline < 0 ? chunk.length : newline
-        const length = end - at
-        if (headerLength + length > MAX_HEADER_BYTES) break output
-        chunk.copy(header, headerLength, at, end)
-        headerLength += length
-        at = end
-        if (newline < 0) continue
-        at++ // newline
-
-        // Only ASCII protocol lines are valid; Buffer's ASCII decoder masks
-        // the high bit, so validate bytes before converting to a string.
-        const lineBytes = header.subarray(0, headerLength)
-        headerLength = 0
-        if (lineBytes.some(byte => byte < 32 || byte > 126)) break output
-        const line = lineBytes.toString('ascii')
-        const request = /^R ([0-9]+) ([0-9]+)$/.exec(line)
-        if (request) {
-          const offset = Number(request[1])
-          const size = Number(request[2])
-          if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || size < 1 ||
-              size > MAX_READ_BYTES || size > total || offset > total - size ||
-              ++reads > MAX_IPC_READS || (ipcBytes += size) > MAX_IPC_BYTES) break output
-          // A decoder that has already gone away must not trigger a new read.
-          if (closed || child.stdin.destroyed || child.exitCode !== null || child.signalCode !== null) break output
-
-          let bytes: Buffer
-          try {
-            bytes = await abortable(signal, () => read(offset, offset + size - 1, total, signal))
-            if (!Buffer.isBuffer(bytes) || bytes.length !== size) throw new Error('Incomplete range')
-          } catch (error) {
-            if (!(error instanceof BudgetExceeded)) { readFailed = true; readFailure = error }
-            break output
-          }
-          try {
-            const written = await abortable(signal, () => new Promise<boolean>(resolve => {
-              if (child.stdin.destroyed) return resolve(false)
-              try { child.stdin.write(bytes, error => resolve(!error)) } catch { resolve(false) }
-            }))
-            if (!written) break output
-          } catch {
-            // Only cancellation can reject this wait. Recheck the signal after
-            // the process has been reaped below.
-            break output
-          }
-          continue
-        }
-
-        const match = /^F ([0-9]+) ([0-9]+) ([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)$/.exec(line)
-        if (!match) break output
-        const width = Number(match[1])
-        const height = Number(match[2])
-        const time = Number(match[3])
-        if (!Number.isInteger(width) || width < 1 || width > edge ||
-            !Number.isInteger(height) || height < 1 || height > edge ||
-            !Number.isFinite(time) || time < 0 || time > 1) break output
-        frame = { rgba: Buffer.allocUnsafe(width * height * 4), width, height, time }
-      }
-    }
-  } catch {
-    // A failed or prematurely closed stdout is a decoder failure. Any
-    // completed frames remain valid; incomplete frames are never returned.
-  } finally {
-    stop()
-    // Do not release the worker slot until the subprocess has actually exited.
-    await childClosed
-    signal.removeEventListener('abort', onAbort)
-  }
-
-  if (readFailed) throw readFailure
-  signal.throwIfAborted()
-  return frames
+  return await runVideo(source, observeVideo(child))
 }

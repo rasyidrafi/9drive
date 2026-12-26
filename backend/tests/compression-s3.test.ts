@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import {
@@ -121,13 +122,13 @@ test('begin and append upload 16 MiB parts and finalize on the last chunk', asyn
     return {}
   })
 
-  const started = await s3.begin(source, id, total, mime)
+  const started = await s3.begin(source, { id, size: total, mime })
   assert.deepEqual(started, { id, upload: 'upload-1', offset: '0', parts: [] })
-  const first = await s3.append(source, started, full, total, mime)
+  const first = await s3.append(source, { state: started, chunk: full, total, mime })
   assert.deepEqual(first, { id, upload: 'upload-1', offset: String(full.length), parts: ['"etag-1"'] })
-  const completed = await s3.append(source, first, last, total, mime)
+  const completed = await s3.append(source, { state: first, chunk: last, total, mime })
   assert.deepEqual(completed, { id, upload: 'upload-1', offset: String(total), parts: ['"etag-1"', '"etag-2"'] })
-  const noop = await s3.append(source, completed, Buffer.alloc(0), total, mime)
+  const noop = await s3.append(source, { state: completed, chunk: Buffer.alloc(0), total, mime })
   assert.deepEqual(noop, completed)
   assert.deepEqual(calls, ['create', 'part-1', 'part-2', 'complete'])
 })
@@ -159,10 +160,10 @@ test('append retries the same part after a lost upload response without duplicat
     return {}
   })
 
-  await assert.rejects(s3.append(source, state, firstChunk, total, mime), /upload reply lost/)
-  const progressed = await s3.append(source, state, firstChunk, total, mime)
+  await assert.rejects(s3.append(source, { state, chunk: firstChunk, total, mime }), /upload reply lost/)
+  const progressed = await s3.append(source, { state, chunk: firstChunk, total, mime })
   assert.deepEqual(progressed, { ...state, offset: String(firstChunk.length), parts: ['"retry-etag-1"'] })
-  const completed = await s3.append(source, progressed, lastChunk, total, mime)
+  const completed = await s3.append(source, { state: progressed, chunk: lastChunk, total, mime })
   assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"retry-etag-1"', '"etag-2"'] })
   assert.equal(partOneAttempts, 2)
 })
@@ -193,7 +194,7 @@ test('append reconciles a lost final complete response by checking the object', 
     return { ContentLength: Number(total), ContentType: mime, ETag: '"object-etag"' }
   })
 
-  const completed = await s3.append(source, state, lastChunk, total, mime)
+  const completed = await s3.append(source, { state, chunk: lastChunk, total, mime })
   assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"etag-1"', '"etag-2"'] })
   assert.deepEqual(calls, ['upload', 'complete', 'head'])
 })
@@ -225,12 +226,12 @@ test('append retry after a lost complete response reconciles NoSuchUpload agains
     return { ContentLength: Number(total), ContentType: mime, ETag: '"finished-object"' }
   })
 
-  await assert.rejects(s3.append(source, state, lastChunk, total, mime), /completion reply lost/)
+  await assert.rejects(s3.append(source, { state, chunk: lastChunk, total, mime }), /completion reply lost/)
   assert.deepEqual(calls, ['upload', 'complete', 'head'])
 
   // The upload ID is gone after the first completion succeeded remotely; reconcile via HeadObject.
   retrying = true
-  const completed = await s3.append(source, state, lastChunk, total, mime)
+  const completed = await s3.append(source, { state, chunk: lastChunk, total, mime })
   assert.deepEqual(completed, { ...state, offset: String(total), parts: ['"etag-1"', '"finished-object"'] })
   assert.deepEqual(calls, ['upload', 'complete', 'head', 'retry-upload', 'retry-head'])
 })
@@ -253,9 +254,9 @@ test('append does not reconcile a failed completion against a substituted object
   })
 
   const state = session()
-  await assert.rejects(s3.append(source, state, chunk, total, mime), /completion reply lost/)
+  await assert.rejects(s3.append(source, { state, chunk, total, mime }), /completion reply lost/)
   headMode = 'wrongMime'
-  await assert.rejects(s3.append(source, state, chunk, total, mime), /completion reply lost/)
+  await assert.rejects(s3.append(source, { state, chunk, total, mime }), /completion reply lost/)
 })
 
 test('append rejects chunk sizes other than 16 MiB or the final remainder before calling S3', async t => {
@@ -263,11 +264,11 @@ test('append rejects chunk sizes other than 16 MiB or the final remainder before
   const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('invalid chunks must not reach S3'))
   const total = BigInt(CHUNK_BYTES * 2)
   const state = session()
-  await assert.rejects(s3.append(source, state, Buffer.alloc(CHUNK_BYTES - 1), total, 'image/webp'), /16 MiB/)
-  await assert.rejects(s3.append(source, state, Buffer.alloc(CHUNK_BYTES + 1), total, 'image/webp'), /16 MiB/)
-  await assert.rejects(s3.append(source, state, Buffer.alloc(10), 20n, 'image/webp'), /16 MiB/)
-  await assert.rejects(s3.append(source, { ...state, parts: ['"extra"'] }, Buffer.alloc(CHUNK_BYTES), total, 'image/webp'), /part list/)
-  await assert.rejects(s3.append(source, state, Buffer.alloc(1), BigInt(CHUNK_BYTES) * 10_001n, 'image/webp'), /part limit/)
+  await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(CHUNK_BYTES - 1), total, mime: 'image/webp' }), /16 MiB/)
+  await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(CHUNK_BYTES + 1), total, mime: 'image/webp' }), /16 MiB/)
+  await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(10), total: 20n, mime: 'image/webp' }), /16 MiB/)
+  await assert.rejects(s3.append(source, { state: { ...state, parts: ['"extra"'] }, chunk: Buffer.alloc(CHUNK_BYTES), total, mime: 'image/webp' }), /part list/)
+  await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(1), total: BigInt(CHUNK_BYTES) * 10_001n, mime: 'image/webp' }), /part limit/)
   assert.equal(send.mock.callCount(), 0)
 })
 
@@ -322,7 +323,7 @@ test('read sends an inclusive conditional range and returns the body stream', as
     }
   })
 
-  const body = await s3.read(source, 'object-key', 5n, 9n, '"etag-1"')
+  const body = await s3.read(source, { id: 'object-key', start: 5n, end: 9n, etag: '"etag-1"' })
   let text = ''
   for await (const chunk of body) text += chunk
   assert.equal(text, 'abcde')
@@ -333,24 +334,60 @@ test('read sends an inclusive conditional range and returns the body stream', as
 test('read rejects conditional or range failures and invalid bounds', async t => {
   mockConfig(t)
   let mode: 'preconditionResponse' | 'badRange' | 'badLength' = 'preconditionResponse'
+  const bodies: Readable[] = []
   t.mock.method(S3Client.prototype, 'send', async () => {
-    if (mode === 'preconditionResponse') return { $metadata: { httpStatusCode: 412 }, Body: Readable.from([Buffer.from('x')]) }
-    if (mode === 'badRange') return { $metadata: { httpStatusCode: 206 }, ContentRange: 'bytes 0-4/10', ContentLength: 5, Body: Readable.from([Buffer.from('abcde')]) }
-    return { $metadata: { httpStatusCode: 200 }, ContentLength: 10, Body: Readable.from([Buffer.from('abcdefghij')]) }
+    const Body = Readable.from([Buffer.from('abcdefghij')])
+    bodies.push(Body)
+    if (mode === 'preconditionResponse') return { $metadata: { httpStatusCode: 412 }, Body }
+    if (mode === 'badRange') return { $metadata: { httpStatusCode: 206 }, ContentRange: 'bytes 0-4/10', ContentLength: 5, Body }
+    return { $metadata: { httpStatusCode: 200 }, ContentLength: 10, Body }
   })
 
-  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), (error: unknown) => {
+  await assert.rejects(s3.read(source, { id: 'key', start: 5n, end: 9n, etag: '"etag"' }), (error: unknown) => {
     const failure = error as { name?: string; $metadata?: { httpStatusCode?: number } }
     assert.equal(failure.name, 'PreconditionFailed')
     assert.equal(failure.$metadata?.httpStatusCode, 412)
     return true
   })
   mode = 'badRange'
-  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), /unexpected byte range/)
+  await assert.rejects(s3.read(source, { id: 'key', start: 5n, end: 9n, etag: '"etag"' }), /unexpected byte range/)
   mode = 'badLength'
-  await assert.rejects(s3.read(source, 'key', 5n, 9n, '"etag"'), /unexpected content length/)
-  await assert.rejects(s3.read(source, 'key', 9n, 5n, '"etag"'), /byte range is invalid/)
-  await assert.rejects(s3.read(source, 'key', 0n, 5n, ''), /requires an ETag/)
+  await assert.rejects(s3.read(source, { id: 'key', start: 5n, end: 9n, etag: '"etag"' }), /unexpected content length/)
+  await assert.rejects(s3.read(source, { id: 'key', start: 9n, end: 5n, etag: '"etag"' }), /byte range is invalid/)
+  await assert.rejects(s3.read(source, { id: 'key', start: 0n, end: 5n, etag: '' }), /requires an ETag/)
+  assert.equal(bodies.length, 3)
+  assert.ok(bodies.every(body => body.destroyed))
+})
+
+test('read keeps the shared S3 client leased until cancellation and retires it on early close', async t => {
+  mockConfig(t)
+  const clients: S3Client[] = []
+  const destroyed: S3Client[] = []
+  const destroyClient = S3Client.prototype.destroy
+  t.mock.method(S3Client.prototype, 'destroy', function (this: S3Client) {
+    destroyed.push(this)
+    destroyClient.call(this)
+  })
+  t.mock.method(S3Client.prototype, 'send', async function (this: S3Client, command: GetObjectCommand | HeadObjectCommand) {
+    clients.push(this)
+    if (command instanceof GetObjectCommand) {
+      return { ContentRange: 'bytes 0-0/1', ContentLength: 1, Body: new Readable({ read() {} }) }
+    }
+    assert.ok(command instanceof HeadObjectCommand)
+    return { ContentLength: 1, ETag: '"etag"' }
+  })
+
+  const body = await s3.read(source, { id: 'key', start: 0n, end: 0n, etag: '"etag"' })
+  await s3.inspect(source, 'key')
+  assert.equal(clients[0], clients[1])
+  assert.deepEqual(destroyed, [])
+
+  const closed = once(body, 'close')
+  body.destroy()
+  await closed
+  assert.deepEqual(destroyed, [clients[0]])
+  await s3.inspect(source, 'key')
+  assert.notEqual(clients[2], clients[0])
 })
 
 test('remove is conditional and idempotent while preserving ETag mismatches', async t => {
@@ -366,20 +403,20 @@ test('remove is conditional and idempotent while preserving ETag mismatches', as
     return { $metadata: { httpStatusCode: 204 } }
   })
 
-  await s3.remove(source, 'object-key', '"etag-1"')
+  await s3.remove(source, { id: 'object-key', etag: '"etag-1"' })
   assert.deepEqual(inputs[0], { Bucket: 'test-bucket', Key: 'object-key', IfMatch: '"etag-1"' })
   mode = 'missingThrown'
-  await s3.remove(source, 'object-key', '"etag-1"')
+  await s3.remove(source, { id: 'object-key', etag: '"etag-1"' })
   mode = 'missingResponse'
-  await s3.remove(source, 'object-key', '"etag-1"')
+  await s3.remove(source, { id: 'object-key', etag: '"etag-1"' })
   mode = 'mismatch'
-  await assert.rejects(s3.remove(source, 'object-key', '"etag-1"'), (error: unknown) => {
+  await assert.rejects(s3.remove(source, { id: 'object-key', etag: '"etag-1"' }), (error: unknown) => {
     const failure = error as { name?: string; $metadata?: { httpStatusCode?: number } }
     assert.equal(failure.name, 'PreconditionFailed')
     assert.equal(failure.$metadata?.httpStatusCode, 412)
     return true
   })
-  await assert.rejects(s3.remove(source, 'object-key', ''), /requires an ETag/)
+  await assert.rejects(s3.remove(source, { id: 'object-key', etag: '' }), /requires an ETag/)
   assert.equal(inputs.length, 4)
   assert.ok(inputs.every(input => (input as { IfMatch?: string }).IfMatch === '"etag-1"'))
 })
@@ -413,8 +450,8 @@ test('abort cancels only the multipart upload and ignores an already completed u
 test('promote is a no-op for S3 and performs no provider or config calls', async t => {
   const lookups = mockConfig(t)
   const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('promote must not call S3'))
-  await s3.promote(source, 'planned-key', 'renamed.webp', '"etag"')
-  await s3.promote(source, 'planned-key', 'another.webp', '"etag"')
+  await s3.promote(source, { id: 'planned-key', name: 'renamed.webp', etag: '"etag"' })
+  await s3.promote(source, { id: 'planned-key', name: 'another.webp', etag: '"etag"' })
   assert.equal(send.mock.callCount(), 0)
   assert.equal(lookups.length, 0)
 })

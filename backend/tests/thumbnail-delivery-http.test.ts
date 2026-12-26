@@ -89,8 +89,8 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     return [{ ...current, jobSource: 'older-revision' }]
   })
   Reflect.set(prisma.file, 'findUnique', async ({ where }: any) => accessible(where) ? { ...current } : null)
-  Reflect.set(prisma.thumbnailOverride, 'findUnique', async ({ where }: any) => {
-    const result = override?.fileId === where.fileId && override.version === where.version ? { ...override } : null
+  Reflect.set(prisma.thumbnailOverride, 'findUnique', async ({ where }: { where: { fileId: string; version: string } }) => {
+    const result = override && override.fileId === where.fileId && override.version === where.version ? { ...override } : null
     onOverrideRead?.()
     return result
   })

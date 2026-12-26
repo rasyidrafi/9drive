@@ -35,7 +35,8 @@ export function FolderGrid({ items, sizeScale, counts, onFolderMenu, onFolderOpe
               event.preventDefault()
               event.currentTarget.classList.remove('drop-target')
               const fileId = event.dataTransfer.getData('text/plain')
-              if (fileId && folder.id) onDropItem(fileId, folder.id)
+              const folderId = folder.id ?? ''
+              if (fileId !== '' && folderId !== '') onDropItem(fileId, folderId)
             }}
           >
             <button type="button" className="folio-open" title={folder.name} onClick={() => onFolderOpen(folder)}>

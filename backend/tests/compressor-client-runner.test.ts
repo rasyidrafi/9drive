@@ -64,12 +64,12 @@ function stubClient(overrides: Partial<CompressionWorkerClientLike> = {}, input 
     heartbeat: async tasks => { calls.heartbeats.push([...tasks]) },
     claim: async () => null,
     renew: async item => { calls.renewed.push(item) },
-    downloadInput: async (_item, destination) => { await writeFile(destination, input) },
-    skip: async (item, reason) => { calls.skipped.push([item.id, reason]) },
+    downloadInput: async ({ destination }) => { await writeFile(destination, input) },
+    skip: async ({ job: item, reason }) => { calls.skipped.push([item.id, reason]) },
     fail: async item => { calls.failed.push(item) },
     openOutput: async () => ({ offset: 0, chunkSize: 1024 }),
     putOutput: async () => 0,
-    uploadOutput: async (item, path, declaration) => { calls.uploads.push([item, path, declaration]) },
+    uploadOutput: async ({ job: item, filePath, declaration }) => { calls.uploads.push([item, filePath, declaration]) },
     complete: async item => { calls.completed.push(item) },
     ...overrides,
   }
@@ -79,7 +79,7 @@ function stubClient(overrides: Partial<CompressionWorkerClientLike> = {}, input 
 test('processCompressionJob encodes, hashes the exact output and completes with a clean private workspace', async t => {
   const workRoot = await temporary(t)
   const seen: { input?: string; output?: string; inputBytes?: Buffer } = {}
-  const engine: CompressionEngine = async (input, output, signal) => {
+  const engine: CompressionEngine = async (input, { output, signal }) => {
     assert.equal(signal.aborted, false)
     seen.input = input
     seen.output = output
@@ -92,8 +92,8 @@ test('processCompressionJob encodes, hashes the exact output and completes with 
     return 'encoded'
   }
   const { calls, client } = stubClient()
-  await processCompressionJob(client, job(), new AbortController().signal, {
-    workRoot, engines: { image: engine }, renewIntervalMs: 1_000,
+  await processCompressionJob(client, {
+    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
   })
   assert.deepEqual(seen.inputBytes, Buffer.from('source-bytes'))
   assert.deepEqual(calls.skipped, [])
@@ -113,9 +113,9 @@ test('unsupported and insufficient results are skipped with the exact reason and
   for (const result of ['unsupported', 'insufficient'] as const) {
     const workRoot = await temporary(t)
     const { calls, client } = stubClient()
-    const engine: CompressionEngine = async (_input, _output) => result
-    await processCompressionJob(client, job(), new AbortController().signal, {
-      workRoot, engines: { image: engine }, renewIntervalMs: 1_000,
+    const engine: CompressionEngine = async () => result
+    await processCompressionJob(client, {
+      job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
     })
     assert.deepEqual(calls.skipped, [['job-1', result]])
     assert.deepEqual(calls.failed, [])
@@ -137,8 +137,8 @@ test('engine failures, invalid results and insufficient output report fail or sk
       if (item.result instanceof Error) throw item.result
       return item.result as CompressionEngineResult
     }
-    await processCompressionJob(client, job(), new AbortController().signal, {
-      workRoot, engines: { image: engine }, renewIntervalMs: 1_000,
+    await processCompressionJob(client, {
+      job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
     })
     assert.deepEqual(calls.failed.map(entry => entry.id), ['job-1'])
     assert.deepEqual(calls.skipped, [])
@@ -151,12 +151,12 @@ test('engine failures, invalid results and insufficient output report fail or sk
   {
     const workRoot = await temporary(t)
     const { calls, client } = stubClient()
-    const engine: CompressionEngine = async (_input, output) => {
+    const engine: CompressionEngine = async (_input, { output }) => {
       await writeFile(output, Buffer.alloc(951)) // 951 * 100 > 1000 * 95, still within output size cap
       return 'encoded'
     }
-    await processCompressionJob(client, job(), new AbortController().signal, {
-      workRoot, engines: { image: engine }, renewIntervalMs: 1_000,
+    await processCompressionJob(client, {
+      job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
     })
     assert.deepEqual(calls.skipped, [['job-1', 'insufficient']])
     assert.deepEqual(calls.failed, [])
@@ -169,8 +169,8 @@ test('engine failures, invalid results and insufficient output report fail or sk
     const workRoot = await temporary(t)
     const { calls, client } = stubClient()
     const engine: CompressionEngine = async () => 'encoded'
-    await processCompressionJob(client, job(), new AbortController().signal, {
-      workRoot, engines: { image: engine }, renewIntervalMs: 1_000,
+    await processCompressionJob(client, {
+      job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
     })
     assert.deepEqual(calls.failed.map(item => item.id), ['job-1'])
     assert.deepEqual(calls.skipped, [])
@@ -182,14 +182,14 @@ test('engine failures, invalid results and insufficient output report fail or sk
 test('periodic lease renewal keeps the job alive during long work', async t => {
   const workRoot = await temporary(t)
   const { calls, client } = stubClient()
-  const engine: CompressionEngine = async (_input, output, signal) => {
+  const engine: CompressionEngine = async (_input, { output, signal }) => {
     await sleep(60)
     assert.equal(signal.aborted, false)
     await writeFile(output, Buffer.alloc(100))
     return 'encoded'
   }
-  await processCompressionJob(client, job(), new AbortController().signal, {
-    workRoot, engines: { image: engine }, renewIntervalMs: 10,
+  await processCompressionJob(client, {
+    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 10 },
   })
   assert.ok(calls.renewed.length >= 2, `renewals=${calls.renewed.length}`)
   assert.deepEqual(calls.completed.map(item => item.id), ['job-1'])
@@ -210,15 +210,15 @@ test('lost renewal cancels the engine, suppresses upload and reports, and cleans
     },
   })
   let aborted = false
-  const engine: CompressionEngine = async (_input, output, signal) => {
+  const engine: CompressionEngine = async (_input, { output, signal }) => {
     started()
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
     aborted = signal.aborted
     await writeFile(output, Buffer.alloc(100))
     return 'encoded'
   }
-  const processing = processCompressionJob(client, job(), new AbortController().signal, {
-    workRoot, engines: { image: engine }, renewIntervalMs: 5,
+  const processing = processCompressionJob(client, {
+    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
   })
   await within(running)
   await within(processing)
@@ -243,15 +243,15 @@ test('shutdown aborts active work and reports nothing, and a hanging renewal can
   let started!: () => void
   const running = new Promise<void>(resolve => { started = resolve })
   let aborted = false
-  const engine: CompressionEngine = async (_input, output, signal) => {
+  const engine: CompressionEngine = async (_input, { output, signal }) => {
     started()
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
     aborted = signal.aborted
     await writeFile(output, Buffer.alloc(100))
     return 'encoded'
   }
-  const processing = processCompressionJob(client, job(), controller.signal, {
-    workRoot, engines: { image: engine }, renewIntervalMs: 5,
+  const processing = processCompressionJob(client, {
+    job: job(), signal: controller.signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
   })
   await within(running)
   controller.abort()
@@ -261,6 +261,41 @@ test('shutdown aborts active work and reports nothing, and a hanging renewal can
   assert.deepEqual(calls.skipped, [])
   assert.deepEqual(calls.completed, [])
   assert.deepEqual(await readdir(workRoot), [])
+})
+
+test('lease loss keeps the job directory until the aborted encoder has finished cleanup', async t => {
+  const workRoot = await temporary(t)
+  const started = Promise.withResolvers<void>()
+  const stopped = Promise.withResolvers<void>()
+  const close = Promise.withResolvers<void>()
+  const { calls, client } = stubClient({
+    renew: async () => {
+      await started.promise
+      throw new CompressionWorkerError('LEASE_LOST')
+    },
+  })
+  const engine: CompressionEngine = async (_input, { signal }) => {
+    signal.addEventListener('abort', () => stopped.resolve(), { once: true })
+    started.resolve()
+    await close.promise
+    throw new Error('encoder stopped')
+  }
+  const processing = processCompressionJob(client, {
+    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
+  })
+  try {
+    await within(stopped.promise)
+    const state = await Promise.race([processing.then(() => 'released'), sleep(30).then(() => 'waiting')])
+    assert.equal(state, 'waiting')
+    assert.equal((await readdir(workRoot)).length, 1)
+  } finally {
+    close.resolve()
+    await within(processing)
+  }
+  assert.deepEqual(await readdir(workRoot), [])
+  assert.deepEqual(calls.failed, [])
+  assert.deepEqual(calls.uploads, [])
+  assert.deepEqual(calls.completed, [])
 })
 
 test('runCompressionWorker advertises only enabled tasks, retries failures, processes serially and stops cleanly', async t => {
@@ -289,7 +324,7 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
     },
   })
   let active = 0, maxActive = 0
-  const engine: CompressionEngine = async (_input, output) => {
+  const engine: CompressionEngine = async (_input, { output }) => {
     events.push('engine')
     active++
     maxActive = Math.max(maxActive, active)
@@ -300,7 +335,8 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
     } finally { active-- }
   }
   const controller = new AbortController()
-  const worker = runCompressionWorker(client, controller.signal, {
+  const worker = runCompressionWorker(client, {
+    signal: controller.signal,
     workRoot, tasks: ['image.compress'], engines: { image: engine },
     heartbeatMs: 10, idlePollMs: 5, errorPollMs: 5, renewIntervalMs: 1_000,
   })
@@ -329,11 +365,12 @@ test('runCompressionWorker skips an unexpected unadvertised task and rejects inv
   })
   let imageRuns = 0, videoRuns = 0
   const controller = new AbortController()
-  const worker = runCompressionWorker(client, controller.signal, {
+  const worker = runCompressionWorker(client, {
+    signal: controller.signal,
     workRoot, tasks: ['image.compress'],
     engines: {
-      image: async (_input, output) => { imageRuns++; await writeFile(output, Buffer.alloc(100)); return 'encoded' },
-      video: async (_input, output) => { videoRuns++; await writeFile(output, Buffer.alloc(100)); return 'encoded' },
+      image: async (_input, { output }) => { imageRuns++; await writeFile(output, Buffer.alloc(100)); return 'encoded' },
+      video: async (_input, { output }) => { videoRuns++; await writeFile(output, Buffer.alloc(100)); return 'encoded' },
     },
     heartbeatMs: 1_000, idlePollMs: 1_000, errorPollMs: 1_000, renewIntervalMs: 1_000,
   })
@@ -347,9 +384,10 @@ test('runCompressionWorker skips an unexpected unadvertised task and rejects inv
   assert.deepEqual(await readdir(workRoot), [])
 
   const signal = new AbortController().signal
-  await assert.rejects(runCompressionWorker(client, signal, { tasks: [] }), { code: 'INVALID_JOB' })
-  await assert.rejects(runCompressionWorker(client, signal, { tasks: ['image.thumbnail' as CompressionTask] }), { code: 'INVALID_JOB' })
-  await assert.rejects(runCompressionWorker(client, signal, {
+  await assert.rejects(runCompressionWorker(client, { signal, tasks: [] }), { code: 'INVALID_JOB' })
+  await assert.rejects(runCompressionWorker(client, { signal, tasks: ['image.thumbnail' as CompressionTask] }), { code: 'INVALID_JOB' })
+  await assert.rejects(runCompressionWorker(client, {
+    signal,
     tasks: ['video.compress'], engines: { image: async () => 'encoded' },
   }), { code: 'INVALID_JOB' })
 })
@@ -424,12 +462,13 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
     retryDelayMs: 1,
   })
   const controller = new AbortController()
-  const engine: CompressionEngine = async (input, target) => {
+  const engine: CompressionEngine = async (input, { output: target }) => {
     assert.deepEqual(await readFile(input), source)
     await writeFile(target, output)
     return 'encoded'
   }
-  const worker = runCompressionWorker(client, controller.signal, {
+  const worker = runCompressionWorker(client, {
+    signal: controller.signal,
     workRoot, tasks: ['image.compress'], engines: { image: engine },
     heartbeatMs: 10, idlePollMs: 5, errorPollMs: 5, renewIntervalMs: 1_000,
   })

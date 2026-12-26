@@ -2,54 +2,62 @@ type Failure = { fileId: string }
 type RestoreResult = { restoredIds: string[]; failed: Failure[] }
 type DeleteResult = { deleted: number; failed: Failure[] }
 type Result = RestoreResult | DeleteResult
+type BatchSummary = { removedIds: string[]; succeeded: number; failed: number; unconfirmed: number }
 
 const batchLimit = 100
 
-export async function runTrashBatch(fileIds: string[], submit: (chunk: string[]) => Promise<Result>) {
-  const ids = [...new Set(fileIds)]
-  const removedIds: string[] = []
-  let succeeded = 0
-  let failed = 0
-  let unconfirmed = 0
+function mergeResult(
+  summary: BatchSummary,
+  { chunk, result }: { chunk: string[]; result: Result },
+) {
+  const rejected = new Set(result.failed.map(({ fileId }) => fileId))
+  const candidates = chunk.filter((id) => !rejected.has(id))
+  summary.failed += chunk.length - candidates.length
 
-  for (let offset = 0; offset < ids.length; offset += batchLimit) {
-    const chunk = ids.slice(offset, offset + batchLimit)
-    try {
-      const result = await submit(chunk)
-      const rejected = new Set(result.failed.map(({ fileId }) => fileId))
-      const candidates = chunk.filter((id) => !rejected.has(id))
-      failed += chunk.length - candidates.length
-
-      if ('restoredIds' in result) {
-        const reported = new Set(result.restoredIds)
-        const restored = candidates.filter((id) => reported.has(id))
-        removedIds.push(...restored)
-        succeeded += restored.length
-        unconfirmed += candidates.length - restored.length
-      } else {
-        // Permanent delete returns a count, not IDs. If a file was already gone,
-        // the API silently skips it and we cannot infer which remaining rows changed.
-        const deleted = Math.min(candidates.length, result.deleted)
-        succeeded += deleted
-        unconfirmed += candidates.length - deleted
-        if (deleted === candidates.length) removedIds.push(...candidates)
-      }
-    } catch (error) {
-      if (error instanceof Error && 'failedIds' in error && Array.isArray(error.failedIds)) {
-        const rejected = new Set(error.failedIds)
-        const confirmed = chunk.filter(id => rejected.has(id)).length
-        if (confirmed) {
-          failed += confirmed
-          unconfirmed += chunk.length - confirmed
-          continue
-        }
-      }
-      // A lost response is not proof that the provider did nothing. Stop further
-      // requests and let the caller refresh the authoritative Trash listing.
-      unconfirmed += ids.length - offset
-      break
-    }
+  if ('restoredIds' in result) {
+    const reported = new Set(result.restoredIds)
+    const restored = candidates.filter((id) => reported.has(id))
+    summary.removedIds.push(...restored)
+    summary.succeeded += restored.length
+    summary.unconfirmed += candidates.length - restored.length
+    return
   }
 
-  return { removedIds, succeeded, failed, unconfirmed }
+  const deleted = Math.min(candidates.length, result.deleted)
+  summary.succeeded += deleted
+  summary.unconfirmed += candidates.length - deleted
+  // WHY: Delete returns a count, not IDs. A skipped file makes each remaining row uncertain.
+  if (deleted === candidates.length) summary.removedIds.push(...candidates)
+}
+
+function countConfirmedFailures(chunk: string[], error: unknown) {
+  if (!(error instanceof Error) || !('failedIds' in error) || !Array.isArray(error.failedIds))
+    return 0
+  const rejected = new Set<unknown>(error.failedIds)
+  return chunk.filter((id) => rejected.has(id)).length
+}
+
+export async function runTrashBatch(fileIds: string[], submit: (chunk: string[]) => Promise<Result>) {
+  const ids = [...new Set(fileIds)]
+  const summary: BatchSummary = { removedIds: [], succeeded: 0, failed: 0, unconfirmed: 0 }
+
+  // WHY: A lost response must stop subsequent destructive requests until the caller refreshes.
+  async function submitFrom(offset: number): Promise<void> {
+    if (offset >= ids.length) return
+    const chunk = ids.slice(offset, offset + batchLimit)
+    try {
+      mergeResult(summary, { chunk, result: await submit(chunk) })
+    } catch (error) {
+      const confirmed = countConfirmedFailures(chunk, error)
+      if (confirmed === 0) {
+        summary.unconfirmed += ids.length - offset
+        return
+      }
+      summary.failed += confirmed
+      summary.unconfirmed += chunk.length - confirmed
+    }
+    await submitFrom(offset + batchLimit)
+  }
+  await submitFrom(0)
+  return summary
 }

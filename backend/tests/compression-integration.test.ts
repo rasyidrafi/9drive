@@ -18,8 +18,8 @@ test('5% savings uses exact bytes even for large objects; names preserve basenam
     assert.ok(!savesEnough(100n * scale, 100n * scale))
   }
   assert.ok(!savesEnough(11n, 0n))
-  assert.equal(outputName('a.b.JPEG','image/webp', 1), 'a.b (1).webp')
-  assert.equal(Array.from(outputName('🎥'.repeat(255), 'video/mp4')).length, 255)
+  assert.equal(outputName('a.b.JPEG', { mime: 'image/webp', collisionIndex: 1 }), 'a.b (1).webp')
+  assert.equal(Array.from(outputName('🎥'.repeat(255), { mime: 'video/mp4' })).length, 255)
 })
 
 const url = process.env.COMPRESSION_TEST_DATABASE_URL
@@ -71,30 +71,41 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex')
   const objects = new Map<string, Buffer>()
   const parts = new Map<string, Buffer>()
-  t.mock.method(S3Client.prototype, 'send', async command => {
+  type StorageCommand = {
+    input: { Key?: string; Range?: string; Body?: Buffer; IfMatch?: string; IfNoneMatch?: string }
+  }
+  t.mock.method(S3Client.prototype, 'send', async (command: StorageCommand) => {
     const input = command.input
+    const meta = { $metadata: { httpStatusCode: 200 } }
+    if (command.constructor.name === 'ListObjectsV2Command') {
+      return { ...meta, Contents: Array.from(objects, ([Key, bytes]) => ({ Key, Size: bytes.length })) }
+    }
     const key = input.Key
+    assert.ok(key)
     const body = objects.get(key)
     const etag = body ? `"${hash(body)}"` : null
-    const meta = { $metadata: { httpStatusCode: 200 } }
     switch (command.constructor.name) {
       case 'HeadObjectCommand':
         if (!body) throw Object.assign(new Error('Not found'), { $metadata: { httpStatusCode: 404 } })
         return { ...meta, ETag: etag, ContentType: key.endsWith('webp') ? 'image/webp' : key.endsWith('mp4') ? 'video/mp4' : 'image/png', ContentLength: body.length }
       case 'GetObjectCommand': {
         assert.equal(input.IfMatch, etag)
+        assert.ok(body)
+        assert.ok(input.Range)
         const [a,b] = input.Range.slice(6).split('-').map(Number)
-        const bytes = body!.subarray(a,b+1)
+        const bytes = body.subarray(a,b+1)
         return { $metadata: { httpStatusCode: 206 }, Body: Readable.from([bytes]), ContentLength: bytes.length,
-          ContentRange: `bytes ${a}-${b}/${body!.length}` }
+          ContentRange: `bytes ${a}-${b}/${body.length}` }
       }
       case 'CreateMultipartUploadCommand': return { ...meta, UploadId: randomUUID() }
-      case 'UploadPartCommand': parts.set(key,input.Body); return { ...meta, ETag: 'part' }
+      case 'UploadPartCommand':
+        assert.ok(Buffer.isBuffer(input.Body))
+        parts.set(key, input.Body)
+        return { ...meta, ETag: 'part' }
       case 'CompleteMultipartUploadCommand':
         assert.equal(input.IfNoneMatch, '*')
         assert.ok(!objects.has(key))
         objects.set(key, parts.get(key)!); return meta
-      case 'ListObjectsV2Command': return { ...meta, Contents: Array.from(objects, ([Key, b]) => ({ Key, Size: b.length })) }
       case 'DeleteObjectCommand':
         assert.equal(input.IfMatch, etag)
         objects.delete(key); return { $metadata: { httpStatusCode: 204 } }
@@ -203,7 +214,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   await client.heartbeat(['video.compress'], signal)
   const videoJob = await client.claim(signal)
   assert.ok(videoJob && videoJob.id === waiting.id)
-  await processCompressionJob(client, videoJob, signal, { workRoot: temp, tasks: ['video.compress'] })
+  await processCompressionJob(client, { job: videoJob, signal, options: { workRoot: temp, tasks: ['video.compress'] } })
   const ready = await prisma.compressionJob.findUniqueOrThrow({ where: { id: waiting.id } })
   assert.equal(ready.status, 'review', ready.errorCode ?? '')
   assert.ok(ready.outputBytes && savesEnough(ready.originalBytes, ready.outputBytes))

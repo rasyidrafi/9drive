@@ -1,6 +1,8 @@
-import express, { Router, type Request, type Response } from 'express'
+import express, { Router, type NextFunction, type Request, type Response } from 'express'
+import { requestCallback } from '../../middleware/express-callback.js'
 import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 import { prisma } from '../../config/prisma.js'
 import { authenticate, heartbeat, type Worker } from './auth.js'
 import { claim, checkLease, renew } from './scheduler.js'
@@ -11,88 +13,99 @@ import { appendChunk, finish, leaseWhere, openUpload } from './transfer.js'
 import { chunkSize, compressionTasks, savesEnough } from './policy.js'
 
 export const compressionWorker = Router()
+type WorkerLocals = { worker: Worker }
+type WorkerResponse = Response<unknown, WorkerLocals>
+type WorkerRequestArgs = [Request, WorkerResponse, NextFunction]
+const MAX_HEADER_LENGTH = 1024
+const BEARER_PREFIX = 'Bearer '
+const VALIDATION_RECHECK_MS = 15_000
+const VALIDATION_TIMEOUT_MS = 1_800_000
 const tasks = z.array(z.enum(compressionTasks)).min(1).max(2)
 const declaration = z.object({ sizeBytes: z.string().regex(/^[1-9]\d{0,17}$/),
   mimeType: z.enum(['image/webp', 'video/mp4']), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
-function header(req: Request, name: string) {
-  const values = req.headersDistinct[name]
-  if (values?.length !== 1 || values[0].length > 1024) throw new HttpError(401, 'COMPRESSION_AUTH', 'Missing or ambiguous header.')
+function header(values: string[] | undefined) {
+  if (values?.length !== 1 || values[0].length > MAX_HEADER_LENGTH) throw new HttpError(HTTP.UNAUTHORIZED, 'COMPRESSION_AUTH', 'Missing or ambiguous header.')
   return values[0]
 }
-compressionWorker.use(async (req, res, next) => {
-  const auth = header(req, 'authorization')
-  if (!auth.startsWith('Bearer ')) throw new HttpError(401, 'COMPRESSION_AUTH', 'Authorization required.')
+compressionWorker.use(requestCallback(async ([req, res, next]: WorkerRequestArgs) => {
+  const auth = header(req.headersDistinct.authorization)
+  if (!auth.startsWith(BEARER_PREFIX)) throw new HttpError(HTTP.UNAUTHORIZED, 'COMPRESSION_AUTH', 'Authorization required.')
   res.set('Cache-Control', 'private, no-store')
-  res.locals.worker = await authenticate(auth.slice(7))
+  res.locals.worker = await authenticate(auth.slice(BEARER_PREFIX.length))
   next()
-})
-compressionWorker.post('/heartbeat', async (req, res) => {
+}))
+compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
   const body = z.object({ tasks, capacity: z.literal(1) }).parse(req.body)
   await heartbeat(res.locals.worker, body.tasks)
   res.json({})
 })
-compressionWorker.post('/claim', async (_req, res) => {
+compressionWorker.post('/claim', async (_req, res: WorkerResponse) => {
   res.json({ job: await claim(res.locals.worker) })
 })
-function scope(req: Request, res: Response) {
-  const worker: Worker = res.locals.worker
+function scope(req: Request, res: WorkerResponse) {
+  const { worker } = res.locals
   const id = z.string().uuid().parse(req.params.id)
-  const lease = header(req, 'x-compression-lease')
-  return { worker, id, lease, check: () => checkLease(worker, id, lease) }
+  const proof = { id, lease: header(req.headersDistinct['x-compression-lease']) }
+  return { worker, proof, check: () => checkLease(worker, proof) }
 }
-compressionWorker.post('/jobs/:id/renew', async (req, res) => {
-  const { worker, id, lease } = scope(req, res)
-  await renew(worker, id, lease)
+compressionWorker.post('/jobs/:id/renew', async (req, res: WorkerResponse) => {
+  const { worker, proof } = scope(req, res)
+  await renew(worker, proof)
   res.json({})
 })
-compressionWorker.get('/jobs/:id/input', async (req, res) => {
+compressionWorker.get('/jobs/:id/input', async (req, res: WorkerResponse) => {
   const { check } = scope(req, res)
   const job = await check()
   if (job.status !== 'leased') conflict()
   const info = await inspectSource(job)
   const changed = await prisma.compressionJob.updateMany({ where: { ...leaseWhere(job), sourceEtag: job.sourceEtag }, data: { sourceEtag: info.etag } })
   if (!changed.count) conflict()
-  await stream(req, res, job, info, check)
+  await stream(res, { range: req.header('Range'), job, info, check })
 })
-compressionWorker.post('/jobs/:id/skip', async (req, res) => {
-  const reason = z.enum(['unsupported', 'insufficient']).parse(req.body?.reason)
+compressionWorker.post('/jobs/:id/skip', async (req, res: WorkerResponse) => {
+  const body: unknown = req.body
+  const reason = z.enum(['unsupported', 'insufficient']).parse(
+    typeof body === 'object' && body !== null && 'reason' in body ? body.reason : undefined,
+  )
   const job = await scope(req, res).check()
-  await endAttempt(job, reason === 'unsupported' ? 'UNSUPPORTED' : 'INSUFFICIENT_SAVINGS', 'skip')
+  await endAttempt(job, { code: reason === 'unsupported' ? 'UNSUPPORTED' : 'INSUFFICIENT_SAVINGS', outcome: 'skip' })
   res.json({})
 })
-compressionWorker.post('/jobs/:id/fail', async (req, res) => {
-  await endAttempt(await scope(req, res).check(), 'WORKER_FAILED', 'retry')
+compressionWorker.post('/jobs/:id/fail', async (req, res: WorkerResponse) => {
+  await endAttempt(await scope(req, res).check(), { code: 'WORKER_FAILED', outcome: 'retry' })
   res.json({})
 })
-compressionWorker.post('/jobs/:id/output', async (req, res) => {
+compressionWorker.post('/jobs/:id/output', async (req, res: WorkerResponse) => {
   const job = await scope(req, res).check()
   const { sizeBytes, mimeType, sha256 } = declaration.parse(req.body)
   const size = BigInt(sizeBytes)
   if (!savesEnough(job.originalBytes, size)) {
-    await endAttempt(job, 'INSUFFICIENT_SAVINGS', 'skip')
+    await endAttempt(job, { code: 'INSUFFICIENT_SAVINGS', outcome: 'skip' })
     conflict()
   }
   try {
-    res.json({ offset: await openUpload(job, size, mimeType, sha256), chunkSize })
-  } catch (e) {
-    if (e instanceof HttpError && e.code === 'INSUFFICIENT_STORAGE') await endAttempt(job, e.code, 'fail')
-    throw e
+    res.json({ offset: await openUpload(job, { size, mime: mimeType, sha256 }), chunkSize })
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'INSUFFICIENT_STORAGE') await endAttempt(job, { code: error.code, outcome: 'fail' })
+    throw error
   }
 })
-compressionWorker.put('/jobs/:id/output', async (req, res, next) => {
+compressionWorker.put('/jobs/:id/output', requestCallback(async ([req, res, next]: WorkerRequestArgs) => {
   await scope(req, res).check()
   next()
-}, express.raw({ type: () => true, inflate: false, limit: chunkSize }), async (req, res) => {
+}), express.raw({ type: () => true, inflate: false, limit: chunkSize }), async (req, res: WorkerResponse) => {
   const job = await scope(req, res).check()
-  res.json({ offset: await appendChunk(job, header(req, 'content-range'), req.body) })
+  const chunk: unknown = req.body
+  res.json({ offset: await appendChunk(job, { range: header(req.headersDistinct['content-range']), chunk }) })
 })
-compressionWorker.post('/jobs/:id/complete', async (req, res) => {
+compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) => {
   const { check } = scope(req, res)
   const job = await check()
   const controller = new AbortController()
-  const timer = setInterval(() => { void check().catch(() => controller.abort()) }, 15_000)
+  const timer = setInterval(() => { void check().catch(() => controller.abort()) }, VALIDATION_RECHECK_MS)
   try {
-    await finish(job, AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]), check)
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)])
+    await finish(job, { signal, recheck: check })
     res.json({})
   } finally { clearInterval(timer) }
 })

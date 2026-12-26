@@ -1,18 +1,29 @@
 export const compressionTasks = ['image.compress', 'video.compress'] as const
 export type CompressionTask = typeof compressionTasks[number]
-export const maxImageBytes = 64n * 1024n * 1024n
-export const maxVideoBytes = 2n * 1024n * 1024n * 1024n
+const bytesPerKiB = 1024n
+const bytesPerMiB = bytesPerKiB * bytesPerKiB
+const bytesPerGiB = bytesPerMiB * bytesPerKiB
+const maxImageMiB = 64n
+const maxVideoGiB = 2n
+export const maxImageBytes = maxImageMiB * bytesPerMiB
+export const maxVideoBytes = maxVideoGiB * bytesPerGiB
 export const maxVideoFrames = 20_000
-export const chunkSize = 16 * 1024 * 1024
-export const reviewPeriod = 7 * 86400_000
+const chunkMiB = 16
+export const chunkSize = chunkMiB * Number(bytesPerMiB)
+const dayMs = 86_400_000
+const reviewDays = 7
+export const reviewPeriod = reviewDays * dayMs
+const percentageScale = 100n
+const maxOutputPercentage = 95n
+const emptyBytes = 0n
 export function savesEnough(input: bigint, output: bigint) {
-  return output > 0n && output * 100n <= input * 95n
+  return output > emptyBytes && output * percentageScale <= input * maxOutputPercentage
 }
 
-// MySQL VARCHAR limits count code points, not UTF-16 code units.
-export function outputName(original: string, mime: string, n = 0) {
+const maxFileNameCodePoints = 255
+export function outputName(original: string, { mime, collisionIndex = 0 }: { mime: string; collisionIndex?: number }) {
   const dot = original.lastIndexOf('.')
   const base = (dot > 0 ? original.slice(0, dot) : original).trim() || 'file'
-  const suffix = (n ? ` (${n})` : '') + (mime === 'image/webp' ? '.webp' : '.mp4')
-  return Array.from(base).slice(0, 255 - suffix.length).join('') + suffix
+  const suffix = (collisionIndex ? ` (${collisionIndex})` : '') + (mime === 'image/webp' ? '.webp' : '.mp4')
+  return Array.from(base).slice(0, maxFileNameCodePoints - suffix.length).join('') + suffix
 }

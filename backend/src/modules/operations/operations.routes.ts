@@ -1,24 +1,24 @@
+import { HTTP } from '../../utils/http-status.js'
 import { Router } from 'express'
-import type { NextFunction, Request, Response } from 'express'
+import type { Request, Response } from 'express'
 import { prisma } from '../../config/prisma.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.middleware.js'
 import { getOperationsSnapshot, summarizeStorageHealth, type StorageHealthSummary } from './operations.tracker.js'
 
-// Re-exported so the parent app can wire observation and routing from one import.
+// DESIGN: Re-exported so the parent app can wire observation and routing from one import.
 export { observeRequests } from './operations.tracker.js'
 
 export const operationsRouter = Router()
 
 const READINESS_TIMEOUT_MS = 1000
-// Read only the first page of the (status, updatedAt) index.
+// WHY: Read only the first page of the (status, updatedAt) index.
 const STORAGE_SCAN_LIMIT = 500
 const STORAGE_CACHE_TTL_MS = 15_000
 
-// --- Readiness --------------------------------------------------------------
-// Cheap, public, and time-bounded: a single `SELECT 1` that must answer
-// within READINESS_TIMEOUT_MS or the dependency is reported unavailable.
-// The response is deliberately generic — it never leaks which check failed,
-// a connection string, or a stack trace.
+/* DESIGN: Readiness is cheap, public, and time-bounded: a single `SELECT 1` that must answer
+   within READINESS_TIMEOUT_MS or the dependency is reported unavailable. The response is
+   deliberately generic — it never leaks which check failed, a connection string, or a stack trace.
+   */
 async function bounded<T>(operation: Promise<T>): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -32,8 +32,8 @@ async function bounded<T>(operation: Promise<T>): Promise<T | null> {
   }
 }
 
-// A deadline does not cancel Prisma's query. Share the outstanding query
-// until it actually settles rather than filling the pool during an outage.
+/* WHY: A deadline does not cancel Prisma's query. Share the outstanding query until it actually
+   settles rather than filling the pool during an outage. */
 let probeInFlight: Promise<boolean> | null = null
 function probeDatabase() {
   probeInFlight ??= Promise.resolve().then(async () => {
@@ -45,14 +45,13 @@ function probeDatabase() {
 
 operationsRouter.get('/ready', async (_req, res) => {
   const ready = await probeDatabase()
-  return ready ? res.json({ status: 'ok' }) : res.status(503).json({ status: 'error' })
+  return ready ? res.json({ status: 'ok' }) : res.status(HTTP.SERVICE_UNAVAILABLE).json({ status: 'error' })
 })
 
-// --- System health ----------------------------------------------------------
-// Admin-only, like everything under /system. Storage health comes from a
-// short-lived in-memory cache of aggregate counts computed from already
-// persisted fields (`lastError`, `lastSyncedAt`); no provider is contacted
-// and no account identity is ever returned.
+/* WHY: System health is admin-only, like everything under /system. Storage health comes from a
+   short-lived in-memory cache of aggregate counts computed from already persisted fields
+   (`lastError`, `lastSyncedAt`); no provider is contacted and no account identity is ever
+   returned. */
 
 let storageCache: { at: number; summary: StorageHealthSummary } | null = null
 let storageCacheInFlight: Promise<StorageHealthSummary> | null = null
@@ -74,49 +73,42 @@ async function loadStorageSummary(): Promise<StorageHealthSummary> {
 async function getStorageSummary(): Promise<StorageHealthSummary> {
   const now = Date.now()
   if (storageCache && now - storageCache.at < STORAGE_CACHE_TTL_MS) return storageCache.summary
-  if (!storageCacheInFlight) {
-    storageCacheInFlight = loadStorageSummary()
-      .then((summary) => {
-        storageCache = { at: Date.now(), summary }
-        return summary
-      })
-      .finally(() => {
-        storageCacheInFlight = null
-      })
-  }
-  return storageCacheInFlight
+  storageCacheInFlight ??= loadStorageSummary()
+    .then((summary) => {
+      storageCache = { at: Date.now(), summary }
+      return summary
+    })
+    .finally(() => {
+      storageCacheInFlight = null
+    })
+  return await storageCacheInFlight
 }
 
-// Test-only seam: lets isolated suites reset the cache between cases.
+// DESIGN: Test-only seam: lets isolated suites reset the cache between cases.
 export function resetStorageHealthCacheForTests() {
   probeInFlight = null
   storageCache = null
   storageCacheInFlight = null
 }
 
-operationsRouter.get('/system/health', requireAuth, requireAdmin, async (_req: Request, res: Response, next: NextFunction) => {
-  try {
-    const [databaseOk, storage] = await Promise.all([
-      probeDatabase(),
-      bounded(getStorageSummary()),
-    ])
-    const snapshot = getOperationsSnapshot()
-    const database = databaseOk ? 'ok' : 'error'
-    // A failed storage summary degrades the report instead of failing it,
-    // and a database outage degrades it too. The endpoint itself stays 200:
-    // it is a report, not a gate.
-    const degraded = !databaseOk || storage === null || storage.unhealthy > 0
-    return res.json({
-      status: degraded ? 'degraded' : 'ok',
-      uptimeSeconds: snapshot.uptimeSeconds,
-      requests: snapshot.requests,
-      errors: snapshot.errors,
-      ...(!storage && { storageUnavailable: true }),
-      storage: storage ?? { connected: 0, unhealthy: 0, stale: 0 },
-      database,
-      recentErrors: snapshot.recentErrors,
-    })
-  } catch (error) {
-    return next(error)
-  }
+operationsRouter.get('/system/health', requireAuth, requireAdmin, async (_req: Request, res: Response) => {
+  const [databaseOk, storage] = await Promise.all([
+    probeDatabase(),
+    bounded(getStorageSummary()),
+  ])
+  const snapshot = getOperationsSnapshot()
+  const database = databaseOk ? 'ok' : 'error'
+  /* DESIGN: A failed storage summary degrades the report instead of failing it, and a database
+     outage degrades it too. The endpoint itself stays 200: it is a report, not a gate. */
+  const degraded = !databaseOk || storage === null || storage.unhealthy > 0
+  return res.json({
+    status: degraded ? 'degraded' : 'ok',
+    uptimeSeconds: snapshot.uptimeSeconds,
+    requests: snapshot.requests,
+    errors: snapshot.errors,
+    ...(!storage && { storageUnavailable: true }),
+    storage: storage ?? { connected: 0, unhealthy: 0, stale: 0 },
+    database,
+    recentErrors: snapshot.recentErrors,
+  })
 })

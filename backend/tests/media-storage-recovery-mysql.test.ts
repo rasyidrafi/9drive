@@ -60,7 +60,7 @@ test('real MySQL postpones a fenced storage failure without spending an attempt'
   const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).webp().toBuffer()
   t.mock.method(fs, 'statfs', (async () => ({ bsize: 4096n, bavail: 0n, files: 100n, ffree: 100n })) as any)
   const [{ ts: before }] = await prisma.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-  await assert.rejects(publish(worker, job.id, lease, image), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
   const savedJob = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
   assert.equal(savedJob.status, 'queued')
   assert.equal(savedJob.attempt, 1)
@@ -68,6 +68,6 @@ test('real MySQL postpones a fenced storage failure without spending an attempt'
   assert.equal(savedJob.leaseHash, null)
   assert.equal(savedJob.errorCode, 'STORAGE_UNAVAILABLE')
   assert.ok(savedJob.availableAt.getTime() >= before.getTime() + 60_000)
-  await assert.rejects(fail(worker, job.id, lease, 'RESULT_FAILED'), { status: 409 })
+  await assert.rejects(fail({ worker, id: job.id, lease, code: 'RESULT_FAILED' }), { status: 409 })
   assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'queued')
 })

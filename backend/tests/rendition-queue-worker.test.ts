@@ -41,9 +41,9 @@ function account(): ConnectedAccount {
 function dependencies(source: File, overrides: Partial<WorkerDependencies> = {}): WorkerDependencies {
   return {
     loadFile: async () => ({ ...source, connectedAccount: account() }),
-    stageSource: async (_file, destination) => { await writeFile(destination, 'abc') },
-    renderImage: async (_input, output) => { await writeFile(path.join(output, 'preview.webp'), 'image'); return { state: 'ready', image: 'preview.webp' } },
-    renderVideo: async (_input, output) => { await writeFile(path.join(output, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
+    stageSource: async (_file, { destination }) => { await writeFile(destination, 'abc') },
+    renderImage: async (_input, { outputDir }) => { await writeFile(path.join(outputDir, 'preview.webp'), 'image'); return { state: 'ready', image: 'preview.webp' } },
+    renderVideo: async (_input, { outputDir }) => { await writeFile(path.join(outputDir, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
     ...overrides,
   }
 }
@@ -52,7 +52,7 @@ async function processNext(root: string, source: File, deps = dependencies(sourc
   const kind = source.mimeType.startsWith('image/') ? 'image' : 'video'
   const job = await nextRenditionJob(root, kind)
   assert.ok(job)
-  assert.equal(await processRenditionJob(root, job, deps, new AbortController().signal), true)
+  assert.equal(await processRenditionJob(job, { root, deps, shutdown: new AbortController().signal }), true)
 }
 
 test('disabled mode is safe and identity follows source content, not names', async () => {
@@ -108,7 +108,7 @@ test('concurrent misses deduplicate across a durable bounded queue; interactive 
   const foreground = await nextRenditionJob(root, 'image')
   assert.ok(foreground)
   assert.notEqual(foreground.fileId, '1')
-  const oneDir = jobDirectory(root, 'image', renditionVersion(one))
+  const oneDir = jobDirectory(root, { kind: 'image', version: renditionVersion(one) })
   const oldJob = await loadJob(oneDir)
   assert.ok(oldJob)
   oldJob.createdAt -= 1000
@@ -140,12 +140,12 @@ test('direct-compatible video stages only a bounded prefix; other video stages t
     const staged: Array<bigint | undefined> = []
     let renders = 0
     const deps = dependencies(source, {
-      stageSource: async (_file, destination, _signal, prefix) => {
+      stageSource: async (_file, { destination, prefixBytes: prefix }) => {
         staged.push(prefix)
         await writeFile(destination, Buffer.alloc(Number(prefix ?? source.sizeBytes)))
       },
-      directFromPrefix: async (_prefix, total) => { assert.equal(total, source.sizeBytes); return direct },
-      renderVideo: async (_input, output) => { renders++; await writeFile(path.join(output, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
+      directFromPrefix: async (_prefix, { total }) => { assert.equal(total, source.sizeBytes); return direct },
+      renderVideo: async (_input, { outputDir }) => { renders++; await writeFile(path.join(outputDir, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
     })
     await requestRendition(source)
     await processNext(root, source, deps)
@@ -164,8 +164,31 @@ test('replacement and deletion during work cannot publish stale outputs', async 
     const deps = dependencies(original, { loadFile: async () => ({ ...original, ...(++reads === 1 ? {} : change), connectedAccount: account() }) })
     await processNext(root, original, deps)
     assert.equal(await readManifest(artifactDirectory(original), renditionVersion(original)), undefined)
-    assert.equal(await loadJob(jobDirectory(root, 'image', renditionVersion(original))), undefined)
+    assert.equal(await loadJob(jobDirectory(root, { kind: 'image', version: renditionVersion(original) })), undefined)
   }
+})
+
+test('a worker that loses its lock during the source recheck leaves the recovered job intact', async () => {
+  const root = await tempRoot()
+  const source = file()
+  await requestRendition(source)
+  const dir = jobDirectory(root, { kind: 'image', version: renditionVersion(source) })
+  let ownsLock = true
+  let reads = 0
+  const deps = dependencies(source, {
+    ownsLock: async () => ownsLock,
+    loadFile: async () => {
+      if (++reads === 1) return { ...source, connectedAccount: account() }
+      ownsLock = false
+      await recoverRunningJobs(root, { kind: 'image', owns: async () => true })
+      return null
+    },
+  })
+  await processNext(root, source, deps)
+  assert.equal(reads, 2)
+  assert.equal((await loadJob(dir))?.status, 'queued')
+  assert.equal((await readdir(path.join(root, 'slots'))).length, 1)
+  assert.equal(await readManifest(artifactDirectory(source), renditionVersion(source)), undefined)
 })
 
 test('a worker that loses its lock cannot publish and its job is recoverable', async () => {
@@ -176,11 +199,13 @@ test('a worker that loses its lock cannot publish and its job is recoverable', a
   const deps = dependencies(source, { ownsLock: async () => ++checks === 1 })
   await processNext(root, source, deps)
   assert.equal(await readManifest(artifactDirectory(source), renditionVersion(source)), undefined)
-  const dir = jobDirectory(root, 'image', renditionVersion(source))
+  const dir = jobDirectory(root, { kind: 'image', version: renditionVersion(source) })
   assert.equal((await loadJob(dir))?.status, 'running')
-  await recoverRunningJobs(root, 'image')
+  await recoverRunningJobs(root, { kind: 'image' })
   assert.equal((await loadJob(dir))?.status, 'queued')
   await processNext(root, source)
+  assert.equal(await loadJob(dir), undefined)
+  assert.equal((await readdir(path.join(root, 'slots'))).length, 0)
   assert.equal((await requestRendition(source)).state, 'ready')
 })
 
@@ -191,14 +216,14 @@ test('failures retry with a bound, release capacity, and recover abandoned runni
   await requestRendition(source)
   const fail = dependencies(source, { stageSource: async () => { throw new Error('private provider message') } })
   await processNext(root, source, fail)
-  const dir = jobDirectory(root, 'image', renditionVersion(source))
+  const dir = jobDirectory(root, { kind: 'image', version: renditionVersion(source) })
   let job = await loadJob(dir)
   assert.equal(job?.status, 'queued')
   assert.equal(job?.attempts, 1)
   assert.ok(job)
   job.status = 'running'
   await writeJsonAtomic(path.join(dir, 'job.json'), job)
-  await recoverRunningJobs(root, 'image')
+  await recoverRunningJobs(root, { kind: 'image' })
   assert.equal((await loadJob(dir))?.status, 'queued')
   await processNext(root, source, fail)
   job = await loadJob(dir)
@@ -216,7 +241,7 @@ test('deadline aborts cooperative staging and cannot publish', async () => {
   const source = file()
   await requestRendition(source)
   let aborted = false
-  const deps = dependencies(source, { stageSource: async (_file, _destination, signal) => new Promise<void>((_resolve, reject) => {
+  const deps = dependencies(source, { stageSource: async (_file, { signal }) => new Promise<void>((_resolve, reject) => {
     signal.addEventListener('abort', () => { aborted = true; reject(new Error('cancelled')) }, { once: true })
   }) })
   await processNext(root, source, deps)
@@ -271,11 +296,21 @@ test('backfill checkpoints and waits for reserved capacity rather than skipping'
   process.env.RENDITION_MAX_JOBS = '4'
   process.env.RENDITION_BACKFILL_BATCH = '2'
   const files = [file('1'), file('2')]
-  const mock = { file: { findMany: async ({ where }: { where: { id?: { gt: string } } }) => files.filter(f => f.id > (where.id?.gt ?? '')) } } as unknown as PrismaClient
+  const cursors: (string | undefined)[] = []
+  const mock = { file: { findMany: async ({ where }: { where: { id?: { gt: string } } }) => {
+    cursors.push(where.id?.gt)
+    return files.filter(file => file.id > (where.id?.gt ?? ''))
+  } } } as unknown as PrismaClient
+  const checkpoint = path.join(root, 'image-backfill.json')
   await runImageBackfillBatch(root, mock)
-  assert.equal(JSON.parse(await readFile(path.join(root, 'image-backfill.json'), 'utf8')).cursor, '1')
+  assert.deepEqual(JSON.parse(await readFile(checkpoint, 'utf8')), { cursor: '1', nextScanAt: 0 })
   assert.equal((await readdir(path.join(root, 'jobs/image'))).length, 1)
   await processNext(root, files[0])
   await runImageBackfillBatch(root, mock)
   assert.equal((await nextRenditionJob(root, 'image'))?.fileId, '2')
+  const saved = JSON.parse(await readFile(checkpoint, 'utf8'))
+  assert.equal(saved.cursor, null)
+  assert.ok(saved.nextScanAt > Date.now())
+  await runImageBackfillBatch(root, mock)
+  assert.deepEqual(cursors, [undefined, '1'])
 })

@@ -138,7 +138,7 @@ function equalPixels(actual: Buffer, expected: Buffer, tolerance = 0): void {
 
 async function matchesReference(input: Buffer, mime: string, starts: number[], total: number, tolerance = 0) {
   const expected = await reference(input)
-  const selected = await animationFrames(input, mime, signal())
+  const selected = await animationFrames(input, { mime, signal: signal() })
   assert.equal(selected.length, starts.length)
   for (const [index, frame] of selected.entries()) {
     assert.equal(frame.time, starts[index] / total)
@@ -217,7 +217,7 @@ test('small profiled canvases are colour-converted before downscaling', async ()
   const chunks = riffChunks(input)
   chunks[0] = Buffer.from(chunks[0]); chunks[0][8] |= 0x20
   const source = riff([chunks[0], profile, ...chunks.slice(1)])
-  const frames = await animationFrames(source, 'image/webp', signal())
+  const frames = await animationFrames(source, { mime: 'image/webp', signal: signal() })
   assert.equal(frames.length, 2)
   for (const [index, frame] of frames.entries()) {
     const expected = await sharp(source, { page: index, pages: 1 }).toColourspace('srgb')
@@ -239,7 +239,7 @@ test('large profiled canvases convert across bounded ICC tile boundaries', async
   const chunks = riffChunks(input)
   chunks[0] = Buffer.from(chunks[0]); chunks[0][8] |= 0x20
   const source = riff([chunks[0], profile, ...chunks.slice(1)])
-  const frames = await animationFrames(source, 'image/webp', signal())
+  const frames = await animationFrames(source, { mime: 'image/webp', signal: signal() })
   assert.equal(frames.length, 2)
   for (const [index, frame] of frames.entries()) {
     const expected = await sharp(source, { page: index, pages: 1 }).toColourspace('srgb')
@@ -295,7 +295,7 @@ test('animated WebP applies all EXIF orientations to the composed canvas', async
     chunks[0][8] |= 0x08
     const tagged = riff([...chunks, exif])
     assert.equal((await sharp(tagged).metadata()).orientation, orientation)
-    const frames = await animationFrames(tagged, 'image/webp', signal())
+    const frames = await animationFrames(tagged, { mime: 'image/webp', signal: signal() })
     assert.equal(frames.length, 2)
     assert.deepEqual([frames[0].width, frames[0].height], orientation >= 5 ? [4, 6] : [6, 4])
     equalPixels(frames[0].rgba, oriented(expected.frames[0], 6, 4, orientation))
@@ -308,7 +308,7 @@ test('animation candidates are downsized without enlargement', async () => {
     { x: 0, y: 0, width: 600, height: 300, rgba: solid(600, 300, [255, 0, 0, 255]), delay: 100 },
     { x: 0, y: 0, width: 2, height: 2, rgba: solid(2, 2, [0, 255, 0, 255]), delay: 100 },
   ])
-  const frames = await animationFrames(input, 'image/webp', signal())
+  const frames = await animationFrames(input, { mime: 'image/webp', signal: signal() })
   assert.equal(frames.length, 2)
   for (const frame of frames) {
     assert.deepEqual([frame.width, frame.height, frame.rgba.length], [384, 192, 384 * 192 * 4])
@@ -319,21 +319,21 @@ test('static GIF/WebP use the existing still path; unsupported MIME is never par
   for (const format of ['gif', 'webp'] as const) {
     const input = await sharp({ create: { width: 3, height: 2, channels: 4, background: 'red' } })
       .toFormat(format).toBuffer()
-    assert.deepEqual(await animationFrames(input, `image/${format}`, signal()), [])
+    assert.deepEqual(await animationFrames(input, { mime: `image/${format}`, signal: signal() }), [])
   }
-  assert.deepEqual(await animationFrames(Buffer.from('not an image'), 'image/jpeg', signal()), [])
-  assert.deepEqual(await animationFrames(Buffer.from('not an image'), 'image/apng', signal()), [])
-  await assert.rejects(animationFrames(Buffer.from('not a gif'), 'image/gif', signal()))
-  await assert.rejects(animationFrames(Buffer.from('not webp'), 'image/webp', signal()))
+  assert.deepEqual(await animationFrames(Buffer.from('not an image'), { mime: 'image/jpeg', signal: signal() }), [])
+  assert.deepEqual(await animationFrames(Buffer.from('not an image'), { mime: 'image/apng', signal: signal() }), [])
+  await assert.rejects(animationFrames(Buffer.from('not a gif'), { mime: 'image/gif', signal: signal() }))
+  await assert.rejects(animationFrames(Buffer.from('not webp'), { mime: 'image/webp', signal: signal() }))
 })
 
 test('PNG and AVIF are dispatched to the timed-sequence implementation', async () => {
   for (const format of ['png', 'avif'] as const) {
     const source = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } })
       .toFormat(format).toBuffer()
-    assert.deepEqual(await animationFrames(source, `image/${format}`, signal()), [])
+    assert.deepEqual(await animationFrames(source, { mime: `image/${format}`, signal: signal() }), [])
     // A dedicated parser must reject the wrong container, not merely ignore it.
-    await assert.rejects(animationFrames(Buffer.from('not the container'), `image/${format}`, signal()))
+    await assert.rejects(animationFrames(Buffer.from('not the container'), { mime: `image/${format}`, signal: signal() }))
   }
 })
 
@@ -343,7 +343,7 @@ test('zero GIF delay becomes 100ms while valid short delays remain unchanged', a
     { x: 0, y: 0, width: 1, height: 1, pixels: [2], delay: 10 },
     { x: 0, y: 0, width: 1, height: 1, pixels: [3], delay: 100 },
   ])
-  const frames = await animationFrames(source, 'image/gif', signal())
+  const frames = await animationFrames(source, { mime: 'image/gif', signal: signal() })
   assert.deepEqual(frames.map(f => f.time), [0, 100 / 210, 110 / 210])
 })
 
@@ -351,7 +351,7 @@ test('frame budget still samples the reachable prefix and preserves actual timel
   const source = gif(1, 1, Array.from({ length: 300 }, (_, i) => ({
     x: 0, y: 0, width: 1, height: 1, pixels: [1 + i % 3], delay: 100,
   })))
-  const frames = await animationFrames(source, 'image/gif', signal())
+  const frames = await animationFrames(source, { mime: 'image/gif', signal: signal() })
   assert.ok(frames.length >= 5 && frames.length <= 8)
   assert.equal(frames[0].time, 0)
   assert.ok(frames.at(-1)!.time >= 0.7 && frames.at(-1)!.time < 0.8)
@@ -363,16 +363,16 @@ test('rejects malformed animation and canvas bounds and honors cancellation', as
     { x: 0, y: 0, width: 2, height: 2, pixels: [1, 1, 1, 1], delay: 100 },
     { x: 0, y: 0, width: 2, height: 2, pixels: [2, 2, 2, 2], delay: 100 },
   ])
-  await assert.rejects(animationFrames(source.subarray(0, source.length - 1), 'image/gif', signal()))
+  await assert.rejects(animationFrames(source.subarray(0, source.length - 1), { mime: 'image/gif', signal: signal() }))
   const huge = Buffer.from(source)
   huge.writeUInt16LE(65535, 6); huge.writeUInt16LE(65535, 8)
-  await assert.rejects(animationFrames(huge, 'image/gif', signal()))
+  await assert.rejects(animationFrames(huge, { mime: 'image/gif', signal: signal() }))
   const aborted = new AbortController()
   aborted.abort()
-  await assert.rejects(animationFrames(source, 'image/gif', aborted.signal))
+  await assert.rejects(animationFrames(source, { mime: 'image/gif', signal: aborted.signal }))
   const during = new AbortController()
   setImmediate(() => during.abort())
-  await assert.rejects(animationFrames(source, 'image/gif', during.signal))
+  await assert.rejects(animationFrames(source, { mime: 'image/gif', signal: during.signal }))
 })
 
 test('rejects WebP animation markers and frame rectangles that contradict the container', async () => {
@@ -383,12 +383,12 @@ test('rejects WebP animation markers and frame rectangles that contradict the co
   const chunks = riffChunks(input)
   const noFlag = chunks.map(Buffer.from)
   noFlag[0][8] &= ~2
-  await assert.rejects(animationFrames(riff(noFlag), 'image/webp', signal()))
+  await assert.rejects(animationFrames(riff(noFlag), { mime: 'image/webp', signal: signal() }))
   const overflow = chunks.map(Buffer.from)
   const last = overflow.findLast(c => c.toString('ascii', 0, 4) === 'ANMF')!
   u24(2).copy(last, 8) // x=4 after the mandated factor of two, outside the canvas
-  await assert.rejects(animationFrames(riff(overflow), 'image/webp', signal()))
-  await assert.rejects(animationFrames(input.subarray(0, input.length - 1), 'image/webp', signal()))
+  await assert.rejects(animationFrames(riff(overflow), { mime: 'image/webp', signal: signal() }))
+  await assert.rejects(animationFrames(input.subarray(0, input.length - 1), { mime: 'image/webp', signal: signal() }))
 })
 
 test('a corrupt later compressed GIF frame retains the valid opening candidate', async () => {
@@ -400,7 +400,7 @@ test('a corrupt later compressed GIF frame retains the valid opening candidate',
   const secondControl = damaged.indexOf(Buffer.from([0x21, 0xf9]), damaged.indexOf(Buffer.from([0x21, 0xf9])) + 2)
   const secondLzwData = secondControl + 8 + 10 + 2
   damaged.fill(0xff, secondLzwData, damaged.length - 2)
-  const frames = await animationFrames(damaged, 'image/gif', signal())
+  const frames = await animationFrames(damaged, { mime: 'image/gif', signal: signal() })
   assert.equal(frames.length, 1)
   assert.equal(frames[0].time, 0)
   assert.deepEqual([...frames[0].rgba.subarray(0, 4)], [255, 0, 0, 255])

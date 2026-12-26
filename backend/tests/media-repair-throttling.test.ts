@@ -15,6 +15,8 @@ function fixture(index: number): File {
     id: `file-${index}`, userId: 'owner', connectedAccountId: 'account', folderId: null,
     provider: 's3', providerFileId: `object-${index}`, name: 'photo.png', mimeType: 'image/png',
     sizeBytes: 100n, checksum: null, status: 'active', starred: false, capturedAt: null,
+    localPlacement: false, providerMissing: false, compressedVersion: null,
+    thumbnailPositionX: 0.5, thumbnailPositionY: 0.5, thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     galleryAt: new Date(0), mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null,
   }
@@ -48,21 +50,21 @@ test('repairs have a shared per-process burst and a persisted per-identity coold
   } as any
 
   const first = jobs.get(files[0].id)!
-  await enqueueInTransaction(tx, files[0], 100, { outputKey: 'stale', updatedAt: completedAt })
+  await enqueueInTransaction(tx, { file: files[0], priority: 100, repair: { outputKey: 'stale', updatedAt: completedAt } })
   assert.equal(first.status, 'completed', 'stale observations neither queue nor spend a token')
   for (let i = 0; i < 20; i++) {
     const job = jobs.get(files[i].id)!
-    await enqueueInTransaction(tx, files[i], 100, { outputKey: job.outputKey, updatedAt: job.updatedAt })
+    await enqueueInTransaction(tx, { file: files[i], priority: 100, repair: { outputKey: job.outputKey, updatedAt: job.updatedAt } })
     assert.equal(job.status, 'queued')
     assert.equal(job.availableAt.getTime(), completedAt.getTime() + 60_000)
     assert.equal(job.priority, 100)
     assert.equal(job.outputKey, null)
   }
   const last = jobs.get(files[20].id)!
-  await enqueueInTransaction(tx, files[20], 100, { outputKey: last.outputKey, updatedAt: last.updatedAt })
+  await enqueueInTransaction(tx, { file: files[20], priority: 100, repair: { outputKey: last.outputKey, updatedAt: last.updatedAt } })
   assert.equal(last.status, 'completed', 'the 21st repair waits instead of fanning out')
   time += 3_010 // 20 tokens/minute, with a small margin for floating-point rounding.
-  await enqueueInTransaction(tx, files[20], 100, { outputKey: last.outputKey, updatedAt: last.updatedAt })
+  await enqueueInTransaction(tx, { file: files[20], priority: 100, repair: { outputKey: last.outputKey, updatedAt: last.updatedAt } })
   assert.equal(last.status, 'queued')
   assert.equal(last.availableAt.getTime(), completedAt.getTime() + 60_000)
 
@@ -72,6 +74,6 @@ test('repairs have a shared per-process burst and a persisted per-identity coold
   last.status = 'completed'
   last.outputKey = 'replacement'
   last.updatedAt = new Date(completedAt.getTime() + 120_000)
-  await enqueueInTransaction(tx, files[20], 100, { outputKey: last.outputKey, updatedAt: last.updatedAt })
+  await enqueueInTransaction(tx, { file: files[20], priority: 100, repair: { outputKey: last.outputKey, updatedAt: last.updatedAt } })
   assert.equal(last.availableAt.getTime(), completedAt.getTime() + 180_000)
 })

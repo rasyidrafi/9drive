@@ -1,22 +1,28 @@
 import { useCallback } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router'
+
+function openedFromFileListing(state: unknown) {
+  return state !== null && typeof state === 'object' && 'fromFileListing' in state && state.fromFileListing === true
+}
 
 export function useFilePreviewRoute() {
-  const { pathname, search, hash, state } = useLocation()
+  const location = useLocation()
+  const { pathname, search, hash } = location
+  const state: unknown = location.state
   const navigate = useNavigate()
   const previewId = new URLSearchParams(search).get('fileId')
   const selectPreview = useCallback((id: string | null) => {
-    // Only go back when we pushed the preview over a listing in this tab.
-    if (id === null && state?.fromFileListing) {
-      navigate(-1)
+    if (id === null && openedFromFileListing(state)) {
+      void navigate(-1)
       return
     }
     const params = new URLSearchParams(search)
     if (id === null) params.delete('fileId')
     else params.set('fileId', id)
-    navigate({ pathname, search: params.toString(), hash }, {
-      replace: id === null || !!previewId,
-      state: id && !previewId ? { fromFileListing: true } : state,
+    const hasPreview = (previewId ?? '') !== ''
+    void navigate({ pathname, search: params.toString(), hash }, {
+      replace: id === null || hasPreview,
+      state: (id ?? '') !== '' && !hasPreview ? { fromFileListing: true } : state,
       preventScrollReset: true,
     })
   }, [navigate, pathname, search, hash, state, previewId])

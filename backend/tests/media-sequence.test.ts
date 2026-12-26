@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import childProcess, { execFile } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { watch } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -97,7 +98,7 @@ test('APNG uses real delays, composes blend/disposal, and keeps straight alpha',
     { x: 3, y: 2, width: 1, height: 1, colour: [0, 255, 0, 128], delay: 2, dispose: 1 },
     { x: 2, y: 1, width: 1, height: 1, colour: [255, 255, 255, 255], delay: 4 },
   ])
-  const frames = await sequenceFrames(input, 'image/png', signal())
+  const frames = await sequenceFrames(input, { mime: 'image/png', signal: signal() })
   assert.deepEqual(frames.map(frame => frame.time), [0, 0.1, 0.4, 0.6])
   assert.ok(frames.every(frame => frame.width === 4 && frame.height === 3 && frame.rgba.length === 48))
   assert.deepEqual(pixel(frames[0], 0, 0), [255, 0, 0, 255])
@@ -129,7 +130,7 @@ test('APNG uses 100 ms for a zero delay and preserves valid short delays', async
     }
     offset += length + 12
   }
-  const frames = await sequenceFrames(input, 'image/png', signal())
+  const frames = await sequenceFrames(input, { mime: 'image/png', signal: signal() })
   assert.equal(frames[0].time, 0)
   // The two very brief frames lie between target times, but their actual
   // 5 ms and 10 ms delays still contribute to the final frame's timestamp.
@@ -144,7 +145,7 @@ test('APNG excludes a non-animated default image and honours EXIF rotation', asy
     { width: 4, height: 2, colour: [255, 0, 0, 255] },
     { x: 3, y: 0, width: 1, height: 1, colour: [0, 255, 0, 255] },
   ], { hiddenDefault: true, orientation: 6 })
-  const frames = await sequenceFrames(input, 'image/png', signal())
+  const frames = await sequenceFrames(input, { mime: 'image/png', signal: signal() })
   assert.deepEqual(frames.map(frame => [frame.width, frame.height, frame.time]), [[2, 4, 0], [2, 4, 0.5]])
   assert.deepEqual(pixel(frames[0], 0, 0), [255, 0, 0, 255], 'blue default image is not a timed frame')
   assert.deepEqual(pixel(frames[1], 1, 3), [0, 255, 0, 255])
@@ -166,7 +167,7 @@ test('APNG colour profiles are converted to sRGB on the composited frame', async
     { width: 2, height: 2, colour },
   ])
   const withProfile = Buffer.concat([input.subarray(0, 33), profile, input.subarray(33)])
-  const frames = await sequenceFrames(withProfile, 'image/png', signal())
+  const frames = await sequenceFrames(withProfile, { mime: 'image/png', signal: signal() })
   assert.equal(frames.length, 2)
   for (const frame of frames) assert.deepEqual(frame.rgba, expected)
 })
@@ -177,10 +178,10 @@ test('APNG scales down only, and bounds a long cycle to at most 240 decoded fram
     { width: 640, height: 200, colour: [255, 0, 0, 255] },
     { width: 640, height: 200, colour: [0, 255, 0, 255] },
   ])
-  const scaled = await sequenceFrames(large, 'image/png', signal())
+  const scaled = await sequenceFrames(large, { mime: 'image/png', signal: signal() })
   assert.deepEqual(scaled.map(f => [f.width, f.height]), [[384, 120], [384, 120]])
   const long = apng(1, 1, Array.from({ length: 300 }, (_, i) => ({ width: 1, height: 1, colour: [i % 256, 0, 0, 255] as [number, number, number, number] })))
-  const bounded = await sequenceFrames(long, 'image/png', signal())
+  const bounded = await sequenceFrames(long, { mime: 'image/png', signal: signal() })
   assert.ok(bounded.length >= 3 && bounded.length <= 8)
   assert.ok(bounded.at(-1)!.time > 0.6 && bounded.at(-1)!.time < 236 / 300)
   for (const frame of bounded) assert.equal(frame.rgba[0], Math.round(frame.time * 300) % 256)
@@ -189,12 +190,12 @@ test('APNG scales down only, and bounds a long cycle to at most 240 decoded fram
 test('static formats stay on the still path and MIME/container mismatches fail closed', async () => {
   const png = await sharp({ create: { width: 10, height: 8, channels: 3, background: 'red' } }).png().toBuffer()
   const avif = await sharp({ create: { width: 10, height: 8, channels: 4, background: '#ff000080' } }).avif().toBuffer()
-  assert.deepEqual(await sequenceFrames(png, 'image/png', signal()), [])
-  assert.deepEqual(await sequenceFrames(avif, 'image/avif', signal()), [])
-  assert.deepEqual(await sequenceFrames(png, 'image/webp', signal()), [])
-  await assert.rejects(sequenceFrames(avif, 'image/png', signal()))
-  await assert.rejects(sequenceFrames(png, 'image/avif', signal()))
-  await assert.rejects(sequenceFrames(png, 'image/png', AbortSignal.abort()))
+  assert.deepEqual(await sequenceFrames(png, { mime: 'image/png', signal: signal() }), [])
+  assert.deepEqual(await sequenceFrames(avif, { mime: 'image/avif', signal: signal() }), [])
+  assert.deepEqual(await sequenceFrames(png, { mime: 'image/webp', signal: signal() }), [])
+  await assert.rejects(sequenceFrames(avif, { mime: 'image/png', signal: signal() }))
+  await assert.rejects(sequenceFrames(png, { mime: 'image/avif', signal: signal() }))
+  await assert.rejects(sequenceFrames(png, { mime: 'image/png', signal: AbortSignal.abort() }))
 })
 
 test('malformed APNG metadata, CRCs, huge canvases and oversized input fail before decoding', async () => {
@@ -204,14 +205,14 @@ test('malformed APNG metadata, CRCs, huge canvases and oversized input fail befo
   ])
   const badCrc = Buffer.from(original)
   badCrc[badCrc.indexOf('fcTL') + 4] ^= 1
-  await assert.rejects(sequenceFrames(badCrc, 'image/png', signal()))
+  await assert.rejects(sequenceFrames(badCrc, { mime: 'image/png', signal: signal() }))
   const truncated = original.subarray(0, original.length - 5)
-  await assert.rejects(sequenceFrames(truncated, 'image/png', signal()))
+  await assert.rejects(sequenceFrames(truncated, { mime: 'image/png', signal: signal() }))
   const huge = Buffer.from(original)
   huge.writeUInt32BE(50_000, 16); huge.writeUInt32BE(50_000, 20)
   huge.writeUInt32BE(crc(huge.subarray(12, 29)), 29)
-  await assert.rejects(sequenceFrames(huge, 'image/png', signal()))
-  await assert.rejects(sequenceFrames(Buffer.alloc(16 * 1024 * 1024 + 1), 'image/png', signal()))
+  await assert.rejects(sequenceFrames(huge, { mime: 'image/png', signal: signal() }))
+  await assert.rejects(sequenceFrames(Buffer.alloc(16 * 1024 * 1024 + 1), { mime: 'image/png', signal: signal() }))
 })
 
 test('real timed AVIF samples across the primary AV1 track, not its still cover item', async t => {
@@ -227,7 +228,7 @@ test('real timed AVIF samples across the primary AV1 track, not its still cover 
     ], { timeout: 20_000 })
   } catch { return t.skip('FFmpeg AVIF encoder unavailable on this host') }
   const input = await readFile(path)
-  const frames = await sequenceFrames(input, 'image/avif', signal())
+  const frames = await sequenceFrames(input, { mime: 'image/avif', signal: signal() })
   assert.ok(frames.length >= 4 && frames.length <= 6)
   assert.equal(frames[0].time, 0)
   assert.ok(frames.some(frame => frame.time >= 0.25 && frame.time < 0.5))
@@ -239,7 +240,7 @@ test('real timed AVIF samples across the primary AV1 track, not its still cover 
   if (nclx >= 0) {
     const wideGamut = Buffer.from(input)
     wideGamut.writeUInt16BE(12, nclx + 4) // Display P3 primaries, not sRGB
-    await assert.rejects(sequenceFrames(wideGamut, 'image/avif', signal()), /unsupported/)
+    await assert.rejects(sequenceFrames(wideGamut, { mime: 'image/avif', signal: signal() }), /unsupported/)
   }
 })
 
@@ -255,7 +256,7 @@ test('timed AVIF uses presentation timestamps rather than frame ordinal', async 
       '-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '1', '-f', 'avif', path,
     ], { timeout: 20_000 })
   } catch { return t.skip('FFmpeg variable-rate AVIF encoder unavailable on this host') }
-  const frames = await sequenceFrames(await readFile(path), 'image/avif', signal())
+  const frames = await sequenceFrames(await readFile(path), { mime: 'image/avif', signal: signal() })
   const expected = [0, 0.1 / 2.6, 0.4 / 2.6, 0.9 / 2.6, 1.6 / 2.6]
   assert.equal(frames.length, expected.length)
   frames.forEach((frame, i) => assert.ok(Math.abs(frame.time - expected[i]) < 1e-8))
@@ -277,7 +278,7 @@ test('timed AVIF alpha track is paired to its primary track, not treated as dept
     ], { timeout: 20_000 })
   } catch { return t.skip('FFmpeg animated AVIF alpha encoder unavailable on this host') }
   const input = await readFile(path)
-  const frames = await sequenceFrames(input, 'image/avif', signal())
+  const frames = await sequenceFrames(input, { mime: 'image/avif', signal: signal() })
   assert.ok(frames.length >= 4)
   assert.ok(pixel(frames[0], 20, 20)[3] < 8, 'opening alpha must stay transparent')
   assert.ok(pixel(frames.at(-1)!, 20, 20)[3] > 247, 'later alpha is opaque')
@@ -286,7 +287,7 @@ test('timed AVIF alpha track is paired to its primary track, not treated as dept
   const alphaUrn = depth.lastIndexOf('auxiliary:alpha')
   assert.ok(alphaUrn > 0)
   depth.write('auxiliary:depth', alphaUrn)
-  await assert.rejects(sequenceFrames(depth, 'image/avif', signal()), /unsupported/)
+  await assert.rejects(sequenceFrames(depth, { mime: 'image/avif', signal: signal() }), /unsupported/)
 })
 
 test('decoder cancellation kills the subprocess and overflow is bounded', async t => {
@@ -314,7 +315,7 @@ test('decoder cancellation kills the subprocess and overflow is bounded', async 
     })
     const timer = setTimeout(() => { watcher.close(); reject(new Error('mock decoder did not start')) }, 5_000)
   })
-  const promise = sequenceFrames(input, 'image/png', controller.signal)
+  const promise = sequenceFrames(input, { mime: 'image/png', signal: controller.signal })
   await ready
   controller.abort()
   await assert.rejects(promise, /aborted/)
@@ -329,5 +330,31 @@ test('decoder cancellation kills the subprocess and overflow is bounded', async 
   assert.equal(args.at(-1), 'pipe:1')
 
   await writeFile(binary, `#!${process.execPath}\nprocess.stdin.resume(); process.stdout.write(Buffer.alloc(4096));\n`)
-  await assert.rejects(sequenceFrames(input, 'image/png', signal()))
+  await assert.rejects(sequenceFrames(input, { mime: 'image/png', signal: signal() }))
+})
+
+test('sequence abort during spawn waits for child close without writing the image', async t => {
+  const controller = new AbortController()
+  const input = apng(2, 2, [
+    { width: 2, height: 2, colour: [255, 0, 0, 255] },
+    { width: 2, height: 2, colour: [0, 255, 0, 255] },
+  ])
+  const writes = t.mock.fn()
+  const child = Object.assign(new EventEmitter(), {
+    stdin: Object.assign(new EventEmitter(), { destroy() {}, end: writes }),
+    stdout: new EventEmitter(),
+    kill: t.mock.fn((): boolean => child.emit('error', new Error('kill failed'))),
+  })
+  t.mock.method(childProcess, 'spawn', () => {
+    controller.abort()
+    return child
+  })
+  const result = sequenceFrames(input, { mime: 'image/png', signal: controller.signal })
+  const rejected = assert.rejects(result, /image sequence aborted/)
+  assert.equal(child.kill.mock.callCount(), 1)
+  assert.equal(writes.mock.callCount(), 0)
+  const state = await Promise.race([result.then(() => 'done', () => 'failed'), new Promise(resolve => setImmediate(() => resolve('waiting')))])
+  assert.equal(state, 'waiting')
+  child.emit('close', null)
+  await rejected
 })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HttpError } from '../../src/utils/http-error.js'
 import { derivePoints, parseSpaces } from '../../src/modules/ai/vector/points.js'
-import { searchSimilar } from '../../src/modules/ai/vector/search.js'
+import { searchSimilar } from '../../src/modules/ai/vector-search.js'
 import type { Hit, Source, Space, Store, VectorConfig } from '../../src/modules/ai/vector/types.js'
 
 // The Prisma client is replaced below before Prisma-backed modules load. Its
@@ -51,7 +51,7 @@ function fakeStore(hits: Hit[], options: { healthy?: boolean; fail?: boolean } =
     async healthy() { return options.healthy ?? true },
     async ensure() {},
     async replace() {},
-    async search(_space: Space, _ownerId: string, _vector: number[], limit: number, offset: number) {
+    async search({ limit, offset }) {
       searches.push({ limit, offset })
       if (options.fail) throw new Error('qdrant down: internal detail')
       return hits.slice(offset, offset + limit)
@@ -124,7 +124,7 @@ test('image search returns owner-only, revalidated matches sorted by score and e
     hitFor(imageSpace, near, 0, 0.8),
     hitFor(imageSpace, far, 0, -0.2),
   ])
-  const result = await searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 10 })
+  const result = await searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 10 } })
   assert.deepEqual(result, {
     matches: [
       { fileId: 'file-near', jobId: 'job-near', slot: 0, score: 0.8 },
@@ -152,7 +152,7 @@ test('face search is zero-based per slot and never crosses into the image space'
     hitFor(faceSpace, sameFace, 0, 0.96),
     { id: 'spoofed-image-point', payload: derivePoints(faceSpace, sameFace)[0].payload, score: 0.99 },
   ])
-  const result = await searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 1, limit: 5 })
+  const result = await searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 1, limit: 5 } })
   assert.deepEqual(result.matches, [
     { fileId: 'file-face', jobId: 'job-face', slot: 0, score: 0.96 },
     { fileId: reference.fileId, jobId: reference.id, slot: 0, score: 0.8 },
@@ -184,7 +184,7 @@ test('missing, foreign, ineligible or out-of-range references are a uniform 404'
     { jobId: 'job-ref', slot: 0, limit: 0 },
     { jobId: 'job-ref', slot: 0, limit: 101 },
   ]) {
-    await expectHttpError(searchSimilar(config(store), 'owner-1', input), 404, 'Similarity reference not found.')
+    await expectHttpError(searchSimilar(config(store), { userId: 'owner-1', input }), 404, 'Similarity reference not found.')
   }
   assert.equal(store.searches.length, 0, 'no Qdrant search runs for an ineligible reference')
 })
@@ -218,7 +218,7 @@ test('stale, foreign, consent-withdrawn and tampered hits are dropped while pagi
     goodHit,
   ]
   const store = fakeStore(hits)
-  const result = await searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 5 })
+  const result = await searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 5 } })
   assert.deepEqual(result.matches, [{ fileId: 'file-good', jobId: 'job-good', slot: 0, score: 0.5 }])
   assert.ok(store.searches.length >= 1)
 })
@@ -240,7 +240,7 @@ test('pagination walks past a full page of stale hits to reach valid matches', a
   jobs.set('job-good', { source: good, eligibility: alwaysEligible })
   const store = fakeStore([...staleHits, hitFor(imageSpace, good, 0, 0.1)])
 
-  const result = await searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 3 })
+  const result = await searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 3 } })
   assert.deepEqual(result.matches, [{ fileId: 'file-good', jobId: 'job-good', slot: 0, score: 0.1 }])
   assert.deepEqual(store.searches.map(s => s.offset), [0, 100])
 })
@@ -251,11 +251,11 @@ test('unhealthy or failing Qdrant surfaces a generic 503 without leaking details
   t.after(() => Reflect.set(prisma, '$queryRaw', original))
 
   await expectHttpError(
-    searchSimilar(config(fakeStore([], { healthy: false })), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 5 }),
+    searchSimilar(config(fakeStore([], { healthy: false })), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 5 } }),
     503, 'Similarity search is unavailable.',
   )
   await expectHttpError(
-    searchSimilar(config(fakeStore([], { fail: true })), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 5 }),
+    searchSimilar(config(fakeStore([], { fail: true })), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 5 } }),
     503, 'Similarity search is unavailable.',
   )
 })
@@ -274,7 +274,7 @@ test('results are capped at the requested limit', async (t) => {
     return hitFor(imageSpace, source, 0, 0.9 - index * 0.1)
   })
   const store = fakeStore([hitFor(imageSpace, reference, 0, 1), ...hits])
-  const result = await searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 2 })
+  const result = await searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 2 } })
   assert.deepEqual(result.matches.map(m => m.jobId), ['job-0', 'job-1'])
 })
 
@@ -284,6 +284,6 @@ test('revocation during the remote request invalidates the reference, even on an
   t.after(() => Reflect.set(prisma, '$queryRaw', original))
   const store = fakeStore([])
   store.search = async () => { jobs.clear(); return [] }
-  await expectHttpError(searchSimilar(config(store), 'owner-1', { jobId: 'job-ref', slot: 0, limit: 1 }),
+  await expectHttpError(searchSimilar(config(store), { userId: 'owner-1', input: { jobId: 'job-ref', slot: 0, limit: 1 } }),
     404, 'Similarity reference not found.')
 })

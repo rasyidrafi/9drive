@@ -6,36 +6,47 @@ export const mediaTaskLabels: Record<MediaTask, string> = {
   'video.thumbnail': 'Video thumbnails',
 }
 
-export const routingModes = ['prefer-external', 'prefer-built-in', 'external-only', 'built-in-only', 'any'] as const
+export const routingModes = [
+  'prefer-external',
+  'prefer-built-in',
+  'external-only',
+  'built-in-only',
+  'any',
+] as const
 export type RoutingMode = (typeof routingModes)[number]
 
-export const routingChoices: readonly { value: RoutingMode; label: string; description: string }[] = [
-  {
-    value: 'prefer-external',
-    label: 'Prefer external',
-    description: 'Try online external workers first. If none can take the job or one fails, the built-in worker takes over.',
-  },
-  {
-    value: 'prefer-built-in',
-    label: 'Prefer built-in',
-    description: 'Try the built-in worker first. If it is offline or busy, external workers can take the job.',
-  },
-  {
-    value: 'external-only',
-    label: 'External only',
-    description: 'External workers only. Jobs wait until a matching external worker is online; built-in workers are not used.',
-  },
-  {
-    value: 'built-in-only',
-    label: 'Built-in only',
-    description: 'Built-in worker only. Jobs wait until the built-in worker is online; external workers are not used.',
-  },
-  {
-    value: 'any',
-    label: 'Any available',
-    description: 'Any available matching worker can take the job first.',
-  },
-]
+export const routingChoices: readonly { value: RoutingMode; label: string; description: string }[] =
+  [
+    {
+      value: 'prefer-external',
+      label: 'Prefer external',
+      description:
+        'Try online external workers first. If none can take the job or one fails, the built-in worker takes over.',
+    },
+    {
+      value: 'prefer-built-in',
+      label: 'Prefer built-in',
+      description:
+        'Try the built-in worker first. If it is offline or busy, external workers can take the job.',
+    },
+    {
+      value: 'external-only',
+      label: 'External only',
+      description:
+        'External workers only. Jobs wait until a matching external worker is online; built-in workers are not used.',
+    },
+    {
+      value: 'built-in-only',
+      label: 'Built-in only',
+      description:
+        'Built-in worker only. Jobs wait until the built-in worker is online; external workers are not used.',
+    },
+    {
+      value: 'any',
+      label: 'Any available',
+      description: 'Any available matching worker can take the job first.',
+    },
+  ]
 
 export function routingDescription(mode: RoutingMode): string {
   return routingChoices.find((choice) => choice.value === mode)?.description ?? ''
@@ -101,7 +112,9 @@ export type MediaWorkerRegistration = {
   token: string
 }
 
-export type PolicyPatch = Partial<Pick<MediaPolicy, 'imageEnabled' | 'videoEnabled' | 'imageRouting' | 'videoRouting'>>
+export type PolicyPatch = Partial<
+  Pick<MediaPolicy, 'imageEnabled' | 'videoEnabled' | 'imageRouting' | 'videoRouting'>
+>
 export type RoutingDraft = Pick<MediaPolicy, 'imageRouting' | 'videoRouting'>
 export type AutomationDraft = Pick<MediaPolicy, 'imageEnabled' | 'videoEnabled'>
 
@@ -129,13 +142,21 @@ export function mediaWorkerActionLabel(action: MediaWorkerStatus): string {
   return 'Revoke'
 }
 
+const MAX_MEDIA_WORKER_NAME_LENGTH = 80
+const MAX_MEDIA_WORKER_CONCURRENCY = 8
+
 export function validateMediaWorkerDraft(draft: MediaWorkerDraft): MediaWorkerConfig | string {
   const name = draft.name.trim()
-  if (!name || name.length > 80) return 'Enter a worker name between 1 and 80 characters.'
+  if (!name || name.length > MAX_MEDIA_WORKER_NAME_LENGTH)
+    return 'Enter a worker name between 1 and 80 characters.'
   const tasks = mediaTasks.filter((task) => draft.tasks.includes(task))
   if (!tasks.length) return 'Choose at least one thumbnail task.'
   const maxConcurrency = Number(draft.maxConcurrency)
-  if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
+  if (
+    !Number.isInteger(maxConcurrency) ||
+    maxConcurrency < 1 ||
+    maxConcurrency > MAX_MEDIA_WORKER_CONCURRENCY
+  ) {
     return 'Enter a concurrency limit from 1 to 8.'
   }
   return { name, tasks, maxConcurrency }
@@ -163,40 +184,57 @@ export function isAutomationDirty(draft: AutomationDraft, saved: AutomationDraft
   return draft.imageEnabled !== saved.imageEnabled || draft.videoEnabled !== saved.videoEnabled
 }
 
-const jobStatusLabels: Record<string, string> = {
-  queued: 'Queued',
-  leased: 'In progress',
-  completed: 'Completed',
-  succeeded: 'Completed',
-  failed: 'Failed',
-  superseded: 'Superseded',
-}
+const jobStatusLabels = new Map(
+  Object.entries({
+    queued: 'Queued',
+    leased: 'In progress',
+    completed: 'Completed',
+    succeeded: 'Completed',
+    failed: 'Failed',
+    superseded: 'Superseded',
+  }),
+)
 
 export function jobStatusLabel(status: string): string {
-  return jobStatusLabels[status] ?? status
+  return jobStatusLabels.get(status) ?? status
 }
 
 const statusOrder = ['queued', 'leased', 'completed', 'failed']
 
-export function jobCountEntries(counts: Record<string, number>): { status: string; label: string; count: number }[] {
+function statusRank(status: string): number {
+  const rank = statusOrder.indexOf(status)
+  return rank === -1 ? statusOrder.length : rank
+}
+
+export function jobCountEntries(
+  counts: Record<string, number>,
+): { status: string; label: string; count: number }[] {
   return Object.entries(counts)
     .map(([status, count], index) => ({ status, count, index }))
-    .sort((a, b) => {
-      const aRank = statusOrder.indexOf(a.status)
-      const bRank = statusOrder.indexOf(b.status)
-      return (aRank === -1 ? statusOrder.length : aRank) - (bRank === -1 ? statusOrder.length : bRank) || a.index - b.index
-    })
+    .sort(
+      (first, second) =>
+        statusRank(first.status) - statusRank(second.status) || first.index - second.index,
+    )
     .map(({ status, count }) => ({ status, label: jobStatusLabel(status), count }))
 }
 
-export function failedMediaJobCount(overview: Pick<MediaOverview, 'counts' | 'jobs'>): number {
-  return overview.counts.failed ?? overview.jobs.filter((job) => job.status === 'failed').length
+export function failedMediaJobCount({
+  counts,
+  jobs,
+}: {
+  counts: Partial<MediaOverview['counts']>
+  jobs: MediaOverview['jobs']
+}): number {
+  return counts.failed ?? jobs.filter((job) => job.status === 'failed').length
 }
 
-const mediaDateFormatter = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+const mediaDateFormatter = new Intl.DateTimeFormat('en', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
 
 export function formatMediaDate(value: string | null | undefined): string {
-  if (!value) return '—'
+  if (typeof value !== 'string' || value === '') return '—'
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? mediaDateFormatter.format(date) : '—'
 }

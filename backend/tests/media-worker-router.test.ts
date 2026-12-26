@@ -108,28 +108,28 @@ function makeDeps(overrides: Partial<WorkerRouterDeps> = {}) {
       if (token === TOKEN) return worker
       throw new HttpError(401, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.')
     },
-    heartbeat: async (identity, capacity, formats) => {
+    heartbeat: async ({ worker: identity, capacity, formats }) => {
       calls.heartbeat.push([identity, capacity, formats])
     },
     claim: async (identity) => {
       calls.claim.push([identity])
       return null
     },
-    renew: async (identity, id, lease) => {
+    renew: async ({ worker: identity, id, lease }) => {
       calls.renew.push([identity, id, lease])
       return new Date('2026-01-02T03:04:05.000Z')
     },
-    fail: async (identity, id, lease, code) => {
+    fail: async ({ worker: identity, id, lease, code }) => {
       calls.fail.push([identity, id, lease, code])
     },
-    serveInput: async (req, res, identity, id, lease) => {
+    serveInput: async ({ req, res }, { worker: identity, id, lease }) => {
       calls.serveInput.push([identity, id, lease, req.headers.range])
       res.status(206)
       res.set('Content-Type', 'video/mp4')
       res.set('Content-Range', 'bytes 0-3/4')
       res.send(Buffer.from('abcd'))
     },
-    publish: async (identity, id, lease, data) => {
+    publish: async ({ worker: identity, id, lease, data }) => {
       calls.publish.push([identity, id, lease, data])
     },
     ...overrides,

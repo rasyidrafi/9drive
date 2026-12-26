@@ -21,6 +21,9 @@ import {
 const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
 const dialogSource = read('../src/components/drive/CompressionDialog.tsx')
 const pageSource = read('../src/pages/AllFilesPage.tsx')
+const menuSource = read('../src/modules/files/browser-menus.tsx')
+const collectionSource = read('../src/modules/files/browser-collection.tsx')
+const compressionSource = read('../src/modules/files/browser-compression.tsx')
 const ruleSource = read('../src/components/drive/compression.ts')
 
 let vite
@@ -85,15 +88,15 @@ test('queueing posts the deduped target with the exact expectedMode from the sho
     calls.push([path, options])
     return { queued: 2, skipped: 1 }
   }
-  const folderResult = await queueCompressionJobs(fetchJson, { kind: 'folder', name: 'Trip', folderIds: ['trip', 'trip'] }, 'replace')
+  const folderResult = await queueCompressionJobs(fetchJson, { target: { kind: 'folder', name: 'Trip', folderIds: ['trip', 'trip'] }, mode: 'replace' })
   assert.deepEqual(folderResult, { queued: 2, skipped: 1 })
   assert.equal(calls[0][0], '/compression/jobs')
   assert.equal(calls[0][1].method, 'POST')
   assert.deepEqual(JSON.parse(calls[0][1].body), { fileIds: [], folderIds: ['trip'], expectedMode: 'replace' })
 
-  await queueCompressionJobs(fetchJson, { kind: 'files', fileIds: ['a', 'b', 'a'] }, 'review')
+  await queueCompressionJobs(fetchJson, { target: { kind: 'files', fileIds: ['a', 'b', 'a'] }, mode: 'review' })
   assert.deepEqual(JSON.parse(calls[1][1].body), { fileIds: ['a', 'b'], folderIds: [], expectedMode: 'review' })
-  await assert.rejects(() => queueCompressionJobs(async () => ({ queued: 1 }), { kind: 'file', name: 'a.jpg', fileIds: ['a'] }, 'review'), /did not confirm/)
+  await assert.rejects(() => queueCompressionJobs(async () => ({ queued: 1 }), { target: { kind: 'file', name: 'a.jpg', fileIds: ['a'] }, mode: 'review' }), /did not confirm/)
 })
 
 test('policy snapshots validate the documented response and never invent a mode', () => {
@@ -198,8 +201,8 @@ test('confirmation renders the review snapshot, loading and error states', async
 
 test('compression dialog reads the current policy and submits it as expectedMode', async () => {
   assert.match(dialogSource, /loadCompressionPolicy\(\(path, options\) => apiFetch<unknown>\(path, options\), controller\.signal\)/)
-  assert.match(dialogSource, /queueCompressionJobs\(\(path, options\) => apiFetch<unknown>\(path, options\), target, policy\.mode\)/)
-  assert.match(dialogSource, /setAttempt\(\(value\) => value \+ 1\)/)
+  assert.match(dialogSource, /queueCompressionJobs\(apiFetch<unknown>, \{ target, mode: policy\.mode \}\)/)
+  assert.match(dialogSource, /setRequest\(\(current\) => \(current === request \? \{ target \} : current\)\)/)
   assert.doesNotMatch(dialogSource, /\bfetch\(/)
   assert.doesNotMatch(dialogSource + ruleSource, /\/modules\/ai|file-image-tasks|localStorage|sessionStorage/)
   assert.doesNotMatch(ruleSource, /^import /m)
@@ -235,14 +238,28 @@ test('file, folder and bulk Files entry points open compression without touching
   assert.match(renderToStaticMarkup(createElement(FolderContextMenu, { ...folderProps, onCompress: noop })), />Compress folder</)
   assert.doesNotMatch(renderToStaticMarkup(createElement(FolderContextMenu, folderProps)), />Compress folder</)
 
-  assert.match(pageSource, /isCompressibleMime\(contextMenu\.file\.mimeType\) \? compressFile : undefined/)
-  assert.match(pageSource, /onCompress=\{compressFolder\}/)
-  assert.match(pageSource, /onClick=\{compressSelectedFiles\}><Minimize2 size=\{16\} \/>Compress/)
-  assert.match(pageSource, />Compress<\/Button>/)
-  assert.match(pageSource, /setCompressionTarget\(\{ kind: 'file', name: file\.name, fileIds: \[file\.id\] \}\)/)
-  assert.match(pageSource, /setCompressionTarget\(\{ kind: 'files', fileIds: \[\.\.\.selectedFileIds\] \}\)/)
-  assert.match(pageSource, /setCompressionTarget\(\{ kind: 'folder', name: folder\.name, folderIds: \[folder\.id\] \}\)/)
-  assert.match(pageSource, /<CompressionDialog/)
-  assert.match(pageSource, /formatCompressionQueueResult\(result\)/)
-  assert.doesNotMatch(pageSource, /\/modules\/ai|settings-media|file-image-tasks/)
+  const { BrowserFileMenu } = await vite.ssrLoadModule('/src/modules/files/browser-menus.tsx')
+  const renderFileMenu = (mimeType) => renderToStaticMarkup(createElement(BrowserFileMenu, {
+    menus: { contextMenu: { file: { ...file, mimeType }, left: 0, top: 0 }, closeFileMenu: noop },
+    starsState: { stars: new Set(), loading: false, saving: false },
+    actions: {}, operations: {}, compression: { compressFile: noop }, notify: noop, openPreview: noop,
+  }))
+  assert.match(renderFileMenu('image/jpeg'), />Compress</)
+  assert.doesNotMatch(renderFileMenu('text/plain'), />Compress</)
+  const commands = menuSource.replace(/\s+/g, ' ')
+  assert.match(commands, /isCompressibleMime\(file\.mimeType\) \? \(\) => compression\.compressFile\(\{ file, closeMenu: closeFileMenu \}\) : undefined/)
+  assert.match(commands, /onCompress=\{\(\) => compression\.compressFolder\(\{ folder, closeMenu: closeFolderMenu \}\)\}/)
+  assert.match(collectionSource, /onClick=\{\(\) => compression\.compressSelectedFiles\(\{ loading, selectedFileIds \}\)\}><Minimize2 size=\{16\} \/>Compress/)
+  assert.match(collectionSource, />Compress<\/Button>/)
+  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'file', name: file\.name, fileIds: \[file\.id\] \}\)/)
+  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'files', fileIds: \[\.\.\.selectedFileIds\] \}\)/)
+  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'folder', name: folder\.name, folderIds: \[folder\.id\] \}\)/)
+  assert.match(compressionSource, /<CompressionDialog/)
+  assert.match(compressionSource, /formatCompressionQueueResult\(result\)/)
+  for (const section of ['BrowserFileMenu', 'BrowserFolderMenu', 'BrowserSelectionBar', 'BrowserCompressionDialog']) {
+    assert.match(pageSource, new RegExp(`<${section}[^>]+compression=\\{compression\\}`))
+  }
+  for (const source of [pageSource, menuSource, collectionSource, compressionSource]) {
+    assert.doesNotMatch(source, /\/modules\/ai|settings-media|file-image-tasks/)
+  }
 })

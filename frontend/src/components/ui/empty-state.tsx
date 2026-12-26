@@ -4,6 +4,7 @@ import './empty-state.css'
 
 const icons = { gallery: Image, search: Search, starred: Star, trash: Trash2, shared: Share2, people: Users, indexing: ScanFace, workers: Server, jobs: ListChecks, labels: Tags }
 type Illustration = 'folder' | keyof typeof icons
+const illustrationIcons = new Map(Object.entries(icons))
 
 type EmptyStateProps = {
   illustration: Illustration
@@ -15,7 +16,7 @@ type EmptyStateProps = {
 function Artwork({ kind }: { kind: Illustration }) {
   const id = useId()
   const fill = `url(#${id})`
-  const Icon = kind === 'folder' ? null : icons[kind]
+  const Icon = illustrationIcons.get(kind)
   return (
     <svg aria-hidden="true" width="170" height="120" viewBox="0 0 190 132" fill="none" strokeLinejoin="round" strokeLinecap="round">
       <defs>
@@ -54,14 +55,15 @@ function Artwork({ kind }: { kind: Illustration }) {
 }
 
 export function CompactEmptyState({ illustration, title, description }: Omit<EmptyStateProps, 'action' | 'description'> & { description?: string }) {
-  const Icon = illustration === 'folder' ? null : icons[illustration]
-  if (!description && Icon) return <div role="status" className="flex items-center gap-2 text-[13px] text-dim">
+  const Icon = illustrationIcons.get(illustration)
+  const hasDescription = (description ?? '') !== ''
+  if (!hasDescription && Icon) return <div role="status" className="flex items-center gap-2 text-[13px] text-dim">
     <Icon size={15} aria-hidden="true" />{title}
   </div>
   return <div role="status" className="flex flex-col items-center px-3 py-5 text-center text-balance [&>svg]:mb-2 [&>svg]:h-14 [&>svg]:w-20">
     <Artwork kind={illustration} />
     <strong className="font-semibold">{title}</strong>
-    {description && <p className="mt-1 max-w-sm text-[13px] text-dim">{description}</p>}
+    {hasDescription && <p className="mt-1 max-w-sm text-[13px] text-dim">{description}</p>}
   </div>
 }
 
@@ -73,7 +75,7 @@ export function EmptyState({ illustration, title, description, action }: EmptySt
         <h2>{title}</h2>
         <p>{description}</p>
       </div>
-      {action && <div className="folio-empty-action">{action}</div>}
+      {Boolean(action) ? <div className="folio-empty-action">{action}</div> : action}
     </div>
   )
 }

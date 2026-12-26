@@ -119,7 +119,7 @@ test('heartbeat, claim, renew, skip and fail use bearer auth, lease header and e
   assert.deepEqual(await client.claim(signal), job())
   assert.equal(await client.claim(signal), null)
   await client.renew(job(), signal)
-  await client.skip(job(), 'unsupported', signal)
+  await client.skip({ job: job(), reason: 'unsupported', signal })
   await client.fail(job(), signal)
   assert.deepEqual(fixture.errors, [])
   assert.deepEqual(seen.map(item => [item.method, item.path, item.auth, item.lease]), [
@@ -187,17 +187,17 @@ test('downloadInput streams exact declared bytes and removes partial files on ev
   const client = new CompressionWorkerClient(fixture.url, credential)
   const signal = new AbortController().signal
   const target = join(directory, 'input')
-  await client.downloadInput(job({ sizeBytes: String(data.length) }), target, signal)
+  await client.downloadInput({ job: job({ sizeBytes: String(data.length) }), destination: target, signal })
   assert.deepEqual(await readFile(target), data)
 
   for (const next of ['short', 'long', 'revoked', 'encoded', 'wrong-length'] as const) {
     mode = next
     const partial = join(directory, `partial-${next}`)
     const expected = next === 'revoked' ? 'LEASE_LOST' : next === 'long' || next === 'encoded' || next === 'wrong-length' ? 'INPUT_UNAVAILABLE' : 'INPUT_UNAVAILABLE'
-    await assert.rejects(client.downloadInput(job({ sizeBytes: String(data.length + 1) }), partial, signal), { code: expected }, next)
+    await assert.rejects(client.downloadInput({ job: job({ sizeBytes: String(data.length + 1) }), destination: partial, signal }), { code: expected }, next)
     await assert.rejects(stat(partial), { code: 'ENOENT' })
   }
-  await assert.rejects(client.downloadInput(job(), target, signal), { code: 'INPUT_UNAVAILABLE' })
+  await assert.rejects(client.downloadInput({ job: job(), destination: target, signal }), { code: 'INPUT_UNAVAILABLE' })
   assert.deepEqual(await readFile(target), data)
   assert.deepEqual(fixture.errors, [])
 })
@@ -234,19 +234,19 @@ test('output declaration and offset responses are validated before any transfer'
   const valid = declaration(output)
   const signal = new AbortController().signal
   // Client rejects the 5% rule and malformed declarations without a request.
-  await assert.rejects(client.openOutput(job({ sizeBytes: '10' }), declaration(Buffer.alloc(10)), signal), { code: 'INVALID_OUTPUT' })
-  await assert.rejects(client.openOutput(job(), { ...valid, mimeType: 'video/mp4' as 'image/webp' }, signal), { code: 'INVALID_OUTPUT' })
-  await assert.rejects(client.openOutput(job(), { ...valid, sha256: 'A'.repeat(64) }, signal), { code: 'INVALID_OUTPUT' })
-  await assert.rejects(client.openOutput(job(), { ...valid, sha256: 'abc' }, signal), { code: 'INVALID_OUTPUT' })
-  await assert.rejects(client.openOutput(job(), { ...valid, sizeBytes: '0' }, signal), { code: 'INVALID_OUTPUT' })
+  await assert.rejects(client.openOutput({ job: job({ sizeBytes: '10' }), declaration: declaration(Buffer.alloc(10)), signal }), { code: 'INVALID_OUTPUT' })
+  await assert.rejects(client.openOutput({ job: job(), declaration: { ...valid, mimeType: 'video/mp4' as 'image/webp' }, signal }), { code: 'INVALID_OUTPUT' })
+  await assert.rejects(client.openOutput({ job: job(), declaration: { ...valid, sha256: 'A'.repeat(64) }, signal }), { code: 'INVALID_OUTPUT' })
+  await assert.rejects(client.openOutput({ job: job(), declaration: { ...valid, sha256: 'abc' }, signal }), { code: 'INVALID_OUTPUT' })
+  await assert.rejects(client.openOutput({ job: job(), declaration: { ...valid, sizeBytes: '0' }, signal }), { code: 'INVALID_OUTPUT' })
   assert.equal(opens, 0)
 
-  const session = await client.openOutput(job(), valid, signal)
+  const session = await client.openOutput({ job: job(), declaration: valid, signal })
   assert.deepEqual(session, { offset: 0, chunkSize: output.length })
-  const next = await client.putOutput(job(), output, 0, output.length, 'image/webp', signal)
+  const next = await client.putOutput({ job: job(), chunk: output, start: 0, total: output.length, mimeType: 'image/webp', signal })
   assert.equal(next, output.length)
   // A full upload uses the declared session offset and chunkSize.
-  await client.uploadOutput(job(), source, valid, signal)
+  await client.uploadOutput({ job: job(), filePath: source, declaration: valid, signal })
   assert.equal(opens, 2)
   assert.ok(puts.length >= 1)
   assert.equal(puts[0]?.type, 'image/webp')
@@ -317,7 +317,7 @@ test('uploadOutput resumes from partial offsets, reconciles lost responses and b
   const signal = new AbortController().signal
 
   mode = 'partial'
-  await client.uploadOutput(claimed, source, decl, signal)
+  await client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal })
   assert.deepEqual(received, data)
   assert.equal(offset, data.length)
   // The server advances by 3 bytes per accepted partial request, so the
@@ -331,7 +331,7 @@ test('uploadOutput resumes from partial offsets, reconciles lost responses and b
   offset = 0; puts = 0; bytesSent = 0; opens = 0
   received.fill(0)
   mode = 'lost-response'
-  await client.uploadOutput(claimed, source, decl, signal)
+  await client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal })
   assert.deepEqual(received, data)
   assert.equal(offset, data.length)
   assert.equal(bytesSent, 20)
@@ -341,13 +341,13 @@ test('uploadOutput resumes from partial offsets, reconciles lost responses and b
   offset = 0; puts = 0; bytesSent = 0
   received.fill(0)
   mode = 'stalled'
-  await assert.rejects(client.uploadOutput(claimed, source, decl, signal), { code: 'OUTPUT_FAILED' })
+  await assert.rejects(client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal }), { code: 'OUTPUT_FAILED' })
   assert.equal(puts, 3)
 
   // A revoked lease stops immediately.
   puts = 0
   mode = 'revoked'
-  await assert.rejects(client.uploadOutput(claimed, source, decl, signal), { code: 'LEASE_LOST' })
+  await assert.rejects(client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal }), { code: 'LEASE_LOST' })
   assert.equal(puts, 1)
   assert.deepEqual(fixture.errors, [])
 })

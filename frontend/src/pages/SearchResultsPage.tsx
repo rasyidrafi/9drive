@@ -1,4 +1,4 @@
-import { Navigate, useSearchParams } from 'react-router-dom'
+import { Navigate, useSearchParams } from 'react-router'
 import { driveLocation, hasFileFilters } from '@/lib/drive-listing'
 import { FileBrowser } from './AllFilesPage'
 

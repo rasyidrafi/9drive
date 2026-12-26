@@ -124,7 +124,7 @@ async function age(filePath: string) {
 
 test('publishes privately and atomically, with bounded integrity-checked reads', async t => {
   const { root, dir, job, worker, lease, image } = await setup(t)
-  await publish(worker, job.id, lease, image)
+  await publish({ worker, id: job.id, lease, data: image })
   assert.equal(job.status, 'completed')
   assert.equal(job.outputBytes, image.length)
   assert.equal(job.leaseHash, null)
@@ -158,7 +158,7 @@ test('a configured directory under a symlink is synchronized and remains readabl
   await fs.mkdir(physical)
   await fs.symlink(physical, link)
   process.env.MEDIA_OUTPUT_DIR = path.join(link, 'outputs')
-  await publish(worker, job.id, lease, image)
+  await publish({ worker, id: job.id, lease, data: image })
   assert.deepEqual(await fs.readFile(path.join(physical, 'outputs', job.outputKey)), image)
   assert.deepEqual(await readOutput(job.outputKey), image)
 })
@@ -178,9 +178,9 @@ test('rejects forged, truncated, animated, oversized and oversized-dimension Web
   const animated = Buffer.concat([image, Buffer.from('ANIM\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00', 'binary')])
   animated.writeUInt32LE(animated.length - 8, 4)
   for (const payload of [Buffer.from('RIFFxxxxWEBPnot-an-image'), trailing, short, brokenPixels, animated, tooWide]) {
-    await assert.rejects(publish(worker, job.id, lease, payload), { status: 400, code: 'MEDIA_INVALID_RESULT' })
+    await assert.rejects(publish({ worker, id: job.id, lease, data: payload }), { status: 400, code: 'MEDIA_INVALID_RESULT' })
   }
-  await assert.rejects(publish(worker, job.id, lease, Buffer.alloc(2 * 1024 * 1024 + 1)), { status: 413 })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: Buffer.alloc(2 * 1024 * 1024 + 1) }), { status: 413 })
   assert.equal(job.status, 'leased')
   assert.deepEqual(await fs.readdir(dir).catch(() => []), [])
 })
@@ -198,7 +198,7 @@ test('source, lease and worker authorization are checked again after decoding', 
         if (change === 'revocation') db.workerStatus = 'revoked'
         if (change === 'grant') db.workerGrants = []
       }
-      await assert.rejects(publish(worker, job.id, lease, image))
+      await assert.rejects(publish({ worker, id: job.id, lease, data: image }))
       assert.notEqual(job.status, 'completed')
       assert.deepEqual(await fs.readdir(dir).catch(() => []), [])
     })
@@ -212,7 +212,7 @@ test('expiry during the disk flush cannot complete; its orphan is reconciled', a
     await link(...args)
     db.now += 60_001
   })
-  await assert.rejects(publish(worker, job.id, lease, image), { status: 409 })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 409 })
   assert.equal(job.status, 'leased')
   const files = await fs.readdir(dir)
   assert.equal(files.length, 1)
@@ -229,7 +229,7 @@ test('a directory fsync failure never commits a non-durable reference', async t 
     if (String(file) === dir) handle.sync = async () => { throw new Error('fixture fsync failure') }
     return handle
   })
-  await assert.rejects(publish(worker, job.id, lease, image), /fixture fsync failure/)
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), /fixture fsync failure/)
   assert.equal(job.status, 'leased')
   assert.equal(job.outputKey, null)
   const files = await fs.readdir(dir)
@@ -243,13 +243,13 @@ test('concurrent completions settle once; an old result cannot overwrite the win
   const { dir, job, worker, lease, image } = await setup(t)
   const other = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } }).webp().toBuffer()
   const results = await Promise.allSettled([
-    publish(worker, job.id, lease, image), publish(worker, job.id, lease, other),
+    publish({ worker, id: job.id, lease, data: image }), publish({ worker, id: job.id, lease, data: other }),
   ])
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
   assert.equal(results.filter(result => result.status === 'rejected').length, 1)
   const firstKey = job.outputKey
   const firstData = await readOutput(firstKey)
-  await assert.rejects(publish(worker, job.id, lease, other), { status: 409 })
+  await assert.rejects(publish({ worker, id: job.id, lease, data: other }), { status: 409 })
   assert.equal(job.outputKey, firstKey)
   assert.deepEqual(await readOutput(firstKey), firstData)
   assert.deepEqual(await fs.readdir(dir), [firstKey])
@@ -258,7 +258,7 @@ test('concurrent completions settle once; an old result cannot overwrite the win
 test('lost commit acknowledgement never deletes a referenced durable output', async t => {
   const { dir, db, job, worker, lease, image } = await setup(t)
   db.loseAcknowledgement = 2
-  await assert.rejects(publish(worker, job.id, lease, image), /connection lost after commit/)
+  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), /connection lost after commit/)
   assert.equal(job.status, 'completed')
   await age(path.join(dir, job.outputKey))
   await cleanupOutputs()
@@ -276,7 +276,7 @@ test('cleanup waits for an in-flight publisher, even when its file looks stale',
     reached.resolve()
     await release.promise
   })
-  const publishing = publish(worker, job.id, lease, image)
+  const publishing = publish({ worker, id: job.id, lease, data: image })
   await Promise.race([reached.promise, publishing.then(() => { throw new Error('publisher did not reach the link gate') })])
   const cleaning = cleanupOutputs()
   await new Promise(resolve => setImmediate(resolve))
@@ -289,7 +289,7 @@ test('cleanup waits for an in-flight publisher, even when its file looks stale',
 
 test('cleanup retains current trash for restore, but clears old source versions and deleted-job orphans', async t => {
   const { dir, db, job, file, worker, lease, image } = await setup(t)
-  await publish(worker, job.id, lease, image)
+  await publish({ worker, id: job.id, lease, data: image })
   const key = job.outputKey
   await age(path.join(dir, key))
   file.status = 'deleted'

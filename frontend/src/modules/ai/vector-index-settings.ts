@@ -9,31 +9,40 @@ type VectorStatus = {
   lastSyncAt: string | null
 }
 
+const HTTP_NOT_FOUND = 404
+
 function isAbsent(error: unknown) {
-  return typeof error === 'object' && error !== null && 'status' in error && error.status === 404
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === HTTP_NOT_FOUND
 }
 
-function validPolicy(value: VectorPolicy | null | undefined): value is VectorPolicy {
-  return typeof value?.image === 'boolean' && typeof value?.face === 'boolean'
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
 }
 
-function samePolicy(a: VectorPolicy, b: VectorPolicy) {
-  return a.image === b.image && a.face === b.face
+function validPolicy(value: unknown): value is VectorPolicy {
+  return isRecord(value) && typeof value.image === 'boolean' && typeof value.face === 'boolean'
+}
+
+function validStatus(value: unknown): value is VectorStatus {
+  if (!isRecord(value) || typeof value.healthy !== 'boolean' || !validPolicy(value.policy)) return false
+  const { indexed, pending, failed, points, lastSyncAt } = value
+  return [indexed, pending, failed, points].every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) &&
+    (lastSyncAt === null || (typeof lastSyncAt === 'string' && Number.isFinite(Date.parse(lastSyncAt))))
+}
+
+function samePolicy(left: VectorPolicy, right: VectorPolicy) {
+  return left.image === right.image && left.face === right.face
 }
 
 export function createVectorIndexApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
   return {
     async status(signal: AbortSignal) {
-      const data = await fetchJson<VectorStatus>('/system/ai/vector/status', { signal, cache: 'no-store' })
-      if (!data || typeof data.healthy !== 'boolean' || !validPolicy(data.policy) ||
-        ![data.indexed, data.pending, data.failed, data.points].every((count) => Number.isSafeInteger(count) && count >= 0) ||
-        (data.lastSyncAt !== null && (typeof data.lastSyncAt !== 'string' || !Number.isFinite(Date.parse(data.lastSyncAt))))) {
-        throw new Error('Invalid vector index status')
-      }
+      const data = await fetchJson<unknown>('/system/ai/vector/status', { signal, cache: 'no-store' })
+      if (!validStatus(data)) throw new Error('Invalid vector index status')
       return data
     },
     async save({ image, face }: VectorPolicy, signal: AbortSignal) {
-      const policy = await fetchJson<VectorPolicy>('/system/ai/vector/policy', { method: 'PUT', signal, body: JSON.stringify({ image, face }) })
+      const policy = await fetchJson<unknown>('/system/ai/vector/policy', { method: 'PUT', signal, body: JSON.stringify({ image, face }) })
       if (!validPolicy(policy) || !samePolicy(policy, { image, face })) throw new Error('Unconfirmed vector index policy')
       return policy
     },
@@ -53,7 +62,44 @@ export function vectorPolicyChanged({ status, draft }: Snapshot) {
   return Boolean(status && draft && !samePolicy(status.policy, draft))
 }
 
-export function createVectorIndexSettings(api: ReturnType<typeof createVectorIndexApi>) {
+type VectorApi = ReturnType<typeof createVectorIndexApi>
+type UpdateSnapshot = (change: Partial<Snapshot>) => void
+
+function vectorStatusReader(api: VectorApi, update: UpdateSnapshot) {
+  return async (signal: AbortSignal) => {
+    update({ phase: 'loading', draft: null })
+    try {
+      const status = await api.status(signal)
+      if (!signal.aborted) update({ phase: 'ready', status, draft: status.policy })
+    } catch (error) {
+      if (signal.aborted) return
+      update(isAbsent(error) ? { ...initial, phase: 'disabled' } : { phase: 'failed' })
+    }
+  }
+}
+
+function isWithdrawal(snapshot: Snapshot, policy: VectorPolicy) {
+  const was = snapshot.status?.policy
+  return snapshot.phase === 'failed' || (was?.image === true && !policy.image) || (was?.face === true && !policy.face)
+}
+
+function vectorPolicyWriter(api: VectorApi, update: UpdateSnapshot) {
+  return async ({ policy, snapshot, signal }: { policy: VectorPolicy; snapshot: Snapshot; signal: AbortSignal }) => {
+    const withdrew = isWithdrawal(snapshot, policy)
+    update({ phase: 'saving', draft: null, notice: null })
+    try {
+      const saved = await api.save(policy, signal)
+      if (signal.aborted) return false
+      update({ status: snapshot.status && { ...snapshot.status, policy: saved }, notice: withdrew ? 'withdrawn' : 'saved' })
+      return true
+    } catch (error) {
+      if (!signal.aborted) update(isAbsent(error) ? { ...initial, phase: 'disabled' } : { phase: 'failed', notice: 'unconfirmed' })
+      return false
+    }
+  }
+}
+
+export function createVectorIndexSettings(api: VectorApi) {
   let snapshot = initial
   let request: AbortController | null = null
   const listeners = new Set<() => void>()
@@ -63,19 +109,8 @@ export function createVectorIndexSettings(api: ReturnType<typeof createVectorInd
     listeners.forEach((listener) => listener())
   }
 
-  function disable() { update({ ...initial, phase: 'disabled' }) }
-
-  async function read(signal: AbortSignal) {
-    update({ phase: 'loading', draft: null })
-    try {
-      const status = await api.status(signal)
-      if (!signal.aborted) update({ phase: 'ready', status, draft: status.policy })
-    } catch (error) {
-      if (signal.aborted) return
-      if (isAbsent(error)) disable()
-      else update({ phase: 'failed' })
-    }
-  }
+  const read = vectorStatusReader(api, update)
+  const write = vectorPolicyWriter(api, update)
 
   async function run(action: (signal: AbortSignal) => Promise<void>) {
     if (request || snapshot.phase === 'disabled') return
@@ -86,27 +121,14 @@ export function createVectorIndexSettings(api: ReturnType<typeof createVectorInd
   }
 
   function savePolicy(policy: VectorPolicy) {
-    const was = snapshot.status?.policy
-    const withdrew = Boolean((was?.image && !policy.image) || (was?.face && !policy.face)) || snapshot.phase === 'failed'
     return run(async (signal) => {
-      update({ phase: 'saving', draft: null, notice: null })
-      try {
-        const saved = await api.save(policy, signal)
-        if (signal.aborted) return
-        update({ status: snapshot.status && { ...snapshot.status, policy: saved }, notice: withdrew ? 'withdrawn' : 'saved' })
-      } catch (error) {
-        if (signal.aborted) return
-        if (isAbsent(error)) disable()
-        else update({ phase: 'failed', notice: 'unconfirmed' })
-        return
-      }
-      await read(signal)
+      if (await write({ policy, snapshot, signal }) && !signal.aborted) await read(signal)
     })
   }
 
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
+    subscribe(this: void, listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     refresh: () => run((signal) => { update({ notice: null }); return read(signal) }),
     setConsent(kind: keyof VectorPolicy, allowed: boolean) {
       if (snapshot.phase === 'ready' && snapshot.draft) update({ draft: { ...snapshot.draft, [kind]: allowed }, notice: null })
@@ -114,7 +136,6 @@ export function createVectorIndexSettings(api: ReturnType<typeof createVectorInd
     save() {
       if (snapshot.phase === 'ready' && snapshot.draft && vectorPolicyChanged(snapshot)) return savePolicy(snapshot.draft)
     },
-    // PUT replaces the whole policy. With stale or unknown settings, only an explicit all-off write cannot restore consent.
     withdrawBoth() {
       if (snapshot.phase === 'failed') return savePolicy({ image: false, face: false })
     },

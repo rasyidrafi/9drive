@@ -10,6 +10,7 @@
     "prebuild:ai": "npm run clean",
     "build:ai": "tsc -p tsconfig.ai.json && node -e \"require('node:fs').cpSync('src/modules/ai/node_modules', 'dist/modules/ai/node_modules', {recursive:true})\"",
     "test": "node --import tsx --test tests/*.test.ts",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test:ai": "node --import tsx --test tests/ai/*.test.ts",
     "start": "node dist/server.js",
     "start:deploy": "npm run db:migrate:deploy && node dist/server.js",
@@ -21,7 +22,12 @@
     "seed:google-config:docker": "tsx src/scripts/seed-google-config-if-present.ts",
     "drive:revoke-public": "tsx src/scripts/revoke-public-drive-permissions.ts",
     "test:s3": "tsx src/scripts/test-s3-connection.ts",
-    "test:api-upload": "tsx src/scripts/test-api-upload.ts"
+    "test:api-upload": "tsx src/scripts/test-api-upload.ts",
+    "lint": "npm run lint:biome && npm run lint:eslint",
+    "lint:biome": "biome lint src",
+    "lint:eslint": "eslint src",
+    "lint:fix": "node ../scripts/lint-fix.mjs",
+    "format:check": "biome format src"
   },
   "keywords": [],
   "author": "",
@@ -47,13 +53,23 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@types/archiver": "^8.0.0",
     "@types/busboy": "^1.5.4",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^25.9.1",
+    "eslint": "^10.17.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
+    "eslint-plugin-better-max-params": "^1.0.0",
+    "eslint-plugin-import-x": "^4.20.4",
+    "eslint-plugin-no-comments": "^1.2.1",
+    "eslint-plugin-security": "^4.2.1",
+    "eslint-plugin-sonarjs": "^4.2.3",
     "tsx": "^4.22.4",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0"
   }
 }

@@ -119,9 +119,13 @@ test('an unconfirmed withdrawal is not shown as saved and cannot be retried as a
 })
 
 test('malformed status is treated as a failed load, never as unchecked consent', async () => {
-  const settings = createVectorIndexSettings(createVectorIndexApi(async () => ({ ...status(), policy: {} })))
-  await settings.refresh()
-  assert.deepEqual(settings.getSnapshot(), { phase: 'failed', status: null, draft: null, notice: null })
+  const invalidStatuses = [null, 1, { ...status(), policy: {} }, { ...status(), policy: null },
+    { ...status(), indexed: '3' }, { ...status(), pending: -1 }, { ...status(), lastSyncAt: 'not a date' }]
+  for (const payload of invalidStatuses) {
+    const settings = createVectorIndexSettings(createVectorIndexApi(async () => payload))
+    await settings.refresh()
+    assert.deepEqual(settings.getSnapshot(), { phase: 'failed', status: null, draft: null, notice: null })
+  }
 })
 
 test('cancelled requests cannot replace newer status', async () => {

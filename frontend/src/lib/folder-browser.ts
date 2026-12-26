@@ -5,8 +5,10 @@ export const driveRoot: Destination = { id: '', name: 'My drive', color: '' }
 
 export function folderIndex(folders: readonly FolderItem[]) {
   const byId = new Map<string, Destination>()
-  for (const folder of folders) if (folder.id) byId.set(folder.id, { ...folder, id: folder.id })
-  const sorted = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  for (const folder of folders) {
+    if (folder.id != null && folder.id !== '') byId.set(folder.id, { ...folder, id: folder.id })
+  }
+  const sorted = [...byId.values()].sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }))
   function path(id: string) {
     const seen = new Set<string>()
     const parts: Destination[] = []

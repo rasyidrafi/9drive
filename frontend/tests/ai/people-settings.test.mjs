@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  canChangePeopleSettings, createPeopleSettings, createPeopleSettingsApi,
+  canChangePeopleSettings, createPeopleSettings,
 } from '../../src/modules/ai/people/settings-state.ts'
+import { createPeopleSettingsApi } from '../../src/modules/ai/people/settings-api.ts'
 import { createVectorIndexApi, createVectorIndexSettings } from '../../src/modules/ai/vector-index-settings.ts'
 
 const status = (overrides = {}) => ({
@@ -10,16 +11,17 @@ const status = (overrides = {}) => ({
   lastSyncAt: null, calibrated: false, healthy: true, canUndo: false, ...overrides,
 })
 const httpError = (status) => Object.assign(new Error('Request failed'), { status })
+const mockSettings = (fetchJson) => createPeopleSettings(createPeopleSettingsApi({ fetchJson }))
 
 test('People settings uses owner-scoped, uncached status and revision-guarded action bodies', async () => {
   const calls = []
-  const api = createPeopleSettingsApi(async (path, options) => {
+  const api = createPeopleSettingsApi({ fetchJson: async (path, options) => {
     calls.push([path, options])
     return options.method ? { revision: 10 } : status()
-  })
+  } })
   const { signal } = new AbortController()
-  assert.deepEqual(await api.status(signal), status())
-  for (const action of ['enable', 'disable', 'reset', 'retry']) await api.mutate(action, 7, signal)
+  assert.deepEqual(await api.status({ signal }), status())
+  for (const action of ['enable', 'disable', 'reset', 'retry']) await api.mutate({ action, revision: 7, signal })
   assert.deepEqual(calls, [
     ['/system/ai/people/status', { signal, cache: 'no-store' }],
     ['/system/ai/people/policy', { signal, method: 'PUT', body: '{"enabled":true,"revision":7}' }],
@@ -32,13 +34,13 @@ test('People settings uses owner-scoped, uncached status and revision-guarded ac
 test('indexing alone never opts in; cancelling or refreshing discards People confirmation', async () => {
   let current = status()
   const mutations = []
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (_path, options) => {
+  const settings = mockSettings(async (_path, options) => {
     if (!options.method) return current
     const payload = JSON.parse(options.body)
     mutations.push(payload)
     current = { ...current, enabled: payload.enabled, revision: current.revision + 1 }
     return { revision: current.revision }
-  }))
+  })
   await settings.refresh()
   settings.open('enable')
   assert.equal(settings.getSnapshot().confirmation, null)
@@ -73,11 +75,11 @@ test('vector withdrawal invalidates open People consent before the write, then r
   }))
   await vector.refresh()
   let reads = 0
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (_path, options) => {
+  const settings = mockSettings(async (_path, options) => {
     assert.equal(options.method, undefined, 'never send People consent implicitly')
     reads++
     return status({ indexing: face })
-  }))
+  })
   const unsubscribe = settings.watchIndexConsent(vector)
   await new Promise(setImmediate)
   settings.open('enable')
@@ -101,12 +103,12 @@ test('vector withdrawal invalidates open People consent before the write, then r
 test('blocked grouping can be disabled or reset, but failed work requires both consents', async () => {
   const writes = []
   let current = status({ enabled: true, indexing: false })
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (path, options) => {
+  const settings = mockSettings(async (path, options) => {
     if (!options.method) return current
     writes.push([path, JSON.parse(options.body)])
     current = { ...current, enabled: false, revision: current.revision + 1 }
     return { revision: current.revision }
-  }))
+  })
   await settings.refresh()
   assert.equal(canChangePeopleSettings(settings.getSnapshot(), 'retry'), false)
   settings.open('disable')
@@ -124,14 +126,14 @@ test('blocked grouping can be disabled or reset, but failed work requires both c
 test('a conflict reloads status but never repeats a retry without fresh confirmation', async () => {
   const writes = []
   let current = status({ enabled: true, indexing: true })
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (_path, options) => {
+  const settings = mockSettings(async (_path, options) => {
     if (!options.method) return current
     const { revision } = JSON.parse(options.body)
     writes.push(revision)
     if (revision !== current.revision) throw httpError(409)
     current = { ...current, failed: 0, revision: 9 }
     return { revision: 9 }
-  }))
+  })
   await settings.refresh()
   settings.open('retry')
   current = { ...current, revision: 8 }
@@ -148,15 +150,15 @@ test('a conflict reloads status but never repeats a retry without fresh confirma
 })
 
 test('404 clears status and disables actions, including when deployment changes during a write', async () => {
-  const missing = createPeopleSettings(createPeopleSettingsApi(async () => { throw httpError(404) }))
+  const missing = mockSettings(async () => { throw httpError(404) })
   await missing.refresh()
   assert.equal(missing.getSnapshot().phase, 'disabled')
   assert.equal(missing.getSnapshot().status, null)
 
-  const removed = createPeopleSettings(createPeopleSettingsApi(async (_path, options) => {
+  const removed = mockSettings(async (_path, options) => {
     if (options.method) throw httpError(404)
     return status({ enabled: true, indexing: true })
-  }))
+  })
   await removed.refresh()
   removed.open('reset')
   await removed.confirm()
@@ -166,13 +168,13 @@ test('404 clears status and disables actions, including when deployment changes 
 
 test('malformed responses cannot confirm a mutation or permit stale writes', async () => {
   let malformedStatus = false
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (_path, options) => {
+  const settings = mockSettings(async (_path, options) => {
     if (options.method) {
       malformedStatus = true
       return {}
     }
     return malformedStatus ? status({ indexing: undefined }) : status({ indexing: true })
-  }))
+  })
   await settings.refresh()
   settings.open('enable')
   await settings.confirm()
@@ -185,11 +187,11 @@ test('malformed responses cannot confirm a mutation or permit stale writes', asy
 test('superseded and canceled reads cannot replace fresh People status', async () => {
   let resolveFirst
   let firstSignal
-  const settings = createPeopleSettings(createPeopleSettingsApi(async (_path, { signal }) => {
+  const settings = mockSettings(async (_path, { signal }) => {
     if (firstSignal) return status({ revision: 9 })
     firstSignal = signal
     return new Promise((resolve) => { resolveFirst = resolve })
-  }))
+  })
   const stale = settings.refresh()
   settings.cancel()
   await settings.refresh()

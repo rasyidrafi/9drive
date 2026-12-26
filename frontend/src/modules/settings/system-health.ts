@@ -20,7 +20,7 @@ export type SystemHealth = {
 export type SystemHealthSnapshot = {
   phase: 'idle' | 'loading' | 'success' | 'error'
   data: SystemHealth | null
-  /** Fixed, local copy only — never a backend/server error message. */
+  // WHY: Show fixed local copy, never a backend/server error message.
   error: string | null
   checkedAt: string | null
 }
@@ -34,6 +34,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEX_ID = /^[0-9a-f]{12,}$/i
 const NUMERIC_ID = /^\d{4,}$/
 const LONG_TOKEN = /^[A-Za-z0-9._~+/-]{32,}$/
+const MAX_ROUTE_DISPLAY_CHARS = 80
+const MAX_REQUEST_ID_DISPLAY_CHARS = 32
+const MIN_REQUEST_ID_DISPLAY_CHARS = 4
+const MIN_HTTP_STATUS = 100
+const MAX_HTTP_STATUS = 599
+const SECONDS_PER_MINUTE = 60
+const SECONDS_PER_HOUR = 3_600
+const SECONDS_PER_DAY = 86_400
+const PERCENT_PER_RATIO = 100
+const WHOLE_PERCENT_THRESHOLD = 10
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -49,40 +59,38 @@ function count(value: unknown): number | null {
     : null
 }
 
-function redactSegment(segment: string): string {
-  if (!segment || segment.startsWith(':')) return segment
-  let decoded = segment
-  try { decoded = decodeURIComponent(segment) } catch { /* keep the raw segment for the checks below */ }
-  if (
-    decoded.includes('@') ||
-    /[/\\?#]/.test(decoded) ||
-    UUID.test(decoded) ||
-    HEX_ID.test(decoded) ||
-    NUMERIC_ID.test(decoded) ||
-    (LONG_TOKEN.test(decoded) && /\d/.test(decoded) && /[A-Za-z]/.test(decoded))
-  ) return ':id'
-  return segment
+function decodeSegment(segment: string): string {
+  try { return decodeURIComponent(segment) } catch { return segment }
 }
 
-/** Display-only route: no query/fragment, concrete IDs replaced by `:id`. */
+function isSensitiveSegment(segment: string): boolean {
+  return /[@/\\?#]/.test(segment) || UUID.test(segment) || HEX_ID.test(segment) || NUMERIC_ID.test(segment) ||
+    (LONG_TOKEN.test(segment) && /\d/.test(segment) && /[A-Za-z]/.test(segment))
+}
+
+function redactSegment(segment: string): string {
+  if (!segment || segment.startsWith(':')) return segment
+  return isSensitiveSegment(decodeSegment(segment)) ? ':id' : segment
+}
+
 export function sanitizeHealthRoute(value: unknown): string {
   if (typeof value !== 'string' || !value.startsWith('/')) return '—'
   const path = value.split(/[?#]/, 1)[0].split('/').map(redactSegment).join('/').replace(/\/{2,}/g, '/')
-  const capped = path.length > 80 ? path.slice(0, 80) : path
+  const capped = path.slice(0, MAX_ROUTE_DISPLAY_CHARS)
   return capped || '—'
 }
 
 export function sanitizeHealthRequestId(value: unknown): string {
   if (typeof value !== 'string') return '—'
-  const cleaned = value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)
-  return cleaned.length >= 4 ? cleaned : '—'
+  const cleaned = value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, MAX_REQUEST_ID_DISPLAY_CHARS)
+  return cleaned.length >= MIN_REQUEST_ID_DISPLAY_CHARS ? cleaned : '—'
 }
 
 function normalizeRecentError(value: unknown): SystemHealthRecentError | null {
   const row = record(value)
   if (!row) return null
   const status = count(row.status)
-  if (status === null || status < 100 || status > 599) return null
+  if (status === null || status < MIN_HTTP_STATUS || status > MAX_HTTP_STATUS) return null
   const method = typeof row.method === 'string' && METHODS.has(row.method.toUpperCase())
     ? row.method.toUpperCase()
     : '—'
@@ -96,48 +104,53 @@ function normalizeRecentError(value: unknown): SystemHealthRecentError | null {
   }
 }
 
-/**
- * Narrow an untrusted health payload to the exact fields the panel may show.
- * Extra fields (messages, stacks, credentials, …) are dropped, never rendered.
- */
+function normalizeTraffic(data: Record<string, unknown>) {
+  const uptimeSeconds = count(data.uptimeSeconds)
+  const requests = count(data.requests)
+  const errors = count(data.errors)
+  return uptimeSeconds === null || requests === null || errors === null ? null : { uptimeSeconds, requests, errors }
+}
+
+function normalizeStorage(value: unknown): SystemHealth['storage'] | null {
+  const storage = record(value)
+  if (!storage) return null
+  const connected = count(storage.connected)
+  const unhealthy = count(storage.unhealthy)
+  const stale = count(storage.stale)
+  return connected === null || unhealthy === null || stale === null ? null : { connected, unhealthy, stale }
+}
+
 export function normalizeSystemHealth(value: unknown): SystemHealth | null {
   const data = record(value)
   if (!data) return null
   if (data.status !== 'ok' && data.status !== 'degraded') return null
   if (data.database !== 'ok' && data.database !== 'error') return null
-  const uptimeSeconds = count(data.uptimeSeconds)
-  const requests = count(data.requests)
-  const errors = count(data.errors)
-  const storage = record(data.storage)
-  if (uptimeSeconds === null || requests === null || errors === null || !storage) return null
-  const connected = count(storage.connected)
-  const unhealthy = count(storage.unhealthy)
-  const stale = count(storage.stale)
-  if (connected === null || unhealthy === null || stale === null) return null
-  if (!Array.isArray(data.recentErrors)) return null
+  const traffic = normalizeTraffic(data)
+  const storage = normalizeStorage(data.storage)
+  if (!traffic || !storage || !Array.isArray(data.recentErrors)) return null
   const recentErrors = data.recentErrors
     .map(normalizeRecentError)
     .filter((row): row is SystemHealthRecentError => row !== null)
     .slice(0, SYSTEM_HEALTH_MAX_RECENT_ERRORS)
   return {
     status: data.status,
-    uptimeSeconds,
-    requests,
-    errors,
+    ...traffic,
     ...(data.storageUnavailable === true && { storageUnavailable: true as const }),
-    storage: { connected, unhealthy, stale },
+    storage,
     database: data.database,
     recentErrors,
   }
 }
 
+const uptimeUnits: [number, string][] = [[SECONDS_PER_DAY, 'd'], [SECONDS_PER_HOUR, 'h'], [SECONDS_PER_MINUTE, 'm'], [1, 's']]
+const healthCountFormatter = new Intl.NumberFormat('en-US')
+
 export function formatUptime(seconds: unknown): string {
   const total = count(seconds)
   if (total === null || typeof seconds === 'string') return 'Unknown'
-  const units: Array<[number, string]> = [[86400, 'd'], [3600, 'h'], [60, 'm'], [1, 's']]
   const parts: string[] = []
   let remaining = total
-  for (const [size, label] of units) {
+  for (const [size, label] of uptimeUnits) {
     const amount = Math.floor(remaining / size)
     if (amount) parts.push(`${amount}${label}`)
     remaining -= amount * size
@@ -149,23 +162,19 @@ export function formatUptime(seconds: unknown): string {
 export function formatHealthCount(value: unknown): string {
   if (typeof value !== 'number') return 'Unknown'
   const number = count(value)
-  return number === null ? 'Unknown' : new Intl.NumberFormat('en-US').format(number)
+  return number === null ? 'Unknown' : healthCountFormatter.format(number)
 }
 
 export function errorRateLabel(requests: unknown, errors: unknown): string | null {
   const total = count(requests)
   const failed = count(errors)
   if (total === null || failed === null || total === 0) return null
-  const percent = Math.min(100, (failed / total) * 100)
-  const formatted = percent >= 10 ? percent.toFixed(0) : percent.toFixed(1).replace(/\.0$/, '')
+  const percent = Math.min(1, failed / total) * PERCENT_PER_RATIO
+  const formatted = percent >= WHOLE_PERCENT_THRESHOLD ? percent.toFixed(0) : percent.toFixed(1).replace(/\.0$/, '')
   return `${formatted}%`
 }
 
-/**
- * Manual-only loader. Creating it (or subscribing) never reads; only
- * `refresh()` calls `load`. A refresh aborts the previous read, late results
- * are ignored, and a failed reload keeps the last good snapshot on screen.
- */
+// WHY: System health reads are manual-only; subscribing must not start a request.
 export function createSystemHealthLoader(load: (signal: AbortSignal) => Promise<unknown>) {
   let snapshot: SystemHealthSnapshot = { phase: 'idle', data: null, error: null, checkedAt: null }
   const listeners = new Set<() => void>()
@@ -183,19 +192,16 @@ export function createSystemHealthLoader(load: (signal: AbortSignal) => Promise<
     controller = current
     const attempt = ++sequence
     const previous = snapshot
-    emit({ phase: 'loading', data: previous.data, error: null, checkedAt: previous.checkedAt })
+    emit({ ...previous, phase: 'loading', error: null })
     try {
       const raw = await load(current.signal)
       if (current.signal.aborted || attempt !== sequence) return
       const data = normalizeSystemHealth(raw)
-      if (!data) {
-        emit({ phase: 'error', data: previous.data, error: SYSTEM_HEALTH_INVALID_ERROR, checkedAt: previous.checkedAt })
-        return
-      }
-      emit({ phase: 'success', data, error: null, checkedAt: new Date().toISOString() })
+      emit(data ? { phase: 'success', data, error: null, checkedAt: new Date().toISOString() }
+        : { ...previous, phase: 'error', error: SYSTEM_HEALTH_INVALID_ERROR })
     } catch {
       if (current.signal.aborted || attempt !== sequence) return
-      emit({ phase: 'error', data: previous.data, error: SYSTEM_HEALTH_ERROR, checkedAt: previous.checkedAt })
+      emit({ ...previous, phase: 'error', error: SYSTEM_HEALTH_ERROR })
     } finally {
       if (controller === current) controller = null
     }
@@ -205,19 +211,12 @@ export function createSystemHealthLoader(load: (signal: AbortSignal) => Promise<
     controller?.abort()
     controller = null
     sequence++
-    if (snapshot.phase === 'loading') {
-      emit({
-        phase: snapshot.data ? 'success' : 'idle',
-        data: snapshot.data,
-        error: null,
-        checkedAt: snapshot.checkedAt,
-      })
-    }
+    if (snapshot.phase === 'loading') emit({ ...snapshot, phase: snapshot.data ? 'success' : 'idle', error: null })
   }
 
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
+    subscribe: (listener: () => void) => {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },

@@ -55,7 +55,7 @@ export function policyChanges(before: Policy, after: Policy) {
 type Window = { effectiveAfter: Date; effectiveUntil: Date | null }
 
 export function grantApplies(window: Window, uploadedAt: Date) {
-  // A same-millisecond upload never acquires new permission. When a model
-  // changes with consent still in place, that boundary belongs to the old one.
+  /* WHY: A same-millisecond upload never acquires new permission. When a model
+     changes with consent still in place, that boundary belongs to the old one. */
   return uploadedAt > window.effectiveAfter && (!window.effectiveUntil || uploadedAt <= window.effectiveUntil)
 }

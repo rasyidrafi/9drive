@@ -35,7 +35,6 @@ test('bulk operations deduplicate IDs, respect the API limit, and stop after an 
   assert.deepEqual(result, { removedIds: ids.slice(0, 100), succeeded: 100, failed: 0, unconfirmed: 105 })
 })
 
-
 test('a confirmed provider failure does not skip later batches on other storage', async () => {
   const ids = Array.from({ length: 101 }, (_, index) => String(index))
   const result = await runTrashBatch(ids, async chunk => {
@@ -43,4 +42,19 @@ test('a confirmed provider failure does not skip later batches on other storage'
     return { deleted: 1, failed: [] }
   })
   assert.deepEqual(result, { removedIds: ['100'], succeeded: 1, failed: 100, unconfirmed: 0 })
+})
+
+test('a pending delete gates subsequent requests, including when its acknowledgement is lost', async () => {
+  const ids = Array.from({ length: 201 }, (_, index) => String(index))
+  const first = Promise.withResolvers()
+  const submitted = []
+  const result = runTrashBatch(ids, chunk => {
+    submitted.push(chunk)
+    return first.promise
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(submitted, [ids.slice(0, 100)])
+  first.reject(new Error('Lost acknowledgement'))
+  assert.deepEqual(await result, { removedIds: [], succeeded: 0, failed: 0, unconfirmed: ids.length })
+  assert.equal(submitted.length, 1)
 })

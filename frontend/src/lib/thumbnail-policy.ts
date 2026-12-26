@@ -1,4 +1,4 @@
-import { getAccessToken, getRefreshToken, getStoredUser } from './auth'
+import { getAccessToken, getSessionId, getStoredUser } from './auth'
 
 export const thumbnailReuse = import.meta.env.VITE_THUMBNAIL_REUSE !== 'false'
 
@@ -6,15 +6,21 @@ export function thumbnailPath(file: { id: string; thumbnailVersion: string }) {
   return `/files/${encodeURIComponent(file.id)}/thumbnail?v=${encodeURIComponent(file.thumbnailVersion)}`
 }
 
-// This is only a conservative reuse gate, not authentication. The API checks
-// the session on every network request, including conditional requests.
+const MS_PER_SECOND = 1000
+
+function hasFreshOwnerClaim(payload: string, expectedOwner: string) {
+  const claims: unknown = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
+  if (claims === null || typeof claims !== 'object') return false
+  const { sub, exp } = claims as Record<string, unknown>
+  return sub === expectedOwner && typeof exp === 'number' && exp * MS_PER_SECOND > Date.now()
+}
+
 export function canReuseSession() {
   try {
-    if (!session || session !== getRefreshToken()) return false
+    if (session === null || session === '' || session !== getSessionId()) return false
+    if (owner === undefined || owner === '') return false
     const payload = getAccessToken()?.split('.')[1]
-    if (!payload) return false
-    const { sub, exp } = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
-    return !!owner && sub === owner && typeof exp === 'number' && exp * 1000 > Date.now()
+    return payload !== undefined && payload !== '' && hasFreshOwnerClaim(payload, owner)
   } catch {
     return false
   }
@@ -23,7 +29,8 @@ export function canReuseSession() {
 let session: string | null = null
 let owner: string | undefined
 export function bindThumbnailSession() {
-  session = getRefreshToken()
+  session = getSessionId()
   const user = getStoredUser()
-  owner = !user?.status || user.status === 'active' ? user?.id : undefined
+  const status = user?.status
+  owner = status == null || status === '' || status === 'active' ? user?.id : undefined
 }

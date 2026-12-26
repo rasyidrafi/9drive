@@ -6,8 +6,7 @@ import { isSessionStorageChange, onSessionChange } from './auth'
 
 let channel: BroadcastChannel | undefined
 
-// Never send credentials, paths or file IDs to other tabs. Re-read the
-// current listing in those tabs since a visible tile may have disappeared.
+// WHY: Broadcast only invalidation, never credentials, paths or IDs; other tabs re-read their listings for removed tiles.
 export function discardThumbnails(ids?: readonly string[]) {
   if (ids) {
     ids.forEach(id => { invalidateThumbnail(id); invalidateMediumImage(id) })
@@ -34,7 +33,7 @@ export function watchThumbnailSession() {
     window.location.reload()
   }
   function restore(event: PageTransitionEvent) {
-    // A frozen document can miss session changes while in the back/forward cache.
+    // WHY: A frozen document can miss session changes while in the back/forward cache.
     if (event.persisted) window.location.reload()
   }
   if (typeof BroadcastChannel !== 'undefined') {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Request, Response as ExpressResponse } from 'express'
+import type { Prisma } from '@prisma/client'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -30,7 +31,7 @@ function get(url: string, query = {}, authenticated = true) {
 test('media spans folders, scoped to the owner and combined with search', async () => {
   const file = { id: 'photo', userId: 'owner', provider: 's3', connectedAccountId: 'account',
     providerFileId: 'key', checksum: null, sizeBytes: 42n, mimeType: 'image/png' }
-  Reflect.set(prisma.file, 'findMany', async ({ where }) => {
+  Reflect.set(prisma.file, 'findMany', async ({ where }: Prisma.FileFindManyArgs) => {
     assert.deepEqual(where, {
       userId: 'owner', status: 'active', name: { contains: 'trip' },
       OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }],
@@ -50,12 +51,13 @@ test('only authorized active files reach worker-backed thumbnail delivery', asyn
     assert.deepEqual([profile, id, owner], [1, 'photo', 'owner'])
     return [{ id, userId: owner, sizeBytes: 50n, mimeType: 'image/png', jobSource: 'older-revision' }]
   })
-  Reflect.set(prisma.file, 'findUnique', async ({ where }) => {
+  Reflect.set(prisma.file, 'findUnique', async ({ where }: Prisma.FileFindUniqueArgs) => {
     assert.deepEqual(where, { id: 'photo', userId: 'owner', status: 'active', deletedAt: null })
     return { id: 'photo', userId: 'owner', sizeBytes: 50n, mimeType: 'image/png' }
   })
-  Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }) => {
+  Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }: Prisma.MediaJobFindUniqueArgs) => {
     assert.equal(where.userId, 'owner')
+    assert.ok(where.fileId_task_sourceVersion_profileVersion)
     assert.equal(where.fileId_task_sourceVersion_profileVersion.task, 'image.thumbnail')
     return { status: 'leased', priority: 50 }
   })

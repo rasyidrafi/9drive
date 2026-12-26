@@ -32,7 +32,7 @@ export function SearchField({ name, label, placeholder, clearLabel, value, onCha
           onClick={() => { onChange(''); input.current?.focus() }}>
           <X size={17} strokeWidth={1.8} aria-hidden="true" />
         </button>
-      ) : shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+      ) : (shortcut ?? '') !== '' && <kbd aria-hidden="true">{shortcut}</kbd>}
     </>
   )
 }

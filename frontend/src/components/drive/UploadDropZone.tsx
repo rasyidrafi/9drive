@@ -12,19 +12,18 @@ type Props = {
   mediaPicker?: Ref<HTMLInputElement>
 }
 
-// Listen outside the content column so the masthead and page margins work too.
 export function UploadDropZone({ folderId, destination, blocked, mediaPicker }: Props) {
   const { uploadFiles } = useUploadActions()
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
-  const reason = blocked
+  const reason = blocked === '' ? undefined : blocked
 
   async function start(files: File[]) {
-    const issue = reason || fileSelectionError(files, !!mediaPicker)
-    if (issue) return setError(issue)
+    const issue = reason ?? fileSelectionError(files, !!mediaPicker)
+    if (issue !== null) return setError(issue)
     setError('')
     try {
-      await uploadFiles(files, folderId, null)
+      await uploadFiles({ files, folderId, targetAccountId: null })
     } catch {
       setError('Could not start the upload. Please try again.')
     }
@@ -38,7 +37,7 @@ export function UploadDropZone({ folderId, destination, blocked, mediaPicker }: 
     void start(Array.from(transfer.files))
   })
 
-  useEffect(() => listenForFileDrops(window, setDragging, handleDrop), [])
+  useEffect(() => listenForFileDrops({ target: window, show: setDragging, onDrop: handleDrop }), [])
 
   return <>
     {mediaPicker && <input hidden type="file" ref={mediaPicker} accept="image/*,video/*" multiple onChange={event => {
@@ -46,15 +45,15 @@ export function UploadDropZone({ folderId, destination, blocked, mediaPicker }: 
       event.currentTarget.value = ''
       if (files.length) void start(files)
     }} />}
-    {error && <div className="folio-drop-error" role="alert">
+    {error !== '' && <div className="folio-drop-error" role="alert">
       {error}
       <button type="button" aria-label="Dismiss upload message" onClick={() => setError('')}><X size={18} aria-hidden="true" /></button>
     </div>}
     {dragging && createPortal(
-      <div className="folio-drop" role="status" data-blocked={!!reason}>
+      <div className="folio-drop" role="status" data-blocked={reason !== undefined}>
         <div className="folio-drop-target">
           <CloudUpload size={46} strokeWidth={1.5} aria-hidden="true" />
-          {reason ? <strong>{reason}</strong> : <>
+          {reason !== undefined ? <strong>{reason}</strong> : <>
             <strong>{mediaPicker ? 'Drop photos and videos to upload' : 'Drop files to upload'}</strong>
             <span><Folder size={18} aria-hidden="true" />{destination}</span>
             <small>Automatic storage routing</small>

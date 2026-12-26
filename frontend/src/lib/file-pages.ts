@@ -1,4 +1,4 @@
-export function filePagePath(path: string, order: string, starred: boolean) {
+export function filePagePath({ path, order, starred }: { path: string; order: string; starred: boolean }) {
   const params = new URLSearchParams(path.split('?')[1])
   params.set('limit', '100')
   params.set('sort', order === 'Name' ? 'name' : order === 'Oldest first' ? 'oldest' : 'newest')
@@ -14,8 +14,9 @@ export type FilePage<T> = {
 }
 
 export function appendFilePage<T extends { id?: string }>(current: FilePage<T>, next: FilePage<T>) {
-  if (next.nextCursor && next.nextCursor === current.nextCursor) throw new Error('File listing did not advance')
-  // Renames can move a row past the cursor between requests.
+  if (next.nextCursor !== null && next.nextCursor !== '' && next.nextCursor === current.nextCursor) {
+    throw new Error('File listing did not advance')
+  }
   const seen = new Set(current.files.map(file => file.id))
   return { ...current, ...next, files: current.files.concat(next.files.filter(file => !seen.has(file.id))) }
 }

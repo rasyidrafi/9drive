@@ -46,6 +46,15 @@ function dependenciesChanged(previous, next) {
     next.some((value, index) => !Object.is(value, previous[index]))
 }
 
+export function useMemo(factory, dependencies) {
+  const slots = active.instance.slots
+  const index = active.index++
+  if (dependenciesChanged(slots[index]?.dependencies, dependencies)) {
+    slots[index] = { value: factory(), dependencies }
+  }
+  return slots[index].value
+}
+
 export function useLayoutEffect(effect, dependencies) {
   const frame = active
   const index = frame.index++
@@ -124,7 +133,9 @@ export function createUploadActions() {
   created++
   return {
     hasPendingUploads: () => pending,
-    uploadFiles: async () => {},
+    uploadFiles: async ({ files }) => {
+      throw new Error('Unexpected upload of ' + files.length + ' files')
+    },
     retryFailedUpload: async () => {},
     cancelUpload: async () => {},
     dismissUploadProgress: () => {},

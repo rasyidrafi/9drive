@@ -1,3 +1,5 @@
+import { HTTP } from '../../utils/http-status.js'
+import { mediaConfig } from '../../config/media.js'
 import type { CompressionJob, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -11,13 +13,20 @@ import { leaseWhere } from './transfer.js'
 
 import { delayAi, retireAi } from './dependencies.js'
 
+const maxAttempts = 3
+const workerCooldownMs = 60_000
+const maxNameCandidates = 1000
+const replacementMediaPriority = 50
+
 async function detach(tx: Prisma.TransactionClient, job: CompressionJob) {
-  if (job.objectId) await tx.compressionObject.updateMany({ where: { jobId: job.id, objectId: job.objectId,
+  if (job.objectId !== null && job.objectId !== '') await tx.compressionObject.updateMany({ where: { jobId: job.id, objectId: job.objectId,
     state: { in: ['uploading', 'staged'] } }, data: { state: 'discard', nextCheck: new Date() } })
 }
 
-export async function endAttempt(job: CompressionJob, code: string, outcome: 'skip'|'retry'|'fail', expired = false) {
-  const retry = outcome === 'retry' && job.attempt < 3
+type EndAttemptOptions = { code: string; outcome: 'skip' | 'retry' | 'fail'; expired?: boolean }
+
+export async function endAttempt(job: CompressionJob, { code, outcome, expired = false }: EndAttemptOptions) {
+  const retry = outcome === 'retry' && job.attempt < maxAttempts
   await workerTransaction(async tx => {
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job),
       ...(expired ? { leaseExpiresAt: { lte: new Date() } } : {}) }, data: {
@@ -25,8 +34,8 @@ export async function endAttempt(job: CompressionJob, code: string, outcome: 'sk
       availableAt: new Date(Date.now() + retryDelay(job.attempt)) } })
     if (!changed.count) conflict()
     await detach(tx, job)
-    if (job.workerId && job.workerId !== 'builtin' && outcome === 'retry') {
-      await tx.registeredWorker.updateMany({ where: { id: job.workerId }, data: { compressionCooldownUntil: new Date(Date.now() + 60_000) } })
+    if (job.workerId !== null && job.workerId !== '' && job.workerId !== 'builtin' && outcome === 'retry') {
+      await tx.registeredWorker.updateMany({ where: { id: job.workerId }, data: { compressionCooldownUntil: new Date(Date.now() + workerCooldownMs) } })
     }
   })
 }
@@ -40,22 +49,22 @@ export async function review(userId: string, id: string) {
 }
 
 async function nameFor(tx: Prisma.TransactionClient, job: Job) {
-  const { file } = job
-  for (let n = 0; n < 1000; n++) {
-    const name = outputName(file.name, job.outputMime!, n)
+  const { file, outputMime } = job
+  if (outputMime === null || outputMime === '') conflict()
+  for (let collisionIndex = 0; collisionIndex < maxNameCandidates; collisionIndex++) {
+    const name = outputName(file.name, { mime: outputMime, collisionIndex })
     if (!await tx.file.findFirst({ where: { userId: job.userId, folderId: file.folderId, status: 'active',
       id: { not: file.id }, name }, select: { id: true } })) return name
   }
   return conflict()
 }
 
-// Publish by pointer swap only. Provider deletion is a separate, durable operation.
 async function replace(job: Job) {
   const original = await inspectSource(job)
   const output = await inspectOutput(job)
-  if (!job.sourceEtag || !job.outputEtag || !savesEnough(original.size, output.size)) conflict()
-  if (job.file.provider === 'google_drive' && process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES !== 'true') {
-    throw new HttpError(409, 'COMPRESSION_DRIVE_FENCE', 'Drive replacement requires verified conditional writes.')
+  if ((job.sourceEtag ?? '') === '' || (job.outputEtag ?? '') === '' || !savesEnough(original.size, output.size)) conflict()
+  if (job.file.provider === 'google_drive' && !mediaConfig.driveConditionalWrites) {
+    throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_DRIVE_FENCE', 'Drive replacement requires verified conditional writes.')
   }
   await workerTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
@@ -77,15 +86,17 @@ async function replace(job: Job) {
     await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
       mediaIndexedAt: null } })
-    await retireAi(tx, job.userId, file.id)
-    await enqueueInTransaction(tx, next, 50)
+    await retireAi({ tx, userId: job.userId, fileId: file.id })
+    await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
       objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })
   })
 }
 
-export async function decide(userId: string, id: string, action: 'replace'|'discard'|'retry') {
-  if (action === 'replace') return replace(await review(userId, id))
+type Decision = { userId: string; id: string; action: 'replace' | 'discard' | 'retry' }
+
+export async function decide({ userId, id, action }: Decision) {
+  if (action === 'replace') return await replace(await review(userId, id))
   await workerTransaction(async tx => {
     const job = await tx.compressionJob.findFirst({ where: { id, userId }, include: includeFile })
     if (!job) conflict()
@@ -95,7 +106,7 @@ export async function decide(userId: string, id: string, action: 'replace'|'disc
       const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'failed' }, data: {
         ...resetAttempt, status: 'queued', attempt: 0, errorCode: null, availableAt: new Date() } })
       if (!changed.count) conflict()
-      await delayAi(tx, userId, job.fileId)
+      await delayAi({ tx, userId, fileId: job.fileId })
     } else {
       const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'review', objectId: job.objectId },
         data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', previewHash: null } })

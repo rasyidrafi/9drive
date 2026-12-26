@@ -14,32 +14,32 @@ import {
   type CompressionSkipReason,
   type CompressionTask,
 } from './client.js'
+import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
 import { compressImage } from './image.js'
 import { compressVideo } from './video.js'
+import type { CompressionEngine } from './engine.js'
 
-export type CompressionEngineResult = 'encoded' | 'unsupported' | 'insufficient'
-export type CompressionEngine = (input: string, output: string, signal: AbortSignal) => Promise<CompressionEngineResult>
+export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 
-export interface CompressionWorkerClientLike {
+export type CompressionWorkerClientLike = {
   heartbeat(tasks: CompressionTask[], signal: AbortSignal): Promise<void>
   claim(signal: AbortSignal): Promise<CompressionJob | null>
   renew(job: CompressionJob, signal: AbortSignal): Promise<void>
-  downloadInput(job: CompressionJob, destination: string, signal: AbortSignal): Promise<void>
-  skip(job: CompressionJob, reason: CompressionSkipReason, signal: AbortSignal): Promise<void>
+  downloadInput(options: DownloadInputOptions): Promise<void>
+  skip(options: SkipOptions): Promise<void>
   fail(job: CompressionJob, signal: AbortSignal): Promise<void>
-  openOutput(job: CompressionJob, declaration: CompressionOutputDeclaration, signal: AbortSignal): Promise<CompressionOutputSession>
-  putOutput(job: CompressionJob, chunk: Buffer, start: number, total: number,
-    mimeType: CompressionOutputDeclaration['mimeType'], signal: AbortSignal): Promise<number>
-  uploadOutput(job: CompressionJob, filePath: string, declaration: CompressionOutputDeclaration, signal: AbortSignal): Promise<void>
+  openOutput(options: OpenOutputOptions): Promise<CompressionOutputSession>
+  putOutput(options: PutOutputOptions): Promise<number>
+  uploadOutput(options: UploadOutputOptions): Promise<void>
   complete(job: CompressionJob, signal: AbortSignal): Promise<void>
 }
 
-export interface CompressionEngines {
+export type CompressionEngines = {
   image?: CompressionEngine
   video?: CompressionEngine
 }
 
-export interface CompressionWorkerTiming {
+export type CompressionWorkerTiming = {
   heartbeatMs?: number
   idlePollMs?: number
   errorPollMs?: number
@@ -47,11 +47,9 @@ export interface CompressionWorkerTiming {
   failTimeoutMs?: number
 }
 
-export interface CompressionRunnerOptions extends CompressionWorkerTiming {
-  /** Tasks to advertise and process; defaults to image compression only. */
+export type CompressionRunnerOptions = CompressionWorkerTiming & {
   tasks?: CompressionTask[]
   engines?: CompressionEngines
-  /** Private parent directory for per-job temporary files. */
   workRoot?: string
 }
 
@@ -61,6 +59,8 @@ const DEFAULT_ERROR_POLL_MS = 5_000
 const DEFAULT_RENEW_INTERVAL_MS = 15_000
 const DEFAULT_FAIL_TIMEOUT_MS = 15_000
 const MAX_OUTPUT_SIZE = 999_999_999_999_999_999n
+const IMAGE_TASK = 'image.compress'
+const VIDEO_TASK = 'video.compress'
 
 const defaultEngines: CompressionEngines = { image: compressImage, video: compressVideo }
 
@@ -85,33 +85,38 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
       return
     }
     signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(value => finish(() => resolve(value)), error => finish(() => reject(error)))
+    promise.then(value => finish(() => resolve(value)), (error: unknown) => finish(() => {
+      reject(error instanceof Error ? error : new Error('Compression operation failed', { cause: error }))
+    }))
   })
 }
 
 function engineFor(task: CompressionTask, engines: CompressionEngines): CompressionEngine | undefined {
-  return task === 'image.compress' ? engines.image : task === 'video.compress' ? engines.video : undefined
+  return task === IMAGE_TASK ? engines.image : engines.video
 }
 
-function taskForJob(job: CompressionJob): CompressionTask {
-  if (job.task === 'image.compress' || job.task === 'video.compress') return job.task
+function parseTask(task: unknown): CompressionTask {
+  if (task === IMAGE_TASK || task === VIDEO_TASK) return task
   throw new CompressionWorkerError('INVALID_JOB')
 }
 
-async function hashFile(path: string, expectedSize: bigint, signal: AbortSignal): Promise<string> {
+function assertLease(signal: AbortSignal): void {
+  if (signal.aborted) throw new CompressionWorkerError('LEASE_LOST')
+}
+
+async function hashFile(path: string, { expectedSize, signal }: { expectedSize: bigint; signal: AbortSignal }): Promise<string> {
   const hash = createHash('sha256')
-  let bytes = 0n
+  let bytes = BigInt(0)
   const stream = createReadStream(path)
   try {
     for await (const chunk of stream) {
-      if (signal.aborted) throw new CompressionWorkerError('LEASE_LOST')
+      assertLease(signal)
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
       bytes += BigInt(buffer.length)
       if (bytes > expectedSize) throw new CompressionWorkerError('INVALID_OUTPUT')
       hash.update(buffer)
     }
   } catch (error) {
-    stream.destroy()
     if (error instanceof CompressionWorkerError) throw error
     throw new CompressionWorkerError('INVALID_OUTPUT')
   } finally {
@@ -121,143 +126,151 @@ async function hashFile(path: string, expectedSize: bigint, signal: AbortSignal)
   return hash.digest('hex')
 }
 
-/**
- * Process a single claimed job. Lease renewal fences every stage; loss of the
- * lease or shutdown cancels local work, removes the private job directory and
- * never reports a result, skip or failure. Engine errors report fail once and
- * let the scheduler perform its bounded retry.
- */
-export async function processCompressionJob(
-  client: CompressionWorkerClientLike,
-  job: CompressionJob,
-  shutdown: AbortSignal,
-  options: CompressionRunnerOptions = {},
-): Promise<void> {
-  const task = taskForJob(job)
-  const engines = options.engines ?? defaultEngines
-  const engine = engineFor(task, engines)
-  const leaseLost = new AbortController()
-  const stopRenewal = new AbortController()
-  const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
-  const renewSignal = AbortSignal.any([workSignal, stopRenewal.signal])
+type JobRun = { job: CompressionJob; signal: AbortSignal }
+type EncodeJob = JobRun & { task: CompressionTask; engine: CompressionEngine; directory: string }
 
-  const renewal = (async () => {
-    try {
-      while (!renewSignal.aborted) {
-        await delay(options.renewIntervalMs ?? DEFAULT_RENEW_INTERVAL_MS, renewSignal)
-        if (renewSignal.aborted) return
-        await raceAbort(client.renew(job, renewSignal), renewSignal)
-      }
-    } catch {
-      // An uncertain or revoked renewal cannot authorize publication.
-      if (!renewSignal.aborted) leaseLost.abort()
-    }
-  })()
-
-  let directory: string | undefined
+async function renewLease(client: CompressionWorkerClientLike, { job, signal, intervalMs, leaseLost }: JobRun & {
+  intervalMs: number; leaseLost: AbortController
+}): Promise<void> {
   try {
-    if (workSignal.aborted) return
-    if (!engine || BigInt(job.sizeBytes) > (task === 'image.compress' ? maxImageBytes : maxVideoBytes)) {
-      await client.skip(job, 'unsupported', workSignal).catch(() => undefined)
-      return
+    for (;;) {
+      await delay(intervalMs, signal)
+      assertLease(signal)
+      await raceAbort(client.renew(job, signal), signal)
     }
-
-    directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))
-    const input = join(directory, 'input')
-    const output = join(directory, 'output')
-    await client.downloadInput(job, input, workSignal)
-    if (workSignal.aborted) return
-
-    const result = await raceAbort(engine(input, output, workSignal), workSignal)
-    if (workSignal.aborted) return
-
-    if (result === 'unsupported' || result === 'insufficient') {
-      await client.skip(job, result, workSignal).catch(() => undefined)
-      return
-    }
-    if (result !== 'encoded') throw new CompressionWorkerError('INVALID_OUTPUT')
-
-    const info = await lstat(output, { bigint: true })
-    const original = BigInt(job.sizeBytes)
-    if (!info.isFile() || info.isSymbolicLink() || info.size <= 0n || info.size > MAX_OUTPUT_SIZE) {
-      throw new CompressionWorkerError('INVALID_OUTPUT')
-    }
-    if (!savesEnough(original, info.size)) {
-      await client.skip(job, 'insufficient', workSignal).catch(() => undefined)
-      return
-    }
-    const sha256 = await hashFile(output, info.size, workSignal)
-    if (workSignal.aborted) return
-    const declaration: CompressionOutputDeclaration = {
-      sizeBytes: info.size.toString(),
-      mimeType: outputMimeForTask(task),
-      sha256,
-    }
-    await client.uploadOutput(job, output, declaration, workSignal)
-    if (workSignal.aborted) return
-    await client.complete(job, workSignal)
-  } catch (error) {
-    if (workSignal.aborted || (error instanceof CompressionWorkerError && error.code === 'LEASE_LOST')) return
-    if (shutdown.aborted) return
-    const failSignal = AbortSignal.any([shutdown, AbortSignal.timeout(options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS)])
-    await client.fail(job, failSignal).catch(() => undefined)
-  } finally {
-    stopRenewal.abort()
-    await renewal
-    if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+  } catch {
+    // WHY: An uncertain or revoked renewal cannot authorize publication.
+    if (!signal.aborted) leaseLost.abort()
   }
 }
 
-/**
- * Run one single-capacity polling worker. Heartbeats advertise only the
- * configured tasks and capacity 1; one job is processed at a time so CPU,
- * memory, child processes and temporary disk stay bounded independently of
- * thumbnail and AI workers.
- */
-export async function runCompressionWorker(
-  client: CompressionWorkerClientLike,
-  signal: AbortSignal,
-  options: CompressionRunnerOptions = {},
-): Promise<void> {
-  const tasks: CompressionTask[] = [...new Set<CompressionTask>(options.tasks ?? ['image.compress'])]
-  if (tasks.length === 0 || tasks.some(task => task !== 'image.compress' && task !== 'video.compress')) {
-    throw new CompressionWorkerError('INVALID_JOB')
+async function declareOutput(output: string, { job, task, signal }: JobRun & { task: CompressionTask }): Promise<CompressionOutputDeclaration | null> {
+  const info = await lstat(output, { bigint: true })
+  if (!info.isFile() || info.size <= BigInt(0) || info.size > MAX_OUTPUT_SIZE) {
+    throw new CompressionWorkerError('INVALID_OUTPUT')
   }
-  const requested = options.engines ?? defaultEngines
+  if (!savesEnough(BigInt(job.sizeBytes), info.size)) return null
+  const sha256 = await hashFile(output, { expectedSize: info.size, signal })
+  return { sizeBytes: info.size.toString(), mimeType: outputMimeForTask(task), sha256 }
+}
+
+async function skipJob(client: CompressionWorkerClientLike, { job, signal, reason }: JobRun & { reason: CompressionSkipReason }): Promise<void> {
+  assertLease(signal)
+  await client.skip({ job, reason, signal }).catch(() => undefined)
+}
+
+async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal }: EncodeJob): Promise<void> {
+  const input = join(directory, 'input')
+  const output = join(directory, 'output')
+  await client.downloadInput({ job, destination: input, signal })
+  assertLease(signal)
+
+  // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
+  const result: unknown = await engine(input, { output, signal })
+  assertLease(signal)
+  if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result })
+  if (result !== 'encoded') throw new CompressionWorkerError('INVALID_OUTPUT')
+
+  const declaration = await declareOutput(output, { job, task, signal })
+  assertLease(signal)
+  if (declaration === null) return await skipJob(client, { job, signal, reason: 'insufficient' })
+  await client.uploadOutput({ job, filePath: output, declaration, signal })
+  assertLease(signal)
+  await client.complete(job, signal)
+}
+
+async function reportFailure(client: CompressionWorkerClientLike, { job, signal, error, timeoutMs }: JobRun & {
+  error: unknown; timeoutMs: number
+}): Promise<void> {
+  if (signal.aborted || (error instanceof CompressionWorkerError && error.code === 'LEASE_LOST')) return
+  const failSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+  await client.fail(job, failSignal).catch(() => undefined)
+}
+
+function exceedsInputBudget({ task, sizeBytes }: CompressionJob): boolean {
+  return BigInt(sizeBytes) > (task === IMAGE_TASK ? maxImageBytes : maxVideoBytes)
+}
+
+export async function processCompressionJob(
+  client: CompressionWorkerClientLike,
+  { job, signal: shutdown, options = {} }: JobRun & { options?: CompressionRunnerOptions },
+): Promise<void> {
+  const task = parseTask(job.task)
+  const engine = engineFor(task, options.engines ?? defaultEngines)
+  const leaseLost = new AbortController()
+  const stopRenewal = new AbortController()
+  const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
+  const renewal = renewLease(client, {
+    job, signal: AbortSignal.any([workSignal, stopRenewal.signal]), leaseLost,
+    intervalMs: options.renewIntervalMs ?? DEFAULT_RENEW_INTERVAL_MS,
+  })
+
+  let directory: string | undefined
+  try {
+    assertLease(workSignal)
+    if (!engine || exceedsInputBudget(job)) {
+      return await skipJob(client, { job, signal: workSignal, reason: 'unsupported' })
+    }
+
+    directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))
+    await encodeJob(client, { job, task, signal: workSignal, engine, directory })
+  } catch (error) {
+    await reportFailure(client, { job, signal: workSignal, error, timeoutMs: options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS })
+  } finally {
+    stopRenewal.abort()
+    await renewal
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+  }
+}
+
+function selectEngines(tasks: CompressionTask[], requested: CompressionEngines): CompressionEngines {
   const engines: CompressionEngines = {}
   for (const task of tasks) {
     const engine = engineFor(task, requested)
     if (!engine) throw new CompressionWorkerError('INVALID_JOB')
-    if (task === 'image.compress') engines.image = engine
+    if (task === IMAGE_TASK) engines.image = engine
     else engines.video = engine
   }
+  return engines
+}
 
-  const heartbeat = (async () => {
-    while (!signal.aborted) {
-      try {
-        await raceAbort(client.heartbeat(tasks, signal), signal)
-      } catch { /* transient; retry without logging response data */ }
-      await delay(options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, signal)
+async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs }: {
+  tasks: CompressionTask[]; signal: AbortSignal; intervalMs: number
+}): Promise<void> {
+  while (!signal.aborted) {
+    await raceAbort(Promise.resolve().then(() => client.heartbeat(tasks, signal)), signal).catch(() => undefined)
+    await delay(intervalMs, signal)
+  }
+}
+
+async function pollJobs(client: CompressionWorkerClientLike, { signal, options }: { signal: AbortSignal; options: CompressionRunnerOptions }): Promise<void> {
+  while (!signal.aborted) {
+    let job: CompressionJob | null
+    try {
+      job = await raceAbort(client.claim(signal), signal)
+      assertLease(signal)
+    } catch {
+      await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+      continue
     }
-  })()
+    if (job === null) {
+      await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+      continue
+    }
+    await processCompressionJob(client, { job, signal, options })
+  }
+}
 
+export async function runCompressionWorker(
+  client: CompressionWorkerClientLike,
+  { signal, ...options }: CompressionRunnerOptions & { signal: AbortSignal },
+): Promise<void> {
+  const tasks = [...new Set((options.tasks ?? [IMAGE_TASK]).map(parseTask))]
+  if (tasks.length === 0) throw new CompressionWorkerError('INVALID_JOB')
+  const engines = selectEngines(tasks, options.engines ?? defaultEngines)
+  const heartbeat = sendHeartbeats(client, { tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS })
   try {
-    while (!signal.aborted) {
-      let job: CompressionJob | null
-      try {
-        job = await raceAbort(client.claim(signal), signal)
-      } catch {
-        if (signal.aborted) break
-        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
-        continue
-      }
-      if (signal.aborted) break
-      if (!job) {
-        await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
-        continue
-      }
-      await processCompressionJob(client, job, signal, { ...options, engines })
-    }
+    await pollJobs(client, { signal, options: { ...options, engines } })
   } finally {
     await Promise.allSettled([heartbeat])
   }

@@ -19,7 +19,7 @@ before(async () => {
   dom.window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, clearRect() {} })
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
-  router = await import('react-router-dom')
+  router = await import('react-router')
   const virtual = {
     '@/lib/thumbnail-cache': `export function acquireThumbnail(path, priority) { return window.__media.lease('thumbnail', path, priority) }
       export function hasReadyThumbnail() { return false }`,

@@ -26,7 +26,7 @@ const hasFfmpeg = () => ffmpegOk
 
 test.before(async () => { ffmpegOk = await ffmpegAvailable() })
 
-async function makeVideo(dir: string, name: string, color: string, args: string[]) {
+async function makeVideo(dir: string, name: string, color: string, args: readonly string[]) {
   const path = join(dir, name)
   await execFileP('ffmpeg', [
     '-y', '-v', 'error', '-f', 'lavfi',
@@ -52,7 +52,7 @@ for (const spec of [
     const dir = mkdtempSync(join(tmpdir(), 'thumbvid-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const video = await makeVideo(dir, spec.file, 'green', spec.args)
-    const png = await decodeFirstFramePng(video, new AbortController().signal)
+    const png = await decodeFirstFramePng({ input: video, signal: new AbortController().signal })
     assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG')
     const [w, h] = await dims(png)
     assert.ok(w && h && w <= 1024 && h <= 1024)
@@ -70,7 +70,7 @@ test('decodeFirstFramePng downscales without enlarging', async (t) => {
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', path,
   ])
   const { readFile } = await import('node:fs/promises')
-  const png = await decodeFirstFramePng(await readFile(path), new AbortController().signal)
+  const png = await decodeFirstFramePng({ input: await readFile(path), signal: new AbortController().signal })
   assert.deepEqual(await dims(png), [1024, 512])
 })
 
@@ -87,8 +87,8 @@ test('decodeFirstFramePng decodes an HEVC still (HEIC-shaped MP4)', async (t) =>
   const { readFile } = await import('node:fs/promises')
   const source = await readFile(path)
   const signal = new AbortController().signal
-  assert.deepEqual(await dims(await decodeFirstFramePng(source, signal)), [1024, 512])
-  assert.deepEqual(await dims(await decodeFirstFramePng(source, signal, 1536)), [1536, 768])
+  assert.deepEqual(await dims(await decodeFirstFramePng({ input: source, signal })), [1024, 512])
+  assert.deepEqual(await dims(await decodeFirstFramePng({ input: source, signal, edge: 1536 })), [1536, 768])
   // Sharp alone must not be able to decode it: the ffmpeg path is required.
   await assert.rejects(sharp(source).resize(32, 32).webp().toBuffer())
 })
@@ -97,18 +97,18 @@ test('decodeFirstFramePng rejects SVG and garbage without leaking child output',
   if (!hasFfmpeg()) return t.skip('ffmpeg not available')
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')
   await assert.rejects(
-    decodeFirstFramePng(svg, new AbortController().signal),
+    decodeFirstFramePng({ input: svg, signal: new AbortController().signal }),
     (error: Error) => {
       assert.equal(error.message, 'media decode failed')
       return true
     },
   )
   await assert.rejects(
-    decodeFirstFramePng(Buffer.alloc(0), new AbortController().signal),
+    decodeFirstFramePng({ input: Buffer.alloc(0), signal: new AbortController().signal }),
     /media decode failed/,
   )
   await assert.rejects(
-    decodeFirstFramePng(Buffer.from('not a video at all'), new AbortController().signal),
+    decodeFirstFramePng({ input: Buffer.from('not a video at all'), signal: new AbortController().signal }),
     /media decode failed/,
   )
 })
@@ -118,7 +118,7 @@ test('decodeFirstFramePng honours an already-aborted signal', async (t) => {
   const controller = new AbortController()
   controller.abort()
   await assert.rejects(
-    decodeFirstFramePng(Buffer.from('whatever'), controller.signal),
+    decodeFirstFramePng({ input: Buffer.from('whatever'), signal: controller.signal }),
     /media decode aborted/,
   )
 })

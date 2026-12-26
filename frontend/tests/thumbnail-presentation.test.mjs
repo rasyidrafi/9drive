@@ -49,7 +49,7 @@ test('a published edit repositions mounted covers immediately and survives remou
   const { publishThumbnailPresentation } = presentation
   const stale = { id: 'photo', thumbnailVersion: 'v1', thumbnailPositionX: 0.5, thumbnailPositionY: 0.5 }
   assert.deepEqual(probe(stale), { x: 0.5, y: 0.5, thumbnailVersion: 'v1' })
-  publishThumbnailPresentation('photo', { x: 0.2, y: 0.8, thumbnailVersion: 'v2' }, baseline)
+  publishThumbnailPresentation('photo', { value: { x: 0.2, y: 0.8, thumbnailVersion: 'v2' }, previous: baseline })
   assert.deepEqual(probe(stale), { x: 0.2, y: 0.8, thumbnailVersion: 'v2' }, 'stale listing copy keeps the edit')
   // Remount (virtualization) reads the same published value.
   assert.deepEqual(probe(stale), { x: 0.2, y: 0.8, thumbnailVersion: 'v2' })
@@ -60,7 +60,7 @@ test('a published edit repositions mounted covers immediately and survives remou
 
 test('fresher server state is never overridden by a published edit', async () => {
   const { publishThumbnailPresentation } = presentation
-  publishThumbnailPresentation('movie', { x: 0.1, y: 0.9, thumbnailVersion: 'v2' }, baseline)
+  publishThumbnailPresentation('movie', { value: { x: 0.1, y: 0.9, thumbnailVersion: 'v2' }, previous: baseline })
   const stale = { id: 'movie', thumbnailVersion: 'v1', thumbnailPositionX: 0.5, thumbnailPositionY: 0.5 }
   assert.equal(probe(stale).x, 0.1)
   // A refresh carrying a newer version/position wins and drops the entry.
@@ -71,7 +71,7 @@ test('fresher server state is never overridden by a published edit', async () =>
 
 test('a position-only edit keeps the same version but later server positions win', async () => {
   const { publishThumbnailPresentation } = presentation
-  publishThumbnailPresentation('clip', { x: 0.3, y: 0.3, thumbnailVersion: 'v1' }, baseline)
+  publishThumbnailPresentation('clip', { value: { x: 0.3, y: 0.3, thumbnailVersion: 'v1' }, previous: baseline })
   const coords = { id: 'clip', thumbnailVersion: 'v1' }
   assert.deepEqual(probe({ ...coords, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5 }), { x: 0.3, y: 0.3, thumbnailVersion: 'v1' })
   assert.deepEqual(probe({ ...coords, thumbnailPositionX: 0.7, thumbnailPositionY: 0.2 }), { x: 0.7, y: 0.2, thumbnailVersion: 'v1' })
@@ -87,11 +87,11 @@ test('clearing presentations and session changes drop published edits', async (t
   t.after(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
   const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
   const dto = { id: 'session-file', thumbnailVersion: 'v1', thumbnailPositionX: 0.5, thumbnailPositionY: 0.5 }
-  publishThumbnailPresentation('session-file', { x: 0, y: 1, thumbnailVersion: 'v2' }, baseline)
+  publishThumbnailPresentation('session-file', { value: { x: 0, y: 1, thumbnailVersion: 'v2' }, previous: baseline })
   assert.equal(probe(dto).y, 1)
   clearThumbnailPresentations(['session-file'])
   assert.deepEqual(probe(dto), { x: 0.5, y: 0.5, thumbnailVersion: 'v1' })
-  publishThumbnailPresentation('session-file', { x: 0, y: 1, thumbnailVersion: 'v2' }, baseline)
+  publishThumbnailPresentation('session-file', { value: { x: 0, y: 1, thumbnailVersion: 'v2' }, previous: baseline })
   auth.clearAuthSession()
   assert.deepEqual(probe(dto), { x: 0.5, y: 0.5, thumbnailVersion: 'v1' }, 'session change clears the store')
 })
@@ -101,7 +101,7 @@ test('FileCover paints the normalized position with object-position and follows 
   const { FileCover } = await vite.ssrLoadModule('/src/components/drive/FileCover.tsx')
   const file = { id: 'cover-photo', thumbnailVersion: 'v1', thumbnailPositionX: 0.25, thumbnailPositionY: 0.75, name: 'cover.jpg', mimeType: 'image/jpeg' }
   assert.match(renderToStaticMarkup(createElement(FileCover, { file })), /object-position:\s*25% 75%/)
-  publishThumbnailPresentation('cover-photo', { x: 0, y: 1, thumbnailVersion: 'v2' }, { ...baseline, x: .25, y: .75 })
+  publishThumbnailPresentation('cover-photo', { value: { x: 0, y: 1, thumbnailVersion: 'v2' }, previous: { ...baseline, x: .25, y: .75 } })
   const html = renderToStaticMarkup(createElement(FileCover, { file }))
   assert.match(html, /object-position:\s*0% 100%/)
   // Object URL is pending in SSR; the published version reaches the path via thumbnailPath.

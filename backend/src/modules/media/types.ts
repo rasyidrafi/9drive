@@ -12,6 +12,11 @@ export function isMediaTask(value: unknown): value is MediaTask {
   return mediaTasks.some(task => task === value)
 }
 export function mediaGrants(grants: unknown): MediaTask[] {
-  if (!Array.isArray(grants) || !grants.every(grant => isMediaTask(grant?.task))) return []
-  return grants.map(grant => grant.task)
+  if (!Array.isArray(grants)) return []
+  const tasks: MediaTask[] = []
+  for (const grant of grants as unknown[]) {
+    if (typeof grant !== 'object' || grant === null || !('task' in grant) || !isMediaTask(grant.task)) return []
+    tasks.push(grant.task)
+  }
+  return tasks
 }

@@ -5,11 +5,10 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
 
-const backendRoot = dirname(dirname(fileURLToPath(import.meta.url)))
+const backendRoot = dirname(__dirname)
 
 async function temporary(t: TestContext): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-compressor-cli-test-'))

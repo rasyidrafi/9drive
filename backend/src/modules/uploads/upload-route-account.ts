@@ -1,0 +1,102 @@
+import { chooseAccount, eligibleAccounts } from './routing-policy.js'
+import { isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
+import { prisma } from '../../config/prisma.js'
+import { syncGoogleQuota } from '../google/google.service.js'
+import { syncS3Quota } from '../s3/s3.service.js'
+import { s3SpaceHolds } from './s3-multipart.js'
+import { ZERO_BYTES } from './upload-request.js'
+
+type SelectAccountOptions = {
+  userId: string
+  sizeBytes: bigint
+  reservedBytesByAccount?: Map<string, bigint>
+  targetAccountId?: string | null
+}
+
+function hasAccountTarget(targetAccountId: string | null | undefined): targetAccountId is string {
+  return typeof targetAccountId === 'string' && targetAccountId !== ''
+}
+
+async function fetchConnectedAccounts(options: {
+  userId: string
+  targetAccountId?: string | null
+}) {
+  const { userId, targetAccountId } = options
+  return await prisma.connectedAccount.findMany({
+    where: {
+      userId,
+      provider: { in: ['google_drive', 's3'] },
+      status: 'connected',
+      ...(hasAccountTarget(targetAccountId) ? { id: targetAccountId } : {}),
+    },
+    include: {
+      storageAccount: true,
+      s3StorageConfig: { select: { quotaBytes: true, status: true } },
+    },
+  })
+}
+
+async function refreshAccountQuota(account: { id: string; provider: string }) {
+  try {
+    if (account.provider === 's3') await syncS3Quota(account.id)
+    else await syncGoogleQuota(account.id)
+  } catch {
+    console.warn('[upload] quota sync failed')
+    await prisma.connectedAccount
+      .update({
+        where: { id: account.id },
+        data: { lastError: 'Quota sync failed' },
+      })
+      .catch(() => undefined)
+  }
+}
+
+export function syncQuotaInBackground(accountId: string) {
+  void syncGoogleQuota(accountId).catch(() => console.warn('[upload] quota sync failed'))
+}
+
+export async function selectAccount(options: SelectAccountOptions) {
+  const accounts = await fetchConnectedAccounts(options)
+  // WHY: An empty reload may mean the last account disconnected during the scan.
+  const { accounts: fresh } = await refreshStaleQuotas(accounts, {
+    scan: refreshAccountQuota,
+    reload: () => fetchConnectedAccounts(options),
+  })
+  const cappedS3Ids = fresh.filter(isCappedS3Account).map(({ id }) => id)
+  const holds =
+    cappedS3Ids.length > 0
+      ? await prisma.uploadSession.groupBy({
+          by: ['targetConnectedAccountId'],
+          where: { targetConnectedAccountId: { in: cappedS3Ids }, ...s3SpaceHolds() },
+          _sum: { sizeBytes: true },
+        })
+      : []
+  const s3Held = new Map(
+    holds.map((row) => [row.targetConnectedAccountId, row._sum.sizeBytes ?? ZERO_BYTES]),
+  )
+  const reserved = options.reservedBytesByAccount ?? new Map<string, bigint>()
+  const eligible = eligibleAccounts(fresh, {
+    sizeBytes: options.sizeBytes,
+    reservedBytesByAccount: reserved,
+    s3Held,
+  })
+  if (eligible.length === 0) return null
+  if (hasAccountTarget(options.targetAccountId)) {
+    return eligible.find(({ account }) => account.id === options.targetAccountId)?.account ?? null
+  }
+  const policy = await prisma.uploadRoutingPolicy.upsert({
+    where: { userId: options.userId },
+    create: { userId: options.userId, mode: 'most_available', priorityAccountIds: [] },
+    update: {},
+  })
+  const selected = chooseAccount(eligible, policy)
+  if (policy.mode === 'round_robin') {
+    await prisma.uploadRoutingPolicy.update({
+      where: { userId: options.userId },
+      data: { roundRobinCursor: policy.roundRobinCursor + 1 },
+    })
+  }
+  return selected
+}
+
+export type SelectedStorageAccount = NonNullable<Awaited<ReturnType<typeof selectAccount>>>

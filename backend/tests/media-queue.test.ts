@@ -21,6 +21,8 @@ function file(id = 'file', fields: Partial<File> = {}): File {
   return {
     id, userId: 'owner', connectedAccountId: 'account', folderId: null, localPlacement: false, providerMissing: false, provider: 'google_drive', providerFileId: `provider-${id}`,
     name: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
+    compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
+    thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     capturedAt: null, galleryAt: new Date(0), mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null, ...fields,
   }
@@ -104,15 +106,15 @@ test('enqueue is idempotent, promotes only queued work, respects policy, and rep
   const { db, jobs, policies } = memoryDb()
   const tx = db as any
   const photo = file()
-  await Promise.all(Array.from({ length: 12 }, () => enqueueInTransaction(tx, photo, 10)))
+  await Promise.all(Array.from({ length: 12 }, () => enqueueInTransaction(tx, { file: photo, priority: 10 })))
   assert.equal(jobs.size, 1)
-  await enqueueInTransaction(tx, photo, 50)
-  await enqueueInTransaction(tx, photo, 10)
+  await enqueueInTransaction(tx, { file: photo, priority: 50 })
+  await enqueueInTransaction(tx, { file: photo, priority: 10 })
   const job = [...jobs.values()][0]
   assert.equal(job.priority, 50)
 
   job.status = 'leased'
-  await enqueueInTransaction(tx, photo, 100)
+  await enqueueInTransaction(tx, { file: photo, priority: 100 })
   assert.equal(job.status, 'leased')
   assert.equal(job.priority, 50)
 
@@ -120,23 +122,23 @@ test('enqueue is idempotent, promotes only queued work, respects policy, and rep
   job.outputKey = 'new-output'
   job.outputBytes = 123
   job.updatedAt = new Date(500)
-  await enqueueInTransaction(tx, photo, 100, { outputKey: 'old-output', updatedAt: new Date(499) })
+  await enqueueInTransaction(tx, { file: photo, priority: 100, repair: { outputKey: 'old-output', updatedAt: new Date(499) } })
   assert.equal(job.status, 'completed', 'a stale missing-output observation cannot discard a newer publication')
   assert.equal(job.outputKey, 'new-output')
-  await enqueueInTransaction(tx, photo, 100, { outputKey: 'new-output', updatedAt: new Date(500) })
+  await enqueueInTransaction(tx, { file: photo, priority: 100, repair: { outputKey: 'new-output', updatedAt: new Date(500) } })
   assert.equal(job.status, 'queued')
   assert.equal(job.priority, 100)
   assert.equal(job.attempt, 0)
   assert.equal(job.outputKey, null)
   assert.equal(job.outputBytes, null)
   job.status = 'failed'
-  await enqueueInTransaction(tx, photo, 100, { outputKey: null, updatedAt: job.updatedAt })
+  await enqueueInTransaction(tx, { file: photo, priority: 100, repair: { outputKey: null, updatedAt: job.updatedAt } })
   assert.equal(job.status, 'failed', 'exhausted jobs need explicit retry')
 
   policies.set('other', { imageEnabled: false, videoEnabled: true })
-  assert.equal(await enqueueInTransaction(tx, file('other', { userId: 'other' }), 50), null)
-  assert.equal(await enqueueInTransaction(tx, file('deleted', { status: 'deleted' }), 50), null)
-  assert.equal(await enqueueInTransaction(tx, file('svg', { mimeType: 'image/svg+xml' }), 50), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('other', { userId: 'other' }), priority: 50 }), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('deleted', { status: 'deleted' }), priority: 50 }), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('svg', { mimeType: 'image/svg+xml' }), priority: 50 }), null)
   assert.equal(jobs.size, 1)
 })
 
@@ -195,11 +197,11 @@ test('Google upload publishes its automatic job in the same transaction and retr
     return result
   })
   setFailure('new-file')
-  await assert.rejects(commitGoogleSession(session as any, 'account', Response.json({ id: 'provider', md5Checksum: 'new-md5' })), /injected/)
+  await assert.rejects(commitGoogleSession(session as any, { accountId: 'account', response: Response.json({ id: 'provider', md5Checksum: 'new-md5' }) }), /injected/)
   assert.equal(committed, null)
   assert.equal(jobs.size, 0)
   setFailure(null)
-  await commitGoogleSession(session as any, 'account', Response.json({ id: 'provider', md5Checksum: 'new-md5' }))
+  await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({ id: 'provider', md5Checksum: 'new-md5' }) })
   assert.ok(committed)
   assert.equal(jobs.size, 1)
   assert.equal([...jobs.values()][0].priority, 50)
@@ -248,7 +250,7 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   })
   const request = () => Object.assign(Readable.from([Buffer.from('sample')]), { headers: { 'content-length': '6' } })
   setFailure('s3-id')
-  await assert.rejects(receiveS3Session(request() as any, session as any, 'account'), /injected/)
+  await assert.rejects(receiveS3Session(request() as any, { session: session as any, accountId: 'account' }), /injected/)
   assert.equal(row.status, 's3_sending')
   assert.equal(committed, null)
   assert.equal(jobs.size, 0)
@@ -348,7 +350,17 @@ test('Google import reconciles provider content without undoing local moves or t
   const row = records.get('existing')!
   const sync = () => syncGoogleAppFolderFiles('account', 'owner')
   const request = (path: string, method: string, body: object) => handler(fileRouter, path, method)({ user: { id: 'owner' }, body }, { json: (x: unknown) => x }, (error: unknown) => { throw error })
-  const lookup = () => handler(publicRouter, '/files/:token', 'get')({ params: { token: 'fixture' } }, { json: (x: unknown) => x }, (error: { code: string }) => error.code)
+  const lookup = async () => {
+    try {
+      return await handler(publicRouter, '/files/:token', 'get')(
+        { params: { token: 'fixture' } },
+        { json: (x: unknown) => x },
+        (error: { code: string }) => error.code,
+      )
+    } catch (error) {
+      return (error as { code?: string }).code
+    }
+  }
   replace(t, prisma.fileShare, 'findFirst', async ({ where }: any) => {
     assert.equal(where.enabled, true)
     return { file: row }

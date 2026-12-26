@@ -140,7 +140,7 @@ test('every cloud model adapter sends the documented request and returns a verif
   for (const model of cloudModels) {
     await t.test(`${model.provider} ${model.modelId}`, async (t) => {
       const calls = dynamicHandler(t, true)
-      const result = await classifyCloud(configFor(model), PNG, taxonomy)
+      const result = await classifyCloud(configFor(model), { image: PNG, taxonomy })
       assert.deepEqual(result, {
         taxonomyVersion: 1,
         labels: [{ label: 'animal', score: 0.8, children: [{ label: 'dog', score: 0.8 }] }],
@@ -151,7 +151,7 @@ test('every cloud model adapter sends the documented request and returns a verif
       assert.equal(call.method, 'POST')
       assert.equal(call.init.redirect, 'error')
       assert.ok(call.init.signal instanceof AbortSignal)
-      assert.ok(call.init.dispatcher)
+      assert.ok('dispatcher' in call.init && call.init.dispatcher)
       assert.ok(call.body.questions.root)
       assert.ok(call.body.questions.child_animal)
       assert.equal(call.init.headers && (call.init.headers as Record<string, string>)['content-type'], 'application/json')
@@ -208,10 +208,10 @@ test('custom base URL supports prefixes and an already-complete /v1/systemone pa
   const base = {
     provider: 'custom', modelId: 'm1', modelName: 'M1', apiKey: KEY,
   } as const
-  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api' }, PNG, taxonomy)
-  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/' }, PNG, taxonomy)
-  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/v1' }, PNG, taxonomy)
-  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/v1/systemone/' }, PNG, taxonomy)
+  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api' }, { image: PNG, taxonomy })
+  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/' }, { image: PNG, taxonomy })
+  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/v1' }, { image: PNG, taxonomy })
+  await classifyCloud({ ...base, baseUrl: 'https://custom.test/api/v1/systemone/' }, { image: PNG, taxonomy })
   assert.deepEqual(calls.map(call => call.url), [
     'https://custom.test/api/v1/systemone',
     'https://custom.test/api/v1/systemone',
@@ -223,7 +223,7 @@ test('custom base URL supports prefixes and an already-complete /v1/systemone pa
 test('provider errors, oversized responses and invalid answers fail without revealing secrets', async (t) => {
   const config: CloudConfig = { provider: 'google', modelId: 'gemini-decision-2', apiKey: KEY }
   installFetch(t, () => json(401, { error: `bad key ${KEY}` }))
-  await assert.rejects(classifyCloud(config, PNG, taxonomy), (error: Error) => {
+  await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), (error: Error) => {
     assert.ok(error.message.includes('HTTP 401'))
     assert.equal(error.message.includes(KEY), false)
     return true
@@ -231,7 +231,7 @@ test('provider errors, oversized responses and invalid answers fail without reve
 
   await t.test('oversized response', async (t) => {
     installFetch(t, () => json(200, { answers: {}, padding: 'x'.repeat(1_100_000) }))
-    await assert.rejects(classifyCloud(config, PNG, taxonomy), /response too large/)
+    await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), /response too large/)
   })
 
   await t.test('malformed choice probability', async (t) => {
@@ -240,17 +240,17 @@ test('provider errors, oversized responses and invalid answers fail without reve
         type: 'choice', choice: 'animal', probabilities: { animal: 2 },
       } },
     }))
-    await assert.rejects(classifyCloud(config, PNG, taxonomy), /response was invalid/)
+    await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), /response was invalid/)
   })
 
   await t.test('rejects empty, unknown-format and oversize images before fetch', async (t) => {
     const calls = installFetch(t, () => { throw new Error('must not fetch') })
-    await assert.rejects(classifyCloud(config, Buffer.alloc(0), taxonomy))
-    await assert.rejects(classifyCloud(config, Buffer.from('not an image'), taxonomy))
+    await assert.rejects(classifyCloud(config, { image: Buffer.alloc(0), taxonomy }))
+    await assert.rejects(classifyCloud(config, { image: Buffer.from('not an image'), taxonomy }))
     const cloudflare: CloudConfig = {
       provider: 'cloudflare', modelId: '@cf/cloudflare/clef', apiKey: KEY, accountId: 'account123',
     }
-    await assert.rejects(classifyCloud(cloudflare, Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]), taxonomy))
+    await assert.rejects(classifyCloud(cloudflare, { image: Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]), taxonomy }))
     assert.equal(calls.length, 0)
   })
 })
@@ -259,11 +259,11 @@ test('invalid configuration and taxonomy are rejected without requests', async (
   const calls = installFetch(t, () => { throw new Error('must not fetch') })
   await assert.rejects(classifyCloud(
     { provider: 'cloudflare', modelId: '@cf/cloudflare/clef', apiKey: KEY } as CloudConfig,
-    PNG, taxonomy,
+    { image: PNG, taxonomy },
   ), /Invalid cloud configuration/)
   await assert.rejects(classifyCloud(
     { provider: 'google', modelId: 'gemini-decision-2', apiKey: KEY },
-    PNG, { ...taxonomy, version: 0 } as never,
+    { image: PNG, taxonomy: { ...taxonomy, version: 0 } as never },
   ), /Invalid taxonomy/)
   assert.equal(calls.length, 0)
 })

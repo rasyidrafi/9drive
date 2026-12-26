@@ -10,7 +10,7 @@ export type FolderItem = {
 
 export type FileItem = {
   thumbnailVersion?: string
-  /** Normalized thumbnail focal point (0-1); defaults to the center. */
+  // DESIGN: Focal coordinates are normalized (0–1); missing coordinates default to center.
   thumbnailPositionX?: number | null
   thumbnailPositionY?: number | null
   id?: string

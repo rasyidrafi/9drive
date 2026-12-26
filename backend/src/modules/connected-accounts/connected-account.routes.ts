@@ -1,23 +1,25 @@
+import { HTTP } from '../../utils/http-status.js'
 import type { Prisma, StorageAccount } from '@prisma/client'
 import { Router } from 'express'
-import { google } from 'googleapis'
 import { z } from 'zod'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
-import { getGlobalGoogleConfig } from '../google/google-config.js'
-import { HttpError } from '../../utils/http-error.js'
-import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
+import { type AuthRequest, authenticatedUser, requireAuth } from '../../middleware/auth.middleware.js'
 import { encryptText, hashToken, randomToken } from '../../utils/crypto.js'
-import { findOrCreateGoogleUser } from '../auth/registration.js'
+import { HttpError } from '../../utils/http-error.js'
+import { googleCallbackQuerySchema, googleScopes, handleGoogleCallback, OAUTH_STATE_TTL_MS } from '../google/oauth-callback.js'
 import { createOAuthClient, syncGoogleQuota } from '../google/google.service.js'
+import { getGlobalGoogleConfig } from '../google/google-config.js'
 import { measureS3Quota, syncS3Quota, testS3Connection } from '../s3/s3.service.js'
 
 export const connectedAccountRouter = Router()
 
+const MAX_S3_TEXT_LENGTH = 191
+
 const s3ConnectSchema = z.object({
-  name: z.string().trim().min(1).max(191),
-  bucket: z.string().trim().min(1).max(191),
-  region: z.string().trim().min(1).max(191),
+  name: z.string().trim().min(1).max(MAX_S3_TEXT_LENGTH),
+  bucket: z.string().trim().min(1).max(MAX_S3_TEXT_LENGTH),
+  region: z.string().trim().min(1).max(MAX_S3_TEXT_LENGTH),
   endpoint: z.string().url().optional().or(z.literal('')),
   accessKeyId: z.string().min(1),
   secretAccessKey: z.string().min(1),
@@ -37,14 +39,10 @@ const publicAccountSelect = {
   storageAccount: true,
 } satisfies Prisma.ConnectedAccountSelect
 
+const badRequest = (code: string, message: string) => new HttpError(HTTP.BAD_REQUEST, code, message)
+
 function serializeQuota(quota: StorageAccount) {
-  return {
-    ...quota,
-    totalBytes: quota.totalBytes?.toString() ?? null,
-    usedBytes: quota.usedBytes.toString(),
-    availableBytes: quota.availableBytes?.toString() ?? null,
-    trashBytes: quota.trashBytes?.toString() ?? null,
-  }
+  return { ...quota, totalBytes: quota.totalBytes?.toString() ?? null, usedBytes: quota.usedBytes.toString(), availableBytes: quota.availableBytes?.toString() ?? null, trashBytes: quota.trashBytes?.toString() ?? null }
 }
 
 function serializeAccount({ storageAccount, ...account }: Prisma.ConnectedAccountGetPayload<{ select: typeof publicAccountSelect }>) {
@@ -52,246 +50,119 @@ function serializeAccount({ storageAccount, ...account }: Prisma.ConnectedAccoun
 }
 
 async function syncQuotaForAccount(account: { id: string; provider: string }) {
-  if (account.provider === 's3') return syncS3Quota(account.id)
-  return syncGoogleQuota(account.id)
+  if (account.provider === 's3') return await syncS3Quota(account.id)
+  return await syncGoogleQuota(account.id)
 }
 
-connectedAccountRouter.get('/', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const findAccounts = () => prisma.connectedAccount.findMany({
-      where: { userId: req.user!.id, status: 'connected' },
-      select: publicAccountSelect,
-      orderBy: { createdAt: 'desc' },
-    })
-    const accounts = await findAccounts()
-    const missingQuota = accounts.filter((account) => !account.storageAccount?.lastSyncedAt)
-    for (const account of missingQuota) await syncQuotaForAccount(account).catch(() => undefined)
+function findConnectedAccounts(userId: string) {
+  return prisma.connectedAccount.findMany({ where: { userId, status: 'connected' }, select: publicAccountSelect, orderBy: { createdAt: 'desc' } })
+}
 
-    const syncedAccounts = missingQuota.length > 0 ? await findAccounts() : accounts
-    return res.json({ accounts: syncedAccounts.map(serializeAccount) })
-  } catch (error) {
-    return next(error)
-  }
+connectedAccountRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
+  const userId = authenticatedUser(req).id
+  const accounts = await findConnectedAccounts(userId)
+  const missingQuota = accounts.filter((account) => !(account.storageAccount?.lastSyncedAt instanceof Date))
+  for (const account of missingQuota) await syncQuotaForAccount(account).catch(() => undefined)
+  const syncedAccounts = missingQuota.length > 0 ? await findConnectedAccounts(userId) : accounts
+  res.json({ accounts: syncedAccounts.map(serializeAccount) })
 })
 
 async function createGoogleConnectUrl(req: AuthRequest) {
   const query = z.object({ providerConfigId: z.string().min(1).optional() }).parse(req.query)
-  const config = query.providerConfigId
-    ? await prisma.providerConfig.findFirstOrThrow({ where: { id: query.providerConfigId, OR: [{ userId: req.user!.id }, { userId: null }], provider: 'google_drive', status: 'active' } })
-    : await getGlobalGoogleConfig()
+  const userId = authenticatedUser(req).id
+  const config = query.providerConfigId === undefined
+    ? await getGlobalGoogleConfig()
+    : await prisma.providerConfig.findFirstOrThrow({ where: { id: query.providerConfigId, OR: [{ userId }, { userId: null }], provider: 'google_drive', status: 'active' } })
   const state = randomToken()
-  await prisma.oauthState.create({ data: { userId: req.user!.id, providerConfigId: config.id, flow: 'connect', stateHash: hashToken(state), expiresAt: new Date(Date.now() + 10 * 60_000) } })
-  const client = createOAuthClient(config)
-  return client.generateAuthUrl({
-    access_type: 'offline',
-    prompt: 'consent',
-    include_granted_scopes: true,
-    scope: config.scopes as string[],
-    state,
+  await prisma.oauthState.create({ data: { userId, providerConfigId: config.id, flow: 'connect', stateHash: hashToken(state), expiresAt: new Date(Date.now() + OAUTH_STATE_TTL_MS) } })
+  return createOAuthClient(config).generateAuthUrl({ access_type: 'offline', prompt: 'consent', include_granted_scopes: true, scope: googleScopes.parse(config.scopes), state })
+}
+
+function buildS3Connect(body: z.infer<typeof s3ConnectSchema>) {
+  const endpoint = body.endpoint === undefined || body.endpoint === '' ? null : body.endpoint
+  const providerAccountId = `${body.bucket}:${endpoint ?? body.region}`
+  const quotaText = body.quotaBytes ?? null
+  const config = {
+    name: body.name,
+    bucket: body.bucket,
+    region: body.region,
+    endpoint,
+    accessKeyIdEncrypted: encryptText(body.accessKeyId),
+    secretAccessKeyEncrypted: encryptText(body.secretAccessKey),
+    forcePathStyle: body.forcePathStyle ?? endpoint !== null,
+    quotaBytes: quotaText === null ? null : BigInt(quotaText),
+    status: 'active',
+  }
+  return { config, providerAccountId }
+}
+
+// WHY: Both probes must succeed before replacing an existing account's credentials, so a failed check never overwrites working credentials with unusable ones.
+async function probeS3(config: ReturnType<typeof buildS3Connect>['config']) {
+  try {
+    await testS3Connection(config)
+    return await measureS3Quota(config)
+  } catch {
+    throw badRequest('S3_CONNECTION_FAILED', 'Could not connect to the S3 bucket. Check the endpoint, bucket, region and credentials.')
+  }
+}
+
+async function persistS3Account(input: { body: z.infer<typeof s3ConnectSchema>; config: ReturnType<typeof buildS3Connect>['config']; providerAccountId: string; quota: Awaited<ReturnType<typeof measureS3Quota>>; userId: string }) {
+  const { body, config, providerAccountId, quota, userId } = input
+  // WHY: S3 uses its own storage config, not an OAuth provider config.
+  const accountData = {
+    providerConfigId: null, email: `${body.bucket} (S3)`, displayName: body.name,
+    accessTokenEncrypted: null, refreshTokenEncrypted: null, tokenExpiresAt: null,
+    scopes: [], status: 'connected', lastError: null,
+  }
+  const configCreate = { userId, ...config }
+  // WHY: A nested write commits the account, its replacement credentials, and quota together.
+  return await prisma.connectedAccount.upsert({
+    where: { userId_provider_providerAccountId: { userId, provider: 's3', providerAccountId } },
+    create: { ...accountData, userId, provider: 's3', providerAccountId, s3StorageConfig: { create: configCreate }, storageAccount: { create: quota } },
+    update: { ...accountData, s3StorageConfig: { upsert: { create: configCreate, update: config } }, storageAccount: { upsert: { create: quota, update: quota } } },
+    select: publicAccountSelect,
   })
 }
 
-connectedAccountRouter.post('/s3', requireAuth, async (req: AuthRequest, res, next) => {
+connectedAccountRouter.post('/s3', requireAuth, async (req: AuthRequest, res) => {
+  const body = s3ConnectSchema.parse(req.body)
+  const userId = authenticatedUser(req).id
+  const connect = buildS3Connect(body)
+  const quota = await probeS3(connect.config)
+  const account = await persistS3Account({ body, config: connect.config, providerAccountId: connect.providerAccountId, quota, userId })
+  res.status(HTTP.CREATED).json({ account: serializeAccount(account) })
+})
+
+connectedAccountRouter.get('/google/connect-url', requireAuth, async (req: AuthRequest, res) => {
+  const url = await createGoogleConnectUrl(req)
+  res.json({ url })
+})
+
+connectedAccountRouter.get('/google/connect', requireAuth, async (req: AuthRequest, res) => {
+  const url = await createGoogleConnectUrl(req)
+  res.redirect(url)
+})
+
+connectedAccountRouter.get('/google/callback', async (req: AuthRequest, res) => {
   try {
-    const body = s3ConnectSchema.parse(req.body)
-    const userId = req.user!.id
-    const providerAccountId = `${body.bucket}:${body.endpoint || body.region}`
-    const config = {
-      name: body.name,
-      bucket: body.bucket,
-      region: body.region,
-      endpoint: body.endpoint || null,
-      accessKeyIdEncrypted: encryptText(body.accessKeyId),
-      secretAccessKeyEncrypted: encryptText(body.secretAccessKey),
-      forcePathStyle: body.forcePathStyle ?? Boolean(body.endpoint),
-      quotaBytes: body.quotaBytes ? BigInt(body.quotaBytes) : null,
-      status: 'active',
-    }
-
-    // Both probes must succeed before replacing an existing account's credentials.
-    let quota
-    try {
-      await testS3Connection(config)
-      quota = await measureS3Quota(config)
-    } catch {
-      throw new HttpError(400, 'S3_CONNECTION_FAILED', 'Could not connect to the S3 bucket. Check the endpoint, bucket, region and credentials.')
-    }
-
-    const accountData = {
-      // S3 uses its own storage config, not an OAuth provider config.
-      providerConfigId: null,
-      email: `${body.bucket} (S3)`,
-      displayName: body.name,
-      accessTokenEncrypted: null,
-      refreshTokenEncrypted: null,
-      tokenExpiresAt: null,
-      scopes: [],
-      status: 'connected',
-      lastError: null,
-    }
-    const configCreate = { userId, ...config }
-    // A nested write commits the account, its replacement credentials, and quota together.
-    const account = await prisma.connectedAccount.upsert({
-      where: { userId_provider_providerAccountId: { userId, provider: 's3', providerAccountId } },
-      create: {
-        ...accountData,
-        userId,
-        provider: 's3',
-        providerAccountId,
-        s3StorageConfig: { create: configCreate },
-        storageAccount: { create: quota },
-      },
-      update: {
-        ...accountData,
-        s3StorageConfig: { upsert: { create: configCreate, update: config } },
-        storageAccount: { upsert: { create: quota, update: quota } },
-      },
-      select: publicAccountSelect,
-    })
-    return res.status(201).json({ account: serializeAccount(account) })
+    const query = googleCallbackQuerySchema.parse(req.query)
+    res.redirect(await handleGoogleCallback(query, 'connected-accounts'))
   } catch (error) {
-    return next(error)
+    if (error instanceof HttpError) throw error
+    console.error('Google OAuth callback failed.')
+    res.redirect(`${env.FRONTEND_URL}/google-connected?status=error`)
   }
 })
 
-connectedAccountRouter.get('/google/connect-url', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const url = await createGoogleConnectUrl(req)
-    return res.json({ url })
-  } catch (error) {
-    return next(error)
-  }
+connectedAccountRouter.post('/:id/sync-quota', requireAuth, async (req: AuthRequest, res) => {
+  const accountId = String(req.params.id)
+  const account = await prisma.connectedAccount.findFirstOrThrow({ where: { id: accountId, userId: authenticatedUser(req).id } })
+  const quota = await syncQuotaForAccount(account)
+  res.json({ quota: serializeQuota(quota) })
 })
 
-connectedAccountRouter.get('/google/connect', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const url = await createGoogleConnectUrl(req)
-    return res.redirect(url)
-  } catch (error) {
-    return next(error)
-  }
-})
-
-connectedAccountRouter.get('/google/callback', async (req, res, next) => {
-  try {
-    const query = z.object({ code: z.string(), state: z.string() }).parse(req.query)
-    const oauthState = await prisma.oauthState.findUniqueOrThrow({ where: { stateHash: hashToken(query.state) }, include: { providerConfig: true } })
-    if (oauthState.usedAt || oauthState.expiresAt < new Date()) return res.status(400).json({ code: 'GOOGLE_OAUTH_STATE_INVALID', message: 'OAuth state expired.' })
-    const client = createOAuthClient(oauthState.providerConfig)
-    const tokenResult = await client.getToken(query.code)
-    const tokens = tokenResult.tokens
-    if (!tokens.access_token) return res.status(400).json({ code: 'GOOGLE_OAUTH_FAILED', message: 'Google did not return required tokens.' })
-    client.setCredentials(tokens)
-    const oauth2 = google.oauth2({ version: 'v2', auth: client })
-    const profile = await oauth2.userinfo.get()
-    const providerAccountId = profile.data.id
-    const email = profile.data.email
-    if (!providerAccountId || !email) return res.status(400).json({ code: 'GOOGLE_PROFILE_FAILED', message: 'Google profile missing id or email.' })
-
-    if (oauthState.flow === 'login') {
-      const name = profile.data.name || email.split('@')[0] || 'Google User'
-      const user = await findOrCreateGoogleUser(email, name)
-      if (!user) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error&reason=registration_disabled`)
-      const existingAccount = await prisma.connectedAccount.findUnique({ where: { userId_provider_providerAccountId: { userId: user.id, provider: 'google_drive', providerAccountId } } })
-      const refreshTokenEncrypted = tokens.refresh_token ? encryptText(tokens.refresh_token) : existingAccount?.refreshTokenEncrypted
-      if (!refreshTokenEncrypted) {
-        console.error('Google login failed: no refresh token received and no existing account. Has refresh_token:', !!tokens.refresh_token)
-        return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
-      }
-      const account = await prisma.connectedAccount.upsert({
-        where: { userId_provider_providerAccountId: { userId: user.id, provider: 'google_drive', providerAccountId } },
-        create: {
-          userId: user.id,
-          providerConfigId: oauthState.providerConfigId,
-          provider: 'google_drive',
-          providerAccountId,
-          email,
-          displayName: profile.data.name,
-          avatarUrl: profile.data.picture,
-          accessTokenEncrypted: encryptText(tokens.access_token),
-          refreshTokenEncrypted,
-          tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-          scopes: oauthState.providerConfig.scopes as string[],
-          status: 'connected',
-        },
-        update: {
-          providerConfigId: oauthState.providerConfigId,
-          email,
-          displayName: profile.data.name,
-          avatarUrl: profile.data.picture,
-          accessTokenEncrypted: encryptText(tokens.access_token),
-          refreshTokenEncrypted,
-          tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-          scopes: oauthState.providerConfig.scopes as string[],
-          status: 'connected',
-        },
-      })
-      await prisma.oauthState.update({ where: { id: oauthState.id }, data: { usedAt: new Date(), userId: user.id } })
-      await syncGoogleQuota(account.id).catch(() => undefined)
-      const handoffToken = randomToken()
-      await prisma.authHandoff.create({ data: { userId: user.id, tokenHash: hashToken(handoffToken), expiresAt: new Date(Date.now() + 5 * 60_000) } })
-      return res.redirect(`${env.FRONTEND_URL}/google-auth?token=${handoffToken}`)
-    }
-
-    if (oauthState.flow !== 'connect' || !oauthState.userId) return res.status(400).json({ code: 'GOOGLE_OAUTH_STATE_INVALID', message: 'OAuth state expired.' })
-    const existingAccount = await prisma.connectedAccount.findUnique({ where: { userId_provider_providerAccountId: { userId: oauthState.userId, provider: 'google_drive', providerAccountId } } })
-    const refreshTokenEncrypted = tokens.refresh_token ? encryptText(tokens.refresh_token) : existingAccount?.refreshTokenEncrypted
-    if (!refreshTokenEncrypted) return res.status(400).json({ code: 'GOOGLE_OAUTH_FAILED', message: 'Google did not return required tokens.' })
-
-    const account = await prisma.connectedAccount.upsert({
-      where: { userId_provider_providerAccountId: { userId: oauthState.userId, provider: 'google_drive', providerAccountId } },
-      create: {
-        userId: oauthState.userId,
-        providerConfigId: oauthState.providerConfigId,
-        provider: 'google_drive',
-        providerAccountId,
-        email,
-        displayName: profile.data.name,
-        avatarUrl: profile.data.picture,
-        accessTokenEncrypted: encryptText(tokens.access_token),
-        refreshTokenEncrypted,
-        tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-        scopes: oauthState.providerConfig.scopes as string[],
-        status: 'connected',
-      },
-      update: {
-        providerConfigId: oauthState.providerConfigId,
-        email,
-        displayName: profile.data.name,
-        avatarUrl: profile.data.picture,
-        accessTokenEncrypted: encryptText(tokens.access_token),
-        refreshTokenEncrypted,
-        tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-        scopes: oauthState.providerConfig.scopes as string[],
-        status: 'connected',
-      },
-    })
-    await prisma.oauthState.update({ where: { id: oauthState.id }, data: { usedAt: new Date() } })
-    await syncGoogleQuota(account.id)
-    return res.redirect(`${env.FRONTEND_URL}/google-connected?status=success`)
-  } catch (error) {
-    console.error('Google OAuth callback failed:', error)
-    return res.redirect(`${env.FRONTEND_URL}/google-connected?status=error`)
-  }
-})
-
-connectedAccountRouter.post('/:id/sync-quota', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const accountId = String(req.params.id)
-    const account = await prisma.connectedAccount.findFirstOrThrow({ where: { id: accountId, userId: req.user!.id } })
-    const quota = await syncQuotaForAccount(account)
-    return res.json({ quota: serializeQuota(quota) })
-  } catch (error) {
-    return next(error)
-  }
-})
-
-connectedAccountRouter.delete('/:id', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const accountId = String(req.params.id)
-    await prisma.connectedAccount.updateMany({ where: { id: accountId, userId: req.user!.id }, data: { status: 'disconnected' } })
-    return res.json({ status: 'ok' })
-  } catch (error) {
-    return next(error)
-  }
+connectedAccountRouter.delete('/:id', requireAuth, async (req: AuthRequest, res) => {
+  const accountId = String(req.params.id)
+  await prisma.connectedAccount.updateMany({ where: { id: accountId, userId: authenticatedUser(req).id }, data: { status: 'disconnected' } })
+  res.json({ status: 'ok' })
 })

@@ -15,10 +15,10 @@ type Props = {
   onDelete: () => void
 }
 
-export function FolderContextMenu({ x, y, folder, onClose, onRename, onInvite, onCopyLink, onCompress, onDelete }: Props) {
+export function FolderContextMenu({ x: anchorX, y: anchorY, folder, onClose, onRename, onInvite, onCopyLink, onCompress, onDelete }: Props) {
   if (!folder) return null
   return (
-    <ActionMenu x={x} y={y} label={folder.name} detail="Folder" onClose={onClose}>
+    <ActionMenu x={anchorX} y={anchorY} label={folder.name} detail="Folder" onClose={onClose}>
       <MenuItem icon={Copy} label="Copy Link" onClick={onCopyLink} />
       <MenuItem icon={Edit3} label="Rename" onClick={onRename} />
       <MenuItem icon={UserPlus} label="Invite Member" onClick={onInvite} />

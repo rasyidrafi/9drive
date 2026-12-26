@@ -7,7 +7,7 @@ type ToolbarSelectProps = Omit<ComponentProps<'select'>, 'multiple' | 'size' | '
   icon?: ReactNode
 }
 
-/** Keep the real select as the focus target and anchor for its popup. */
+// DESIGN: Keep the native select as the keyboard focus target and popup anchor.
 export function ToolbarSelect({ icon, ...props }: ToolbarSelectProps) {
   return (
     <span className="folio-toolbar-select" title={props['aria-label']}>

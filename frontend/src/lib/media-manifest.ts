@@ -10,48 +10,75 @@ export type MediaManifest = {
 }
 export type ManifestResult = MediaManifest | { state: 'loading' | 'unavailable' }
 
+const MAX_POLL_ATTEMPTS = 8
+const DEFAULT_POLL_ATTEMPTS = 4
+const REQUEST_TIMEOUT_MS = 8000
+const MAX_RETRY_DELAY_MS = 4000
+const INITIAL_RETRY_DELAY_MS = 1000
+const INITIAL_SOURCE_WAIT_MS = 200
+
 function directory(previewUrl: string): URL {
-  const base = new URL(previewUrl, typeof document === 'undefined' ? 'http://localhost/' : document.baseURI)
+  const base = new URL(
+    previewUrl,
+    typeof document === 'undefined' ? 'http://localhost/' : document.baseURI,
+  )
   base.pathname = `${base.pathname.replace(/\/+$/, '')}/`
   base.hash = ''
   return base
 }
 
-/** Manifest paths are relative to the preview endpoint, not the current page. */
 export function resolveMediaResource(previewUrl: string, path: string): string | undefined {
   try {
     const url = new URL(path, directory(previewUrl))
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined
-  } catch { return undefined }
+  } catch {
+    return undefined
+  }
 }
 
 export function mediaManifestUrl(previewUrl: string): string {
   const base = directory(previewUrl)
   const result = new URL('media.json', base)
-  // Preserve an existing preview query for the manifest request. Child paths
-  // must carry their own authorization, including every HLS resource.
   result.search = base.search
   return result.href
 }
 
 function parseManifest(previewUrl: string, value: unknown): MediaManifest {
-  if (!value || typeof value !== 'object' || !('state' in value) ||
-      !['pending', 'ready', 'failed', 'original'].includes(String(value.state))) {
+  if (value === null || typeof value !== 'object' || !('state' in value)) {
     throw new Error('Invalid media manifest')
   }
-  const raw = value as Record<string, unknown>
-  const result: MediaManifest = { state: raw.state as MediaManifest['state'] }
-  for (const key of ['image', 'hls', 'remux', 'storyboard', 'poster'] as const) {
-    if (typeof raw[key] === 'string' && raw[key]) result[key] = resolveMediaResource(previewUrl, raw[key])
+  const { state, image, hls, remux, storyboard, poster } = value as Record<string, unknown>
+  if (state !== 'pending' && state !== 'ready' && state !== 'failed' && state !== 'original') {
+    throw new Error('Invalid media manifest')
   }
-  return result
+  const resources = Object.entries({ image, hls, remux, storyboard, poster }).flatMap<
+    [string, string | undefined]
+  >(([key, path]) =>
+    typeof path === 'string' && path !== '' ? [[key, resolveMediaResource(previewUrl, path)]] : [],
+  )
+  return { state, ...Object.fromEntries(resources) }
 }
 
 function delay(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) { reject(signal.reason); return }
-    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve() }, ms)
-    function abort() { clearTimeout(timer); reject(signal.reason) }
+    function abortReason() {
+      const reason: unknown = signal.reason
+      return reason instanceof Error
+        ? reason
+        : new DOMException('Media request cancelled', 'AbortError')
+    }
+    if (signal.aborted) {
+      reject(abortReason())
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    function abort() {
+      clearTimeout(timer)
+      reject(abortReason())
+    }
     signal.addEventListener('abort', abort, { once: true })
   })
 }
@@ -63,78 +90,138 @@ type PollOptions = {
   timeoutMs?: number
 }
 
-/** Pending is bounded; navigation aborts both an in-flight fetch and its timer. */
-export async function pollMediaManifest(previewUrl: string, signal: AbortSignal,
-  onUpdate: (result: ManifestResult) => void, options: PollOptions = {}) {
-  const request = options.fetch ?? fetch
-  const wait = options.wait ?? delay
-  const attempts = Math.max(1, Math.min(8, options.attempts ?? 4))
+async function readManifest(
+  previewUrl: string,
+  request: {
+    fetch: typeof fetch
+    signal: AbortSignal
+    timeoutMs: number
+  },
+) {
+  if (request.signal.aborted) return undefined
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  request.signal.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(abort, request.timeoutMs)
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    controller.signal.onabort = () =>
+      reject(new DOMException('Media request cancelled', 'AbortError'))
+  })
+  try {
+    const read = async () => {
+      const response = await request.fetch(mediaManifestUrl(previewUrl), {
+        signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+      })
+      if (!response.ok) throw new Error('Media manifest unavailable')
+      return parseManifest(previewUrl, await response.json())
+    }
+    const result = await Promise.race([read(), cancelled])
+    return controller.signal.aborted ? undefined : result
+  } finally {
+    clearTimeout(timer)
+    request.signal.removeEventListener('abort', abort)
+    controller.signal.onabort = null
+  }
+}
+
+function manifestFailure(previous: Partial<MediaManifest>): ManifestResult {
+  return previous.poster !== undefined ? { ...previous, state: 'failed' } : { state: 'unavailable' }
+}
+
+async function waitForRetry(
+  attempt: number,
+  retry: { wait: NonNullable<PollOptions['wait']>; signal: AbortSignal; attempts: number },
+) {
+  if (attempt + 1 >= retry.attempts) return true
+  try {
+    await retry.wait(
+      Math.min(MAX_RETRY_DELAY_MS, INITIAL_RETRY_DELAY_MS * 2 ** attempt),
+      retry.signal,
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+function pollConfig(options: PollOptions, signal: AbortSignal) {
+  const attempts = Math.max(
+    1,
+    Math.min(MAX_POLL_ATTEMPTS, options.attempts ?? DEFAULT_POLL_ATTEMPTS),
+  )
+  return {
+    request: {
+      fetch: options.fetch ?? fetch,
+      signal,
+      timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+    },
+    retry: { wait: options.wait ?? delay, signal, attempts },
+  }
+}
+
+export async function pollMediaManifest({
+  previewUrl,
+  signal,
+  onUpdate,
+  ...options
+}: PollOptions & {
+  previewUrl: string
+  signal: AbortSignal
+  onUpdate: (result: ManifestResult) => void
+}) {
+  const { request, retry } = pollConfig(options, signal)
   let previous: Partial<MediaManifest> = {}
-  for (let attempt = 0; attempt < attempts && !signal.aborted; attempt++) {
-    const controller = new AbortController()
-    const abort = () => controller.abort()
-    signal.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(abort, options.timeoutMs ?? 8000)
-    let rejectAbort = () => {}
-    const aborted = new Promise<never>((_, reject) => {
-      rejectAbort = () => reject(new DOMException('Media request cancelled', 'AbortError'))
-      controller.signal.addEventListener('abort', rejectAbort, { once: true })
-    })
+  for (let attempt = 0; attempt < retry.attempts; attempt++) {
     try {
-      const read = async () => {
-        const response = await request(mediaManifestUrl(previewUrl), {
-          signal: controller.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
-        })
-        if (!response.ok) throw new Error('Media manifest unavailable')
-        return parseManifest(previewUrl, await response.json())
-      }
-      const current = await Promise.race([read(), aborted])
-      if (signal.aborted || controller.signal.aborted) return
-      // A pending response may already expose a poster. Keep it until the
-      // terminal response, without ever retaining data across preview URLs.
+      const current = await readManifest(previewUrl, request)
+      if (current === undefined || signal.aborted) return
       const result = { ...previous, ...current }
       previous = result
       onUpdate(result)
       if (result.state !== 'pending') return
     } catch {
-      if (signal.aborted) return
-      // A missing/old manifest must never prevent original playback.
-      onUpdate(previous.poster ? { ...previous, state: 'failed' } : { state: 'unavailable' })
+      if (!signal.aborted) onUpdate(manifestFailure(previous))
       return
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', abort)
-      controller.signal.removeEventListener('abort', rejectAbort)
     }
-    if (attempt + 1 < attempts) {
-      try { await wait(Math.min(4000, 1000 * 2 ** attempt), signal) } catch { return }
-    }
+    if (!(await waitForRetry(attempt, retry))) return
   }
   if (!signal.aborted) onUpdate({ ...previous, state: 'failed' })
 }
 
-export function useMediaManifest(previewUrl?: string, posterVersion?: string | null): ManifestResult {
+export function useMediaManifest(
+  previewUrl?: string,
+  posterVersion?: string | null,
+): ManifestResult {
   const [current, setCurrent] = useState<{ url: string; result: ManifestResult }>()
   useEffect(() => {
-    if (!previewUrl) return
+    if (previewUrl === undefined || previewUrl === '') return
     const controller = new AbortController()
-    void pollMediaManifest(previewUrl, controller.signal, result => setCurrent({ url: previewUrl, result }))
+    void pollMediaManifest({
+      previewUrl,
+      signal: controller.signal,
+      onUpdate: (result) => setCurrent({ url: previewUrl, result }),
+    })
     return () => controller.abort()
   }, [previewUrl, posterVersion])
   return current && current.url === previewUrl ? current.result : { state: 'loading' }
 }
 
-/** Decide once per open: a late HLS job must not interrupt healthy playback. */
 export function useInitialVideoSources(previewUrl: string | undefined, manifest: ManifestResult) {
   const [selected, setSelected] = useState<{ url: string; hls?: string; remux?: string }>()
   useEffect(() => {
-    if (!previewUrl || selected?.url === previewUrl) return
+    if (previewUrl === undefined || previewUrl === '' || selected?.url === previewUrl) return
     const choose = () => {
       const sources = manifest as Partial<MediaManifest>
       setSelected({ url: previewUrl, hls: sources.hls, remux: sources.remux })
     }
-    if (manifest.state !== 'loading') { choose(); return }
-    const timer = setTimeout(choose, 200)
+    if (manifest.state !== 'loading') {
+      choose()
+      return
+    }
+    const timer = setTimeout(choose, INITIAL_SOURCE_WAIT_MS)
     return () => clearTimeout(timer)
   }, [previewUrl, manifest, selected])
   return selected?.url === previewUrl ? selected : undefined

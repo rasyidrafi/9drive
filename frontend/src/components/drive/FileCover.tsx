@@ -3,6 +3,15 @@ import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import { thumbnailPath } from '@/lib/thumbnail-policy'
 import { thumbnailObjectPosition, useThumbnailPresentation } from '@/lib/thumbnail-presentation'
 
+const artworkOrbit = { count: 7, radiusX: 87, radiusY: 109, stepX: 9, stepY: 10 }
+const artworkOrbitRadii = Array.from({ length: artworkOrbit.count }, (_unused, index) => ({
+  radiusX: artworkOrbit.radiusX - index * artworkOrbit.stepX,
+  radiusY: artworkOrbit.radiusY - index * artworkOrbit.stepY,
+}))
+const compactLabelThreshold = 5
+const compactLabelFontSize = 20
+const labelFontSize = 32
+
 type CoverFile = {
   thumbnailVersion?: string | null
   thumbnailPositionX?: number | null
@@ -32,16 +41,15 @@ function FileArtwork({ file }: { file: CoverFile }) {
         <path d="M0 0h300v185H0z" fill="currentColor" opacity=".03" />
         <g transform="rotate(-10 222 88)">
           <rect x="142" y="-36" width="194" height="254" rx="90" fill="currentColor" opacity=".1" />
-          {Array.from({ length: 7 }, (_, i) => <ellipse key={i} cx={239} cy={92} rx={87-i*9} ry={109-i*10} stroke="currentColor" opacity=".5" />)}
+          {artworkOrbitRadii.map(({ radiusX, radiusY }) => <ellipse key={radiusX} cx={239} cy={92} rx={radiusX} ry={radiusY} stroke="currentColor" opacity=".5" />)}
         </g>
         <Icon x={26} y={32} width={32} height={32} strokeWidth={1.5} />
-        <text x={26} y={142} fontFamily="var(--display)" fontSize={extension.length > 5 ? 20 : 32} fill="currentColor">{extension}</text>
+        <text x={26} y={142} fontFamily="var(--display)" fontSize={extension.length > compactLabelThreshold ? compactLabelFontSize : labelFontSize} fill="currentColor">{extension}</text>
       </svg>
     </span>
   )
 }
 
-/** The parent supplies the aspect ratio, corner radius and accessible file name. */
 export function FileCover({ file }: { file: CoverFile }) {
   const presentation = useThumbnailPresentation({
     id: file.id ?? '',
@@ -54,7 +62,7 @@ export function FileCover({ file }: { file: CoverFile }) {
   const artwork = <FileArtwork file={file} />
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden">
-      {canPreview && file.id && presentation.thumbnailVersion
+      {canPreview && file.id !== undefined && file.id !== '' && presentation.thumbnailVersion != null && presentation.thumbnailVersion !== ''
         ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={artwork} />
         : artwork}
       {mime.startsWith('video/') && <span className="absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>}

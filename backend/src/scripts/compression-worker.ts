@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { CompressionWorkerClient, type CompressionTask } from '../modules/compressor/client.js'
 import { runCompressionWorker } from '../modules/compressor/runner.js'
 
-export interface CompressionWorkerConfiguration {
+export type CompressionWorkerConfiguration = {
   apiUrl: string
   token: string
   tasks: CompressionTask[]
@@ -18,9 +18,9 @@ function enabled(value: string | undefined, fallback: boolean): boolean {
 
 async function credential(env: NodeJS.ProcessEnv): Promise<string> {
   const direct = env.COMPRESSION_WORKER_TOKEN?.trim()
-  if (direct) return direct
+  if (direct !== undefined && direct !== '') return direct
   const file = env.COMPRESSION_WORKER_TOKEN_FILE
-  if (!file) throw new Error('Missing compression worker credential.')
+  if (file === undefined || file === '') throw new Error('Missing compression worker credential.')
   const token = (await readFile(file, 'utf8')).trim()
   if (!token) throw new Error('Missing compression worker credential.')
   return token
@@ -46,7 +46,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
-    await runCompressionWorker(client, controller.signal, { tasks: config.tasks })
+    await runCompressionWorker(client, { signal: controller.signal, tasks: config.tasks })
   } finally {
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)

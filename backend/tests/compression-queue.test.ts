@@ -245,7 +245,7 @@ function install(t: TestContext, fixture = memoryDb()) {
 function installDelay(t: TestContext, fixture: ReturnType<typeof memoryDb>, throwOn?: string) {
   const calls: Array<{ tx: unknown; userId: string; fileId: string }> = []
   installDependencies({
-    delayAi: async (tx, userId, fileId) => {
+    delayAi: async ({ tx, userId, fileId }) => {
       assert.ok(fixture.locks.has(fileId), 'delayAi must run while the file row is locked')
       calls.push({ tx, userId, fileId })
       if (throwOn === fileId) throw new Error('injected delay failure')
@@ -281,14 +281,14 @@ test('google_drive jobs stay gated until conditional writes are verifiable', asy
   const drive = fixture.putFile(row('drive', { provider: 'google_drive', sizeBytes: 50n * MiB }))
   const auto = (file: FileRow) => prisma.$transaction(tx => enqueueAutomaticInTransaction(tx, file))
   assert.equal(await auto(drive), 0)
-  assert.deepEqual(await queueManual('owner', ['drive'], [], 'review'), { queued: 0, skipped: 1 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['drive'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 1 })
   assert.equal(fixture.jobs.size, 0)
   assert.equal(calls.length, 0)
 
   process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = 'true'
   assert.equal(await auto(drive), 1)
   const manual = fixture.putFile(row('drive-manual', { provider: 'google_drive' }))
-  assert.deepEqual(await queueManual('owner', ['drive-manual'], [], 'review'), { queued: 1, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['drive-manual'], folderIds: [], expectedMode: 'review' }), { queued: 1, skipped: 0 })
   assert.equal(calls.length, 2)
 })
 
@@ -314,12 +314,12 @@ test('manual queue walks owned recursive folders without a size threshold and sn
   fixture.putFile(row('in-deleted-folder', { folderId: 'deleted-folder' }))
   fixture.putFile(row('in-foreign-folder', { folderId: 'foreign-folder', userId: 'other', providerFileId: 'provider-foreign' }))
 
-  const result = await queueManual(
-    'owner',
-    ['tiny', 'tiny', deletedFile.id, foreign.id],
-    ['root', 'root', 'foreign-folder'],
-    'review',
-  )
+  const result = await queueManual({
+    userId: 'owner',
+    fileIds: ['tiny', 'tiny', deletedFile.id, foreign.id],
+    folderIds: ['root', 'root', 'foreign-folder'],
+    expectedMode: 'review',
+  })
 
   assert.deepEqual(result, { queued: 3, skipped: 4 })
   assert.equal(fixture.jobs.size, 3)
@@ -347,40 +347,40 @@ test('manual queue protects disabled users, stale policy modes, compressed versi
   fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'replace', imageMiB: 5, videoMiB: 100 })
   const photo = fixture.putFile(row('photo', { sizeBytes: 100n }))
 
-  assert.deepEqual(await queueManual('owner', ['photo'], [], 'review'), { queued: 0, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 0 })
   assert.equal(fixture.jobs.size, 0)
 
-  assert.deepEqual(await queueManual('owner', ['photo'], [], 'replace'), { queued: 1, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'replace' }), { queued: 1, skipped: 0 })
   const original = [...fixture.jobs.values()][0]
   assert.equal(original.mode, 'replace')
   assert.equal(calls.length, 1)
 
   // Changing policy never approves or rewrites an existing job.
   fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'review', imageMiB: 5, videoMiB: 100 })
-  assert.deepEqual(await queueManual('owner', ['photo'], [], 'replace'), { queued: 0, skipped: 0 })
-  assert.deepEqual(await queueManual('owner', ['photo'], [], 'review'), { queued: 0, skipped: 1 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'replace' }), { queued: 0, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 1 })
   assert.equal(fixture.jobs.size, 1)
   assert.equal(original.mode, 'replace')
   assert.equal(calls.length, 1, 'a duplicate insert does not delay AI twice')
 
   // A new content version gets its own job; the older job row is preserved.
   photo.checksum = 'replaced-md5'
-  assert.deepEqual(await queueManual('owner', ['photo'], [], 'review'), { queued: 1, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 1, skipped: 0 })
   assert.equal(fixture.jobs.size, 2)
   assert.ok(fixture.jobs.has(`photo:${sourceVersion(row('photo', { sizeBytes: 100n }))}`))
   assert.ok(fixture.jobs.has(`photo:${sourceVersion(photo)}`))
 
   fixture.policies.delete('owner')
   const defaultMode = fixture.putFile(row('default-mode', { mimeType: 'image/png', sizeBytes: 1n }))
-  assert.deepEqual(await queueManual('owner', [defaultMode.id], [], 'replace'), { queued: 0, skipped: 0 })
-  assert.deepEqual(await queueManual('owner', [defaultMode.id], [], 'review'), { queued: 1, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: [defaultMode.id], folderIds: [], expectedMode: 'replace' }), { queued: 0, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: [defaultMode.id], folderIds: [], expectedMode: 'review' }), { queued: 1, skipped: 0 })
   assert.equal([...fixture.jobs.values()].find(job => job.fileId === defaultMode.id)!.mode, 'review')
 
   fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'review', imageMiB: 5, videoMiB: 100 })
   fixture.users.set('owner', { id: 'owner', status: 'disabled' })
   const blocked = fixture.putFile(row('blocked', { mimeType: 'video/mp4' }))
   const before = fixture.jobs.size
-  assert.deepEqual(await queueManual('owner', [blocked.id], ['root'], 'review'), { queued: 0, skipped: 0 })
+  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: [blocked.id], folderIds: ['root'], expectedMode: 'review' }), { queued: 0, skipped: 0 })
   assert.equal(fixture.jobs.size, before)
   assert.equal(calls.length, 3)
 })
@@ -459,9 +459,9 @@ test('upload publication queues automatic compression atomically but replays do 
   }
   fixture.sessions.set(session.id, { ...session })
 
-  const first = await commitGoogleSession(session as any, 'account', Response.json({
+  const first = await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({
     id: 'remote-photo', name: 'photo.jpg', mimeType: 'image/jpeg', md5Checksum: 'remote-md5',
-  }))
+  }) })
   assert.equal(first.first, true)
   assert.equal(fixture.files.size, 1)
   const published = [...fixture.files.values()][0]
@@ -477,9 +477,9 @@ test('upload publication queues automatic compression atomically but replays do 
   // A replay is not a new publication: even if its old job was removed, it
   // must not be queued again under current policy.
   fixture.jobs.clear()
-  const replay = await commitGoogleSession(session as any, 'account', Response.json({
+  const replay = await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({
     id: 'remote-photo', name: 'photo.jpg', mimeType: 'image/jpeg', md5Checksum: 'remote-md5',
-  }))
+  }) })
   assert.equal(replay.first, false)
   assert.equal(fixture.jobs.size, 0)
   assert.equal(calls.length, 1)
@@ -495,9 +495,9 @@ test('upload publication queues automatic compression atomically but replays do 
     fileName: 'synced.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
   }
   fixture.sessions.set(raceSession.id, { ...raceSession })
-  const raced = await commitGoogleSession(raceSession as any, 'account', Response.json({
+  const raced = await commitGoogleSession(raceSession as any, { accountId: 'account', response: Response.json({
     id: 'remote-synced', name: 'synced.jpg', mimeType: 'image/jpeg', md5Checksum: 'sync-md5',
-  }))
+  }) })
   assert.equal(raced.first, true)
   assert.equal(fixture.jobs.size, 1)
   assert.equal([...fixture.jobs.values()][0].fileId, 'synced')
@@ -511,9 +511,9 @@ test('upload publication queues automatic compression atomically but replays do 
     fileName: 'large.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
   }
   fixture.sessions.set(failedSession.id, { ...failedSession })
-  await assert.rejects(commitGoogleSession(failedSession as any, 'account', Response.json({
+  await assert.rejects(commitGoogleSession(failedSession as any, { accountId: 'account', response: Response.json({
     id: 'atomic-provider', name: 'large.jpg', mimeType: 'image/jpeg', md5Checksum: 'atomic-md5',
-  })), /injected delay failure/)
+  }) }), /injected delay failure/)
   assert.equal([...fixture.files.values()].filter(file => file.providerFileId === 'atomic-provider').length, 0)
   assert.equal(fixture.sessions.get(failedSession.id)!.status, 'google_busy')
   assert.equal([...fixture.jobs.values()].filter(job => job.fileId === 'atomic-provider').length, 0)

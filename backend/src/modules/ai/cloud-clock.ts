@@ -1,8 +1,9 @@
-// Called by the operator's hourly UTC timer; jobs still require a saved schedule.
+import { aiConfig } from './config.js'
 import { prisma } from '../../config/prisma.js'
 import { runSchedules } from './cloud-scheduler.js'
 
-if (require.main === module && process.env.AI_CLOUD_CLOCK === 'external') {
+// DESIGN: Called by the operator's hourly UTC timer; jobs still require a saved schedule.
+if (require.main === module && aiConfig.externalClock) {
   runSchedules(new Date()).catch(() => {
     console.error('Could not check scheduled cloud jobs')
     process.exitCode = 1

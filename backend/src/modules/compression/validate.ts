@@ -4,39 +4,46 @@ import { validateImage } from './validate-image.js'
 import { validateVideo } from './validate-video.js'
 import { check, unsafe } from './validate-io.js'
 
-/** open() reads the inclusive range from the same immutable provider version. */
-export interface Asset {
+// DESIGN: open() reads the inclusive range from the same immutable provider version.
+export type Asset = {
   size: bigint
   mimeType: string
   open: (start: bigint, end: bigint) => Promise<Readable>
 }
 
-// One active validation per process. Reject rather than enqueue unbounded work.
-// The caller must retry later, with the same fenced immutable provider versions.
+const EMPTY_BYTES = 0n
+const VALIDATION_TIMEOUT_MS = 120_000
+// WHY: Reject concurrent validation rather than enqueue unbounded work.
 let busy = false
 
-/**
- * Independently check bytes, decoding, structure and supported characteristics.
- * This is intentionally fail-closed: unsupported formats/features are rejected,
- * not published. The caller must enforce ownership/version/ETag fencing before
- * and after this call; an Asset must read one immutable provider version.
- */
-export async function validate(source: Asset, output: Asset, sha256: string, signal: AbortSignal): Promise<void> {
+type ValidationOptions = { source: Asset; output: Asset; expectedHash: string; signal: AbortSignal }
+
+function isSupportedAsset(value: unknown): value is Asset {
+  if (typeof value !== 'object' || value === null) return false
+  const { size, mimeType, open } = value as Partial<Asset>
+  return typeof size === 'bigint' && size > EMPTY_BYTES && size <= maxVideoBytes &&
+    typeof mimeType === 'string' && typeof open === 'function'
+}
+
+async function validateMedia(options: ValidationOptions): Promise<void> {
+  const { source, output } = options
+  if (source.mimeType.startsWith('image/')) await validateImage(options)
+  else if (['video/mp4', 'video/quicktime'].includes(source.mimeType) && output.mimeType === 'video/mp4') await validateVideo(options)
+  else unsafe()
+}
+
+// DESIGN: Callers fence ownership and provider versions before and after validation.
+export async function validate({ source, output, expectedHash, signal }: ValidationOptions): Promise<void> {
   check(signal)
-  if (busy || typeof source?.size !== 'bigint' || typeof output?.size !== 'bigint' ||
-      source.size <= 0n || output.size <= 0n || source.size > maxVideoBytes || output.size > maxVideoBytes ||
-      !savesEnough(source.size, output.size) || !/^[0-9a-f]{64}$/.test(sha256) ||
-      typeof source.mimeType !== 'string' || typeof output.mimeType !== 'string' ||
-      typeof source.open !== 'function' || typeof output.open !== 'function') unsafe()
+  if (busy || !isSupportedAsset(source) || !isSupportedAsset(output) ||
+      !savesEnough(source.size, output.size) || !/^[0-9a-f]{64}$/.test(expectedHash)) unsafe()
   busy = true
   const timeout = new AbortController()
-  const timer = setTimeout(() => timeout.abort(), 120_000)
+  const timer = setTimeout(() => timeout.abort(), VALIDATION_TIMEOUT_MS)
   timer.unref()
   const combined = AbortSignal.any([signal, timeout.signal])
   try {
-    if (source.mimeType.startsWith('image/')) await validateImage(source, output, sha256, combined)
-    else if (['video/mp4', 'video/quicktime'].includes(source.mimeType) && output.mimeType === 'video/mp4') await validateVideo(source, output, sha256, combined)
-    else unsafe()
+    await validateMedia({ source, output, expectedHash, signal: combined })
     check(combined)
   } finally {
     clearTimeout(timer)

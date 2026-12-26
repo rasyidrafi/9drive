@@ -69,7 +69,7 @@ test('renders a real FFmpeg WebP sprite and relative WebVTT cue map', async t =>
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'nested', 'output')
-  assert.equal(await renderStoryboard(video, out, signal()), 'storyboard.vtt')
+  assert.equal(await renderStoryboard(video, { outputDir: out, signal: signal() }), 'storyboard.vtt')
   assert.deepEqual(await readdir(out).then(files => files.sort()), ['storyboard.vtt', 'storyboard.webp'])
 
   const vtt = await readFile(join(out, 'storyboard.vtt'), 'utf8')
@@ -113,7 +113,7 @@ test('fits a portrait video into uniform tiles and clamps the final cue', async 
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'out')
-  assert.equal(await renderStoryboard(video, out, signal()), 'storyboard.vtt')
+  assert.equal(await renderStoryboard(video, { outputDir: out, signal: signal() }), 'storyboard.vtt')
   const cues = parseVtt(await readFile(join(out, 'storyboard.vtt'), 'utf8'))
   assert.deepEqual(cues.map(cue => [cue.start, cue.end, cue.x, cue.y, cue.width, cue.height]), [
     [0, 5_000, 0, 0, 160, 90],
@@ -131,7 +131,7 @@ test('supports WebM input and VP9 decoding', async t => {
     '-c:v', 'libvpx-vp9', '-b:v', '100k', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'out')
-  assert.equal(await renderStoryboard(video, out, signal()), 'storyboard.vtt')
+  assert.equal(await renderStoryboard(video, { outputDir: out, signal: signal() }), 'storyboard.vtt')
   const cues = parseVtt(await readFile(join(out, 'storyboard.vtt'), 'utf8'))
   assert.deepEqual(cues.map(cue => [cue.start, cue.end, cue.x, cue.y]), [
     [0, 5_000, 0, 0], [5_000, 7_000, 160, 0],
@@ -148,7 +148,7 @@ test('caps long videos at 100 tiles in a 10x10 sprite and covers the full timeli
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'out')
-  assert.equal(await renderStoryboard(video, out, signal()), 'storyboard.vtt')
+  assert.equal(await renderStoryboard(video, { outputDir: out, signal: signal() }), 'storyboard.vtt')
   const cues = parseVtt(await readFile(join(out, 'storyboard.vtt'), 'utf8'))
   assert.equal(cues.length, 100)
   assert.equal(cues[0].start, 0)
@@ -166,14 +166,14 @@ test('returns undefined and writes nothing for unsupported or missing video', as
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-unsupported-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const out = join(dir, 'out')
-  assert.equal(await renderStoryboard(join(dir, 'missing.mp4'), out, signal()), undefined)
+  assert.equal(await renderStoryboard(join(dir, 'missing.mp4'), { outputDir: out, signal: signal() }), undefined)
   await writeFile(join(dir, 'garbage.mp4'), 'not a video')
-  assert.equal(await renderStoryboard(join(dir, 'garbage.mp4'), out, signal()), undefined)
+  assert.equal(await renderStoryboard(join(dir, 'garbage.mp4'), { outputDir: out, signal: signal() }), undefined)
 
   const audio = await makeVideo(dir, 'audio.m4a', 'anullsrc=r=44100:cl=mono', [
     '-t', '4', '-c:a', 'aac',
   ])
-  assert.equal(await renderStoryboard(audio, out, signal()), undefined)
+  assert.equal(await renderStoryboard(audio, { outputDir: out, signal: signal() }), undefined)
   await assert.rejects(readdir(out), /ENOENT/, 'output directory is not created for skipped videos')
 })
 
@@ -187,12 +187,12 @@ test('aborting rejects with AbortError and never publishes partial outputs', asy
   const out = join(dir, 'out')
   const pre = new AbortController()
   pre.abort()
-  await assert.rejects(renderStoryboard(video, out, pre.signal), (error: Error) =>
+  await assert.rejects(renderStoryboard(video, { outputDir: out, signal: pre.signal }), (error: Error) =>
     error.name === 'AbortError' && /aborted/i.test(error.message))
   await assert.rejects(readdir(out), /ENOENT/)
 
   const controller = new AbortController()
-  const pending = renderStoryboard(video, out, controller.signal)
+  const pending = renderStoryboard(video, { outputDir: out, signal: controller.signal })
   controller.abort()
   await assert.rejects(pending, (error: Error) => error.name === 'AbortError')
   await assert.rejects(readdir(out), /ENOENT/)

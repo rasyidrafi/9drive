@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { BudgetExceeded, videoBudget } from '../src/modules/media-frames/budget.js'
+import { sampleVideo } from '../src/modules/media-frames/sample.js'
 import { videoFrames } from '../src/modules/media-frames/video-reader.js'
 import { MediaWorkerError } from '../src/modules/media-renderer/types.js'
 
@@ -50,9 +51,9 @@ test('missing helper and invalid job sizes never read the source', async t => {
   await fixture(t)
   let reads = 0
   const read = async () => { reads++; return Buffer.alloc(1) }
-  assert.deepEqual(await videoFrames(1, read, new AbortController().signal), [])
+  assert.deepEqual(await videoFrames({ total: 1, read, signal: new AbortController().signal }), [])
   for (const size of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
-    await assert.rejects(videoFrames(size, read, new AbortController().signal), RangeError)
+    await assert.rejects(videoFrames({ total: size, read, signal: new AbortController().signal }), RangeError)
   }
   assert.equal(reads, 0)
 })
@@ -79,16 +80,37 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
   `)
   const signal = new AbortController().signal
   const ranges: number[][] = []
-  const frames = await videoFrames(source.length, async (start, end, total, receivedSignal) => {
+  const frames = await videoFrames({ total: source.length, signal, read: async ({ start, end, total, signal: receivedSignal }) => {
     assert.strictEqual(receivedSignal, signal)
     ranges.push([start, end, total])
     return source.subarray(start, end + 1)
-  }, signal)
+  } })
   assert.deepEqual(ranges, [[2, 6, 64], [11, 14, 64]])
   assert.deepEqual(frames, [
     { rgba: Buffer.from([0, 10, 2, 255, 7, 8, 9, 255]), width: 2, height: 1, time: 0.25 },
     { rgba: Buffer.from([20, 21, 22, 23]), width: 1, height: 1, time: 0.9 },
   ])
+})
+
+test('the sampler forwards the detailed edge and sorts decoded candidates by time', async t => {
+  await fixture(t, () => `
+    check(process.argv[2] === '4' && process.argv[3] === '1536')
+    await out('R 1 1\\n'); check((await input(1))[0] === 2)
+    await out(Buffer.concat([Buffer.from('F 1 1 0.75\\n'), Buffer.from([5, 6, 7, 255])]))
+    ${completeFrame}
+  `)
+  const signal = new AbortController().signal
+  const frames = await sampleVideo({
+    total: 4,
+    signal,
+    edge: 1536,
+    read: async (range) => {
+      assert.deepEqual(range, { start: 1, end: 3, total: 4, signal })
+      assert.strictEqual(range.signal, signal)
+      return Buffer.from([2, 3, 4])
+    },
+  })
+  assert.deepEqual(frames.map(({ time }) => time), [0.25, 0.75])
 })
 
 test('the maximum permitted range is written completely with backpressure', async t => {
@@ -100,11 +122,11 @@ test('the maximum permitted range is written completely with backpressure', asyn
     ${completeFrame}
   `)
   let requests = 0
-  const frames = await videoFrames(size, async (start, end, total) => {
+  const frames = await videoFrames({ total: size, signal: new AbortController().signal, read: async ({ start, end, total }) => {
     requests++
     assert.deepEqual([start, end, total], [0, size - 1, size])
     return Buffer.alloc(size, 0xa5)
-  }, new AbortController().signal)
+  } })
   assert.equal(requests, 1)
   assert.equal(frames.length, 1)
   assert.deepEqual(frames[0].rgba, Buffer.from([1, 2, 3, 255]))
@@ -120,12 +142,12 @@ test('the shared budget cache is reused by helper reads and fallback', async t =
   for (let i = 0; i < source.length; i++) source[i] = i & 255
   const ranges: number[][] = []
   const signal = new AbortController().signal
-  const cachedRead = videoBudget(source.length, async (start, end, total) => {
+  const cachedRead = videoBudget({ total: source.length, read: async ({ start, end, total }) => {
     ranges.push([start, end, total])
     return source.subarray(start, end + 1)
-  })
-  const frames = await videoFrames(source.length, cachedRead, signal)
-  const fallback = await cachedRead(0, 512 * 1024 - 1, source.length, signal)
+  } })
+  const frames = await videoFrames({ total: source.length, read: cachedRead, signal })
+  const fallback = await cachedRead({ start: 0, end: 512 * 1024 - 1, total: source.length, signal })
   assert.equal(frames.length, 1)
   assert.deepEqual(fallback, source.subarray(0, 512 * 1024))
   assert.deepEqual(ranges, [[0, 512 * 1024 - 1, source.length]])
@@ -140,9 +162,9 @@ test('large safe integer offsets remain exact', async t => {
     ${completeFrame}
   `)
   const ranges: number[][] = []
-  const frames = await videoFrames(total, async (start, end, size) => {
+  const frames = await videoFrames({ total, signal: new AbortController().signal, read: async ({ start, end, total: size }) => {
     ranges.push([start, end, size]); return Buffer.from([42])
-  }, new AbortController().signal)
+  } })
   assert.deepEqual(ranges, [[offset, offset, total]])
   assert.equal(frames.length, 1)
 })
@@ -150,7 +172,7 @@ test('large safe integer offsets remain exact', async t => {
 test('budget exhaustion keeps candidates but every other read failure propagates', async t => {
   await t.test('budget exhaustion', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
-    const frames = await videoFrames(4, async () => { throw new BudgetExceeded() }, new AbortController().signal)
+    const frames = await videoFrames({ total: 4, read: async () => { throw new BudgetExceeded() }, signal: new AbortController().signal })
     assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
   })
   for (const error of [new MediaWorkerError('LEASE_LOST'), new Error('provider unavailable'), Symbol('read failure'), undefined]) {
@@ -158,24 +180,24 @@ test('budget exhaustion keeps candidates but every other read failure propagates
       await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
       let caught: unknown
       let threw = false
-      try { await videoFrames(4, async () => { throw error }, new AbortController().signal) } catch (e) { threw = true; caught = e }
+      try { await videoFrames({ total: 4, read: async () => { throw error }, signal: new AbortController().signal }) } catch (e) { threw = true; caught = e }
       assert.equal(threw, true)
       assert.strictEqual(caught, error)
     })
   }
   await t.test('a short read is an input failure even with a prior candidate', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 2\\n'); await input(2)`)
-    await assert.rejects(videoFrames(4, async () => Buffer.alloc(1), new AbortController().signal), /Incomplete range/)
+    await assert.rejects(videoFrames({ total: 4, read: async () => Buffer.alloc(1), signal: new AbortController().signal }), /Incomplete range/)
   })
   await t.test('a provider failure still propagates if the helper exits during the read', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await pause(75); process.exit(2)`)
     const lost = new MediaWorkerError('LEASE_LOST')
     let started = false
-    await assert.rejects(videoFrames(4, async () => {
+    await assert.rejects(videoFrames({ total: 4, signal: new AbortController().signal, read: async () => {
       started = true
       await new Promise(resolve => setTimeout(resolve, 150))
       throw lost
-    }, new AbortController().signal), error => error === lost)
+    } }), error => error === lost)
     assert.equal(started, true)
   })
 })
@@ -191,7 +213,7 @@ test('invalid requests and frames stop safely without discarding completed frame
     await t.test(JSON.stringify(line), async t => {
       await fixture(t, () => `${completeFrame}; await out(${JSON.stringify(line)})`)
       let reads = 0
-      const frames = await videoFrames(16, async () => { reads++; return Buffer.alloc(1) }, new AbortController().signal)
+      const frames = await videoFrames({ total: 16, read: async () => { reads++; return Buffer.alloc(1) }, signal: new AbortController().signal })
       assert.equal(reads, 0)
       assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
     })
@@ -199,7 +221,7 @@ test('invalid requests and frames stop safely without discarding completed frame
   await t.test('non-ASCII header bytes cannot masquerade as ASCII', async t => {
     await fixture(t, () => `${completeFrame}; await out(Buffer.from([0xd2, 32, 48, 32, 49, 10]))`)
     let reads = 0
-    const frames = await videoFrames(16, async () => { reads++; return Buffer.alloc(1) }, new AbortController().signal)
+    const frames = await videoFrames({ total: 16, read: async () => { reads++; return Buffer.alloc(1) }, signal: new AbortController().signal })
     assert.equal(reads, 0)
     assert.equal(frames.length, 1)
   })
@@ -208,12 +230,12 @@ test('invalid requests and frames stop safely without discarding completed frame
 test('nonzero exits, incomplete output, and excess frames return only completed candidates', async t => {
   await t.test('nonzero exit', async t => {
     await fixture(t, () => `${completeFrame}; process.exit(7)`)
-    const frames = await videoFrames(1, async () => Buffer.alloc(1), new AbortController().signal)
+    const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.equal(frames.length, 1)
   })
   await t.test('incomplete output', async t => {
     await fixture(t, () => `${completeFrame}; await out('F 2 2 0.5\\nabc')`)
-    const frames = await videoFrames(1, async () => Buffer.alloc(1), new AbortController().signal)
+    const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.equal(frames.length, 1)
   })
   await t.test('candidate cap', async t => {
@@ -222,19 +244,19 @@ test('nonzero exits, incomplete output, and excess frames return only completed 
       for (let i = 0; i < 12; i++) frames.push(Buffer.concat([Buffer.from('F 1 1 0.5\\n'), Buffer.from([i, 0, 0, 255])]))
       await out(Buffer.concat(frames))
     `)
-    const frames = await videoFrames(1, async () => Buffer.alloc(1), new AbortController().signal)
+    const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.deepEqual(frames.map(frame => frame.rgba[0]), [0, 1, 2, 3, 4, 5, 6, 7])
   })
   await t.test('largest frame spans multiple pipe chunks', async t => {
     await fixture(t, () => `await out('F 384 384 1\\n'); await out(Buffer.alloc(384 * 384 * 4, 0x51))`)
-    const frames = await videoFrames(1, async () => Buffer.alloc(1), new AbortController().signal)
+    const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.deepEqual([frames.length, frames[0]?.width, frames[0]?.height, frames[0]?.time], [1, 384, 384, 1])
     assert.equal(frames[0].rgba.length, 384 * 384 * 4)
     assert.ok(frames[0].rgba.every(byte => byte === 0x51))
   })
   await t.test('a decoder that closes its input preserves earlier frames', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 524288\\n'); process.stdin.destroy(); await pause(25)`)
-    const frames = await videoFrames(524288, async () => Buffer.alloc(524288), new AbortController().signal)
+    const frames = await videoFrames({ total: 524288, read: async () => Buffer.alloc(524288), signal: new AbortController().signal })
     assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
   })
 })
@@ -248,7 +270,7 @@ test('cancellation kills and reaps the helper even if the provider ignores its s
   const reason = new Error('cancelled')
   let started!: () => void
   const reading = new Promise<void>(resolve => { started = resolve })
-  const result = videoFrames(1, async () => { started(); return new Promise<Buffer>(() => {}) }, controller.signal)
+  const result = videoFrames({ total: 1, read: async () => { started(); return new Promise<Buffer>(() => {}) }, signal: controller.signal })
   await reading
   const pid = Number(await readFile(join(dir, 'pid'), 'utf8'))
   controller.abort(reason)
@@ -265,7 +287,7 @@ test('cancellation interrupts a blocked pipe write and reaps the helper', { time
   const reason = new Error('cancelled')
   let started!: () => void
   const reading = new Promise<void>(resolve => { started = resolve })
-  const result = videoFrames(524288, async () => { started(); return Buffer.alloc(524288) }, controller.signal)
+  const result = videoFrames({ total: 524288, read: async () => { started(); return Buffer.alloc(524288) }, signal: controller.signal })
   await reading
   const pid = Number(await readFile(join(dir, 'pid'), 'utf8'))
   await new Promise(resolve => setTimeout(resolve, 20))
@@ -279,6 +301,6 @@ test('already-cancelled work does not spawn or read', async () => {
   const reason = new Error('cancelled')
   controller.abort(reason)
   let reads = 0
-  await assert.rejects(videoFrames(1, async () => { reads++; return Buffer.alloc(1) }, controller.signal), error => error === reason)
+  await assert.rejects(videoFrames({ total: 1, read: async () => { reads++; return Buffer.alloc(1) }, signal: controller.signal }), error => error === reason)
   assert.equal(reads, 0)
 })

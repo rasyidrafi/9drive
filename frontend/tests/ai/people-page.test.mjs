@@ -19,22 +19,23 @@ export function uniqueFileIds(faces) { return groupFacesByFile(faces).map((g) =>
 export function toggleFaceSelection(s, id) { const n = new Set(s); if (n.delete(id)) return n; n.add(id); return n }
 export function pruneFaceSelection(s, faces) { const loaded = new Set(faces.map((f) => f.id)); return new Set([...s].filter((id) => loaded.has(id))) }
 export function selectedFaces(faces, s) { return faces.filter((f) => s.has(f.id)) }
-export function clampOffset(total, offset, limit = 40) { if (!Number.isFinite(total) || total <= 0) return 0; const last = Math.floor((total - 1) / limit) * limit; return Math.min(Math.max(0, Math.floor(offset) || 0), last) }
+export function clampOffset({ total, offset, limit = 40 }) { if (!Number.isFinite(total) || total <= 0) return 0; const last = Math.floor((total - 1) / limit) * limit; return Math.min(Math.max(0, Math.floor(offset) || 0), last) }
 export function isStaleError(e) { return !!e && e.status === 409 }
 export function errorStatus(e) { return e && typeof e.status === 'number' ? e.status : null }
 export const peopleApi = {
   async getStatus() { throw Object.assign(new Error('People unavailable'), { status: 404 }) },
   async listPeople() { return { items: [], total: 0, revision: 0 } },
   async listFaces() { return { items: [], total: 0, revision: 0, person: null } },
-  async postAction() { return { revision: 1 } },
-  async setPolicy() { return { revision: 1 } },
-  async reset() { return { revision: 1 } },
-  async retry() { return { revision: 1 } },
+  async postAction({ revision }) { return { revision: revision + 1 } },
+  async setPolicy({ revision }) { return { revision: revision + 1 } },
+  async reset({ revision }) { return { revision: revision + 1 } },
+  async retry({ revision }) { return { revision: revision + 1 } },
 }
-export function listPeople(...a) { return peopleApi.listPeople(...a) }
-export function listFaces(...a) { return peopleApi.listFaces(...a) }
-export function getPeopleStatus(...a) { return peopleApi.getStatus(...a) }
-export function postPeopleAction(...a) { return peopleApi.postAction(...a) }
+export function faceThumbnailPath({ id }) { return root + '/faces/' + encodeURIComponent(id) + '/thumbnail' }
+export function listPeople(options) { return peopleApi.listPeople(options) }
+export function listFaces(options) { return peopleApi.listFaces(options) }
+export function getPeopleStatus(options) { return peopleApi.getStatus(options) }
+export function postPeopleAction(options) { return peopleApi.postAction(options) }
 `
 const pagePath = fileURLToPath(new URL('../../src/modules/ai/people/page.tsx', import.meta.url))
 const bundle = await build({
@@ -46,7 +47,7 @@ const bundle = await build({
     name: entry,
     resolveId(id, importer) {
       if (id === entry) return `\0${entry}`
-      if (importer && /people[\\/](page|controls|thumbnail)\.tsx$/.test(importer) && id === './api') return `\0people-api-stub`
+      if (importer && /people[\\/][^\\/]+\.tsx?$/.test(importer) && id === './api') return `\0people-api-stub`
       return null
     },
     load(id) {
@@ -70,7 +71,7 @@ test('people page keeps the sibling controls contract and revision-safe writes',
   assert.match(source, /import \{ PersonControls, FaceControls \} from '\.\/controls'/)
   assert.match(source, /<PersonControls person=\{detailPerson\} run=\{run\} busy=\{controlsBusy\} \/>/)
   assert.match(source, /<FaceControls faces=\{chosenFaces\}/)
-  assert.match(source, /peopleApi\.postAction\(revision, action\)/)
+  assert.match(source, /peopleApi\.postAction\(\{ revision, action \}\)/)
   assert.match(source, /isStaleError\(error\)/)
   assert.match(source, /revisionRef\.current = result\.revision/)
 })

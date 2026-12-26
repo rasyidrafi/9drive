@@ -23,6 +23,12 @@ const mib = 1024 * 1024
 const size = 17 * mib + 31
 const block = Buffer.alloc(64 * 1024, 0x61)
 
+function partBody(command: UploadPartCommand) {
+  const { Body } = command.input
+  assert.ok(Body instanceof Readable)
+  return Body
+}
+
 function mockDb(t: TestContext, delegate: object, method: string, replacement: Function) {
   const original = Reflect.get(delegate, method)
   Reflect.set(delegate, method, replacement)
@@ -39,12 +45,17 @@ async function setup(t: TestContext, failPublication = false) {
   const account = { id: 'account', provider: 's3', storageAccount: null, s3StorageConfig: { status: 'active', quotaBytes: null } }
   const rows = new Map<string, any>()
   const statuses: string[] = []
+  const failureMessages: string[] = []
   mockDb(t, prisma.connectedAccount, 'findMany', async () => [account])
   mockDb(t, prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
   mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => config)
   mockDb(t, prisma.uploadSession, 'create', async () => ({ id: 'session' }))
   mockDb(t, prisma.uploadSession, 'update', async ({ data }: any) => { statuses.push(data.status); return {} })
-  mockDb(t, prisma.uploadSession, 'updateMany', async ({ data }: any) => { statuses.push(data.status); return { count: 1 } })
+  mockDb(t, prisma.uploadSession, 'updateMany', async ({ data }: any) => {
+    statuses.push(data.status)
+    if (data.status === 'failed') failureMessages.push(data.errorMessage)
+    return { count: 1 }
+  })
   mockDb(t, prisma.storageAccount, 'upsert', async () => ({}))
   mockDb(t, prisma, '$transaction', async (run: Function) => {
     if (failPublication) throw new Error('database unavailable')
@@ -61,7 +72,7 @@ async function setup(t: TestContext, failPublication = false) {
     return file
   })
   mockDb(t, prisma.file, 'deleteMany', async ({ where }: any) => { rows.delete(where.id); return { count: 1 } })
-  return { rows, statuses }
+  return { rows, statuses, failureMessages }
 }
 
 async function setupGoogle(t: TestContext, drive: unknown, failPublication = false) {
@@ -135,7 +146,7 @@ function batchRequest(onSecondBytes: (n: number) => void) {
 async function run(req: ReturnType<typeof request>) {
   const { handleUpload } = await import('../src/modules/uploads/upload.routes.js')
   let resolve!: (value: any) => void
-  let reject!: (error: Error) => void
+  let reject!: (error?: unknown) => void
   const result = new Promise<any>((yes, no) => { resolve = yes; reject = no })
   class Response extends EventEmitter {
     writableFinished = false
@@ -147,6 +158,28 @@ async function run(req: ReturnType<typeof request>) {
   void handleUpload(req as any, res as any, reject).catch(reject)
   return { res, result }
 }
+
+test('a later size field cannot authorize an earlier file in the same multipart chunk', { timeout: 5000 }, async t => {
+  const { rows, statuses } = await setup(t)
+  const send = t.mock.method(S3Client.prototype, 'send', async () => ({}))
+  const boundary = 'file-before-size'
+  const body = Buffer.from([
+    `--${boundary}`, 'Content-Disposition: form-data; name="file"; filename="early.txt"',
+    'Content-Type: text/plain', '', 'abc',
+    `--${boundary}`, 'Content-Disposition: form-data; name="sizeBytes"', '', '3',
+    `--${boundary}--`, '',
+  ].join('\r\n'))
+  const req = Object.assign(Readable.from([body], { objectMode: false }), {
+    complete: true, headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, user: { id: 'user' },
+  })
+  const { result } = await run(req)
+  const response = await result
+  assert.equal(response.status, 400)
+  assert.equal(response.payload.code, 'UPLOAD_SIZE_REQUIRED')
+  assert.equal(send.mock.callCount(), 0)
+  assert.equal(rows.size, 0)
+  assert.deepEqual(statuses, [])
+})
 
 test('form S3 upload sends bounded multipart parts before the request finishes', { timeout: 5000 }, async t => {
   const { rows, statuses } = await setup(t)
@@ -163,7 +196,10 @@ test('form S3 upload sends bounded multipart parts before the request finishes',
       parts++
       if (parts === 1) { started(); await gate }
       let partBytes = 0
-      for await (const chunk of command.input.Body) partBytes += chunk.length
+      for await (const chunk of partBody(command)) {
+        assert.ok(Buffer.isBuffer(chunk))
+        partBytes += chunk.length
+      }
       assert.equal(partBytes, command.input.ContentLength)
       bytes += partBytes
       return { ETag: `part-${parts}` }
@@ -198,7 +234,9 @@ test('batch uploads do not accumulate later file buffers while a provider is sta
   const puts: string[] = []
   t.mock.method(S3Client.prototype, 'send', async (command: any) => {
     if (command instanceof PutObjectCommand) {
-      puts.push(command.input.Key)
+      const { Key } = command.input
+      assert.ok(typeof Key === 'string')
+      puts.push(Key)
       if (puts.length === 1) { started(); await gate }
       return {}
     }
@@ -225,7 +263,7 @@ test('form S3 rejects an overlong large file and aborts and deletes provider sta
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
-      for await (const _chunk of command.input.Body) { /* drain */ }
+      for await (const _chunk of partBody(command)) { /* drain */ }
       return { ETag: `part-${command.input.PartNumber}` }
     }
     if (command instanceof AbortMultipartUploadCommand || command instanceof DeleteObjectCommand) return {}
@@ -249,7 +287,7 @@ test('form S3 reports an actual file beyond the global limit as too large', { ti
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
-      for await (const _chunk of command.input.Body) { /* drain */ }
+      for await (const _chunk of partBody(command)) { /* drain */ }
       return { ETag: `part-${command.input.PartNumber}` }
     }
     if (command instanceof AbortMultipartUploadCommand || command instanceof DeleteObjectCommand) return {}
@@ -266,10 +304,10 @@ test('form S3 reports an actual file beyond the global limit as too large', { ti
 })
 
 test('form S3 recovers and aborts a multipart upload when the create response is lost', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
+  const { rows, statuses, failureMessages } = await setup(t)
   const aborted: Array<{ key?: string; id?: string }> = []
   t.mock.method(S3Client.prototype, 'send', async (command: any) => {
-    if (command instanceof CreateMultipartUploadCommand) throw new Error('lost response')
+    if (command instanceof CreateMultipartUploadCommand) throw new Error('lost response: https://storage.example.test/?upload_id=fixture-private')
     if (command instanceof ListMultipartUploadsCommand) return { Uploads: [
       { Key: command.input.Prefix, UploadId: 'lost-id' },
       { Key: command.input.Prefix + '-other', UploadId: 'different-id' },
@@ -282,6 +320,9 @@ test('form S3 recovers and aborts a multipart upload when the create response is
   const response = await result
   assert.equal(response.status, 400)
   assert.equal(response.payload.code, 'UPLOAD_FAILED')
+  assert.equal(response.payload.message, 'Upload failed')
+  assert.doesNotMatch(JSON.stringify(response.payload), /storage\.example\.test|fixture-private/)
+  assert.deepEqual(failureMessages, ['Upload failed'])
   assert.deepEqual(aborted.map(item => item.id), ['lost-id'])
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
@@ -314,7 +355,7 @@ test('form S3 removes the completed object and provisional row when publication 
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
-      for await (const _chunk of command.input.Body) { /* drain */ }
+      for await (const _chunk of partBody(command)) { /* drain */ }
       return { ETag: 'part' }
     }
     if (command instanceof CompleteMultipartUploadCommand || command instanceof DeleteObjectCommand) return {}
@@ -363,6 +404,65 @@ test('a disconnected client cancels in-flight S3 work and releases provisional s
   assert.deepEqual(statuses, ['failed'])
 })
 
+test('account selection does not reuse an account disconnected during quota refresh', async t => {
+  const { prisma } = await import('../src/config/prisma.js')
+  const { selectAccount } = await import('../src/modules/uploads/upload-route-account.js')
+  const account = { id: 'removed', provider: 'google_drive', storageAccount: {
+    totalBytes: 100n, availableBytes: 90n, lastSyncedAt: new Date(0),
+  } }
+  let loads = 0
+  mockDb(t, prisma.connectedAccount, 'findMany', async ({ where }: any) => {
+    assert.deepEqual({ userId: where.userId, id: where.id, status: where.status },
+      { userId: 'user', id: 'removed', status: 'connected' })
+    return ++loads === 1 ? [account] : []
+  })
+  const sync = t.mock.method(googleService, 'syncGoogleQuota', async () => ({}))
+  const selected = await selectAccount({ userId: 'user', targetAccountId: account.id, sizeBytes: 1n })
+  assert.equal(loads, 2)
+  assert.equal(sync.mock.callCount(), 1)
+  assert.equal(selected, null)
+})
+
+test('resumable initialization persists only trusted Drive sessions and discards provider errors', async t => {
+  const { prisma } = await import('../src/config/prisma.js')
+  await setupGoogle(t, {})
+  const { uploadRouter } = await import('../src/modules/uploads/upload.routes.js')
+  const layer = uploadRouter.stack.find(item => item.route?.path === '/resumable/init')
+  const handler = (layer?.route as any).stack.at(-1).handle
+  const saved: any[] = []
+  mockDb(t, prisma.uploadSession, 'create', async ({ data }: any) => {
+    saved.push(data)
+    return { id: 'new-session' }
+  })
+  const getClient = googleService.getAuthedGoogleClient
+  getClient.mock.mockImplementation(async () => ({ getAccessToken: async () => ({ token: 'fixture' }) }))
+  const location = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture'
+  let discarded = 0
+  const responses = [
+    new Response(new ReadableStream({ cancel() { discarded++ } }), { status: 503 }),
+    new Response(null, { headers: { Location: 'https://other.example.test/upload?upload_id=fixture' } }),
+    new Response(null, { headers: { Location: location } }),
+  ]
+  const fetchMock: typeof fetch = async (_url, options) => {
+    assert.equal(options?.redirect, 'error')
+    assert.equal(options?.method, 'POST')
+    assert.deepEqual(JSON.parse(String(options?.body)), { name: 'test.txt', parents: ['app-folder'] })
+    const response = responses.shift()
+    assert.ok(response)
+    return response
+  }
+  t.mock.method(globalThis, 'fetch', fetchMock)
+  const req = { user: { id: 'user' }, body: { fileName: 'test.txt', mimeType: 'text/plain', sizeBytes: '3' } }
+  const res = { status(code: number) { assert.equal(code, 201); return this }, json(data: unknown) { return data } }
+  await assert.rejects(handler(req, res), { code: 'UPLOAD_INIT_FAILED', message: 'Could not start the upload.' })
+  assert.equal(discarded, 1)
+  await assert.rejects(handler(req, res), { code: 'INVALID_UPLOAD_SESSION' })
+  assert.deepEqual(saved, [])
+  assert.deepEqual(await handler(req, res), { sessionId: 'new-session', provider: 'google_drive', offset: 0 })
+  assert.deepEqual(saved, [{ userId: 'user', targetConnectedAccountId: 'account', folderId: null,
+    fileName: 'test.txt', mimeType: 'text/plain', sizeBytes: 3n, status: 'uploading', googleSessionUri: location }])
+})
+
 test('form Google upload streams the exact body before publishing', { timeout: 5000 }, async t => {
   let received = 0
   let produced = 0
@@ -386,6 +486,26 @@ test('form Google upload streams the exact body before publishing', { timeout: 5
   assert.equal(rows[0].providerFileId, 'google-id')
   assert.equal(rows[0].checksum, 'checksum')
   assert.deepEqual(statuses, ['completed'])
+})
+
+test('form Google does not publish a consumed upload without a provider file ID', { timeout: 5000 }, async t => {
+  const deleted: string[] = []
+  const drive = { files: {
+    async create({ media }: any) {
+      for await (const _chunk of media.body) { /* drain */ }
+      return { data: { name: 'large.txt' } }
+    },
+    async delete({ fileId }: any) { deleted.push(fileId) },
+  } }
+  const { rows, statuses } = await setupGoogle(t, drive)
+  const { result } = await run(request(1024, 1024))
+  const response = await result
+  assert.equal(response.status, 400)
+  assert.equal(response.payload.code, 'UPLOAD_FAILED')
+  assert.equal(response.payload.message, 'Upload failed')
+  assert.deepEqual(deleted, [])
+  assert.deepEqual(rows, [])
+  assert.deepEqual(statuses, ['failed'])
 })
 
 test('form Google aborts the HTTP request on a stream size error', { timeout: 5000 }, async t => {

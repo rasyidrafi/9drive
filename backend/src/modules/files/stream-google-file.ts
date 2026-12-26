@@ -1,3 +1,4 @@
+import { HTTP } from '../../utils/http-status.js'
 import type { Response } from 'express'
 import type { ConnectedAccount, File } from '@prisma/client'
 import { Readable } from 'node:stream'
@@ -5,19 +6,23 @@ import type { ReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { contentDisposition } from '../../utils/content-disposition.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
+import type { StreamFileOptions } from './stream-options.js'
 
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
-type StreamOptions = { disposition?: 'inline' | 'attachment' }
+type FileDisposition = StreamFileOptions['disposition']
 type FetchResponse = Awaited<ReturnType<typeof fetch>>
+type ExportTarget = { mimeType: string; extension: string }
+type StreamSession = { res: Response; signal: AbortSignal }
+const STREAM_HIGH_WATER_MARK_BYTES = 16_384
 
-export const googleDownloadExportMimeTypes: Record<string, { mimeType: string; extension: string }> = {
+export const googleDownloadExportMimeTypes: Record<string, ExportTarget> = {
   'application/vnd.google-apps.document': { mimeType: 'application/pdf', extension: '.pdf' },
   'application/vnd.google-apps.spreadsheet': { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: '.xlsx' },
   'application/vnd.google-apps.presentation': { mimeType: 'application/pdf', extension: '.pdf' },
   'application/vnd.google-apps.drawing': { mimeType: 'image/png', extension: '.png' },
 }
 
-const googlePreviewExportMimeTypes: Record<string, { mimeType: string; extension: string }> = {
+const googlePreviewExportMimeTypes: Record<string, ExportTarget> = {
   ...googleDownloadExportMimeTypes,
   'application/vnd.google-apps.spreadsheet': { mimeType: 'application/pdf', extension: '.pdf' },
 }
@@ -32,25 +37,27 @@ export function normalizeHeaders(headers: Headers | Record<string, string>) {
 }
 
 function abortError(signal: AbortSignal) {
-  const reason = signal.reason
+  const reason: unknown = signal.reason
   if (reason instanceof Error) return reason
   const error = new Error('The request was aborted.')
   error.name = 'AbortError'
   return error
 }
 
-// Credential lookups and fetch are not all abort-aware. Never hold a request
-// open after its socket has gone away.
+// WHY: Credential lookups may ignore abort; a disconnected client must not wait for them.
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
-    void work.catch(() => {})
+    void work.catch(() => undefined)
     return Promise.reject(abortError(signal))
   }
   return new Promise<T>((resolve, reject) => {
     const cleanup = () => signal.removeEventListener('abort', onAbort)
     const onAbort = () => { cleanup(); reject(abortError(signal)) }
     signal.addEventListener('abort', onAbort, { once: true })
-    work.then(value => { cleanup(); resolve(value) }, error => { cleanup(); reject(error) })
+    void work.then(value => { cleanup(); resolve(value) }, (error: unknown) => {
+      cleanup()
+      reject(error instanceof Error ? error : new Error('Google Drive request failed.', { cause: error }))
+    })
   })
 }
 
@@ -75,99 +82,134 @@ async function cancelResponseBody(response: FetchResponse) {
   try {
     await response.body?.cancel()
   } catch {
-    // The body may already be closed, locked or aborted.
+    return
   }
 }
 
-export async function streamGoogleFile(file: FileWithAccount, range: string | undefined, res: Response, options: StreamOptions = {}) {
-  const abort = new AbortController()
-  const onClose = () => { if (!res.writableFinished) abort.abort() }
-  if (res.destroyed) {
-    abort.abort()
+function isClosed({ res, signal }: StreamSession) {
+  return signal.aborted || res.destroyed
+}
+
+function getExportTarget(file: File, disposition: FileDisposition): ExportTarget | undefined {
+  const targets = disposition === 'inline' ? googlePreviewExportMimeTypes : googleDownloadExportMimeTypes
+  return Object.hasOwn(targets, file.mimeType) ? targets[file.mimeType] : undefined
+}
+
+async function fetchGoogleFile(session: StreamSession, input: { file: FileWithAccount; range?: string; exportTarget?: ExportTarget }) {
+  const { file, range, exportTarget } = input
+  const { signal } = session
+  const auth = await abortable(getAuthedGoogleClient(file.connectedAccount), signal)
+  const headers = normalizeHeaders(await abortable(auth.getRequestHeaders(), signal))
+  if (isClosed(session)) return undefined
+
+  const url = exportTarget === undefined
+    ? `https://www.googleapis.com/drive/v3/files/${file.providerFileId}?alt=media`
+    : `https://www.googleapis.com/drive/v3/files/${file.providerFileId}/export?mimeType=${encodeURIComponent(exportTarget.mimeType)}`
+  const pendingResponse = fetch(url, {
+    headers: {
+      ...headers,
+      'Accept-Encoding': 'identity',
+      ...(range !== undefined && range !== '' && exportTarget === undefined ? { Range: range } : {}),
+    },
+    signal,
+  })
+  void pendingResponse.then(async response => {
+    if (isClosed(session)) await cancelResponseBody(response)
+  }, () => undefined)
+  return await abortable(pendingResponse, signal)
+}
+
+async function sendProviderError(session: StreamSession, response: FetchResponse) {
+  const { res, signal } = session
+  // WHY: Provider diagnostics can be large or sensitive; discard them without reading.
+  await abortable(cancelResponseBody(response), signal)
+  if (isClosed(session)) return
+  const isUnsatisfiedRange = response.status === HTTP.RANGE_NOT_SATISFIABLE
+  if (isUnsatisfiedRange) {
+    const contentRange = response.headers.get('content-range')
+    if (contentRange !== null && parseContentRange(contentRange)?.partial === false) res.setHeader('Content-Range', contentRange)
+  }
+  return res.status(response.status).json({
+    code: 'GOOGLE_FILE_STREAM_FAILED',
+    message: isUnsatisfiedRange ? 'outside range' : 'Google Drive could not stream the file.',
+  })
+}
+
+function setStreamHeaders(res: Response, input: {
+  response: FetchResponse; contentRange: string | null; mimeType: string; name: string; disposition: FileDisposition
+}) {
+  const { response, contentRange, mimeType, name, disposition } = input
+  res.status(response.status)
+  res.setHeader('Content-Type', mimeType)
+  res.setHeader('Accept-Ranges', 'bytes')
+  if (disposition !== undefined) res.setHeader('Content-Disposition', contentDisposition(disposition, name))
+  const contentLength = response.headers.get('content-length')
+  if (contentLength !== null && contentLength !== '') res.setHeader('Content-Length', contentLength)
+  if (contentRange !== null) res.setHeader('Content-Range', contentRange)
+}
+
+async function sendProviderStream(session: StreamSession, input: {
+  response: FetchResponse; mimeType: string; name: string; disposition: FileDisposition
+}) {
+  const { res, signal } = session
+  const { response } = input
+  // WHY: Only forward a valid provider range; the provider may have ignored the requested Range.
+  const contentRangeHeader = response.headers.get('content-range')
+  const contentRange = contentRangeHeader !== null && parseContentRange(contentRangeHeader)?.partial === true ? contentRangeHeader : null
+  if (response.status === HTTP.PARTIAL_CONTENT && contentRange === null) {
+    await cancelResponseBody(response)
+    if (isClosed(session)) return
+    return res.status(HTTP.BAD_GATEWAY).json({ code: 'GOOGLE_FILE_STREAM_FAILED', message: 'Google Drive returned an invalid partial response.' })
+  }
+  if (isClosed(session)) {
+    await cancelResponseBody(response)
     return
   }
+
+  setStreamHeaders(res, { ...input, contentRange })
+  if (response.body === null) {
+    res.end()
+    return
+  }
+  const body = Readable.fromWeb(response.body as ReadableStream<Uint8Array>, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES, signal })
+  await pipeline(body, res, { signal })
+}
+
+function isStreamDisconnect(error: unknown) {
+  return error instanceof Error
+    && (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE')
+}
+
+async function streamGoogleResponse(session: StreamSession, input: { file: FileWithAccount; range?: string; disposition?: FileDisposition }) {
+  const { file, range, disposition } = input
+  const exportTarget = getExportTarget(file, disposition)
+  const response = await fetchGoogleFile(session, { file, range, exportTarget })
+  if (response === undefined) return
+  if (isClosed(session)) {
+    await cancelResponseBody(response)
+    return
+  }
+  if (!response.ok) return await sendProviderError(session, response)
+  return await sendProviderStream(session, {
+    response,
+    mimeType: exportTarget?.mimeType ?? file.mimeType,
+    name: exportTarget === undefined ? file.name : withExtension(file.name, exportTarget.extension),
+    disposition,
+  })
+}
+
+export async function streamGoogleFile(file: FileWithAccount, { range, res, disposition }: StreamFileOptions) {
+  const abort = new AbortController()
+  const session = { res, signal: abort.signal }
+  const onClose = () => { if (!res.writableFinished) abort.abort() }
+  if (isClosed(session)) return
   res.once('close', onClose)
 
   try {
-    const auth = await abortable(getAuthedGoogleClient(file.connectedAccount), abort.signal)
-    const headers = normalizeHeaders(await abortable(auth.getRequestHeaders(), abort.signal))
-    if (abort.signal.aborted || res.destroyed) return
-
-    const exportTarget = (options.disposition === 'inline' ? googlePreviewExportMimeTypes : googleDownloadExportMimeTypes)[file.mimeType]
-    const responseMimeType = exportTarget?.mimeType ?? file.mimeType
-    const responseFileName = exportTarget ? withExtension(file.name, exportTarget.extension) : file.name
-    const url = exportTarget
-      ? `https://www.googleapis.com/drive/v3/files/${file.providerFileId}/export?mimeType=${encodeURIComponent(exportTarget.mimeType)}`
-      : `https://www.googleapis.com/drive/v3/files/${file.providerFileId}?alt=media`
-
-    const pendingResponse = fetch(url, {
-      headers: {
-        ...headers,
-        'Accept-Encoding': 'identity',
-        ...(range && !exportTarget ? { Range: range } : {}),
-      },
-      signal: abort.signal,
-    })
-    void pendingResponse.then(async response => {
-      if (abort.signal.aborted || res.destroyed) await cancelResponseBody(response)
-    }, () => {})
-
-    const response = await abortable(pendingResponse, abort.signal)
-    if (abort.signal.aborted || res.destroyed) {
-      await cancelResponseBody(response)
-      return
-    }
-
-    if (!response.ok) {
-      let message: string
-      try {
-        message = await abortable(response.text(), abort.signal)
-      } catch {
-        if (abort.signal.aborted || res.destroyed) return
-        message = response.statusText
-      }
-      if (abort.signal.aborted || res.destroyed) return
-      if (response.status === 416) {
-        const contentRange = response.headers.get('content-range')
-        if (contentRange && parseContentRange(contentRange)?.partial === false) res.setHeader('Content-Range', contentRange)
-      }
-      return res.status(response.status).json({ code: 'GOOGLE_FILE_STREAM_FAILED', message: message || response.statusText })
-    }
-
-    const contentRangeHeader = response.headers.get('content-range')
-    const parsedContentRange = contentRangeHeader ? parseContentRange(contentRangeHeader) : null
-    if (response.status === 206 && (!parsedContentRange || !parsedContentRange.partial)) {
-      await cancelResponseBody(response)
-      if (abort.signal.aborted || res.destroyed) return
-      return res.status(502).json({ code: 'GOOGLE_FILE_STREAM_FAILED', message: 'Google Drive returned an invalid partial response.' })
-    }
-
-    if (abort.signal.aborted || res.destroyed) {
-      await cancelResponseBody(response)
-      return
-    }
-
-    res.status(response.status)
-    res.setHeader('Content-Type', responseMimeType)
-    res.setHeader('Accept-Ranges', 'bytes')
-    if (options.disposition) res.setHeader('Content-Disposition', contentDisposition(options.disposition, responseFileName))
-
-    const contentLength = response.headers.get('content-length')
-    if (contentLength) res.setHeader('Content-Length', contentLength)
-    // Only forward a syntactically valid byte range. Never invent one from the
-    // requested Range when the provider returned a full response.
-    if (contentRangeHeader && parsedContentRange?.partial) res.setHeader('Content-Range', contentRangeHeader)
-
-    if (!response.body) {
-      res.end()
-      return
-    }
-    const body = Readable.fromWeb(response.body as ReadableStream<Uint8Array>, { highWaterMark: 16 * 1024, signal: abort.signal })
-    await pipeline(body, res, { signal: abort.signal })
+    return await streamGoogleResponse(session, { file, range, disposition })
   } catch (error) {
     if (abort.signal.aborted) return
-    if (res.destroyed && error instanceof Error
-      && (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE')) return
+    if (res.destroyed && isStreamDisconnect(error)) return
     throw error
   } finally {
     res.off('close', onClose)

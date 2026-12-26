@@ -51,11 +51,11 @@ test('manual frame queue publishes atomically, fences stale jobs and recovers le
   } })
   const get = () => getThumbnailSettings(file.id, user.id)
   const put = (x: number, y: number, timestampMs?: number | null) =>
-    putThumbnailSettings(file.id, user.id, { x, y, ...(timestampMs === undefined ? {} : { timestampMs }) })
+    putThumbnailSettings({ id: file.id, userId: user.id, input: { x, y, ...(timestampMs === undefined ? {} : { timestampMs }) } })
   const signal = new AbortController().signal
   const output = (label: string) => ({ thumbnail: Buffer.from(`thumbnail-${label}`), poster: Buffer.from(`poster-${label}`) })
-  const deps = {
-    stageSource: async (_source: unknown, destination: string) => { await writeFile(destination, '12345678') },
+  const deps: import('../src/modules/renditions/manual-frame-queue.js').ManualFrameDependencies = {
+    stageSource: async (_source, { destination }) => { await writeFile(destination, '12345678') },
     renderManualFrame: async () => output('first'),
   }
   const claim = async () => {
@@ -64,7 +64,7 @@ test('manual frame queue publishes atomically, fences stale jobs and recovers le
     return job
   }
   const processJob = (job: Awaited<ReturnType<typeof claim>>, render = deps.renderManualFrame) =>
-    queue.processManualFrame(root, prisma, job, { ...deps, renderManualFrame: render }, signal)
+    queue.processManualFrame(root, { db: prisma, claim: job, deps: { ...deps, renderManualFrame: render }, shutdown: signal })
 
   const automaticVersion = (await get()).thumbnailVersion
   assert.equal((await put(0.1, 0.9)).thumbnailVersion, automaticVersion)
@@ -199,16 +199,21 @@ test('manual frame queue publishes atomically, fences stale jobs and recovers le
   await put(0.2, 0.3, 4300)
   const shuttingDown = await claim()
   const shutdown = new AbortController(), staging = deferred()
-  const stopped = queue.processManualFrame(root, prisma, shuttingDown, { ...deps,
-    stageSource: async (_source, destination, abort) => {
-      await writeFile(destination, '1234')
-      staging.resolve()
-      await new Promise<void>((_resolve, reject) => {
-        if (abort.aborted) reject(new Error('stopped'))
-        else abort.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
-      })
+  const stopped = queue.processManualFrame(root, {
+    db: prisma,
+    claim: shuttingDown,
+    deps: { ...deps,
+      stageSource: async (_source, { destination, signal: abort }) => {
+        await writeFile(destination, '1234')
+        staging.resolve()
+        await new Promise<void>((_resolve, reject) => {
+          if (abort.aborted) reject(new Error('stopped'))
+          else abort.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
+        })
+      },
     },
-  }, shutdown.signal)
+    shutdown: shutdown.signal,
+  })
   await staging.promise
   shutdown.abort()
   assert.equal(await stopped, true)

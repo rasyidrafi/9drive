@@ -19,7 +19,7 @@ function source(size: number, onChunk: () => void = () => {}) {
 
 test('large form bodies stream with backpressure and retain all bytes', async () => {
   let produced = 0
-  const upload = await prepareFormUpload(source(large, () => produced++), BigInt(large), BigInt(large), 'text/plain')
+  const upload = await prepareFormUpload({ stream: source(large, () => produced++), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
   await new Promise<void>(resolve => setImmediate(resolve))
   assert.ok(produced < 10, `read ${produced} chunks without a consumer`)
   const hash = createHash('sha256')
@@ -36,7 +36,7 @@ test('large uploads hold the last byte until the boundary and reject short or ov
     [large + 1, large + 10, 'UPLOAD_SIZE_MISMATCH'],
     [large + 1, large, 'UPLOAD_TOO_LARGE'],
   ] as const) {
-    const upload = await prepareFormUpload(source(actual), BigInt(large), BigInt(max), 'text/plain')
+    const upload = await prepareFormUpload({ stream: source(actual), expected: BigInt(large), max: BigInt(max), declaredMimeType: 'text/plain' })
     let forwarded = 0
     await assert.rejects(async () => {
       for await (const chunk of upload.body) forwarded += chunk.length
@@ -49,10 +49,10 @@ test('large uploads hold the last byte until the boundary and reject short or ov
 })
 
 test('small uploads reject extra data without retaining it and sniff camera MIME', async () => {
-  const extra = await assert.rejects(prepareFormUpload(source(large), 3n, BigInt(large), 'text/plain'), { code: 'UPLOAD_SIZE_MISMATCH' })
+  const extra = await assert.rejects(prepareFormUpload({ stream: source(large), expected: 3n, max: BigInt(large), declaredMimeType: 'text/plain' }), { code: 'UPLOAD_SIZE_MISMATCH' })
   assert.equal(extra, undefined)
   const header = Buffer.from('00000018667479706176696600000000', 'hex')
-  const upload = await prepareFormUpload(Readable.from([header]), BigInt(header.length), BigInt(header.length), 'application/octet-stream')
+  const upload = await prepareFormUpload({ stream: Readable.from([header]), expected: BigInt(header.length), max: BigInt(header.length), declaredMimeType: 'application/octet-stream' })
   assert.equal(upload.mimeType, 'image/avif')
   const chunks: Buffer[] = []
   for await (const chunk of upload.body) chunks.push(chunk)
@@ -67,7 +67,7 @@ test('large camera files are sniffed from a fragmented prefix without buffering 
     yield header.subarray(10)
     for (let left = large - header.length; left > 0; left -= chunkSize) yield Buffer.alloc(Math.min(left, chunkSize))
   })(), { objectMode: false, highWaterMark: chunkSize })
-  const upload = await prepareFormUpload(input, BigInt(large), BigInt(large), 'application/octet-stream')
+  const upload = await prepareFormUpload({ stream: input, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'application/octet-stream' })
   assert.equal(upload.mimeType, 'image/avif')
   let bytes = 0
   for await (const chunk of upload.body) bytes += chunk.length
@@ -76,17 +76,17 @@ test('large camera files are sniffed from a fragmented prefix without buffering 
 })
 
 test('empty, destroyed and errored inputs terminate without hanging', async () => {
-  await assert.rejects(prepareFormUpload(Readable.from([]), BigInt(large), BigInt(large), 'text/plain'), { code: 'UPLOAD_SIZE_MISMATCH' })
-  const tiny = await prepareFormUpload(Readable.from([Buffer.from('abc')]), BigInt(large), BigInt(large), 'text/plain')
+  await assert.rejects(prepareFormUpload({ stream: Readable.from([]), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' }), { code: 'UPLOAD_SIZE_MISMATCH' })
+  const tiny = await prepareFormUpload({ stream: Readable.from([Buffer.from('abc')]), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
   await assert.rejects(async () => { for await (const _chunk of tiny.body) { /* drain */ } }, { code: 'UPLOAD_SIZE_MISMATCH' })
   const destroyed = new Readable({ read() {} })
   destroyed.destroy()
-  await assert.rejects(prepareFormUpload(destroyed, BigInt(large), BigInt(large), 'text/plain'), /closed prematurely/)
+  await assert.rejects(prepareFormUpload({ stream: destroyed, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' }), /closed prematurely/)
   const failed = Readable.from((async function* () {
     yield Buffer.alloc(chunkSize)
     await new Promise<void>(resolve => setImmediate(resolve))
     throw new Error('incomplete multipart body')
   })(), { objectMode: false, highWaterMark: chunkSize })
-  const upload = await prepareFormUpload(failed, BigInt(large), BigInt(large), 'text/plain')
+  const upload = await prepareFormUpload({ stream: failed, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
   await assert.rejects(async () => { for await (const _chunk of upload.body) { /* drain */ } }, /incomplete multipart body/)
 })

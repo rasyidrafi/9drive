@@ -48,8 +48,8 @@ test('administration uses owner-scoped endpoints, keeps tokens out of URLs and u
   await api.changeWorker('worker/id', 'paused')
   await api.jobs(signal)
   await api.retry('job/id')
-  await api.backfill(target('worker-id'), undefined, signal)
-  await api.backfill(target('worker-id'), 'next-id', signal)
+  await api.backfill(target('worker-id'), { signal })
+  await api.backfill(target('worker-id'), { cursor: 'next-id', signal })
   await api.enqueueImage({ grant: { task: 'image.ocr' } }, 'file-a')
   await api.enqueueImage({ workerId: 'worker-id', grant }, 'file-b')
   assert.deepEqual(calls.map(([url, options]) => [url, options.method ?? 'GET', options.body && JSON.parse(options.body)]), [
@@ -75,7 +75,7 @@ test('backfill does nothing without consent and follows cursors even across empt
     { queued: 0, nextCursor: 'batch-2' },
     { queued: 9, nextCursor: null },
   ]
-  const runner = createBackfillRunner(async ({ workerId }, cursor) => {
+  const runner = createBackfillRunner(async ({ workerId }, { cursor }) => {
     calls.push([workerId, cursor])
     return batches.shift()
   }, noDelay)
@@ -92,7 +92,7 @@ test('backfill does nothing without consent and follows cursors even across empt
 
 test('task-only backfill runs with no worker selected and sends no workerId or model fields', async () => {
   const calls = []
-  const runner = createBackfillRunner(async (target, cursor) => {
+  const runner = createBackfillRunner(async (target, { cursor }) => {
     calls.push([{ ...target }, cursor])
     return { queued: 3, nextCursor: null }
   }, noDelay)
@@ -104,7 +104,7 @@ test('task-only backfill runs with no worker selected and sends no workerId or m
 test('pause drains the current batch only; resume is confirmed and bound to the original worker', async () => {
   const pending = Promise.withResolvers()
   const calls = []
-  const runner = createBackfillRunner(({ workerId }, cursor, signal) => {
+  const runner = createBackfillRunner(({ workerId }, { cursor, signal }) => {
     calls.push({ workerId, cursor, signal })
     return calls.length === 1 ? pending.promise : Promise.resolve({ queued: 4, nextCursor: null })
   }, noDelay)
@@ -132,7 +132,7 @@ test('pause drains the current batch only; resume is confirmed and bound to the 
 
 test('failed or invalid batches retain the last confirmed cursor without exposing response details', async () => {
   const cursors = []
-  const runner = createBackfillRunner(async (_, cursor) => {
+  const runner = createBackfillRunner(async (_, { cursor }) => {
     cursors.push(cursor)
     if (cursors.length === 1) return { queued: 5, nextCursor: 'confirmed-id' }
     if (cursors.length === 2) throw new Error('raw backend detail')
@@ -154,7 +154,7 @@ test('leaving Settings aborts the request and ignores a stale response', async (
   const pending = Promise.withResolvers()
   let signal
   let calls = 0
-  const runner = createBackfillRunner((_, __, currentSignal) => {
+  const runner = createBackfillRunner((_, { signal: currentSignal }) => {
     calls++
     signal = currentSignal
     return pending.promise
@@ -187,14 +187,15 @@ test('model presets are valid, pinned (never a moving branch), and unique per ta
 
 test('preset selector derives its value from the draft text and Custom preserves typed values', () => {
   const clip = modelPresets['image.embedding'][0]
-  assert.equal(findModelPreset('image.embedding', clip.modelId, clip.modelRevision)?.value, clip.value)
-  assert.equal(presetSelectValue('image.embedding', clip.modelId, clip.modelRevision), clip.value)
-  assert.equal(presetSelectValue('image.embedding', ` ${clip.modelId} `, clip.modelRevision), clip.value) // trimmed, like save
-  assert.equal(presetSelectValue('image.embedding', '', ''), '')
-  assert.equal(presetSelectValue('image.embedding', 'my/model', ''), '__custom')
-  assert.equal(presetSelectValue('image.embedding', clip.modelId, 'other-rev'), '__custom') // edited revision -> custom
-  assert.equal(findModelPreset('image.embedding', clip.modelId.toUpperCase(), clip.modelRevision), undefined) // case-sensitive, like grants
-  assert.equal(findModelPreset('face.analysis', clip.modelId, clip.modelRevision), undefined) // task-scoped
+  const lookup = { task: 'image.embedding', modelId: clip.modelId, modelRevision: clip.modelRevision }
+  assert.equal(findModelPreset(lookup)?.value, clip.value)
+  assert.equal(presetSelectValue(lookup), clip.value)
+  assert.equal(presetSelectValue({ ...lookup, modelId: ` ${clip.modelId} ` }), clip.value) // trimmed, like save
+  assert.equal(presetSelectValue({ ...lookup, modelId: '', modelRevision: '' }), '')
+  assert.equal(presetSelectValue({ ...lookup, modelId: 'my/model', modelRevision: '' }), '__custom')
+  assert.equal(presetSelectValue({ ...lookup, modelRevision: 'other-rev' }), '__custom') // edited revision -> custom
+  assert.equal(findModelPreset({ ...lookup, modelId: clip.modelId.toUpperCase() }), undefined) // case-sensitive, like grants
+  assert.equal(findModelPreset({ ...lookup, task: 'face.analysis' }), undefined) // task-scoped
 })
 
 test('a preset-filled policy validates exactly like the same custom strings', () => {

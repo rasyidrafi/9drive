@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module'
+import { HTTP } from './utils/http-status.js'
 import { compressionRouter } from './modules/compression/admin.routes.js'
 import { compressionWorker } from './modules/compression/worker.routes.js'
 import { previewRouter } from './modules/compression/preview.routes.js'
@@ -33,11 +35,26 @@ export const app = express()
 app.set('trust proxy', true)
 
 app.use(observeRequests)
-app.use(cors({ origin: env.FRONTEND_URL, exposedHeaders: ['Retry-After', 'ETag'] }))
-// Only this composition point may load the optional package. Keep it out of
-// the core TypeScript graph and fail startup if explicitly enabled but absent.
+app.use(cors({ origin: new URL(env.FRONTEND_URL).origin, credentials: true, exposedHeaders: ['Retry-After', 'ETag'] }))
+
+// DESIGN: load AI only at the composition root, outside the core TypeScript graph.
 type Extension = { mount(app: express.Express): void; start(): void }
-const ai: Extension | undefined = env.AI_ENABLED ? require('./modules/ai/index.js') : undefined
+function isExtension(value: unknown): value is Extension {
+  return typeof value === 'object' && value !== null
+    && 'mount' in value && typeof value.mount === 'function'
+    && 'start' in value && typeof value.start === 'function'
+}
+
+function loadExtension() {
+  if (!env.AI_ENABLED) return undefined
+  const loadOptionalModule = createRequire(__filename)
+  const extension: unknown = loadOptionalModule('./modules/ai/index.js')
+  if (!isExtension(extension)) throw new Error('Invalid AI extension')
+  return extension
+}
+
+const ai = loadExtension()
+
 export function startExtensions() {
   startCompression()
   startMediaQueue()
@@ -48,8 +65,8 @@ if (ai) {
   ai.mount(app)
 }
 else {
-  // Don't fall through to /system's catch-all authentication or parse worker payloads.
-  app.use(['/worker/v1', '/system/ai'], (_req, res) => res.sendStatus(404))
+  // WHY: Disabled AI endpoints must not fall through to /system auth or parse worker payloads.
+  app.use(['/worker/v1', '/system/ai'], (_req, res) => res.sendStatus(HTTP.NOT_FOUND))
 }
 app.use(express.json({ limit: '1mb' }))
 app.use('/compression-worker/v1', compressionWorker)

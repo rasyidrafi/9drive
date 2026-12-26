@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+for service in backend frontend; do
+  if ! git diff --cached --quiet -- "$service/src"; then
+    npm --prefix "$service" run lint:biome
+  fi
+done
+exec node scripts/lint-changes.mjs --staged

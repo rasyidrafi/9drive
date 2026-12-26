@@ -449,7 +449,7 @@ function makeSourceReader(source) {
     maxEnd: -1,
     requests: [],
   }
-  const read = async (start, end, total, signal) => {
+  const read = async ({ start, end, total, signal }) => {
     assert.equal(total, source.length, 'read called with wrong total size')
     assert.ok(Number.isSafeInteger(start) && Number.isSafeInteger(end), 'non-integer range')
     assert.ok(start >= 0 && end >= start && end < total, `invalid range ${start}-${end}/${total}`)
@@ -589,7 +589,7 @@ async function checkFixture(fixture, manifest, modules) {
   try {
     // 1. Direct video-reader / budget exercise with actual timestamps.
     const directReader = makeSourceReader(bytes)
-    const candidates = await modules.sampleVideo(total, directReader.read, signal)
+    const candidates = await modules.sampleVideo({ total, read: directReader.read, signal })
     const candidateInfo = validateCandidates(candidates, manifest, fixture, `${fixture.file}:videoFrames`)
     assertReadCaps(directReader.tracker, fixture, `${fixture.file}:videoFrames`)
 
@@ -604,7 +604,7 @@ async function checkFixture(fixture, manifest, modules) {
       profileVersion: 1,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     }
-    const output = await modules.renderer.renderThumbnail(claim, renderReader.read, signal)
+    const output = await modules.renderer.renderThumbnail(claim, { read: renderReader.read, signal })
     assert.ok(Buffer.isBuffer(output), `${fixture.file}: renderer must return a Buffer`)
     assert.ok(output.length > 0 && output.length <= MAX_OUTPUT_BYTES, `${fixture.file}: output ${output.length} bytes exceeds 2 MiB`)
     assertReadCaps(renderReader.tracker, fixture, `${fixture.file}:renderer`)

@@ -16,8 +16,8 @@ export function installEvidenceSearch(search: EvidenceSearch, query: typeof evid
 export async function fileSearch(owner: string, term: string) {
   const evidence = await evidenceSearch?.(owner, term.normalize('NFC')) ?? new Map<string, string[]>()
   const name = { name: { contains: term } }
-  // AND keeps the media-kind OR and every other file filter authoritative.
-  const filter: Prisma.FileWhereInput = evidence.size
+  // WHY: Nest the search OR under AND so it cannot override the caller's owner or media filters.
+  const filter: Prisma.FileWhereInput = evidence.size > 0
     ? { AND: [{ OR: [name, { id: { in: [...evidence.keys()] } }] }] }
     : name
   return { filter, evidence }

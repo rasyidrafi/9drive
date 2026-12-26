@@ -1,0 +1,125 @@
+import type { UploadSession } from '@prisma/client'
+import { prisma } from '../../config/prisma.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
+import { UPLOAD_LEASE_MS } from './upload-state.js'
+
+export type Manifest = { key: string; etags: string[] }
+export type S3Progress = { status: 'uploading' | 'completed'; offset: string; partSize?: number }
+export type LockedSession = UploadSession & { s3UpdatedAt: Date }
+
+export const busyError = () =>
+  new HttpError(
+    HTTP.CONFLICT,
+    'UPLOAD_SESSION_BUSY',
+    'A request is already working on this upload.',
+  )
+export const expiredError = () =>
+  new HttpError(
+    HTTP.GONE,
+    'UPLOAD_SESSION_EXPIRED',
+    'This multipart upload is unavailable. Start a new upload.',
+  )
+export const upstreamError = () =>
+  new HttpError(
+    HTTP.BAD_GATEWAY,
+    'S3_MULTIPART_FAILED',
+    'The storage provider could not process this multipart upload. Retry the upload.',
+  )
+
+export function scoped(session: UploadSession) {
+  return { id: session.id, userId: session.userId }
+}
+
+export function snapshot(session: UploadSession) {
+  return {
+    ...scoped(session),
+    status: session.status,
+    s3UpdatedAt: session.s3UpdatedAt,
+    s3Offset: session.s3Offset,
+  }
+}
+
+export function nextTimestamp(previous: Date | null) {
+  return new Date(Math.max(Date.now(), (previous?.getTime() ?? 0) + 1))
+}
+
+export function isFreshBusy(session: UploadSession) {
+  return (
+    session.status === 's3_busy' &&
+    (session.s3UpdatedAt?.getTime() ?? 0) > Date.now() - UPLOAD_LEASE_MS
+  )
+}
+
+export function partSizeOf(session: UploadSession) {
+  const size = session.s3PartSize
+  if (size === null || size <= 0) throw expiredError()
+  return size
+}
+
+export function hasUploadId(id: string | null | undefined): id is string {
+  return typeof id === 'string' && id !== ''
+}
+
+export function uploadIdOf(session: UploadSession) {
+  if (!hasUploadId(session.s3UploadId)) throw expiredError()
+  return session.s3UploadId
+}
+
+export function progress(session: UploadSession): S3Progress {
+  return session.status === 'completed'
+    ? { status: 'completed', offset: String(session.sizeBytes) }
+    : { status: 'uploading', offset: String(session.s3Offset), partSize: partSizeOf(session) }
+}
+
+export function manifestOf(session: UploadSession): Manifest {
+  const manifest = session.s3Parts
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest))
+    throw expiredError()
+  const { key, etags } = manifest
+  if (
+    typeof key !== 'string' ||
+    !key ||
+    !Array.isArray(etags) ||
+    !etags.every((etag) => typeof etag === 'string')
+  )
+    throw expiredError()
+  return { key, etags }
+}
+
+export function hasFinalPart(session: UploadSession, manifest: Manifest) {
+  return BigInt(manifest.etags.length) * BigInt(partSizeOf(session)) >= session.sizeBytes
+}
+
+export async function claim(session: UploadSession, { allowCancelPending = false } = {}) {
+  if (isFreshBusy(session) || !['s3_multipart', 's3_busy'].includes(session.status)) return null
+  if (!allowCancelPending && session.cancelRequestedAt) return null
+  const token = nextTimestamp(session.s3UpdatedAt)
+  const { count } = await prisma.uploadSession.updateMany({
+    where: { ...snapshot(session), cancelRequestedAt: session.cancelRequestedAt ?? null },
+    data: { status: 's3_busy', s3UpdatedAt: token },
+  })
+  return count ? { ...session, status: 's3_busy', s3UpdatedAt: token } : null
+}
+
+export async function release(
+  session: UploadSession,
+  { offset = session.s3Offset, manifest }: { offset?: bigint; manifest?: Manifest } = {},
+) {
+  const result = await prisma.uploadSession.updateMany({
+    where: snapshot(session),
+    data: {
+      status: 's3_multipart',
+      s3Offset: offset,
+      s3UpdatedAt: nextTimestamp(session.s3UpdatedAt),
+      ...(manifest ? { s3Parts: manifest } : {}),
+    },
+  })
+  return result.count
+}
+
+export async function reload(session: UploadSession) {
+  const latest = await prisma.uploadSession.findFirst({ where: scoped(session) })
+  if (!latest) throw expiredError()
+  return latest
+}

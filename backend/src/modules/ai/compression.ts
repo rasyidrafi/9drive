@@ -1,73 +1,150 @@
-import { Prisma } from '@prisma/client'
-import { mediaSourceSelect, sourceVersion, type MediaSource } from '../media/version.js'
+import type { Prisma } from '@prisma/client'
+import type { CompressionAiFileOptions } from '../compression/dependencies.js'
+import { type MediaSource, mediaSourceSelect, sourceVersion } from '../media/version.js'
 import { grantApplies, taskSettingsSchema } from './automation-policy.js'
-import { loadCurrentTaxonomy } from './taxonomy/repository.js'
 import { queueProfile } from './tasks.js'
+import { loadCurrentTaxonomy } from './taxonomy-repository.js'
 
-// Waiting jobs have no worker and do not consume a lease or an attempt. A
-// compression waiting for a worker is deliberately not an active operation.
+/* DESIGN: Waiting jobs have no worker and do not consume a lease or an attempt. A
+ * compression waiting for a worker is deliberately not an active operation. */
 export const activeCompressionStatuses = ['queued', 'leased', 'validating', 'review'] as const
-type Compression = { fileId: string; userId: string; sourceVersion: string; status: string; createdAt: Date }
+type Compression = {
+  fileId: string
+  userId: string
+  sourceVersion: string
+  status: string
+  createdAt: Date
+}
 type WaitingJob = { createdAt: Date; compressionDeadline: Date | null }
 export type CompressionDelay = { reason: 'compression' | 'review'; deadline: Date }
 
+const MINUTE_MS = 60_000
+const VIDEO_WAIT_MINUTES = 30
+const POSSIBLY_ANIMATED_WAIT_MINUTES = 10
+const STILL_IMAGE_WAIT_MINUTES = 5
+
 export function delayMilliseconds(mimeType: string): number {
   const mime = mimeType.toLowerCase().split(';', 1)[0].trim()
-  if (mime.startsWith('video/')) return 30 * 60_000
-  // Animation cannot be inferred from a WebP/AVIF MIME alone. Use the longer
-  // bound for formats that may be animated, without reading provider bytes.
-  if (['image/gif', 'image/apng', 'image/webp', 'image/avif'].includes(mime)) return 10 * 60_000
-  return 5 * 60_000
+  if (mime.startsWith('video/')) return VIDEO_WAIT_MINUTES * MINUTE_MS
+  /* WHY: Animation cannot be inferred from a WebP/AVIF MIME alone. Use the longer
+   * bound for formats that may be animated, without reading provider bytes. */
+  if (['image/gif', 'image/apng', 'image/webp', 'image/avif'].includes(mime))
+    return POSSIBLY_ANIMATED_WAIT_MINUTES * MINUTE_MS
+  return STILL_IMAGE_WAIT_MINUTES * MINUTE_MS
 }
 
-export function compressionDelay(file: MediaSource, jobs: readonly Compression[], job: WaitingJob, now: Date): CompressionDelay | null {
+export function compressionDelay({ file, compressions, job, now }: {
+  file: MediaSource
+  compressions: readonly Compression[]
+  job: WaitingJob
+  now: Date
+}): CompressionDelay | null {
   const version = sourceVersion(file)
-  const compression = jobs.find(row => row.fileId === file.id && row.userId === file.userId &&
-    row.sourceVersion === version && activeCompressionStatuses.includes(row.status as typeof activeCompressionStatuses[number]))
+  const compression = compressions.find(
+    (row) =>
+      row.fileId === file.id &&
+      row.userId === file.userId &&
+      row.sourceVersion === version &&
+      activeCompressionStatuses.includes(row.status as (typeof activeCompressionStatuses)[number]),
+  )
   if (!compression) return null
-  // The persisted deadline wins, including after a failed compression retry.
-  // For pre-existing queued jobs without a hook, their first possible overlap
-  // is bounded by creation of both records, so fallback never extends a wait.
+  /* WHY: The persisted deadline wins, including after a failed compression retry.
+   * For pre-existing queued jobs without a hook, their first possible overlap
+   * is bounded by creation of both records, so fallback never extends a wait. */
   const start = Math.max(job.createdAt.getTime(), compression.createdAt.getTime())
   const deadline = job.compressionDeadline ?? new Date(start + delayMilliseconds(file.mimeType))
   if (deadline.getTime() <= now.getTime()) return null
   return { reason: compression.status === 'review' ? 'review' : 'compression', deadline }
 }
 
-/** Called inside the transaction creating/retrying compression, with the file row locked. */
-export async function delayAi(tx: Prisma.TransactionClient, userId: string, fileId: string): Promise<void> {
-  const active = await tx.compressionJob.findMany({ where: {
-    fileId, userId, status: { in: [...activeCompressionStatuses] },
-  }, select: { sourceVersion: true } })
+/* DESIGN: Called inside the transaction creating/retrying compression, with the file row locked. */
+export async function delayAi(
+  { tx, userId, fileId }: CompressionAiFileOptions,
+): Promise<void> {
+  const active = await tx.compressionJob.findMany({
+    where: {
+      fileId,
+      userId,
+      status: { in: [...activeCompressionStatuses] },
+    },
+    select: { sourceVersion: true },
+  })
   if (!active.length) return
-  const file = await tx.file.findFirst({ where: { id: fileId, userId, status: 'active' }, select: mediaSourceSelect })
-  if (!file || !active.some(row => row.sourceVersion === sourceVersion(file))) return
+  const file = await tx.file.findFirst({
+    where: { id: fileId, userId, status: 'active' },
+    select: mediaSourceSelect,
+  })
+  if (!file || !active.some((row) => row.sourceVersion === sourceVersion(file))) return
   const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-  await tx.aiJob.updateMany({ where: { fileId, userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
-    data: { compressionDeadline: new Date(ts.getTime() + delayMilliseconds(file.mimeType)) } })
-  // A manual compression request can arrive after an AI lease was issued.
-  // Fence that lease under the same file lock, return its slot, and do not
-  // spend an attempt on the coordination interruption. A deadline already
-  // reached is final: retries cannot start a new waiting period.
-  await tx.aiJob.updateMany({ where: { fileId, userId, status: 'leased', automaticRevoked: false,
-    attempt: { gt: 0 }, compressionDeadline: { gt: ts } },
-    data: { status: 'queued', attempt: { decrement: 1 }, availableAt: ts, workerId: null, leaseHash: null,
-      leaseExpiresAt: null, executionModelId: null, executionModelRevision: null, errorCode: null } })
-  await tx.aiJob.updateMany({ where: { fileId, userId, status: 'leased', automaticRevoked: true,
-    compressionDeadline: { gt: ts } },
-    data: { status: 'cancelled', workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: 'AUTOMATION_DISABLED' } })
+  await tx.aiJob.updateMany({
+    where: { fileId, userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
+    data: { compressionDeadline: new Date(ts.getTime() + delayMilliseconds(file.mimeType)) },
+  })
+  await fenceDelayedLeases(tx, { fileId, userId, ts })
 }
 
-/** Avoid a query per file on normal upload/backfill batches without compression. */
-export async function delayAiForFiles(tx: Prisma.TransactionClient, userId: string, fileIds: readonly string[]): Promise<void> {
+async function fenceDelayedLeases(
+  tx: Prisma.TransactionClient,
+  { fileId, userId, ts }: { fileId: string; userId: string; ts: Date },
+): Promise<void> {
+  /* WHY: A manual compression request can arrive after an AI lease was issued.
+   * Fence that lease under the same file lock, return its slot, and do not
+   * spend an attempt on the coordination interruption. A deadline already
+   * reached is final: retries cannot start a new waiting period. */
+  await tx.aiJob.updateMany({
+    where: {
+      fileId,
+      userId,
+      status: 'leased',
+      automaticRevoked: false,
+      attempt: { gt: 0 },
+      compressionDeadline: { gt: ts },
+    },
+    data: {
+      status: 'queued',
+      attempt: { decrement: 1 },
+      availableAt: ts,
+      workerId: null,
+      leaseHash: null,
+      leaseExpiresAt: null,
+      executionModelId: null,
+      executionModelRevision: null,
+      errorCode: null,
+    },
+  })
+  await tx.aiJob.updateMany({
+    where: {
+      fileId,
+      userId,
+      status: 'leased',
+      automaticRevoked: true,
+      compressionDeadline: { gt: ts },
+    },
+    data: {
+      status: 'cancelled',
+      workerId: null,
+      leaseHash: null,
+      leaseExpiresAt: null,
+      errorCode: 'AUTOMATION_DISABLED',
+    },
+  })
+}
+
+/* WHY: Avoid a query per file on normal upload/backfill batches without compression. */
+export async function delayAiForFiles({ tx, userId, fileIds }: {
+  tx: Prisma.TransactionClient
+  userId: string
+  fileIds: readonly string[]
+}): Promise<void> {
   if (!fileIds.length) return
-  const active = await tx.compressionJob.findMany({ where: { userId, fileId: { in: [...fileIds] },
-    status: { in: [...activeCompressionStatuses] } }, select: { fileId: true } })
-  for (const fileId of new Set(active.map(row => row.fileId))) await delayAi(tx, userId, fileId)
+  const active = await tx.compressionJob.findMany({
+    where: { userId, fileId: { in: [...fileIds] }, status: { in: [...activeCompressionStatuses] } },
+    select: { fileId: true },
+  })
+  for (const fileId of new Set(active.map((row) => row.fileId))) await delayAi({ tx, userId, fileId })
 }
 
-/**
- * Called inside the replacement transaction after locking the file. Delete
+/* DESIGN: Called inside the replacement transaction after locking the file. Delete
  * old identities so late lease completions and in-flight vector writers can
  * never be mistaken for new content. The vector ledger has no FK on purpose:
  * its reconciler deletes any old external points, even after a crash.
@@ -76,34 +153,75 @@ export async function delayAiForFiles(tx: Prisma.TransactionClient, userId: stri
  * automatic job. The caller must retry deadlocks (policy updates normally
  * acquire the policy lock before the file lock).
  */
-export async function retireAi(tx: Prisma.TransactionClient, userId: string, fileId: string): Promise<void> {
-  const [policyLock] = await tx.$queryRaw<{ userId: string }[]>`
+export async function retireAi(
+  { tx, userId, fileId }: CompressionAiFileOptions,
+): Promise<void> {
+  const policyLocks = await tx.$queryRaw<{ userId: string }[]>`
     SELECT user_id AS userId FROM ai_automation_policies WHERE user_id = ${userId} FOR UPDATE
   `
-  const file = await tx.file.findFirst({ where: { id: fileId, userId, status: 'active' },
-    select: { uploadedAt: true, mimeType: true } })
-  // Delete manual, revoked, leased and completed rows alike, including their
-  // People sources. Do not delete the independent vector cleanup ledger.
+  const file = await tx.file.findFirst({
+    where: { id: fileId, userId, status: 'active' },
+    select: { uploadedAt: true, mimeType: true },
+  })
+  /* WHY: Delete manual, revoked, leased and completed rows alike, including their
+   * People sources. Do not delete the independent vector cleanup ledger. */
   await tx.aiJob.deleteMany({ where: { fileId, userId } })
   if (file) {
-    // Replacement itself is the one reconsideration under today's policy. Do
-    // not let the upload reconciler later replay a historical model grant for
-    // a file whose original upload had not yet reached its checkpoint.
+    /* WHY: Replacement itself is the one reconsideration under today's policy. Do
+     * not let the upload reconciler later replay a historical model grant for
+     * a file whose original upload had not yet reached its checkpoint. */
     await tx.$executeRaw`UPDATE files SET ai_automation_processed_at = UTC_TIMESTAMP(3)
       WHERE id = ${fileId} AND user_id = ${userId}`
   }
-  if (!file?.uploadedAt || !file.mimeType.toLowerCase().startsWith('image/') || !policyLock) return
-  const owner = await tx.user.findFirst({ where: { id: userId, status: 'active', role: 'admin' }, select: { id: true } })
+  if (
+    !file?.uploadedAt ||
+    !file.mimeType.toLowerCase().startsWith('image/') ||
+    policyLocks.at(0) === undefined
+  )
+    return
+  await requeueReplacement(tx, { userId, fileId, uploadedAt: file.uploadedAt })
+}
+
+async function requeueReplacement(
+  tx: Prisma.TransactionClient,
+  {
+    userId,
+    fileId,
+    uploadedAt,
+  }: {
+    userId: string
+    fileId: string
+    uploadedAt: Date
+  },
+): Promise<void> {
+  const owner = await tx.user.findFirst({
+    where: { id: userId, status: 'active', role: 'admin' },
+    select: { id: true },
+  })
   const policy = await tx.aiAutomationPolicy.findUnique({ where: { userId } })
   if (!owner || !policy?.consent) return
   const parsed = taskSettingsSchema.safeParse(policy.tasks)
-  if (!parsed.success) return // malformed policy must never grant consent
-  const grants = await tx.aiAutomationGrant.findMany({ where: { userId },
-    select: { task: true, effectiveAfter: true, effectiveUntil: true } })
-  const eligible = parsed.data.filter(row => row.enabled && (row.task !== 'face.analysis' || policy.faceConsent) &&
-    grants.some(grant => grant.task === row.task && grantApplies(grant, file.uploadedAt!)))
+  if (!parsed.success) return // WHY: Malformed policy must never grant consent.
+  const grants = await tx.aiAutomationGrant.findMany({
+    where: { userId },
+    select: { task: true, effectiveAfter: true, effectiveUntil: true },
+  })
+  const eligible = parsed.data.filter(
+    (row) =>
+      row.enabled &&
+      (row.task !== 'face.analysis' || policy.faceConsent) &&
+      grants.some((grant) => grant.task === row.task && grantApplies(grant, uploadedAt)),
+  )
   if (!eligible.length) return
   const taxonomyVersion = (await loadCurrentTaxonomy(tx)).version
-  await tx.aiJob.createMany({ data: eligible.map(row => ({ userId, fileId, ...queueProfile(row),
-    automatic: true, taxonomyVersion })), skipDuplicates: true })
+  await tx.aiJob.createMany({
+    data: eligible.map((row) => ({
+      userId,
+      fileId,
+      ...queueProfile(row),
+      automatic: true,
+      taxonomyVersion,
+    })),
+    skipDuplicates: true,
+  })
 }

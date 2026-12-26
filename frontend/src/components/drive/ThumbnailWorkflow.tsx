@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { onSessionChange } from '@/lib/auth'
-import { acquireThumbnail, type ThumbnailLease } from '@/lib/thumbnail-cache'
-import { thumbnailPath } from '@/lib/thumbnail-policy'
-import { getThumbnailSettings, saveThumbnailSettings, watchThumbnail, type ThumbnailSettings } from '@/lib/thumbnail-settings'
+import { useState, type ReactNode } from 'react'
+import { saveThumbnailSettings, type ThumbnailSettings } from '@/lib/thumbnail-settings'
 import type { ThumbnailAction, ThumbnailFrame } from './video-thumbnail'
 import { ThumbnailEditor } from './ThumbnailEditor'
+import { type ReadyThumbnailSource, useThumbnailWorkflowSource } from './thumbnail-workflow-source'
+
+const centerPosition = .5
+const defaultPosition = { 'x': centerPosition, 'y': centerPosition }
+const millisecondsPerSecond = 1000
+const timestampDecimalPlaces = 3
 
 export type ThumbnailRequest = {
   action: ThumbnailAction
@@ -24,6 +27,11 @@ function Message({ title, children, cancel, confirm }: {
 }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  async function submit() {
+    if (!confirm) return
+    setBusy(true)
+    try { await confirm.run() } catch { setFailed(true); setBusy(false) }
+  }
   return <div className="text-sm">
     <h3 className="font-semibold">{title}</h3>
     <p className="mt-2 text-dim">{children}</p>
@@ -31,75 +39,68 @@ function Message({ title, children, cancel, confirm }: {
     <div className="mt-4 flex justify-end gap-3">
       <button type="button" disabled={busy} onClick={cancel}>{confirm ? 'Cancel' : 'Close'}</button>
       {confirm && <button type="button" className="rounded-lg bg-primary px-3 py-2 text-white" disabled={busy}
-        onClick={async () => {
-          setBusy(true)
-          try { await confirm.run() } catch { setFailed(true); setBusy(false) }
-        }}>{busy ? 'Saving…' : confirm.text}</button>}
+        onClick={() => void submit()}>{busy ? 'Saving…' : confirm.text}</button>}
     </div>
   </div>
 }
 
-export function ThumbnailWorkflow({ fileId, action, frame, close, report, imageSrc, onSaving }: Props) {
-  const [current, setCurrent] = useState<ThumbnailSettings>()
-  // Pin the source while dragging: a later progressive image decode must not reset the frame.
-  const [thumbnail, setThumbnail] = useState(imageSrc)
-  const src = action === 'position' ? thumbnail : frame?.src
-  const [needsThumbnail] = useState(action === 'position' && !imageSrc)
-  const [error, setError] = useState('')
-  const controller = useRef<AbortController | null>(null)
-  useEffect(() => {
-    const request = new AbortController()
-    controller.current = request
-    const { signal } = request
-    let lease: ThumbnailLease | undefined
-    const unsubscribe = onSessionChange(() => { request.abort(); close() })
-    async function load() {
-      const settings = await getThumbnailSettings(fileId, signal)
-      if (signal.aborted) return
-      if (settings.status === 'pending' && action === 'position') {
-        watchThumbnail(fileId, settings, report)
-        setError('Your new frame is still being prepared. Reposition it after processing finishes.')
-        return
-      }
-      if (needsThumbnail) {
-        // Edit the actual generated thumbnail, not the poster or a different video frame.
-        lease = acquireThumbnail(thumbnailPath({ id: fileId, thumbnailVersion: settings.thumbnailVersion }), 'visible')
-        const image = await lease.ready
-        if (signal.aborted) return
-        setThumbnail(image)
-        void lease.invalidated.then(() => { if (!signal.aborted) close() })
-      }
-      setCurrent(settings)
-    }
-    void load().catch(() => { if (!signal.aborted) setError('Could not load the thumbnail. Please try again.') })
-    return () => { request.abort(); unsubscribe(); lease?.release() }
-  }, [fileId, action, close, report, needsThumbnail])
+export function ThumbnailWorkflow(props: Props) {
+  return <ThumbnailEdit key={JSON.stringify([props.fileId, props.action, props.frame?.timestampMs])} {...props} />
+}
 
-  async function save(x: number, y: number) {
-    if (!current || !controller.current) return
-    const signal = controller.current.signal
-    onSaving(true)
-    try {
-      await saveThumbnailSettings(fileId, current, { x, y, timestampMs: action === 'restore' ? null : frame?.timestampMs }, signal, report)
-      if (!signal.aborted) close()
-    } finally { if (!signal.aborted) onSaving(false) }
+async function saveEdit({ fileId, action, frame, close, report, onSaving }: Props, {
+  ready, positionX, positionY,
+}: { ready?: ReadyThumbnailSource; positionX: number; positionY: number }) {
+  if (!ready || ready.signal.aborted) return
+  const { signal, settings } = ready
+  const stopSaving = () => onSaving(false)
+  signal.addEventListener('abort', stopSaving, { once: true })
+  onSaving(true)
+  try {
+    await saveThumbnailSettings({
+      id: fileId,
+      previous: settings,
+      value: { 'x': positionX, 'y': positionY, timestampMs: action === 'restore' ? null : frame?.timestampMs },
+      signal,
+      report,
+    })
+    if (!signal.aborted) close()
+  } finally {
+    signal.removeEventListener('abort', stopSaving)
+    if (!signal.aborted) stopSaving()
   }
-  let message: ReactNode
-  if (error) message = <Message title="Thumbnail unavailable" cancel={close}>{error}</Message>
-  else if (current && action === 'restore') {
-    message = <Message title="Restore automatic thumbnail?" cancel={close}
-      confirm={{ text: 'Restore', run: () => save(.5, .5) }}>
+}
+
+function ThumbnailEdit(props: Props) {
+  const { fileId, action, frame, close, report, imageSrc } = props
+  const source = useThumbnailWorkflowSource({ fileId, action, pinnedImage: imageSrc, close, report })
+  const ready = source && 'settings' in source ? source : undefined
+  const src = ready && (action === 'position' ? ready.src : frame?.src)
+  const position = ready?.settings ?? defaultPosition
+  const save = (positionX: number, positionY: number) => saveEdit(props, { ready, positionX, positionY })
+  const message = getEditMessage(source, { action, frame, src, close, save })
+  return <ThumbnailEditor src={src} initialX={position.x} initialY={position.y}
+    timestampMs={frame?.timestampMs} message={message} onCancel={close} onSave={save} />
+}
+
+function getEditMessage(source: ReturnType<typeof useThumbnailWorkflowSource>, { action, frame, src, close, save }: ThumbnailRequest & {
+  src?: string; close: Props['close']; save: (positionX: number, positionY: number) => Promise<void>
+}) {
+  if (!source) return null
+  if ('error' in source) return <Message title="Thumbnail unavailable" cancel={close}>{source.error}</Message>
+  const current: ThumbnailSettings = source.settings
+  if (action === 'restore') {
+    return <Message title="Restore automatic thumbnail?" cancel={close}
+      confirm={{ text: 'Restore', run: () => save(centerPosition, centerPosition) }}>
       This discards your selected frame and resets the thumbnail position to the center.
     </Message>
-  } else if (current && !src && frame) {
-    message = <Message title="Use this frame as thumbnail?" cancel={close}
-      confirm={{ text: 'Save frame', run: () => save(current.x, current.y) }}>
-      The browser cannot preview this frame. The server will extract it at {(frame.timestampMs / 1000).toFixed(3)} seconds. You can reposition it afterward.
-    </Message>
-  } else if (current && !src) {
-    message = <Message title="Frame unavailable" cancel={close}>Wait for the video to load and try again.</Message>
   }
-  // Keep the same drawer for the entire edit, including fetch, decode and error states.
-  return <ThumbnailEditor src={current ? src : undefined} initialX={current?.x ?? .5} initialY={current?.y ?? .5}
-    timestampMs={frame?.timestampMs} message={message} onCancel={close} onSave={save} />
+  if (src !== undefined && src !== '') return null
+  if (frame) {
+    return <Message title="Use this frame as thumbnail?" cancel={close}
+      confirm={{ text: 'Save frame', run: () => save(current.x, current.y) }}>
+      The browser cannot preview this frame. The server will extract it at {(frame.timestampMs / millisecondsPerSecond).toFixed(timestampDecimalPlaces)} seconds. You can reposition it afterward.
+    </Message>
+  }
+  return <Message title="Frame unavailable" cancel={close}>Wait for the video to load and try again.</Message>
 }

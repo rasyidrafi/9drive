@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { CircleCheck, CircleAlert, X } from 'lucide-react'
 
+const ERROR_TOAST_DURATION_MS = 5000
+const STATUS_TOAST_DURATION_MS = 3000
+
 export function Toast({ message, error, dismiss }: { message: string; error?: boolean; dismiss?: () => void }) {
   const Icon = error ? CircleAlert : CircleCheck
   return (
@@ -16,7 +19,7 @@ export function useToast() {
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null)
   useEffect(() => {
     if (!notice) return
-    const timer = window.setTimeout(() => setNotice(null), notice.error ? 5000 : 3000)
+    const timer = window.setTimeout(() => setNotice(null), notice.error ? ERROR_TOAST_DURATION_MS : STATUS_TOAST_DURATION_MS)
     return () => window.clearTimeout(timer)
   }, [notice])
   return {

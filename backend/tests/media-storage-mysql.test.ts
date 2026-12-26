@@ -74,7 +74,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
       reached.resolve()
       await release.promise
     })
-    const publication = publish(worker, job.id, lease, image)
+    const publication = publish({ worker, id: job.id, lease, data: image })
     await Promise.race([reached.promise, publication.then(() => { throw new Error('publisher did not reach the link gate') })])
     let sourceChanged = false
     let workerRevoked = false
@@ -110,7 +110,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
       reached.resolve()
       await release.promise
     })
-    const publication = publish(worker, job.id, lease, image)
+    const publication = publish({ worker, id: job.id, lease, data: image })
     await Promise.race([reached.promise, publication.then(() => { throw new Error('publisher did not reach the link gate') })])
     let done = false
     const cleaning = cleanupOutputs().then(() => { done = true })
@@ -131,7 +131,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     await prisma.mediaRuntime.upsert({ where: { id: 'builtin' },
       create: { id: 'builtin', failures: 3, cooldownUntil: new Date() },
       update: { failures: 3, cooldownUntil: new Date() } })
-    await publish({ id: 'builtin', userId: null }, job.id, lease, image)
+    await publish({ worker: { id: 'builtin', userId: null }, id: job.id, lease, data: image })
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     const runtime = await prisma.mediaRuntime.findUniqueOrThrow({ where: { id: 'builtin' } })
     assert.equal(saved.status, 'completed')
@@ -141,7 +141,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
 
   await t.test('old content references are cleared before their bytes are reclaimed', async () => {
     const { file, job, worker, lease } = await fixture()
-    await publish(worker, job.id, lease, image)
+    await publish({ worker, id: job.id, lease, data: image })
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.ok(saved.outputKey)
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
@@ -154,7 +154,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
 
   await t.test('a hard-deleted file leaves an orphan which is safely reclaimed', async () => {
     const { file, job, worker, lease } = await fixture()
-    await publish(worker, job.id, lease, image)
+    await publish({ worker, id: job.id, lease, data: image })
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.ok(saved.outputKey)
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000)

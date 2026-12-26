@@ -1,0 +1,145 @@
+import { Server } from 'lucide-react'
+import { Bone, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
+import { Button } from '@/components/ui/button'
+import { StorageNotice } from '@/modules/storage/storage-ui'
+import { SettingsRefresh } from '@/modules/settings/detail'
+import { LibraryBackfill } from './settings-ml-backfill'
+import type { BackfillRunner } from './settings-ml-backfill-model'
+import { BuiltinWorkersSection } from './settings-ml-builtins'
+import { AutomaticPolicyPanel } from './settings-ml-policy-panel'
+import type { AiPolicy, Builtins, ImageWorker } from './machine-learning'
+import type { Snapshot } from './settings-ml-snapshot'
+import type { useWorkerChanges } from './settings-ml-worker-state'
+import { WorkerList } from './settings-ml-worker-list'
+
+type WorkersSnapshot = Snapshot<{ workers: ImageWorker[] }>
+
+function ProcessingStatus({ workers, builtins, policy, onRefresh }: {
+  workers: WorkersSnapshot
+  builtins: Snapshot<Builtins>
+  policy: Snapshot<AiPolicy>
+  onRefresh: () => void
+}) {
+  const showLoading = (workers.loading && workers.data === null) || (builtins.loading && builtins.data === null)
+  const showFailed = workers.failed || builtins.failed || policy.failed
+  return <>
+    {showLoading && <Skeleton variant="field" label="Loading workers…" />}
+    {showFailed && <div className="storage-row"><p role="alert">Could not check worker availability.</p><Button type="button" onClick={onRefresh}>Retry</Button></div>}
+  </>
+}
+
+function ProcessingBackfill({ workers, builtins, policy, runner, changing, hash, onJobsReload }: {
+  workers: WorkersSnapshot
+  builtins: Snapshot<Builtins>
+  policy: Snapshot<AiPolicy>
+  runner: BackfillRunner
+  changing: string | null
+  hash: string
+  onJobsReload: () => void
+}) {
+  if (workers.data === null || builtins.data === null) return null
+  const unavailable = workers.failed || builtins.failed || policy.failed || changing !== null
+  return <LibraryBackfill builtins={builtins.data} policy={policy.data} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} />
+}
+
+function processingLoading({ workers, externalWorkers, builtins, policy }: {
+  workers: WorkersSnapshot
+  externalWorkers: WorkersSnapshot
+  builtins: Snapshot<Builtins>
+  policy: Snapshot<AiPolicy>
+}) {
+  return workers.loading || externalWorkers.loading || builtins.loading || policy.loading
+}
+
+export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, runner, changing, hash, onRefresh, onJobsReload }: {
+  workers: WorkersSnapshot
+  externalWorkers: WorkersSnapshot
+  builtins: Snapshot<Builtins>
+  policy: Snapshot<AiPolicy>
+  runner: BackfillRunner
+  changing: string | null
+  hash: string
+  onRefresh: () => void
+  onJobsReload: () => void
+}) {
+  const loading = processingLoading({ workers, externalWorkers, builtins, policy })
+  return <>
+    <SettingsRefresh scope="processing-ai" disabled={loading} busy={loading} onClick={onRefresh} />
+    <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
+    <div className="pt-4">
+      <ProcessingStatus workers={workers} builtins={builtins} policy={policy} onRefresh={onRefresh} />
+      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} runner={runner} changing={changing} hash={hash} onJobsReload={onJobsReload} />
+    </div>
+  </>
+}
+
+type WorkerChanges = ReturnType<typeof useWorkerChanges>
+
+function ExternalWorkersHeader({ externalWorkers, changes, onRegister }: {
+  externalWorkers: WorkersSnapshot
+  changes: WorkerChanges
+  onRegister: () => void
+}) {
+  const data = externalWorkers.data
+  const count = data === null ? '' : data.workers.length === 0 ? 'None registered' : `${data.workers.length} registered`
+  const disabled = externalWorkers.loading || externalWorkers.failed || changes.changing !== null
+  return <div className="storage-row">
+    <div className="storage-min">
+      <div className="flex flex-wrap items-center gap-2">
+        <Server size={17} aria-hidden="true" className="shrink-0 text-dim" />
+        <h4 className="font-semibold">External AI workers</h4>
+        {data !== null && <span className="text-xs text-dim">{count}</span>}
+      </div>
+      {data !== null && data.workers.length > 0 && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}
+    </div>
+    <div className="storage-actions">
+      <Button type="button" size="sm" disabled={disabled} onClick={onRegister}>Register worker</Button>
+    </div>
+  </div>
+}
+
+function ExternalWorkersBody({ externalWorkers, changes }: {
+  externalWorkers: WorkersSnapshot
+  changes: WorkerChanges
+}) {
+  const data = externalWorkers.data
+  const loading = externalWorkers.loading
+  const failed = externalWorkers.failed
+  return <>
+    {loading && data === null && <LoadingRegion label="Loading external workers…"><Bone w={196} h={20} /></LoadingRegion>}
+    {failed && <StorageNotice feedback={{ text: data !== null ? 'Could not refresh external workers. Showing the last known statuses.' : 'Could not load external workers.', error: true }} />}
+    {data !== null && <WorkerList workers={data.workers} changing={changes.changing} disabled={loading || failed || changes.changing !== null} onAction={(worker, action) => {
+      if (action === 'revoked') changes.requestRevoke(worker)
+      else void changes.changeStatus(worker, action)
+    }} />}
+    {data?.workers.some(worker => worker.status === 'active') && <p className="storage-meta">Pausing or revoking a worker releases its jobs to other workers that can run them.</p>}
+  </>
+}
+
+function ExternalWorkersSection({ externalWorkers, changes, onRegister }: {
+  externalWorkers: WorkersSnapshot
+  changes: WorkerChanges
+  onRegister: () => void
+}) {
+  return <div className="pt-4">
+    <ExternalWorkersHeader externalWorkers={externalWorkers} changes={changes} onRegister={onRegister} />
+    <ExternalWorkersBody externalWorkers={externalWorkers} changes={changes} />
+  </div>
+}
+
+export function WorkersAiPanel({ workers, externalWorkers, builtins, changes, onReload, onRegister }: {
+  workers: WorkersSnapshot
+  externalWorkers: WorkersSnapshot
+  builtins: Snapshot<Builtins>
+  changes: WorkerChanges
+  onReload: () => void
+  onRegister: () => void
+}) {
+  const loading = workers.loading || externalWorkers.loading || builtins.loading
+  return <>
+    <StorageNotice feedback={changes.feedback} />
+    <SettingsRefresh scope="workers-ai" disabled={loading || changes.changing !== null} busy={loading} onClick={onReload} />
+    <BuiltinWorkersSection onChanged={onReload} snapshot={builtins} />
+    <ExternalWorkersSection externalWorkers={externalWorkers} changes={changes} onRegister={onRegister} />
+  </>
+}

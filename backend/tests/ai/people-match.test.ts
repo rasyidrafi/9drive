@@ -46,22 +46,22 @@ test('no-ops return the identical Book: unknown target, skipped, confirmed, miss
   )
   const vectors = vecMap([['t', dir(0)], ['a', dir(0)], ['c', dir(0)], ['r', dir(0)]])
   const cand = new Set(['a'])
-  assert.equal(match(book, 'missing', vectors, cand, CAL), book)
-  assert.equal(match(book, 's', vecMap([['s', dir(0)], ['a', dir(0)]]), cand, CAL), book)
-  assert.equal(match(book, 'c', vecMap([['c', dir(0)], ['a', dir(0)]]), cand, CAL), book)
+  assert.equal(match(book, { target: 'missing', vectors, candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 's', vectors: vecMap([['s', dir(0)], ['a', dir(0)]]), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 'c', vectors: vecMap([['c', dir(0)], ['a', dir(0)]]), candidates: cand, calibration: CAL }), book)
   // Even a perfectly similar other Person must not override the confirmed placement.
-  assert.equal(match(book, 'c', vecMap([['c', dir(0)], ['a', dir(80)]]), cand, CAL), book)
-  assert.equal(match(book, 't', new Map(), cand, CAL), book)
-  assert.equal(match(book, 't', vecMap([['t', []]]), cand, CAL), book)
-  assert.equal(match(book, 't', vecMap([['t', [0, 0]]]), cand, CAL), book)
-  assert.equal(match(book, 't', vecMap([['t', [Number.NaN, 0]]]), cand, CAL), book)
-  assert.equal(match(book, 't', vecMap([['t', dir(0)], ['a', [1]]]), cand, CAL), book)
+  assert.equal(match(book, { target: 'c', vectors: vecMap([['c', dir(0)], ['a', dir(80)]]), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 't', vectors: new Map(), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 't', vectors: vecMap([['t', []]]), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 't', vectors: vecMap([['t', [0, 0]]]), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 't', vectors: vecMap([['t', [Number.NaN, 0]]]), candidates: cand, calibration: CAL }), book)
+  assert.equal(match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', [1]]]), candidates: cand, calibration: CAL }), book)
   for (const bad of [
     { accept: Number.NaN, review: 0.5, margin: 0.1 },
     { accept: 0.8, review: 0.9, margin: 0.1 },
     { accept: 0.8, review: 0.5, margin: -0.1 },
     { accept: Infinity, review: 0.5, margin: 0.1 },
-  ] as Calibration[]) assert.equal(match(book, 't', vectors, cand, bad), book)
+  ] as Calibration[]) assert.equal(match(book, { target: 't', vectors, candidates: cand, calibration: bad }), book)
 })
 
 test('strong trusted positive auto-assigns; idempotent and input-immutable', () => {
@@ -70,7 +70,7 @@ test('strong trusted positive auto-assigns; idempotent and input-immutable', () 
     [face('t'), face('a', { personId: 'p1', confirmed: true })],
   ))
   const vectors = deepFreeze(vecMap([['t', dir(0)], ['a', dir(0)]]))
-  const out = match(book, 't', vectors, new Set(['a']), CAL)
+  const out = match(book, { target: 't', vectors, candidates: new Set(['a']), calibration: CAL })
   assert.notEqual(out, book)
   assert.equal(out.faces.t.personId, 'p1')
   assert.equal(out.faces.t.confirmed, false)
@@ -79,7 +79,7 @@ test('strong trusted positive auto-assigns; idempotent and input-immutable', () 
   assert.equal(out.faces.a, book.faces.a)
   assert.equal(out.people, book.people)
   // Re-running on the result keeps the same placement (churn-free).
-  const again = match(out, 't', vectors, new Set(['a']), CAL)
+  const again = match(out, { target: 't', vectors, candidates: new Set(['a']), calibration: CAL })
   assert.equal(again, out)
 })
 
@@ -91,15 +91,15 @@ test('review band suggests; weak evidence leaves unassigned; explicit rejection 
   const at = (deg: number) => vecMap([['t', dir(0)], ['a', dir(deg)]])
   const cand = new Set(['a'])
   // cos(60°) = 0.5 -> suggestion only, clears any placement.
-  const suggested = match(mk({}), 't', at(60), cand, CAL)
+  const suggested = match(mk({}), { target: 't', vectors: at(60), candidates: cand, calibration: CAL })
   assert.equal(suggested.faces.t.personId, null)
   assert.equal(suggested.faces.t.suggestion, 'p1')
   // cos(84°) ≈ 0.105 < review, but scored: stale suggestion expires.
-  const weak = match(mk({ suggestion: 'p1' }), 't', at(84), cand, CAL)
+  const weak = match(mk({ suggestion: 'p1' }), { target: 't', vectors: at(84), candidates: cand, calibration: CAL })
   assert.equal(weak.faces.t.personId, null)
   assert.equal(weak.faces.t.suggestion, null)
   // cos(0°) = 1, but the owner rejected p1 for this face: hard block.
-  const blocked = match(mk({ rejected: ['p1'], suggestion: 'p1' }), 't', at(0), cand, CAL)
+  const blocked = match(mk({ rejected: ['p1'], suggestion: 'p1' }), { target: 't', vectors: at(0), candidates: cand, calibration: CAL })
   assert.equal(blocked.faces.t.personId, null)
   assert.equal(blocked.faces.t.suggestion, null)
 })
@@ -115,7 +115,7 @@ test('margin: two plausible Persons send the face to review, not a forced assign
   )
   // Scores: p1 = 1.0, p2 = cos(30°) ≈ 0.866; lead 0.134 is not an issue... use a tighter pair:
   const vectors = vecMap([['t', dir(0)], ['a', dir(20)], ['b', dir(25)]])
-  const out = match(book, 't', vectors, new Set(['a', 'b']), CAL)
+  const out = match(book, { target: 't', vectors, candidates: new Set(['a', 'b']), calibration: CAL })
   // p1 ≈ 0.940, p2 ≈ 0.906: above accept but inside margin -> suggested only.
   assert.equal(out.faces.t.personId, null)
   assert.equal(out.faces.t.suggestion, 'p1')
@@ -123,7 +123,7 @@ test('margin: two plausible Persons send the face to review, not a forced assign
 
 test('bootstrap: strong unassigned pair creates one new unnamed Person with both faces; weak pair does not', () => {
   const book = bookOf([], [face('t'), face('u'), face('v')])
-  const strong = match(book, 't', vecMap([['t', dir(0)], ['u', dir(10)], ['v', dir(90)]]), new Set(['u', 'v']), CAL)
+  const strong = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['u', dir(10)], ['v', dir(90)]]), candidates: new Set(['u', 'v']), calibration: CAL })
   const created = Object.values(strong.people)
   assert.equal(created.length, 1)
   assert.equal(created[0].name, null)
@@ -135,7 +135,7 @@ test('bootstrap: strong unassigned pair creates one new unnamed Person with both
   assert.equal(strong.faces.v.personId, null)
   assert.equal(book.people[created[0].id], undefined)
 
-  const weak = match(book, 't', vecMap([['t', dir(0)], ['u', dir(60)]]), new Set(['u']), CAL)
+  const weak = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['u', dir(60)]]), candidates: new Set(['u']), calibration: CAL })
   assert.equal(weak, book)
 })
 
@@ -144,12 +144,12 @@ test('bootstrap refuses to merge into or past an existing Person: partner or Per
   const nearPerson = bookOf([person('p1')], [
     face('t'), face('a', { personId: 'p1', confirmed: true }), face('u'),
   ])
-  const out1 = match(nearPerson, 't', vecMap([['t', dir(0)], ['a', dir(10)], ['u', dir(80)]]), new Set(['a', 'u']), CAL)
+  const out1 = match(nearPerson, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(10)], ['u', dir(80)]]), candidates: new Set(['a', 'u']), calibration: CAL })
   assert.equal(out1.faces.t.personId, 'p1')
   assert.equal(Object.keys(out1.people).length, 1)
   // t is near unassigned u (cos 10°) but only moderately near p1 (cos 40° ≈ 0.766 < accept):
   // the pair beats the scored Person by margin, so bootstrap is allowed.
-  const out2 = match(nearPerson, 't', vecMap([['t', dir(0)], ['a', dir(40)], ['u', dir(10)]]), new Set(['a', 'u']), CAL)
+  const out2 = match(nearPerson, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(40)], ['u', dir(10)]]), candidates: new Set(['a', 'u']), calibration: CAL })
   assert.equal(out2.faces.t.personId !== 'p1', true)
   assert.equal(Object.keys(out2.people).length, 2)
   assert.equal(out2.faces.a.personId, 'p1')
@@ -164,12 +164,12 @@ test('no chaining: automatic members cannot extend a Person; only direct trusted
   ])
   // t-a: cos(10°); t-b: cos(80°) ≈ 0.17. Direct trusted evidence is weak, so no
   // assignment through the automatic member a; result is at most a suggestion via b... none.
-  const out = match(book, 't', vecMap([['t', dir(0)], ['a', dir(10)], ['b', dir(80)]]), new Set(['a', 'b']), CAL)
+  const out = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(10)], ['b', dir(80)]]), candidates: new Set(['a', 'b']), calibration: CAL })
   assert.equal(out.faces.t.personId, null)
   assert.equal(out.faces.t.suggestion, null)
   // A Person with only automatic members (bootstrap group) can still grow by direct evidence.
   const autoOnly = bookOf([person('p1')], [face('t'), face('a', { personId: 'p1', confirmed: false })])
-  const grown = match(autoOnly, 't', vecMap([['t', dir(0)], ['a', dir(10)]]), new Set(['a']), CAL)
+  const grown = match(autoOnly, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(10)]]), candidates: new Set(['a']), calibration: CAL })
   assert.equal(grown.faces.t.personId, 'p1')
 })
 
@@ -182,7 +182,7 @@ test('bounded refs: one wrong automatic member cannot drag a face in, and one co
     face('far3', { personId: 'p2', confirmed: false }),
   ])
   const vectors = vecMap([['t', dir(0)], ['near', dir(15)], ['far1', dir(70)], ['far2', dir(75)], ['far3', dir(80)]])
-  const out = match(book, 't', vectors, new Set(['near', 'far1', 'far2', 'far3']), CAL)
+  const out = match(book, { target: 't', vectors, candidates: new Set(['near', 'far1', 'far2', 'far3']), calibration: CAL })
   assert.equal(out.faces.t.personId, 'p1')
 })
 
@@ -193,7 +193,7 @@ test('same-file conflict: another face in the photo already on the Person caps t
     face('elsewhere', { personId: 'p1', confirmed: true, fileId: 'photo-2' }),
   ])
   const vectors = vecMap([['t', dir(0)], ['sibling', dir(0)], ['elsewhere', dir(5)]])
-  const out = match(book, 't', vectors, new Set(['sibling', 'elsewhere']), CAL)
+  const out = match(book, { target: 't', vectors, candidates: new Set(['sibling', 'elsewhere']), calibration: CAL })
   assert.equal(out.faces.t.personId, null)
   assert.equal(out.faces.t.suggestion, 'p1')
   assert.equal(out.faces.sibling.personId, 'p1')
@@ -210,23 +210,32 @@ test('negative references: dominating rejection blocks the Person; close negativ
   // itself unassigned, but its pair similarity is vetoed by the stronger
   // negative evidence for the only Person it could join... see below: the
   // pair is blocked because t's best Person evidence is dominated.
-  const dominated = match(mk(), 't',
-    vecMap([['t', dir(0)], ['pos', dir(30)], ['neg', dir(0)], ['other', dir(80)]]),
-    new Set(['pos', 'neg', 'other']), CAL)
+  const dominated = match(mk(), {
+    target: 't',
+    vectors: vecMap([['t', dir(0)], ['pos', dir(30)], ['neg', dir(0)], ['other', dir(80)]]),
+    candidates: new Set(['pos', 'neg', 'other']),
+    calibration: CAL,
+  })
   assert.equal(dominated.faces.t.suggestion, null) // p2: cos(80°) < review
   assert.equal(dominated.faces.t.personId, dominated.faces.neg.personId) // may pair with neg
 
   // pos cos(10°) ≈ 0.985 vs neg cos(25°) ≈ 0.906: lead < margin -> suggested, not assigned.
-  const close = match(mk(), 't',
-    vecMap([['t', dir(0)], ['pos', dir(10)], ['neg', dir(25)], ['other', dir(90)]]),
-    new Set(['pos', 'neg', 'other']), CAL)
+  const close = match(mk(), {
+    target: 't',
+    vectors: vecMap([['t', dir(0)], ['pos', dir(10)], ['neg', dir(25)], ['other', dir(90)]]),
+    candidates: new Set(['pos', 'neg', 'other']),
+    calibration: CAL,
+  })
   assert.equal(close.faces.t.personId, null)
   assert.equal(close.faces.t.suggestion, 'p1')
 
   // pos cos(10°) vs neg cos(60°): clearly clear -> assigned.
-  const clear = match(mk(), 't',
-    vecMap([['t', dir(0)], ['pos', dir(10)], ['neg', dir(60)], ['other', dir(90)]]),
-    new Set(['pos', 'neg', 'other']), CAL)
+  const clear = match(mk(), {
+    target: 't',
+    vectors: vecMap([['t', dir(0)], ['pos', dir(10)], ['neg', dir(60)], ['other', dir(90)]]),
+    candidates: new Set(['pos', 'neg', 'other']),
+    calibration: CAL,
+  })
   assert.equal(clear.faces.t.personId, 'p1')
 })
 
@@ -237,21 +246,21 @@ test('re-evaluation sticks: incumbent automatic placement survives review-band e
     face('b', { personId: 'p2', confirmed: true }),
   ])
   // Incumbent now only scores cos(60°)=0.5 (review band): kept, not churned to a suggestion.
-  const sticky = match(book, 't', vecMap([['t', dir(0)], ['a', dir(60)]]), new Set(['a']), CAL)
+  const sticky = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(60)]]), candidates: new Set(['a']), calibration: CAL })
   assert.equal(sticky, book)
   // Below review with scored evidence: placement is cleared.
-  const dropped = match(book, 't', vecMap([['t', dir(0)], ['a', dir(84)], ['b', dir(88)]]), new Set(['a', 'b']), CAL)
+  const dropped = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(84)], ['b', dir(88)]]), candidates: new Set(['a', 'b']), calibration: CAL })
   assert.equal(dropped.faces.t.personId, null)
   // Challenger p2 cleanly wins (1.0 vs incumbent cos(60°)=0.5): moves.
-  const moved = match(book, 't', vecMap([['t', dir(0)], ['a', dir(60)], ['b', dir(0)]]), new Set(['a', 'b']), CAL)
+  const moved = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(60)], ['b', dir(0)]]), candidates: new Set(['a', 'b']), calibration: CAL })
   assert.equal(moved.faces.t.personId, 'p2')
   assert.equal(moved.faces.t.confirmed, false)
   // Incumbent with no scored evidence and no strong partner: unchanged.
-  const absent = match(book, 't', vecMap([['t', dir(0)]]), new Set(), CAL)
+  const absent = match(book, { target: 't', vectors: vecMap([['t', dir(0)]]), candidates: new Set(), calibration: CAL })
   assert.equal(absent, book)
   // Incumbent member was removed from the Book: placement retained while uncontested.
   const orphan = bookOf([person('p1')], [face('t', { personId: 'p1' })])
-  assert.equal(match(orphan, 't', vecMap([['t', dir(0)]]), new Set(), CAL), orphan)
+  assert.equal(match(orphan, { target: 't', vectors: vecMap([['t', dir(0)]]), candidates: new Set(), calibration: CAL }), orphan)
 })
 
 test('an explicit rejection overrides an existing automatic placement on re-evaluation', () => {
@@ -259,7 +268,7 @@ test('an explicit rejection overrides an existing automatic placement on re-eval
     face('t', { personId: 'p1', rejected: ['p1'] }),
     face('a', { personId: 'p1', confirmed: true }),
   ])
-  const out = match(book, 't', vecMap([['t', dir(0)], ['a', dir(0)]]), new Set(['a']), CAL)
+  const out = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(0)]]), candidates: new Set(['a']), calibration: CAL })
   assert.equal(out.faces.t.personId, null)
   assert.equal(out.faces.t.suggestion, null)
 })
@@ -272,7 +281,7 @@ test('skipped and cross-space faces are never references or bootstrap partners',
     face('plain'),
   ])
   const vectors = vecMap([['t', dir(0)], ['skip', dir(0)], ['alien', dir(0)], ['plain', dir(70)]])
-  const out = match(book, 't', vectors, new Set(['skip', 'alien', 'plain']), CAL)
+  const out = match(book, { target: 't', vectors, candidates: new Set(['skip', 'alien', 'plain']), calibration: CAL })
   assert.equal(out, book)
 })
 
@@ -282,7 +291,7 @@ test('two different Persons are never merged by re-evaluation, and hidden Person
     face('a', { personId: 'p1', confirmed: true }),
     face('b', { personId: 'p2', confirmed: true }),
   ])
-  const out = match(book, 't', vecMap([['t', dir(0)], ['a', dir(5)], ['b', dir(10)]]), new Set(['a', 'b']), CAL)
+  const out = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(5)], ['b', dir(10)]]), candidates: new Set(['a', 'b']), calibration: CAL })
   assert.deepEqual(Object.keys(out.people).sort(), ['p1', 'p2'])
   assert.equal(out.faces.t.personId, 'p1')
   assert.equal(out.faces.a.personId, 'p1')
@@ -291,14 +300,14 @@ test('two different Persons are never merged by re-evaluation, and hidden Person
   const fresh = bookOf([person('p1', { hidden: true })], [
     face('t'), face('a', { personId: 'p1', confirmed: true }),
   ])
-  const placed = match(fresh, 't', vecMap([['t', dir(0)], ['a', dir(5)]]), new Set(['a']), CAL)
+  const placed = match(fresh, { target: 't', vectors: vecMap([['t', dir(0)], ['a', dir(5)]]), candidates: new Set(['a']), calibration: CAL })
   assert.equal(placed.faces.t.personId, 'p1')
 })
 
 test('bootstrap IDs are fresh UUIDs and do not collide with existing Persons', () => {
   const taken = randomUUID()
   const book = bookOf([person(taken)], [face('t'), face('u')])
-  const out = match(book, 't', vecMap([['t', dir(0)], ['u', dir(5)]]), new Set(['u']), CAL)
+  const out = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['u', dir(5)]]), candidates: new Set(['u']), calibration: CAL })
   const ids = Object.keys(out.people)
   assert.equal(ids.length, 2)
   assert.ok(ids.includes(taken))
@@ -317,7 +326,7 @@ test('a confirmed partner is evidence, not a bootstrap target; a rejected pair p
     face('blocked', { rejected: ['p-later'] }),
   ])
   // 'held' points at a Person absent from the Book: never a bootstrap partner.
-  const out = match(book, 't', vecMap([['t', dir(0)], ['held', dir(0)], ['free', dir(70)]]), new Set(['held', 'free']), CAL)
+  const out = match(book, { target: 't', vectors: vecMap([['t', dir(0)], ['held', dir(0)], ['free', dir(70)]]), candidates: new Set(['held', 'free']), calibration: CAL })
   assert.equal(out, book)
 })
 
@@ -325,7 +334,7 @@ test('automatic bootstrap group rejects a transitive chain, including truncated 
   const book = bookOf([person('p')], [face('a', { personId: 'p' }), face('b', { personId: 'p' }), face('c')])
   const vectors = vecMap([['a', dir(0)], ['b', dir(30)], ['c', dir(60)]])
   for (const candidates of [new Set(['a', 'b']), new Set(['b'])]) {
-    const next = match(book, 'c', vectors, candidates, CAL)
+    const next = match(book, { target: 'c', vectors, candidates, calibration: CAL })
     assert.equal(next.faces.c.personId, null)
   }
 })

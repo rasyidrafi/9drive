@@ -5,17 +5,18 @@ import { thumbnailObjectPosition, useThumbnailPresentation } from '@/lib/thumbna
 import type { GalleryAlbum } from './GalleryActions'
 
 export function AlbumCover({ album }: { album: GalleryAlbum }) {
-  const { coverFileId: id, coverThumbnailVersion: thumbnailVersion } = album
+  const id = album.coverFileId ?? ''
   const presentation = useThumbnailPresentation({
-    id: id ?? '',
-    thumbnailVersion,
+    id,
+    thumbnailVersion: album.coverThumbnailVersion,
     thumbnailPositionX: album.coverThumbnailPositionX,
     thumbnailPositionY: album.coverThumbnailPositionY,
   })
+  const thumbnailVersion = presentation.thumbnailVersion ?? ''
   const fallback = <Images size={15} />
   return <span aria-hidden="true" className="album-cover">
-    {id && presentation.thumbnailVersion && album.count > 0
-      ? <PrivateThumbnail path={thumbnailPath({ id, thumbnailVersion: presentation.thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={fallback} />
+    {id !== '' && thumbnailVersion !== '' && album.count > 0
+      ? <PrivateThumbnail path={thumbnailPath({ id, thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={fallback} />
       : fallback}
   </span>
 }

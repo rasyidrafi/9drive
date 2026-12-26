@@ -246,6 +246,30 @@ test('ensure accepts a matching collection and only indexes missing keyword fiel
   assert.deepEqual(indexes.map(call => call.body), [{ field_name: 'jobId', field_schema: 'keyword' }])
 })
 
+test('ensure rechecks collection schema when a peer wins creation', async (t) => {
+  for (const size of [3, 4]) {
+    await t.test(`peer collection dimension ${size}`, async (t) => {
+      const fake = new FakeQdrant()
+      const path = `/collections/${COLLECTION}`
+      const calls = installFetch(t, call => {
+        if (call.method === 'PUT' && new URL(call.url).pathname === path) {
+          fake.seed(COLLECTION, { size, schema: { ownerId: keywordIndex() } })
+        }
+        return fake.handle(call)
+      })
+      const ensure = createStore(BASE).ensure(space())
+      if (size === 3) {
+        await ensure
+        assert.deepEqual(calls.map(call => call.method), ['GET', 'PUT', 'GET', 'PUT'])
+        assert.deepEqual(calls.at(-1)?.body, { field_name: 'jobId', field_schema: 'keyword' })
+      } else {
+        await assert.rejects(ensure, /configuration mismatch/)
+        assert.deepEqual(calls.map(call => call.method), ['GET', 'PUT', 'GET'])
+      }
+    })
+  }
+})
+
 test('ensure rejects mismatched existing collection configuration without writing', async (t) => {
   const cases: Array<[string, { size?: number; distance?: string; schema?: Record<string, unknown> }]> = [
     ['different dimension', { size: 4 }],
@@ -280,7 +304,7 @@ test('replace upserts with wait, removes stale slots, and is idempotent', async 
     makePoint(1, [1, 1, 0], { slot: 0 }),
     makePoint(3, [0, 0, 1], { slot: 2 }),
   ]
-  await store.replace(space(), 'job-1', replacement)
+  await store.replace({ space: space(), jobId: 'job-1', points: replacement })
 
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-1').map(point => point.id), [pointId(1), pointId(3)])
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-1')[0].vector, [1, 1, 0])
@@ -295,11 +319,11 @@ test('replace upserts with wait, removes stale slots, and is idempotent', async 
   assert.deepEqual(deletion?.body, { points: [pointId(2)] })
 
   calls.length = 0
-  await store.replace(space(), 'job-1', replacement)
+  await store.replace({ space: space(), jobId: 'job-1', points: replacement })
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-1').map(point => point.id), [pointId(1), pointId(3)])
   assert.equal(calls.filter(call => call.url.includes('/points/delete')).length, 0)
 
-  await store.replace(space(), 'job-1', [])
+  await store.replace({ space: space(), jobId: 'job-1', points: [] })
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-1'), [])
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-2').map(point => point.id), [pointId(9)])
 })
@@ -314,7 +338,7 @@ test('replace follows scroll pagination and rejects a repeating scroll offset', 
   fake.seed(COLLECTION, { points: many })
   const calls = installFetch(t, call => fake.handle(call))
   const store = createStore(BASE)
-  await store.replace(space(), 'job-1', [makePoint(1, [0, 1, 0], { slot: 0 })])
+  await store.replace({ space: space(), jobId: 'job-1', points: [makePoint(1, [0, 1, 0], { slot: 0 })] })
   assert.equal(calls.filter(call => call.url.includes('/points/scroll')).length, 2)
   assert.deepEqual(fake.jobPoints(COLLECTION, 'job-1').map(point => point.id), [pointId(1)])
 
@@ -323,7 +347,7 @@ test('replace follows scroll pagination and rejects a repeating scroll offset', 
     stuck.seed(COLLECTION, { points: many })
     stuck.scrollNextOffsetOverride = 'stuck-offset'
     installFetch(t, call => stuck.handle(call))
-    await assert.rejects(createStore(BASE).replace(space(), 'job-1', []), /Invalid Qdrant response/)
+    await assert.rejects(createStore(BASE).replace({ space: space(), jobId: 'job-1', points: [] }), /Invalid Qdrant response/)
   })
 })
 
@@ -338,7 +362,7 @@ test('replace validates points before any request', async (t) => {
     ['job mismatch', [makePoint(1, [1, 0, 0], { jobId: 'job-2' })]],
   ]
   for (const [label, points] of invalid) {
-    await assert.rejects(store.replace(space(), 'job-1', points), /Invalid/, label)
+    await assert.rejects(store.replace({ space: space(), jobId: 'job-1', points }), /Invalid/, label)
   }
   assert.equal(calls.length, 0)
 })
@@ -357,7 +381,7 @@ test('search is owner-filtered, exact, score-sorted, and paginated', async (t) =
   const calls = installFetch(t, call => fake.handle(call))
   const store = createStore(BASE)
 
-  const all = await store.search(space(), 'owner-1', [1, 0, 0], 10, 0)
+  const all = await store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 10, offset: 0 })
   assert.deepEqual(all.map(hit => hit.id), [pointId(1), pointId(2), pointId(3)])
   assert.deepEqual(all.map(hit => hit.score), [1, 0, -1])
   assert.ok(all.every(hit => hit.payload.ownerId === 'owner-1'))
@@ -371,8 +395,8 @@ test('search is owner-filtered, exact, score-sorted, and paginated', async (t) =
   assert.equal(searchCall.body.with_vector, false)
 
   fake.reverseSearch = false
-  const firstPage = await store.search(space(), 'owner-1', [1, 0, 0], 2, 0)
-  const secondPage = await store.search(space(), 'owner-1', [1, 0, 0], 2, 2)
+  const firstPage = await store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 2, offset: 0 })
+  const secondPage = await store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 2, offset: 2 })
   assert.deepEqual(firstPage.map(hit => hit.id), [pointId(1), pointId(2)])
   assert.deepEqual(secondPage.map(hit => hit.id), [pointId(3)])
 })
@@ -385,7 +409,7 @@ test('search sorts hits and defensively slices an over-long response', async (t)
     { id: pointId(2), payload: payload({ slot: 1 }), score: 0 },
   ]
   installFetch(t, () => jsonResponse(200, { result: hits }))
-  const page = await createStore(BASE).search(space(), 'owner-1', [1, 0, 0], 2, 1)
+  const page = await createStore(BASE).search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 2, offset: 1 })
   assert.deepEqual(page.map(hit => hit.id), [pointId(4), pointId(2)])
 })
 
@@ -406,7 +430,7 @@ test('search validates response hits and fails closed on cross-owner data', asyn
     await t.test(label, async (t) => {
       installFetch(t, () => jsonResponse(200, { result }))
       await assert.rejects(
-        createStore(BASE).search(space(), 'owner-1', [1, 0, 0], 10, 0),
+        createStore(BASE).search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 10, offset: 0 }),
         /Invalid Qdrant response/,
       )
     })
@@ -417,12 +441,12 @@ test('search validates arguments before any request', async (t) => {
   const calls = installFetch(t, () => jsonResponse(200, { result: [] }))
   const store = createStore(BASE)
   for (const attempt of [
-    () => store.search(space(), 'owner-1', [1, 0], 10, 0),
-    () => store.search(space(), 'owner-1', [1, Number.POSITIVE_INFINITY, 0], 10, 0),
-    () => store.search(space(), 'owner-1', [1, 0, 0], 0, 0),
-    () => store.search(space(), 'owner-1', [1, 0, 0], 1.5, 0),
-    () => store.search(space(), 'owner-1', [1, 0, 0], 10, -1),
-    () => store.search(space(), ' ', [1, 0, 0], 10, 0),
+    () => store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0], limit: 10, offset: 0 }),
+    () => store.search({ space: space(), ownerId: 'owner-1', vector: [1, Number.POSITIVE_INFINITY, 0], limit: 10, offset: 0 }),
+    () => store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 0, offset: 0 }),
+    () => store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 1.5, offset: 0 }),
+    () => store.search({ space: space(), ownerId: 'owner-1', vector: [1, 0, 0], limit: 10, offset: -1 }),
+    () => store.search({ space: space(), ownerId: ' ', vector: [1, 0, 0], limit: 10, offset: 0 }),
   ]) await assert.rejects(attempt(), /Invalid/)
   assert.equal(calls.length, 0)
 })
@@ -438,7 +462,7 @@ test('invalid spaces are rejected before any request', async (t) => {
     /Invalid vector space/,
   )
   await assert.rejects(
-    store.search(space({ collection: `nine_vector_${'A'.repeat(64)}` }), 'owner-1', [1, 0, 0], 1, 0),
+    store.search({ space: space({ collection: `nine_vector_${'A'.repeat(64)}` }), ownerId: 'owner-1', vector: [1, 0, 0], limit: 1, offset: 0 }),
     /Invalid collection name/,
   )
   assert.equal(calls.length, 0)

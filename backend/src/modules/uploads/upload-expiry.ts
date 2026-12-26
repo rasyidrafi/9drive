@@ -3,11 +3,11 @@ import { abortS3Multipart } from './s3-multipart.js'
 import { requestUploadCancellation } from './upload-cancellation.js'
 import { UPLOAD_LEASE_MS } from './upload-state.js'
 
-// Browser checkpoints expire after one day. Keep a grace period for slow
-// connections. Abort checks its own lease again before contacting storage.
-const expiryMs = 48 * 60 * 60 * 1000
-const intervalMs = 15 * 60 * 1000
+// WHY: Expiry allows a second day beyond the browser checkpoint lifetime.
+const expiryMs = 172_800_000
+const intervalMs = 900_000
 const cancelIntervalMs = 30_000
+const sweepBatchSize = 25
 let sweeping = false
 let after: string | undefined
 let cancelSweeping = false
@@ -21,12 +21,11 @@ export async function sweepExpiredUploads() {
       where: {
         status: { in: ['s3_multipart', 's3_busy'] },
         s3UpdatedAt: { lt: new Date(Date.now() - expiryMs) },
-        ...(after ? { id: { gt: after } } : {}),
+        ...cursorFilter(after),
       },
-      orderBy: { id: 'asc' }, take: 25,
+      orderBy: { id: 'asc' }, take: sweepBatchSize,
     })
-    // Continue past unreachable accounts so they cannot starve later rows.
-    after = candidates.length === 25 ? candidates[24].id : undefined
+    after = nextCursor(candidates)
     let failures = 0
     for (const session of candidates) {
       try { await abortS3Multipart(session) } catch { failures++ }
@@ -39,9 +38,15 @@ export async function sweepExpiredUploads() {
   }
 }
 
-// Pending intent survives browser logout and process restarts. An idle writer
-// is eligible after a short grace; a busy/uncertain writer is never reclaimed
-// until its full persisted lease has expired.
+function cursorFilter(cursor: string | undefined) {
+  return cursor !== undefined && cursor !== '' ? { id: { gt: cursor } } : {}
+}
+
+// WHY: Advance past unreachable accounts so they cannot starve later rows.
+function nextCursor(candidates: readonly { id: string }[]) {
+  return candidates.length === sweepBatchSize ? candidates.at(-1)?.id : undefined
+}
+
 export async function sweepPendingCancellations() {
   if (cancelSweeping) return
   cancelSweeping = true
@@ -53,11 +58,11 @@ export async function sweepPendingCancellations() {
           { status: { in: ['google_busy', 's3_busy', 's3_sending'] }, s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_LEASE_MS) } },
           { status: { in: ['uploading', 's3_ready', 's3_multipart'] }, OR: [{ s3UpdatedAt: null }, { s3UpdatedAt: { lt: new Date(Date.now() - cancelIntervalMs) } }] },
         ],
-        ...(cancelAfter ? { id: { gt: cancelAfter } } : {}),
+        ...cursorFilter(cancelAfter),
       },
-      orderBy: { id: 'asc' }, take: 25,
+      orderBy: { id: 'asc' }, take: sweepBatchSize,
     })
-    cancelAfter = candidates.length === 25 ? candidates[24].id : undefined
+    cancelAfter = nextCursor(candidates)
     let failures = 0
     for (const session of candidates) {
       try {

@@ -1,27 +1,29 @@
-// Drive moves carry text/plain IDs. Only accept native file drags.
 export function isFileDrag(transfer: DataTransfer | null) {
   return !!transfer?.types.includes('Files')
 }
 
 export function containsDirectory(transfer: DataTransfer) {
-  return Array.from(transfer.items).some(item => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)
+  return Array.from(transfer.items).some(item =>
+    item.kind === 'file' && typeof item.webkitGetAsEntry === 'function' && item.webkitGetAsEntry()?.isDirectory === true,
+  )
 }
 
 export function fileSelectionError(files: readonly File[], mediaOnly: boolean) {
   if (!files.length) return 'No files were found. Try choosing files from your device.'
   if (files.some(file => !file.size)) return 'Empty files cannot be uploaded. Remove them and try again.'
-  if (mediaOnly && files.some(file => !/^(image|video)\//i.test(file.type) && (file.type || !/\.(heic|heif|avif)$/i.test(file.name)))) {
+  if (mediaOnly && files.some(file => !/^(image|video)\//i.test(file.type) && (file.type !== '' || !/\.(heic|heif|avif)$/i.test(file.name)))) {
     return 'Gallery accepts only photos and videos. Nothing was uploaded. Use My drive for other files.'
   }
   return null
 }
 
-// Count nested dragenter/dragleave pairs instead of toggling on each child.
-export function listenForFileDrops(
-  target: Window,
-  show: (active: boolean) => void,
-  onDrop: (transfer: DataTransfer) => void,
-) {
+type FileDropOptions = {
+  target: Window
+  show: (active: boolean) => void
+  onDrop: (transfer: DataTransfer) => void
+}
+
+export function listenForFileDrops({ target, show, onDrop }: FileDropOptions) {
   let depth = 0
   function reset() {
     depth = 0

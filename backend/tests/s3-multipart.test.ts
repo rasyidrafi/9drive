@@ -39,6 +39,7 @@ function deferred() {
 }
 
 type DBWhere = { id: string; userId?: string; status?: string; s3Offset?: bigint; s3UpdatedAt?: Date | null; cancelRequestedAt?: Date | null }
+type SessionCreateData = Pick<UploadSession, 'id' | 'userId' | 'fileName' | 'mimeType' | 'sizeBytes' | 'status'> & Partial<UploadSession>
 
 function fixture(t: TestContext, quotaBytes: bigint | null = null) {
   const sessions = new Map<string, UploadSession>()
@@ -61,8 +62,13 @@ function fixture(t: TestContext, quotaBytes: bigint | null = null) {
     assert.deepEqual(where, { connectedAccountId: 'account', userId: 'owner', status: 'active' })
     return { ...config, quotaBytes }
   })
-  mock(prisma.uploadSession, 'create', async ({ data }: { data: UploadSession }) => {
-    const row = { s3Offset: 0n, s3UploadId: null, cancelRequestedAt: null, ...data } as UploadSession
+  mock(prisma.uploadSession, 'create', async ({ data }: { data: SessionCreateData }) => {
+    const row: UploadSession = {
+      targetConnectedAccountId: null, folderId: null, s3Offset: 0n, s3UploadId: null,
+      s3PartSize: null, s3Parts: null, cancelRequestedAt: null, s3UpdatedAt: null,
+      googleSessionUri: null, errorMessage: null, createdAt: new Date(), completedAt: null,
+      ...data,
+    }
     sessions.set(row.id, row)
     return { ...row }
   })
@@ -167,20 +173,20 @@ test('parts use one S3 upload ID; retries, resumable offsets and concurrent writ
   const row = () => sessions.get(reply.sessionId)!
   const status = (offset: bigint) => ({ status: 'uploading', offset: String(offset), partSize: Number(part) })
   assert.deepEqual(await getS3MultipartProgress(row()), status(0n))
-  await assert.rejects(receiveS3MultipartPart(request(part - 1n), row(), 0n, part - 2n), { code: 'INVALID_CONTENT_RANGE' })
-  await assert.rejects(receiveS3MultipartPart(request(part - 1n), row(), 0n, part - 1n), { code: 'UPLOAD_SIZE_MISMATCH' })
-  assert.deepEqual(await receiveS3MultipartPart(request(part), row(), part, 2n * part - 1n), { ...status(0n), code: 'UPLOAD_OFFSET_MISMATCH' })
-  const first = receiveS3MultipartPart(request(part), row(), 0n, part - 1n)
+  await assert.rejects(receiveS3MultipartPart(request(part - 1n), { session: row(), start: 0n, end: part - 2n }), { code: 'INVALID_CONTENT_RANGE' })
+  await assert.rejects(receiveS3MultipartPart(request(part - 1n), { session: row(), start: 0n, end: part - 1n }), { code: 'UPLOAD_SIZE_MISMATCH' })
+  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n }), { ...status(0n), code: 'UPLOAD_OFFSET_MISMATCH' })
+  const first = receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
   await inFlight.promise
   assert.equal(row().status, 's3_busy')
-  assert.deepEqual(await receiveS3MultipartPart(request(part), row(), 0n, part - 1n), { ...status(0n), code: 'UPLOAD_SESSION_BUSY' })
+  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n }), { ...status(0n), code: 'UPLOAD_SESSION_BUSY' })
   await assert.rejects(abortS3Multipart(row()), { code: 'UPLOAD_SESSION_BUSY' })
   unblock.resolve()
   await first // Pretend the browser never received this reply.
   assert.deepEqual(await getS3MultipartProgress(row()), status(part))
-  assert.deepEqual(await receiveS3MultipartPart(request(part), row(), 0n, part - 1n), status(part))
-  assert.deepEqual(await receiveS3MultipartPart(request(part), row(), part, 2n * part - 1n), status(2n * part))
-  assert.deepEqual(await receiveS3MultipartPart(request(37n), row(), 2n * part, size - 1n), { status: 'completed', offset: String(size) })
+  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n }), status(part))
+  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n }), status(2n * part))
+  assert.deepEqual(await receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n }), { status: 'completed', offset: String(size) })
   assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
   assert.deepEqual(calls, [1, 2, 3])
   assert.equal(send.mock.callCount(), 5)
@@ -220,10 +226,10 @@ test('recovers an expired write lease and finalizes exactly once after lost comp
   const id = (await initS3Multipart(input, 'account')).sessionId
   const row = () => sessions.get(id)!
   sessions.set(id, { ...row(), status: 's3_busy', s3UpdatedAt: new Date(0) })
-  await receiveS3MultipartPart(request(part), row(), 0n, part - 1n)
-  await receiveS3MultipartPart(request(part), row(), part, 2n * part - 1n)
+  await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
+  await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n })
   state.failCommit = true
-  await assert.rejects(receiveS3MultipartPart(request(37n), row(), 2n * part, size - 1n), { code: 'S3_MULTIPART_FAILED' })
+  await assert.rejects(receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n }), { code: 'S3_MULTIPART_FAILED' })
   assert.equal(row().s3Offset, 2n * part)
   assert.equal(files.size, 0)
   state.failCommit = false
@@ -236,6 +242,45 @@ test('recovers an expired write lease and finalizes exactly once after lost comp
   assert.equal(headCalls, 2)
   assert.deepEqual(parts, [1, 2, 3])
 })
+
+for (const mismatch of ['session marker', 'object size'] as const) {
+  test(`lost completion cannot publish an object with the wrong ${mismatch}`, async (t) => {
+    const { files, sessions, state } = fixture(t)
+    let sessionMarker: string | undefined
+    let key: string | undefined
+    const send = t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+      if (command instanceof CreateMultipartUploadCommand) {
+        sessionMarker = command.input.Metadata?.['9drive-upload-session']
+        key = command.input.Key
+        return { UploadId: 'uncertain' }
+      }
+      if (command instanceof CompleteMultipartUploadCommand) {
+        throw Object.assign(new Error('upload ID gone'), { name: 'NoSuchUpload' })
+      }
+      assert.ok(command instanceof HeadObjectCommand)
+      return {
+        ContentLength: Number(mismatch === 'object size' ? size - 1n : size),
+        Metadata: { '9drive-upload-session': mismatch === 'session marker' ? 'other' : sessionMarker },
+      }
+    })
+    const { sessionId } = await initS3Multipart(input, 'account')
+    const session = sessions.get(sessionId)!
+    assert.ok(key)
+    sessions.set(sessionId, {
+      ...session,
+      s3Offset: 2n * part,
+      s3Parts: { key, etags: ['first', 'second', 'final'] },
+    })
+    await assert.rejects(getS3MultipartProgress(sessions.get(sessionId)!), {
+      code: 'UPLOAD_SESSION_EXPIRED',
+    })
+    assert.equal(send.mock.callCount(), 3)
+    assert.equal(sessions.get(sessionId)?.s3Offset, 2n * part)
+    assert.equal(sessions.get(sessionId)?.status, 's3_busy')
+    assert.equal(files.size, 0)
+    assert.equal(state.audits, 0)
+  })
+}
 
 test('capped multipart sessions reserve across requests and abort releases the hold without deleting a file', async t => {
   const { sessions, files, state } = fixture(t, size)
@@ -301,9 +346,9 @@ test('multipart pending cancellation does not fence a fully received final part 
   })
   const { sessionId } = await initS3Multipart(input, 'account')
   const row = () => sessions.get(sessionId)!
-  await receiveS3MultipartPart(request(part), row(), 0n, part - 1n)
-  await receiveS3MultipartPart(request(part), row(), part, 2n * part - 1n)
-  const final = receiveS3MultipartPart(request(37n), row(), 2n * part, size - 1n)
+  await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
+  await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n })
+  const final = receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n })
   await inFlight.promise
   assert.equal((await requestUploadCancellation(row())).status, 'pending')
   assert.ok(row().cancelRequestedAt instanceof Date)

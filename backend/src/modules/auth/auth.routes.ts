@@ -1,26 +1,32 @@
+import { HTTP } from '../../utils/http-status.js'
 import { Router } from 'express'
-import { google } from 'googleapis'
+import { consumeGoogleHandoff, googleCallbackQuerySchema, googleScopes, handleGoogleCallback, OAUTH_STATE_TTL_MS } from '../google/oauth-callback.js'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { getGlobalGoogleConfig } from '../google/google-config.js'
 import { env } from '../../config/env.js'
-import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
+import { requireAuth, authenticatedUser, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { hashPassword, verifyPassword } from '../../utils/password.js'
-import { encryptText, hashToken, randomToken } from '../../utils/crypto.js'
+import { hashToken, randomToken } from '../../utils/crypto.js'
 import { signAccessToken } from '../../utils/jwt.js'
-import { createOAuthClient, syncGoogleQuota } from '../google/google.service.js'
-import { findOrCreateGoogleUser, isRegistrationOpen, roleForNewUser } from './registration.js'
+import { createOAuthClient } from '../google/google.service.js'
+import { isRegistrationOpen, roleForNewUser } from './registration.js'
+import { browserRefreshCredentials, isBrowserAuth, sessionResponse } from './browser-session.js'
+import { HttpError } from '../../utils/http-error.js'
 
 export const authRouter = Router()
 
-const registerSchema = z.object({ name: z.string().min(2), email: z.string().email(), password: z.string().min(8), captchaToken: z.string().optional() })
+const minPasswordLength = 8
+const msPerDay = 86_400_000
+
+const registerSchema = z.object({ name: z.string().min(2), email: z.string().email(), password: z.string().min(minPasswordLength), captchaToken: z.string().optional() })
 const loginSchema = z.object({ email: z.string().email(), password: z.string().min(1) })
 const refreshSchema = z.object({ refreshToken: z.string().min(1) })
 const googleExchangeSchema = z.object({ token: z.string().min(1) })
 
 async function createSession(userId: string, req: AuthRequest) {
   const refreshToken = randomToken()
-  const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000)
+  const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * msPerDay)
   const session = await prisma.userSession.create({
     data: {
       userId,
@@ -30,176 +36,102 @@ async function createSession(userId: string, req: AuthRequest) {
       expiresAt,
     },
   })
-  return { accessToken: signAccessToken({ sub: userId, sid: session.id }), refreshToken }
+  return { accessToken: signAccessToken({ sub: userId, sid: session.id }), refreshToken, sessionId: session.id, expiresAt }
 }
 
 async function verifyCaptcha(token: string | undefined) {
-  if (!env.RECAPTCHA_SECRET_KEY) return true
-  if (!token) return false
+  if (env.RECAPTCHA_SECRET_KEY === undefined || env.RECAPTCHA_SECRET_KEY.length === 0) return true
+  if (token === undefined || token.length === 0) return false
   const form = new URLSearchParams({ secret: env.RECAPTCHA_SECRET_KEY, response: token })
   const response = await fetch('https://www.google.com/recaptcha/api/siteverify', { method: 'POST', body: form })
   const data = await response.json() as { success?: boolean }
-  return Boolean(data.success)
+  return data.success === true
 }
 
-authRouter.get('/registration', async (_req, res, next) => {
-  try {
-    return res.json({ open: await isRegistrationOpen() })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.get('/registration', async (_req, res) => {
+  return res.json({ open: await isRegistrationOpen() })
 })
 
-authRouter.post('/register', async (req, res, next) => {
-  try {
-    const body = registerSchema.parse(req.body)
-    if (!(await isRegistrationOpen())) return res.status(403).json({ code: 'REGISTRATION_DISABLED', message: 'Registration is disabled on this server.' })
-    if (!(await verifyCaptcha(body.captchaToken))) return res.status(400).json({ code: 'CAPTCHA_FAILED', message: 'Captcha verification failed.' })
-    const existing = await prisma.user.findUnique({ where: { email: body.email } })
-    if (existing) return res.status(409).json({ code: 'AUTH_EMAIL_TAKEN', message: 'Email already registered.' })
-    const user = await prisma.user.create({ data: { name: body.name, email: body.email, passwordHash: await hashPassword(body.password), role: await roleForNewUser() } })
-    const tokens = await createSession(user.id, req)
-    return res.status(201).json({ ...tokens, user: { id: user.id, name: user.name, email: user.email, role: user.role } })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.post('/register', async (req, res) => {
+  const browser = isBrowserAuth(req)
+  const body = registerSchema.parse(req.body)
+  if (!(await isRegistrationOpen())) return res.status(HTTP.FORBIDDEN).json({ code: 'REGISTRATION_DISABLED', message: 'Registration is disabled on this server.' })
+  if (!(await verifyCaptcha(body.captchaToken))) return res.status(HTTP.BAD_REQUEST).json({ code: 'CAPTCHA_FAILED', message: 'Captcha verification failed.' })
+  const existing = await prisma.user.findUnique({ where: { email: body.email } })
+  if (existing !== null) return res.status(HTTP.CONFLICT).json({ code: 'AUTH_EMAIL_TAKEN', message: 'Email already registered.' })
+  const user = await prisma.user.create({ data: { name: body.name, email: body.email, passwordHash: await hashPassword(body.password), role: await roleForNewUser() } })
+  const tokens = await createSession(user.id, req)
+  return res.status(HTTP.CREATED).json({ ...sessionResponse({ res, browser, tokens }), user: { id: user.id, name: user.name, email: user.email, role: user.role } })
 })
 
-authRouter.post('/login', async (req, res, next) => {
-  try {
-    const body = loginSchema.parse(req.body)
-    const user = await prisma.user.findUnique({ where: { email: body.email } })
-    if (!user || !(await verifyPassword(user.passwordHash, body.password))) return res.status(401).json({ code: 'AUTH_INVALID_CREDENTIALS', message: 'Invalid email or password.' })
-    const tokens = await createSession(user.id, req)
-    return res.json({ ...tokens, user: { id: user.id, name: user.name, email: user.email, role: user.role } })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.post('/login', async (req, res) => {
+  const browser = isBrowserAuth(req)
+  const body = loginSchema.parse(req.body)
+  const user = await prisma.user.findUnique({ where: { email: body.email } })
+  if (user === null || !(await verifyPassword(user.passwordHash, body.password))) return res.status(HTTP.UNAUTHORIZED).json({ code: 'AUTH_INVALID_CREDENTIALS', message: 'Invalid email or password.' })
+  const tokens = await createSession(user.id, req)
+  return res.json({ ...sessionResponse({ res, browser, tokens }), user: { id: user.id, name: user.name, email: user.email, role: user.role } })
 })
 
-authRouter.get('/google/url', async (_req, res, next) => {
-  try {
-    const config = await getGlobalGoogleConfig()
-    const state = randomToken()
-    await prisma.oauthState.create({ data: { providerConfigId: config.id, flow: 'login', stateHash: hashToken(state), expiresAt: new Date(Date.now() + 10 * 60_000) } })
-    const client = createOAuthClient(config)
-    const url = client.generateAuthUrl({
-      access_type: 'offline',
-      prompt: 'consent',
-      include_granted_scopes: true,
-      scope: config.scopes as string[],
-      state,
-    })
-    return res.json({ url })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.get('/google/url', async (_req, res) => {
+  const config = await getGlobalGoogleConfig()
+  const state = randomToken()
+  await prisma.oauthState.create({ data: { providerConfigId: config.id, flow: 'login', stateHash: hashToken(state), expiresAt: new Date(Date.now() + OAUTH_STATE_TTL_MS) } })
+  const client = createOAuthClient(config)
+  const url = client.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: true,
+    scope: googleScopes.parse(config.scopes),
+    state,
+  })
+  return res.json({ url })
 })
 
 authRouter.get('/google/callback', async (req, res) => {
   try {
-    const query = z.object({ code: z.string(), state: z.string() }).parse(req.query)
-    const oauthState = await prisma.oauthState.findUniqueOrThrow({ where: { stateHash: hashToken(query.state) }, include: { providerConfig: true } })
-    if (oauthState.flow !== 'login' || oauthState.usedAt || oauthState.expiresAt < new Date()) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
-
-    const client = createOAuthClient(oauthState.providerConfig)
-    const tokenResult = await client.getToken(query.code)
-    const tokens = tokenResult.tokens
-    if (!tokens.access_token) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
-    client.setCredentials(tokens)
-
-    const oauth2 = google.oauth2({ version: 'v2', auth: client })
-    const profile = await oauth2.userinfo.get()
-    const providerAccountId = profile.data.id
-    const email = profile.data.email
-    if (!providerAccountId || !email) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
-
-    const name = profile.data.name || email.split('@')[0] || 'Google User'
-    const user = await findOrCreateGoogleUser(email, name)
-    if (!user) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error&reason=registration_disabled`)
-    const existingAccount = await prisma.connectedAccount.findUnique({ where: { userId_provider_providerAccountId: { userId: user.id, provider: 'google_drive', providerAccountId } } })
-    const refreshTokenEncrypted = tokens.refresh_token ? encryptText(tokens.refresh_token) : existingAccount?.refreshTokenEncrypted
-    if (!refreshTokenEncrypted) return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
-
-    const account = await prisma.connectedAccount.upsert({
-      where: { userId_provider_providerAccountId: { userId: user.id, provider: 'google_drive', providerAccountId } },
-      create: {
-        userId: user.id,
-        providerConfigId: oauthState.providerConfigId,
-        provider: 'google_drive',
-        providerAccountId,
-        email,
-        displayName: profile.data.name,
-        avatarUrl: profile.data.picture,
-        accessTokenEncrypted: encryptText(tokens.access_token),
-        refreshTokenEncrypted,
-        tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-        scopes: oauthState.providerConfig.scopes as string[],
-        status: 'connected',
-      },
-      update: {
-        providerConfigId: oauthState.providerConfigId,
-        email,
-        displayName: profile.data.name,
-        avatarUrl: profile.data.picture,
-        accessTokenEncrypted: encryptText(tokens.access_token),
-        refreshTokenEncrypted,
-        tokenExpiresAt: new Date(tokens.expiry_date ?? Date.now() + 3600_000),
-        scopes: oauthState.providerConfig.scopes as string[],
-        status: 'connected',
-      },
-    })
-
-    await prisma.oauthState.update({ where: { id: oauthState.id }, data: { usedAt: new Date(), userId: user.id } })
-    await syncGoogleQuota(account.id).catch(() => undefined)
-
-    const handoffToken = randomToken()
-    await prisma.authHandoff.create({ data: { userId: user.id, tokenHash: hashToken(handoffToken), expiresAt: new Date(Date.now() + 5 * 60_000) } })
-    return res.redirect(`${env.FRONTEND_URL}/google-auth?token=${handoffToken}`)
-  } catch (error) {
-    console.error('Google Auth callback failed:', error)
+    const query = googleCallbackQuerySchema.parse(req.query)
+    return res.redirect(await handleGoogleCallback(query, 'login'))
+  } catch {
+    console.error('Google Auth callback failed.')
     return res.redirect(`${env.FRONTEND_URL}/google-auth?status=error`)
   }
 })
 
-authRouter.post('/google/exchange', async (req, res, next) => {
-  try {
-    const body = googleExchangeSchema.parse(req.body)
-    const handoff = await prisma.authHandoff.findFirst({ where: { tokenHash: hashToken(body.token), usedAt: null, expiresAt: { gt: new Date() } }, include: { user: true } })
-    if (!handoff) return res.status(401).json({ code: 'AUTH_GOOGLE_HANDOFF_INVALID', message: 'Google login session expired.' })
-    await prisma.authHandoff.update({ where: { id: handoff.id }, data: { usedAt: new Date() } })
-    const tokens = await createSession(handoff.userId, req)
-    return res.json({ ...tokens, user: { id: handoff.user.id, name: handoff.user.name, email: handoff.user.email, role: handoff.user.role } })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.post('/google/exchange', async (req, res) => {
+  const browser = isBrowserAuth(req)
+  const body = googleExchangeSchema.parse(req.body)
+  const handoff = await consumeGoogleHandoff(body.token)
+  if (handoff === null) return res.status(HTTP.UNAUTHORIZED).json({ code: 'AUTH_GOOGLE_HANDOFF_INVALID', message: 'Google login session expired.' })
+  const tokens = await createSession(handoff.userId, req)
+  return res.json({ ...sessionResponse({ res, browser, tokens }), user: { id: handoff.user.id, name: handoff.user.name, email: handoff.user.email, role: handoff.user.role } })
 })
 
-authRouter.post('/refresh', async (req, res, next) => {
-  try {
-    const body = refreshSchema.parse(req.body)
-    const session = await prisma.userSession.findFirst({ where: { refreshTokenHash: hashToken(body.refreshToken), revokedAt: null, expiresAt: { gt: new Date() } } })
-    if (!session) return res.status(401).json({ code: 'AUTH_SESSION_EXPIRED', message: 'Refresh token expired.' })
-    return res.json({ accessToken: signAccessToken({ sub: session.userId, sid: session.id }) })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.post('/refresh', async (req, res) => {
+  const browser = isBrowserAuth(req)
+  const credentials = browser ? browserRefreshCredentials(req) : { ...refreshSchema.parse(req.body), sessionId: undefined }
+  if (credentials === null) throw expiredSession()
+  const { sessionId, refreshToken } = credentials
+  const session = await prisma.userSession.findFirst({ where: {
+    ...(sessionId === undefined ? {} : { id: sessionId }),
+    refreshTokenHash: hashToken(refreshToken),
+    revokedAt: null,
+    expiresAt: { gt: new Date() },
+  } })
+  if (session === null || (sessionId !== undefined && session.id !== sessionId)) throw expiredSession()
+  return res.json({ accessToken: signAccessToken({ sub: session.userId, sid: session.id }) })
 })
 
-authRouter.post('/logout', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    await prisma.userSession.update({ where: { id: req.user!.sessionId }, data: { revokedAt: new Date() } })
-    return res.json({ status: 'ok' })
-  } catch (error) {
-    return next(error)
-  }
+function expiredSession() {
+  return new HttpError(HTTP.UNAUTHORIZED, 'AUTH_SESSION_EXPIRED', 'Refresh token expired.')
+}
+
+authRouter.post('/logout', requireAuth, async (req: AuthRequest, res) => {
+  await prisma.userSession.update({ where: { id: authenticatedUser(req).sessionId }, data: { revokedAt: new Date() } })
+  return res.json({ status: 'ok' })
 })
 
-authRouter.get('/me', requireAuth, async (req: AuthRequest, res, next) => {
-  try {
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true, email: true, status: true, role: true } })
-    return res.json({ user })
-  } catch (error) {
-    return next(error)
-  }
+authRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: authenticatedUser(req).id }, select: { id: true, name: true, email: true, status: true, role: true } })
+  return res.json({ user })
 })

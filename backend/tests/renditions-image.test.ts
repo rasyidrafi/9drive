@@ -69,7 +69,7 @@ test('medium renderer writes preview.webp from an extensionless oriented JPEG an
   const input = await writeInput(dir, 'staged-without-extension', source)
   const outputDir = join(dir, 'renditions', 'cache')
 
-  assert.deepEqual(await renderImage(input, outputDir, signal()), { state: 'ready', image: 'preview.webp' })
+  assert.deepEqual(await renderImage(input, { outputDir, signal: signal() }), { state: 'ready', image: 'preview.webp' })
   assert.deepEqual(await readdir(outputDir), ['preview.webp'])
   const output = await readFile(join(outputDir, 'preview.webp'))
   const meta = await sharp(output).metadata()
@@ -98,7 +98,7 @@ test('medium renderer preserves alpha and avoids enlarging under-target images',
   const png = await sharp(raw, { raw: { width, height, channels: 4 } }).png().toBuffer()
   const input = await writeInput(dir, 'transparent', png)
   const outputDir = join(dir, 'alpha-out')
-  assert.deepEqual(await renderImage(input, outputDir, signal()), { state: 'ready', image: 'preview.webp' })
+  assert.deepEqual(await renderImage(input, { outputDir, signal: signal() }), { state: 'ready', image: 'preview.webp' })
   const decoded = await sharp(join(outputDir, 'preview.webp')).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   assert.deepEqual([decoded.info.width, decoded.info.height], [1600, 800])
   assert.equal(decoded.data[3], 0, 'transparent left edge stays transparent')
@@ -108,7 +108,7 @@ test('medium renderer preserves alpha and avoids enlarging under-target images',
     .jpeg().withExif({ IFD0: { Make: 'Private' } }).toBuffer()
   const smallInput = await writeInput(dir, 'small-with-metadata', small)
   const smallOut = join(dir, 'small-out')
-  assert.deepEqual(await renderImage(smallInput, smallOut, signal()), { state: 'ready', image: 'preview.webp' })
+  assert.deepEqual(await renderImage(smallInput, { outputDir: smallOut, signal: signal() }), { state: 'ready', image: 'preview.webp' })
   const smallMeta = await sharp(join(smallOut, 'preview.webp')).metadata()
   assert.deepEqual([smallMeta.width, smallMeta.height], [1200, 600])
 })
@@ -118,7 +118,7 @@ test('medium renderer reuses a small clean browser-compatible original without w
   const jpeg = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'blue' } }).jpeg().toBuffer()
   const input = await writeInput(dir, 'small', jpeg)
   const outputDir = join(dir, 'out')
-  assert.deepEqual(await renderImage(input, outputDir, signal()), { state: 'original' })
+  assert.deepEqual(await renderImage(input, { outputDir, signal: signal() }), { state: 'original' })
   await assert.rejects(readdir(outputDir))
 })
 
@@ -136,8 +136,8 @@ test('medium renderer leaves animated GIF, WebP and APNG as the original', async
   for (const [name, bytes] of [['anim.gif', gif], ['anim.webp', webp], ['anim.png', await apng()]] as const) {
     const input = await writeInput(dir, name, bytes)
     const outputDir = join(dir, `${name}-out`)
-    assert.deepEqual(await renderImage(input, outputDir, signal()), { state: 'original' }, name)
-    await assert.rejects(readdir(outputDir), undefined, name)
+    assert.deepEqual(await renderImage(input, { outputDir, signal: signal() }), { state: 'original' }, name)
+    await assert.rejects(readdir(outputDir), { code: 'ENOENT' }, name)
   }
 })
 
@@ -146,7 +146,7 @@ test('medium renderer decodes HEIC and applies HEIC-shaped display rotation thro
   const dir = await withDir(t)
   const heic = await writeInput(dir, 'staged-heic', HEIC_FIXTURE)
   const heicOut = join(dir, 'heic-out')
-  assert.deepEqual(await renderImage(heic, heicOut, signal()), { state: 'ready', image: 'preview.webp' })
+  assert.deepEqual(await renderImage(heic, { outputDir: heicOut, signal: signal() }), { state: 'ready', image: 'preview.webp' })
   const heicMeta = await sharp(join(heicOut, 'preview.webp')).metadata()
   assert.deepEqual([heicMeta.format, heicMeta.width, heicMeta.height], ['webp', 128, 96])
 
@@ -162,7 +162,7 @@ test('medium renderer decodes HEIC and applies HEIC-shaped display rotation thro
   }
   const rotated = await writeInput(dir, 'rotated-staged', await readFile(rotatedSource))
   const rotatedOut = join(dir, 'rotated-out')
-  assert.deepEqual(await renderImage(rotated, rotatedOut, signal()), { state: 'ready', image: 'preview.webp' })
+  assert.deepEqual(await renderImage(rotated, { outputDir: rotatedOut, signal: signal() }), { state: 'ready', image: 'preview.webp' })
   const rotatedMeta = await sharp(join(rotatedOut, 'preview.webp')).metadata()
   assert.deepEqual([rotatedMeta.width, rotatedMeta.height], [400, 900])
   assert.equal(rotatedMeta.orientation, undefined)
@@ -173,17 +173,17 @@ test('medium renderer bounds input size and rejects cancellation without publish
   const valid = await sharp({ create: { width: 400, height: 200, channels: 3, background: 'green' } }).png().toBuffer()
   const oversized = await writeInput(dir, 'oversized', valid)
   await truncate(oversized, 65 * 1024 * 1024)
-  assert.deepEqual(await renderImage(oversized, join(dir, 'oversized-out'), signal()), { state: 'original' })
+  assert.deepEqual(await renderImage(oversized, { outputDir: join(dir, 'oversized-out'), signal: signal() }), { state: 'original' })
   await assert.rejects(readdir(join(dir, 'oversized-out')))
 
   const full = await sharp({ create: { width: 2400, height: 1200, channels: 3, background: 'green' } }).jpeg().toBuffer()
   const input = await writeInput(dir, 'cancel', full)
   const controller = new AbortController()
   controller.abort()
-  await assert.rejects(renderImage(input, join(dir, 'cancel-out'), controller.signal), (error: Error) => {
+  await assert.rejects(renderImage(input, { outputDir: join(dir, 'cancel-out'), signal: controller.signal }), (error: Error) => {
     assert.equal(error.name, 'AbortError')
     return true
   })
   await assert.rejects(readdir(join(dir, 'cancel-out')))
-  await assert.rejects(renderImage(join(dir, 'missing'), join(dir, 'missing-out'), signal()))
+  await assert.rejects(renderImage(join(dir, 'missing'), { outputDir: join(dir, 'missing-out'), signal: signal() }))
 })

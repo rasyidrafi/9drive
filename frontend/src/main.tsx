@@ -2,13 +2,19 @@ import '@fontsource-variable/geist/index.css'
 import '@fontsource-variable/source-serif-4/index.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router-dom'
+import { BrowserRouter } from 'react-router'
 import App from './App'
 import './style.css'
 import './layouts/window-overlay.css'
 import { watchWindowOverlay } from './layouts/window-overlay'
+import { removeLegacyCredentials } from './lib/auth'
 import { watchThumbnailSession } from './lib/thumbnail-session'
 
+try {
+  removeLegacyCredentials()
+} catch {
+  // WHY: Public links do not require browser storage.
+}
 const stopThumbnails = watchThumbnailSession()
 if (import.meta.hot) import.meta.hot.dispose(stopThumbnails)
 
@@ -26,7 +32,7 @@ const mediaMetricsOptIn = (() => {
 if (mediaMetricsOptIn) {
   void import('./lib/media-metrics').then(({ watchMediaMetrics }) => {
     if (!mediaMetricsDisposed) stopMediaMetrics = watchMediaMetrics()
-  }).catch(() => {})
+  }).catch(() => undefined)
 }
 if (import.meta.hot) import.meta.hot.dispose(() => {
   mediaMetricsDisposed = true
@@ -36,7 +42,10 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
 const stopOverlay = watchWindowOverlay()
 if (import.meta.hot) import.meta.hot.dispose(stopOverlay)
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')
+if (!root) throw new Error('Missing application root')
+
+createRoot(root).render(
   <StrictMode>
     <BrowserRouter>
       <App />

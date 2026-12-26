@@ -58,14 +58,14 @@ function frozen<T>(value: T): T {
 
 function expectActionError(book: Book, action: unknown, active: ReadonlySet<string>, message: string) {
   assert.throws(
-    () => applyAction(book, action as Action, active),
+    () => applyAction(book, { action: action as Action, active }),
     (error: unknown) => error instanceof ActionError && error.message === message,
   )
 }
 
 function applyChecked(book: Book, action: Action, active: ReadonlySet<string>): Book {
   const before = clone(book)
-  const result = applyAction(book, action, active)
+  const result = applyAction(book, { action, active })
   assert.deepEqual(book, before, 'input book must not be mutated')
   assert.notEqual(result, book)
   assert.notEqual(result.faces, book.faces)
@@ -438,7 +438,7 @@ test('merge safely migrates inactive members and feedback without requiring them
   assert.deepEqual(result.faces[face1], { ...inactiveMember, personId: personA })
   assert.deepEqual(result.faces[face2], { ...inactiveRejectedSource, rejected: [personA, personC], suggestion: null })
   const conflicting = makeBook([target, source], [inactiveContradictory])
-  assert.throws(() => applyAction(conflicting, { type: 'merge', personId: personA, sourceId: personB }, new Set()), ActionError)
+  assert.throws(() => applyAction(conflicting, { action: { type: 'merge', personId: personA, sourceId: personB }, active: new Set() }), ActionError)
   assert.equal(result.faces[face4].personId, personA)
   assert.ok(Object.values(result.faces).every(face => face.personId !== personB && !face.rejected.includes(personB)))
 })
@@ -448,7 +448,7 @@ test('merge preserves decisions even if a conflicting member is in Trash', () =>
   const source = makePerson({ id: personB })
   const staleMember = makeFace({ id: face1, personId: personA, confirmed: true, rejected: [personB] })
   const book = makeBook([target, source], [staleMember])
-  assert.throws(() => applyAction(book, { type: 'merge', personId: personA, sourceId: personB }, new Set()), ActionError)
+  assert.throws(() => applyAction(book, { action: { type: 'merge', personId: personA, sourceId: personB }, active: new Set() }), ActionError)
 })
 
 test('merge conflicts when an active face contradicts the merged identity', () => {
@@ -561,13 +561,13 @@ test('the reducer never mutates a frozen book and returns fresh containers', () 
     { type: 'create', ids: [face2], name: 'Baru' },
     { type: 'merge', personId: personA, sourceId: personB },
   ] as Action[]) {
-    const result = applyAction(book, action, active)
+    const result = applyAction(book, { action, active })
     assert.notEqual(result, book)
     assert.notEqual(result.faces, book.faces)
     assert.notEqual(result.people, book.people)
   }
   // Untouched entries keep their identity; changed entries are copies.
-  const renamed = applyAction(book, { type: 'rename', personId: personA, name: 'Baru' }, active)
+  const renamed = applyAction(book, { action: { type: 'rename', personId: personA, name: 'Baru' }, active })
   assert.equal(renamed.faces[face1], book.faces[face1])
   assert.notEqual(renamed.people[personA], book.people[personA])
   assert.equal(renamed.people[personB], book.people[personB])
@@ -641,7 +641,7 @@ test('every returned book keeps faces single-homed, rejection-free of their own 
   // into Andi is a conflict the reducer refuses (and leaves the book intact).
   const beforeMerge = clone(current)
   assert.throws(
-    () => applyAction(current, { type: 'merge', personId: personA, sourceId: personB }, active),
+    () => applyAction(current, { action: { type: 'merge', personId: personA, sourceId: personB }, active }),
     (error: unknown) => error instanceof ActionError && error.message === 'Merge conflicts with an active rejection.',
   )
   assert.deepEqual(current, beforeMerge)

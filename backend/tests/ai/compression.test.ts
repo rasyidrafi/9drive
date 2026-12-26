@@ -20,19 +20,20 @@ test('delay is version and owner scoped, bounded, and released on terminal statu
   assert.equal(delayMilliseconds('image/gif'), 10 * 60_000)
   assert.equal(delayMilliseconds('video/mp4'), 30 * 60_000)
   for (const status of ['queued', 'leased', 'validating', 'review']) {
-    const result = compressionDelay(file, [{ ...compression, status }], job, at)
+    const result = compressionDelay({ file, compressions: [{ ...compression, status }], job, now: at })
     assert.equal(result?.deadline.getTime(), later(300_000).getTime())
     assert.equal(result?.reason, status === 'review' ? 'review' : 'compression')
-    assert.equal(compressionDelay(file, [{ ...compression, status }], job, later(300_000)), null)
+    assert.equal(compressionDelay({ file, compressions: [{ ...compression, status }], job, now: later(300_000) }), null)
   }
   for (const status of ['waiting', 'failed', 'skipped', 'discarded', 'expired', 'completed']) {
-    assert.equal(compressionDelay(file, [{ ...compression, status }], job, at), null)
+    assert.equal(compressionDelay({ file, compressions: [{ ...compression, status }], job, now: at }), null)
   }
-  assert.equal(compressionDelay({ ...file, providerFileId: 'replacement' }, [compression], job, at), null)
-  assert.equal(compressionDelay(file, [{ ...compression, userId: 'other' }], job, at), null)
+  assert.equal(compressionDelay({ file: { ...file, providerFileId: 'replacement' }, compressions: [compression], job, now: at }), null)
+  assert.equal(compressionDelay({ file, compressions: [{ ...compression, userId: 'other' }], job, now: at }), null)
   const deadline = later(42_000)
-  assert.equal(compressionDelay(file, [{ ...compression, createdAt: later(100_000) }], { ...job, compressionDeadline: deadline }, at)?.deadline, deadline)
-  assert.equal(compressionDelay(file, [{ ...compression, createdAt: later(100_000) }], { ...job, compressionDeadline: deadline }, later(42_000)), null)
+  const waiting = { file, compressions: [{ ...compression, createdAt: later(100_000) }], job: { ...job, compressionDeadline: deadline } }
+  assert.equal(compressionDelay({ ...waiting, now: at })?.deadline, deadline)
+  assert.equal(compressionDelay({ ...waiting, now: later(42_000) }), null)
 })
 
 test('enqueue hook stamps only a matching version and preserves an earlier deadline', async () => {
@@ -43,7 +44,7 @@ test('enqueue hook stamps only a matching version and preserves an earlier deadl
     $queryRaw: async () => [{ ts: at }],
     aiJob: { updateMany: async (args: unknown) => { writes.push(args) } },
   } as unknown as Prisma.TransactionClient
-  await delayAi(tx, file.userId, file.id)
+  await delayAi({ tx, userId: file.userId, fileId: file.id })
   assert.deepEqual(writes[0], { where: { fileId: file.id, userId: file.userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
     data: { compressionDeadline: later(300_000) } })
   assert.deepEqual(writes[1], { where: { fileId: file.id, userId: file.userId, status: 'leased', automaticRevoked: false,
@@ -52,7 +53,7 @@ test('enqueue hook stamps only a matching version and preserves an earlier deadl
       executionModelRevision: null, errorCode: null } })
   assert.equal((writes[2] as any).data.status, 'cancelled')
   tx.file.findFirst = (async () => ({ ...file, providerFileId: 'other' })) as typeof tx.file.findFirst
-  await delayAi(tx, file.userId, file.id)
+  await delayAi({ tx, userId: file.userId, fileId: file.id })
   assert.equal(writes.length, 3)
 })
 
@@ -75,7 +76,7 @@ test('replacement deletes stale jobs and requeues only upload-eligible current c
     aiJob: { deleteMany: async (input: unknown) => { events.push(['delete', input]) },
       createMany: async (input: unknown) => { events.push(['create', input]) } },
   } as unknown as Prisma.TransactionClient
-  await retireAi(tx, file.userId, file.id)
+  await retireAi({ tx, userId: file.userId, fileId: file.id })
   assert.equal(events[0][0], 'delete')
   assert.deepEqual(events[0][1].where, { fileId: file.id, userId: file.userId })
   assert.equal(events[1][1].data.length, 1)
@@ -83,7 +84,7 @@ test('replacement deletes stale jobs and requeues only upload-eligible current c
   assert.equal(events[1][1].data[0].automatic, true)
   policy = { ...policy, consent: false }
   events.length = 0
-  await retireAi(tx, file.userId, file.id)
+  await retireAi({ tx, userId: file.userId, fileId: file.id })
   assert.deepEqual(events.map(row => row[0]), ['delete'])
 })
 
@@ -123,7 +124,7 @@ test('local and cloud claim scan past a full delayed page without leasing or spe
       } },
     }
     const original = prisma.$transaction
-    prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
+    Reflect.set(prisma, '$transaction', async <T>(run: (value: typeof tx) => Promise<T>) => run(tx))
     try {
       const claimed = await claimJob(worker, new AbortController().signal)
       assert.equal(claimed?.id, rows[64].jobId)

@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test'
 import type { Request, Response as ExpressResponse } from 'express'
 
 Object.assign(process.env, {
-  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
+  DATABASE_URL: 'mysql://test:test@127.0.0.1:1/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
@@ -84,7 +84,7 @@ function runGalleryQuery(query: any): any[] {
   db.lastArgs = { sql, values } // kept for shape assertions in the tests below
   let p = 0
   const next = () => values[p++]
-  const fail = () => { throw new Error(`Unsupported gallery SQL shape: ${sql}`) }
+  const fail = (): never => { throw new Error(`Unsupported gallery SQL shape: ${sql}`) }
 
   if (!sql.startsWith('SELECT files.id AS id')) fail()
   if (!sql.includes('FROM files')) fail()
@@ -135,7 +135,7 @@ function runGalleryQuery(query: any): any[] {
   }
 
   const orderMatch = /ORDER BY files\.gallery_at (ASC|DESC), files\.id (ASC|DESC) LIMIT \?$/.exec(sql)
-  if (!orderMatch || orderMatch[1] !== orderMatch[2]) fail()
+  if (!orderMatch || orderMatch[1] !== orderMatch[2]) return fail()
   const descending = orderMatch[1] === 'DESC'
   const limit = next()
   if (p !== values.length) fail()
@@ -445,10 +445,11 @@ test('invalid cursors and parameters are rejected before any query', async () =>
     assert.equal(result.status, 400, cursor)
     assert.equal(result.body.code, 'INVALID_CURSOR')
   }
-  for (const query of [
+  const invalidQueries: Record<string, string>[] = [
     { limit: '0' }, { limit: '101' }, { limit: 'abc' }, { kind: 'media' },
     { order: 'newest' }, { tzOffset: '9999' }, { tzOffset: '1.5' }, { starred: 'yes' },
-  ]) {
+  ]
+  for (const query of invalidQueries) {
     const result = await call(query)
     assert.equal(result.status, 400, JSON.stringify(query))
     assert.equal(result.body.code, 'VALIDATION_ERROR')

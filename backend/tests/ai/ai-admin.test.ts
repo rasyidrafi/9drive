@@ -7,7 +7,7 @@ import express from 'express'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
 
 Object.assign(process.env, {
-  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
+  DATABASE_URL: 'mysql://unused:unused@127.0.0.1:1/ai_admin_test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 

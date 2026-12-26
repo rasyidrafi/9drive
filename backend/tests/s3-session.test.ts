@@ -20,7 +20,7 @@ function body(bytes = 6) {
 }
 
 test('S3 sessions reject incomplete bodies before a provider write', async () => {
-  await assert.rejects(receiveS3Session(body(5), session, 'account'), { code: 'UPLOAD_SIZE_MISMATCH' })
+  await assert.rejects(receiveS3Session(body(5), { session, accountId: 'account' }), { code: 'UPLOAD_SIZE_MISMATCH' })
 })
 
 test('S3 session streams one fixed-length PUT, retries with the same key and publishes once', async t => {
@@ -60,15 +60,15 @@ test('S3 session streams one fixed-length PUT, retries with the same key and pub
     if (puts === 1) throw new Error('connection interrupted')
     return {}
   })
-  await assert.rejects(receiveS3Session(body(), session, 'account'), /connection interrupted/)
+  await assert.rejects(receiveS3Session(body(), { session, accountId: 'account' }), /connection interrupted/)
   assert.equal(row.status, 's3_sending')
   assert.equal(published, 0)
   row = { ...row, s3UpdatedAt: new Date(0) }
   assert.equal(await recoverS3Session(row, false), 'uploading')
-  const file = await receiveS3Session(body(), row, 'account')
+  const file = await receiveS3Session(body(), { session: row, accountId: 'account' })
   assert.equal(file.providerFileId, 'drive/owner/sid/sample.txt')
   assert.equal(row.status, 'completed')
-  await assert.rejects(receiveS3Session(body(), session, 'account'), { code: 'UPLOAD_SESSION_BUSY' })
+  await assert.rejects(receiveS3Session(body(), { session, accountId: 'account' }), { code: 'UPLOAD_SESSION_BUSY' })
   assert.equal(published, 1)
   assert.equal(puts, 2)
 })

@@ -1,3 +1,4 @@
+import { HTTP } from '../../utils/http-status.js'
 import { randomBytes } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
@@ -5,7 +6,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { sourceVersion, thumbnailVersion } from '../media/version.js'
 import { maxInputBytes, renditionKind } from '../renditions/queue.js'
 
-// Do not load the potentially large blobs when reading or writing settings.
+// WHY: Settings reads and writes need metadata, not potentially large thumbnail blobs.
 const settingsInclude = {
   thumbnailOverride: { select: {
     version: true, timestampMs: true, requestId: true, requestSource: true,
@@ -14,19 +15,32 @@ const settingsInclude = {
 } satisfies Prisma.FileInclude
 type SettingsFile = Prisma.FileGetPayload<{ include: typeof settingsInclude }>
 type SettingsInput = { x: number; y: number; timestampMs?: number | null }
+type PutThumbnailSettingsOptions = { id: string; userId: string; input: SettingsInput }
+const EMPTY_FILE_SIZE_BYTES = 0n
+const FRAME_REQUEST_ID_BYTES = 32
+
+function isPending(status: string | null) {
+  return status === 'queued' || status === 'running'
+}
+
+function currentTimestamp(file: SettingsFile, source: string) {
+  const version = file.thumbnailOverrideVersion
+  const row = file.thumbnailOverride
+  if (version === null || version === '' || file.thumbnailOverrideSource !== source || row?.version !== version) return null
+  return row.timestampMs
+}
 
 function view(file: SettingsFile) {
   const source = sourceVersion(file)
   const row = file.thumbnailOverride
-  const active = !!file.thumbnailOverrideVersion && file.thumbnailOverrideSource === source
-    && row?.version === file.thumbnailOverrideVersion
-  const requested = !!row?.requestId && row.requestSource === source
+  const requestStatus = row !== null && row.requestId !== null && row.requestId !== '' && row.requestSource === source
+    ? row.requestStatus : null
   return {
-    x: file.thumbnailPositionX,
-    y: file.thumbnailPositionY,
-    timestampMs: active ? row!.timestampMs : null,
-    status: requested && row!.requestStatus === 'failed' ? 'failed' as const
-      : requested && (row!.requestStatus === 'queued' || row!.requestStatus === 'running') ? 'pending' as const
+    ['x']: file.thumbnailPositionX,
+    ['y']: file.thumbnailPositionY,
+    timestampMs: currentTimestamp(file, source),
+    status: requestStatus === 'failed' ? 'failed' as const
+      : isPending(requestStatus) ? 'pending' as const
         : 'ready' as const,
     thumbnailVersion: thumbnailVersion(file),
   }
@@ -38,31 +52,26 @@ const access = (id: string, userId: string) => ({
 })
 
 export async function getThumbnailSettings(id: string, userId: string) {
-  // Prisma may fetch relations in separate queries. Read them from one
-  // snapshot so a concurrent publication cannot mix old file metadata with
-  // a new override row.
-  return prisma.$transaction(async tx => {
+  // WHY: Prisma may fetch relations separately; one snapshot prevents mixing publication versions.
+  return await prisma.$transaction(async tx => {
     const file = await tx.file.findFirst({ where: access(id, userId), include: settingsInclude })
-    if (!file) throw new HttpError(404, 'NOT_FOUND', 'File not found.')
+    if (!file) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')
     return view(file)
   }, { isolationLevel: 'RepeatableRead' })
 }
 
-export async function putThumbnailSettings(id: string, userId: string, input: SettingsInput) {
-  return prisma.$transaction(async tx => {
-    // Every settings mutation and worker publication takes this lock first.
-    // A concurrent source replacement also updates this row and is serialized
-    // with the source check and publication.
+export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSettingsOptions) {
+  return await prisma.$transaction(async tx => {
+    // WHY: Settings, worker publication and source replacement serialize on the same file row.
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${id} AND user_id = ${userId} FOR UPDATE`
     const file = await tx.file.findFirst({ where: access(id, userId), include: settingsInclude })
-    if (!file) throw new HttpError(404, 'NOT_FOUND', 'File not found.')
+    if (!file) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')
 
     if (input.timestampMs === undefined) {
       await tx.file.update({ where: { id }, data: { thumbnailPositionX: input.x, thumbnailPositionY: input.y } })
-      // A crop change after a frame request is the latest desired position;
-      // do not let the eventual publication put the previous crop back.
+      // WHY: A pending frame must publish with the latest crop, not the original request crop.
       if (file.thumbnailOverride?.requestSource === sourceVersion(file)
-          && ['queued', 'running'].includes(file.thumbnailOverride.requestStatus ?? '')) {
+          && isPending(file.thumbnailOverride.requestStatus)) {
         await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
       }
     } else if (input.timestampMs === null) {
@@ -70,16 +79,12 @@ export async function putThumbnailSettings(id: string, userId: string, input: Se
         thumbnailPositionX: input.x, thumbnailPositionY: input.y,
         thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
       } })
-      // Deleting also invalidates any in-flight claim. No partial restore can
-      // expose a manual version without its matching bytes.
+      // WHY: Deleting the override also invalidates any in-flight worker claim.
       await tx.thumbnailOverride.deleteMany({ where: { fileId: id } })
     } else {
-      if (renditionKind(file) !== 'video') throw new HttpError(400, 'INVALID_MEDIA_TYPE', 'Frame selection requires a supported video.')
-      if (file.sizeBytes <= 0n || file.sizeBytes > BigInt(maxInputBytes('video'))) {
-        throw new HttpError(413, 'VIDEO_TOO_LARGE', 'Video is outside the frame extraction size limit.')
-      }
+      assertFrameSelectionSupported(file)
       const request = {
-        requestId: randomBytes(32).toString('hex'), requestSource: sourceVersion(file),
+        requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: sourceVersion(file),
         requestTimestampMs: input.timestampMs, requestX: input.x, requestY: input.y,
         requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
       }
@@ -88,7 +93,14 @@ export async function putThumbnailSettings(id: string, userId: string, input: Se
       })
     }
     const updated = await tx.file.findFirst({ where: access(id, userId), include: settingsInclude })
-    if (!updated) throw new HttpError(404, 'NOT_FOUND', 'File not found.')
+    if (!updated) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')
     return view(updated)
   })
+}
+
+function assertFrameSelectionSupported(file: SettingsFile) {
+  if (renditionKind(file) !== 'video') throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_MEDIA_TYPE', 'Frame selection requires a supported video.')
+  if (file.sizeBytes <= EMPTY_FILE_SIZE_BYTES || file.sizeBytes > BigInt(maxInputBytes('video'))) {
+    throw new HttpError(HTTP.CONTENT_TOO_LARGE, 'VIDEO_TOO_LARGE', 'Video is outside the frame extraction size limit.')
+  }
 }

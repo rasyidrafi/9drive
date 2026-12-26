@@ -3,18 +3,28 @@ import { z } from 'zod'
 
 dotenv.config()
 
+const DEFAULT_APP_PORT = 4000
+const MIN_SECRET_LENGTH = 32
+const DEFAULT_ACCESS_TTL_SECONDS = 900
+const DEFAULT_REFRESH_TTL_DAYS = 30
+const GIBIBYTE = 1_073_741_824
+const DEFAULT_UPLOAD_GIB = 5
+
 const envSchema = z.object({
-  AI_ENABLED: z.string().optional().transform(value => value === 'true'),
+  AI_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => value === 'true'),
   DATABASE_URL: z.string().min(1),
-  APP_PORT: z.coerce.number().default(4000),
+  APP_PORT: z.coerce.number().default(DEFAULT_APP_PORT),
   FRONTEND_URL: z.string().url(),
-  JWT_ACCESS_SECRET: z.string().min(32),
-  TOKEN_ENCRYPTION_KEY: z.string().min(32),
-  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().default(900),
-  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
-  MAX_UPLOAD_BYTES: z.coerce.number().default(5 * 1024 * 1024 * 1024),
+  JWT_ACCESS_SECRET: z.string().min(MIN_SECRET_LENGTH),
+  TOKEN_ENCRYPTION_KEY: z.string().min(MIN_SECRET_LENGTH),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().default(DEFAULT_ACCESS_TTL_SECONDS),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(DEFAULT_REFRESH_TTL_DAYS),
+  MAX_UPLOAD_BYTES: z.coerce.number().default(DEFAULT_UPLOAD_GIB * GIBIBYTE),
   RECAPTCHA_SECRET_KEY: z.string().optional(),
-  // When false, new accounts (email or Google) can only be created while the instance has no users.
+  // WHY: When false, new accounts (email or Google) can only be created while the instance has no users.
   ALLOW_REGISTRATION: z.stringbool().default(true),
 })
 

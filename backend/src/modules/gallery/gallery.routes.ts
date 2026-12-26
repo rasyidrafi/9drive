@@ -1,57 +1,58 @@
-import { galleryEvidence } from '../files/search.js'
-import { Router } from 'express'
 import { Prisma } from '@prisma/client'
+import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
-import { requireAuth, type AuthRequest } from '../../middleware/auth.middleware.js'
-import { HttpError } from '../../utils/http-error.js'
-import { thumbnailVersion, type ThumbnailSource } from '../media/version.js'
+import {
+  type AuthRequest,
+  authenticatedUser,
+  requireAuth,
+} from '../../middleware/auth.middleware.js'
+import { galleryEvidence } from '../files/search.js'
+import { type ThumbnailSource, thumbnailVersion } from '../media/version.js'
+import { decodeGalleryCursor, encodeGalleryCursor } from './cursor.js'
+
+export { decodeGalleryCursor, encodeGalleryCursor, type GalleryCursor } from './cursor.js'
 
 export const galleryRouter = Router()
 galleryRouter.use(requireAuth)
 
-// All parameters are optional. `tzOffset` follows JavaScript's
-// Date#getTimezoneOffset(): minutes behind UTC for local time
-// (UTC+2 => -120, UTC-5 => 300). It only matters when `q` is a full
-// YYYY-MM-DD local calendar date.
+const DEFAULT_LIMIT = 60
+const MAX_LIMIT = 100
+const MAX_CURSOR_LENGTH = 1024
+const MAX_SEARCH_LENGTH = 255
+const MAX_ALBUM_ID_LENGTH = 191
+const MAX_TZ_OFFSET_MINUTES = 840
+const SECONDS_PER_DAY = 86_400
+const MILLISECONDS_PER_SECOND = 1000
+const MILLISECONDS_PER_MINUTE = 60_000
+const MILLISECONDS_PER_DAY = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND
+const EXTRA_ROW = 1
+const DEFAULT_THUMBNAIL_POSITION = 0.5
+
+/* WHY: All parameters are optional. `tzOffset` follows JavaScript's Date#getTimezoneOffset():
+   minutes behind UTC for local time (UTC+2 => -120, UTC-5 => 300). It only matters when `q` is a
+   full YYYY-MM-DD local calendar date. */
 const galleryQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(60),
-  cursor: z.string().min(1).max(1024).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+  cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
   kind: z.enum(['all', 'photo', 'video']).default('all'),
   order: z.enum(['asc', 'desc']).default('desc'),
-  q: z.string().trim().max(255).optional(),
+  'q': z.string().trim().max(MAX_SEARCH_LENGTH).optional(),
   starred: z.enum(['1', 'true', '0', 'false']).optional(),
-  albumId: z.string().trim().min(1).max(191).optional(),
-  tzOffset: z.coerce.number().int().min(-840).max(840).default(0),
+  albumId: z.string().trim().min(1).max(MAX_ALBUM_ID_LENGTH).optional(),
+  tzOffset: z.coerce
+    .number()
+    .int()
+    .min(-MAX_TZ_OFFSET_MINUTES)
+    .max(MAX_TZ_OFFSET_MINUTES)
+    .default(0),
 })
 
-export type GalleryCursor = { galleryAt: Date; id: string }
+type GalleryQuery = z.infer<typeof galleryQuerySchema>
 
-/** Opaque keyset cursor over the stable (galleryAt, id) ordering. */
-export function encodeGalleryCursor(row: { galleryAt: Date | string; id: string }): string {
-  const galleryAt = row.galleryAt instanceof Date ? row.galleryAt : new Date(row.galleryAt)
-  return Buffer.from(JSON.stringify({ v: 1, g: galleryAt.toISOString(), i: row.id }), 'utf8').toString('base64url')
-}
-
-export function decodeGalleryCursor(cursor: string): GalleryCursor {
-  try {
-    const payload: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
-    if (typeof payload !== 'object' || payload === null) throw new Error('bad cursor')
-    const { g, i } = payload as { g?: unknown; i?: unknown }
-    if (typeof g !== 'string' || typeof i !== 'string' || !i) throw new Error('bad cursor')
-    const galleryAt = new Date(g)
-    if (Number.isNaN(galleryAt.getTime())) throw new Error('bad cursor')
-    return { galleryAt, id: i }
-  } catch {
-    throw new HttpError(400, 'INVALID_CURSOR', 'Invalid cursor.')
-  }
-}
-
-/**
- * UTC range [start, end) covering one local calendar day. Local wall time is
- * UTC minus `tzOffset` minutes, so local midnight is Date.UTC(...) plus the
- * offset. Returns null for anything that is not a real YYYY-MM-DD date.
- */
+/* DESIGN: UTC range [start, end) covering one local calendar day. Local wall time is UTC minus
+   `tzOffset` minutes, so local midnight is Date.UTC(...) plus the offset. Returns null for
+   anything that is not a real YYYY-MM-DD date. */
 export function localDayRangeUtc(
   date: string,
   tzOffset: number,
@@ -61,8 +62,8 @@ export function localDayRangeUtc(
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  const startMs = Date.UTC(year, month - 1, day) + tzOffset * 60_000
-  const wall = new Date(startMs - tzOffset * 60_000)
+  const startMs = Date.UTC(year, month - 1, day) + tzOffset * MILLISECONDS_PER_MINUTE
+  const wall = new Date(startMs - tzOffset * MILLISECONDS_PER_MINUTE)
   if (
     wall.getUTCFullYear() !== year ||
     wall.getUTCMonth() !== month - 1 ||
@@ -70,19 +71,19 @@ export function localDayRangeUtc(
   ) {
     return null
   }
-  return { start: new Date(startMs), end: new Date(startMs + 86_400_000) }
+  return { start: new Date(startMs), end: new Date(startMs + MILLISECONDS_PER_DAY) }
 }
 
-// Prisma returns Date instances; accepting strings keeps serialization safe
-// for rows that already carry ISO strings.
+/* WHY: Prisma returns Date instances; accepting strings keeps serialization safe for rows that
+   already carry ISO strings. */
 function toIsoString(value: Date | string | null | undefined): string | null {
   if (value === null || value === undefined) return null
   return value instanceof Date ? value.toISOString() : String(value)
 }
 
-/** Escape LIKE wildcards so a search term matches literally (! is the escape char). */
+// WHY: Escape LIKE wildcards so a search term matches literally (! is the escape char).
 function escapeLikeTerm(term: string): string {
-  return term.replace(/[!%_]/g, (ch) => `!${ch}`)
+  return term.replace(/[!%_]/g, (character) => `!${character}`)
 }
 
 type GalleryRow = ThumbnailSource & {
@@ -93,79 +94,103 @@ type GalleryRow = ThumbnailSource & {
   capturedAt: Date | null
   galleryAt: Date
   starred: boolean
-  thumbnailPositionX: number
-  thumbnailPositionY: number
+  /* WHY: Position columns are NOT NULL in the schema, but rows projected without them arrive
+     undefined; the DTO defaults those to center. */
+  thumbnailPositionX: number | undefined
+  thumbnailPositionY: number | undefined
 }
 
-// Fetch one extra row instead of counting the whole library. Keep owner and
-// active status first in the existing (user_id, status, gallery_at, id) index.
-export function buildGalleryQuery(
-  userId: string,
-  query: z.infer<typeof galleryQuerySchema>,
-): Prisma.Sql {
-  const dir = query.order
-  const descending = dir === 'desc'
-  // The only interpolated identifiers are these fixed literals, chosen from
-  // the validated enum -- never from user input.
-  const orderDir = Prisma.raw(descending ? 'DESC' : 'ASC')
-  const cursorOp = descending ? Prisma.raw('<') : Prisma.raw('>')
-  const conditions: Prisma.Sql[] = [
-    Prisma.sql`files.user_id = ${userId}`,
-    Prisma.sql`files.status = 'active'`,
-  ]
+function isStarredFilterActive(starred: GalleryQuery['starred']): boolean {
+  return starred === '1' || starred === 'true'
+}
 
-  if (query.kind === 'photo') {
-    conditions.push(Prisma.sql`files.mime_type LIKE 'image/%'`)
-  } else if (query.kind === 'video') {
-    conditions.push(Prisma.sql`files.mime_type LIKE 'video/%'`)
-  } else {
-    conditions.push(Prisma.sql`(files.mime_type LIKE 'image/%' OR files.mime_type LIKE 'video/%')`)
-  }
+function kindCondition(kind: GalleryQuery['kind']): Prisma.Sql {
+  if (kind === 'photo') return Prisma.sql`files.mime_type LIKE 'image/%'`
+  if (kind === 'video') return Prisma.sql`files.mime_type LIKE 'video/%'`
+  return Prisma.sql`(files.mime_type LIKE 'image/%' OR files.mime_type LIKE 'video/%')`
+}
 
-  if (query.starred === '1' || query.starred === 'true') {
-    conditions.push(Prisma.sql`files.starred = TRUE`)
-  }
+function albumCondition(albumId: string, userId: string): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM album_files
+    INNER JOIN albums ON albums.id = album_files.album_id
+    WHERE album_files.file_id = files.id
+      AND album_files.album_id = ${albumId}
+      AND albums.user_id = ${userId}
+  )`
+}
 
-  if (query.albumId) {
-    conditions.push(Prisma.sql`EXISTS (
-      SELECT 1 FROM album_files
-      INNER JOIN albums ON albums.id = album_files.album_id
-      WHERE album_files.file_id = files.id
-        AND album_files.album_id = ${query.albumId}
-        AND albums.user_id = ${userId}
-    )`)
-  }
+// WHY: A full ISO date also matches the half-open local day range.
+function searchCondition(input: { userId: string; tzOffset: number; searchTerm: string }): Prisma.Sql {
+  const { searchTerm } = input
+  const evidence = galleryEvidence(input.userId, searchTerm)
+  const range = localDayRangeUtc(searchTerm, input.tzOffset)
+  const name = Prisma.sql`files.name LIKE ${`%${escapeLikeTerm(searchTerm)}%`} ESCAPE '!'`
+  const nameOrDate =
+    range === null
+      ? name
+      : Prisma.sql`(${name} OR (files.gallery_at >= ${range.start} AND files.gallery_at < ${range.end}))`
+  return evidence === undefined ? nameOrDate : Prisma.sql`(${nameOrDate} OR ${evidence})`
+}
 
-  if (query.q) {
-    const evidence = galleryEvidence(userId, query.q)
-    const range = localDayRangeUtc(query.q, query.tzOffset)
-    const name = Prisma.sql`files.name LIKE ${`%${escapeLikeTerm(query.q)}%`} ESCAPE '!'`
-    // A full ISO date also matches the half-open local day range.
-    const nameOrDate = range
-      ? Prisma.sql`(${name} OR (files.gallery_at >= ${range.start} AND files.gallery_at < ${range.end}))`
-      : name
-    conditions.push(evidence ? Prisma.sql`(${nameOrDate} OR ${evidence})` : nameOrDate)
-  }
+function cursorCondition(input: { cursor: string; cursorOp: Prisma.Sql }): Prisma.Sql {
+  const cursor = decodeGalleryCursor(input.cursor)
+  /* WHY: MySQL 8.4 scanned the preceding pages for a row-value comparison. Spell out the two
+     ranges so even a burst with identical timestamps can seek on the final ID column rather than
+     use an OFFSET. */
+  return Prisma.sql`(files.gallery_at ${input.cursorOp} ${cursor.galleryAt}
+    OR (files.gallery_at = ${cursor.galleryAt} AND files.id ${input.cursorOp} ${cursor.id}))`
+}
 
-  if (query.cursor) {
-    const cursor = decodeGalleryCursor(query.cursor)
-    // MySQL 8.4 scanned the preceding pages for a row-value comparison.
-    // Spell out the two ranges so even a burst with identical timestamps
-    // can seek on the final ID column rather than use an OFFSET.
-    conditions.push(Prisma.sql`(files.gallery_at ${cursorOp} ${cursor.galleryAt}
-      OR (files.gallery_at = ${cursor.galleryAt} AND files.id ${cursorOp} ${cursor.id}))`)
-  }
-
-  // MySQL 8.4 can choose an ordered full scan for the prepared LIMIT even
-  // when EXPLAIN with literals predicts a range seek. Only constrain the
-  // main timeline; sparse favorites and albums have other useful indexes.
-  const indexHint = query.albumId || query.starred === '1' || query.starred === 'true'
+/* WHY: MySQL 8.4 can choose an ordered full scan for the prepared LIMIT even when EXPLAIN with
+   literals predicts a range seek. Only constrain the main timeline; sparse favorites and albums
+   have other useful indexes. */
+function indexHint(query: GalleryQuery): Prisma.Sql {
+  return query.albumId !== undefined || isStarredFilterActive(query.starred)
     ? Prisma.empty
     : Prisma.sql`FORCE INDEX (files_user_id_status_gallery_at_id_idx)`
-  const where = conditions.reduce(
+}
+
+function collectConditions(input: { userId: string; query: GalleryQuery }): Prisma.Sql[] {
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`files.user_id = ${input.userId}`,
+    Prisma.sql`files.status = 'active'`,
+    kindCondition(input.query.kind),
+  ]
+  if (isStarredFilterActive(input.query.starred)) {
+    conditions.push(Prisma.sql`files.starred = TRUE`)
+  }
+  if (input.query.albumId !== undefined) {
+    conditions.push(albumCondition(input.query.albumId, input.userId))
+  }
+  const searchTerm = input.query.q
+  if (searchTerm !== undefined) {
+    conditions.push(searchCondition({ userId: input.userId, tzOffset: input.query.tzOffset, searchTerm }))
+  }
+  return conditions
+}
+
+function combineConditions(conditions: Prisma.Sql[]): Prisma.Sql {
+  return conditions.reduce(
     (accumulator, condition) => Prisma.sql`${accumulator} AND ${condition}`,
     Prisma.sql`WHERE 1 = 1`,
   )
+}
+
+/* WHY: Fetch one extra row instead of counting the whole library. Keep owner and active status
+   first in the existing (user_id, status, gallery_at, id) index. */
+export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.Sql {
+  const descending = query.order === 'desc'
+  /* WHY: The only interpolated identifiers are these fixed literals, chosen from the validated
+     enum -- never from user input. */
+  const orderDir = Prisma.raw(descending ? 'DESC' : 'ASC')
+  const cursorOp = descending ? Prisma.raw('<') : Prisma.raw('>')
+  const conditions = collectConditions({ userId, query })
+  if (query.cursor !== undefined) {
+    conditions.push(cursorCondition({ cursor: query.cursor, cursorOp }))
+  }
+  const where = combineConditions(conditions)
+  const hint = indexHint(query)
 
   return Prisma.sql`
     SELECT files.id AS id, files.name AS name, files.mime_type AS mimeType,
@@ -176,39 +201,39 @@ export function buildGalleryQuery(
            files.checksum AS checksum, files.size_bytes AS sizeBytes,
            files.thumbnailPositionX, files.thumbnailPositionY,
            files.thumbnailOverrideVersion, files.thumbnailOverrideSource
-    FROM files ${indexHint}
+    FROM files ${hint}
     ${where}
     ORDER BY files.gallery_at ${orderDir}, files.id ${orderDir}
-    LIMIT ${query.limit + 1}
+    LIMIT ${query.limit + EXTRA_ROW}
   `
 }
 
-galleryRouter.get('/', async (req: AuthRequest, res, next) => {
-  try {
-    const query = galleryQuerySchema.parse(req.query)
-    const userId = req.user!.id
-
-    if (query.q) res.set('Cache-Control', 'private, no-store')
-    const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
-
-    const hasMore = rows.length > query.limit
-    const page = hasMore ? rows.slice(0, query.limit) : rows
-    return res.json({
-      files: page.map((file) => ({
-        id: file.id,
-        name: file.name,
-        mimeType: file.mimeType,
-        createdAt: toIsoString(file.createdAt),
-        capturedAt: toIsoString(file.capturedAt),
-        galleryAt: toIsoString(file.galleryAt),
-        starred: file.starred,
-        thumbnailPositionX: file.thumbnailPositionX ?? 0.5,
-        thumbnailPositionY: file.thumbnailPositionY ?? 0.5,
-        thumbnailVersion: thumbnailVersion(file),
-      })),
-      nextCursor: hasMore ? encodeGalleryCursor(page[page.length - 1]) : null,
-    })
-  } catch (error) {
-    return next(error)
+function toGalleryFile(file: GalleryRow) {
+  return {
+    id: file.id,
+    name: file.name,
+    mimeType: file.mimeType,
+    createdAt: toIsoString(file.createdAt),
+    capturedAt: toIsoString(file.capturedAt),
+    galleryAt: toIsoString(file.galleryAt),
+    starred: file.starred,
+    thumbnailPositionX: file.thumbnailPositionX ?? DEFAULT_THUMBNAIL_POSITION,
+    thumbnailPositionY: file.thumbnailPositionY ?? DEFAULT_THUMBNAIL_POSITION,
+    thumbnailVersion: thumbnailVersion(file),
   }
+}
+
+galleryRouter.get('/', async (req: AuthRequest, res) => {
+  const query = galleryQuerySchema.parse(req.query)
+  const userId = authenticatedUser(req).id
+
+  if (query.q !== undefined) res.set('Cache-Control', 'private, no-store')
+  const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
+
+  const hasMore = rows.length > query.limit
+  const page = hasMore ? rows.slice(0, query.limit) : rows
+  return res.json({
+    files: page.map(toGalleryFile),
+    nextCursor: hasMore ? encodeGalleryCursor(page[page.length - 1]) : null,
+  })
 })

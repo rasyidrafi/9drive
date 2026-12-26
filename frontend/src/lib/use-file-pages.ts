@@ -3,14 +3,46 @@ import { createLatestDriveRequest } from '@/lib/drive-listing'
 import { appendFilePage, type FilePage } from '@/lib/file-pages'
 import { useDriveListing } from '@/lib/use-drive-listing'
 
-export function useFilePages<T extends { id?: string }>(path: string | null, counts: boolean,
-  load: (url: string, signal: AbortSignal) => Promise<FilePage<T>>) {
-  const first = useDriveListing(path && counts ? `${path}&folderCounts=1` : path, load, 'Failed to load files')
+type FilePagesOptions<T> = {
+  path: string | null
+  counts: boolean
+  load: (url: string, signal: AbortSignal) => Promise<FilePage<T>>
+}
+
+function usePageSentinel(enabled: boolean, loadMore: () => void) {
+  const sentinel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = sentinel.current
+    if (!node || !enabled || !('IntersectionObserver' in window)) return
+    let active = true
+    const observer = new IntersectionObserver(([entry]) => {
+      if (active && entry.isIntersecting) loadMore()
+    }, { rootMargin: '800px' })
+    observer.observe(node)
+    return () => { active = false; observer.disconnect() }
+  }, [enabled, loadMore])
+  return sentinel
+}
+
+function firstPagePath(path: string | null, counts: boolean) {
+  return path !== null && path !== '' && counts ? `${path}&folderCounts=1` : path
+}
+
+function canObserveNextPage({ cursor, pending, error }: { cursor: string; pending?: boolean; error?: string }) {
+  return cursor !== '' && !pending && (error ?? '') === ''
+}
+
+export function useFilePages<T extends { id?: string }>({ path, counts, load }: FilePagesOptions<T>) {
+  const first = useDriveListing({
+    path: firstPagePath(path, counts),
+    load,
+    fallbackError: 'Failed to load files',
+  })
   const [request] = useState(createLatestDriveRequest)
   const [tail, setTail] = useState<{ first: FilePage<T>; page: FilePage<T>; pending?: boolean; error?: string }>()
   const current = tail?.first === first.data ? tail : undefined
-  const page = current?.page ?? first.data
-  const sentinel = useRef<HTMLDivElement>(null)
+  const { page = first.data, pending, error: moreError } = current ?? {}
+  const cursor = page?.nextCursor ?? ''
 
   useLayoutEffect(() => {
     setTail(undefined)
@@ -19,32 +51,23 @@ export function useFilePages<T extends { id?: string }>(path: string | null, cou
 
   const loadMore = useCallback(() => {
     const start = first.data
-    if (!start || !path || !page?.nextCursor || current?.pending) return
-    const url = `${path}&cursor=${encodeURIComponent(page.nextCursor)}`
+    if (!start || path === null || path === '' || !page || cursor === '' || pending) return
+    const url = `${path}&cursor=${encodeURIComponent(cursor)}`
     setTail({ first: start, page, pending: true })
-    void request.run(async signal => appendFilePage(page, await load(url, signal)),
-      merged => setTail({ first: start, page: merged }),
-      error => {
-        // The anchor may have been moved, unstarred or trashed in another tab.
+    void request.run({
+      load: async signal => appendFilePage(page, await load(url, signal)),
+      onSuccess: merged => setTail({ first: start, page: merged }),
+      onError: error => {
         if (error instanceof Error && 'code' in error && error.code === 'INVALID_CURSOR') {
           setTail({ first: start, page, error: 'The listing changed. Refresh files to continue.' })
           void first.reload()
           return
         }
         setTail({ first: start, page, error: error instanceof Error ? error.message : 'Failed to load more files' })
-      })
-  }, [first.data, first.reload, path, page, current?.pending, request, load])
+      },
+    })
+  }, [first.data, first.reload, path, page, cursor, pending, request, load])
+  const sentinel = usePageSentinel(canObserveNextPage({ cursor, pending, error: moreError }), loadMore)
 
-  useEffect(() => {
-    const node = sentinel.current
-    if (!node || !page?.nextCursor || current?.pending || current?.error || !('IntersectionObserver' in window)) return
-    let active = true
-    const observer = new IntersectionObserver(([entry]) => {
-      if (active && entry.isIntersecting) loadMore()
-    }, { rootMargin: '800px' })
-    observer.observe(node)
-    return () => { active = false; observer.disconnect() }
-  }, [page, current, loadMore])
-
-  return { ...first, page, sentinel, loadMore, loadingMore: current?.pending, moreError: current?.error }
+  return { ...first, page, sentinel, loadMore, loadingMore: pending, moreError }
 }

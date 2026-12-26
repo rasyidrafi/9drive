@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { request, type Server } from 'node:http'
+import { Module } from 'node:module'
 import { after, before, beforeEach, test } from 'node:test'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
@@ -11,9 +12,14 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-const { prisma } = require('../../src/config/prisma.js') as typeof import('../../src/config/prisma.js')
+const prisma = { registeredWorker: {} }
+const prismaPath = require.resolve('../../src/config/prisma.js')
+const prismaModule = new Module(prismaPath)
+prismaModule.exports = { prisma }
+prismaModule.loaded = true
+require.cache[prismaPath] = prismaModule
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
-const { issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
+const { authenticatedWorker, issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
 
 type Owner = { status: string; role: string }
 type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
@@ -61,7 +67,11 @@ before(async () => {
   app.use(express.json())
   app.use('/worker/v1', workerAuthRouter)
   app.post('/worker/v1/jobs/probe', requireWorker, (req, res) => {
-    res.json({ workerId: req.aiWorker.id, userId: req.aiWorker.userId })
+    const current = authenticatedWorker(req)
+    res.json({ workerId: current.id, userId: current.userId })
+  })
+  app.post('/worker/v1/jobs/no-middleware', (req, res) => {
+    res.json({ workerId: authenticatedWorker(req).id })
   })
   app.use(errorMiddleware)
   await new Promise<void>((resolve, reject) => {
@@ -85,6 +95,9 @@ beforeEach(() => {
   worker = {
     id: 'worker', userId: 'owner', name: 'Classification worker', status: 'pending',
     grants: [grant], maxConcurrency: 1,
+    compressionGrants: null, compressionTasks: null, compressionHeartbeatAt: null, compressionCooldownUntil: null,
+    mediaCapacity: 1, mediaCooldownUntil: null, mediaFailures: 0, mediaFormats: null, mediaHeartbeatAt: null, mediaOnlineSince: null,
+    managedKey: null, cloudConfig: null, cloudLastRun: null, cloudError: null,
     enrollmentHash: tokenHash(enrollmentToken), enrollmentExpiresAt: new Date(now.getTime() + 60_000),
     credentialHash: null, sessionHash: null, sessionExpiresAt: null, lastSeenAt: null,
     createdAt: now, updatedAt: now,
@@ -144,6 +157,28 @@ test('worker tokens are random canonical 32-byte values and stored as SHA-256 he
   assert.equal(bytes.length, 32)
   assert.equal(raw, bytes.toString('base64url'))
   assert.equal(tokenHash(raw), createHash('sha256').update(raw).digest('hex'))
+})
+
+test('worker lookups fail closed if a route omits the session middleware', async () => {
+  const response = await call('/jobs/no-middleware', bearer(issueToken()))
+  assert.equal(response.status, 401)
+  assert.equal(response.body.code, 'WORKER_AUTH_INVALID')
+  assert.equal(readCount, 0)
+})
+
+test('case-insensitive database matches do not authenticate a nonmatching stored hash', async () => {
+  worker.enrollmentHash = tokenHash(enrollmentToken).toUpperCase()
+  assert.equal((await register()).status, 401)
+  worker.enrollmentHash = tokenHash(enrollmentToken)
+
+  const credential = await enroll()
+  worker.credentialHash = tokenHash(credential).toUpperCase()
+  assert.equal((await call('/session', bearer(credential))).status, 401)
+  worker.credentialHash = tokenHash(credential)
+
+  const session = (await call('/session', bearer(credential))).body.accessToken
+  worker.sessionHash = tokenHash(session).toUpperCase()
+  assert.equal((await call('/jobs/probe', bearer(session))).status, 401)
 })
 
 test('compression credentials never enroll, exchange, or authorize an AI session', async () => {

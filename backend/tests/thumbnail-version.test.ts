@@ -13,6 +13,9 @@ const file = {
 }
 
 test('thumbnail identity matches the durable source and profile without exposing either', () => {
+  assert.equal(sourceVersion(file), createHash('sha256').update(
+    '["owner","photo","google_drive","account","private-provider-key","first-checksum","12","image/jpeg"]',
+  ).digest('hex'))
   const version = thumbnailVersion(file)
   const digest = (profile: number) => createHash('sha256').update(JSON.stringify(['thumbnail', sourceVersion(file), profile])).digest('hex')
   assert.match(version, /^[0-9a-f]{64}$/)
@@ -26,8 +29,9 @@ test('thumbnail identity matches the durable source and profile without exposing
 
 test('metadata changes preserve the version but owner, source and same-size replacement change it', () => {
   const baseline = thumbnailVersion(file)
-  assert.equal(thumbnailVersion({ ...file, name: 'after.jpg', folderId: 'another', starred: true,
-    capturedAt: new Date(), createdAt: new Date(), updatedAt: new Date() }), baseline)
+  const changedMetadata = { ...file, name: 'after.jpg', folderId: 'another', starred: true,
+    capturedAt: new Date(), createdAt: new Date(), updatedAt: new Date() }
+  assert.equal(thumbnailVersion(changedMetadata), baseline)
   assert.equal(thumbnailVersion({ ...file, mimeType: 'IMAGE/JPEG' }), baseline)
   for (const change of [
     { userId: 'other-owner' }, { id: 'other-file' }, { provider: 's3' },
@@ -44,9 +48,11 @@ test('manual identity is source-bound, changes only on replacement or restoratio
   assert.equal(activeThumbnailOverride(manual), 'a'.repeat(64))
   assert.notEqual(version, automatic)
   assert.equal(sourceVersion(manual), sourceVersion(file))
-  assert.equal(thumbnailVersion({ ...manual, thumbnailPositionX: 0.9, thumbnailPositionY: 0.1 }), version)
+  const repositioned = { ...manual, thumbnailPositionX: 0.9, thumbnailPositionY: 0.1 }
+  assert.equal(thumbnailVersion(repositioned), version)
   assert.notEqual(thumbnailVersion({ ...manual, thumbnailOverrideVersion: 'b'.repeat(64) }), version)
   assert.equal(thumbnailVersion({ ...manual, thumbnailOverrideVersion: null }), automatic)
+  assert.equal(thumbnailVersion({ ...manual, thumbnailOverrideVersion: '' }), automatic)
   assert.equal(thumbnailVersion({ ...manual, thumbnailOverrideSource: 'wrong' }), automatic)
   const replaced = { ...manual, checksum: 'replacement' }
   assert.equal(activeThumbnailOverride(replaced), undefined)

@@ -32,7 +32,7 @@ test('gallery groups by local day added, preserving feed order and ignoring non-
 
 test('gallery filters dates, names and media types without changing the source order', () => {
   const items = indexGallery(files)
-  const ids = (kind, term, oldest = false) => filterGallery(items, kind, term, oldest).map(item => item.file.id)
+  const ids = (kind, query, oldest = false) => filterGallery(items, { kind, query, oldest }).map(item => item.file.id)
   assert.deepEqual(ids('Photos', ' FOREST '), ['1'])
   assert.deepEqual(ids('Videos', 'forest'), ['2'])
   assert.deepEqual(ids('Videos', '2025-06-02'), [])
@@ -117,42 +117,43 @@ test('filterGallery is stable for equal times in both directions', () => {
     { id: 'b', name: 'b.jpg', mimeType: 'image/jpeg', createdAt: '2026-03-10T12:00:00Z' },
     { id: 'a', name: 'a.jpg', mimeType: 'image/jpeg', createdAt: '2026-03-10T12:00:00Z' },
   ])
-  assert.deepEqual(filterGallery(tied, 'All', '', false).map((i) => i.file.id), ['c', 'b', 'a'])
-  assert.deepEqual(filterGallery(tied, 'All', '', true).map((i) => i.file.id), ['c', 'b', 'a'])
+  assert.deepEqual(filterGallery(tied, { kind: 'All', query: '', oldest: false }).map((i) => i.file.id), ['c', 'b', 'a'])
+  assert.deepEqual(filterGallery(tied, { kind: 'All', query: '', oldest: true }).map((i) => i.file.id), ['c', 'b', 'a'])
 })
 
 test('selection toggles are capped at 100 and never mutate the input set', () => {
   assert.equal(GALLERY_SELECTION_LIMIT, 100)
   const full = new Set(Array.from({ length: 100 }, (_, i) => `id-${i}`))
-  assert.equal(toggleGallerySelection(full, 'extra').size, 100)
-  assert.equal(toggleGallerySelection(full, 'extra').has('extra'), false)
+  assert.equal(toggleGallerySelection(full, { id: 'extra' }).size, 100)
+  assert.equal(toggleGallerySelection(full, { id: 'extra' }).has('extra'), false)
   // Deselecting still works at the cap.
-  const removed = toggleGallerySelection(full, 'id-0')
+  const removed = toggleGallerySelection(full, { id: 'id-0' })
   assert.equal(removed.size, 99)
   assert.equal(removed.has('id-0'), false)
   assert.equal(full.size, 100)
 
-  const one = toggleGallerySelection(new Set(), 'a')
-  assert.deepEqual([...toggleGallerySelection(one, 'b')], ['a', 'b'])
-  assert.deepEqual([...toggleGallerySelection(one, 'a')], [])
+  const one = toggleGallerySelection(new Set(), { id: 'a' })
+  assert.deepEqual([...toggleGallerySelection(one, { id: 'b' })], ['a', 'b'])
+  assert.deepEqual([...toggleGallerySelection(one, { id: 'a' })], [])
+  assert.deepEqual([...toggleGallerySelection(one, { id: 'b', limit: 1 })], ['a'])
 })
 
 test('range selection follows feed order in both directions and stops at the limit', () => {
   const feed = ['1', '2', '3', '4', '5'].map((id) => ({ id }))
-  assert.deepEqual([...selectGalleryRange(feed, new Set(), '2', '4')], ['2', '3', '4'])
-  assert.deepEqual([...selectGalleryRange(feed, new Set(), '4', '2')], ['2', '3', '4'])
-  assert.deepEqual([...selectGalleryRange(feed, new Set(['5']), '1', '3')], ['5', '1', '2', '3'])
+  assert.deepEqual([...selectGalleryRange(feed, { selected: new Set(), anchorId: '2', targetId: '4' })], ['2', '3', '4'])
+  assert.deepEqual([...selectGalleryRange(feed, { selected: new Set(), anchorId: '4', targetId: '2' })], ['2', '3', '4'])
+  assert.deepEqual([...selectGalleryRange(feed, { selected: new Set(['5']), anchorId: '1', targetId: '3' })], ['5', '1', '2', '3'])
   // Unknown endpoints change nothing.
-  assert.deepEqual([...selectGalleryRange(feed, new Set(['1']), '1', 'missing')], ['1'])
-  assert.deepEqual([...selectGalleryRange(feed, new Set(), 'missing', '2')], [])
+  assert.deepEqual([...selectGalleryRange(feed, { selected: new Set(['1']), anchorId: '1', targetId: 'missing' })], ['1'])
+  assert.deepEqual([...selectGalleryRange(feed, { selected: new Set(), anchorId: 'missing', targetId: '2' })], [])
 
   const many = Array.from({ length: 150 }, (_, i) => ({ id: `f${i}` }))
-  const ranged = selectGalleryRange(many, new Set(), 'f0', 'f149')
+  const ranged = selectGalleryRange(many, { selected: new Set(), anchorId: 'f0', targetId: 'f149' })
   assert.equal(ranged.size, 100)
   assert.equal(ranged.has('f99'), true)
   assert.equal(ranged.has('f100'), false)
   // A partial selection leaves room for only the rest.
-  const partial = selectGalleryRange(many, new Set(['f0', 'f1']), 'f0', 'f149')
+  const partial = selectGalleryRange(many, { selected: new Set(['f0', 'f1']), anchorId: 'f0', targetId: 'f149' })
   assert.equal(partial.size, 100)
 })
 

@@ -13,7 +13,7 @@ beforeEach(() => {
       removeItem: key => storage.delete(key),
     },
   })
-  setAuthSession('initial', 'refresh', { id: 'test-user' })
+  setAuthSession({ accessToken: 'initial', sessionId: 'refresh', user: { id: 'test-user' } })
 })
 
 function setup() {
@@ -78,7 +78,7 @@ test('Google refreshes a chunk and automatically reconciles a lost response befo
     if (chunks.length === 3) throw new TypeError('Connection lost')
     return complete()
   })
-  await upload.uploadFiles([file], 'folder', 'drive')
+  await upload.uploadFiles({ files: [file], folderId: 'folder', targetAccountId: 'drive' })
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
   assert.ok(upload.snapshots.some(snapshot => snapshot.files[0].status === 'retrying'))
@@ -93,6 +93,37 @@ test('Google refreshes a chunk and automatically reconciles a lost response befo
     `bytes ${CHUNK}-${file.size - 1}/${file.size}`, `bytes ${CHUNK}-${file.size - 1}/${file.size}`,
   ])
   assert.equal(await chunks.at(-1).body.text(), 'tail')
+})
+
+test('Google continues from both a partial PUT acknowledgement and a later status offset', async t => {
+  const upload = setup()
+  const partial = 1024 * 1024
+  const file = new File([new Uint8Array(partial), new Uint8Array(partial).fill(2), new Uint8Array(partial).fill(3)], 'video.mp4')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init('partial-ack', 'google_drive')
+    if (path.includes('/status/')) {
+      calls.push('status')
+      return uploading(String(2 * partial))
+    }
+    calls.push(options.headers.get('Content-Range'))
+    if (calls.length === 1) return uploading(String(partial))
+    if (calls.length === 2) throw new TypeError('Lost partial acknowledgement')
+    assert.equal(options.body.size, partial)
+    assert.equal(new Uint8Array(await options.body.arrayBuffer())[0], 3)
+    return complete()
+  })
+
+  await upload.uploadFiles({ files: [file], folderId: null })
+  assert.deepEqual(calls, [
+    `bytes 0-${file.size - 1}/${file.size}`,
+    `bytes ${partial}-${file.size - 1}/${file.size}`,
+    'status',
+    `bytes ${2 * partial}-${file.size - 1}/${file.size}`,
+  ])
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
 })
 
 test('a temporary refresh outage is retried without discarding the upload session', async t => {
@@ -113,10 +144,10 @@ test('a temporary refresh outage is retried without discarding the upload sessio
     return path.includes('/status/') ? uploading(0) : complete()
   })
 
-  await upload.uploadFiles([file], null)
+  await upload.uploadFiles({ files: [file], folderId: null })
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
-  assert.equal(storage.get('9drive.refreshToken'), 'refresh')
+  assert.equal(storage.get('9drive.sessionId'), 'refresh')
   assert.deepEqual(calls, [
     '/uploads/resumable/init', '/uploads/resumable/chunk/single', '/auth/refresh',
     '/uploads/resumable/status/single', '/auth/refresh', '/uploads/resumable/status/single',
@@ -139,7 +170,7 @@ test('an ambiguous S3 PUT reconciled as completed is not sent twice', async t =>
     assert.strictEqual(options.body, file)
     throw new TypeError('Lost acknowledgement')
   })
-  await upload.uploadFiles([file], null)
+  await upload.uploadFiles({ files: [file], folderId: null })
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
   assert.deepEqual(calls, ['/uploads/resumable/init', '/uploads/resumable/chunk/single', '/uploads/resumable/status/single'])
@@ -162,7 +193,7 @@ test('same-name files keep independent stable retry identities', async t => {
     chunks.set(id, (chunks.get(id) ?? 0) + 1)
     return id === 'b' && chunks.get(id) === 1 ? rejected() : complete()
   })
-  await upload.uploadFiles(files, 'folder', 'target')
+  await upload.uploadFiles({ files, folderId: 'folder', targetAccountId: 'target' })
   assert.deepEqual(upload.progress.files.map(file => file.status), ['error', 'error', 'done'])
   assert.equal(upload.progress.status, 'partial')
   assert.equal(upload.commits, 1)
@@ -189,13 +220,13 @@ test('uploads append with stable indexes, bounded concurrency, queued cancel and
     return gate.promise
   })
   const files = ['a', 'b', 'c', 'd'].map(name => new File([name], name))
-  const first = upload.uploadFiles(files, null)
+  const first = upload.uploadFiles({ files, folderId: null })
   await until(() => starts.length === 3)
   assert.equal(upload.hasPendingUploads(), true)
   assert.deepEqual(upload.progress.files.map(file => file.queued), [false, false, false, true])
   upload.dismissUploadProgress()
   assert.equal(upload.progress.open, false)
-  const appended = upload.uploadFiles([new File(['e'], 'e')], 'other-folder')
+  const appended = upload.uploadFiles({ files: [new File(['e'], 'e')], folderId: 'other-folder' })
   assert.equal(upload.progress.open, true)
   assert.deepEqual(upload.progress.files.map(file => file.name), ['a', 'b', 'c', 'd', 'e'])
   await upload.cancelUpload(3)
@@ -222,7 +253,7 @@ test('cancel during init drains its response and deletes the newly created sessi
     calls.push([options.method, path])
     return path.endsWith('/init') ? gate.promise : canceled()
   })
-  const work = upload.uploadFiles([new File(['x'], 'x')], null)
+  const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   assert.equal(upload.progress.files[0].canCancel, true)
   await upload.cancelUpload(0)
   assert.equal(upload.progress.files[0].status, 'canceling')
@@ -236,7 +267,7 @@ test('cancel interrupts transient backoff without starting another init', async 
   const upload = setup()
   let inits = 0
   t.mock.method(globalThis, 'fetch', () => { inits++; return rejected(503) })
-  const work = upload.uploadFiles([new File(['x'], 'x')], null)
+  const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   await until(() => upload.progress.files[0].status === 'retrying')
   await upload.cancelUpload(0)
   await work
@@ -251,7 +282,7 @@ test('transient retries are bounded and never run earlier than a long Retry-Afte
     inits++
     return Response.json({ message: 'Wait' }, { status: 429, headers: { 'Retry-After': '60' } })
   })
-  await upload.uploadFiles([new File(['x'], 'x')], null)
+  await upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   assert.equal(inits, 1)
   assert.equal(upload.progress.status, 'error')
 })
@@ -271,7 +302,7 @@ test('cancel while hashing a saved upload stops preparation without initializing
     return blob
   }
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('must not request') })
-  const work = upload.uploadFiles([file], null)
+  const work = upload.uploadFiles({ files: [file], folderId: null })
   await started.promise
   await upload.cancelUpload(0)
   await work
@@ -294,7 +325,7 @@ test('active cancellation aborts the request and retries a busy DELETE', async t
     started.resolve()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
-  const work = upload.uploadFiles([new File(['abc'], 'abc')], null)
+  const work = upload.uploadFiles({ files: [new File(['abc'], 'abc')], folderId: null })
   await started.promise
   await Promise.all([upload.cancelUpload(0), upload.cancelUpload(0)])
   assert.equal(upload.progress.files[0].status, 'canceling')
@@ -319,7 +350,7 @@ test('a final completion wins both an in-flight cancel and a completed DELETE re
       if (!viaDelete) return gate.promise // Simulate an already-received response.
       return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
     })
-    const work = upload.uploadFiles([new File(['x'], 'x')], null)
+    const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
     await started.promise
     await upload.cancelUpload(0)
     gate.resolve(complete())
@@ -343,7 +374,7 @@ test('failed cancellation is retried as DELETE, never as a resumed upload', asyn
     started.resolve()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
-  const work = upload.uploadFiles([new File(['x'], 'x')], null)
+  const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   await started.promise
   await upload.cancelUpload(0)
   await work
@@ -376,7 +407,7 @@ test('durably pending cancellation releases the checkpoint and can be checked la
     started.resolve()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
-  const work = upload.uploadFiles([largeFile()], null)
+  const work = upload.uploadFiles({ files: [largeFile()], folderId: null })
   await started.promise
   await until(() => checkpointRecords().length === 1)
   await upload.cancelUpload(0)
@@ -411,7 +442,7 @@ test('discarding a saved session with durable cleanup removes it and updates its
     if (path.includes('/status/')) return uploading('0', S3_PART)
     return rejected()
   })
-  await upload.uploadFiles([largeFile()], null)
+  await upload.uploadFiles({ files: [largeFile()], folderId: null })
   assert.equal(upload.progress.files[0].status, 'error')
   assert.equal(upload.getSavedUploadCount(), 1)
   assert.equal(await upload.discardSavedUploads(), true)
@@ -438,11 +469,11 @@ test('a pending cancellation discovered while resuming never replays the session
     puts++
     return rejected()
   })
-  await setup().uploadFiles([file], null)
+  await setup().uploadFiles({ files: [file], folderId: null })
   assert.equal(checkpointRecords().length, 1)
   seed = false
   const resumed = setup()
-  await resumed.uploadFiles([file], null)
+  await resumed.uploadFiles({ files: [file], folderId: null })
   assert.equal(resumed.progress.files[0].status, 'cancel_pending')
   assert.equal(resumed.hasPendingUploads(), false)
   assert.equal(reads, 2)
@@ -458,7 +489,7 @@ test('cancel all stops active and queued work without starting queued files', as
     if (options.method === 'DELETE') return canceled()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
-  const work = upload.uploadFiles(Array.from({ length: 7 }, (_, n) => new File(['x'], String(n))), null)
+  const work = upload.uploadFiles({ files: Array.from({ length: 7 }, (_, n) => new File(['x'], String(n))), folderId: null })
   await until(() => inits === 3 && upload.progress.files.slice(0, 3).every(file => file.status === 'uploading'))
   await upload.cancelAllUploads()
   await work
@@ -477,7 +508,7 @@ test('cancel all waits for already-canceling work and server cleanup', async t =
     started.resolve()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
-  const work = upload.uploadFiles([new File(['x'], 'x')], null)
+  const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   await started.promise
   await upload.cancelUpload(0)
   let settled = false
@@ -500,7 +531,7 @@ test('cancel all bounds an unresponsive init without starting another request', 
     calls++
     return pathOf(url).endsWith('/init') ? gate.promise : canceled()
   })
-  const work = upload.uploadFiles([new File(['x'], 'x')], null)
+  const work = upload.uploadFiles({ files: [new File(['x'], 'x')], folderId: null })
   const all = upload.cancelAllUploads()
   t.mock.timers.tick(10000)
   await all
@@ -527,28 +558,28 @@ test('multipart checkpoints verify all contents and destination, expire, and res
     return rejected()
   })
   const first = setup()
-  await first.uploadFiles([file], 'folder', 'target')
+  await first.uploadFiles({ files: [file], folderId: 'folder', targetAccountId: 'target' })
   assert.equal(first.progress.status, 'error')
   assert.equal(first.getSavedUploadCount(), 1)
   const [[key, raw]] = checkpointRecords()
   const [checkpoint] = JSON.parse(raw)
   assert.deepEqual(Object.keys(checkpoint).sort(), ['expiresAt', 'fingerprint', 'partSize', 'sessionId'])
-  assert.match(checkpoint.fingerprint, /^[a-f0-9]{64}$/)
+  assert.equal(checkpoint.fingerprint, 'b97b4a6dc618f4a1d549fdffc5cbefb02dde2efe9f23d2202b56a428e8cf513c')
   for (const secret of [file.name, 'folder', 'target', 'initial', 'refresh']) assert.equal(`${key}${raw}`.includes(secret), false)
   const clock = t.mock.method(Date, 'now', () => checkpoint.expiresAt + 1)
   assert.equal(first.getSavedUploadCount(), 0)
   clock.mock.restore()
 
   mode = 'mismatch'
-  await setup().uploadFiles([largeFile('bad')], 'folder', 'target')
-  await setup().uploadFiles([file], 'other', 'target')
-  await setup().uploadFiles([file], 'folder', 'other')
-  setAuthSession('other', 'other-refresh', { id: 'other-user' })
-  await setup().uploadFiles([file], 'folder', 'target')
-  setAuthSession('initial', 'refresh', { id: 'test-user' })
+  await setup().uploadFiles({ files: [largeFile('bad')], folderId: 'folder', targetAccountId: 'target' })
+  await setup().uploadFiles({ files: [file], folderId: 'other', targetAccountId: 'target' })
+  await setup().uploadFiles({ files: [file], folderId: 'folder', targetAccountId: 'other' })
+  setAuthSession({ accessToken: 'other', sessionId: 'other-refresh', user: { id: 'other-user' } })
+  await setup().uploadFiles({ files: [file], folderId: 'folder', targetAccountId: 'target' })
+  setAuthSession({ accessToken: 'initial', sessionId: 'refresh', user: { id: 'test-user' } })
   mode = 'resume'
   const resumed = setup()
-  await resumed.uploadFiles([largeFile('end', 6)], 'folder', 'target')
+  await resumed.uploadFiles({ files: [largeFile('end', 6)], folderId: 'folder', targetAccountId: 'target' })
   assert.equal(resumed.progress.status, 'done')
   assert.ok(resumed.snapshots.some(snapshot => snapshot.percent === 99))
   assert.equal(resumed.commits, 1)
@@ -567,9 +598,9 @@ test('invalid multipart status cannot cause another PUT', async t => {
     puts++
     return rejected()
   })
-  await setup().uploadFiles([file], null)
+  await setup().uploadFiles({ files: [file], folderId: null })
   const restarted = setup()
-  await restarted.uploadFiles([file], null)
+  await restarted.uploadFiles({ files: [file], folderId: null })
   assert.equal(restarted.progress.status, 'error')
   assert.equal(restarted.getSavedUploadCount(), 1)
   assert.equal(puts, 1)
@@ -586,7 +617,7 @@ test('a saved upload can be discarded without the original file, and retained on
     if (path.includes('/status/')) return uploading('0', S3_PART)
     return rejected()
   })
-  await original.uploadFiles([largeFile()], null)
+  await original.uploadFiles({ files: [largeFile()], folderId: null })
   const restarted = setup()
   assert.equal(restarted.getSavedUploadCount(), 1)
   assert.equal(await restarted.discardSavedUploads(), false)
@@ -615,7 +646,7 @@ test('Web Locks serialize a shared saved session and prevent cross-tab discard',
     puts++
     return mode === 'seed' ? rejected() : firstPart.promise
   })
-  await setup().uploadFiles([file], null)
+  await setup().uploadFiles({ files: [file], folderId: null })
   assert.equal(checkpointRecords().length, 1)
   mode = 'resume'
   statusReads = 0
@@ -644,9 +675,9 @@ test('Web Locks serialize a shared saved session and prevent cross-tab discard',
 
   const one = setup()
   const two = setup()
-  const first = one.uploadFiles([file], null)
+  const first = one.uploadFiles({ files: [file], folderId: null })
   await until(() => puts === 1)
-  const second = two.uploadFiles([file], null)
+  const second = two.uploadFiles({ files: [file], folderId: null })
   await until(() => requests.filter(([name, options]) => name.includes('upload-session:') && !options.ifAvailable).length === 2)
   assert.equal(statusReads, 1)
   assert.equal(puts, 1)
@@ -681,7 +712,7 @@ test('startup does not wait for background hashing and late hashing cannot recre
     if (pathOf(url).endsWith('/init')) return init('fast', 's3', S3_PART)
     return ++puts === 1 ? firstPart.promise : puts === 2 ? uploading(String(S3_PART * 2), S3_PART) : complete()
   })
-  const work = upload.uploadFiles([file], null)
+  const work = upload.uploadFiles({ files: [file], folderId: null })
   await hashStarted.promise
   assert.equal(puts, 1) // The first PUT began while fingerprinting was still blocked.
   firstPart.resolve(uploading(String(S3_PART), S3_PART))
@@ -713,7 +744,7 @@ test('in-flight byte progress is weighted by size and exposes speed and finaliza
   Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: FakeXhr })
   t.after(() => old ? Object.defineProperty(globalThis, 'XMLHttpRequest', old) : delete globalThis.XMLHttpRequest)
   t.mock.method(globalThis, 'fetch', (_url, options) => init(JSON.parse(options.body).fileName))
-  const work = upload.uploadFiles([new File([new Uint8Array(100)], 'small'), new File([new Uint8Array(900)], 'large')], null)
+  const work = upload.uploadFiles({ files: [new File([new Uint8Array(100)], 'small'), new File([new Uint8Array(900)], 'large')], folderId: null })
   await until(() => requests.length === 2)
   const small = requests.find(request => request.url.endsWith('/small'))
   const large = requests.find(request => request.url.endsWith('/large'))
@@ -746,15 +777,15 @@ test('owner changes abort active work, drop the old queue, and cannot issue requ
     }
     return complete()
   })
-  const old = upload.uploadFiles([new File(['x'], 'old')], null)
+  const old = upload.uploadFiles({ files: [new File(['x'], 'old')], folderId: null })
   assert.equal(upload.hasPendingUploads(), true)
-  setAuthSession('new-token', 'new-refresh', { id: 'new-user' })
+  setAuthSession({ accessToken: 'new-token', sessionId: 'new-refresh', user: { id: 'new-user' } })
   await old
   assert.equal(upload.hasPendingUploads(), false)
   assert.deepEqual(upload.progress.files, [])
   gate.resolve(init('old-session'))
   await new Promise(resolve => setImmediate(resolve))
-  await upload.uploadFiles([new File(['x'], 'new')], null)
+  await upload.uploadFiles({ files: [new File(['x'], 'new')], folderId: null })
   assert.deepEqual(upload.progress.files.map(file => file.name), ['new'])
   assert.equal(upload.commits, 1)
   assert.deepEqual(calls, [
@@ -767,7 +798,7 @@ test('invalid and non-advancing chunk responses fail rather than hanging', async
   for (const offset of ['0', '4', '-1', 'NaN', undefined]) {
     const upload = setup()
     const fetch = t.mock.method(globalThis, 'fetch', url => pathOf(url).endsWith('/init') ? init('invalid', 'google_drive') : uploading(offset))
-    await upload.uploadFiles([new File(['test'], 'file')], null)
+    await upload.uploadFiles({ files: [new File(['test'], 'file')], folderId: null })
     assert.equal(upload.progress.status, 'error')
     assert.equal(upload.commits, 0)
     assert.equal(fetch.mock.callCount(), 2)
@@ -785,7 +816,7 @@ test('expired sessions are removed and only explicit retry starts a fresh upload
     if (path.includes('/status/')) return rejected(410)
     return inits === 1 ? rejected(503) : complete()
   })
-  await upload.uploadFiles([largeFile()], null)
+  await upload.uploadFiles({ files: [largeFile()], folderId: null })
   assert.equal(upload.progress.status, 'error')
   assert.equal(upload.getSavedUploadCount(), 0)
   assert.equal(inits, 1)

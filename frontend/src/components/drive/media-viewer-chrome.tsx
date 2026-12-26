@@ -1,0 +1,88 @@
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { filmstripIndices } from '@/lib/media-viewer'
+import { FileCover } from './FileCover'
+import { FileDetails } from './FileDetailsDrawer'
+import type { MediaViewerController } from './media-viewer-controller'
+
+type ViewerProps = { viewer: MediaViewerController }
+
+export function MediaViewerNav({ viewer }: ViewerProps) {
+  if (!viewer.multiple || viewer.editingNow) return null
+  return (
+    <>
+      <button
+        type="button"
+        className="media-prev"
+        aria-label="Previous item"
+        disabled={!viewer.index}
+        onClick={() => viewer.choose(viewer.index - 1)}
+      >
+        <ChevronLeft />
+      </button>
+      <button
+        type="button"
+        className="media-next"
+        aria-label="Next item"
+        disabled={viewer.last && !viewer.hasMore}
+        onClick={() => viewer.choose(viewer.index + 1)}
+      >
+        <ChevronRight />
+      </button>
+    </>
+  )
+}
+
+export function MediaViewerRail({ viewer }: ViewerProps) {
+  return (
+    <div className="media-rail" hidden={viewer.editingNow}>
+      {viewer.multiple && (
+        <div className="media-strip" ref={viewer.strip} role="group" aria-label="Media thumbnails">
+          {filmstripIndices({ index: viewer.index, count: viewer.count }).map((position) => {
+            const thumb = viewer.fileAt(position)
+            return (
+              <button
+                type="button"
+                key={thumb.id}
+                title={thumb.name}
+                aria-label={`View ${thumb.name}`}
+                aria-current={viewer.index === position}
+                onClick={() => viewer.choose(position)}
+              >
+                <FileCover file={thumb} />
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <span>
+        {viewer.index + 1} / {viewer.count}
+        {viewer.hasMore ? '+' : ''}
+      </span>
+    </div>
+  )
+}
+
+export function MediaViewerDetails({ viewer }: ViewerProps) {
+  if (!viewer.details || viewer.editingNow) return null
+  return (
+    <aside
+      ref={viewer.panel}
+      id={viewer.panelId}
+      className="media-details bg-surface text-ink"
+      aria-label="File details"
+    >
+      <div className="flex items-center justify-between py-3">
+        <h3 className="font-semibold text-base">File details</h3>
+        <button
+          type="button"
+          aria-label="Close details"
+          className="rounded-md p-2 hover:bg-inset"
+          onClick={viewer.closeDetails}
+        >
+          <X size={17} />
+        </button>
+      </div>
+      <FileDetails file={viewer.file} onBoxes={viewer.onBoxes} />
+    </aside>
+  )
+}

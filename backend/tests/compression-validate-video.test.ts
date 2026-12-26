@@ -36,23 +36,23 @@ test('MP4 validates complete video frames, copied audio packets and version cons
       '-movflags', '+faststart', '-y', outputPath])
     const original = await readFile(sourcePath), output = await readFile(outputPath)
     assert.ok(output.length * 100 <= original.length * 95)
-    await validate(asset(original), asset(output), sha(output), signal())
-    await assert.rejects(validate(asset(original), asset(output), '0'.repeat(64), signal()))
+    await validate({ source: asset(original), output: asset(output), expectedHash: sha(output), signal: signal() })
+    await assert.rejects(validate({ source: asset(original), output: asset(output), expectedHash: '0'.repeat(64), signal: signal() }))
 
     // A valid MP4 with a replaced video cannot pass on dimensions alone.
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x120:r=10:d=2',
       '-i', sourcePath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-c:a', 'copy', '-movflags', '+faststart', '-y', differentPath])
     const different = await readFile(differentPath)
-    await assert.rejects(validate(asset(original), asset(different), sha(different), signal()))
+    await assert.rejects(validate({ source: asset(original), output: asset(different), expectedHash: sha(different), signal: signal() }))
 
     // Even a decodable AAC re-encode is rejected: copied audio is required.
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', outputPath, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '40k',
       '-movflags', '+faststart', '-y', audioPath])
     const changedAudio = await readFile(audioPath)
-    await assert.rejects(validate(asset(original), asset(changedAudio), sha(changedAudio), signal()))
+    await assert.rejects(validate({ source: asset(original), output: asset(changedAudio), expectedHash: sha(changedAudio), signal: signal() }))
 
     const appended = Buffer.concat([output, Buffer.from('junk')])
-    await assert.rejects(validate(asset(original), asset(appended), sha(appended), signal()))
+    await assert.rejects(validate({ source: asset(original), output: asset(appended), expectedHash: sha(appended), signal: signal() }))
 
     // Same declared size but a different version on a later full read.
     const changed = Buffer.from(output); changed[changed.length - 10] ^= 1
@@ -62,7 +62,7 @@ test('MP4 validates complete video frames, copied audio packets and version cons
       const bytes = full && ++passes > 1 ? changed : output
       return Readable.from([bytes.subarray(Number(start), Number(end) + 1)])
     } }
-    await assert.rejects(validate(asset(original), unstable, sha(output), signal()))
+    await assert.rejects(validate({ source: asset(original), output: unstable, expectedHash: sha(output), signal: signal() }))
     assert.ok(passes >= 2)
   } finally { if (dir) await rm(dir, { recursive: true, force: true }) }
 })

@@ -157,19 +157,19 @@ const router = createCompressionRouter({
     calls.listWorkers.push(userId)
     return workerRows.map(row => ({ ...row, tasks: [...row.tasks] }))
   },
-  register: async (userId: string, name: string, tasks: string[]) => {
-    calls.register.push([userId, name, tasks])
+  register: async (options) => {
+    calls.register.push(options)
     return { token: 'issued-worker-token' }
   },
-  manage: async (userId: string, id: string, action: string) => {
-    calls.manage.push([userId, id, action])
+  manage: async (options) => {
+    calls.manage.push(options)
   },
-  queueManual: async (userId: string, fileIds: string[], folderIds: string[], expectedMode: string) => {
-    calls.queueManual.push([userId, fileIds, folderIds, expectedMode])
+  queueManual: async (options) => {
+    calls.queueManual.push(options)
     return { ...queueResult }
   },
-  decide: async (userId: string, id: string, action: string) => {
-    calls.decide.push([userId, id, action])
+  decide: async ({ userId, id, action }) => {
+    calls.decide.push({ userId, id, action })
     if (decideError) throw decideError
   },
 })
@@ -401,7 +401,7 @@ test('POST jobs requires expectedMode and passes the manual queue snapshot to qu
   }, ownerToken)
   assert.equal(queued.status, 200)
   assert.deepEqual(queued.body, { queued: 3, skipped: 2 })
-  assert.deepEqual(calls.queueManual, [[ownerId, ['file-1', 'file-2'], ['folder-1'], 'review']])
+  assert.deepEqual(calls.queueManual, [{ userId: ownerId, fileIds: ['file-1', 'file-2'], folderIds: ['folder-1'], expectedMode: 'review' }])
 
   for (const body of [
     { fileIds: ['file-1'], folderIds: [] },
@@ -421,7 +421,7 @@ test('POST jobs requires expectedMode and passes the manual queue snapshot to qu
   queueResult = { queued: 1, skipped: 0 }
   const replace = await call('POST', '/jobs', { fileIds: [], folderIds: ['folder-2'], expectedMode: 'replace' }, ownerToken)
   assert.equal(replace.status, 200)
-  assert.deepEqual(calls.queueManual.at(-1), [ownerId, [], ['folder-2'], 'replace'])
+  assert.deepEqual(calls.queueManual.at(-1), { userId: ownerId, fileIds: [], folderIds: ['folder-2'], expectedMode: 'replace' })
 
   const inactive = await call('POST', '/jobs', { fileIds: ['file-1'], folderIds: [], expectedMode: 'review' }, inactiveToken)
   assert.equal(inactive.status, 403)
@@ -434,7 +434,7 @@ test('job replace, discard and retry actions call decide with owner scope and pr
     const response = await call('POST', `/jobs/${id}/${action}`, {}, ownerToken)
     assert.equal(response.status, 204, action)
     assert.equal(response.body, null)
-    assert.deepEqual(calls.decide.at(-1), [ownerId, id, action])
+    assert.deepEqual(calls.decide.at(-1), { userId: ownerId, id, action })
   }
   const noBody = await call('POST', `/jobs/${id}/retry`, undefined, ownerToken)
   assert.equal(noBody.status, 204)
@@ -467,11 +467,11 @@ test('worker registration and lifecycle are system-admin only and validate input
   assert.equal(created.status, 201)
   assert.deepEqual(created.body, { token: 'issued-worker-token' })
   assert.deepEqual(Object.keys(created.body), ['token'])
-  assert.deepEqual(calls.register, [[adminId, 'Desk worker', ['image.compress']]])
+  assert.deepEqual(calls.register, [{ userId: adminId, name: 'Desk worker', tasks: ['image.compress'] }])
 
   const both = await call('POST', '/workers', { name: 'Video desk', tasks: ['video.compress', 'image.compress'] }, adminToken)
   assert.equal(both.status, 201)
-  assert.deepEqual(calls.register.at(-1), [adminId, 'Video desk', ['video.compress', 'image.compress']])
+  assert.deepEqual(calls.register.at(-1), { userId: adminId, name: 'Video desk', tasks: ['video.compress', 'image.compress'] })
 
   for (const invalid of [
     { name: ' ', tasks: ['image.compress'] },
@@ -492,7 +492,7 @@ test('worker registration and lifecycle are system-admin only and validate input
   for (const action of ['pause', 'resume', 'revoke'] as const) {
     const response = await call('POST', `/workers/${workerId}/${action}`, {}, adminToken)
     assert.equal(response.status, 204, action)
-    assert.deepEqual(calls.manage.at(-1), [adminId, workerId, action])
+    assert.deepEqual(calls.manage.at(-1), { userId: adminId, id: workerId, action })
   }
   const noBody = await call('POST', `/workers/${workerId}/pause`, undefined, adminToken)
   assert.equal(noBody.status, 204)

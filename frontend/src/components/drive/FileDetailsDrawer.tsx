@@ -27,41 +27,87 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
 type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem>
 type Metadata = { sizeBytes: string; createdAt: string; folder?: { name: string } | null; connectedAccount?: { email: string; provider: string } }
 
-function FileInfo({ file }: { file: DetailsFile }) {
-  const [meta, setMeta] = useState<Metadata>()
-  const [failed, setFailed] = useState(false)
+function useFileMetadata(fileId: string) {
+  const [result, setResult] = useState<{ fileId: string; meta?: Metadata; failed?: true }>()
   useEffect(() => {
-    if (!file.id || file.sizeBytes !== undefined) return
     const controller = new AbortController()
     const { signal } = controller
-    void apiFetch<{ file: Metadata }>(`/files/${encodeURIComponent(file.id)}`, { signal, cache: 'no-store' })
-      .then(data => { if (!signal.aborted) setMeta(data.file) })
-      .catch(() => { if (!signal.aborted) setFailed(true) })
+    void apiFetch<{ file: Metadata }>(`/files/${encodeURIComponent(fileId)}`, { signal, cache: 'no-store' })
+      .then(data => { if (!signal.aborted) setResult({ fileId, meta: data.file }) })
+      .catch(() => { if (!signal.aborted) setResult({ fileId, failed: true }) })
     return () => controller.abort()
-  }, [file.id, file.sizeBytes])
-  const uploaded = file.createdAt || meta?.createdAt
-  const size = file.sizeBytes ?? meta?.sizeBytes
-  const fallback = failed || file.sizeBytes !== undefined ? 'Unknown' : '…'
-  return <dl>
-    <DetailRow icon={Tag} label="Name" value={file.name} />
-    <DetailRow icon={Database} label="Size" value={size ? formatBytes(size) : file.size ?? fallback} />
-    <DetailRow icon={CalendarClock} label="Uploaded" value={uploaded ? formatDate(uploaded) : file.date ?? fallback} />
-    <DetailRow icon={Mail} label="Storage account" value={file.accountEmail ?? meta?.connectedAccount?.email ?? file.access ?? fallback} />
-    <DetailRow icon={HardDrive} label="Provider" value={file.accountProvider ?? meta?.connectedAccount?.provider ?? fallback} />
-    <DetailRow icon={Folder} label="Folder" value={file.folderName ?? meta?.folder?.name ?? (meta || file.sizeBytes !== undefined ? 'My drive' : fallback)} />
-    <DetailRow icon={Tag} label="MIME type" value={file.mimeType ?? 'Unknown'} />
-    {failed && <div role="alert">Some file details are unavailable.</div>}
-  </dl>
+  }, [fileId])
+  return result?.fileId === fileId ? result : undefined
 }
 
-export function FileDetails({ file, onBoxes }: { file: DetailsFile; onBoxes?: ImageTaskProps['onBoxes'] }) {
-  const [results, setResults] = useState(false)
-  const available = Boolean(file.id && isImageFile(file))
+type DetailFields = { file: DetailsFile; meta?: Metadata; fallback: string }
+
+function hasText(value?: string): value is string {
+  return value !== undefined && value !== ''
+}
+
+function FileProperties({ file, meta, fallback }: DetailFields) {
+  const uploaded = hasText(file.createdAt) ? file.createdAt : meta?.createdAt
+  const size = file.sizeBytes ?? meta?.sizeBytes
   return <>
-    {available && <div role="group" aria-label="File details sections" className="sticky top-0 z-10 flex gap-5 bg-surface text-[13px] font-semibold">
-      {['File info', 'AI results'].map((label, i) => <button type="button" key={label} aria-pressed={results === Boolean(i)}
-        onClick={() => setResults(Boolean(i))} className="border-b-2 border-transparent py-3 text-dim aria-pressed:border-accent aria-pressed:text-accent">{label}</button>)}
-    </div>}
-    {available && results && file.id ? <FileImageTasks key={file.id} fileId={file.id} onBoxes={onBoxes} /> : <FileInfo key={file.id} file={file} />}
+    <DetailRow icon={Tag} label="Name" value={file.name} />
+    <DetailRow icon={Database} label="Size" value={hasText(size) ? formatBytes(size) : file.size ?? fallback} />
+    <DetailRow icon={CalendarClock} label="Uploaded" value={hasText(uploaded) ? formatDate(uploaded) : file.date ?? fallback} />
+  </>
+}
+
+function AccountProperties({ file, meta, fallback }: DetailFields) {
+  const account = meta?.connectedAccount
+  return <>
+    <DetailRow icon={Mail} label="Storage account" value={file.accountEmail ?? account?.email ?? file.access ?? fallback} />
+    <DetailRow icon={HardDrive} label="Provider" value={file.accountProvider ?? account?.provider ?? fallback} />
+  </>
+}
+
+function StorageProperties({ file, meta, fallback }: DetailFields) {
+  const folderFallback = meta || file.sizeBytes !== undefined ? 'My drive' : fallback
+  return <>
+    <AccountProperties file={file} meta={meta} fallback={fallback} />
+    <DetailRow icon={Folder} label="Folder" value={file.folderName ?? meta?.folder?.name ?? folderFallback} />
+    <DetailRow icon={Tag} label="MIME type" value={file.mimeType ?? 'Unknown'} />
+  </>
+}
+
+function FileInfo({ file }: { file: DetailsFile }) {
+  if (file.sizeBytes === undefined && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
+  return <FileInfoRows file={file} fallback={file.sizeBytes === undefined ? '…' : 'Unknown'} />
+}
+
+function FetchedFileInfo({ fileId, file }: { fileId: string; file: DetailsFile }) {
+  const result = useFileMetadata(fileId)
+  return <FileInfoRows file={file} meta={result?.meta} fallback={result?.failed ? 'Unknown' : '…'} failed={result?.failed} />
+}
+
+function FileInfoRows({ file, meta, fallback, failed }: DetailFields & { failed?: boolean }) {
+  return <>
+    <dl>
+      <FileProperties file={file} meta={meta} fallback={fallback} />
+      <StorageProperties file={file} meta={meta} fallback={fallback} />
+    </dl>
+    {failed && <div role="alert">Some file details are unavailable.</div>}
+  </>
+}
+
+type DetailsProps = { file: DetailsFile; onBoxes?: ImageTaskProps['onBoxes'] }
+
+export function FileDetails({ file, onBoxes }: DetailsProps) {
+  const { id } = file
+  if (id === undefined || id === '' || !isImageFile(file)) return <FileInfo key={id} file={file} />
+  return <ImageDetails key={id} file={file} fileId={id} onBoxes={onBoxes} />
+}
+
+function ImageDetails({ file, fileId, onBoxes }: DetailsProps & { fileId: string }) {
+  const [section, setSection] = useState<'File info' | 'AI results'>('File info')
+  return <>
+    <div role="group" aria-label="File details sections" className="sticky top-0 z-10 flex gap-5 bg-surface text-[13px] font-semibold">
+      {(['File info', 'AI results'] as const).map(label => <button type="button" key={label} aria-pressed={section === label}
+        onClick={() => setSection(label)} className="border-b-2 border-transparent py-3 text-dim aria-pressed:border-accent aria-pressed:text-accent">{label}</button>)}
+    </div>
+    {section === 'AI results' ? <FileImageTasks fileId={fileId} onBoxes={onBoxes} /> : <FileInfo file={file} />}
   </>
 }

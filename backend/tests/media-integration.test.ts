@@ -7,7 +7,8 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { S3Client } from '@aws-sdk/client-s3'
+import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import type { MediaJob } from '@prisma/client'
 import sharp from 'sharp'
 
 // Run against an empty, migrated disposable database; the built-in can claim across owners.
@@ -54,8 +55,9 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
     ['video/mp4', execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=green:s=320x240:d=1','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])],
   ])
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async ({ input }) => {
+  t.mock.method(S3Client.prototype, 'send', async ({ input }: GetObjectCommand) => {
     reads++
+    assert.ok(typeof input.Key === 'string')
     const bytes = sources.get(input.Key)!
     if (!input.Range) return { $metadata: { httpStatusCode: 200 }, Body: Readable.from([bytes]), ContentLength: bytes.length }
     const [start, end] = input.Range.slice(6).split('-').map(Number)
@@ -71,14 +73,14 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const builtin = new MediaWorkerClient(workerUrl, secret)
   const external = new MediaWorkerClient(workerUrl, token)
   const signal = AbortSignal.timeout(60_000)
-  await builtin.heartbeat(MEDIA_FORMATS, signal)
-  await external.heartbeat(['image/png'], signal)
+  await builtin.heartbeat({ formats: MEDIA_FORMATS, signal })
+  await external.heartbeat({ formats: ['image/png'], signal })
   const { thumbnailVersion } = await import('../src/modules/media/version.js')
   let firstETag = ''
   for (const [mimeType, bytes] of sources) {
     const file = await prisma.file.create({ data: { userId, connectedAccountId: account.id, provider: 's3', providerFileId: mimeType,
       name: 'fixture', mimeType, sizeBytes: bytes.length } })
-    await Promise.all([enqueue(file, 50), enqueue(file, 10)])
+    await Promise.all([enqueue({ file, priority: 50 }), enqueue({ file, priority: 10 })])
     assert.equal(await prisma.mediaJob.count({ where: { fileId: file.id } }), 1)
     const url = `${base}/files/${file.id}/thumbnail?v=${thumbnailVersion(file)}`
     assert.equal((await fetch(url)).status, 401)
@@ -89,7 +91,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
     const job = await client.claim(signal)
     assert.ok(job, `claim ${mimeType}`)
     assert.equal(await client.claim(signal), null)
-    await processMediaJob(client, job, signal)
+    await processMediaJob(client, { job, shutdown: signal })
     const row = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.equal(row.status, 'completed', `${mimeType}: ${row.errorCode}`)
     const before = reads
@@ -128,7 +130,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const oldHeaders = { ...auth, 'If-None-Match': firstETag }
   const photoUrl = `${base}/files/${photo.id}/thumbnail?v=`
   assert.equal((await fetch(photoUrl + thumbnailVersion(photo), { headers: oldHeaders })).status, 409)
-  await enqueue(replacement, 50)
+  await enqueue({ file: replacement, priority: 50 })
   const race = await Promise.all([external.claim(signal), external.claim(signal)])
   assert.equal(race.filter(Boolean).length, 1)
   const lost = race.find(job => job !== null)!
@@ -139,7 +141,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const fallback = await builtin.claim(signal)
   assert.equal(fallback?.id, lost.id)
   assert.notEqual(fallback?.lease, lost.lease)
-  await processMediaJob(builtin, fallback!, signal)
+  await processMediaJob(builtin, { job: fallback!, shutdown: signal })
   const completed = await prisma.mediaJob.findUniqueOrThrow({ where: { id: lost.id } })
   assert.equal(completed.status, 'completed')
   assert.equal(completed.workerId, 'builtin')
@@ -204,7 +206,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
     accessKeyIdEncrypted: encryptText('unused'), secretAccessKeyEncrypted: encryptText('unused'),
   } })
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async ({ input }) => {
+  t.mock.method(S3Client.prototype, 'send', async ({ input }: GetObjectCommand) => {
     reads++
     const bytes = sources.get(String(input.Key))
     if (!bytes) throw new Error('unexpected provider read')
@@ -255,8 +257,8 @@ test('external trust: intentionally plain external results are published once wi
   const h = await setupTrust(t, sources)
   const signal = AbortSignal.timeout(60_000)
   const external = await h.registerWorker('Trusted external', ['image.thumbnail', 'video.thumbnail'], 2)
-  await h.builtin.heartbeat(h.MEDIA_FORMATS, signal, 4)
-  await external.client.heartbeat(['video/mp4', 'image/gif'], signal, 2)
+  await h.builtin.heartbeat({ formats: h.MEDIA_FORMATS, signal, capacity: 4 })
+  await external.client.heartbeat({ formats: ['video/mp4', 'image/gif'], signal, capacity: 2 })
   const snapshots: Array<{ id: string; fileId: string; outputKey: string; outputBytes: number; updatedAt: Date; plain: Buffer }> = []
   let builtinClaimed = 0
   for (const item of [
@@ -293,7 +295,7 @@ test('external trust: intentionally plain external results are published once wi
     assert.equal(await external.client.claim(signal), null, 'one job, one lease')
     // Snapshot the provider counter immediately before the external submission.
     const readsBeforeSubmission = h.reads()
-    await external.client.result(job, item.plain, signal)
+    await external.client.result(job, { output: item.plain, signal })
     assert.equal(h.reads(), readsBeforeSubmission, 'submission must not read the original')
     const completed = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.equal(completed.status, 'completed')
@@ -364,9 +366,9 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   const signal = AbortSignal.timeout(60_000)
   const external = await h.registerWorker('Authorized external', ['image.thumbnail', 'video.thumbnail'], 2)
   const otherWorker = await h.registerWorker('Other external', ['image.thumbnail'], 1)
-  await h.builtin.heartbeat(h.MEDIA_FORMATS, signal, 4)
-  await external.client.heartbeat(['video/mp4', 'image/png'], signal, 2)
-  await otherWorker.client.heartbeat(['image/png'], signal, 1)
+  await h.builtin.heartbeat({ formats: h.MEDIA_FORMATS, signal, capacity: 4 })
+  await external.client.heartbeat({ formats: ['video/mp4', 'image/png'], signal, capacity: 2 })
+  await otherWorker.client.heartbeat({ formats: ['image/png'], signal, capacity: 1 })
   const rawSubmit = (jobId: string, body: Buffer, options: { token?: string; lease?: string; contentType?: string }) =>
     fetch(`${h.base}/media-worker/v1/jobs/${jobId}/result`, { method: 'PUT', headers: {
       ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
@@ -403,7 +405,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
     assert.equal(response.status, 400, label)
     assert.equal((await response.json() as { code?: string }).code, 'MEDIA_INVALID_RESULT', label)
     assert.equal(h.reads(), readsBefore, label)
-    const row = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: malformedJob.id } })
+    const row: MediaJob = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: malformedJob.id } })
     assert.equal(row.status, 'leased', label)
     assert.equal(row.outputKey, null, label)
     assert.equal(row.outputBytes, null, label)
@@ -435,7 +437,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   assert.equal(pauseOther.status, 204)
   // The lease holder can still submit a valid intentionally plain result after the rejections.
   const readsBeforeSubmit = h.reads()
-  await external.client.result(malformedJob, plainDark, signal)
+  await external.client.result(malformedJob, { output: plainDark, signal })
   assert.equal(h.reads(), readsBeforeSubmit)
   const malformedDone = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: malformedJob.id } })
   assert.equal(malformedDone.status, 'completed')
@@ -452,7 +454,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   // Expired lease: submission and renewal fail, then MySQL recovery issues a fresh lease.
   const expiredFile = await h.createFile('expired-lease', 'image/png', 'reject-png', colorfulImage)
   const expiredQueued = await queuedJob(expiredFile)
-  await external.client.heartbeat(['video/mp4', 'image/png'], signal, 2)
+  await external.client.heartbeat({ formats: ['video/mp4', 'image/png'], signal, capacity: 2 })
   const expiredJob = await external.client.claim(signal)
   assert.ok(expiredJob)
   assert.equal(expiredJob.id, expiredQueued.job.id)
@@ -472,7 +474,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   assert.equal(reclaimed.id, expiredJob.id)
   assert.notEqual(reclaimed.lease, expiredJob.lease)
   const readsBeforeReclaim = h.reads()
-  await external.client.result(reclaimed, plainTransparent, signal)
+  await external.client.result(reclaimed, { output: plainTransparent, signal })
   assert.equal(h.reads(), readsBeforeReclaim)
   const expiredDone = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: expiredJob.id } })
   assert.equal(expiredDone.status, 'completed')
@@ -491,7 +493,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
     headers: { ...h.auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ videoRouting: 'external-only' }) })
   assert.equal(externalOnly.status, 204)
   const failoverQueued = await queuedJob(failoverFile)
-  await h.builtin.heartbeat(h.MEDIA_FORMATS, signal, 4)
+  await h.builtin.heartbeat({ formats: h.MEDIA_FORMATS, signal, capacity: 4 })
   const readsBeforeExternalOnly = h.reads()
   assert.equal(await h.builtin.claim(signal), null, 'external-only must wait when no external worker is online')
   assert.equal(h.reads(), readsBeforeExternalOnly)
@@ -501,14 +503,14 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   const preferExternal = await fetch(`${h.base}/system/media/policy`, { method: 'PATCH',
     headers: { ...h.auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ videoRouting: 'prefer-external' }) })
   assert.equal(preferExternal.status, 204)
-  await h.builtin.heartbeat(h.MEDIA_FORMATS, signal, 4)
+  await h.builtin.heartbeat({ formats: h.MEDIA_FORMATS, signal, capacity: 4 })
   const failoverJob = await h.builtin.claim(signal)
   assert.ok(failoverJob, 'built-in claims the different unclaimed job after external unavailability')
   assert.equal(failoverJob.id, failoverQueued.job.id)
   assert.notEqual(failoverJob.id, malformedJob.id)
   assert.notEqual(failoverJob.id, expiredJob.id)
   const readsBeforeBuiltin = h.reads()
-  await h.processMediaJob(h.builtin, failoverJob, signal)
+  await h.processMediaJob(h.builtin, { job: failoverJob, shutdown: signal })
   const readsAfterBuiltin = h.reads()
   assert.ok(readsAfterBuiltin > readsBeforeBuiltin, 'built-in rendered the job from its source')
   const failoverDone = await h.prisma.mediaJob.findUniqueOrThrow({ where: { id: failoverJob.id } })

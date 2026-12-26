@@ -16,7 +16,7 @@ const googleDocumentMimeTypes = new Set([
 ])
 
 export function getPreviewKind(mimeType: string | undefined): PreviewKind | null {
-  if (!mimeType) return null
+  if (mimeType == null || mimeType === '') return null
   if (mimeType.startsWith('image/') || mimeType === 'application/vnd.google-apps.drawing') return 'image'
   if (mimeType.startsWith('video/')) return 'video'
   if (mimeType === 'application/pdf' || googleDocumentMimeTypes.has(mimeType)) return 'document'

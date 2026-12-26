@@ -1,0 +1,199 @@
+import { Readable } from 'node:stream'
+import { open, range, unsafe } from './validate-io.js'
+import { inspectMoov, type MovieFacts } from './validate-mp4.js'
+import type { Asset } from './validate.js'
+
+const BIG_ZERO = 0n
+const BIG_ONE = 1n
+const BOX_BASE_HEADER_BYTES = 8n
+const BOX_EXTENDED_HEADER_BYTES = 16n
+const BOX_TYPE_OFFSET = 4
+const BOX_TYPE_END = 8
+const MAX_TOP_LEVEL_BOXES = 32
+const FTYP_MIN_PAYLOAD_BYTES = 8n
+const FTYP_MAX_BYTES = 1024n
+const FTYP_BRAND_BYTES = 4n
+const MAX_MOOV_BYTES = 8_388_608n
+const ISOM_BRANDS = ['isom', 'iso2', 'mp41', 'mp42', 'avc1']
+
+type BoxHeader = { type: string; size: bigint; headerSize: bigint }
+type ContainerState = {
+  asset: Asset
+  signal: AbortSignal
+  original: boolean
+  view: Asset
+  position: bigint
+  boxCount: number
+  hasFtyp: boolean
+  hasMoov: boolean
+  hasMdat: boolean
+  dataStart: bigint
+  dataEnd: bigint
+  payloadStart: bigint
+  facts: MovieFacts | undefined
+}
+type ContainerOptions = { asset: Asset; signal: AbortSignal; original?: boolean }
+
+async function readBoxHeader(state: ContainerState): Promise<BoxHeader> {
+  const { asset, signal, position } = state
+  if (position + BOX_BASE_HEADER_BYTES > asset.size) unsafe()
+  const header = await range(asset, {
+    start: position,
+    end: position + BOX_BASE_HEADER_BYTES - BIG_ONE,
+    signal,
+  })
+  let size = BigInt(header.readUInt32BE(0))
+  const type = header.toString('ascii', BOX_TYPE_OFFSET, BOX_TYPE_END)
+  let headerSize = BOX_BASE_HEADER_BYTES
+  if (size === BIG_ONE) {
+    if (position + BOX_EXTENDED_HEADER_BYTES > asset.size) unsafe()
+    const extended = await range(asset, {
+      start: position + BOX_BASE_HEADER_BYTES,
+      end: position + BOX_EXTENDED_HEADER_BYTES - BIG_ONE,
+      signal,
+    })
+    size = extended.readBigUInt64BE()
+    headerSize = BOX_EXTENDED_HEADER_BYTES
+    if (size < BOX_EXTENDED_HEADER_BYTES) unsafe()
+  } else if (size < BOX_BASE_HEADER_BYTES) unsafe()
+  if (position + size > asset.size) unsafe()
+  return { type, size, headerSize }
+}
+
+async function isAllowedFtypBrand(state: ContainerState, box: BoxHeader): Promise<boolean> {
+  const brandStart = state.position + box.headerSize
+  const brand = (
+    await range(state.asset, {
+      start: brandStart,
+      end: brandStart + FTYP_BRAND_BYTES - BIG_ONE,
+      signal: state.signal,
+    })
+  ).toString('ascii')
+  if (ISOM_BRANDS.includes(brand)) return true
+  return state.original && brand === 'qt  '
+}
+
+async function applyFtyp(state: ContainerState, box: BoxHeader): Promise<void> {
+  if (
+    state.hasFtyp ||
+    state.position !== BIG_ZERO ||
+    box.size < box.headerSize + FTYP_MIN_PAYLOAD_BYTES ||
+    box.size > FTYP_MAX_BYTES
+  )
+    unsafe()
+  if (!(await isAllowedFtypBrand(state, box))) unsafe()
+  state.hasFtyp = true
+}
+
+function applyMdat(state: ContainerState, box: BoxHeader): void {
+  if (
+    !state.hasFtyp ||
+    (!state.original && !state.hasMoov) ||
+    state.hasMdat ||
+    box.size <= box.headerSize
+  )
+    unsafe()
+  state.dataStart = state.position
+  state.dataEnd = state.position + box.size
+  state.payloadStart = state.position + box.headerSize
+  state.hasMdat = true
+}
+
+function createRelocatedView(options: {
+  state: ContainerState
+  box: BoxHeader
+  boxBytes: Buffer
+}): Asset {
+  const { state, box, boxBytes } = options
+  const { asset, signal } = state
+  const before = state.position
+  const after = state.position + box.size
+  const dataStart = state.dataStart
+  return {
+    ...asset,
+    open: (first, last) =>
+      new Promise<Readable>((resolve) => {
+        if (first !== BIG_ZERO || last !== asset.size - BIG_ONE) unsafe()
+        resolve(
+          Readable.from(
+            (async function* () {
+              yield* await open(asset, { start: BIG_ZERO, end: dataStart - BIG_ONE, signal })
+              yield boxBytes
+              yield* await open(asset, { start: dataStart, end: before - BIG_ONE, signal })
+              if (after < asset.size)
+                yield* await open(asset, { start: after, end: asset.size - BIG_ONE, signal })
+            })(),
+          ),
+        )
+      }),
+  }
+}
+
+async function applyMoov(state: ContainerState, box: BoxHeader): Promise<void> {
+  if (
+    !state.hasFtyp ||
+    state.hasMoov ||
+    (state.hasMdat && !state.original) ||
+    box.size <= box.headerSize ||
+    box.size - box.headerSize > MAX_MOOV_BYTES
+  )
+    unsafe()
+  const boxBytes = await range(state.asset, {
+    start: state.position,
+    end: state.position + box.size - BIG_ONE,
+    signal: state.signal,
+  })
+  const relocation = state.hasMdat
+    ? { start: state.payloadStart, end: state.dataEnd, delta: box.size }
+    : undefined
+  state.facts = inspectMoov(boxBytes.subarray(Number(box.headerSize)), relocation)
+  if (state.hasMdat) state.view = createRelocatedView({ state, box, boxBytes })
+  state.hasMoov = true
+}
+
+async function applyBox(state: ContainerState, box: BoxHeader): Promise<void> {
+  if (box.type === 'ftyp') {
+    await applyFtyp(state, box)
+    return
+  }
+  if (box.type === 'moov') {
+    await applyMoov(state, box)
+    return
+  }
+  if (box.type === 'mdat') {
+    applyMdat(state, box)
+    return
+  }
+  if (box.type !== 'free' && box.type !== 'skip' && box.type !== 'wide') unsafe()
+}
+
+// WHY: Require a fast-start output; relocate a bounded source moov header in a read-only view instead of buffering the video.
+// WHY: Validate the complete outer box layout including trailing bytes before ffprobe parses the interior.
+export async function inspectContainer(
+  options: ContainerOptions,
+): Promise<{ facts: MovieFacts; view: Asset }> {
+  const state: ContainerState = {
+    asset: options.asset,
+    signal: options.signal,
+    original: options.original ?? false,
+    view: options.asset,
+    position: BIG_ZERO,
+    boxCount: 0,
+    hasFtyp: false,
+    hasMoov: false,
+    hasMdat: false,
+    dataStart: BIG_ZERO,
+    dataEnd: BIG_ZERO,
+    payloadStart: BIG_ZERO,
+    facts: undefined,
+  }
+  while (state.position < state.asset.size) {
+    state.boxCount++
+    if (state.boxCount > MAX_TOP_LEVEL_BOXES) unsafe()
+    const box = await readBoxHeader(state)
+    await applyBox(state, box)
+    state.position += box.size
+  }
+  if (!state.hasFtyp || !state.hasMoov || !state.hasMdat || state.facts === undefined) unsafe()
+  return { facts: state.facts, view: state.view }
+}

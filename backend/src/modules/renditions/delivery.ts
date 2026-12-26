@@ -1,81 +1,154 @@
 import type { File } from '@prisma/client'
 import type { Response } from 'express'
 import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailCurrent, getOverridePoster } from '../media/delivery.js'
 import { activeThumbnailOverride, thumbnailVersion } from '../media/version.js'
+import { isArtifactSegment, MAX_ARTIFACT_PATH_DEPTH } from './artifact-name.js'
 import { refreshPlaybackPin, retainRendition } from './cleanup.js'
-import { artifactDirectory, renditionRoot, renditionVersion, requestRendition, touchArtifact } from './queue.js'
+import {
+  artifactDirectory,
+  renditionRoot,
+  renditionVersion,
+  requestRendition,
+  touchArtifact,
+} from './queue.js'
 
-const types: Record<string, string> = {
-  m3u8: 'application/vnd.apple.mpegurl', mp4: 'video/mp4', m4s: 'video/iso.segment',
-  webp: 'image/webp', vtt: 'text/vtt; charset=utf-8',
-}
+const types = new Map([
+  ['m3u8', 'application/vnd.apple.mpegurl'],
+  ['mp4', 'video/mp4'],
+  ['m4s', 'video/iso.segment'],
+  ['webp', 'image/webp'],
+  ['vtt', 'text/vtt; charset=utf-8'],
+])
 
-// Express 5 wildcard params are decoded arrays. Never join arbitrary strings
-// supplied by clients, even when the request has a valid preview capability.
+// WHY: A valid preview capability does not authorize arbitrary filesystem paths.
 export function artifactPath(parts: unknown) {
-  if (!Array.isArray(parts) || !parts.length || parts.length > 4 ||
-      !parts.every(part => typeof part === 'string' && /^[a-zA-Z0-9_-]+(?:\.[a-z0-9]+)?$/.test(part))) return
+  if (
+    !Array.isArray(parts) ||
+    parts.length === 0 ||
+    parts.length > MAX_ARTIFACT_PATH_DEPTH ||
+    !parts.every(isArtifactSegment)
+  )
+    return
   const name = parts.join('/')
-  const type = types[name.slice(name.lastIndexOf('.') + 1)]
-  if (!name.includes('.') || typeof type !== 'string') return
+  const extensionIndex = name.lastIndexOf('.')
+  if (extensionIndex === -1) return
+  const extension = name.slice(extensionIndex + 1)
+  const type = types.get(extension)
+  if (type === undefined) return
   return { name, type }
 }
 
-async function sendArtifact(file: File, parts: unknown, res: Response) {
-  const asset = artifactPath(parts)
-  if (!asset || !renditionRoot()) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'Media unavailable.')
-  const root = artifactDirectory(file)
-  // HLS segment requests already keep the directory warm. Only a large
-  // single remux transfer can outlive the eviction grace period.
-  const lease = asset.name === 'preview.mp4' ? await retainRendition(file) : undefined
-  if (res.destroyed) { await lease?.release(); return }
-  if (lease) res.once('close', () => { void lease.release() })
-  res.set({
-    'Content-Type': asset.type, 'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'private, no-store', 'X-Rendition-Version': renditionVersion(file),
-  })
-  res.sendFile(asset.name, { root, dotfiles: 'deny', cacheControl: false }, error => {
-    if (!error) { void touchArtifact(root); return }
-    if (res.destroyed) return
-    if (res.headersSent) res.destroy()
-    else res.status('statusCode' in error && error.statusCode === 416 ? 416 : 404).end()
-  })
+function mediaUnavailable() {
+  return new HttpError(HTTP.NOT_FOUND, 'MEDIA_NOT_FOUND', 'Media unavailable.')
 }
 
-export async function deliverMedia(file: File, parts: string[], res: Response, thumbnail?: string) {
+function finishArtifact(res: Response, root: string) {
+  return (error?: Error | null) => {
+    if (error == null) {
+      void touchArtifact(root)
+      return
+    }
+    if (res.destroyed) return
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    const status =
+      'statusCode' in error && error.statusCode === HTTP.RANGE_NOT_SATISFIABLE
+        ? HTTP.RANGE_NOT_SATISFIABLE
+        : HTTP.NOT_FOUND
+    res.status(status).end()
+  }
+}
+
+async function sendArtifact(file: File, { parts, res }: { parts: unknown; res: Response }) {
+  const asset = artifactPath(parts)
+  if (!asset || renditionRoot() === undefined) throw mediaUnavailable()
+  const root = artifactDirectory(file)
+  // WHY: Only a large single remux transfer can outlive the eviction grace period.
+  const lease = asset.name === 'preview.mp4' ? await retainRendition(file) : undefined
+  if (res.destroyed) {
+    await lease?.release()
+    return
+  }
+  if (lease)
+    res.once('close', () => {
+      void lease.release()
+    })
+  res.set({
+    'Content-Type': asset.type,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-store',
+    'X-Rendition-Version': renditionVersion(file),
+  })
+  res.sendFile(
+    asset.name,
+    { root, dotfiles: 'deny', cacheControl: false },
+    finishArtifact(res, root),
+  )
+}
+
+function isVideo(file: File) {
+  return file.mimeType.toLowerCase().startsWith('video/')
+}
+
+async function currentManualPoster(file: File) {
+  if (!isVideo(file)) return undefined
+  await assertThumbnailCurrent(file)
+  return activeThumbnailOverride(file) === undefined
+    ? undefined
+    : `manual-poster-${thumbnailVersion(file)}.webp`
+}
+
+async function sendManifest(file: File, { res, thumbnail }: { res: Response; thumbnail?: string }) {
+  const { state, image, poster, remux, hls, storyboard } = await requestRendition(file)
+  if ((hls ?? '') !== '' || (remux ?? '') !== '')
+    await refreshPlaybackPin(file).catch(() => undefined)
+  const manual = await currentManualPoster(file)
+  // WHY: Send only public artifact names, and bypass Express's conditional 304 handling.
+  const body = Buffer.from(
+    JSON.stringify({
+      state,
+      image,
+      poster: manual ?? poster ?? ((image ?? '') === '' ? thumbnail : undefined),
+      remux,
+      hls,
+      storyboard,
+    }),
+  )
+  return res.type('application/json').set('Content-Length', String(body.length)).end(body)
+}
+
+export async function deliverMedia(
+  file: File,
+  { parts, res, thumbnail }: { parts: readonly string[]; res: Response; thumbnail?: string },
+) {
   res.set('Cache-Control', 'private, no-store')
-  const video = file.mimeType.toLowerCase().startsWith('video/')
-  const manualPoster = parts.length === 1 && /^manual-poster-([a-f0-9]{64})\.webp$/.exec(parts[0])
-  if (manualPoster) {
+  const name = parts.length === 1 ? parts[0] : undefined
+  if (name === 'media.json') return await sendManifest(file, { res, thumbnail })
+  const manualPoster = name === undefined ? null : /^manual-poster-([a-f0-9]{64})\.webp$/.exec(name)
+  if (manualPoster !== null) {
     const data = await getOverridePoster(file, manualPoster[1])
     if (res.destroyed) return
-    return res.status(200).type('image/webp').set('X-Content-Type-Options', 'nosniff')
-      .set('Content-Length', String(data.length)).end(data)
+    return res
+      .status(HTTP.OK)
+      .type('image/webp')
+      .set('X-Content-Type-Options', 'nosniff')
+      .set('Content-Length', String(data.length))
+      .end(data)
   }
-  if (parts.length !== 1 || parts[0] !== 'media.json') {
-    if (video && parts.length === 1 && parts[0] === 'poster.webp') {
-      // Old automatic-poster URLs cannot bypass a newly installed override.
-      await assertThumbnailCurrent(file)
-      if (activeThumbnailOverride(file)) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'Media unavailable.')
-    }
-    return sendArtifact(file, parts, res)
-  }
-  const { state, image, poster, remux, hls, storyboard } = await requestRendition(file)
-  if (hls || remux) await refreshPlaybackPin(file).catch(() => {})
-  if (video) await assertThumbnailCurrent(file)
-  const manual = video && activeThumbnailOverride(file)
-    ? `manual-poster-${thumbnailVersion(file)}.webp` : undefined
-  // Send only public artifact names, never worker state, local paths or source IDs.
-  // Express's json()/send() can turn a deliberately no-store response into a
-  // 304 for If-None-Match: *. A manifest must describe the current override.
-  const body = Buffer.from(JSON.stringify({ state, image, poster: manual ?? poster ?? (image ? undefined : thumbnail), remux, hls, storyboard }))
-  return res.type('application/json').set('Content-Length', String(body.length)).end(body)
+  // WHY: An old automatic-poster URL must not bypass a newly installed override.
+  if (name === 'poster.webp' && (await currentManualPoster(file)) !== undefined)
+    throw mediaUnavailable()
+  return await sendArtifact(file, { parts, res })
 }
 
 export async function deliverMedium(file: File, res: Response) {
   const result = await requestRendition(file)
-  if (result.image) return sendArtifact(file, [result.image], res)
-  if (result.state === 'pending') return res.status(202).set('Retry-After', '2').end()
-  return res.status(404).end()
+  if (result.image !== undefined && result.image !== '')
+    return await sendArtifact(file, { parts: [result.image], res })
+  if (result.state === 'pending') return res.status(HTTP.ACCEPTED).set('Retry-After', '2').end()
+  return res.status(HTTP.NOT_FOUND).end()
 }

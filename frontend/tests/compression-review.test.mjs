@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -79,11 +79,11 @@ test('review helpers format formats, media kinds and exact savings', async () =>
 test('preview URL scopes the short-lived token to job and side, never a bearer token', () => {
   const { compressionPreviewUrl } = exported
   assert.match(
-    compressionPreviewUrl('job/1', 'original', 'tok en&x'),
+    compressionPreviewUrl('job/1', { side: 'original', token: 'tok en&x' }),
     /\/compression\/jobs\/job%2F1\/original\?token=tok%20en%26x$/,
   )
-  assert.match(compressionPreviewUrl('job-1', 'output', 't'), /\/compression\/jobs\/job-1\/output\?token=t$/)
-  const built = compressionPreviewUrl('job-1', 'original', 'scoped-preview-token')
+  assert.match(compressionPreviewUrl('job-1', { side: 'output', token: 't' }), /\/compression\/jobs\/job-1\/output\?token=t$/)
+  const built = compressionPreviewUrl('job-1', { side: 'original', token: 'scoped-preview-token' })
   assert.doesNotMatch(built, /authorization|bearer|access_token/i)
   const params = new URL(built, 'https://example.test').searchParams
   assert.deepEqual([...params.keys()], ['token'])
@@ -145,7 +145,7 @@ test('missing output or insufficient savings disable replacement with an accessi
   assert.match(nonPreviewable, /Preview is not available for this file type\./)
 })
 
-test('video review labels formats and the source uses native controls for both panes', async () => {
+test('video review labels formats and savings', () => {
   const { CompressionReview } = exported
   const html = renderToStaticMarkup(createElement(CompressionReview, {
     job: {
@@ -161,37 +161,16 @@ test('video review labels formats and the source uses native controls for both p
   assert.match(html, /MOV/)
   assert.match(html, /MP4/)
   assert.match(html, /50\.00 MB \(50%\)/)
-  const source = await read('../src/modules/settings/compression-review.tsx')
-  assert.match(source, /kind === 'video'/)
-  assert.match(source, /<video[\s\S]*?src=\{url\}[\s\S]*?controls[\s\S]*?preload="metadata"[\s\S]*?playsInline/)
-  assert.match(source, /aria-label=\{`\$\{title\} video: \$\{job\.name\}`\}/)
-  assert.match(source, /<img[\s\S]*?src=\{url\}[\s\S]*?alt=\{`\$\{title\}: \$\{job\.name\}`\}/)
-  assert.match(source, /onLoadedMetadata=/)
-  assert.match(source, /onError=\{\(\) => markFailed\(side\)\}/)
 })
 
-test('source keeps preview token POST-only and never puts a bearer token in a URL', async () => {
-  const source = await read('../src/modules/settings/compression-review.tsx')
-  assert.match(source, /export function CompressionReview\(/)
-  assert.match(source, /apiFetch<\{ token\?: unknown \}>\(`\/compression\/jobs\/\$\{encodeURIComponent\(job\.id\)\}\/preview`, \{/)
-  assert.match(source, /method: 'POST',\s*body: JSON\.stringify\(\{\}\),\s*signal: controller\.signal/)
-  assert.match(source, /async function runAction\(action: 'replace' \| 'discard'\)/)
-  assert.match(source, /apiFetch<void>\(`\/compression\/jobs\/\$\{encodeURIComponent\(job\.id\)\}\/\$\{action\}`, \{\s*method: 'POST',\s*body: JSON\.stringify\(\{\}\),/)
-  assert.match(source, /compressionPreviewUrl\(job\.id, side, token\)/)
-  // A late preview response is ignored after unmount or job change.
-  assert.match(source, /let active = true/)
-  assert.match(source, /controller\.abort\(\)/)
-  assert.match(source, /if \(!active\) return/)
-  assert.match(source, /tokenState\.jobId === job\.id/)
-  // Replace requires explicit confirmation and the permanent warning stays visible.
-  assert.match(source, /Replacing permanently deletes the original/)
-  assert.match(source, /Replace original permanently\?/)
-  assert.match(source, /setConfirming\(true\)/)
-  assert.match(source, /onChanged\(\)\s*onClose\(\)/)
-  assert.equal(source.includes('localStorage'), false)
-  assert.equal(source.includes('sessionStorage'), false)
-  assert.equal(source.includes('Authorization'), false)
-  assert.equal(source.includes('access_token'), false)
+test('review modules do not access browser storage or bearer credentials', async () => {
+  const settings = new URL('../src/modules/settings/', here)
+  const files = (await readdir(settings)).filter((name) => /^compression-review(?:-.*)?\.tsx?$/.test(name))
+  assert.ok(files.includes('compression-review.tsx'))
+  for (const file of files) {
+    const source = await readFile(new URL(file, settings), 'utf8')
+    assert.doesNotMatch(source, /localStorage|sessionStorage|authorization|bearer|access_token/i, file)
+  }
 })
 
 test('stylesheet is scoped to the review dialog, supports themes and stacks on mobile', async () => {

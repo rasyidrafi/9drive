@@ -16,6 +16,74 @@ type ShareDependencies = {
   copyLink: (url: string) => Promise<void>
 }
 
+const COPY_FEEDBACK_DURATION_MS = 1600
+
+type ShareOperation = {
+  isCurrent: () => boolean
+  update: (change: Partial<ShareDialog>) => void
+}
+
+async function loadShareLink({ requestLink, update }: {
+  requestLink: () => Promise<string>
+  update: ShareOperation['update']
+}) {
+  try {
+    const url = await requestLink()
+    update({ url, pending: false })
+  } catch (error) {
+    update({ pending: false, error: error instanceof Error ? error.message : 'Failed to create share link' })
+  }
+}
+
+function pendingShare(file: ShareFile): ShareDialog {
+  return { file, url: '', pending: true, error: '', copied: false, publicUrl: '', makingPublic: false }
+}
+
+async function copyShareLink({ url, copyLink, isCurrent, update, showCopied }: ShareOperation & {
+  url: string
+  copyLink: ShareDependencies['copyLink']
+  showCopied: () => void
+}) {
+  update({ error: '', copied: false })
+  try {
+    await copyLink(url)
+    if (isCurrent()) showCopied()
+  } catch {
+    update({ error: 'Could not copy the link. Select the link and copy it manually.' })
+  }
+}
+
+async function publishGoogleDriveLink({ requestLink, copyLink, isCurrent, update }: ShareOperation & {
+  requestLink: () => Promise<string | undefined>
+  copyLink: ShareDependencies['copyLink']
+}) {
+  update({ makingPublic: true, error: '' })
+  try {
+    const url = await requestLink()
+    if (!isCurrent()) return
+    if (url == null || url === '') throw new Error('Google Drive made the file public but did not return a link.')
+    update({ publicUrl: url })
+    try {
+      await copyLink(url)
+    } catch {
+      update({ error: 'The file is public. Select the Google Drive link and copy it manually.' })
+    }
+  } catch (error) {
+    update({ error: error instanceof Error ? error.message : 'Failed to update Google Drive permission' })
+  } finally {
+    update({ makingPublic: false })
+  }
+}
+
+function hasShareLink(selected: ShareDialog | null): selected is ShareDialog {
+  return selected !== null && selected.url !== ''
+}
+
+function subscribeToDialog(listeners: Set<() => void>, listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
 export function createShareDialog({ createLink, createPublicLink, copyLink }: ShareDependencies) {
   let state: ShareDialog | null = null
   let session: AbortController | undefined
@@ -31,6 +99,8 @@ export function createShareDialog({ createLink, createPublicLink, copyLink }: Sh
     if (session === active && state) publish({ ...state, ...change })
   }
 
+  const operation = (active: AbortController): ShareOperation => ({ isCurrent: () => session === active, update: (change) => update(active, change) })
+
   function invalidate() {
     session?.abort()
     session = undefined
@@ -40,20 +110,12 @@ export function createShareDialog({ createLink, createPublicLink, copyLink }: Sh
 
   return {
     getSnapshot: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
+    subscribe: (listener: () => void) => subscribeToDialog(listeners, listener),
     async open(file: ShareFile) {
       invalidate()
       const active = session = new AbortController()
-      publish({ file, url: '', pending: true, error: '', copied: false, publicUrl: '', makingPublic: false })
-      try {
-        const url = await createLink(file.id, active.signal)
-        update(active, { url, pending: false })
-      } catch (error) {
-        update(active, { pending: false, error: error instanceof Error ? error.message : 'Failed to create share link' })
-      }
+      publish(pendingShare(file))
+      await loadShareLink({ ...operation(active), requestLink: () => createLink(file.id, active.signal) })
     },
     close() {
       invalidate()
@@ -61,38 +123,18 @@ export function createShareDialog({ createLink, createPublicLink, copyLink }: Sh
     },
     async copy(selected: ShareDialog | null) {
       const active = session
-      if (!active || state !== selected || !selected?.url) return
+      if (!active || state !== selected || !hasShareLink(selected)) return
       clearTimeout(copyTimer)
-      update(active, { error: '', copied: false })
-      try {
-        await copyLink(selected.url)
-        if (session !== active) return
+      await copyShareLink({ ...operation(active), url: selected.url, copyLink, showCopied: () => {
         update(active, { copied: true })
         clearTimeout(copyTimer)
-        copyTimer = setTimeout(() => update(active, { copied: false }), 1600)
-      } catch {
-        update(active, { error: 'Could not copy the link. Select the link and copy it manually.' })
-      }
+        copyTimer = setTimeout(() => update(active, { copied: false }), COPY_FEEDBACK_DURATION_MS)
+      } })
     },
     async makePublic(selected: ShareDialog | null) {
       const active = session
-      if (!active || state !== selected || !selected?.url || selected.publicUrl || selected.makingPublic) return
-      update(active, { makingPublic: true, error: '' })
-      try {
-        const url = await createPublicLink(selected.file.id, active.signal)
-        if (session !== active) return
-        if (!url) throw new Error('Google Drive made the file public but did not return a link.')
-        update(active, { publicUrl: url })
-        try {
-          await copyLink(url)
-        } catch {
-          update(active, { error: 'The file is public. Select the Google Drive link and copy it manually.' })
-        }
-      } catch (error) {
-        update(active, { error: error instanceof Error ? error.message : 'Failed to update Google Drive permission' })
-      } finally {
-        update(active, { makingPublic: false })
-      }
+      if (!active || state !== selected || !hasShareLink(selected) || selected.publicUrl !== '' || selected.makingPublic) return
+      await publishGoogleDriveLink({ ...operation(active), copyLink, requestLink: () => createPublicLink(selected.file.id, active.signal) })
     },
   }
 }

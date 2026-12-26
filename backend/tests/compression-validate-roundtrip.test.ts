@@ -29,9 +29,9 @@ test('real compressor PNG and JPEG results survive independent validation', asyn
       const input = join(dir, `original.${kind}`), output = join(dir, `${kind}.webp`)
       const original = await image.clone()[kind]({ quality: 100, compressionLevel: 0 }).toBuffer()
       await writeFile(input, original)
-      assert.equal(await compressImage(input, output, AbortSignal.timeout(60_000)), 'encoded')
+      assert.equal(await compressImage(input, { output, signal: AbortSignal.timeout(60_000) }), 'encoded')
       const candidate = await readFile(output)
-      await validate(asset(original, `image/${kind}`), asset(candidate, 'image/webp'), hash(candidate), AbortSignal.timeout(60_000))
+      await validate({ source: asset(original, `image/${kind}`), output: asset(candidate, 'image/webp'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) })
       if (kind === 'png') {
         // 1000 pixels/metre = 127000/5000 DPI. A forged generated EXIF
         // resolution must fail even with a matching declared hash.
@@ -40,7 +40,7 @@ test('real compressor PNG and JPEG results survive independent validation', asyn
         const at = bad.indexOf(rational)
         assert.ok(at > 0)
         bad[at] ^= 1
-        await assert.rejects(validate(asset(original, 'image/png'), asset(bad, 'image/webp'), hash(bad), AbortSignal.timeout(60_000)))
+        await assert.rejects(validate({ source: asset(original, 'image/png'), output: asset(bad, 'image/webp'), expectedHash: hash(bad), signal: AbortSignal.timeout(60_000) }))
       }
     }
   } finally { await rm(dir, { recursive: true, force: true }) }
@@ -54,26 +54,26 @@ test('real video compressor output passes streamed independent validation', asyn
     const input = join(dir, 'original.mp4'), output = join(dir, 'candidate.mp4')
     await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=3',
       '-c:v', 'libx264', '-crf', '10', '-threads', '2', '-movflags', '+faststart', '-y', input])
-    assert.equal(await compressVideo(input, output, AbortSignal.timeout(60_000)), 'encoded')
+    assert.equal(await compressVideo(input, { output, signal: AbortSignal.timeout(60_000) }), 'encoded')
     const original = await readFile(input), candidate = await readFile(output)
-    await validate(asset(original, 'video/mp4'), asset(candidate, 'video/mp4'), hash(candidate), AbortSignal.timeout(60_000))
+    await validate({ source: asset(original, 'video/mp4'), output: asset(candidate, 'video/mp4'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) })
     // The original can have metadata after mdat. The review output cannot.
     const tail = join(dir, 'tail.mp4')
     await exec('ffmpeg', ['-v', 'error', '-i', input, '-c', 'copy', tail])
     const tailBytes = await readFile(tail)
     assert.ok(tailBytes.indexOf('moov') > tailBytes.indexOf('mdat'))
-    await validate(asset(tailBytes, 'video/mp4'), asset(candidate, 'video/mp4'), hash(candidate), AbortSignal.timeout(60_000))
+    await validate({ source: asset(tailBytes, 'video/mp4'), output: asset(candidate, 'video/mp4'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) })
     // Keep an apparently valid x264 SEI but alter the source payload. Its
     // generic ffprobe side-data label still matches, its bytes do not.
     const alteredSei = Buffer.from(original)
     const seiAt = alteredSei.indexOf('x264 - core ')
     assert.ok(seiAt >= 0)
     alteredSei[seiAt + 'x264 - core '.length] ^= 1
-    await assert.rejects(validate(asset(alteredSei, 'video/mp4'), asset(candidate, 'video/mp4'), hash(candidate), AbortSignal.timeout(60_000)))
+    await assert.rejects(validate({ source: asset(alteredSei, 'video/mp4'), output: asset(candidate, 'video/mp4'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) }))
     // Unknown nested user metadata cannot be silently discarded by ffprobe.
     const unknown = Buffer.from(original), metadataAt = unknown.indexOf(Buffer.from([0xa9, 0x74, 0x6f, 0x6f]))
     assert.ok(metadataAt >= 0)
     unknown.write('zzzz', metadataAt, 4, 'ascii')
-    await assert.rejects(validate(asset(unknown, 'video/mp4'), asset(candidate, 'video/mp4'), hash(candidate), AbortSignal.timeout(60_000)))
+    await assert.rejects(validate({ source: asset(unknown, 'video/mp4'), output: asset(candidate, 'video/mp4'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) }))
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

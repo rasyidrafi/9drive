@@ -1,0 +1,45 @@
+name: TypeScript guardrails
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --include=dev --no-audit --no-fund
+        working-directory: backend
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend/src/modules/ai
+      - run: npm run prisma:generate
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql://fixture:fixture@127.0.0.1:1/unused
+      - run: npm ci --include=dev --no-audit --no-fund
+        working-directory: frontend
+      - run: node --test scripts/architecture.test.mjs
+      - run: npm --prefix backend run typecheck:tests
+      - run: npm --prefix backend run lint:biome
+      - run: npm --prefix frontend run lint:biome
+      - name: Check ESLint errors on added and edited lines
+        if: github.event_name == 'pull_request'
+        run: node scripts/lint-changes.mjs --base "${{ github.event.pull_request.base.sha }}"
+      - name: Full ESLint audit
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          status=0
+          npm --prefix backend run lint:eslint || status=1
+          npm --prefix frontend run lint:eslint || status=1
+          exit "$status"

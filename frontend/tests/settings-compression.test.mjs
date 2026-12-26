@@ -43,7 +43,7 @@ const bundle = await build({
       name: 'compression-review-stub',
       enforce: 'pre',
       resolveId: (id, importer) => id === './compression-review' &&
-        importer?.replace(/\\/g, '/').endsWith('/src/modules/settings/compression-settings.tsx')
+        importer?.replace(/\\/g, '/').endsWith('/src/modules/settings/compression-history-dialogs.tsx')
         ? reviewStub
         : null,
       load: (id) => id === reviewStub ? `export function CompressionReview() { return null }` : null,
@@ -70,13 +70,21 @@ const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const bundleFile = fileURLToPath(new URL(`${output.find((item) => item.type === 'chunk').fileName}`, `file://${bundleDir}/`))
 const { CompressionJobsAdmin, CompressionSettings, CompressionWorkersAdmin } = await import(bundleFile)
 const { createElement, Fragment } = await import('react')
-const { MemoryRouter } = await import('react-router-dom')
+const { MemoryRouter } = await import('react-router')
 const withRouter = (el) => createElement(MemoryRouter, null, el)
 const { renderToString } = await import('react-dom/server')
 
 const here = new URL('.', import.meta.url)
 const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
-const source = read('../src/modules/settings/compression-settings.tsx')
+const settingsSource = name => read(`../src/modules/settings/compression-${name}`)
+const ownerSource = settingsSource('settings.tsx')
+const workerSources = ['admin.tsx', 'list.tsx', 'lifecycle.ts', 'registration.tsx', 'registration-state.ts', 'revoke.tsx']
+  .map(name => settingsSource(`workers-${name}`)).join('\n')
+const source = [ownerSource, workerSources, ...[
+  'settings-overview.ts', 'settings-loading.tsx', 'policy-panel.tsx',
+  'history-bulk.ts', 'history-dialogs.tsx', 'history-queue.tsx', 'history-section.tsx',
+  'jobs-admin.tsx', 'jobs-list.tsx', 'jobs-retry.ts',
+].map(settingsSource)].join('\n')
 const settingsPage = read('../src/pages/SettingsPage.tsx')
 const css = read('../src/modules/settings/compression-settings.css')
 
@@ -92,9 +100,11 @@ test('compression tasks and statuses follow the owner API', () => {
     assert.ok(compressionStatusLabels[status])
   }
   assert.equal(compressionStatusLabel('custom'), 'custom')
+  assert.equal(compressionStatusLabel('__proto__'), '__proto__')
   assert.match(compressionStatusLabel('waiting'), /waiting for worker/i)
   assert.equal(compressionTaskLabel('image.compress'), 'Image compression')
   assert.equal(compressionTaskLabel('custom.task'), 'custom.task')
+  assert.equal(compressionTaskLabel('constructor'), 'constructor')
   assert.equal(formatCompressionTasks(['image.compress', 'video.compress']), 'Image compression, Video compression')
   assert.equal(formatCompressionTasks([]), 'No compression tasks')
   assert.equal(BUILTIN_COMPRESSION_WORKER_ID, 'builtin')
@@ -227,11 +237,12 @@ test('settings navigation exposes Compression to owners and gates worker admin c
   assert.match(settingsPage, /\{ id: 'compression', label: 'Compression', icon: Minimize2 \}/)
   assert.match(settingsPage, /resolveSettingsSection\(hash/)
   assert.match(settingsPage, /<CompressionSettings isAdmin=\{isAdmin\} \/>/)
-  assert.doesNotMatch(source.match(/export function CompressionSettings[\s\S]*?export function CompressionWorkersAdmin/)[0], /Register worker/)
-  assert.match(source, /export function CompressionWorkersAdmin[\s\S]*?Register worker/)
-  assert.match(source, /compressionWorkerActions\(worker\)/)
-  assert.match(source, /Manage workers/)
-  assert.match(source, /View jobs/)
+  assert.doesNotMatch(ownerSource, /Register worker|CompressionRegistration/)
+  assert.match(ownerSource, /export \{ CompressionWorkersAdmin \} from '\.\/compression-workers-admin'/)
+  assert.match(workerSources, /export function CompressionWorkersAdmin[\s\S]*?Register worker/)
+  assert.match(workerSources, /compressionWorkerActions\(worker\)/)
+  assert.match(ownerSource, /Manage workers/)
+  assert.match(ownerSource, /View jobs/)
 })
 
 test('CSS is scoped to .settings-compression and uses Folio tokens', () => {

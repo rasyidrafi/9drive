@@ -111,7 +111,7 @@ beforeEach(() => {
     },
   })
   if (!Object.hasOwn(globalThis, 'XMLHttpRequest')) delete globalThis.XMLHttpRequest
-  setAuthSession('access', 'refresh', user)
+  setAuthSession({ accessToken: 'access', sessionId: 'refresh', user })
 })
 
 test('upload uses XHR, sends auth and upload headers, and reports loaded bytes', async (t) => {
@@ -146,11 +146,11 @@ test('upload uses XHR, sends auth and upload headers, and reports loaded bytes',
 
 test('a 401 upload refreshes through fetch and replays the body with the renewed token', async (t) => {
   installXhr(t)
-  setAuthSession('expired', 'refresh', user)
+  setAuthSession({ accessToken: 'expired', sessionId: 'refresh', user })
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.match(String(url), /\/auth\/refresh$/)
     assert.equal(options.method, 'POST')
-    assert.deepEqual(JSON.parse(options.body), { refreshToken: 'refresh' })
+    assert.deepEqual(JSON.parse(options.body), { sessionId: 'refresh' })
     return Response.json({ accessToken: 'renewed' })
   })
   const progress = []

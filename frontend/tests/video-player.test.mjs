@@ -113,11 +113,11 @@ function mockPause(element) {
 }
 
 test('resolves relative and capability-prefixed assets without rebasing unrelated URLs', () => {
-  assert.equal(resolveVideoAsset('hls/master.m3u8', '/api/preview/old', '/api/preview/new'), '/api/preview/new/hls/master.m3u8')
-  assert.equal(resolveVideoAsset('/api/preview/old/hls/master.m3u8', '/api/preview/old', '/api/preview/new'), '/api/preview/new/hls/master.m3u8')
-  assert.equal(resolveVideoAsset('https://9drive.test/api/preview/old/frames.vtt', '/api/preview/old', '/api/preview/new'), '/api/preview/new/frames.vtt')
-  assert.equal(resolveVideoAsset('/api/preview/older/hls.m3u8', '/api/preview/old', '/api/preview/new'), '/api/preview/older/hls.m3u8')
-  assert.equal(resolveVideoAsset('https://cdn.test/video.m3u8', '/api/preview/old', '/api/preview/new'), 'https://cdn.test/video.m3u8')
+  assert.equal(resolveVideoAsset({ asset: 'hls/master.m3u8', originalSrc: '/api/preview/old', currentSrc: '/api/preview/new' }), '/api/preview/new/hls/master.m3u8')
+  assert.equal(resolveVideoAsset({ asset: '/api/preview/old/hls/master.m3u8', originalSrc: '/api/preview/old', currentSrc: '/api/preview/new' }), '/api/preview/new/hls/master.m3u8')
+  assert.equal(resolveVideoAsset({ asset: 'https://9drive.test/api/preview/old/frames.vtt', originalSrc: '/api/preview/old', currentSrc: '/api/preview/new' }), '/api/preview/new/frames.vtt')
+  assert.equal(resolveVideoAsset({ asset: '/api/preview/older/hls.m3u8', originalSrc: '/api/preview/old', currentSrc: '/api/preview/new' }), '/api/preview/older/hls.m3u8')
+  assert.equal(resolveVideoAsset({ asset: 'https://cdn.test/video.m3u8', originalSrc: '/api/preview/old', currentSrc: '/api/preview/new' }), 'https://cdn.test/video.m3u8')
 })
 
 test('validates the Google embed host and path and resets near-complete playback', () => {

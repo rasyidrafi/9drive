@@ -69,15 +69,15 @@ test('a slow response cannot replace a newer response, even if it ignores abort'
   const slow = Promise.withResolvers()
   const results = []
   let oldSignal
-  const oldRun = request.run((signal) => {
+  const oldRun = request.run({ load: (signal) => {
     oldSignal = signal
     return slow.promise
-  }, (data) => results.push(data))
+  }, onSuccess: (data) => results.push(data) })
 
-  await request.run(async (signal) => {
+  await request.run({ load: async (signal) => {
     assert.equal(signal.aborted, false)
     return 'new'
-  }, (data) => results.push(data))
+  }, onSuccess: (data) => results.push(data) })
   assert.equal(oldSignal.aborted, true)
   slow.resolve('old')
   await oldRun
@@ -89,8 +89,8 @@ test('aborted request errors are ignored; current request errors are reported', 
   const slow = Promise.withResolvers()
   const errors = []
   const fail = (error) => errors.push(error.message)
-  const oldRun = request.run(() => slow.promise, assert.fail, fail)
-  await request.run(async () => { throw new Error('current') }, assert.fail, fail)
+  const oldRun = request.run({ load: () => slow.promise, onSuccess: assert.fail, onError: fail })
+  await request.run({ load: async () => { throw new Error('current') }, onSuccess: assert.fail, onError: fail })
   slow.reject(new Error('old'))
   await oldRun
   assert.deepEqual(errors, ['current'])
@@ -99,7 +99,7 @@ test('aborted request errors are ignored; current request errors are reported', 
 test('cleanup invalidates a pending request even without a replacement', async () => {
   const request = createLatestDriveRequest()
   const slow = Promise.withResolvers()
-  const pending = request.run(() => slow.promise, assert.fail, assert.fail)
+  const pending = request.run({ load: () => slow.promise, onSuccess: assert.fail, onError: assert.fail })
   request.cancel()
   slow.resolve('closed or unmounted')
   await pending

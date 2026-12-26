@@ -5,9 +5,10 @@ export const compressionTaskLabels: Record<CompressionTask, string> = {
   'image.compress': 'Image compression',
   'video.compress': 'Video compression',
 }
+const taskLabelsByName = new Map(Object.entries(compressionTaskLabels))
 
 export function compressionTaskLabel(task: string): string {
-  return compressionTaskLabels[task as CompressionTask] ?? task
+  return taskLabelsByName.get(task) ?? task
 }
 
 export function formatCompressionTasks(tasks: readonly string[]): string {
@@ -40,9 +41,10 @@ export const compressionStatusLabels: Record<CompressionJobStatus, string> = {
   expired: 'Expired',
   failed: 'Failed',
 }
+const statusLabelsByName = new Map(Object.entries(compressionStatusLabels))
 
 export function compressionStatusLabel(status: string): string {
-  return compressionStatusLabels[status as CompressionJobStatus] ?? status
+  return statusLabelsByName.get(status) ?? status
 }
 
 export type CompressionMode = 'review' | 'replace'
@@ -70,17 +72,21 @@ export function policyDraft(policy: CompressionPolicy): CompressionPolicyDraft {
   }
 }
 
+const MAX_THRESHOLD_MIB = 2_147_483_647
+
 function parseThreshold(value: string, label: string): number | string {
   const trimmed = value.trim()
   if (!/^\d+$/.test(trimmed)) return `${label} threshold must be a positive whole number of MiB.`
   const threshold = Number(trimmed)
-  if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > 2147483647) {
+  if (!Number.isSafeInteger(threshold) || threshold < 1 || threshold > MAX_THRESHOLD_MIB) {
     return `${label} threshold must be between 1 and 2,147,483,647 MiB.`
   }
   return threshold
 }
 
-export function validatePolicyDraft(draft: CompressionPolicyDraft): CompressionPolicy | string {
+export function validatePolicyDraft(
+  draft: Omit<CompressionPolicyDraft, 'mode'> & { mode: string },
+): CompressionPolicy | string {
   if (draft.mode !== 'review' && draft.mode !== 'replace') return 'Choose a valid compression mode.'
   const imageMiB = parseThreshold(draft.imageMiB, 'Image')
   if (typeof imageMiB === 'string') return imageMiB
@@ -95,10 +101,12 @@ function sameThreshold(value: string, saved: number) {
 }
 
 export function isPolicyDirty(draft: CompressionPolicyDraft, saved: CompressionPolicy): boolean {
-  return draft.automatic !== saved.automatic ||
+  return (
+    draft.automatic !== saved.automatic ||
     draft.mode !== saved.mode ||
     !sameThreshold(draft.imageMiB, saved.imageMiB) ||
     !sameThreshold(draft.videoMiB, saved.videoMiB)
+  )
 }
 
 export type CompressionWorker = {
@@ -119,7 +127,9 @@ export const compressionWorkerActionLabels: Record<CompressionWorkerAction, stri
   revoke: 'Revoke',
 }
 
-export function compressionWorkerActions(worker: Pick<CompressionWorker, 'id' | 'paused'>): CompressionWorkerAction[] {
+export function compressionWorkerActions(
+  worker: Pick<CompressionWorker, 'id' | 'paused'>,
+): CompressionWorkerAction[] {
   if (worker.id === BUILTIN_COMPRESSION_WORKER_ID) return []
   return worker.paused ? ['resume', 'revoke'] : ['pause', 'revoke']
 }
@@ -129,19 +139,31 @@ export type CompressionWorkerDraft = {
   tasks: CompressionTask[]
 }
 
-export function validateCompressionWorkerDraft(draft: CompressionWorkerDraft): { name: string; tasks: CompressionTask[] } | string {
+export const MAX_COMPRESSION_WORKER_NAME_LENGTH = 80
+
+export function validateCompressionWorkerDraft(
+  draft: CompressionWorkerDraft,
+): { name: string; tasks: CompressionTask[] } | string {
   const name = draft.name.trim()
-  if (!name || name.length > 80) return 'Enter a worker name between 1 and 80 characters.'
-  const tasks = compressionTasks.filter((task) => draft.tasks.includes(task))
+  if (!name || name.length > MAX_COMPRESSION_WORKER_NAME_LENGTH)
+    return 'Enter a worker name between 1 and 80 characters.'
+  const requested = new Set(draft.tasks)
+  const tasks = compressionTasks.filter((task) => requested.has(task))
   if (!tasks.length) return 'Choose at least one compression task.'
   return { name, tasks }
 }
 
-export function compressionWorkersForTask(workers: CompressionWorker[], task: CompressionTask): CompressionWorker[] {
+export function compressionWorkersForTask(
+  workers: CompressionWorker[],
+  task: CompressionTask,
+): CompressionWorker[] {
   return workers.filter((worker) => worker.online && !worker.paused && worker.tasks.includes(task))
 }
 
-export function compressionAvailabilityLabel(workers: CompressionWorker[], task: CompressionTask): string {
+export function compressionAvailabilityLabel(
+  workers: CompressionWorker[],
+  task: CompressionTask,
+): string {
   const online = compressionWorkersForTask(workers, task)
   if (!online.length) return 'Waiting for worker'
   const builtin = online.some((worker) => worker.id === BUILTIN_COMPRESSION_WORKER_ID)
@@ -173,15 +195,22 @@ export type CompressionOverview = {
   savedBytes: string
 }
 
-export function compressionListPath(options: { cursor?: string | null; status?: string | null } = {}): string {
+export function compressionListPath(
+  options: { cursor?: string | null; status?: string | null } = {},
+): string {
   const params = new URLSearchParams()
-  if (options.cursor) params.set('cursor', options.cursor)
-  if (options.status) params.set('status', options.status)
+  if (typeof options.cursor === 'string' && options.cursor !== '')
+    params.set('cursor', options.cursor)
+  if (typeof options.status === 'string' && options.status !== '')
+    params.set('status', options.status)
   const query = params.toString()
   return query ? `/compression?${query}` : '/compression'
 }
 
-export function mergeCompressionJobs(existing: CompressionJob[], incoming: CompressionJob[]): CompressionJob[] {
+export function mergeCompressionJobs(
+  existing: CompressionJob[],
+  incoming: CompressionJob[],
+): CompressionJob[] {
   const seen = new Set(existing.map((job) => job.id))
   const merged = [...existing]
   for (const job of incoming) {
@@ -192,30 +221,40 @@ export function mergeCompressionJobs(existing: CompressionJob[], incoming: Compr
   return merged
 }
 
+const ZERO_BYTES = 0n
+const TENTHS_OF_PERCENT_PER_RATIO = 1000n
+const TENTHS_PER_PERCENT = 10
+
 function parseByteString(value: string | null): bigint | null {
   if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return null
   try {
     const bytes = BigInt(value.trim())
-    return bytes >= 0n ? bytes : null
+    return bytes >= ZERO_BYTES ? bytes : null
   } catch {
     return null
   }
 }
 
-export function compressionSavings(originalBytes: string, outputBytes: string | null): { bytes: bigint; percent: string } | null {
+export function compressionSavings(
+  originalBytes: string,
+  outputBytes: string | null,
+): { bytes: bigint; percent: string } | null {
   if (outputBytes === null) return null
   const original = parseByteString(originalBytes)
   const output = parseByteString(outputBytes)
-  if (original === null || output === null || original <= 0n) return null
+  if (original === null || output === null || original <= ZERO_BYTES) return null
   const bytes = original - output
-  const percent = `${Number((bytes * 1000n) / original) / 10}%`
+  const percent = `${Number((bytes * TENTHS_OF_PERCENT_PER_RATIO) / original) / TENTHS_PER_PERCENT}%`
   return { bytes, percent }
 }
 
-const compressionDateFormatter = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+const compressionDateFormatter = new Intl.DateTimeFormat('en', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
 
 export function formatCompressionDate(value: string | null | undefined): string {
-  if (!value) return '—'
+  if (typeof value !== 'string' || value === '') return '—'
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? compressionDateFormatter.format(date) : '—'
 }

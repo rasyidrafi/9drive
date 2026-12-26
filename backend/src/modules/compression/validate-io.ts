@@ -1,78 +1,100 @@
-import { createHash } from 'node:crypto'
-import { Transform, Writable, type Readable } from 'node:stream'
+import { createHash, type Hash } from 'node:crypto'
+import type { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Asset } from './validate.js'
 
-// Never include provider or subprocess errors in the public exception.
+const EMPTY_BYTES = 0n
+const INCLUSIVE_RANGE_ADJUSTMENT = 1n
+const MAX_HEADER_RANGE_BYTES = 8_388_608n
+
+// WHY: Provider and subprocess diagnostics must not escape the validation boundary.
 export function unsafe(): never { throw new Error('Unsafe or unsupported compression output') }
 export function check(signal: AbortSignal): void { if (signal.aborted) unsafe() }
 
-// open() is supplied by a provider and cannot itself be cancelled. If it
-// resolves after cancellation, close the late stream rather than leaking it.
-export async function open(asset: Asset, start: bigint, end: bigint, signal: AbortSignal): Promise<Readable> {
-  check(signal)
-  const pending = Promise.resolve().then(() => asset.open(start, end))
+type ReadRange = { start: bigint; end: bigint; signal: AbortSignal }
+
+function isDestroyable(value: unknown): value is Pick<Readable, 'destroy'> {
+  return typeof value === 'object' && value !== null && typeof (value as Partial<Readable>).destroy === 'function'
+}
+
+export function open(asset: Asset, { start, end, signal }: ReadRange): Promise<Readable> {
   return new Promise((resolve, reject) => {
-    let done = false
-    const aborted = () => { done = true; reject(new Error('Validation cancelled')) }
-    signal.addEventListener('abort', aborted, { once: true })
-    if (signal.aborted) aborted()
-    pending.then(stream => {
-      signal.removeEventListener('abort', aborted)
-      if (done) { if (typeof stream?.destroy === 'function') stream.destroy(); return }
-      done = true
-      if (!stream || typeof stream.pipe !== 'function' || typeof stream.destroy !== 'function') return reject(new Error('Invalid asset stream'))
-      resolve(stream)
-    }, () => { signal.removeEventListener('abort', aborted); if (!done) { done = true; reject(new Error('Asset unavailable')) } })
+    const abort = () => reject(new Error('Validation cancelled'))
+    signal.addEventListener('abort', abort, { once: true })
+    // WHY: Providers may return a stream after cancellation; close it instead of leaking it.
+    void (async () => {
+      try {
+        check(signal)
+        const stream: unknown = await asset.open(start, end)
+        if (!isDestroyable(stream)) return reject(new Error('Invalid asset stream'))
+        if (signal.aborted) { stream.destroy(); return }
+        if (typeof (stream as Partial<Readable>).pipe !== 'function') {
+          stream.destroy()
+          return reject(new Error('Invalid asset stream'))
+        }
+        resolve(stream as Readable)
+      } catch {
+        reject(new Error('Asset unavailable'))
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    })()
   })
 }
 
-// Stream a full range, counting actual bytes and hashing during each pass.
-// No provider-supplied size, checksum, or Content-Length is trusted.
-export async function transfer(asset: Asset, dest: Writable, signal: AbortSignal): Promise<string> {
-  const stream = await open(asset, 0n, asset.size - 1n, signal)
+async function* exactBytes(source: AsyncIterable<unknown>, expected: bigint): AsyncGenerator<Buffer> {
+  let count = EMPTY_BYTES
+  for await (const chunk of source) {
+    if (!Buffer.isBuffer(chunk)) unsafe()
+    count += BigInt(chunk.length)
+    if (count > expected) unsafe()
+    yield chunk
+  }
+  if (count !== expected) unsafe()
+}
+
+// WHY: Count and hash actual bytes, not provider size or checksum headers.
+export async function transfer(asset: Asset, { dest, signal }: { dest: Writable; signal: AbortSignal }): Promise<string> {
+  const stream = await open(asset, { start: EMPTY_BYTES, end: asset.size - INCLUSIVE_RANGE_ADJUSTMENT, signal })
   const hash = createHash('sha256')
-  let count = 0n
-  const meter = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      if (!Buffer.isBuffer(chunk)) return callback(new Error('Invalid data'))
-      count += BigInt(chunk.length)
-      if (count > asset.size) return callback(new Error('Unexpected length'))
-      hash.update(chunk)
-      callback(null, chunk)
-    },
-  })
-  try { await pipeline(stream, meter, dest, { signal }) } catch { unsafe() }
+  try {
+    await pipeline(stream, async function* (source) {
+      for await (const chunk of exactBytes(source, asset.size)) {
+        hash.update(chunk)
+        yield chunk
+      }
+    }, dest, { signal })
+  } catch { unsafe() }
   check(signal)
-  if (count !== asset.size) unsafe()
   return hash.digest('hex')
 }
 
-export async function collect(asset: Asset, signal: AbortSignal): Promise<{ bytes: Buffer; hash: string }> {
+async function collectRange(asset: Asset, options: ReadRange & { hash?: Hash }): Promise<Buffer> {
+  const { start, end, signal, hash } = options
+  const expected = end - start + INCLUSIVE_RANGE_ADJUSTMENT
+  const stream = await open(asset, options)
   const chunks: Buffer[] = []
-  let count = 0
-  const sink = new Writable({ write(chunk: Buffer, _encoding, callback) {
-    count += chunk.length
-    chunks.push(chunk)
-    callback()
-  } })
-  const hash = await transfer(asset, sink, signal)
-  return { bytes: Buffer.concat(chunks, count), hash }
+  try {
+    await pipeline(stream, async source => {
+      for await (const chunk of exactBytes(source, expected)) {
+        hash?.update(chunk)
+        chunks.push(chunk)
+      }
+    }, { signal })
+  } catch { unsafe() }
+  check(signal)
+  return Buffer.concat(chunks, Number(expected))
 }
 
-// Small bounded random-access reads for container headers only.
-export async function range(asset: Asset, start: bigint, end: bigint, signal: AbortSignal): Promise<Buffer> {
-  const expected = end - start + 1n
-  if (start < 0n || end >= asset.size || expected <= 0n || expected > 8n * 1024n * 1024n) unsafe()
-  const stream = await open(asset, start, end, signal)
-  const chunks: Buffer[] = []
-  let count = 0n
-  const sink = new Writable({ write(chunk: Buffer, _encoding, callback) {
-    count += BigInt(chunk.length)
-    if (count > expected) return callback(new Error('Invalid range'))
-    chunks.push(chunk); callback()
-  } })
-  try { await pipeline(stream, sink, { signal }) } catch { unsafe() }
-  if (count !== expected) unsafe()
-  return Buffer.concat(chunks, Number(count))
+export async function collect(asset: Asset, signal: AbortSignal): Promise<{ bytes: Buffer; hash: string }> {
+  const hash = createHash('sha256')
+  const bytes = await collectRange(asset, { start: EMPTY_BYTES, end: asset.size - INCLUSIVE_RANGE_ADJUSTMENT, signal, hash })
+  return { bytes, hash: hash.digest('hex') }
+}
+
+// DESIGN: Bounded random-access reads are for container headers only.
+export async function range(asset: Asset, { start, end, signal }: ReadRange): Promise<Buffer> {
+  const expected = end - start + INCLUSIVE_RANGE_ADJUSTMENT
+  if (start < EMPTY_BYTES || end >= asset.size || expected <= EMPTY_BYTES || expected > MAX_HEADER_RANGE_BYTES) unsafe()
+  return await collectRange(asset, { start, end, signal })
 }

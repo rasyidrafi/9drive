@@ -11,11 +11,9 @@ const videos = new Set<string>(videoFormats)
 const filesPerBatch = 50
 const usersPerBatch = 4
 const intervalMs = 5_000
+const BACKFILL_PRIORITY = 10
 
-// Repairs are limited independently of normal upload/backfill work. The job
-// row also stores a per-identity cooldown, so competing API processes cannot
-// repeatedly regenerate the same corrupt output. The token bucket limits a
-// mass outage's repair fan-out per process without retaining per-file state.
+/* WHY: The token bucket bounds repair fan-out per process without per-file state; the job row bounds repeated repair across processes. */
 const repairIntervalMs = 60_000
 const repairBurst = 20
 let repairTokens = repairBurst
@@ -37,75 +35,80 @@ export function taskFor(mime: string): MediaTask | null {
   return null
 }
 
-// Also used inside publication transactions: a committed upload/import and its
-// job must become visible together. A crash cannot strand an accepted file.
 type RepairObservation = { outputKey: string | null; updatedAt: Date }
+type EnqueueOptions = { file: QueueSource; priority: number; repair?: RepairObservation }
+type JobIdentity = Pick<MediaJob, 'fileId' | 'task' | 'sourceVersion' | 'profileVersion' | 'userId'>
 
-export async function enqueueInTransaction(tx: Prisma.TransactionClient, file: QueueSource, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
+async function readOwnedJobForUpdate(tx: Prisma.TransactionClient, identity: JobIdentity): Promise<MediaJob> {
+  /* WHY: A locking read sees the winner of INSERT IGNORE even after a policy read established an older MySQL snapshot. */
+  const row = (await tx.$queryRaw<MediaJob[]>`
+    SELECT * FROM media_jobs WHERE fileId = ${identity.fileId} AND task = ${identity.task}
+      AND sourceVersion = ${identity.sourceVersion} AND profileVersion = ${identity.profileVersion}
+    FOR UPDATE
+  `).at(0)
+  if (row == null || row.userId !== identity.userId) throw new Error('Media job was not created')
+  return row
+}
+
+async function repairCompletedJob(tx: Prisma.TransactionClient, { job, priority, repair }: { job: MediaJob; priority: number; repair: RepairObservation }): Promise<boolean> {
+  /* WHY: Spend a repair token only for the observed completion, while holding the row lock. */
+  if (job.outputKey !== repair.outputKey || job.updatedAt.getTime() !== repair.updatedAt.getTime() || !takeRepairToken()) return false
+  await tx.mediaJob.updateMany({
+    where: { id: job.id, status: 'completed', outputKey: repair.outputKey, updatedAt: repair.updatedAt },
+    data: {
+      /* WHY: Publication uses database time; the cooldown avoids host skew and allows immediate repair of older output. */
+      status: 'queued', priority: Math.max(job.priority, priority), attempt: 0,
+      availableAt: new Date(job.updatedAt.getTime() + repairIntervalMs),
+      workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: null, outputKey: null, outputBytes: null,
+    },
+  })
+  return true
+}
+
+/* WHY: Upload/import publication and enqueue must commit together so a crash cannot strand an accepted file. */
+export async function enqueueInTransaction(tx: Prisma.TransactionClient, options: EnqueueOptions): Promise<MediaJob | null> {
+  return await enqueueOwnedJob(tx, options)
+}
+
+async function queueTask(tx: Prisma.TransactionClient, file: QueueSource): Promise<MediaTask | null> {
   if (file.status !== 'active' || file.deletedAt != null) return null
   const task = taskFor(file.mimeType)
   if (!task) return null
   const policy = await tx.mediaPolicy.findUnique({ where: { userId: file.userId } })
   if (task === 'image.thumbnail' ? policy?.imageEnabled === false : policy?.videoEnabled === false) return null
+  return task
+}
 
-  const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file), profileVersion }
-  // createMany/skipDuplicates uses the database unique key to settle races even
-  // when multiple API processes publish or observe the same file at once.
-  await tx.mediaJob.createMany({ data: [{ ...identity, userId: file.userId, priority }], skipDuplicates: true })
-  const readLocked = async () => {
-    // In MySQL REPEATABLE READ, an earlier policy read can establish a snapshot
-    // before a competing insert commits. A locking read observes the latest
-    // committed row even when our INSERT IGNORE just lost that race.
-    const [row] = await tx.$queryRaw<MediaJob[]>`
-      SELECT * FROM media_jobs WHERE fileId = ${identity.fileId} AND task = ${identity.task}
-        AND sourceVersion = ${identity.sourceVersion} AND profileVersion = ${identity.profileVersion}
-      FOR UPDATE
-    `
-    if (!row || row.userId !== file.userId) throw new Error('Media job was not created')
-    return row
-  }
-  const job = await readLocked()
+async function enqueueOwnedJob(tx: Prisma.TransactionClient, { file, priority, repair }: EnqueueOptions): Promise<MediaJob | null> {
+  const task = await queueTask(tx, file)
+  if (task === null) return null
+  const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file), profileVersion, userId: file.userId }
+  await tx.mediaJob.createMany({ data: [{ ...identity, priority }], skipDuplicates: true })
+  const job = await readOwnedJobForUpdate(tx, identity)
 
   if (repair && job.status === 'completed') {
-    // Only reset the completion actually observed. A concurrent repair or new
-    // publication must not lose a valid output or interrupt a live lease.
-    // Do not spend a token on a stale observation. The row lock makes the
-    // comparison and the transition atomic across API processes.
-    if (job.outputKey !== repair.outputKey || job.updatedAt.getTime() !== repair.updatedAt.getTime() || !takeRepairToken()) return job
-    await tx.mediaJob.updateMany({
-      where: { id: job.id, status: 'completed', outputKey: repair.outputKey, updatedAt: repair.updatedAt },
-      data: {
-        // Publication uses the database clock for updatedAt. Using it here
-        // avoids host-clock skew and bounds repeat repairs across processes;
-        // older missing outputs can be repaired immediately.
-        status: 'queued', priority: Math.max(job.priority, priority), attempt: 0,
-        availableAt: new Date(job.updatedAt.getTime() + repairIntervalMs),
-        workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: null, outputKey: null, outputBytes: null,
-      },
-    })
+    if (!await repairCompletedJob(tx, { job, priority, repair })) return job
   } else if (job.status === 'queued' && job.priority < priority) {
-    // A visible miss promotes an existing upload/backfill; never demote work.
     await tx.mediaJob.updateMany({ where: { id: job.id, status: 'queued', priority: { lt: priority } }, data: { priority } })
   } else {
     return job
   }
-  return readLocked()
+  return await readOwnedJobForUpdate(tx, identity)
 }
 
-export function enqueue(file: QueueSource, priority: number, repair?: RepairObservation): Promise<MediaJob | null> {
-  return workerTransaction(tx => enqueueInTransaction(tx, file, priority, repair))
+export function enqueue(options: EnqueueOptions): Promise<MediaJob | null> {
+  return workerTransaction(tx => enqueueOwnedJob(tx, options))
 }
 
 type BackfillPolicy = Pick<Prisma.MediaPolicyGetPayload<object>, 'userId' | 'backfillCursor'>
 
 async function backfillPage(policy: BackfillPolicy) {
   const files = await prisma.file.findMany({
-    where: { userId: policy.userId, status: 'active', ...(policy.backfillCursor ? { id: { gt: policy.backfillCursor } } : {}) },
+    where: { userId: policy.userId, status: 'active', ...(policy.backfillCursor != null && policy.backfillCursor !== '' ? { id: { gt: policy.backfillCursor } } : {}) },
     orderBy: { id: 'asc' }, take: filesPerBatch,
   })
-  // Advance the checkpoint only after every job in the page commits. Replays
-  // after crashes and concurrent runners are safe because the key is unique.
-  for (const file of files) await enqueue(file, 10)
+  /* WHY: Advance the checkpoint only after every enqueue commits; the unique key makes crash replays safe. */
+  for (const file of files) await enqueue({ file, priority: BACKFILL_PRIORITY })
   await prisma.mediaPolicy.updateMany({
     where: { userId: policy.userId, backfillActive: true, backfillCursor: policy.backfillCursor },
     data: { backfillCursor: files.at(-1)?.id ?? policy.backfillCursor, backfillActive: files.length === filesPerBatch },
@@ -116,13 +119,12 @@ let userAfter: string | null = null
 let running = false
 let started = false
 
-// One bounded turn is exported for deterministic recovery tests and tooling.
 export async function runMediaQueueBatch(): Promise<void> {
   if (running) return
   running = true
   try {
     const policies = await prisma.mediaPolicy.findMany({
-      where: { backfillActive: true, ...(userAfter ? { userId: { gt: userAfter } } : {}) },
+      where: { backfillActive: true, ...(userAfter != null && userAfter !== '' ? { userId: { gt: userAfter } } : {}) },
       orderBy: { userId: 'asc' }, take: usersPerBatch, select: { userId: true, backfillCursor: true },
     })
     if (!policies.length) { userAfter = null; return }
@@ -130,8 +132,7 @@ export async function runMediaQueueBatch(): Promise<void> {
       try {
         await backfillPage(policy)
       } catch {
-        // A single bad owner cannot block all the other owners. The checkpoint
-        // was not advanced, so this page is retried on the next round.
+        /* WHY: Other owners can progress; the failed owner's unchanged checkpoint is retried next round. */
         console.warn('[media] backfill page failed')
       } finally {
         userAfter = policy.userId

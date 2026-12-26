@@ -1,6 +1,5 @@
 import { prisma } from '../config/prisma.js'
 
-// Usage: npm run user:set-role -- <email> <admin|user>
 const [email, role] = process.argv.slice(2)
 
 async function main() {
@@ -18,12 +17,14 @@ async function main() {
   }
 
   await prisma.user.update({ where: { id: user.id }, data: { role } })
-  console.log(`${user.email} is now ${role === 'admin' ? 'an admin' : 'a regular user'}.`)
+  process.stdout.write(
+    `${user.email} is now ${role === 'admin' ? 'an admin' : 'a regular user'}.\n`,
+  )
 }
 
 main()
-  .catch((error) => {
-    console.error(error)
+  .catch(() => {
+    console.error('set-user-role failed.')
     process.exitCode = 1
   })
   .finally(async () => {

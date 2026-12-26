@@ -1,10 +1,11 @@
+import { HTTP } from '../../utils/http-status.js'
 import { online } from '../workers/runtime.js'
 import { createHash } from 'node:crypto'
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import type { AuthRequest } from '../../middleware/auth.middleware.js'
+import { authenticatedUser, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { encryptText } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { setWorkerStatus } from './admin-service.js'
@@ -13,65 +14,147 @@ import { grantSchema, grantsSchema, taskSchema } from './tasks.js'
 import { cloudSchedules, readCloudSchedule } from './cloud-scheduler.js'
 
 export const builtinRouter = Router()
+const WORKER_ONLINE_MS = 120_000
+const GRANT_HASH_PREFIX_CHARS = 16
+const MAX_GRANT_MODEL_ID_CHARS = 96
 const toggle = z.strictObject({ task: taskSchema.optional(), enabled: z.boolean() })
 const localOnly = { startsWith: 'local:' }
-const invalid = () => new HttpError(400, 'INVALID_WORKER_SETTINGS', 'Check the worker settings and required provider fields.')
+function setPrivateCache(res: Response) {
+  res.set('Cache-Control', 'private, no-store')
+}
+
+const invalid = () =>
+  new HttpError(
+    HTTP.BAD_REQUEST,
+    'INVALID_WORKER_SETTINGS',
+    'Check the worker settings and required provider fields.',
+  )
 
 builtinRouter.get('/', async (req: AuthRequest, res) => {
-  const rows = await prisma.registeredWorker.findMany({ where: { userId: req.user!.id, managedKey: { not: null }, compressionGrants: { equals: Prisma.DbNull } }, orderBy: { createdAt: 'asc' } })
-  const local = rows.filter(w => w.managedKey?.startsWith('local:')).map(w => ({
-    ...grantsSchema.parse(w.grants)[0], workerId: w.id, modelName: w.name,
-    enabled: w.status === 'active', online: online(w, 120_000),
-  }))
-  const row = rows.find(w => w.managedKey === 'cloud' && w.status === 'active')
+  setPrivateCache(res)
+  const rows = await prisma.registeredWorker.findMany({
+    where: {
+      userId: authenticatedUser(req).id,
+      managedKey: { not: null },
+      compressionGrants: { equals: Prisma.DbNull },
+    },
+    orderBy: { createdAt: 'asc' },
+  })
+  const local = rows
+    .filter((worker) => worker.managedKey?.startsWith('local:'))
+    .map((worker) => ({
+      ...grantsSchema.parse(worker.grants)[0],
+      workerId: worker.id,
+      modelName: worker.name,
+      enabled: worker.status === 'active',
+      online: online(worker, WORKER_ONLINE_MS),
+    }))
+  const row = rows.find((worker) => worker.managedKey === 'cloud' && worker.status === 'active')
   let cloud = null
-  if (row?.cloudConfig) {
+  if (row != null && row.cloudConfig != null && row.cloudConfig !== '') {
     try {
       const { cron, config } = readCloudSchedule(row.cloudConfig)
       const { provider, modelId, modelName, accountId, baseUrl } = config
-      cloud = { provider, modelId, modelName, accountId, baseUrl, cron, lastRun: row.cloudLastRun, error: row.cloudError }
+      cloud = {
+        provider,
+        modelId,
+        modelName,
+        accountId,
+        baseUrl,
+        cron,
+        lastRun: row.cloudLastRun,
+        error: row.cloudError,
+      }
     } catch {
-      cloud = { provider: 'unknown', modelId: 'Unavailable', cron: '', error: 'Reconfigure or disable this schedule.' }
+      cloud = {
+        provider: 'unknown',
+        modelId: 'Unavailable',
+        cron: '',
+        error: 'Reconfigure or disable this schedule.',
+      }
     }
   }
   res.json({ local, cloudModels, cloud })
 })
 
 builtinRouter.patch('/', async (req: AuthRequest, res) => {
+  setPrivateCache(res)
   const parsed = toggle.safeParse(req.body)
   if (!parsed.success) throw invalid()
   const { task, enabled } = parsed.data
-  const userId = req.user!.id
-  const rows = await prisma.registeredWorker.findMany({ where: { userId, managedKey: task ? `local:${task}` : localOnly, compressionGrants: { equals: Prisma.DbNull } }, select: { id: true } })
+  const userId = authenticatedUser(req).id
+  const rows = await prisma.registeredWorker.findMany({
+    where: {
+      userId,
+      managedKey: task ? `local:${task}` : localOnly,
+      compressionGrants: { equals: Prisma.DbNull },
+    },
+    select: { id: true },
+  })
   if (!rows.length) throw invalid()
-  for (const row of rows) await setWorkerStatus(userId, row.id, enabled ? 'active' : 'paused', true)
-  res.sendStatus(204)
+  for (const row of rows)
+    await setWorkerStatus({
+      userId,
+      id: row.id,
+      status: enabled ? 'active' : 'paused',
+      managed: true,
+    })
+  res.sendStatus(HTTP.NO_CONTENT)
 })
 
 function cloudGrant(config: CloudConfig) {
   const identity = JSON.stringify([config.provider, config.modelId, config.baseUrl])
-  const hash = createHash('sha256').update(identity).digest('hex').slice(0, 16)
-  return grantSchema.parse({ task: 'image.classification', modelId: `cloud/${config.provider}/${config.modelId}`.replace(/[^a-zA-Z0-9._/-]/g, '_').slice(0, 96), modelRevision: `v1-${hash}` })
+  const hash = createHash('sha256').update(identity).digest('hex').slice(0, GRANT_HASH_PREFIX_CHARS)
+  return grantSchema.parse({
+    task: 'image.classification',
+    modelId: `cloud/${config.provider}/${config.modelId}`
+      .replace(/[^a-zA-Z0-9._/-]/g, '_')
+      .slice(0, MAX_GRANT_MODEL_ID_CHARS),
+    modelRevision: `v1-${hash}`,
+  })
 }
 
 builtinRouter.put('/cloud', async (req: AuthRequest, res) => {
-  const { cron, ...raw } = req.body ?? {}
+  setPrivateCache(res)
+  const body: unknown = req.body
+  if (typeof body !== 'object' || body === null) throw invalid()
+  const { cron, ...raw } = body as Record<string, unknown>
   const parsed = cloudConfigSchema.safeParse(raw)
-  if (!parsed.success || !cloudSchedules.safeParse(cron).success) throw invalid()
-  const userId = req.user!.id
+  const schedule = cloudSchedules.safeParse(cron)
+  if (!parsed.success || !schedule.success) throw invalid()
+  const userId = authenticatedUser(req).id
   const managedKey = 'cloud'
   const data = {
-    name: 'Scheduled cloud classification', grants: [cloudGrant(parsed.data)], status: 'active',
-    cloudConfig: encryptText(JSON.stringify({ config: parsed.data, cron })), cloudError: null,
-    cloudLastRun: null, lastSeenAt: null, sessionHash: null, sessionExpiresAt: null,
+    name: 'Scheduled cloud classification',
+    grants: [cloudGrant(parsed.data)],
+    status: 'active',
+    cloudConfig: encryptText(JSON.stringify({ config: parsed.data, cron: schedule.data })),
+    cloudError: null,
+    cloudLastRun: null,
+    lastSeenAt: null,
+    sessionHash: null,
+    sessionExpiresAt: null,
   }
-  await prisma.registeredWorker.upsert({ where: { userId_managedKey: { userId, managedKey } }, create: { userId, managedKey, ...data }, update: data })
-  res.sendStatus(204)
+  await prisma.registeredWorker.upsert({
+    where: { userId_managedKey: { userId, managedKey } },
+    create: { userId, managedKey, ...data },
+    update: data,
+  })
+  res.sendStatus(HTTP.NO_CONTENT)
 })
 
 builtinRouter.delete('/cloud', async (req: AuthRequest, res) => {
-  await prisma.registeredWorker.updateMany({ where: { userId: req.user!.id, managedKey: 'cloud' }, data: {
-    cloudConfig: null, cloudError: null, cloudLastRun: null, status: 'paused', sessionHash: null, sessionExpiresAt: null,
-  } })
-  res.sendStatus(204)
+  setPrivateCache(res)
+  await prisma.registeredWorker.updateMany({
+    where: { userId: authenticatedUser(req).id, managedKey: 'cloud' },
+    data: {
+      cloudConfig: null,
+      cloudError: null,
+      cloudLastRun: null,
+      status: 'paused',
+      sessionHash: null,
+      sessionExpiresAt: null,
+    },
+  })
+  res.sendStatus(HTTP.NO_CONTENT)
 })

@@ -1,0 +1,177 @@
+import type { Prisma } from '@prisma/client'
+import { prisma } from '../../config/prisma.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
+import { compressionTasks } from './policy.js'
+
+const PAGE_SIZE = 50
+const NO_SAVINGS_BYTES = 0n
+const CURSOR_VERSION = 1
+const CURSOR_KEYS = { version: 'v', createdAt: 'c', id: 'i' } as const
+
+const jobSelect = {
+  id: true,
+  fileId: true,
+  task: true,
+  status: true,
+  mimeType: true,
+  outputMime: true,
+  originalBytes: true,
+  outputBytes: true,
+  expiresAt: true,
+  errorCode: true,
+  createdAt: true,
+  file: { select: { name: true } },
+} satisfies Prisma.CompressionJobSelect
+
+type JobRow = Prisma.CompressionJobGetPayload<{ select: typeof jobSelect }>
+type JobCursor = Pick<JobRow, 'createdAt' | 'id'>
+type Policy = { automatic: boolean; imageMiB: number; videoMiB: number; mode: string }
+type ListQuery = { cursor?: string; status?: string }
+export type WorkerView = {
+  id: string
+  name: string
+  tasks: string[]
+  online: boolean
+  paused: boolean
+}
+
+export function publicPolicy(row: Policy | null): Policy & { mode: 'review' | 'replace' } {
+  if (!row) return { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }
+  return {
+    automatic: row.automatic,
+    imageMiB: row.imageMiB,
+    videoMiB: row.videoMiB,
+    mode: row.mode === 'replace' ? 'replace' : 'review',
+  }
+}
+
+function publicJob(job: JobRow, available: Set<string>) {
+  return {
+    id: job.id,
+    fileId: job.fileId,
+    name: job.file.name,
+    task: job.task,
+    // WHY: Waiting is projected from worker availability, not persisted as a job transition.
+    status: job.status === 'queued' && !available.has(job.task) ? 'waiting' : job.status,
+    mimeType: job.mimeType,
+    outputMime: job.outputMime ?? null,
+    originalBytes: String(job.originalBytes),
+    outputBytes: job.outputBytes == null ? null : String(job.outputBytes),
+    expiresAt: job.expiresAt ? job.expiresAt.toISOString() : null,
+    errorCode: job.errorCode ?? null,
+    createdAt: job.createdAt.toISOString(),
+  }
+}
+
+function encodeCursor(row: JobCursor): string {
+  return Buffer.from(
+    JSON.stringify({
+      [CURSOR_KEYS.version]: CURSOR_VERSION,
+      [CURSOR_KEYS.createdAt]: row.createdAt.toISOString(),
+      [CURSOR_KEYS.id]: row.id,
+    }),
+    'utf8',
+  ).toString('base64url')
+}
+
+function decodeCursor(cursor: string): JobCursor {
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    if (typeof payload !== 'object' || payload === null) throw new Error('bad cursor')
+    const {
+      [CURSOR_KEYS.version]: version,
+      [CURSOR_KEYS.createdAt]: timestamp,
+      [CURSOR_KEYS.id]: id,
+    } = payload as Record<string, unknown>
+    if (
+      version !== CURSOR_VERSION ||
+      typeof timestamp !== 'string' ||
+      typeof id !== 'string' ||
+      !id
+    )
+      throw new Error('bad cursor')
+    const createdAt = new Date(timestamp)
+    if (!Number.isFinite(createdAt.getTime())) throw new Error('bad cursor')
+    return { createdAt, id }
+  } catch {
+    throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_CURSOR', 'Invalid cursor.')
+  }
+}
+
+function cursorFilter(value: string | undefined): Prisma.CompressionJobWhereInput {
+  if (value === undefined || value === '') return {}
+  const { createdAt, id } = decodeCursor(value)
+  return { OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }] }
+}
+
+function statusFilter(
+  status: string | undefined,
+  available: Set<string>,
+): Prisma.CompressionJobWhereInput {
+  if (status === 'waiting' || status === 'queued') {
+    return {
+      status: 'queued',
+      task: {
+        in: compressionTasks.filter((task) => available.has(task) === (status === 'queued')),
+      },
+    }
+  }
+  return status === undefined || status === '' ? {} : { status }
+}
+
+function readList({ userId, where }: { userId: string; where: Prisma.CompressionJobWhereInput }) {
+  return Promise.all([
+    prisma.compressionPolicy.findUnique({
+      where: { userId },
+      select: { automatic: true, imageMiB: true, videoMiB: true, mode: true },
+    }),
+    prisma.compressionJob.findMany({
+      where,
+      select: jobSelect,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: PAGE_SIZE + 1,
+    }),
+    prisma.compressionJob.aggregate({
+      where: { userId, status: 'completed', outputBytes: { not: null }, file: { userId } },
+      _sum: { originalBytes: true, outputBytes: true },
+    }),
+  ])
+}
+
+export async function listCompression({
+  userId,
+  query,
+  workers,
+}: {
+  userId: string
+  query: ListQuery
+  workers: WorkerView[]
+}) {
+  const available = new Set(
+    workers.filter((worker) => worker.online && !worker.paused).flatMap((worker) => worker.tasks),
+  )
+  const pagination = cursorFilter(query.cursor)
+  const [policyRow, rows, savings] = await readList({
+    userId,
+    where: { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination },
+  })
+  const page = rows.slice(0, PAGE_SIZE)
+  const last = page.at(-1)
+  const originalBytes = savings._sum.originalBytes ?? NO_SAVINGS_BYTES
+  const outputBytes = savings._sum.outputBytes ?? NO_SAVINGS_BYTES
+  const savedBytes = originalBytes > outputBytes ? originalBytes - outputBytes : NO_SAVINGS_BYTES
+  return {
+    policy: publicPolicy(policyRow),
+    workers: workers.map((worker) => ({
+      id: worker.id,
+      name: worker.name,
+      tasks: [...worker.tasks],
+      online: Boolean(worker.online),
+      paused: Boolean(worker.paused),
+    })),
+    jobs: page.map((row) => publicJob(row, available)),
+    nextCursor: rows.length > PAGE_SIZE && last ? encodeCursor(last) : null,
+    savedBytes: savedBytes.toString(),
+  }
+}

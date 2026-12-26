@@ -3,21 +3,42 @@ import type { VectorConfig } from '../vector/types.js'
 import type { Calibration } from './types.js'
 
 export type PeopleConfig = VectorConfig & { rules: Map<string, Calibration> }
+const MAX_CALIBRATIONS = 32
 const score = z.number().positive().max(1)
-const rule = z.strictObject({ modelId: z.string(), modelRevision: z.string(), dimension: z.int(),
-  accept: score, review: score, margin: score }).refine(r => r.accept > r.review)
+const rule = z
+  .strictObject({
+    modelId: z.string(),
+    modelRevision: z.string(),
+    dimension: z.int(),
+    accept: score,
+    review: score,
+    margin: score,
+  })
+  .refine((entry) => entry.accept > entry.review)
 
-// No production thresholds are inferred from an embedding dimension or a model name.
+// WHY: No production thresholds are inferred from an embedding dimension or a model name.
 export function peopleConfig(vector?: VectorConfig, env = process.env): PeopleConfig | undefined {
   if (!vector || env.AI_PEOPLE_ENABLED !== 'true') return
-  const spaces = vector.spaces.filter(s => s.task === 'face.analysis')
+  const spaces = vector.spaces.filter((space) => space.task === 'face.analysis')
   if (!spaces.length) return
   const rules = new Map<string, Calibration>()
   try {
-    for (const r of z.array(rule).max(32).parse(JSON.parse(env.AI_PEOPLE_CALIBRATIONS ?? '[]'))) {
-      const space = spaces.find(s => s.dimension === r.dimension && s.modelId === r.modelId && s.modelRevision === r.modelRevision)
+    for (const entry of z
+      .array(rule)
+      .max(MAX_CALIBRATIONS)
+      .parse(JSON.parse(env.AI_PEOPLE_CALIBRATIONS ?? '[]'))) {
+      const space = spaces.find(
+        (space) =>
+          space.dimension === entry.dimension &&
+          space.modelId === entry.modelId &&
+          space.modelRevision === entry.modelRevision,
+      )
       if (!space || rules.has(space.collection)) throw new Error()
-      rules.set(space.collection, { accept: r.accept, review: r.review, margin: r.margin })
+      rules.set(space.collection, {
+        accept: entry.accept,
+        review: entry.review,
+        margin: entry.margin,
+      })
     }
   } catch {
     rules.clear()

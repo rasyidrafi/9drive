@@ -1,6 +1,9 @@
+import { privateResponse } from '../../middleware/private-response.middleware.js'
+import { errorCallback, requestCallback } from '../../middleware/express-callback.js'
+import { HTTP } from '../../utils/http-status.js'
 import { supportedFormats as SUPPORTED_FORMATS, maxResultBytes as MAX_RESULT_BYTES } from './profile.js'
 import express, {
-  Router, type NextFunction, type Request, type RequestHandler, type Response,
+  Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response,
 } from 'express'
 import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
@@ -16,65 +19,48 @@ export const MAX_CAPACITY = 64
 
 export type WorkerRouterDeps = {
   authenticate: (token: string) => Promise<WorkerIdentity>
-  heartbeat: (worker: WorkerIdentity, capacity: number, formats: string[]) => Promise<void>
+  heartbeat: typeof heartbeat
   claim: (worker: WorkerIdentity) => Promise<MediaClaim | null>
-  renew: (worker: WorkerIdentity, id: string, lease: string) => Promise<Date>
-  fail: (worker: WorkerIdentity, id: string, lease: string, code: string) => Promise<void>
-  serveInput: (req: Request, res: Response, worker: WorkerIdentity, id: string, lease: string) => Promise<void>
-  publish: (worker: WorkerIdentity, id: string, lease: string, data: Buffer) => Promise<void>
+  renew: typeof renew
+  fail: typeof fail
+  serveInput: typeof serveInput
+  publish: typeof publish
 }
 
 type AuthedRequest = Request & { mediaWorker?: WorkerIdentity }
 
-// Node exposes the raw header occurrences separately; req.headers[] would join
-// two Authorization headers into one malformed value.
-function headerValues(req: Request, name: string): string[] {
-  const distinct = (req as Request & { headersDistinct?: Record<string, string[] | undefined> }).headersDistinct
-  if (distinct && Object.prototype.hasOwnProperty.call(distinct, name)) {
-    const values = distinct[name]
-    return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : []
-  }
-  const value = req.headers[name]
-  if (typeof value === 'string') return [value]
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string')
-  return []
+// WHY: Node may merge or discard duplicate values in req.headers. Authenticate only one raw occurrence.
+function singleHeader(values: string[] | undefined): string | undefined {
+  return values?.length === 1 ? values[0] : undefined
 }
 
-function singleHeader(req: Request, name: string): string | undefined {
-  const values = headerValues(req, name)
-  return values.length === 1 ? values[0] : undefined
-}
-
-function setPrivateHeaders(res: Response) {
-  res.set('Cache-Control', 'private, no-store')
-  res.set('X-Content-Type-Options', 'nosniff')
-  res.set('Vary', 'Authorization, X-Media-Lease')
-}
-
-function denied(res?: Response): never {
-  res?.set('WWW-Authenticate', 'Bearer')
-  throw new HttpError(401, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.')
+function denied(): never {
+  throw new HttpError(HTTP.UNAUTHORIZED, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.')
 }
 
 function validationError(): never {
-  throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid request.')
+  throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid request.')
 }
 
 function staleLease(): HttpError {
-  return new HttpError(409, 'LEASE_STALE', 'Lease is no longer valid.')
+  return new HttpError(HTTP.CONFLICT, 'LEASE_STALE', 'Lease is no longer valid.')
 }
 
 function invalidResult(): HttpError {
-  return new HttpError(400, 'MEDIA_INVALID_RESULT', 'Invalid thumbnail result.')
+  return new HttpError(HTTP.BAD_REQUEST, 'MEDIA_INVALID_RESULT', 'Invalid thumbnail result.')
 }
 
 function resultTooLarge(): HttpError {
-  return new HttpError(413, 'MEDIA_RESULT_TOO_LARGE', 'Thumbnail result is too large.')
+  return new HttpError(HTTP.CONTENT_TOO_LARGE, 'MEDIA_RESULT_TOO_LARGE', 'Thumbnail result is too large.')
 }
 
 const tokenPattern = /^[\x21-\x7e]{1,512}$/
 const leasePattern = /^[\x21-\x7e]{1,512}$/
 const failureCodePattern = /^[A-Z][A-Z0-9_]{0,47}$/
+const bearerPrefix = 'bearer '
+const riffMarkerBytes = 4
+const webpMarkerOffset = 8
+const webpHeaderBytes = 12
 const jobIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 
 const heartbeatSchema = z.strictObject({
@@ -95,33 +81,39 @@ function parseBody<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data
 }
 
-// An absent body is equivalent to the documented empty JSON object.
+// DESIGN: An absent body is equivalent to the documented empty JSON object.
 function parseEmptyBody(value: unknown) {
   return parseBody(emptySchema, value === undefined ? {} : value)
 }
 
 function parseJobId(req: Request): string {
   const parsed = jobIdSchema.safeParse(req.params.id)
-  if (!parsed.success) throw new HttpError(404, 'NOT_FOUND', 'Resource not found.')
+  if (!parsed.success) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
   return parsed.data
 }
 
 function parseLease(req: Request): string {
-  const lease = singleHeader(req, 'x-media-lease')
-  if (!lease || !leasePattern.test(lease)) throw staleLease()
+  const lease = singleHeader(req.headersDistinct['x-media-lease'])
+  if (lease === undefined || !leasePattern.test(lease)) throw staleLease()
   return lease
 }
 
 function workerOf(req: Request): WorkerIdentity {
-  const worker = (req as AuthedRequest).mediaWorker
-  if (!worker) throw denied()
+  const worker: unknown = (req as AuthedRequest).mediaWorker
+  if (!isWorkerIdentity(worker)) denied()
   return worker
 }
 
+function isWorkerIdentity(worker: unknown): worker is WorkerIdentity {
+  return typeof worker === 'object' && worker !== null
+    && 'id' in worker && typeof worker.id === 'string'
+    && 'userId' in worker && (typeof worker.userId === 'string' || worker.userId === null)
+}
+
 function isWebp(data: Buffer): boolean {
-  return data.length >= 12 &&
-    data.toString('ascii', 0, 4) === 'RIFF' &&
-    data.toString('ascii', 8, 12) === 'WEBP'
+  return data.length >= webpHeaderBytes &&
+    data.toString('ascii', 0, riffMarkerBytes) === 'RIFF' &&
+    data.toString('ascii', webpMarkerOffset, webpHeaderBytes) === 'WEBP'
 }
 
 const resultBodyLimit = express.raw({
@@ -130,164 +122,131 @@ const resultBodyLimit = express.raw({
   inflate: false,
 })
 
-const requireResultHeaders: RequestHandler = (req, _res, next) => {
-  try {
-    const contentTypes = headerValues(req, 'content-type')
-    if (contentTypes.length !== 1 || contentTypes[0].trim().toLowerCase() !== 'image/webp') {
-      throw new HttpError(415, 'MEDIA_UNSUPPORTED', 'Result must be image/webp.')
-    }
-    const encodings = headerValues(req, 'content-encoding')
-    if (encodings.length > 1 ||
-        (encodings.length === 1 && encodings[0].trim().toLowerCase() !== 'identity')) {
-      throw new HttpError(415, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.')
-    }
-    next()
-  } catch (error) {
-    next(error)
+const requireResultHeaders: RequestHandler = requestCallback(([req, , next]) => {
+  const contentType = singleHeader(req.headersDistinct['content-type'])
+  if (contentType?.trim().toLowerCase() !== 'image/webp') {
+    throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must be image/webp.')
   }
-}
+  const encodings = req.headersDistinct['content-encoding'] ?? []
+  if (encodings.length > 0 && singleHeader(encodings)?.trim().toLowerCase() !== 'identity') {
+    throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.')
+  }
+  next()
+})
 
-const parseResultBody: RequestHandler = (req, res, next) => {
-  resultBodyLimit(req, res, ((error?: unknown) => {
-    if (!error) return next()
-    const status = typeof error === 'object' && error !== null && 'status' in error
-      ? (error as { status?: unknown }).status
+const parseResultBody: RequestHandler = requestCallback(([req, res, next]) => {
+  resultBodyLimit(req, res, (error?: unknown) => {
+    if (error == null) return next()
+    const status = typeof error === 'object' && 'status' in error
+      ? error.status
       : undefined
-    if (status === 413) {
+    if (status === HTTP.CONTENT_TOO_LARGE) {
       res.set('Connection', 'close')
       return next(resultTooLarge())
     }
-    if (status === 415) {
-      return next(new HttpError(415, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.'))
+    if (status === HTTP.UNSUPPORTED_MEDIA_TYPE) {
+      return next(new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.'))
     }
-    if (status === 400) return next(new HttpError(400, 'VALIDATION_ERROR', 'Invalid request.'))
+    if (status === HTTP.BAD_REQUEST) return next(new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid request.'))
     next(error)
-  }) as NextFunction)
-}
+  })
+})
 
-const parseJobRequest: RequestHandler = (req, res, next) => {
-  try {
-    res.locals.mediaJobId = parseJobId(req)
-    res.locals.mediaLease = parseLease(req)
-    next()
-  } catch (error) {
-    next(error)
-  }
-}
+const parseJobRequest: RequestHandler = requestCallback(([req, res, next]) => {
+  res.locals.mediaJobId = parseJobId(req)
+  res.locals.mediaLease = parseLease(req)
+  next()
+})
 
 function jobOf(res: Response): { id: string; lease: string } {
-  return { id: res.locals.mediaJobId as string, lease: res.locals.mediaLease as string }
+  const id: unknown = res.locals.mediaJobId
+  const lease: unknown = res.locals.mediaLease
+  if (typeof id !== 'string') throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
+  if (typeof lease !== 'string') throw staleLease()
+  return { id, lease }
 }
 
 const defaultDeps: WorkerRouterDeps = { authenticate, heartbeat, claim, renew, fail, serveInput, publish }
 
-export function createWorkerRouter(deps: WorkerRouterDeps = defaultDeps): Router {
-  const router = Router()
-
-  const requireWorker: RequestHandler = async (req, res, next) => {
-    try {
-      const authorization = singleHeader(req, 'authorization')
-      if (!authorization || authorization.length < 8 ||
-          authorization.slice(0, 7).toLowerCase() !== 'bearer ') denied(res)
-      const token = authorization.slice(7)
-      if (!tokenPattern.test(token)) denied(res)
-      let worker: WorkerIdentity
-      try {
-        worker = await deps.authenticate(token)
-      } catch (error) {
-        if (error instanceof HttpError && error.status === 401) res.set('WWW-Authenticate', 'Bearer')
-        throw error
-      }
-      ;(req as AuthedRequest).mediaWorker = worker
-      next()
-    } catch (error) {
-      next(error)
-    }
-  }
-
-  router.use((_req, res, next) => {
-    setPrivateHeaders(res)
+function workerAuthentication(authenticateWorker: WorkerRouterDeps['authenticate']): RequestHandler {
+  return requestCallback(async ([req, , next]) => {
+    const authedRequest: AuthedRequest = req
+    const authorization = singleHeader(req.headersDistinct.authorization)
+    if (authorization === undefined || !authorization.toLowerCase().startsWith(bearerPrefix)) denied()
+    const token = authorization.slice(bearerPrefix.length)
+    if (!tokenPattern.test(token)) denied()
+    authedRequest.mediaWorker = await authenticateWorker(token)
     next()
   })
+}
 
-  router.post('/heartbeat', requireWorker, async (req, res, next) => {
-    try {
-      const input = parseBody(heartbeatSchema, req.body)
-      await deps.heartbeat(workerOf(req), input.capacity, input.formats)
-      res.status(204).end()
-    } catch (error) {
-      next(error)
-    }
+// WHY: Scheduler, input and storage rechecks can also reject a revoked worker.
+const challengeWorker: ErrorRequestHandler = errorCallback(([error, , res, next]) => {
+  if (error instanceof HttpError && error.status === HTTP.UNAUTHORIZED) res.set('WWW-Authenticate', 'Bearer')
+  next(error)
+})
+
+function registerPollingRoutes(router: Router, deps: WorkerRouterDeps): void {
+  const requireWorker = workerAuthentication(deps.authenticate)
+  router.post('/heartbeat', requireWorker, async (req, res) => {
+    const input = parseBody(heartbeatSchema, req.body)
+    await deps.heartbeat({ worker: workerOf(req), capacity: input.capacity, formats: input.formats })
+    res.status(HTTP.NO_CONTENT).end()
   })
 
-  router.post('/claim', requireWorker, async (req, res, next) => {
-    try {
-      parseEmptyBody(req.body)
-      const job = await deps.claim(workerOf(req))
-      res.json({ job: job ?? null })
-    } catch (error) {
-      next(error)
+  router.post('/claim', requireWorker, async (req, res) => {
+    parseEmptyBody(req.body)
+    const job = await deps.claim(workerOf(req))
+    res.json({ job: job ?? null })
+  })
+}
+
+function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
+  const requireWorker = workerAuthentication(deps.authenticate)
+  router.post('/jobs/:id/renew', requireWorker, parseJobRequest, async (req, res) => {
+    parseEmptyBody(req.body)
+    const { id, lease } = jobOf(res)
+    const expiresAt = await deps.renew({ worker: workerOf(req), id, lease })
+    if (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+      throw new Error('Invalid lease expiry')
     }
+    res.json({ expiresAt: expiresAt.toISOString() })
   })
 
-  router.post('/jobs/:id/renew', requireWorker, parseJobRequest, async (req, res, next) => {
-    try {
-      parseEmptyBody(req.body)
-      const { id, lease } = jobOf(res)
-      const expiresAt = await deps.renew(workerOf(req), id, lease)
-      if (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
-        throw new Error('Invalid lease expiry')
-      }
-      res.json({ expiresAt: expiresAt.toISOString() })
-    } catch (error) {
-      next(error)
-    }
-  })
-
-  router.get('/jobs/:id/input', requireWorker, parseJobRequest, async (req, res, next) => {
-    try {
-      const { id, lease } = jobOf(res)
-      await deps.serveInput(req, res, workerOf(req), id, lease)
-    } catch (error) {
-      next(error)
-    }
+  router.get('/jobs/:id/input', requireWorker, parseJobRequest, async (req, res) => {
+    const { id, lease } = jobOf(res)
+    await deps.serveInput({ req, res }, { worker: workerOf(req), id, lease })
   })
 
   router.put('/jobs/:id/result', requireWorker, parseJobRequest, requireResultHeaders, parseResultBody,
-    async (req, res, next) => {
-      try {
-        const data = req.body
-        if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_RESULT_BYTES || !isWebp(data)) {
-          throw invalidResult()
-        }
-        const { id, lease } = jobOf(res)
-        await deps.publish(workerOf(req), id, lease, data)
-        res.status(204).end()
-      } catch (error) {
-        next(error)
+    async (req, res) => {
+      const data: unknown = req.body
+      if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_RESULT_BYTES || !isWebp(data)) {
+        throw invalidResult()
       }
+      const { id, lease } = jobOf(res)
+      await deps.publish({ worker: workerOf(req), id, lease, data })
+      res.status(HTTP.NO_CONTENT).end()
     })
 
-  router.post('/jobs/:id/fail', requireWorker, parseJobRequest, async (req, res, next) => {
-    try {
-      const input = parseBody(failSchema, req.body)
-      const { id, lease } = jobOf(res)
-      await deps.fail(workerOf(req), id, lease, input.code)
-      res.status(204).end()
-    } catch (error) {
-      next(error)
-    }
+  router.post('/jobs/:id/fail', requireWorker, parseJobRequest, async (req, res) => {
+    const input = parseBody(failSchema, req.body)
+    const { id, lease } = jobOf(res)
+    await deps.fail({ worker: workerOf(req), id, lease, code: input.code })
+    res.status(HTTP.NO_CONTENT).end()
+  })
+}
+
+export function createWorkerRouter(deps: WorkerRouterDeps = defaultDeps): Router {
+  const router = Router()
+  router.use(privateResponse({ vary: ['Authorization', 'X-Media-Lease'], nosniff: true }))
+  registerPollingRoutes(router, deps)
+  registerJobRoutes(router, deps)
+  router.use(() => {
+    throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
   })
 
-  router.use((_req, _res, next) => {
-    next(new HttpError(404, 'NOT_FOUND', 'Resource not found.'))
-  })
-
-  // Scheduler, input and storage rechecks can also reject a revoked worker.
-  router.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (error instanceof HttpError && error.status === 401) res.set('WWW-Authenticate', 'Bearer')
-    next(error)
-  })
+  router.use(challengeWorker)
 
   return router
 }

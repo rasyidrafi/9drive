@@ -63,7 +63,7 @@ test('provider-specific fields require Cloudflare Account ID and custom endpoint
   assert.equal(cloudFieldLabel('baseUrl', 'custom'), 'Base URL')
   assert.equal(cloudProviderLabel('typesafe'), 'TypeSafe')
   assert.equal(cloudModelKey(cloudflare), 'cloudflare:@cf/cloudflare/clef')
-  assert.equal(findCloudModel(models, 'Cloudflare', '@cf/cloudflare/clef')?.modelName, 'Clef')
+  assert.equal(findCloudModel(models, { provider: 'Cloudflare', modelId: '@cf/cloudflare/clef' })?.modelName, 'Clef')
   // Stored fields are always normalized without mutating the catalog entry.
   assert.deepEqual(cloudflare.fields, ['accountId'])
 })
@@ -132,20 +132,23 @@ const empty = { local: [], cloud: null, cloudModels: [] }
 test('Run tasks always shows six rows, counts live workers once and queues by task', () => {
   const grant = { task: 'image.ocr', modelId: 'OCR', modelRevision: '1' }
   const one = worker('a', grant)
-  const rows = runChoices([{ ...one, grants: [grant, grant] }, { ...one, status: 'paused' },
-    { ...one, lastSeenAt: new Date(now - 120000).toISOString() }], null, empty, now)
+  const rows = runChoices({
+    workers: [{ ...one, grants: [grant, grant] }, { ...one, status: 'paused' },
+      { ...one, lastSeenAt: new Date(now - 120000).toISOString() }],
+    policy: null, builtins: empty, now,
+  })
   assert.equal(rows.length, 6)
   assert.equal(rows.filter(r => r.target).length, 1)
   const row = rows.find(r => r.target)
   assert.equal(row.badge, '1 Worker Available (OCR)')
   assert.deepEqual(row.target, { grant: { task: 'image.ocr' } })
-  assert.equal(runChoices([one, worker('b', grant)], null, empty, now).find(r => r.target).badge, '2 Workers Available')
+  assert.equal(runChoices({ workers: [one, worker('b', grant)], policy: null, builtins: empty, now }).find(r => r.target).badge, '2 Workers Available')
 })
 for (const task of ['image.embedding', 'face.analysis']) test(`Run tasks requires saved ID and revision for ${task}`, () => {
   const grant = { task, modelId: 'demo', modelRevision: 'v1' }
   const policy = { tasks: [grant] }
   const wrong = [worker('different', { ...grant, modelId: 'Demo' }), worker('older', { ...grant, modelRevision: 'v0' })]
-  const choice = (workers, saved) => runChoices(workers, saved, empty, now).find(r => r.task === task)
+  const choice = (workers, saved) => runChoices({ workers, policy: saved, builtins: empty, now }).find(r => r.task === task)
   assert.equal(choice(wrong, policy).target, undefined)
   assert.equal(choice([worker('a', grant)], null).target, undefined)
   const match = choice([...wrong, worker('a', grant), worker('b', grant)], policy)

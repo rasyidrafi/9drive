@@ -24,19 +24,21 @@ for (const [type, base64] of Object.entries(fixtures)) test(`${type}: plain SDR 
   const bytes = Buffer.from(base64, 'base64')
   await writeFile(input, bytes)
   const signal = AbortSignal.timeout(15000)
-  assert.equal(await compressImage(input, output, signal), 'encoded')
+  assert.equal(await compressImage(input, { output, signal }), 'encoded')
   const webp = await readFile(output)
   const { info, data } = await sharp(webp).raw().toBuffer({ resolveWithObject: true })
   assert.deepEqual([info.width, info.height], [128,96])
   assert.ok(data[0] > 240 && data[1] < 10)
-  const verify = (source: Buffer) => validate(asset(source, 'image/' + type), asset(webp, 'image/webp'),
-    createHash('sha256').update(webp).digest('hex'), signal)
+  const verify = (source: Buffer) => validate({
+    source: asset(source, 'image/' + type), output: asset(webp, 'image/webp'),
+    expectedHash: createHash('sha256').update(webp).digest('hex'), signal,
+  })
   await verify(bytes)
   for (const [tag, offset, value] of [['pixi', 9, 10], ['iinf', 9, 2], ['colr', 11, 16]] as const) {
     const altered = Buffer.from(bytes)
     altered[altered.indexOf(tag) + offset] = value
     await writeFile(input, altered)
-    assert.equal(await compressImage(input, output, signal), 'unsupported')
+    assert.equal(await compressImage(input, { output, signal }), 'unsupported')
     await assert.rejects(verify(altered))
   }
 })

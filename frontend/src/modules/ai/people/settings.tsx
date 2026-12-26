@@ -1,106 +1,216 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { Bone, LoadingRegion } from '@/components/ui/skeleton'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { apiFetch, formatDate } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { createVectorIndexSettings } from '../vector-index-settings'
-import { canChangePeopleSettings, createPeopleSettings, createPeopleSettingsApi, type PeopleSettingsAction } from './settings-state'
+import { PeopleSettingsLoading } from './loading'
+import { createPeopleSettingsApi, type PeopleSettingsAction } from './settings-api'
+import { GroupingProgress, GroupingSummary } from './settings-grouping-status'
+import { canChangePeopleSettings, createPeopleSettings } from './settings-state'
 
-const api = createPeopleSettingsApi(apiFetch)
+const api = createPeopleSettingsApi({ fetchJson: apiFetch })
 const actions = {
   enable: {
     label: 'Enable People grouping',
-    description: 'I allow People to use biometric face data from existing and future face analysis results in my library to group similar faces. My private corrections are saved and used for later grouping. This does not run new face analysis, and I can turn grouping off or delete its data at any time.',
+    description:
+      'I allow People to use biometric face data from existing and future face analysis results in my library to group similar faces. My private corrections are saved and used for later grouping. This does not run new face analysis, and I can turn grouping off or delete its data at any time.',
     notice: 'People grouping enabled.',
   },
   disable: {
     label: 'Turn off People grouping',
-    description: 'Grouping will stop. Existing People groups and corrections are kept; use Delete People data to erase them. Face analysis and biometric indexing choices do not change.',
+    description:
+      'Grouping will stop. Existing People groups and corrections are kept; use Delete People data to erase them. Face analysis and biometric indexing choices do not change.',
     notice: 'People grouping turned off. Existing People data was kept.',
   },
   reset: {
     label: 'Delete People data',
-    description: 'This permanently deletes your People groups, names, memberships, corrections, undo history, profiles, covers and review queue, and turns off grouping. Your original photos, saved face analysis results and biometric index are not deleted. To remove the biometric index, turn off face indexing in Similarity indexing separately.',
+    description:
+      'This permanently deletes your People groups, names, memberships, corrections, undo history, profiles, covers and review queue, and turns off grouping. Your original photos, saved face analysis results and biometric index are not deleted. To remove the biometric index, turn off face indexing in Similarity indexing separately.',
     notice: 'People data deleted and grouping turned off.',
   },
   retry: {
     label: 'Retry failed People work',
-    description: 'Retry failed grouping work using saved face analysis results. This does not run new face analysis or delete existing groups and corrections.',
+    description:
+      'Retry failed grouping work using saved face analysis results. This does not run new face analysis or delete existing groups and corrections.',
     notice: 'Retry requested for failed People work.',
   },
 } satisfies Record<PeopleSettingsAction, { label: string; description: string; notice: string }>
 
-export function PeopleSettings({ vectorSettings }: { vectorSettings: ReturnType<typeof createVectorIndexSettings> }) {
+type Settings = ReturnType<typeof createPeopleSettings>
+type Snapshot = ReturnType<Settings['getSnapshot']>
+
+function getActionDetails(action: PeopleSettingsAction) {
+  switch (action) {
+    case 'enable':
+      return actions.enable
+    case 'disable':
+      return actions.disable
+    case 'retry':
+      return actions.retry
+    case 'reset':
+      return actions.reset
+  }
+}
+
+function usePeopleSettings(vectorSettings: ReturnType<typeof createVectorIndexSettings>) {
   const [settings] = useState(() => createPeopleSettings(api))
-  const snapshot = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
-  const { status, phase, confirmation, indexUpdating, notice } = snapshot
+  const snapshot = useSyncExternalStore(
+    settings.subscribe,
+    settings.getSnapshot,
+    settings.getSnapshot,
+  )
 
   useEffect(() => {
     const unsubscribe = settings.watchIndexConsent(vectorSettings)
-    return () => { unsubscribe(); settings.cancel() }
+    return () => {
+      unsubscribe()
+      settings.cancel()
+    }
   }, [settings, vectorSettings])
 
-  const loaded = !!status
+  const loaded = snapshot.status !== null
   useEffect(() => {
-    if (loaded && (window.location.hash === '#ml-people-title' || window.location.hash === '#processing-index')) {
+    if (
+      loaded &&
+      (window.location.hash === '#ml-people-title' || window.location.hash === '#processing-index')
+    ) {
       document.getElementById('ml-people-title')?.focus()
     }
   }, [loaded])
 
+  return { settings, snapshot }
+}
+
+function SettingsHeader({ settings, snapshot }: { settings: Settings; snapshot: Snapshot }) {
+  const { status, phase, indexUpdating } = snapshot
+  const busy = indexUpdating || phase === 'loading' || phase === 'saving'
+  return (
+    <>
+      <div className="storage-row gap-y-2">
+        <div className="storage-min">
+          <h4 id="ml-people-title" tabIndex={-1} className="font-semibold">
+            People grouping
+          </h4>
+        </div>
+        <div className="storage-actions">
+          {status && (
+            <Link to="/people" className="font-semibold text-accent underline underline-offset-4">
+              Open People
+            </Link>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void settings.refresh()}
+          >
+            {phase === 'loading' ? 'Refreshing…' : 'Refresh People status'}
+          </Button>
+        </div>
+      </div>
+      {busy && !status && <PeopleSettingsLoading />}
+    </>
+  )
+}
+
+function changeFeedback(notice: NonNullable<Snapshot['notice']>) {
+  if (notice === 'conflict')
+    return {
+      text: 'People settings changed before your action could be saved. Review the current status and confirm again if you still want to make the change.',
+      error: true,
+    }
+  if (notice === 'unconfirmed')
+    return {
+      text: 'Could not confirm your action. Check the refreshed People status before trying again.',
+      error: true,
+    }
+  return { text: getActionDetails(notice).notice, error: false }
+}
+
+function GroupingActions({ settings, snapshot }: { settings: Settings; snapshot: Snapshot }) {
+  const { status } = snapshot
+  if (!status) return null
+  const available: PeopleSettingsAction[] = [status.enabled ? 'disable' : 'enable']
+  if (status.failed > 0) available.push('retry')
+  available.push('reset')
+  return (
+    <div className="storage-actions">
+      {available.map((action) => (
+        <Button
+          key={action === 'enable' || action === 'disable' ? 'policy' : action}
+          type="button"
+          size="sm"
+          variant={action === 'reset' ? 'danger' : action === 'enable' ? 'default' : 'outline'}
+          disabled={!canChangePeopleSettings(snapshot, action)}
+          onClick={() => settings.open(action)}
+        >
+          {getActionDetails(action).label}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+type ConfirmationProps = { confirmation: PeopleSettingsAction; settings: Settings }
+
+function ConfirmPeopleChange({ confirmation, settings }: ConfirmationProps) {
+  const { label, description } = getActionDetails(confirmation)
+  return (
+    <Dialog
+      open
+      title={`${label}?`}
+      description={description}
+      className="storage-dialog"
+      onClose={settings.close}
+    >
+      <div className="storage-actions storage-actions--end">
+        <Button type="button" variant="outline" onClick={settings.close}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          variant={confirmation === 'reset' ? 'danger' : 'default'}
+          onClick={() => void settings.confirm()}
+        >
+          {label}
+        </Button>
+      </div>
+    </Dialog>
+  )
+}
+
+type PeopleSettingsProps = { vectorSettings: ReturnType<typeof createVectorIndexSettings> }
+
+export function PeopleSettings({ vectorSettings }: PeopleSettingsProps) {
+  const { settings, snapshot } = usePeopleSettings(vectorSettings)
+  const { status, phase, confirmation, indexUpdating, notice } = snapshot
   if (phase === 'disabled') return null
 
-  const busy = indexUpdating || phase === 'loading' || phase === 'saving'
-  const policyAction = status?.enabled ? 'disable' : 'enable'
-  const confirmationDetails = confirmation ? actions[confirmation] : null
-  const noticeText = notice === 'conflict' ? 'People settings changed before your action could be saved. Review the current status and confirm again if you still want to make the change.'
-    : notice === 'unconfirmed' ? 'Could not confirm your action. Check the refreshed People status before trying again.'
-    : notice ? actions[notice].notice : null
-
-  return <section className="storage-stack" aria-labelledby="ml-people-title">
-    <div className="storage-row gap-y-2">
-      <div className="storage-min">
-        <h4 id="ml-people-title" tabIndex={-1} className="font-semibold">People grouping</h4>
-      </div>
-      <div className="storage-actions">
-        {status && <Link to="/people" className="font-semibold text-accent underline underline-offset-4">Open People</Link>}
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void settings.refresh()}>{phase === 'loading' ? 'Refreshing…' : 'Refresh People status'}</Button>
-      </div>
-    </div>
-    {busy && !status && <LoadingRegion label="Checking People status…" className="storage-stack">
-      <Bone w="48%" h={20} /><Bone w={156} h={34} />
-    </LoadingRegion>}
-    {noticeText && <StorageNotice feedback={{ text: noticeText, error: notice === 'conflict' || notice === 'unconfirmed' }} />}
-    {phase === 'failed' && <StorageNotice feedback={{ text: status ? 'Could not refresh People. Refresh before making changes.' : 'Could not load People status. Try refreshing.', error: true }} />}
-    {status && <>
-      <div className="storage-meta" role="status">
-        <p>{(phase !== 'ready' || indexUpdating) && 'Last known: '}{!status.indexing
-          ? 'Enable biometric face indexing above to group faces.'
-          : status.enabled ? 'Grouping is on. Turning it off keeps your People data.' : 'Group similar faces privately, without identifying people by name.'}</p>
-        {!status.healthy && <p>The grouping service is temporarily unavailable.</p>}
-        {status.enabled && status.indexing && !status.calibrated && <p>Automatic grouping is waiting for a calibrated face model.</p>}
-      </div>
-      <details className="storage-meta">
-        <summary>Grouping progress{status.failed > 0 && ` · ${status.failed} failed`}</summary>
-        <p>Last sync: {status.lastSyncAt ? <time dateTime={status.lastSyncAt}>{formatDate(status.lastSyncAt)}</time> : 'Not yet recorded'}</p>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="People progress">
-        {([['Pending', status.pending], ['Failed', status.failed], ['Processed', status.processed], ['To review', status.review]] as const).map(([label, count]) => <div key={label}>
-          <dt className="storage-meta">{label}</dt><dd className="font-semibold tabular-nums">{count.toLocaleString()}</dd>
-        </div>)}
-        </dl>
-      </details>
-      <div className="storage-actions">
-        <Button type="button" size="sm" variant={status.enabled ? 'outline' : 'default'} disabled={!canChangePeopleSettings(snapshot, policyAction)} onClick={() => settings.open(policyAction)}>{actions[policyAction].label}</Button>
-        {status.failed > 0 && <Button type="button" size="sm" variant="outline" disabled={!canChangePeopleSettings(snapshot, 'retry')} onClick={() => settings.open('retry')}>{actions.retry.label}</Button>}
-        <Button type="button" size="sm" variant="danger" disabled={!canChangePeopleSettings(snapshot, 'reset')} onClick={() => settings.open('reset')}>{actions.reset.label}</Button>
-      </div>
-    </>}
-    {confirmation && confirmationDetails && <Dialog open title={`${confirmationDetails.label}?`} description={confirmationDetails.description} className="storage-dialog" onClose={settings.close}>
-      <div className="storage-actions storage-actions--end">
-        <Button type="button" variant="outline" onClick={settings.close}>Cancel</Button>
-        <Button type="button" variant={confirmation === 'reset' ? 'danger' : 'default'} onClick={() => void settings.confirm()}>{confirmationDetails.label}</Button>
-      </div>
-    </Dialog>}
-  </section>
+  return (
+    <section className="storage-stack" aria-labelledby="ml-people-title">
+      <SettingsHeader settings={settings} snapshot={snapshot} />
+      {notice && <StorageNotice feedback={changeFeedback(notice)} />}
+      {phase === 'failed' && (
+        <StorageNotice
+          feedback={{
+            text: status
+              ? 'Could not refresh People. Refresh before making changes.'
+              : 'Could not load People status. Try refreshing.',
+            error: true,
+          }}
+        />
+      )}
+      {status && (
+        <>
+          <GroupingSummary status={status} isCurrent={phase === 'ready' && !indexUpdating} />
+          <GroupingProgress status={status} />
+          <GroupingActions settings={settings} snapshot={snapshot} />
+        </>
+      )}
+      {confirmation && <ConfirmPeopleChange confirmation={confirmation} settings={settings} />}
+    </section>
+  )
 }

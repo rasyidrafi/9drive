@@ -25,7 +25,10 @@ test('pending manifests expose a poster while polling and preserve it on ready',
     { state: 'pending', poster: 'poster.webp' },
     { state: 'ready', image: 'preview.webp', hls: 'hls/master.m3u8', storyboard: 'frames.vtt' },
   ]
-  await pollMediaManifest('https://drive.test/preview/t', new AbortController().signal, result => events.push(result), {
+  await pollMediaManifest({
+    previewUrl: 'https://drive.test/preview/t',
+    signal: new AbortController().signal,
+    onUpdate: result => events.push(result),
     fetch: async (url, init) => { calls.push({ url, init }); return Response.json(payloads.shift()) },
     wait: async ms => delays.push(ms),
   })
@@ -44,14 +47,22 @@ test('pending manifests expose a poster while polling and preserve it on ready',
 test('pending is bounded and missing or malformed manifests fall back to the original', async () => {
   const events = []
   let calls = 0
-  await pollMediaManifest('/preview/t', new AbortController().signal, result => events.push(result), {
+  await pollMediaManifest({
+    previewUrl: '/preview/t',
+    signal: new AbortController().signal,
+    onUpdate: result => events.push(result),
     attempts: 3, fetch: async () => { calls++; return Response.json({ state: 'pending' }) }, wait: async () => {},
   })
   assert.equal(calls, 3)
   assert.equal(events.at(-1).state, 'failed')
   for (const response of [new Response(null, { status: 404 }), Response.json({ state: 'unexpected' })]) {
     const result = []
-    await pollMediaManifest('/preview/t', new AbortController().signal, value => result.push(value), { fetch: async () => response })
+    await pollMediaManifest({
+      previewUrl: '/preview/t',
+      signal: new AbortController().signal,
+      onUpdate: value => result.push(value),
+      fetch: async () => response,
+    })
     assert.equal(result.at(-1).state, 'unavailable')
   }
 })
@@ -59,7 +70,10 @@ test('pending is bounded and missing or malformed manifests fall back to the ori
 test('abort and request timeout fence late completions and clear pending work', async () => {
   const controller = new AbortController(), events = []
   let requestSignal
-  const pending = pollMediaManifest('/preview/t', controller.signal, value => events.push(value), {
+  const pending = pollMediaManifest({
+    previewUrl: '/preview/t',
+    signal: controller.signal,
+    onUpdate: value => events.push(value),
     fetch: async (_url, init) => { requestSignal = init.signal; return new Promise(() => {}) }, timeoutMs: 1000,
   })
   controller.abort()
@@ -67,7 +81,10 @@ test('abort and request timeout fence late completions and clear pending work', 
   assert.equal(requestSignal.aborted, true)
   assert.deepEqual(events, [])
   const timed = []
-  await pollMediaManifest('/preview/t', new AbortController().signal, value => timed.push(value), {
+  await pollMediaManifest({
+    previewUrl: '/preview/t',
+    signal: new AbortController().signal,
+    onUpdate: value => timed.push(value),
     fetch: async () => new Promise(() => {}), timeoutMs: 5,
   })
   assert.equal(timed.at(-1).state, 'unavailable')

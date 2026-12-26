@@ -18,9 +18,9 @@ async function main() {
   try {
     await testS3Connection(config)
     const listed = await createS3Client(config).send(new ListObjectsV2Command({ Bucket: config.bucket, Prefix: config.prefix, MaxKeys: 1 }))
-    console.log(JSON.stringify({ ok: true, accountId: config.connectedAccountId, bucket: config.bucket, endpoint: config.endpoint, region: config.region, prefix: config.prefix, keyCount: listed.KeyCount ?? 0, isTruncated: listed.IsTruncated ?? false }))
-  } catch (error) {
-    console.error(JSON.stringify({ ok: false, accountId: config.connectedAccountId, bucket: config.bucket, endpoint: config.endpoint, name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : 'S3 connection failed' }))
+    process.stdout.write(`${JSON.stringify({ ok: true, accountId: config.connectedAccountId, bucket: config.bucket, region: config.region, prefix: config.prefix, keyCount: listed.KeyCount ?? 0, isTruncated: listed.IsTruncated ?? false })}\n`)
+  } catch {
+    console.error(JSON.stringify({ ok: false, accountId: config.connectedAccountId, bucket: config.bucket, message: 'S3 connection failed' }))
     process.exit(1)
   } finally {
     await prisma.$disconnect()
@@ -28,7 +28,7 @@ async function main() {
 }
 
 main().catch(async (error) => {
-  console.error(JSON.stringify({ ok: false, message: error instanceof Error ? error.message : 'S3 connection test failed' }))
+  console.error(JSON.stringify({ ok: false, message: 'S3 connection test failed' }))
   await prisma.$disconnect()
   process.exit(1)
 })

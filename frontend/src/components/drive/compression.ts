@@ -50,8 +50,19 @@ function uniqueIds(ids: readonly string[]) {
   return unique
 }
 
-export function compressionJobRequest(target: CompressionTarget, mode: CompressionMode): CompressionJobRequest {
-  if (mode !== 'review' && mode !== 'replace') throw new Error('Compression mode is unavailable.')
+function isCompressionMode(value: unknown): value is CompressionMode {
+  return value === 'review' || value === 'replace'
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+export function compressionJobRequest(
+  target: CompressionTarget,
+  mode: CompressionMode,
+): CompressionJobRequest {
+  if (!isCompressionMode(mode)) throw new Error('Compression mode is unavailable.')
   if (target.kind === 'folder') {
     const folderIds = uniqueIds(target.folderIds)
     if (folderIds.length === 0) throw new Error('Select a folder to compress.')
@@ -62,15 +73,19 @@ export function compressionJobRequest(target: CompressionTarget, mode: Compressi
   return { fileIds, folderIds: [], expectedMode: mode }
 }
 
+function isCompressionPolicy(value: unknown): value is CompressionPolicy {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.automatic === 'boolean' &&
+    isNonNegativeNumber(value.imageMiB) &&
+    isNonNegativeNumber(value.videoMiB) &&
+    isCompressionMode(value.mode)
+  )
+}
+
 export function parseCompressionPolicy(data: unknown): CompressionPolicy {
   const policy = isRecord(data) ? data.policy : undefined
-  if (
-    !isRecord(policy) ||
-    typeof policy.automatic !== 'boolean' ||
-    typeof policy.imageMiB !== 'number' || !Number.isFinite(policy.imageMiB) || policy.imageMiB < 0 ||
-    typeof policy.videoMiB !== 'number' || !Number.isFinite(policy.videoMiB) || policy.videoMiB < 0 ||
-    (policy.mode !== 'review' && policy.mode !== 'replace')
-  ) {
+  if (!isCompressionPolicy(policy)) {
     throw new Error('Compression settings are unavailable. Try again.')
   }
   return {
@@ -84,8 +99,12 @@ export function parseCompressionPolicy(data: unknown): CompressionPolicy {
 export function parseCompressionQueueResult(data: unknown): CompressionQueueResult {
   if (
     !isRecord(data) ||
-    typeof data.queued !== 'number' || !Number.isInteger(data.queued) || data.queued < 0 ||
-    typeof data.skipped !== 'number' || !Number.isInteger(data.skipped) || data.skipped < 0
+    typeof data.queued !== 'number' ||
+    !Number.isInteger(data.queued) ||
+    data.queued < 0 ||
+    typeof data.skipped !== 'number' ||
+    !Number.isInteger(data.skipped) ||
+    data.skipped < 0
   ) {
     throw new Error('The compression queue did not confirm the request. Refresh and try again.')
   }
@@ -99,9 +118,20 @@ export async function loadCompressionPolicy(fetchJson: CompressionFetch, signal:
   return parseCompressionPolicy(data)
 }
 
-export async function queueCompressionJobs(fetchJson: CompressionFetch, target: CompressionTarget, mode: CompressionMode) {
+export type CompressionQueueOptions = {
+  target: CompressionTarget
+  mode: CompressionMode
+}
+
+export async function queueCompressionJobs(
+  fetchJson: CompressionFetch,
+  { target, mode }: CompressionQueueOptions,
+) {
   const request = compressionJobRequest(target, mode)
-  const data = await fetchJson('/compression/jobs', { method: 'POST', body: JSON.stringify(request) })
+  const data = await fetchJson('/compression/jobs', {
+    method: 'POST',
+    body: JSON.stringify(request),
+  })
   return parseCompressionQueueResult(data)
 }
 
@@ -110,14 +140,16 @@ export function compressionTargetCopy(target: CompressionTarget) {
     return {
       title: 'Compress file',
       description: target.name,
-      scope: 'This file is queued only if it is a supported image or video. Unsupported formats and files without a smaller output are skipped.',
+      scope:
+        'This file is queued only if it is a supported image or video. Unsupported formats and files without a smaller output are skipped.',
     }
   }
   if (target.kind === 'folder') {
     return {
       title: 'Compress folder',
       description: target.name,
-      scope: 'Supported images and videos in this folder and its subfolders are queued. Other files are skipped.',
+      scope:
+        'Supported images and videos in this folder and its subfolders are queued. Other files are skipped.',
     }
   }
   const count = uniqueIds(target.fileIds).length
@@ -128,7 +160,9 @@ export function compressionTargetCopy(target: CompressionTarget) {
   }
 }
 
-export function compressionModeNotice(policy: Pick<CompressionPolicy, 'mode'>): CompressionModeNotice {
+export function compressionModeNotice(
+  policy: Pick<CompressionPolicy, 'mode'>,
+): CompressionModeNotice {
   if (policy.mode === 'replace') {
     return {
       mode: 'replace',
@@ -146,7 +180,8 @@ export function compressionModeNotice(policy: Pick<CompressionPolicy, 'mode'>): 
 }
 
 export function compressionPolicySummary(policy: CompressionPolicy) {
-  if (!policy.automatic) return 'Automatic upload processing is off. This request only queues the files you choose.'
+  if (!policy.automatic)
+    return 'Automatic upload processing is off. This request only queues the files you choose.'
   return `Automatic upload processing is on for images above ${policy.imageMiB} MiB and videos above ${policy.videoMiB} MiB.`
 }
 

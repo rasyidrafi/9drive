@@ -110,7 +110,10 @@ test('full, bounded, suffix and open-ended responses preserve provider headers a
     return new globalThis.Response(upstream.body, { status: upstream.status, headers: upstream.headers })
   }) as typeof fetch)
 
-  const cases = [
+  const cases: Array<{
+    range: string | undefined; status: number; headers: Record<string, string>; body: string
+    expectedStatus: number; expectedBody: string; expectedRange: string | null
+  }> = [
     { range: undefined, status: 200, headers: {}, body: '0123456789', expectedStatus: 200, expectedBody: '0123456789', expectedRange: null },
     { range: 'bytes=2-5', status: 206, headers: { 'Content-Range': 'bytes 2-5/10' }, body: '2345', expectedStatus: 206, expectedBody: '2345', expectedRange: 'bytes=2-5' },
     { range: 'bytes=-4', status: 206, headers: { 'Content-Range': 'bytes 6-9/10' }, body: '6789', expectedStatus: 206, expectedBody: '6789', expectedRange: 'bytes=-4' },
@@ -125,7 +128,7 @@ test('full, bounded, suffix and open-ended responses preserve provider headers a
       body: new Uint8Array(Buffer.from(item.body)),
     }
     const res = new StreamResponse()
-    await streamGoogleFile(file(), item.range, res as unknown as Response, { disposition: 'inline' })
+    await streamGoogleFile(file(), { range: item.range, res: res as unknown as Response, disposition: 'inline' })
     const call = requests.at(-1)!
     assert.equal(call.url, 'https://www.googleapis.com/drive/v3/files/drive-file?alt=media')
     assert.equal(call.range, item.expectedRange)
@@ -155,7 +158,7 @@ test('rejects a partial 206 response without a valid Content-Range and cancels i
       headers: { 'Content-Length': '4', ...(contentRange ? { 'Content-Range': contentRange } : {}) },
     })) as typeof fetch)
     const res = new StreamResponse()
-    await streamGoogleFile(file(), 'bytes=0-3', res as unknown as Response)
+    await streamGoogleFile(file(), { range: 'bytes=0-3', res: res as unknown as Response })
     assert.equal(res.statusCode, 502, contentRange)
     assert.deepEqual(res.jsonBody, {
       code: 'GOOGLE_FILE_STREAM_FAILED',
@@ -172,7 +175,7 @@ test('ignores malformed Content-Range on a full 200 response instead of forwardi
     headers: { 'Content-Length': '4', 'Content-Range': 'bytes nope' },
   })) as typeof fetch)
   const res = new StreamResponse()
-  await streamGoogleFile(file(), 'bytes=0-1', res as unknown as Response)
+  await streamGoogleFile(file(), { range: 'bytes=0-1', res: res as unknown as Response })
   assert.equal(res.statusCode, 200)
   assert.equal(res.headers.get('content-range'), undefined)
   assert.equal(Buffer.concat(res.chunks).toString(), 'full')
@@ -184,10 +187,72 @@ test('preserves an unsatisfiable provider status and valid Content-Range', async
     headers: { 'Content-Range': 'bytes */10' },
   })) as typeof fetch)
   const res = new StreamResponse()
-  await streamGoogleFile(file(), 'bytes=20-30', res as unknown as Response)
+  await streamGoogleFile(file(), { range: 'bytes=20-30', res: res as unknown as Response })
   assert.equal(res.statusCode, 416)
   assert.equal(res.headers.get('content-range'), 'bytes */10')
   assert.deepEqual(res.jsonBody, { code: 'GOOGLE_FILE_STREAM_FAILED', message: 'outside range' })
+})
+
+test('discards provider error bodies without reading or exposing provider diagnostics', async (t) => {
+  for (const status of [403, 416]) {
+    let pulls = 0
+    let cancellations = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++
+        controller.enqueue(Buffer.from('secret provider body'))
+        controller.close()
+      },
+      cancel() {
+        cancellations++
+        throw new Error('secret cancellation failure')
+      },
+    }, { highWaterMark: 0 })
+    useFetch(t, async () => new globalThis.Response(body, {
+      status,
+      statusText: 'secret provider status',
+      headers: { 'Content-Range': 'bytes 0-1/10' },
+    }))
+    const res = new StreamResponse()
+    await streamGoogleFile(file(), { range: 'bytes=20-30', res: res as unknown as Response })
+    assert.equal(res.statusCode, status)
+    assert.equal(res.headers.get('content-range'), undefined)
+    assert.deepEqual(res.jsonBody, {
+      code: 'GOOGLE_FILE_STREAM_FAILED',
+      message: status === 416 ? 'outside range' : 'Google Drive could not stream the file.',
+    })
+    assert.equal(pulls, 0)
+    assert.equal(cancellations, 1)
+  }
+})
+
+test('does not fall back to provider statusText when an error has no body', async (t) => {
+  useFetch(t, async () => new globalThis.Response(null, { status: 503, statusText: 'secret provider status' }))
+  const res = new StreamResponse()
+  await streamGoogleFile(file(), { res: res as unknown as Response })
+  assert.equal(res.statusCode, 503)
+  assert.deepEqual(res.jsonBody, {
+    code: 'GOOGLE_FILE_STREAM_FAILED',
+    message: 'Google Drive could not stream the file.',
+  })
+})
+
+test('does not wait for provider error cancellation after the client disconnects', { timeout: 2000 }, async (t) => {
+  let signal: AbortSignal | null | undefined
+  const res = new StreamResponse()
+  useFetch(t, async (_input, init) => {
+    signal = init?.signal
+    return new globalThis.Response(new ReadableStream<Uint8Array>({
+      cancel() {
+        res.destroy()
+        return new Promise<void>(() => {})
+      },
+    }), { status: 503 })
+  })
+  await streamGoogleFile(file(), { res: res as unknown as Response })
+  assert.equal(signal?.aborted, true)
+  assert.equal(res.statusCode, undefined)
+  assert.equal(res.chunks.length, 0)
 })
 
 test('does not forward Range to Google native export and keeps the mapped type and extension', async (t) => {
@@ -198,7 +263,7 @@ test('does not forward Range to Google native export and keeps the mapped type a
     return response('%PDF', { status: 200 })
   }) as typeof fetch)
   const res = new StreamResponse()
-  await streamGoogleFile(file({ mimeType: 'application/vnd.google-apps.document', name: 'Report' }), 'bytes=0-3', res as unknown as Response, { disposition: 'inline' })
+  await streamGoogleFile(file({ mimeType: 'application/vnd.google-apps.document', name: 'Report' }), { range: 'bytes=0-3', res: res as unknown as Response, disposition: 'inline' })
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, 'https://www.googleapis.com/drive/v3/files/drive-file/export?mimeType=application%2Fpdf')
   assert.equal(requests[0].range, null)
@@ -219,7 +284,7 @@ test('aborts the upstream fetch when the client disconnects during header wait',
     return new Promise<globalThis.Response>(() => {})
   }) as typeof fetch)
   const res = new StreamResponse()
-  const pending = streamGoogleFile(file(), 'bytes=0-9', res as unknown as Response)
+  const pending = streamGoogleFile(file(), { range: 'bytes=0-9', res: res as unknown as Response })
   await fetchStarted
   res.destroy()
   await pending
@@ -240,7 +305,7 @@ test('cancels a fetch response that arrives after the client already disconnecte
     return new Promise<globalThis.Response>(resolve => { resolveFetch = resolve })
   }) as typeof fetch)
   const res = new StreamResponse()
-  const pending = streamGoogleFile(file(), undefined, res as unknown as Response)
+  const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await fetchStarted
   res.destroy()
   await pending
@@ -264,7 +329,7 @@ test('returns promptly when the client disconnects while credentials or headers 
   }))
   useFetch(t, (async () => { fetchCalls++; return response('unused') }) as typeof fetch)
   const res = new StreamResponse()
-  const pending = streamGoogleFile(file(), undefined, res as unknown as Response)
+  const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await loading
   res.destroy()
   await pending
@@ -293,7 +358,7 @@ test('cancels the upstream body and stops reading when the client disconnects mi
   })) as typeof fetch)
 
   const res = new StreamResponse({ holdFirst: true })
-  const pending = streamGoogleFile(file(), undefined, res as unknown as Response)
+  const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await res.firstWrite
   res.destroy()
   await pending
@@ -324,7 +389,7 @@ test('respects downstream backpressure instead of buffering the full upstream re
   })) as typeof fetch)
 
   const res = new StreamResponse({ holdFirst: true })
-  const pending = streamGoogleFile(file(), undefined, res as unknown as Response)
+  const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await res.firstWrite
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.ok(pulls < totalChunks, `expected upstream to pause, but pulled ${pulls} of ${totalChunks} chunks`)

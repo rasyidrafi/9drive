@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.ai.json",
+  "compilerOptions": {
+    "target": "ES2024",
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["src", "tests"]
+}

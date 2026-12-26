@@ -1,7 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 
-export function useDriveListing<T>(path: string | null, load: (path: string, signal: AbortSignal) => Promise<T>, fallbackError: string) {
+type DriveListingOptions<T> = {
+  path: string | null
+  load: (path: string, signal: AbortSignal) => Promise<T>
+  fallbackError: string
+}
+
+export function useDriveListing<T>({ path, load, fallbackError }: DriveListingOptions<T>) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: string }>()
   const reloadRef = useRef<(() => Promise<void>) | undefined>(undefined)
   const reload = useCallback(() => reloadRef.current?.(), [])
@@ -9,16 +15,15 @@ export function useDriveListing<T>(path: string | null, load: (path: string, sig
   useLayoutEffect(() => {
     if (path === null) return
     const request = createLatestDriveRequest()
-    const reloadCurrentPath = () => request.run(
-      (signal) => load(path, signal),
-      (data) => setResult({ path, data }),
-      (error) => setResult((old) => ({
+    const reloadCurrentPath = () => request.run({
+      load: (signal) => load(path, signal),
+      onSuccess: (data) => setResult({ path, data }),
+      onError: (error) => setResult((old) => ({
         path,
         data: old?.path === path ? old.data : undefined,
         error: error instanceof Error ? error.message : fallbackError,
       })),
-    )
-    // Mutations can finish after navigation. Their stable reload targets the committed path.
+    })
     reloadRef.current = reloadCurrentPath
     void reloadCurrentPath()
     return () => {

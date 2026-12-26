@@ -203,7 +203,7 @@ test('s3 stages exact bytes privately and validates metadata before and after', 
   mockS3Config(t)
   const calls = mockS3(t)
   const target = await destination(t)
-  await stageSource(s3File(), target, new AbortController().signal)
+  await stageSource(s3File(), { destination: target, signal: new AbortController().signal })
   assert.deepEqual(await fs.readFile(target), bytes)
   assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
   assert.deepEqual(calls.map(call => call.type), ['head', 'get', 'head'])
@@ -226,7 +226,7 @@ test('stages only the requested leading prefix with full-source version validati
     },
   })
   const s3Target = await destination(t)
-  await stageSource(s3File(), s3Target, new AbortController().signal, 4n)
+  await stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal, prefixBytes: 4n })
   assert.deepEqual(await fs.readFile(s3Target), bytes.subarray(0, 4))
   assert.deepEqual(s3Calls.map(call => call.type), ['head', 'get', 'head'])
 
@@ -240,7 +240,7 @@ test('stages only the requested leading prefix with full-source version validati
     },
   })
   const googleTarget = await destination(t)
-  await stageSource(googleFile(), googleTarget, new AbortController().signal, 4n)
+  await stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal, prefixBytes: 4n })
   assert.deepEqual(await fs.readFile(googleTarget), bytes.subarray(0, 4))
   assert.deepEqual(googleCalls.mediaRanges, ['bytes=0-3'])
   assert.ok(googleCalls.metadata >= 2)
@@ -250,7 +250,7 @@ test('rejects provider responses that ignore or exceed a requested prefix', asyn
   mockS3Config(t)
   mockS3(t, { get: () => getObjectResponse(bytes) })
   const s3Target = await destination(t)
-  await assert.rejects(stageSource(s3File(), s3Target, new AbortController().signal, 4n), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal, prefixBytes: 4n }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
@@ -263,14 +263,14 @@ test('rejects provider responses that ignore or exceed a requested prefix', asyn
     }),
   })
   const googleTarget = await destination(t)
-  await assert.rejects(stageSource(googleFile(), googleTarget, new AbortController().signal, 4n))
+  await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal, prefixBytes: 4n }))
   await missing(googleTarget)
 })
 
 test('google_drive stages exact bytes privately and validates metadata before and after', async t => {
   const calls = mockGoogle(t)
   const target = await destination(t)
-  await stageSource(googleFile(), target, new AbortController().signal)
+  await stageSource(googleFile(), { destination: target, signal: new AbortController().signal })
   assert.deepEqual(await fs.readFile(target), bytes)
   assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
   assert.equal(calls.media, 1)
@@ -301,11 +301,11 @@ test('rejects invalid ownership, state, dimensions and pre-aborted signals witho
     [s3File(), aborted.signal],
   ] as const
   for (const [file, signal] of cases) {
-    await assert.rejects(stageSource(file, target, signal))
+    await assert.rejects(stageSource(file, { destination: target, signal }))
     await missing(target)
   }
   for (const prefix of [0n, -1n]) {
-    await assert.rejects(stageSource(s3File(), target, new AbortController().signal, prefix))
+    await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal, prefixBytes: prefix }))
     await missing(target)
   }
 })
@@ -315,7 +315,7 @@ test('does not overwrite an existing destination or remove a file it did not cre
   t.mock.method(S3Client.prototype, 'send', () => assert.fail('provider must not be called'))
   const target = await destination(t)
   await fs.writeFile(target, 'keep-me', { mode: 0o600 })
-  await assert.rejects(stageSource(s3File(), target, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
@@ -330,7 +330,7 @@ test('rejects provider metadata that does not match the file snapshot', async t 
     get: () => { rejectGet = false; return getObjectResponse(bytes) },
   })
   const target = await destination(t)
-  await assert.rejects(stageSource(s3File(), target, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
@@ -342,7 +342,7 @@ test('rejects provider metadata that does not match the file snapshot', async t 
     metadata: () => driveMetadata({ md5Checksum: 'b'.repeat(32) }),
     media: () => assert.fail('must not download after checksum mismatch'),
   })
-  await assert.rejects(stageSource(googleFile(), googleTarget, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
@@ -354,7 +354,7 @@ test('rejects mime mismatches and inconsistent provider metadata', async t => {
   mockS3Config(t)
   mockS3(t, { head: () => headObject({ ContentType: 'image/png' }) })
   const target = await destination(t)
-  await assert.rejects(stageSource(s3File(), target, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
@@ -370,7 +370,7 @@ test('enforces strict byte bounds for short and excess provider streams', async 
       : getObjectResponse(Buffer.concat([bytes, Buffer.from('!')]), { ContentLength: bytes.length }),
   })
   const shortTarget = await destination(t)
-  await assert.rejects(stageSource(s3File(), shortTarget, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: shortTarget, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
@@ -378,7 +378,7 @@ test('enforces strict byte bounds for short and excess provider streams', async 
 
   mode = 'long'
   const longTarget = await destination(t)
-  await assert.rejects(stageSource(s3File(), longTarget, new AbortController().signal))
+  await assert.rejects(stageSource(s3File(), { destination: longTarget, signal: new AbortController().signal }))
   await missing(longTarget)
   assert.equal(calls.filter(call => call.type === 'get').length, 2)
 })
@@ -388,7 +388,7 @@ test('rejects wrong provider ranges, lengths and encodings without leaving parti
   let response = getObjectResponse(bytes, { ContentRange: 'bytes 0-8/10' })
   mockS3(t, { get: () => response })
   const target = await destination(t)
-  await assert.rejects(stageSource(s3File(), target, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
@@ -401,7 +401,7 @@ test('rejects wrong provider ranges, lengths and encodings without leaving parti
       headers: { 'Content-Length': String(bytes.length), 'Content-Range': `bytes 1-${bytes.length - 1}/${bytes.length}` },
     }),
   })
-  await assert.rejects(stageSource(googleFile(), googleTarget, new AbortController().signal))
+  await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }))
   await missing(googleTarget)
 })
 
@@ -411,7 +411,7 @@ test('rejects s3 and google_drive version changes observed after the transfer', 
     head: call => call === 1 ? headObject() : headObject({ ETag: '"etag-2"' }),
   })
   const s3Target = await destination(t)
-  await assert.rejects(stageSource(s3File(), s3Target, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
@@ -422,7 +422,7 @@ test('rejects s3 and google_drive version changes observed after the transfer', 
   mockGoogle(t, {
     metadata: call => call === 2 ? driveMetadata({ etag: '"metadata-2"' }) : driveMetadata(),
   })
-  await assert.rejects(stageSource(googleFile(), googleTarget, new AbortController().signal), (error: any) => {
+  await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
@@ -441,7 +441,7 @@ test('aborts during metadata lookup, destroys late resources and removes the des
   })
   const target = await destination(t)
   const controller = new AbortController()
-  const pending = stageSource(s3File(), target, controller.signal)
+  const pending = stageSource(s3File(), { destination: target, signal: controller.signal })
   await started
   controller.abort(new Error('cancelled-metadata'))
   await assert.rejects(pending, /cancelled-metadata/)
@@ -468,7 +468,7 @@ test('aborts an s3 body transfer, destroys the upstream stream and removes the p
   mockS3(t, { get: () => getObjectResponse(body) })
   const target = await destination(t)
   const controller = new AbortController()
-  const pending = stageSource(s3File(), target, controller.signal)
+  const pending = stageSource(s3File(), { destination: target, signal: controller.signal })
   await firstChunk
   await new Promise(resolve => setImmediate(resolve))
   controller.abort(new Error('cancelled-s3'))
@@ -488,7 +488,7 @@ test('aborts while waiting for google_drive headers and cancels a stalled body',
   })
   const headerTarget = await destination(t)
   const headerController = new AbortController()
-  const headerPending = stageSource(googleFile(), headerTarget, headerController.signal)
+  const headerPending = stageSource(googleFile(), { destination: headerTarget, signal: headerController.signal })
   await waiting
   headerController.abort(new Error('cancelled-google-headers'))
   await assert.rejects(headerPending, /cancelled-google-headers/)
@@ -516,7 +516,7 @@ test('aborts while waiting for google_drive headers and cancels a stalled body',
   })
   const bodyTarget = await destination(t)
   const bodyController = new AbortController()
-  const bodyPending = stageSource(googleFile(), bodyTarget, bodyController.signal)
+  const bodyPending = stageSource(googleFile(), { destination: bodyTarget, signal: bodyController.signal })
   await new Promise(resolve => setTimeout(resolve, 10))
   bodyController.abort(new Error('cancelled-google-body'))
   await assert.rejects(bodyPending, /cancelled-google-body/)
@@ -539,7 +539,7 @@ test('never logs or exposes provider credentials in errors', async t => {
     },
   })
   const target = await destination(t)
-  await assert.rejects(stageSource(s3File(), target, new AbortController().signal), (error: Error) => {
+  await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: Error) => {
     assert.equal((error as any).code, 'RENDITION_SOURCE_UNAVAILABLE')
     assert.ok(!error.message.includes('fixture-access-key'))
     assert.ok(!error.message.includes('fixture-secret-key'))
@@ -553,7 +553,7 @@ test('never logs or exposes provider credentials in errors', async t => {
   mockGoogle(t, {
     media: () => { throw new Error('Bearer fixture-google-token https://www.googleapis.com/?key=fixture-secret') },
   })
-  await assert.rejects(stageSource(googleFile(), googleTarget, new AbortController().signal), (error: Error) => {
+  await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }), (error: Error) => {
     assert.equal((error as any).code, 'RENDITION_SOURCE_UNAVAILABLE')
     assert.ok(!error.message.includes('fixture-google-token'))
     assert.ok(!error.message.includes('fixture-secret'))

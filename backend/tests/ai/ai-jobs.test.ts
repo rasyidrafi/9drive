@@ -129,7 +129,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         executionModelId: data.executionModelId, executionModelRevision: data.executionModelRevision }) },
     }
     const original = prisma.$transaction
-    prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
+    Reflect.set(prisma, '$transaction', async <T>(run: (value: typeof tx) => Promise<T>) => run(tx))
     try {
       const claim = await claimJob(worker, new AbortController().signal)
       assert.deepEqual(claim?.input, { type: 'image', rendition, mimeType: 'image/webp' })
@@ -176,17 +176,17 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
     aiJob: { findFirst: async () => job, findUnique: async () => job, update },
   }
   const original = prisma.$transaction
-  prisma.$transaction = (async (run: (value: typeof tx) => unknown) => run(tx)) as typeof original
+  Reflect.set(prisma, '$transaction', async <T>(run: (value: typeof tx) => Promise<T>) => run(tx))
   t.after(() => { prisma.$transaction = original })
 
-  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'release' }), { status: 'cancelled' })
-  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'fail', code: 'TEMPORARY', retryable: true }), { status: 'cancelled' })
+  assert.deepEqual(await actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'release' } }), { status: 'cancelled' })
+  assert.deepEqual(await actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'fail', code: 'TEMPORARY', retryable: true } }), { status: 'cancelled' })
   assert.equal(await reapExpiredJobLeases(), 1)
   assert.deepEqual(update.mock.calls.map(call => call.arguments[0]), [at, at, expired.leaseExpiresAt].map(availableAt => ({
     where: { id: job.id },
     data: { status: 'cancelled', availableAt, workerId: null, leaseHash: null, leaseExpiresAt: null, frameDigests: Prisma.DbNull, errorCode: null },
   })))
-  assert.deepEqual(await actOnLease(worker, job.id, token, { kind: 'complete', result: { task: job.task, json: '{"text":"result"}' } }), { status: 'completed' })
+  assert.deepEqual(await actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'complete', result: { task: job.task, json: '{"text":"result"}' } } }), { status: 'completed' })
   assert.equal(execute.mock.callCount(), 2) // disallowed video cleanup + completion
 
   const originalSwitch = process.env.VIDEO_FACE_ANALYSIS_ENABLED
@@ -197,10 +197,10 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
   process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
   file.mimeType = 'video/mp4'
   Object.assign(job, { automaticRevoked: false, videoFaceConsent: true })
-  await assert.rejects(actOnLease(worker, job.id, token, { kind: 'renew' }), { code: 'LEASE_STALE' })
+  await assert.rejects(actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'renew' } }), { code: 'LEASE_STALE' })
   Object.assign(grant, { task: 'face.analysis' })
   Object.assign(job, { ...grant, videoFaceConsent: false })
-  const complete = () => actOnLease(worker, job.id, token, { kind: 'complete', result: { task: 'face.analysis', json: '{"faces":[]}' } })
+  const complete = () => actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'complete', result: { task: 'face.analysis', json: '{"faces":[]}' } } })
   await assert.rejects(complete(), { code: 'LEASE_STALE' })
   Object.assign(job, { videoFaceConsent: true, automaticRevoked: true })
   await assert.rejects(complete(), { code: 'LEASE_STALE' })
@@ -217,7 +217,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
   const [{ prisma }, , , { issueToken, tokenHash }] = await modules
   // Classification completions validate against the pinned taxonomy row;
   // seed the same default v1 the API seeds on cold start.
-  const { ensureDefaultTaxonomy } = await import('../../src/modules/ai/taxonomy/repository.js')
+  const { ensureDefaultTaxonomy } = await import('../../src/modules/ai/taxonomy-repository.js')
   await ensureDefaultTaxonomy()
   t.after(() => prisma.$disconnect())
   const post = await serveJobs(t)
@@ -301,8 +301,8 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
 
   await t.test('People: concurrent scans, stale decisions, reordered slots, empty results and withdrawal', async ctx => {
     const { userId, accountId } = await owner(ctx)
-    const { syncOwner } = await import('../../src/modules/ai/people/sync.js')
-    const { inventory, writer } = await import('../../src/modules/ai/people/repository.js')
+    const { syncOwner } = await import('../../src/modules/ai/people-sync.js')
+    const { inventory, writer } = await import('../../src/modules/ai/people-repository.js')
     const { parseSpaces, derivePoints } = await import('../../src/modules/ai/vector/points.js')
     const profile = { task: 'face.analysis', modelId: 'fixture', modelRevision: 'v2' }
     const spaces = parseSpaces([{ ...profile, dimension: 3 }])
@@ -330,7 +330,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const config = { spaces, rules, intervalMs: 1000, store: { async healthy() { return true },
       async search() { await duringSearch(); return hits }, collections: unused, ensure: unused, replace: unused, drop: unused } }
     const scan = () => syncOwner(config, userId)
-    const snapshot = () => prisma.$transaction(tx => inventory(tx, userId, config))
+    const snapshot = () => prisma.$transaction(tx => inventory(tx, { userId, config }))
     const ingest = await Promise.allSettled([scan(), scan()])
     assert.ok(ingest.some(result => result.status === 'fulfilled'))
     assert.equal(await prisma.aiPeopleSource.count({ where }), 2)
@@ -340,7 +340,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     duringSearch = async () => {
       duringSearch = async () => {}
       await prisma.$transaction(async tx => {
-        await writer(tx, userId, 1)
+        await writer(tx, { userId, revision: 1 })
         await tx.aiPeopleState.update({ where, data: { revision: { increment: 1 } } })
       })
     }
@@ -533,7 +533,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
       const row = await tx.compressionJob.create({ data: { fileId: file.id, userId: owned.userId,
         sourceVersion: sourceVersion(file), task: 'image.compress', mode: 'review',
         originalBytes: file.sizeBytes, mimeType: file.mimeType } })
-      await delayAi(tx, owned.userId, file.id)
+      await delayAi({ tx, userId: owned.userId, fileId: file.id })
       return row
     })
     assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
@@ -546,7 +546,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
       await tx.compressionJob.update({ where: { id: comp.id }, data: { status: 'queued' } })
-      await delayAi(tx, owned.userId, file.id)
+      await delayAi({ tx, userId: owned.userId, fileId: file.id })
     })
     const fenced = await prisma.aiJob.findUniqueOrThrow({ where: { id: pending.id } })
     assert.equal(fenced.status, 'queued')
@@ -558,7 +558,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal((await post('/jobs/claim', a.session)).json.job?.id, pending.id)
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
-      await retireAi(tx, owned.userId, file.id)
+      await retireAi({ tx, userId: owned.userId, fileId: file.id })
     })
     assert.equal(await prisma.aiJob.findUnique({ where: { id: pending.id } }), null)
   })

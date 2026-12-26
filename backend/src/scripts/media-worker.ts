@@ -1,14 +1,22 @@
-import { builtinCapacity } from '../modules/media/profile.js'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
+import { builtinCapacity, supportedFormats } from '../modules/media/profile.js'
+import { BUILTIN_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
 import { MediaWorkerClient } from '../modules/media-renderer/client.js'
-import { MEDIA_FORMATS, renderThumbnail } from '../modules/media-renderer/renderer.js'
+import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
+import type { renderThumbnail } from '../modules/media-renderer/renderer.js'
 import { MediaWorkerError, type MediaClaim, type WorkerFailureCode } from '../modules/media-renderer/types.js'
 
 type WorkerClient = Pick<MediaWorkerClient, 'heartbeat' | 'claim' | 'renew' | 'readRange' | 'result' | 'fail'>
 type Renderer = typeof renderThumbnail
 
-export interface WorkerTiming {
+const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_RENEW_MAX_MS = 15_000
+const DEFAULT_IDLE_POLL_MS = 2_000
+const DEFAULT_ERROR_POLL_MS = 5_000
+const METRICS_INTERVAL_MS = 60_000
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+export type WorkerTiming = {
   heartbeatMs?: number
   idlePollMs?: number
   errorPollMs?: number
@@ -16,90 +24,117 @@ export interface WorkerTiming {
   render?: Renderer
 }
 
+type ProcessJobOptions = { job: MediaClaim; shutdown: AbortSignal; timing?: WorkerTiming }
+type WorkerOptions = { signal: AbortSignal; timing?: WorkerTiming }
+
 async function delay(ms: number, signal: AbortSignal) {
-  if (signal.aborted) return
-  try { await sleep(ms, undefined, { signal }) } catch { /* stopped */ }
+  if (isStopped(signal)) return
+  try { await sleep(ms, undefined, { signal }) } catch { return }
 }
 
-/** Process one claim. Loss of the lease cancels reads/decoding and publication. */
-export async function processMediaJob(
-  client: WorkerClient, job: MediaClaim, shutdown: AbortSignal, timing: WorkerTiming = {},
-): Promise<void> {
+function isStopped(signal: AbortSignal) {
+  return signal.aborted
+}
+
+type LeaseOptions = { expiresAt: string; shutdown: AbortSignal; renewMaxMs: number }
+
+function maintainLease(renew: (signal: AbortSignal) => Promise<string>, options: LeaseOptions) {
   const leaseLost = new AbortController()
   const stopRenewal = new AbortController()
-  const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
+  const workSignal = AbortSignal.any([options.shutdown, leaseLost.signal])
   const renewSignal = AbortSignal.any([workSignal, stopRenewal.signal])
-  let expiresAt = Date.parse(job.expiresAt)
+  let expiresAt = Date.parse(options.expiresAt)
   let deadline: NodeJS.Timeout | undefined
 
   const armDeadline = () => {
     if (deadline) clearTimeout(deadline)
     const remaining = expiresAt - Date.now()
     if (!Number.isFinite(remaining) || remaining <= 0) leaseLost.abort()
-    else deadline = setTimeout(() => leaseLost.abort(), Math.min(remaining, 2_147_483_647))
+    else deadline = setTimeout(() => leaseLost.abort(), Math.min(remaining, MAX_TIMER_DELAY_MS))
   }
   armDeadline()
 
   const renewal = (async () => {
     try {
-      while (!renewSignal.aborted) {
+      while (!isStopped(renewSignal)) {
         const remaining = expiresAt - Date.now()
         if (!Number.isFinite(remaining) || remaining <= 0) throw new MediaWorkerError('LEASE_LOST')
-        await delay(Math.max(1, Math.min(timing.renewMaxMs ?? 15_000, Math.floor(remaining / 2))), renewSignal)
-        if (renewSignal.aborted) return
-        const renewed = await client.renew(job, renewSignal)
+        await delay(Math.max(1, Math.min(options.renewMaxMs, Math.floor(remaining / 2))), renewSignal)
+        if (isStopped(renewSignal)) return
+        const renewed = await renew(renewSignal)
+        if (isStopped(renewSignal)) return
         expiresAt = Date.parse(renewed)
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new MediaWorkerError('LEASE_LOST')
         armDeadline()
       }
     } catch {
-      // An uncertain or revoked renewal cannot authorize a result. Let the
-      // scheduler expire/retry it rather than risking a stale publication.
-      if (!renewSignal.aborted) leaseLost.abort()
+      // WHY: Uncertain renewal cannot authorize publication. The scheduler can retry the expired claim.
+      if (!isStopped(renewSignal)) leaseLost.abort()
     }
   })()
 
-  try {
-    if (workSignal.aborted) return
-    const renderer = timing.render ?? renderThumbnail
-    const output = await renderer(job, (start, end, total, signal) =>
-      client.readRange(job, start, end, total, signal), workSignal)
-    if (workSignal.aborted) return
-    await client.result(job, output, workSignal)
-  } catch (error) {
-    if (workSignal.aborted || (error instanceof MediaWorkerError && error.code === 'LEASE_LOST')) return
-    const code: WorkerFailureCode = error instanceof MediaWorkerError ? error.code : 'RENDER_FAILED'
-    try { await client.fail(job, code, workSignal) } catch { /* lease expires and the scheduler recovers */ }
-  } finally {
-    stopRenewal.abort()
-    if (deadline) clearTimeout(deadline)
-    await renewal
+  return {
+    workSignal,
+    async stop() {
+      stopRenewal.abort()
+      if (deadline) clearTimeout(deadline)
+      await renewal
+    },
   }
 }
 
-/** One polling loop; the scheduler enforces the separate video and still limits. */
-export async function runMediaWorker(client: WorkerClient, signal: AbortSignal, timing: WorkerTiming = {}) {
-  const heartbeat = (async () => {
-    while (!signal.aborted) {
-      try { await client.heartbeat(MEDIA_FORMATS, signal, builtinCapacity) } catch { /* retry, without exposing response data */ }
-      await delay(timing.heartbeatMs ?? 15_000, signal)
+async function reportFailure(error: unknown, { client, job, signal }: { client: WorkerClient; job: MediaClaim; signal: AbortSignal }) {
+  if (isStopped(signal) || (error instanceof MediaWorkerError && error.code === 'LEASE_LOST')) return
+  const code: WorkerFailureCode = error instanceof MediaWorkerError ? error.code : 'RENDER_FAILED'
+  try { await client.fail(job, { code, signal }) } catch {
+    // WHY: The scheduler can recover the lease even when reporting fails; never expose transport details.
+  }
+}
+
+export async function processMediaJob(
+  client: WorkerClient, { job, shutdown, timing = {} }: ProcessJobOptions,
+): Promise<void> {
+  const lease = maintainLease(client.renew.bind(client, job), {
+    expiresAt: job.expiresAt, shutdown, renewMaxMs: timing.renewMaxMs ?? DEFAULT_RENEW_MAX_MS,
+  })
+  const signal = lease.workSignal
+  try {
+    if (isStopped(signal)) return
+    const renderer = timing.render ?? (await import('../modules/media-renderer/renderer.js')).renderThumbnail
+    if (isStopped(signal)) return
+    const output = await renderer(job, { read: (range) => client.readRange(job, range), signal })
+    if (!isStopped(signal)) await client.result(job, { output, signal })
+  } catch (error) {
+    await reportFailure(error, { client, job, signal })
+  } finally {
+    await lease.stop()
+  }
+}
+
+async function sendHeartbeats(client: WorkerClient, { signal, intervalMs }: { signal: AbortSignal; intervalMs: number }) {
+  while (!isStopped(signal)) {
+    try { await client.heartbeat({ formats: [...supportedFormats], signal, capacity: builtinCapacity }) } catch {
+      // WHY: Keep heartbeating after transient failures without leaking response details.
     }
-  })()
+    await delay(intervalMs, signal)
+  }
+}
+
+export async function runMediaWorker(client: WorkerClient, { signal, timing = {} }: WorkerOptions) {
+  const heartbeat = sendHeartbeats(client, { signal, intervalMs: timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS })
   const active = new Set<Promise<void>>()
   try {
-    while (!signal.aborted) {
+    while (!isStopped(signal)) {
       try {
         if (active.size >= builtinCapacity) await Promise.race(active)
-        if (signal.aborted) break
+        signal.throwIfAborted()
         const job = await client.claim(signal)
-        if (signal.aborted) break
+        signal.throwIfAborted()
         if (job) {
-          const work = processMediaJob(client, job, signal, timing).finally(() => active.delete(work))
+          const work = processMediaJob(client, { job, shutdown: signal, timing }).finally(() => active.delete(work))
           active.add(work)
-        } else await delay(timing.idlePollMs ?? 2_000, signal)
+        } else await delay(timing.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
       } catch {
-        // No response bodies, URLs, raw leases or tokens in logs.
-        await delay(timing.errorPollMs ?? 5_000, signal)
+        await delay(timing.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
       }
     }
   } finally {
@@ -109,14 +144,15 @@ export async function runMediaWorker(client: WorkerClient, signal: AbortSignal, 
 
 async function main() {
   const token = process.env.MEDIA_WORKER_TOKEN
-  if (!token) throw new Error('Missing media worker credential')
-  const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? 'http://backend:4000/media-worker/v1', token)
+  if (token === undefined || token.length === 0) throw new Error('Missing media worker credential')
+  const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? BUILTIN_MEDIA_API, token)
+  const { renderThumbnail: render } = await import('../modules/media-renderer/renderer.js')
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
-  const metrics = setInterval(flushRenderMetrics, 60_000).unref()
-  try { await runMediaWorker(client, controller.signal) } finally {
+  const metrics = setInterval(flushRenderMetrics, METRICS_INTERVAL_MS).unref()
+  try { await runMediaWorker(client, { signal: controller.signal, timing: { render } }) } finally {
     clearInterval(metrics)
     flushRenderMetrics()
     process.removeListener('SIGINT', stop)

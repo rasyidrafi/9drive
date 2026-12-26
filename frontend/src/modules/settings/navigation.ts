@@ -19,8 +19,12 @@ export const processingTabLabels: Record<ProcessingTab, string> = {
 
 export const compressionTabs = ['settings', 'review', 'history'] as const
 export type CompressionTab = (typeof compressionTabs)[number]
-export const compressionTabLabels: Record<CompressionTab, string> = {
-  settings: 'Settings', review: 'Review', history: 'History',
+export function compressionTabLabel(tab: CompressionTab): string {
+  switch (tab) {
+    case 'settings': return 'Settings'
+    case 'review': return 'Review'
+    case 'history': return 'History'
+  }
 }
 
 export function compressionHash(tab: CompressionTab) {
@@ -29,7 +33,10 @@ export function compressionHash(tab: CompressionTab) {
 
 export function compressionTabForHash(rawHash: string): CompressionTab {
   const hash = rawHash.replace(/^#/, '').trim()
-  return compressionTabs.find(tab => hash === `compression-${tab}` || hash === `compression/${tab}`) ?? 'settings'
+  return (
+    compressionTabs.find((tab) => hash === `compression-${tab}` || hash === `compression/${tab}`) ??
+    'settings'
+  )
 }
 
 export const adminSectionIds = [
@@ -62,21 +69,23 @@ export function isPersonalSection(section: SettingsSectionId) {
   return personalSections.has(section)
 }
 
-const legacyHashes: Record<string, SettingsLocation> = {
-  'media-processing': { section: 'processing', tab: 'thumbnails', filter: 'all' },
-  'media-workers': { section: 'workers', tab: 'thumbnails', filter: 'thumbnails' },
-  'media-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'thumbnails' },
-  'machine-learning': { section: 'processing', tab: 'ai', filter: 'all' },
-  'ml-title': { section: 'processing', tab: 'ai', filter: 'all' },
-  'ml-queue': { section: 'processing', tab: 'ai', filter: 'all' },
-  'ml-index': { section: 'processing', tab: 'index', filter: 'all' },
-  'ml-vector-title': { section: 'processing', tab: 'index', filter: 'all' },
-  'ml-people-title': { section: 'processing', tab: 'index', filter: 'all' },
-  'ml-workers': { section: 'workers', tab: 'thumbnails', filter: 'ai' },
-  'ml-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'ai' },
-  'compression-workers': { section: 'workers', tab: 'thumbnails', filter: 'compression' },
-  'compression-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'compression' },
-}
+const legacyHashes = new Map<string, SettingsLocation>(
+  Object.entries({
+    'media-processing': { section: 'processing', tab: 'thumbnails', filter: 'all' },
+    'media-workers': { section: 'workers', tab: 'thumbnails', filter: 'thumbnails' },
+    'media-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'thumbnails' },
+    'machine-learning': { section: 'processing', tab: 'ai', filter: 'all' },
+    'ml-title': { section: 'processing', tab: 'ai', filter: 'all' },
+    'ml-queue': { section: 'processing', tab: 'ai', filter: 'all' },
+    'ml-index': { section: 'processing', tab: 'index', filter: 'all' },
+    'ml-vector-title': { section: 'processing', tab: 'index', filter: 'all' },
+    'ml-people-title': { section: 'processing', tab: 'index', filter: 'all' },
+    'ml-workers': { section: 'workers', tab: 'thumbnails', filter: 'ai' },
+    'ml-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'ai' },
+    'compression-workers': { section: 'workers', tab: 'thumbnails', filter: 'compression' },
+    'compression-jobs': { section: 'jobs', tab: 'thumbnails', filter: 'compression' },
+  }),
+)
 
 function isFilter(value: string): value is AdminFilter {
   return (adminFilters as readonly string[]).includes(value)
@@ -90,35 +99,71 @@ export function isAdminFilter(value: string): value is AdminFilter {
   return isFilter(value)
 }
 
-function location(section: SettingsSectionId, tab: ProcessingTab = 'thumbnails', filter: AdminFilter = 'all'): SettingsLocation {
+type LocationOptions = {
+  section: SettingsSectionId
+  tab?: ProcessingTab
+  filter?: AdminFilter
+}
+
+function location({
+  section,
+  tab = 'thumbnails',
+  filter = 'all',
+}: LocationOptions): SettingsLocation {
   return { section, tab, filter }
 }
 
-/**
- * Resolve canonical and legacy Settings hashes into a section plus its tab/filter.
- * Legacy hashes remain navigable without rewriting the URL.
- */
-export function parseSettingsHash(rawHash: string): SettingsLocation | null {
-  const hash = rawHash.replace(/^#/, '').trim()
-  if (!hash) return null
-  if (legacyHashes[hash]) return { ...legacyHashes[hash] }
-  if (compressionTabs.some(tab => hash === `compression-${tab}` || hash === `compression/${tab}`)) return location('compression')
-  if (personalSections.has(hash as SettingsSectionId)) return location(hash as SettingsSectionId)
-  if (hash === 'processing') return location('processing', 'thumbnails')
-  for (const tab of processingTabs) {
-    if (hash === `processing-${tab}` || hash === `processing/${tab}`) return location('processing', tab)
-  }
+function matchesTab(hash: string, { prefix, value }: { prefix: string; value: string }): boolean {
+  return hash === `${prefix}-${value}` || hash === `${prefix}/${value}`
+}
+
+function processingLocation(hash: string): SettingsLocation | null {
+  if (hash === 'processing') return location({ section: 'processing' })
+  const tab = processingTabs.find((candidate) =>
+    matchesTab(hash, { prefix: 'processing', value: candidate }),
+  )
+  return tab ? location({ section: 'processing', tab }) : null
+}
+
+function filteredLocation(hash: string): SettingsLocation | null {
   for (const section of ['workers', 'jobs'] as const) {
-    if (hash === section) return location(section, 'thumbnails', 'all')
-    for (const filter of adminFilters) {
-      if (hash === `${section}-${filter}` || hash === `${section}/${filter}`) return location(section, 'thumbnails', filter)
-    }
+    if (hash === section) return location({ section })
+    const filter = adminFilters.find((candidate) =>
+      matchesTab(hash, { prefix: section, value: candidate }),
+    )
+    if (filter) return location({ section, filter })
   }
-  if (adminSectionSet.has(hash as SettingsSectionId)) return location(hash as SettingsSectionId)
   return null
 }
 
-export function resolveSettingsSection(rawHash: string, options: { isAdmin: boolean; adminReady: boolean }): SettingsSectionId {
+function adminHashLocation(hash: string): SettingsLocation | null {
+  const processing = processingLocation(hash)
+  if (processing) return processing
+  const filtered = filteredLocation(hash)
+  if (filtered) return filtered
+  return adminSectionSet.has(hash as SettingsSectionId)
+    ? location({ section: hash as SettingsSectionId })
+    : null
+}
+
+export function parseSettingsHash(rawHash: string): SettingsLocation | null {
+  const hash = rawHash.replace(/^#/, '').trim()
+  if (!hash) return null
+  const legacy = legacyHashes.get(hash)
+  if (legacy) return { ...legacy }
+  if (compressionTabs.some((tab) => matchesTab(hash, { prefix: 'compression', value: tab }))) {
+    return location({ section: 'compression' })
+  }
+  if (personalSections.has(hash as SettingsSectionId)) {
+    return location({ section: hash as SettingsSectionId })
+  }
+  return adminHashLocation(hash)
+}
+
+export function resolveSettingsSection(
+  rawHash: string,
+  options: { isAdmin: boolean; adminReady: boolean },
+): SettingsSectionId {
   const parsed = parseSettingsHash(rawHash)
   if (!parsed) return 'storage'
   if (!isAdminSection(parsed.section)) return parsed.section

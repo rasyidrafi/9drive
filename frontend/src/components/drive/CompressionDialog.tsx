@@ -1,19 +1,19 @@
-import { useEffect, useState } from 'react'
 import { ShieldCheck, TriangleAlert } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
-import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { apiFetch } from '@/lib/api'
+import { useEffect, useState } from 'react'
 import {
+  type CompressionPolicy,
+  type CompressionQueueResult,
+  type CompressionTarget,
   compressionModeNotice,
   compressionPolicySummary,
   compressionTargetCopy,
   loadCompressionPolicy,
   queueCompressionJobs,
-  type CompressionPolicy,
-  type CompressionQueueResult,
-  type CompressionTarget,
 } from '@/components/drive/compression'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import { apiFetch } from '@/lib/api'
 
 type CompressionConfirmationProps = {
   target: CompressionTarget
@@ -27,138 +27,212 @@ type CompressionConfirmationProps = {
   onClose: () => void
 }
 
-export function CompressionConfirmation({
-  target, policy, loading, loadError, submitError, pending, onRetry, onConfirm, onClose,
-}: CompressionConfirmationProps) {
-  const copy = compressionTargetCopy(target)
-  const notice = policy ? compressionModeNotice(policy) : null
-  const replacing = policy?.mode === 'replace'
-
+function CompressionSettingsLoading() {
   return (
-    <div className="grid gap-4">
-      <p className="text-sm text-dim">{copy.scope}</p>
-
-      {loading && !policy && <LoadingRegion label="Loading current compression settings…" className="grid gap-4">
-        <div className="rounded-xl border border-line bg-inset p-3">
-          <div className="flex h-5 items-center gap-2"><Bone w={16} h={16} /><Bone w="50%" h={14} /></div>
-          <Lines width="94%" />
+    <LoadingRegion label="Loading current compression settings…" className="grid gap-4">
+      <div className="rounded-xl border border-line bg-inset p-3">
+        <div className="flex h-5 items-center gap-2">
+          <Bone w={16} h={16} />
+          <Bone w="50%" h={14} />
         </div>
-        <Bone w="75%" h={12} />
-      </LoadingRegion>}
+        <Lines width="94%" />
+      </div>
+      <Bone w="75%" h={12} />
+    </LoadingRegion>
+  )
+}
 
-      {!loading && loadError && !policy ? <div className="grid gap-3">
-        <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">{loadError}</p>
-        <div><Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry settings</Button></div>
-      </div> : null}
-
-      {policy && notice ? <>
-        <div
-          role={replacing ? 'alert' : undefined}
-          className={replacing
-            ? 'rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm'
-            : 'rounded-xl border border-line bg-inset p-3 text-sm'}
-        >
-          <div className={`flex items-center gap-2 font-semibold ${replacing ? 'text-danger' : 'text-ink'}`}>
-            {replacing ? <TriangleAlert size={16} aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
-            {notice.title}
-          </div>
-          <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
-        </div>
-        <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
-      </> : null}
-
-      {submitError ? <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">{submitError}</p> : null}
-
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="outline" disabled={pending} onClick={onClose}>Cancel</Button>
-        <Button
-          type="button"
-          variant={replacing ? 'danger' : 'default'}
-          disabled={pending || loading || !policy}
-          onClick={onConfirm}
-        >
-          {pending ? 'Queueing…' : notice?.confirmLabel ?? 'Queue compression'}
+function CompressionSettings({
+  policy,
+  loading,
+  loadError,
+  onRetry,
+}: Pick<CompressionConfirmationProps, 'policy' | 'loading' | 'loadError' | 'onRetry'>) {
+  if (policy) return <CompressionPolicyNotice policy={policy} />
+  if (loading) return <CompressionSettingsLoading />
+  if (!loadError) return null
+  return (
+    <div className="grid gap-3">
+      <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">
+        {loadError}
+      </p>
+      <div>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          Retry settings
         </Button>
       </div>
     </div>
   )
 }
 
-export function CompressionDialog({ target, onClose, onQueued }: {
+function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
+  const notice = compressionModeNotice(policy)
+  const replacing = policy.mode === 'replace'
+  return (
+    <>
+      <div
+        role={replacing ? 'alert' : undefined}
+        className={
+          replacing
+            ? 'rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm'
+            : 'rounded-xl border border-line bg-inset p-3 text-sm'
+        }
+      >
+        <div
+          className={`flex items-center gap-2 font-semibold ${replacing ? 'text-danger' : 'text-ink'}`}
+        >
+          {replacing ? (
+            <TriangleAlert size={16} aria-hidden="true" />
+          ) : (
+            <ShieldCheck size={16} aria-hidden="true" />
+          )}
+          {notice.title}
+        </div>
+        <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
+      </div>
+      <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
+    </>
+  )
+}
+
+export function CompressionConfirmation(props: CompressionConfirmationProps) {
+  const { target, submitError, ...settings } = props
+  const copy = compressionTargetCopy(target)
+  return (
+    <div className="grid gap-4">
+      <p className="text-sm text-dim">{copy.scope}</p>
+      <CompressionSettings {...settings} />
+
+      {submitError ? (
+        <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">
+          {submitError}
+        </p>
+      ) : null}
+
+      <CompressionConfirmationButtons {...settings} />
+    </div>
+  )
+}
+
+function CompressionConfirmationButtons({
+  policy,
+  loading,
+  pending,
+  onClose,
+  onConfirm,
+}: Pick<CompressionConfirmationProps, 'policy' | 'loading' | 'pending' | 'onClose' | 'onConfirm'>) {
+  const notice = policy ? compressionModeNotice(policy) : null
+  return (
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        variant={notice?.mode === 'replace' ? 'danger' : 'default'}
+        disabled={pending || loading || !policy}
+        onClick={onConfirm}
+      >
+        {pending ? 'Queueing…' : (notice?.confirmLabel ?? 'Queue compression')}
+      </Button>
+    </div>
+  )
+}
+
+type CompressionDialogProps = {
   target: CompressionTarget
   onClose: () => void
   onQueued: (result: CompressionQueueResult, target: CompressionTarget) => void
-}) {
-  const [policy, setPolicy] = useState<CompressionPolicy | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
-  const [submitError, setSubmitError] = useState('')
-  const [pending, setPending] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const copy = compressionTargetCopy(target)
+}
 
-  useEffect(() => {
-    setSubmitError('')
-    setPending(false)
-    setAttempt(0)
-  }, [target])
+type PolicyRequest = { target: CompressionTarget }
+type PolicySnapshot = {
+  request: PolicyRequest
+  policy: CompressionPolicy | null
+  loadError: string
+}
 
+function useCompressionPolicy(request: PolicyRequest) {
+  const [snapshot, setSnapshot] = useState<PolicySnapshot | null>(null)
   useEffect(() => {
     const controller = new AbortController()
-    setLoading(true)
-    setLoadError('')
-    setPolicy(null)
     loadCompressionPolicy((path, options) => apiFetch<unknown>(path, options), controller.signal)
-      .then((nextPolicy) => {
-        if (!controller.signal.aborted) setPolicy(nextPolicy)
+      .then((policy) => {
+        if (!controller.signal.aborted) setSnapshot({ request, policy, loadError: '' })
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
-          setLoadError(error instanceof Error ? error.message : 'Failed to load compression settings')
+          const loadError =
+            error instanceof Error ? error.message : 'Failed to load compression settings'
+          setSnapshot({ request, policy: null, loadError })
         }
       })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
-      })
     return () => controller.abort()
-  }, [target, attempt])
+  }, [request])
+  return snapshot?.request === request ? snapshot : null
+}
+
+function useCompressionConfirmation({ target, onClose, onQueued }: CompressionDialogProps) {
+  const [request, setRequest] = useState<PolicyRequest>({ target })
+  const [submission, setSubmission] = useState<{
+    request: PolicyRequest
+    pending: boolean
+    error: string
+  } | null>(null)
+  if (request.target !== target) {
+    setRequest({ target })
+    setSubmission(null)
+  }
+  const snapshot = useCompressionPolicy(request)
+  const policy = snapshot?.policy ?? null
+  const pending = submission?.request === request && submission.pending
+
+  function retry() {
+    setRequest((current) => (current === request ? { target } : current))
+  }
 
   function close() {
     if (!pending) onClose()
   }
 
   async function queueCompression() {
-    if (!target || !policy || pending || loading) return
-    setPending(true)
-    setSubmitError('')
+    if (!policy || pending) return
+    setSubmission({ request, pending: true, error: '' })
     try {
-      const result = await queueCompressionJobs((path, options) => apiFetch<unknown>(path, options), target, policy.mode)
+      const result = await queueCompressionJobs(apiFetch<unknown>, { target, mode: policy.mode })
       onQueued(result, target)
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'Failed to queue compression')
-      // Reload the current policy before another confirmation so a changed
-      // mode can never be submitted with the previously shown snapshot.
-      setPolicy(null)
-      setLoading(true)
-      setAttempt((value) => value + 1)
+      const message = error instanceof Error ? error.message : 'Failed to queue compression'
+      setSubmission((current) =>
+        current?.request === request ? { ...current, error: message } : current,
+      )
+      retry()
     } finally {
-      setPending(false)
+      setSubmission((current) =>
+        current?.request === request ? { ...current, pending: false } : current,
+      )
     }
   }
 
+  return {
+    target,
+    policy,
+    loading: !snapshot,
+    loadError: snapshot?.loadError ?? '',
+    submitError: submission?.error ?? '',
+    pending,
+    onRetry: retry,
+    onConfirm: () => void queueCompression(),
+    onClose: close,
+  }
+}
+
+export function CompressionDialog(props: CompressionDialogProps) {
+  const confirmation = useCompressionConfirmation(props)
+  const copy = compressionTargetCopy(props.target)
   return (
-    <Dialog open title={copy.title} description={copy.description} onClose={close}>
-      <CompressionConfirmation
-        target={target}
-        policy={policy}
-        loading={loading}
-        loadError={loadError}
-        submitError={submitError}
-        pending={pending}
-        onRetry={() => setAttempt((value) => value + 1)}
-        onConfirm={() => void queueCompression()}
-        onClose={close}
-      />
+    <Dialog open title={copy.title} description={copy.description} onClose={confirmation.onClose}>
+      <CompressionConfirmation {...confirmation} />
     </Dialog>
   )
 }

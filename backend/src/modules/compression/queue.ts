@@ -1,20 +1,25 @@
 import type { File, Prisma } from '@prisma/client'
+import { mediaConfig } from '../../config/media.js'
 import { imageFormats, videoFormats } from '../media/profile.js'
 import { sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
-
 import type { CompressionTask } from './policy.js'
+
 export type CompressionMode = 'review' | 'replace'
 
 const imageMimeTypes = new Set<string>(imageFormats)
 const videoMimeTypes = new Set<string>(videoFormats)
-const mib = 1024n * 1024n
+const BYTES_PER_KIB = 1024n
+const BYTES_PER_MIB = BYTES_PER_KIB * BYTES_PER_KIB
+const EMPTY_FILE_BYTES = 0n
 const defaults = { automatic: false, mode: 'review' as CompressionMode, imageMiB: 5, videoMiB: 100 }
 
 type CompressionFile = Pick<File,
   'id' | 'userId' | 'provider' | 'connectedAccountId' | 'providerFileId' | 'checksum' |
   'mimeType' | 'sizeBytes' | 'status' | 'deletedAt' | 'compressedVersion'>
+type QueueCounts = { queued: number; skipped: number }
+type ManualSelection = { userId: string; fileIds: string[]; folderIds: string[]; expectedMode: CompressionMode }
 
 const sourceSelect = {
   id: true, userId: true, provider: true, connectedAccountId: true, providerFileId: true,
@@ -33,15 +38,15 @@ function modeOf(value: unknown): CompressionMode {
 }
 
 function eligibleTask(file: CompressionFile): CompressionTask | null {
-  if (file.status !== 'active' || file.deletedAt != null || file.sizeBytes <= 0n) return null
-  // Drive replacement requires conditional writes, which are not verifiable yet.
-  if (file.provider === 'google_drive' && process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES !== 'true') return null
+  if (file.status !== 'active' || file.deletedAt != null || file.sizeBytes <= EMPTY_FILE_BYTES) return null
+  // WHY: Drive replacement requires conditional writes, which are not verifiable yet.
+  if (file.provider === 'google_drive' && !mediaConfig.driveConditionalWrites) return null
   const task = compressionTaskFor(file.mimeType)
   if (!task || file.compressedVersion === sourceVersion(file)) return null
   return task
 }
 
-function jobData(file: CompressionFile, task: CompressionTask, mode: CompressionMode): Prisma.CompressionJobCreateManyInput {
+function jobData(file: CompressionFile, { task, mode }: { task: CompressionTask; mode: CompressionMode }): Prisma.CompressionJobCreateManyInput {
   return {
     fileId: file.id,
     userId: file.userId,
@@ -54,10 +59,8 @@ function jobData(file: CompressionFile, task: CompressionTask, mode: Compression
   }
 }
 
-// Lock and reread the current file row before inserting a job. Publication,
-// provider sync and replacement also lock this row, so the identity cannot
-// change under the insert.
-async function lockSource(tx: Prisma.TransactionClient, userId: string, fileId: string): Promise<CompressionFile | null> {
+// WHY: Publication, sync and replacement share this lock, keeping source identity stable through insertion.
+async function lockSource(tx: Prisma.TransactionClient, { userId, fileId }: { userId: string; fileId: string }): Promise<CompressionFile | null> {
   const rows = await tx.$queryRaw<CompressionFile[]>`
     SELECT id, user_id AS userId, provider, connected_account_id AS connectedAccountId,
       provider_file_id AS providerFileId, checksum, mime_type AS mimeType,
@@ -69,8 +72,14 @@ async function lockSource(tx: Prisma.TransactionClient, userId: string, fileId: 
   return rows[0] ?? null
 }
 
-// Called only from upload publication transactions. Provider sync, existing
-// files and worker output replacements deliberately never call this path.
+function aboveAutomaticThreshold(file: CompressionFile, { task, policy }: {
+  task: CompressionTask; policy: { imageMiB: number; videoMiB: number }
+}): boolean {
+  const limitMiB = task === 'image.compress' ? policy.imageMiB : policy.videoMiB
+  return file.sizeBytes > BigInt(limitMiB) * BYTES_PER_MIB
+}
+
+// DESIGN: Only upload publication enqueues automatically; sync and worker replacements do not.
 export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient, file: CompressionFile): Promise<number> {
   if (!eligibleTask(file)) return 0
 
@@ -78,127 +87,108 @@ export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient
   if (!policy?.automatic) return 0
 
   const user = await tx.user.findUnique({ where: { id: file.userId }, select: { status: true } })
-  if (!user || user.status !== 'active') return 0
+  if (user?.status !== 'active') return 0
 
-  const current = await lockSource(tx, file.userId, file.id)
+  const current = await lockSource(tx, { userId: file.userId, fileId: file.id })
   if (!current) return 0
   const task = eligibleTask(current)
-  if (!task) return 0
-  const limitMiB = task === 'image.compress' ? policy.imageMiB : policy.videoMiB
-  // Strictly above the configured threshold. Manual requests bypass this.
-  if (current.sizeBytes <= BigInt(limitMiB) * mib) return 0
+  if (!task || !aboveAutomaticThreshold(current, { task, policy })) return 0
 
   const { count } = await tx.compressionJob.createMany({
-    data: [jobData(current, task, modeOf(policy.mode))],
+    data: [jobData(current, { task, mode: modeOf(policy.mode) })],
     skipDuplicates: true,
   })
-  if (count) await delayAi(tx, current.userId, current.id)
+  if (count) await delayAi({ tx, userId: current.userId, fileId: current.id })
   return count
 }
 
-// Manual requests are recursive over owned, non-deleted folders and never apply
-// the automatic size thresholds. expectedMode is the snapshotted policy mode;
-// a concurrent policy-mode change skips the whole request instead of mixing
-// snapshots. Existing jobs and compressed versions are never overwritten.
-export async function queueManual(
-  userId: string,
-  fileIds: string[],
-  folderIds: string[],
-  expectedMode: CompressionMode,
-): Promise<{ queued: number; skipped: number }> {
-  if (expectedMode !== 'review' && expectedMode !== 'replace') {
+function isCompressionMode(value: unknown): value is CompressionMode {
+  return value === 'review' || value === 'replace'
+}
+
+// DESIGN: Manual requests bypass automatic thresholds and skip if the snapshotted mode has changed.
+export async function queueManual({ userId, fileIds, folderIds, expectedMode }: ManualSelection): Promise<QueueCounts> {
+  if (!isCompressionMode(expectedMode)) {
     throw new Error('Compression mode must be review or replace.')
   }
-  const wantedFiles = [...new Set(fileIds)]
-  const wantedFolders = [...new Set(folderIds)]
-  if (wantedFiles.length === 0 && wantedFolders.length === 0) return { queued: 0, skipped: 0 }
+  const selection = { userId, fileIds: [...new Set(fileIds)], folderIds: [...new Set(folderIds)], expectedMode }
+  if (selection.fileIds.length === 0 && selection.folderIds.length === 0) return { queued: 0, skipped: 0 }
+  return await workerTransaction(tx => queueSelection(tx, selection))
+}
 
-  return workerTransaction(async tx => {
-    const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } })
-    if (!user || user.status !== 'active') return { queued: 0, skipped: 0 }
-    const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
-    if (modeOf(policy?.mode) !== expectedMode) return { queued: 0, skipped: 0 }
+function isOwnedActiveFile(file: CompressionFile | null | undefined, userId: string): file is CompressionFile {
+  return !!file && file.userId === userId && file.status === 'active' && file.deletedAt == null
+}
 
-    let skipped = 0
-    const candidates = new Map<string, CompressionFile>()
+async function explicitCandidates(tx: Prisma.TransactionClient, { userId, fileIds }: ManualSelection) {
+  const candidates = new Map<string, CompressionFile>()
+  if (fileIds.length === 0) return candidates
+  const rows = await tx.file.findMany({ where: { userId, id: { in: fileIds } }, select: sourceSelect })
+  const byId = new Map(rows.map(row => [row.id, row]))
+  for (const id of fileIds) {
+    const row = byId.get(id)
+    if (isOwnedActiveFile(row, userId)) candidates.set(row.id, row)
+  }
+  return candidates
+}
 
-    if (wantedFiles.length > 0) {
-      const rows = await tx.file.findMany({
-        where: { userId, id: { in: wantedFiles } },
-        select: sourceSelect,
-      })
-      const byId = new Map(rows.map(row => [row.id, row]))
-      for (const id of wantedFiles) {
-        const row = byId.get(id)
-        if (!row || row.userId !== userId || row.status !== 'active' || row.deletedAt != null) {
-          skipped++
-          continue
-        }
-        candidates.set(row.id, row)
-      }
-    }
+function descendantIds(folders: { id: string; parentId: string | null }[], requested: string[]): string[] {
+  const owned = new Set(folders.map(folder => folder.id))
+  const children = new Map<string, string[]>()
+  for (const { id, parentId } of folders) {
+    if (parentId == null || parentId === '') continue
+    const siblings = children.get(parentId)
+    if (siblings) siblings.push(id)
+    else children.set(parentId, [id])
+  }
+  const descendants = new Set(requested.filter(id => owned.has(id)))
+  for (const id of descendants) {
+    for (const child of children.get(id) ?? []) descendants.add(child)
+  }
+  return [...descendants]
+}
 
-    if (wantedFolders.length > 0) {
-      const folders = await tx.folder.findMany({
-        where: { userId, deletedAt: null },
-        select: { id: true, parentId: true },
-      })
-      const owned = new Set(folders.map(folder => folder.id))
-      const children = new Map<string, string[]>()
-      for (const folder of folders) {
-        if (!folder.parentId) continue
-        const siblings = children.get(folder.parentId)
-        if (siblings) siblings.push(folder.id)
-        else children.set(folder.parentId, [folder.id])
-      }
-      const queue = wantedFolders.filter(id => owned.has(id))
-      const descendants = new Set(queue)
-      for (let index = 0; index < queue.length; index++) {
-        for (const child of children.get(queue[index]) ?? []) {
-          if (descendants.has(child)) continue
-          descendants.add(child)
-          queue.push(child)
-        }
-      }
-      if (descendants.size > 0) {
-        const rows = await tx.file.findMany({
-          where: { userId, status: 'active', deletedAt: null, folderId: { in: [...descendants] } },
-          select: sourceSelect,
-        })
-        for (const row of rows) {
-          if (row.userId !== userId || row.status !== 'active' || row.deletedAt != null) continue
-          if (!candidates.has(row.id)) candidates.set(row.id, row)
-        }
-      }
-    }
-
-    let queued = 0
-    for (const candidate of candidates.values()) {
-      if (!eligibleTask(candidate)) {
-        skipped++
-        continue
-      }
-      const file = await lockSource(tx, userId, candidate.id)
-      if (!file) {
-        skipped++
-        continue
-      }
-      const task = eligibleTask(file)
-      if (!task) {
-        skipped++
-        continue
-      }
-      const { count } = await tx.compressionJob.createMany({
-        data: [jobData(file, task, expectedMode)],
-        skipDuplicates: true,
-      })
-      if (count) {
-        queued++
-        await delayAi(tx, file.userId, file.id)
-      } else {
-        skipped++
-      }
-    }
-    return { queued, skipped }
+async function folderCandidates(tx: Prisma.TransactionClient, { userId, folderIds }: ManualSelection) {
+  if (folderIds.length === 0) return []
+  const folders = await tx.folder.findMany({ where: { userId, deletedAt: null }, select: { id: true, parentId: true } })
+  const descendants = descendantIds(folders, folderIds)
+  if (descendants.length === 0) return []
+  return await tx.file.findMany({
+    where: { userId, status: 'active', deletedAt: null, folderId: { in: descendants } }, select: sourceSelect,
   })
+}
+
+async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selection }: {
+  candidate: CompressionFile; selection: ManualSelection
+}): Promise<boolean> {
+  if (!eligibleTask(candidate)) return false
+  const file = await lockSource(tx, { userId: selection.userId, fileId: candidate.id })
+  if (!file) return false
+  const task = eligibleTask(file)
+  if (!task) return false
+  const { count } = await tx.compressionJob.createMany({
+    data: [jobData(file, { task, mode: selection.expectedMode })], skipDuplicates: true,
+  })
+  if (!count) return false
+  await delayAi({ tx, userId: file.userId, fileId: file.id })
+  return true
+}
+
+async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSelection): Promise<QueueCounts> {
+  const { userId, fileIds, expectedMode } = selection
+  const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } })
+  if (user?.status !== 'active') return { queued: 0, skipped: 0 }
+  const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
+  if (modeOf(policy?.mode) !== expectedMode) return { queued: 0, skipped: 0 }
+
+  const candidates = await explicitCandidates(tx, selection)
+  const missing = fileIds.length - candidates.size
+  for (const row of await folderCandidates(tx, selection)) {
+    if (isOwnedActiveFile(row, userId) && !candidates.has(row.id)) candidates.set(row.id, row)
+  }
+  let queued = 0
+  for (const candidate of candidates.values()) {
+    if (await queueCandidate(tx, { candidate, selection })) queued++
+  }
+  return { queued, skipped: missing + candidates.size - queued }
 }

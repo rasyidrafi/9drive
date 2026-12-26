@@ -43,12 +43,12 @@ test('S3 SDK streams fixed-length form parts over HTTP', { timeout: 5000 }, asyn
       yield Buffer.alloc(Math.min(64 * 1024, size - offset), 0x61)
     }
   })(), { objectMode: false })
-  const upload = await prepareFormUpload(source, BigInt(size), BigInt(size), 'text/plain')
+  const upload = await prepareFormUpload({ stream: source, expected: BigInt(size), max: BigInt(size), declaredMimeType: 'text/plain' })
   const config = {
     bucket: 'bucket', region: 'us-east-1', endpoint: `http://127.0.0.1:${port}`, forcePathStyle: true,
     accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test'),
   }
-  await uploadFormS3Object(config as any, 'key', upload.body, upload.mimeType, BigInt(size), new AbortController().signal)
+  await uploadFormS3Object(config as any, { key: 'key', body: upload.body, mimeType: upload.mimeType, size: BigInt(size), signal: new AbortController().signal })
   upload.assertValidated()
   assert.deepEqual(lengths, [8 * 1024 * 1024, 8 * 1024 * 1024, 1024 * 1024 + 31])
 })
@@ -62,11 +62,15 @@ test('even multi-terabyte declarations do not cause whole-part buffering', { tim
   })(), { objectMode: false, highWaterMark: 64 * 1024 })
   let partLength = 0
   let aborted = false
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  t.mock.method(S3Client.prototype, 'send', async (command: object) => {
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'large' }
     if (command instanceof UploadPartCommand) {
-      partLength = command.input.ContentLength
-      const first = await command.input.Body.iterator({ destroyOnReturn: false }).next()
+      const { Body, ContentLength } = command.input
+      assert.ok(typeof ContentLength === 'number')
+      assert.ok(Body instanceof Readable)
+      partLength = ContentLength
+      const first = await Body.iterator({ destroyOnReturn: false }).next()
+      assert.ok(Buffer.isBuffer(first.value))
       assert.equal(first.value.length, 64 * 1024)
       throw new Error('stop after the first streamed chunk')
     }
@@ -78,7 +82,7 @@ test('even multi-terabyte declarations do not cause whole-part buffering', { tim
     accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test'),
   }
   const fiveTiB = 5n * 1024n * 1024n * 1024n * 1024n
-  await assert.rejects(uploadFormS3Object(config as any, 'key', body, 'text/plain', fiveTiB, new AbortController().signal), /first streamed chunk/)
+  await assert.rejects(uploadFormS3Object(config as any, { key: 'key', body, mimeType: 'text/plain', size: fiveTiB, signal: new AbortController().signal }), /first streamed chunk/)
   body.destroy()
   assert.ok(partLength > 500 * 1024 * 1024)
   assert.ok(produced < 10, `buffered ${produced} chunks`)
