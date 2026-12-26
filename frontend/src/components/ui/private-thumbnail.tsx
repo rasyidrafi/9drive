@@ -6,9 +6,9 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ThumbnailTileLease } from './private-thumbnail-lease'
+import { ThumbnailTileLease, type ThumbnailAcquire } from './private-thumbnail-lease'
 
-type Props = { path: string; alt: string; fallback: ReactNode; objectPosition?: string }
+type Props = { path: string; alt: string; fallback: ReactNode; objectPosition?: string; acquire?: ThumbnailAcquire }
 type ImageRef = RefObject<HTMLImageElement | null>
 type RootRef = RefObject<HTMLSpanElement | null>
 
@@ -17,7 +17,7 @@ export function PrivateThumbnail(props: Props) {
   return <Tile key={props.path} {...props} />
 }
 
-function useThumbnailTile(path: string, { root, image }: { root: RootRef; image: ImageRef }) {
+function useThumbnailTile(path: string, { root, image, acquire }: { root: RootRef; image: ImageRef; acquire?: ThumbnailAcquire }) {
   const [phase, setPhase] = useState<'pending' | 'ready' | 'failed'>('pending')
   const [url, setUrl] = useState<string | null>(null)
   const leaseRef = useRef<ThumbnailTileLease | null>(null)
@@ -43,14 +43,14 @@ function useThumbnailTile(path: string, { root, image }: { root: RootRef; image:
         setUrl(null)
         setPhase('failed')
       },
-    })
+    }, acquire)
     leaseRef.current = lease
     const stop = lease.watch(element)
     return () => {
       leaseRef.current = null
       stop()
     }
-  }, [path, root, image])
+  }, [path, root, image, acquire])
 
   useThumbnailDecode({ image, leaseRef, phase, url, onReady: setPhase })
   return { phase, url, leaseRef }
@@ -90,10 +90,10 @@ function useThumbnailDecode({
   }, [phase, url, image, leaseRef, onReady])
 }
 
-function Tile({ path, alt, fallback, objectPosition = '' }: Props) {
+function Tile({ path, alt, fallback, objectPosition = '', acquire }: Props) {
   const root = useRef<HTMLSpanElement>(null)
   const image = useRef<HTMLImageElement>(null)
-  const { phase, url, leaseRef } = useThumbnailTile(path, { root, image })
+  const { phase, url, leaseRef } = useThumbnailTile(path, { root, image, acquire })
 
   return (
     <span ref={root} className="private-thumbnail" data-ready={phase === 'ready'}>

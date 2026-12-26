@@ -43,6 +43,7 @@ export type Entry = {
   state: 'fetching' | 'decoding' | 'ready' | 'disposed'; priority: 'visible' | 'prefetch'
   job: ScheduledJob | null; subscribers: Set<Subscriber>
   resource: CacheResource | null; image: HTMLImageElement | null
+  sessionId?: string | null
 }
 
 type StoreOptions = {
@@ -146,6 +147,10 @@ export class ThumbnailCacheLifecycle {
     if (resource === null) {
       this.fail(entry, new Error('Thumbnail URL is unavailable'))
       return
+    }
+    /* WHY: Non-versioned joined entries share only while fetching, never as warm URLs. */
+    if (entry.identity?.version == null && this.shared.get(entry.path) === entry) {
+      this.shared.delete(entry.path)
     }
     entry.state = 'ready'
     this.touch(entry)

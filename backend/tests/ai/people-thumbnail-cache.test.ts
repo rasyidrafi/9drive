@@ -1,0 +1,940 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import type { Socket } from 'node:net'
+import { test } from 'node:test'
+import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
+import type { ConnectedAccount } from '@prisma/client'
+import { S3Client } from '@aws-sdk/client-s3'
+import express from 'express'
+import sharp from 'sharp'
+import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
+
+Object.assign(process.env, {
+  DATABASE_URL: 'mysql://test:test@localhost/test',
+  FRONTEND_URL: 'http://localhost',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4),
+  TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+})
+
+const { prisma } = require('../../src/config/prisma.js')
+const { encryptText } = require('../../src/utils/crypto.js')
+const { signAccessToken } = require('../../src/utils/jwt.js')
+const { errorMiddleware } = require('../../src/middleware/error.middleware.js')
+const { frameDigest } = require('../../src/modules/ai/input-rendition.js')
+const { FACE_MODEL_ID, FACE_MODEL_REVISION } = require('../../src/modules/ai/face-pipeline.js')
+const { createVisualFrames } = require('../../src/modules/ai/still-preview.js')
+const {
+  createPeopleThumbnailCache,
+  peopleThumbnailCache,
+} = require('../../src/modules/ai/people-thumbnail-cache.js')
+const { peopleRouter } = require('../../src/modules/ai/people.routes.js')
+
+const encrypted = encryptText('fixture')
+const OWNER_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '33333333-3333-4333-8333-333333333333'
+const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
+const SPACE = 'people-cache-faces'
+const FACE_ID_A = 'a'.repeat(64)
+const FACE_ID_B = 'b'.repeat(64)
+const GREEN_BOX = [0.55, 0.1, 0.85, 0.4] as const
+const BLUE_BOX = [0.1, 0.55, 0.4, 0.85] as const
+
+type FixtureState = {
+  file: FileWithAccount | null
+  source: Buffer
+  etag: string | undefined
+  versionId?: string
+  missing: boolean
+  driveVersion: string
+  ownerAdmin: boolean
+  sessionActive: boolean
+  peopleEnabled: boolean
+  indexing: boolean
+  jobStatus: string
+  modelRevision: string
+  jobUpdatedAt: Date
+  peopleSourceVersion: Date
+  sourceSpace: string
+  reads: number
+  heads: number
+  getSignals: AbortSignal[]
+  userLookups: number
+  onGet?: () => void
+  onRead?: () => void
+  onUserLookup?: () => void | Promise<void>
+}
+
+function makeAccount(overrides: Partial<ConnectedAccount> = {}): ConnectedAccount {
+  return {
+    id: ACCOUNT_ID,
+    userId: OWNER_ID,
+    providerConfigId: 'config',
+    provider: 's3',
+    providerAccountId: 'provider-account',
+    email: 'owner@example.test',
+    displayName: null,
+    avatarUrl: null,
+    accessTokenEncrypted: encrypted,
+    refreshTokenEncrypted: encrypted,
+    tokenExpiresAt: new Date(Date.now() + 3_600_000),
+    scopes: [],
+    status: 'connected',
+    lastError: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  }
+}
+
+function makeFile(source: Buffer, overrides: Partial<FileWithAccount> = {}): FileWithAccount {
+  return {
+    id: FILE_ID,
+    userId: OWNER_ID,
+    connectedAccountId: ACCOUNT_ID,
+    folderId: null,
+    provider: 's3',
+    providerFileId: 'provider-file-1',
+    name: 'fixture.png',
+    mimeType: 'image/png',
+    sizeBytes: BigInt(source.length),
+    checksum: null,
+    status: 'active',
+    starred: false,
+    capturedAt: null,
+    galleryAt: new Date(),
+    animationDelaysMs: null,
+    mediaIndexedAt: null,
+    uploadedAt: null,
+    aiAutomationProcessedAt: null,
+    localPlacement: false,
+    providerMissing: false,
+    compressedVersion: null,
+    thumbnailPositionX: 0.5,
+    thumbnailPositionY: 0.5,
+    thumbnailOverrideVersion: null,
+    thumbnailOverrideSource: null,
+    createdAt: new Date(),
+    updatedAt: new Date('2025-01-01T00:00:00.000Z'),
+    deletedAt: null,
+    connectedAccount: makeAccount(),
+    ...overrides,
+  }
+}
+
+async function quadrantPng(width = 800, height = 400): Promise<Buffer> {
+  const halfW = width / 2
+  const halfH = height / 2
+  const tile = (background: string, w: number, h: number) =>
+    sharp({ create: { width: w, height: h, channels: 3, background } }).png().toBuffer()
+  const [tl, tr, bl, br] = await Promise.all([
+    tile('red', halfW, halfH),
+    tile('green', width - halfW, halfH),
+    tile('blue', halfW, height - halfH),
+    tile('yellow', width - halfW, height - halfH),
+  ])
+  return sharp({ create: { width, height, channels: 3, background: 'black' } })
+    .composite([
+      { input: tl, left: 0, top: 0 },
+      { input: tr, left: halfW, top: 0 },
+      { input: bl, left: 0, top: halfH },
+      { input: br, left: halfW, top: halfH },
+    ])
+    .png()
+    .toBuffer()
+}
+
+async function expectedDigest(source: Buffer): Promise<string> {
+  const frame = await sharp(source)
+    .autoOrient()
+    .resize(1536, 1536, { fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 75 })
+    .toBuffer()
+  return frameDigest(frame)
+}
+
+async function dominantColor(buffer: Buffer): Promise<string> {
+  const { data } = await sharp(buffer).resize(1, 1).raw().toBuffer({ resolveWithObject: true })
+  const [r, g, b] = [data[0], data[1], data[2]]
+  if (r > 150 && g < 110 && b < 110) return 'red'
+  if (g > 120 && r < 110 && b < 110) return 'green'
+  if (b > 120 && r < 110 && g < 110) return 'blue'
+  return `rgb(${r},${g},${b})`
+}
+
+let stateDigest = ''
+
+async function makeState(source: Buffer): Promise<FixtureState> {
+  stateDigest = await expectedDigest(source)
+  const updatedAt = new Date('2025-01-02T00:00:00.000Z')
+  return {
+    file: makeFile(source),
+    source,
+    etag: '"etag-v1"',
+    missing: false,
+    driveVersion: '100',
+    ownerAdmin: true,
+    sessionActive: true,
+    peopleEnabled: true,
+    indexing: true,
+    jobStatus: 'completed',
+    modelRevision: FACE_MODEL_REVISION,
+    jobUpdatedAt: updatedAt,
+    peopleSourceVersion: updatedAt,
+    sourceSpace: SPACE,
+    reads: 0,
+    heads: 0,
+    getSignals: [],
+    userLookups: 0,
+  }
+}
+
+function installStubs(state: FixtureState) {
+  let fileLoads = 0
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+    fileLoads += 1
+    const file = state.file
+    if (
+      !file ||
+      where.id !== file.id ||
+      where.userId !== OWNER_ID ||
+      where.userId !== file.userId ||
+      where.status !== 'active' ||
+      file.status !== 'active' ||
+      file.deletedAt !== null
+    )
+      return null
+    return file
+  })
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted,
+    secretAccessKeyEncrypted: encrypted,
+    region: 'us-east-1',
+    bucket: 'fixture',
+  }))
+  Reflect.set(prisma.providerConfig, 'findUniqueOrThrow', async () => ({
+    id: 'config',
+    clientIdEncrypted: encrypted,
+    clientSecretEncrypted: encrypted,
+    redirectUri: 'http://localhost/oauth/callback',
+  }))
+  Reflect.set(prisma.userSession, 'findUnique', async () =>
+    state.sessionActive ? { revokedAt: null, expiresAt: new Date(Date.now() + 60_000) } : null,
+  )
+  Reflect.set(prisma.user, 'findUnique', async () =>
+    state.ownerAdmin ? { role: 'admin', status: 'active' } : { role: 'member', status: 'active' },
+  )
+  const tx = {
+    user: {
+      findFirst: async () => {
+        state.userLookups += 1
+        await state.onUserLookup?.()
+        return {
+          aiVectorPolicy: { face: state.indexing },
+          aiPeopleState: { enabled: state.peopleEnabled, revision: 1 },
+        }
+      },
+    },
+    aiPeopleFace: {
+      findFirst: async ({ where }: any) => {
+        const slot = where.id === FACE_ID_A ? 0 : where.id === FACE_ID_B ? 1 : -1
+        if (slot < 0) return null
+        return { jobId: 'job-1', fileId: FILE_ID, slot, space: SPACE }
+      },
+    },
+    aiJob: {
+      findFirst: async () =>
+        state.jobStatus === 'completed'
+          ? {
+              result: {
+                faces: [
+                  { box: GREEN_BOX, frameIndex: 0 },
+                  { box: BLUE_BOX, frameIndex: 0 },
+                ],
+              },
+              updatedAt: state.jobUpdatedAt,
+              fileId: FILE_ID,
+              modelId: FACE_MODEL_ID,
+              modelRevision: state.modelRevision,
+              peopleSource: {
+                userId: OWNER_ID,
+                version: state.peopleSourceVersion,
+                space: state.sourceSpace,
+              },
+              frameDigests: [{ digest: stateDigest, timestampMs: 0 }],
+              videoFaceConsent: true,
+              file: { mimeType: state.file?.mimeType ?? 'image/png' },
+            }
+          : null,
+    },
+  }
+  Reflect.set(prisma, '$transaction', async (run: any) => run(tx))
+  return () => fileLoads
+}
+
+function purpleLikeReplacement(source: Buffer): Buffer {
+  // Exact same byte length as DB sizeBytes; content differs so frame digest mismatches.
+  const copy = Buffer.from(source)
+  for (let i = copy.length - 12; i < copy.length - 8; i++) copy[i] = 0x20
+  copy.fill(0x7f, 100, Math.min(200, copy.length))
+  return copy
+}
+
+function notFoundError() {
+  return Object.assign(new Error('NotFound'), {
+    name: 'NotFound',
+    $metadata: { httpStatusCode: 404 },
+  })
+}
+
+function stubS3(
+  t: any,
+  state: FixtureState,
+  options: {
+    delayMs?: number
+    fail?: boolean
+    headExtra?: Record<string, unknown>
+  } = {},
+) {
+  return t.mock.method(S3Client.prototype, 'send', async (command: unknown, opts?: { abortSignal?: AbortSignal }) => {
+    if (command instanceof HeadObjectCommand) {
+      state.heads += 1
+      if (state.missing) throw notFoundError()
+      return {
+        $metadata: { httpStatusCode: 200 },
+        ETag: state.etag,
+        VersionId: state.versionId,
+        ContentLength: Number(state.file?.sizeBytes ?? state.source.length),
+        ...options.headExtra,
+      }
+    }
+    assert.ok(command instanceof GetObjectCommand)
+    state.reads += 1
+    state.onGet?.()
+    state.onRead?.()
+    const signal = opts?.abortSignal
+    if (signal) state.getSignals.push(signal)
+    if (options.delayMs) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, options.delayMs)
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            reject(new Error('provider read aborted'))
+          },
+          { once: true },
+        )
+      })
+    }
+    if (state.missing) throw notFoundError()
+    if (options.fail) throw new Error('provider secret failure detail')
+    return {
+      Body: {
+        transformToWebStream: () => new Response(Uint8Array.from(state.source)).body,
+      },
+    }
+  })
+}
+
+test('sequential same-crop hits avoid provider content reads while revalidating provider proof and DB', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  const loads = installStubs(state)
+  stubS3(t, state)
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 1)
+  assert.equal(await dominantColor(first), 'green')
+  const loadsAfterFirst = loads()
+  const headsBeforeHit = state.heads
+
+  const second = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.deepEqual(second, first)
+  assert.equal(state.reads, 1, 'warm hit must not download provider content again')
+  assert.ok(state.heads > headsBeforeHit, 'warm hit revalidates live provider generation metadata')
+  assert.ok(loads() >= loadsAfterFirst + 2, 'warm hit still re-loads active file before and after')
+
+  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 })
+  assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
+})
+
+test('provider overwrite with unchanged DB metadata or invisible delete never serves retained crop', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state)
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const original = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(await dominantColor(original), 'green')
+  assert.equal(state.reads, 1)
+
+  // Invisible overwrite: DB row object (checksum, sizeBytes, updatedAt, providerFileId) is untouched.
+  const purple = await sharp({
+    create: { width: 800, height: 400, channels: 3, background: 'purple' },
+  }).png().toBuffer()
+  assert.ok(purple.length < source.length, 'replacement fixture smaller for exact padding')
+  state.source = Buffer.concat([purple, Buffer.alloc(source.length - purple.length)])
+  state.etag = '"etag-v2"'
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+    'ETag change on hit forces fresh render, which rejects mismatched frame digest',
+  )
+  assert.equal(state.reads, 2, 'stale cached bytes were not served; fresh render read provider')
+
+  // Re-seed cache on restored content, then simulate invisible deletion at the provider.
+  state.source = source
+  state.etag = '"etag-v1"'
+  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  const beforeDeleteReads = state.reads
+  state.missing = true
+  await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }))
+  assert.equal(state.reads, beforeDeleteReads + 1, 'deleted object not served from retained cache')
+})
+
+test('untrusted weak or missing S3 ETag retains nothing and stays single-flight only', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  state.etag = 'W/"weak-etag"'
+  stubS3(t, state)
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const a = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  const b = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.deepEqual(a, b)
+  assert.equal(state.reads, 2, 'weak ETag path never retains completed crops')
+
+  // Concurrent same-crop callers still coalesce into one source reconstruction.
+  state.etag = undefined
+  state.reads = 0
+  await Promise.all([
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+  ])
+  assert.equal(state.reads, 1)
+})
+
+test('Google Drive numeric version proof supports warm hits and rejects version changes with unchanged DB', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  state.file = makeFile(source, {
+    provider: 'google_drive',
+    mimeType: 'image/png',
+    connectedAccount: makeAccount({ provider: 'google_drive', providerConfigId: 'config' }),
+  })
+  installStubs(state)
+  let mediaFetches = 0
+  let metadataFetches = 0
+  t.mock.method(globalThis, 'fetch', async (input: any) => {
+    const url = String(input?.url ?? input)
+    if (url.includes('alt=media')) {
+      mediaFetches += 1
+      if (state.missing) return new Response('missing', { status: 404 })
+      return new Response(Uint8Array.from(state.source), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'Content-Length': String(state.source.length) },
+      })
+    }
+    metadataFetches += 1
+    if (state.missing) return new Response('{}', { status: 404 })
+    return new Response(
+      JSON.stringify({
+        id: state.file!.providerFileId,
+        version: state.driveVersion,
+        size: String(state.file!.sizeBytes),
+        trashed: false,
+        mimeType: state.file!.mimeType,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(await dominantColor(first), 'green')
+  assert.equal(mediaFetches, 1)
+  const hit = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.deepEqual(hit, first)
+  assert.equal(mediaFetches, 1, 'Drive warm hit skips media download')
+  assert.ok(metadataFetches > 2, 'Drive hit checked Drive metadata version')
+
+  state.driveVersion = '101' // provider generation change without DB checksum/metadata sync
+  const afterVersionBump = await cache.get(key, {
+    box: GREEN_BOX,
+    digest: stateDigest,
+    version: 1,
+  })
+  assert.deepEqual(afterVersionBump, first)
+  assert.ok(mediaFetches > 1, 'Drive version change bypassed retained crop and re-downloaded media')
+
+  state.source = purpleLikeReplacement(source)
+  state.driveVersion = '102'
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404 || error.status === 415 || error.status === 502,
+  )
+})
+
+test('concurrent different boxes and same-crop bursts coalesce source reconstruction', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 20 })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+
+  const [green, blue] = await Promise.all([
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
+  ])
+  assert.equal(await dominantColor(green), 'green')
+  assert.equal(await dominantColor(blue), 'blue')
+  assert.equal(state.reads, 1, 'different boxes share one source reconstruction')
+
+  cache.clear()
+  const greenReads = state.reads
+  const burst = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })),
+  )
+  for (const item of burst) assert.deepEqual(item, green)
+  assert.equal(state.reads - greenReads, 1, 'same-crop concurrent burst coalesces to one render')
+})
+
+test('source flight shares complete frame set across callers selecting different digests', async (t) => {
+  const raw = Buffer.concat(
+    ['red', 'blue'].map((color) =>
+      Buffer.alloc(64 * 64 * 3, color === 'red' ? Buffer.from([255, 0, 0]) : Buffer.from([0, 0, 255]))),
+  )
+  const source = await sharp(raw, {
+    raw: { width: 64, height: 128, pageHeight: 64, channels: 3 },
+  }).webp({ lossless: true, delay: [100, 100] }).toBuffer()
+  const state = await makeState(source)
+  state.file = makeFile(source, { mimeType: 'image/webp' })
+  installStubs(state)
+  stubS3(t, state, { delayMs: 20 })
+
+  const decoded = await createVisualFrames({
+    file: state.file,
+    task: 'face.analysis',
+    edge: 1536,
+    signal: new AbortController().signal,
+  })
+  assert.equal(decoded.length, 2)
+  const firstDigest = frameDigest(decoded[0].encoded)
+  const secondDigest = frameDigest(decoded[1].encoded)
+  assert.notEqual(firstDigest, secondDigest)
+  state.reads = 0
+
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const [firstCrop, secondCrop, missingResult] = await Promise.all([
+    cache.get(key, { box: BLUE_BOX, digest: firstDigest, version: 1 }),
+    cache.get(key, { box: BLUE_BOX, digest: secondDigest, version: 1 }),
+    cache.get(key, { box: BLUE_BOX, digest: '0'.repeat(64), version: 1 }).catch(
+      (error: unknown) => error,
+    ),
+  ])
+  assert.equal(await dominantColor(firstCrop), 'red')
+  assert.equal(await dominantColor(secondCrop), 'blue')
+  assert.ok(missingResult instanceof Error && (missingResult as any).status === 404)
+  assert.equal(state.reads, 1, 'multi-digest concurrent callers share one complete rendition decode')
+})
+
+test('post-render race on full identity fields (updatedAt or compressedVersion) fails closed', async (t) => {
+  const source = await quadrantPng()
+  for (const field of ['updatedAt', 'compressedVersion'] as const) {
+    const state = await makeState(source)
+    installStubs(state)
+    let mutated = false
+    state.onGet = () => {
+      if (mutated) return
+      mutated = true
+      const base = state.file!
+      state.file =
+        field === 'updatedAt'
+          ? makeFile(source, { updatedAt: new Date(base.updatedAt.getTime() + 5_000) })
+          : makeFile(source, { compressedVersion: 'compressed-replacement' })
+    }
+    stubS3(t, state, { delayMs: 10 })
+    const cache = createPeopleThumbnailCache()
+    await assert.rejects(
+      cache.get({ userId: OWNER_ID, fileId: FILE_ID }, {
+        box: GREEN_BOX,
+        digest: stateDigest,
+        version: 1,
+      }),
+      (error: any) => error.status === 404,
+      `${field} change during render must reject`,
+    )
+  }
+})
+
+test('provider generation change or deletion during reconstruction fails closed and retains nothing', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 10 })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+
+  state.onRead = () => { state.etag = '"etag-changed-during-render"' }
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+    'ETag change after read must not return stale rendered bytes',
+  )
+  state.onRead = undefined
+  state.etag = '"etag-v1"'
+  assert.equal(state.reads, 1)
+  const recovered = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(await dominantColor(recovered), 'green')
+  assert.equal(state.reads, 2, 'failed proof race never populated retained cache')
+
+  state.onRead = () => { state.missing = true }
+  await assert.rejects(
+    cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 502,
+    'provider proof disappearing during reconstruction fails closed',
+  )
+  state.onRead = undefined
+  state.missing = false
+})
+
+test('in-flight admission cap rejects excess work with busy instead of starting untracked renders', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 25 })
+  const cache = createPeopleThumbnailCache({ maxFlights: 1 })
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+
+  const active = cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  await assert.rejects(
+    cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 429 && error.code === 'THUMBNAIL_BUSY',
+  )
+  assert.equal(await dominantColor(await active), 'green')
+  assert.equal(state.reads, 1, 'rejected request did not start a provider read')
+  const next = await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(await dominantColor(next), 'blue')
+})
+
+test('cache hits fail closed on revocation, account disconnect and unknown digest', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state)
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  const baselineReads = state.reads
+
+  const validFile = state.file!
+  state.file = makeFile(source, { status: 'deleted' })
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+  )
+  state.file = makeFile(source, { deletedAt: new Date() })
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+  )
+  state.file = makeFile(source, { connectedAccount: makeAccount({ status: 'disconnected' }) })
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+  )
+  state.file = validFile
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: '0'.repeat(64), version: 1 }),
+    (error: any) => error.status === 404,
+  )
+  assert.equal(state.reads, baselineReads + 1, 'revoked hits never touch provider content')
+})
+
+test('TTL expiry, entry cap and byte cap bound retained crops', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state)
+  let clock = 10_000
+  const cache = createPeopleThumbnailCache({
+    ttlMs: 1_000,
+    maxEntries: 2,
+    now: () => clock,
+  })
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 2)
+  clock += 500
+  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 2, 'LRU touch stays cached')
+
+  const lruCache = createPeopleThumbnailCache({ ttlMs: 60_000, maxEntries: 2 })
+  const greenFirst = await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  const blueSecond = await lruCache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 4)
+  await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  const thirdBox = [0.6, 0.6, 0.9, 0.9]
+  await lruCache.get(key, { box: thirdBox, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 5)
+  await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 5, 'recently used entry survived LRU eviction')
+  await lruCache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 6, 'least recently used entry was evicted at entry cap')
+
+  const pairBytes = greenFirst.length + blueSecond.length
+  const byteBound = createPeopleThumbnailCache({
+    ttlMs: 60_000,
+    maxEntries: 10,
+    maxBytes: pairBytes - 1,
+  })
+  await byteBound.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  await byteBound.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 8)
+  await byteBound.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 9, 'byte cap evicted the older crop to fit the newer crop')
+
+  clock += 1_100
+  await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 10, 'expired TTL entry is re-rendered')
+
+  const noBytes = createPeopleThumbnailCache({ maxBytes: 1 })
+  await noBytes.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  await noBytes.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(state.reads, 12, 'oversized cache budget retains nothing')
+})
+
+test('provider failures are not cached and do not wedge later requests', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  let fail = true
+  stubS3(t, state)
+  t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+    if (command instanceof HeadObjectCommand) {
+      return { $metadata: { httpStatusCode: 200 }, ETag: state.etag, ContentLength: source.length }
+    }
+    state.reads += 1
+    if (fail) throw new Error('temporary provider outage')
+    return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
+  })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const results = await Promise.allSettled([
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+  ])
+  for (const result of results) {
+    assert.equal(result.status, 'rejected')
+    if (result.status === 'rejected') {
+      assert.ok(!String(result.reason?.message).includes('temporary provider outage'))
+    }
+  }
+  assert.equal(state.reads, 1, 'concurrent failure coalesced')
+
+  fail = false
+  const recovered = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
+  assert.equal(await dominantColor(recovered), 'green')
+  assert.equal(state.reads, 2)
+})
+
+test('request disconnect without other consumers cancels provider work; other consumers keep going', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 60 })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID }
+
+  const solo = new AbortController()
+  const soloPromise = cache.get(key, {
+    box: GREEN_BOX,
+    digest: stateDigest,
+    version: 1,
+    signal: solo.signal,
+  })
+  setTimeout(() => solo.abort(), 15)
+  await assert.rejects(soloPromise)
+  assert.ok(state.getSignals.length >= 1)
+  assert.equal(state.getSignals[0]?.aborted, true, 'sole consumer disconnect aborts provider read')
+
+  state.getSignals = []
+  const leaving = new AbortController()
+  const first = cache.get(key, {
+    box: GREEN_BOX,
+    digest: stateDigest,
+    version: 1,
+    signal: leaving.signal,
+  })
+  const second = cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  setTimeout(() => leaving.abort(), 15)
+  await assert.rejects(first)
+  const remaining = await second
+  assert.equal(await dominantColor(remaining), 'blue')
+  assert.equal(state.reads, 2, 'remaining consumer reused shared source without a second read')
+})
+
+async function startPeopleServer(t: any, config: any, beforeRouter?: express.RequestHandler) {
+  const app = express()
+  if (beforeRouter) app.use(beforeRouter)
+  app.use('/ai/people', peopleRouter(config))
+  app.use(errorMiddleware)
+  const sockets = new Set<Socket>()
+  const server = app.listen(0, '127.0.0.1')
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  await once(server, 'listening')
+  t.after(async () => {
+    peopleThumbnailCache.clear()
+    for (const socket of sockets) socket.destroy()
+    server.closeAllConnections?.()
+    server.close()
+    await once(server, 'close')
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  return {
+    base: `http://127.0.0.1:${address.port}/ai/people/faces`,
+    server,
+    sockets,
+  }
+}
+
+function peopleConfig() {
+  return {
+    spaces: [
+      {
+        task: 'face.analysis',
+        modelId: FACE_MODEL_ID,
+        modelRevision: FACE_MODEL_REVISION,
+        dimension: 512,
+        collection: SPACE,
+      },
+    ],
+    store: { healthy: async () => true },
+    intervalMs: 60_000,
+  }
+}
+
+test('HTTP route enforces auth/admin, People/job/consent/source checks and version races on cached crops', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 15 })
+  const { base } = await startPeopleServer(t, peopleConfig())
+  const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
+  const getFace = (id: string, headers: Record<string, string> = {}) =>
+    fetch(`${base}/${id}/thumbnail`, {
+      headers: { Authorization: `Bearer ${token}`, ...headers },
+    })
+
+  peopleThumbnailCache.clear()
+  const [resA, resB] = await Promise.all([getFace(FACE_ID_A), getFace(FACE_ID_B)])
+  assert.equal(resA.status, 200)
+  assert.equal(resB.status, 200)
+  assert.equal(resA.headers.get('content-type'), 'image/webp')
+  assert.equal(await dominantColor(Buffer.from(await resA.arrayBuffer())), 'green')
+  assert.equal(await dominantColor(Buffer.from(await resB.arrayBuffer())), 'blue')
+  assert.equal(state.reads, 1, 'two different faces on same source share provider read')
+
+  const hit = await getFace(FACE_ID_A)
+  assert.equal(hit.status, 200)
+  await hit.arrayBuffer()
+  assert.equal(state.reads, 1)
+
+  const denyChecks: Array<() => void> = [
+    () => { state.peopleEnabled = false },
+    () => { state.indexing = false },
+    () => { state.modelRevision = 'stale-model-revision' },
+    () => { state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 1_000) },
+    () => { state.jobStatus = 'processing' },
+    () => { state.file = makeFile(source, { status: 'deleted' }) },
+    () => { state.file = makeFile(source, { connectedAccount: makeAccount({ status: 'disconnected' }) }) },
+  ]
+  for (const mutate of denyChecks) {
+    const snapshot = {
+      peopleEnabled: state.peopleEnabled,
+      indexing: state.indexing,
+      modelRevision: state.modelRevision,
+      jobUpdatedAt: state.jobUpdatedAt,
+      jobStatus: state.jobStatus,
+      file: state.file,
+    }
+    mutate()
+    const denied = await getFace(FACE_ID_A)
+    assert.equal(denied.status, 404, 'cached thumbnail must still fail closed on fresh checks')
+    state.peopleEnabled = snapshot.peopleEnabled
+    state.indexing = snapshot.indexing
+    state.modelRevision = snapshot.modelRevision
+    state.jobUpdatedAt = snapshot.jobUpdatedAt
+    state.jobStatus = snapshot.jobStatus
+    state.file = snapshot.file
+  }
+
+  state.ownerAdmin = false
+  assert.equal((await getFace(FACE_ID_A)).status, 403)
+  state.ownerAdmin = true
+  state.sessionActive = false
+  assert.equal((await getFace(FACE_ID_A)).status, 401)
+  state.sessionActive = true
+  assert.equal((await fetch(`${base}/${FACE_ID_A}/thumbnail`)).status, 401)
+
+  peopleThumbnailCache.clear()
+  state.onRead = () => { state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 60_000) }
+  const raced = await getFace(FACE_ID_A)
+  assert.equal(raced.status, 404)
+  state.onRead = undefined
+})
+
+test('disconnect during initial auth or already-destroyed response aborts before provider work and cleans listener', async (t) => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state, { delayMs: 30 })
+  const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
+
+  // 1) Already-destroyed response before handler runs: no People tx and no provider reads.
+  const destroyedServer = await startPeopleServer(t, peopleConfig(), (_req, res, next) => {
+    res.destroy()
+    next()
+  })
+  const lookupsBefore = state.userLookups
+  const preDestroyed = await fetch(`${destroyedServer.base}/${FACE_ID_A}/thumbnail`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch((error: unknown) => error)
+  assert.ok(preDestroyed instanceof Error || (preDestroyed as Response).status >= 400)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(state.userLookups, lookupsBefore, 'destroyed response skipped initial auth')
+  assert.equal(state.reads, 0)
+
+  // 2) Disconnect mid initial authorization: controller registered before first async auth catches it.
+  const midAuth = await startPeopleServer(t, peopleConfig())
+  let routeRes: express.Response | undefined
+  midAuth.server.on('request', (_req: express.Request, res: express.Response) => {
+    routeRes = res
+  })
+  const clientAbort = new AbortController()
+  state.onUserLookup = async () => {
+    routeRes?.socket?.destroy()
+    clientAbort.abort()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  await fetch(`${midAuth.base}/${FACE_ID_A}/thumbnail`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: clientAbort.signal,
+  }).catch(() => undefined)
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  state.onUserLookup = undefined
+  assert.equal(state.reads, 0, 'client disconnect during initial auth never reached provider')
+  assert.ok(routeRes !== undefined)
+  assert.equal(routeRes.listenerCount('close'), 0, 'close listener removed after disconnect')
+})

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ArrowLeft, Eye, EyeOff, RefreshCw, Search, Undo2, X } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, RefreshCw, Undo2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
+import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { API_URL, apiFetch } from '@/lib/api'
@@ -14,6 +15,9 @@ import { PeopleHistory, PeopleNotice, PeopleSaving, PeopleStatusBanners, PeopleU
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
 import { NamedAlbumQuestions } from './named-album-questions'
+import './people.css'
+
+const MAX_PEOPLE_QUERY_LENGTH = 191
 
 type PeopleActionState = { busy: boolean; run: Run }
 
@@ -77,15 +81,12 @@ function selectFaceByClick(face: Face, data: PeopleCollections) {
   else toggleFace(face.id)
 }
 
-function PeopleSearchField({ query, onChange, onClear }: { query: string; onChange: (value: string) => void; onClear: () => void }) {
+function PeopleSearchField({ query, onChange }: { query: string; onChange: (value: string) => void }) {
   return (
-    <label className="flex h-[38px] w-[min(270px,100%)] items-center gap-2 rounded-[22px] border border-line bg-inset px-3 text-[13px] text-dim focus-within:border-accent">
-      <Search size={16} aria-hidden="true" />
-      <input type="search" aria-label="Search people by name" placeholder="Search by name" maxLength={191} value={query}
-        className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-dim" onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => { if (event.key === 'Escape' && query !== '') { event.stopPropagation(); onClear() } }} />
-      {query !== '' && <button type="button" aria-label="Clear people search" className="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 hover:bg-line hover:text-ink" onClick={onClear}><X size={14} aria-hidden="true" /></button>}
-    </label>
+    <div className="people-search">
+      <SearchField label="Search people by name" placeholder="Search by name" clearLabel="Clear people search"
+        value={query} onChange={onChange} maxLength={MAX_PEOPLE_QUERY_LENGTH} />
+    </div>
   )
 }
 
@@ -97,13 +98,15 @@ function PeopleHeader({ data, actions, action, controlsBusy }: {
   const spinning = status.loading || people.loading || faces.loading
   const canUndo = status.status?.canUndo === true
   return (
-    <PageHeader title="People" actions={<>
-      {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} onClear={nav.clearQuery} />}
-      {canUndo && <Button type="button" variant="outline" disabled={controlsBusy || status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>}
-      <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" disabled={action.busy} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
-        <RefreshCw size={18} aria-hidden="true" className={spinning ? 'animate-spin' : undefined} />
-      </Button>
-    </>} />
+    <PageHeader title="People" actions={
+      <div className="people-header-actions">
+        {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} />}
+        {canUndo && <Button type="button" variant="outline" disabled={controlsBusy || status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>}
+        <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
+          <RefreshCw size={18} aria-hidden="true" className={spinning ? 'animate-spin' : undefined} />
+        </Button>
+      </div>
+    } />
   )
 }
 
@@ -122,14 +125,16 @@ function PeopleViewTabs({ data, actions }: { data: PeopleCollections; actions: P
   const reviewCount = status.status?.review
   const reviewLabel = reviewCount !== undefined ? `Review (${reviewCount.toLocaleString()})` : 'Review'
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div className="flex flex-wrap gap-1" role="group" aria-label="People view">
+    <div className="people-tab-bar">
+      <div className="people-tabs" role="group" aria-label="People view">
         <PeopleViewButton value="people" label="People" active={nav.view === 'people'} onSelect={actions.switchView} />
         <PeopleViewButton value="review" label={reviewLabel} active={nav.view === 'review'} onSelect={actions.switchView} />
         <PeopleViewButton value="unassigned" label="Unassigned" active={nav.view === 'unassigned'} onSelect={actions.switchView} />
       </div>
-      {nav.view === 'people' && <HiddenToggle hidden={nav.hidden} onToggle={nav.toggleHidden} />}
-      <PeopleLiveSummary data={data} />
+      <div className="people-tab-options">
+        {nav.view === 'people' && <HiddenToggle hidden={nav.hidden} onToggle={nav.toggleHidden} />}
+        <PeopleLiveSummary data={data} />
+      </div>
     </div>
   )
 }
@@ -252,17 +257,18 @@ export default function PeoplePage() {
   const controlsBusy = action.busy || data.faces.loading || (data.faceView !== null && data.faces.error) || status.loading
   const visibleViewer = visibleViewerFile(data.viewer.viewerFileId, data.derived.viewerFileIds)
   const onSelectFace = (face: Face) => selectFaceByClick(face, data)
+  const isDetail = nav.detailPerson !== null
   return (
     <div className="people-page">
       <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
+      {!isDetail && <PeopleViewTabs data={data} actions={actions} />}
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
       <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
-      {nav.detailPerson !== null ? (
+      {isDetail ? (
         <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} onSelectFace={onSelectFace} />
       ) : (
         <>
-          <PeopleViewTabs data={data} actions={actions} />
           <ReviewAlbumQuestions data={data} action={action} />
           <PeopleViewContent data={data} interactions={actions} busy={action.busy} controlsBusy={controlsBusy} run={action.run} onSelectFace={onSelectFace} />
         </>

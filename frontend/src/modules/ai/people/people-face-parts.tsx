@@ -115,7 +115,7 @@ function FaceViewSection({ data, interactions, busy, controlsBusy, run, onSelect
   if (hideEmptyReviewFaces(data)) return null
   return (
     <>
-      <h2 className="mb-4 text-lg font-semibold text-ink">{view === 'review' ? 'Review faces' : 'Unassigned faces'}</h2>
+      <h2 className="sr-only">{view === 'review' ? 'Review faces' : 'Unassigned faces'}</h2>
       {view === 'review' && (
         <p className="mb-4 max-w-prose text-sm text-dim">
           Select a face to compare suggested albums. You can confirm a match, reject a specific album, choose another person, or dismiss the suggestion without deciding.

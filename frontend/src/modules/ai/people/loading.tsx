@@ -1,6 +1,7 @@
 import { PageHeader } from '@/components/drive/PageHeader'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { Bone, EmptySkeleton, LoadingRegion } from '@/components/ui/skeleton'
+import './people.css'
 
 export const photoGrid = 'grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4'
 export const peopleGrid = `${photoGrid} xl:grid-cols-5`
@@ -17,9 +18,8 @@ const DEFAULT_SKELETON_COUNT = 5
 const MAX_SKELETON_COUNT = 15
 const tabSkeletons = [
   { id: 'people', width: 54 },
-  { id: 'review', width: 80 },
+  { id: 'review', width: 84 },
   { id: 'unassigned', width: 89 },
-  { id: 'hidden', width: 62 },
 ]
 
 export function PeopleGridLoading({
@@ -73,25 +73,27 @@ export function PeopleLoading() {
         title="People"
         actions={
           enabled ? (
-            <>
-              <Bone className="h-[38px] w-[min(270px,100%)] rounded-full" />
-              <Bone w={40} h={40} />
-            </>
+            <div className="people-header-actions">
+              <Bone className="h-[34px] w-[min(232px,49vw)] rounded-full" />
+              <Bone w={40} h={40} className="shrink-0" />
+            </div>
           ) : undefined
         }
       />
       {enabled ? (
         <>
           <LoadingRegion label="Checking People status…">
-            <div className="mb-6 flex flex-wrap gap-1">
-              {tabSkeletons.map(({ id, width }) => (
-                <span key={id} className="flex h-10 items-center px-3">
-                  <Bone w={width} h={14} />
-                </span>
-              ))}
-            </div>
-            <div className="mb-4 flex h-7 items-center">
-              <Bone w={66} h={17} />
+            <div className="people-tab-bar">
+              <div className="people-tabs">
+                {tabSkeletons.map(({ id, width }) => (
+                  <span key={id} className="flex h-[42px] items-center max-[760px]:h-[38px]">
+                    <Bone w={width} h={14} />
+                  </span>
+                ))}
+              </div>
+              <div className="people-tab-options">
+                <Bone w={124} h={40} className="rounded-[10px] max-[760px]:hidden" />
+              </div>
             </div>
           </LoadingRegion>
           <PeopleGridLoading kind="people" count={slots} />

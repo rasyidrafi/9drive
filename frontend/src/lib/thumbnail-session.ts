@@ -1,4 +1,4 @@
-import { clearThumbnails, invalidateThumbnail } from './thumbnail-cache'
+import { clearPeopleThumbnails, clearThumbnails, invalidateThumbnail } from './thumbnail-cache'
 import { clearMediumImages, invalidateMediumImage } from './medium-cache'
 import { clearThumbnailPresentations } from './thumbnail-presentation'
 import { bindThumbnailSession } from './thumbnail-policy'
@@ -11,6 +11,7 @@ export function discardThumbnails(ids?: readonly string[]) {
   if (ids) {
     ids.forEach(id => { invalidateThumbnail(id); invalidateMediumImage(id) })
     clearThumbnailPresentations(ids)
+    clearPeopleThumbnails()
   } else clearMediaCaches()
   channel?.postMessage('library-changed')
 }
@@ -19,6 +20,7 @@ function clearMediaCaches() {
   clearThumbnails()
   clearMediumImages()
   clearThumbnailPresentations()
+  clearPeopleThumbnails()
 }
 
 export function watchThumbnailSession() {

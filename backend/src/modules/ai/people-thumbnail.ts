@@ -4,17 +4,18 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { MAX_INPUT_PIXELS } from '../media-frames/still.js'
+import type { SelectedFrame } from './frame-selection.js'
 import { frameDigest, inputRendition } from './input-rendition.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { createVisualFrames } from './still-preview.js'
 
-type OwnedFile = File & { connectedAccount: ConnectedAccount }
+export type OwnedFile = File & { connectedAccount: ConnectedAccount }
 
 const EDGE = 192
 const HEADROOM = 0.35
 const PREVIEW_TIMEOUT_MS = 15_000
 const BOX_COORDINATE_COUNT = 4
-type FaceBox = [number, number, number, number]
+export type FaceBox = [number, number, number, number]
 
 function notFound() {
   return new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
@@ -28,7 +29,7 @@ function unavailable() {
   return new HttpError(HTTP.BAD_GATEWAY, 'THUMBNAIL_UNAVAILABLE', 'Could not retrieve image.')
 }
 
-function parseBox(box: readonly number[]): FaceBox {
+export function parseBox(box: readonly number[]): FaceBox {
   const input: unknown = box
   if (!Array.isArray(input) || box.length !== BOX_COORDINATE_COUNT) throw invalidBox()
   const [left, top, right, bottom] = box
@@ -44,7 +45,7 @@ function parseBox(box: readonly number[]): FaceBox {
   return [left, top, right, bottom]
 }
 
-type FileKey = { userId: string; fileId: string }
+export type FileKey = { userId: string; fileId: string }
 
 function hasConnectedAccount(
   account: ConnectedAccount | null | undefined,
@@ -69,7 +70,7 @@ function isOwnedActiveFile(file: OwnedFile | null, { userId, fileId }: FileKey):
   )
 }
 
-async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<OwnedFile> {
+export async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<OwnedFile> {
   if (typeof userId !== 'string' || typeof fileId !== 'string' || !userId || !fileId)
     throw notFound()
   const file = await prisma.file.findFirst({
@@ -82,7 +83,7 @@ async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<OwnedFi
   return file
 }
 
-function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
+export function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
   return (
     original.id === current.id &&
     original.userId === current.userId &&
@@ -90,6 +91,8 @@ function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
     original.provider === current.provider &&
     original.providerFileId === current.providerFileId &&
     original.checksum === current.checksum &&
+    original.compressedVersion === current.compressedVersion &&
+    original.updatedAt.getTime() === current.updatedAt.getTime() &&
     original.mimeType.toLowerCase() === current.mimeType.toLowerCase() &&
     String(original.sizeBytes) === String(current.sizeBytes)
   )
@@ -139,7 +142,7 @@ function cropRect([left, top, right, bottom]: FaceBox, { width, height }: FrameS
   return { left: cropLeft, top: cropTop, width: cropRight - cropLeft, height: cropBottom - cropTop }
 }
 
-async function renderCrop(preview: Buffer, box: FaceBox): Promise<Buffer> {
+export async function renderCrop(preview: Buffer, box: FaceBox): Promise<Buffer> {
   try {
     const pipeline = () => sharp(preview, { limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
     const metadata = await pipeline().metadata()
@@ -157,23 +160,47 @@ async function renderCrop(preview: Buffer, box: FaceBox): Promise<Buffer> {
   }
 }
 
+export function sourceFrameTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(PREVIEW_TIMEOUT_MS)
+  return signal !== undefined ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+export async function loadPeopleSourceFrames(
+  file: OwnedFile,
+  signal: AbortSignal,
+): Promise<SelectedFrame[]> {
+  return await createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: inputRendition('face.analysis').edge,
+    signal,
+  })
+}
+
+export function selectFrameByDigest(frames: readonly SelectedFrame[], digest: string): Buffer {
+  // WHY: Partial decode can shift frame positions; only the original rendition shares the saved coordinates.
+  const preview = frames.find((frame) => frameDigest(frame.encoded) === digest)
+  if (!preview) throw notFound()
+  return preview.encoded
+}
+
+export async function reconstructSourceFrame(
+  file: OwnedFile,
+  { digest, signal }: { digest: string; signal: AbortSignal },
+): Promise<Buffer> {
+  const frames = await loadPeopleSourceFrames(file, signal)
+  return selectFrameByDigest(frames, digest)
+}
+
 export async function faceThumbnail(
   key: FileKey,
-  { box, digest }: { box: readonly number[]; digest: string },
+  { box, digest, signal }: { box: readonly number[]; digest: string; signal?: AbortSignal },
 ): Promise<Buffer> {
   const region = parseBox(box)
   const file = await loadOwnedActiveFile(key)
   if (!mediaAllowsTask(file.mimeType, 'face.analysis')) throw notFound()
-  const frames = await createVisualFrames({
-    file,
-    task: 'face.analysis',
-    edge: inputRendition('face.analysis').edge,
-    signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
-  })
-  // WHY: Partial decode can shift frame positions; only the original rendition shares the saved coordinates.
-  const preview = frames.find((frame) => frameDigest(frame.encoded) === digest)
-  if (!preview) throw notFound()
-  const thumbnail = await renderCrop(preview.encoded, region)
+  const preview = await reconstructSourceFrame(file, { digest, signal: sourceFrameTimeout(signal) })
+  const thumbnail = await renderCrop(preview, region)
   const current = await loadOwnedActiveFile(key)
   if (!sameFileContent(file, current)) throw notFound()
   return thumbnail

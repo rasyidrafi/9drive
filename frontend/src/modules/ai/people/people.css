@@ -1,0 +1,99 @@
+.people-header-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.people-header-actions > button {
+  flex: 0 0 auto;
+}
+
+.people-search {
+  display: flex;
+  align-items: center;
+  width: min(232px, 49vw);
+  height: 34px;
+  gap: 7px;
+  padding: 0 3px 0 10px;
+  font-size: 13px;
+  color: var(--dim);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+}
+
+.people-search:focus-within { border-color: var(--accent); }
+.people-search input { flex: 1; min-width: 0; color: var(--ink); outline: none; background: transparent; border: 0; }
+.people-search input::placeholder { color: var(--dim); }
+
+.people-tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 12px;
+  min-height: 42px;
+  margin-bottom: 16px;
+}
+
+.people-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: clamp(14px, 2vw, 30px);
+}
+
+.people-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 42px;
+  padding: 0;
+  font-size: 14px;
+  color: var(--dim);
+}
+
+.people-tabs button:hover,
+.people-tabs button[aria-pressed=true] { color: var(--ink); }
+.people-tabs button[aria-pressed=true] { font-weight: 600; }
+
+.people-tabs button[aria-pressed=true]::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.people-tab-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
+  .people-header-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .people-search {
+    flex: 1 1 200px;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .people-tab-bar { min-height: 38px; }
+  .people-tabs { width: 100%; flex-wrap: nowrap; gap: 14px; overflow-x: auto; padding-bottom: 1px; }
+  .people-tabs button { flex: 0 0 auto; height: 38px; }
+  .people-tab-options { width: 100%; }
+}

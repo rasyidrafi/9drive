@@ -15,7 +15,7 @@ import { undoOperation } from './people/history.js'
 import { indexingStatus } from './people-source-work.js'
 import { scheduleEdit } from './people/work.js'
 import type { Action, Book } from './people/types.js'
-import { faceThumbnail } from './people-thumbnail.js'
+import { cachedFaceThumbnail } from './people-thumbnail-cache.js'
 import { views } from './people/views.js'
 
 const MAX_PAGE_SIZE = 100
@@ -150,15 +150,44 @@ function registerListRoutes(router: Router, config: PeopleConfig) {
   })
 }
 
+function canSendThumbnail(res: Response, signal: AbortSignal): boolean {
+  return !signal.aborted && !res.destroyed && !res.writableEnded
+}
+
+function sameThumbnailSource(
+  left: { version: number; fileId: string; digest: string },
+  right: { version: number; fileId: string; digest: string },
+): boolean {
+  return left.version === right.version && left.fileId === right.fileId && left.digest === right.digest
+}
+
 function thumbnailHandler(config: PeopleConfig) {
   return async (req: AuthRequest, res: Response) => {
-    const userId = authenticatedUser(req).id
-    const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
-    const lookup = { id, userId }
-    const source = await authorizedThumbnailSource(config, lookup)
-    const image = await faceThumbnail({ userId, fileId: source.fileId }, { box: source.box, digest: source.digest })
-    if ((await authorizedThumbnailSource(config, lookup)).version !== source.version) throw missing()
-    res.type('image/webp').send(image)
+    const abort = new AbortController()
+    const onClose = () => { if (!res.writableEnded) abort.abort() }
+    res.once('close', onClose)
+    if (!canSendThumbnail(res, abort.signal)) abort.abort()
+    try {
+      if (!canSendThumbnail(res, abort.signal)) return
+      const userId = authenticatedUser(req).id
+      const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
+      const lookup = { id, userId }
+      const source = await authorizedThumbnailSource(config, lookup)
+      if (!canSendThumbnail(res, abort.signal)) return
+      const image = await cachedFaceThumbnail(
+        { userId, fileId: source.fileId },
+        { box: source.box, digest: source.digest, version: source.version, signal: abort.signal },
+      )
+      if (!canSendThumbnail(res, abort.signal)) return
+      const current = await authorizedThumbnailSource(config, lookup)
+      if (!sameThumbnailSource(current, source)) throw missing()
+      if (!canSendThumbnail(res, abort.signal)) return
+      res.type('image/webp').send(image)
+    } catch (error) {
+      if (!abort.signal.aborted) throw error
+    } finally {
+      res.off('close', onClose)
+    }
   }
 }
 

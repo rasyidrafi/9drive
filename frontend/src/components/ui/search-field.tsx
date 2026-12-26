@@ -10,14 +10,15 @@ type Props = {
   value: string
   onChange: (value: string) => void
   shortcut?: string
+  maxLength?: number
 }
 
-export function SearchField({ name, label, placeholder, clearLabel, value, onChange, shortcut }: Props) {
+export function SearchField({ name, label, placeholder, clearLabel, value, onChange, shortcut, maxLength }: Props) {
   const input = useRef<HTMLInputElement>(null)
   return (
     <>
       <Search size={17} strokeWidth={1.8} aria-hidden="true" />
-      <input ref={input} className="search-field-input" name={name} type="search" value={value}
+      <input ref={input} className="search-field-input" name={name} type="search" value={value} maxLength={maxLength}
         placeholder={placeholder} aria-label={label} aria-keyshortcuts={shortcut}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {

@@ -117,7 +117,7 @@ export function PeopleSection({ data, interactions, busy }: { data: PeopleCollec
   const { nav, people } = data
   return (
     <>
-      <h2 className="mb-4 text-lg font-semibold text-ink">{nav.hidden ? 'Hidden people' : 'People'}</h2>
+      <h2 className="sr-only">{nav.hidden ? 'Hidden people' : 'People'}</h2>
       <PeopleGridResult data={data} interactions={interactions} />
       {people.total > 0 && (
         <Pager label="People" offset={nav.peopleOffset} total={people.total}
@@ -232,7 +232,6 @@ export function PeopleViewButton({ value, label, active, onSelect }: {
 }) {
   return (
     <button type="button" aria-pressed={active} aria-current={active ? 'page' : undefined}
-      className={cn('inline-flex h-10 items-center rounded-[10px] px-3 text-sm', active ? 'bg-selected font-semibold text-ink' : 'text-dim hover:bg-inset hover:text-ink')}
       onClick={() => onSelect(value)}>
       {label}
     </button>

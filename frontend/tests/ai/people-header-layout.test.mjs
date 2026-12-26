@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import test, { after, before } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { JSDOM } from 'jsdom'
+import { createServer } from 'vite'
+
+let dom, vite, act, createElement, createRoot, renderToStaticMarkup
+before(async () => {
+  process.env.NODE_ENV = 'development'
+  dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/people' })
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    Event: dom.window.Event,
+    KeyboardEvent: dom.window.KeyboardEvent,
+    localStorage: dom.window.localStorage,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  ;({ act, createElement } = await import('react'))
+  ;({ createRoot } = await import('react-dom/client'))
+  ;({ renderToStaticMarkup } = await import('react-dom/server'))
+  vite = await createServer({
+    configFile: false,
+    envFile: false,
+    resolve: { alias: { '@': fileURLToPath(new URL('../../src', import.meta.url)) } },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  })
+})
+after(async () => {
+  await vite?.close()
+  dom?.window.close()
+})
+
+const ada = { id: 'person-1', name: 'Ada', provisional: false, hidden: false, coverId: null, manualCover: false, photoCount: 3 }
+const baseStatus = {
+  enabled: true, indexing: true, revision: 3, pending: 2, pendingIndex: 0, failed: 0, processed: 8,
+  review: 4, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: true, undoConflict: null,
+  history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: [],
+}
+
+function mockPeopleFetch(t, status = baseStatus) {
+  const searches = []
+  t.mock.method(globalThis, 'fetch', async (input, options = {}) => {
+    const url = String(input)
+    if (url.includes('/status')) return Response.json(status)
+    if (url.includes('/people/search')) {
+      searches.push(JSON.parse(String(options.body)))
+      return Response.json({ items: [ada], total: 1, revision: 3 })
+    }
+    if (url.includes('/faces')) {
+      const person = url.includes('personId=')
+      return Response.json({ items: [], total: 0, revision: 3, person: person ? ada : null })
+    }
+    return Response.json({ items: [ada], total: 1, revision: 3 })
+  })
+  return { searches }
+}
+
+async function renderPage(t) {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const host = dom.window.document.createElement('div')
+  dom.window.document.body.append(host)
+  const root = createRoot(host)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    host.remove()
+  })
+  await act(async () => root.render(createElement(PeoplePage)))
+  return { root, window: dom.window, document: dom.window.document }
+}
+
+const clickButton = async (document, label) => {
+  const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === label)
+  assert.ok(button, `Missing button: ${label}`)
+  await act(async () => button.click())
+}
+
+async function waitFor(predicate, message) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) return
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+  }
+  assert.fail(message)
+}
+
+test('header search, refresh and tab bar keep one stable geometry across People, Review and Unassigned', async (t) => {
+  const { searches } = mockPeopleFetch(t)
+  const { window, document } = await renderPage(t)
+
+  const header = document.querySelector('header.folio-hero')
+  assert.ok(header)
+  assert.equal(header.querySelector('h1.folio-title').textContent, 'People')
+  const headerActions = header.querySelector('.folio-actions > .people-header-actions')
+  assert.ok(headerActions)
+  const refresh = headerActions.querySelector('button[aria-label="Refresh people"]')
+  assert.ok(refresh)
+  const search = headerActions.querySelector('.people-search')
+  assert.ok(search)
+  assert.ok(search.compareDocumentPosition(refresh) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+
+  const searchInput = search.querySelector('input[aria-label="Search people by name"]')
+  assert.equal(searchInput.getAttribute('placeholder'), 'Search by name')
+  assert.equal(searchInput.maxLength, 191)
+
+  const tabBar = header.nextElementSibling
+  assert.ok(tabBar?.classList.contains('people-tab-bar'), 'tab bar directly follows header even with status banners and history')
+  assert.ok(document.body.textContent.includes('Grouping faces… 2 faces pending'))
+  assert.ok(document.querySelector('details summary'))
+
+  const tabLabels = () => [...tabBar.querySelectorAll('.people-tabs button')].map((button) => button.textContent)
+  assert.deepEqual(tabLabels(), ['People', 'Review (4)', 'Unassigned'])
+  assert.ok(tabBar.querySelector('.people-tab-options button[aria-label], .people-tab-options button'))
+  assert.equal(tabBar.querySelector('.people-tab-options button').textContent, 'Hidden people')
+
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  await act(async () => {
+    setValue.call(searchInput, 'Ada')
+    searchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(searchInput.value, 'Ada')
+  assert.ok(searchInput.closest('.people-search'))
+  await waitFor(() => searches.some((body) => body.q === 'Ada'),
+    `name query searches the people endpoint: ${JSON.stringify(searches)}`)
+  const searchesBeforeFaceTabs = searches.length
+
+  await clickButton(document, 'Review (4)')
+  assert.ok(document.querySelector('header.folio-hero') === header, 'header stays mounted')
+  assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
+  assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
+  assert.ok(header.querySelector('.people-header-actions > button[aria-label="Refresh people"]'))
+  assert.ok(header.querySelector('.people-header-actions'))
+  assert.deepEqual([...tabBar.querySelectorAll('.people-tabs button')].map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'false'])
+  assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Review (4)')
+  assert.ok(tabBar.querySelector('.people-tab-options button') === null, 'hidden toggle is People-only')
+
+  await clickButton(document, 'Unassigned')
+  assert.ok(document.querySelector('header.folio-hero') === header, 'header stays mounted')
+  assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
+  assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
+  assert.ok(header.querySelector('.people-header-actions > button[aria-label="Refresh people"]'))
+  assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Unassigned')
+  assert.equal(searches.length, searchesBeforeFaceTabs, 'face tabs do not issue name searches')
+
+  await clickButton(document, 'People')
+  assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
+  const restoredSearch = header.querySelector('input[aria-label="Search people by name"]')
+  assert.ok(restoredSearch)
+  assert.equal(restoredSearch.value, 'Ada')
+  const clearButton = header.querySelector('button[aria-label="Clear people search"]')
+  assert.ok(clearButton)
+  await act(async () => clearButton.click())
+  assert.equal(restoredSearch.value, '')
+  assert.ok(document.activeElement === restoredSearch, 'focus returns to search')
+})
+
+test('person detail keeps title and refresh aligned and hides search until back to people', async (t) => {
+  mockPeopleFetch(t)
+  const { document } = await renderPage(t)
+  const card = document.querySelector('button[aria-label="View Ada: 3 files"]')
+  assert.ok(card)
+  await act(async () => card.click())
+
+  const header = document.querySelector('header.folio-hero')
+  assert.equal(header.querySelector('h1.folio-title').textContent, 'People')
+  assert.ok(header.querySelector('.people-search') === null, 'search is hidden')
+  assert.ok(header.querySelector('.people-header-actions button[aria-label="Refresh people"]'))
+  assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
+  assert.ok(document.querySelector('.people-tab-bar') === null, 'detail hides the tab bar')
+
+  await clickButton(document, 'Back to people')
+  assert.ok(header.querySelector('input[aria-label="Search people by name"]'))
+  assert.ok(document.querySelector('.people-tab-bar'))
+})
+
+test('people loading skeleton reserves matching header and tab bar geometry', async () => {
+  const { PeopleLoading } = await vite.ssrLoadModule('/src/modules/ai/people/loading.tsx')
+  const html = renderToStaticMarkup(createElement(PeopleLoading))
+  assert.match(html, /class="people-page"/)
+  assert.match(html, /class="people-header-actions"/)
+  assert.match(html, /class="people-tab-bar"/)
+  assert.match(html, /class="people-tabs"/)
+  assert.match(html, /class="people-tab-options"/)
+  assert.equal(html.match(/h-\[42px\]/g)?.length, 3)
+})

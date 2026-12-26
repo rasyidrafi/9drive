@@ -8,6 +8,8 @@ type TileDisplay = {
   invalidate(): void
 }
 
+export type ThumbnailAcquire = (path: string, priority: TilePriority) => ThumbnailLease
+
 export class ThumbnailTileLease {
   private active = true
   private failed = false
@@ -17,10 +19,12 @@ export class ThumbnailTileLease {
 
   private readonly path: string
   private readonly display: TileDisplay
+  private readonly customAcquire: ThumbnailAcquire | undefined
 
-  constructor(path: string, display: TileDisplay) {
+  constructor(path: string, display: TileDisplay, customAcquire?: ThumbnailAcquire) {
     this.path = path
     this.display = display
+    this.customAcquire = customAcquire
   }
 
   get isInvalidated() {
@@ -62,7 +66,9 @@ export class ThumbnailTileLease {
 
   private acquire(priority: TilePriority) {
     if (!this.active || this.failed || this.lease) return
-    const next = acquireThumbnail(this.path, priority)
+    const next = this.customAcquire
+      ? this.customAcquire(this.path, priority)
+      : acquireThumbnail(this.path, priority)
     this.lease = next
     this.priority = priority
     const url = next.url

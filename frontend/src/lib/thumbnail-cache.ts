@@ -1,6 +1,7 @@
 import { canReuseSession, thumbnailReuse } from './thumbnail-policy'
+import { getSessionId } from './auth'
 import { scheduleThumbnail } from './thumbnail-queue'
-import { promoteLeaseTarget, subscribeLease, type ThumbnailLease } from './thumbnail-cache-leases'
+import { aborted, promoteLeaseTarget, subscribeLease, type ThumbnailLease } from './thumbnail-cache-leases'
 import { ThumbnailCacheLifecycle, type Counts, type Entry, type EntryIdentity } from './thumbnail-cache-lifecycle'
 
 export type { ThumbnailLease }
@@ -26,6 +27,8 @@ type CacheOptions = {
   maxBytes?: number
   maxEntries?: number
   profileEdge?: number
+  joinInflight?: (path: string) => boolean
+  sessionId?: () => string | null
   createImage?: () => HTMLImageElement
   createUrl?: (blob: Blob) => string
   revokeUrl?: (url: string) => void
@@ -38,6 +41,15 @@ export type ThumbnailCacheStats = Counts & {
   residentBytes: number
   activeEntries: number
   activeReferences: number
+}
+
+function currentSessionId(): string | null {
+  try {
+    const id = getSessionId()
+    return id === '' ? null : id
+  } catch {
+    return null
+  }
 }
 
 /* WHY: Only this exact, versioned file endpoint can be resident/shared. In
@@ -101,28 +113,72 @@ class ThumbnailCache {
     return this.lifecycle.shared.get(path) === entry ? entry : undefined
   }
 
+  private currentSessionId(): string | null {
+    try {
+      const id = this.options.sessionId ? this.options.sessionId() : currentSessionId()
+      return typeof id === 'string' && id !== '' ? id : null
+    } catch {
+      return null
+    }
+  }
+
+  private joinableInflight(path: string, versioned: boolean): boolean {
+    if (versioned) return false
+    return this.options.joinInflight?.(path) ?? false
+  }
+
+  private inflightEntry(path: string): Entry | undefined {
+    const sessionId = this.currentSessionId()
+    if (sessionId === null) return undefined
+    const entry = this.lifecycle.shared.get(path)
+    if (entry?.state !== 'fetching' || entry.sessionId !== sessionId) return undefined
+    return entry
+  }
+
+  private joinEntry(entry: Entry, priority: Priority): ThumbnailLease {
+    if (entry.state === 'ready') this.lifecycle.counts.memoryHits++
+    else this.lifecycle.counts.inflightJoins++
+    this.lifecycle.touch(entry)
+    if (priority === 'visible') promoteLeaseTarget(entry)
+    return subscribeLease(entry, this.leaseHooks)
+  }
+
+  private createEntry(path: string, { id, priority, inflight }: { id: EntryIdentity | null; priority: Priority; inflight: boolean }): ThumbnailLease {
+    const sessionId = inflight ? this.currentSessionId() : undefined
+    const target: Entry = {
+      path, identity: id, state: 'fetching', priority, job: null,
+      subscribers: new Set(), resource: null, image: null,
+      sessionId,
+    }
+    this.lifecycle.entries.add(target)
+    const shareInflight = inflight && typeof sessionId === 'string'
+    if (id !== null && id.version !== null || shareInflight) {
+      this.lifecycle.shared.set(path, target)
+    }
+    const lease = subscribeLease(target, this.leaseHooks)
+    this.startRequest(target)
+    return lease
+  }
+
   acquire(path: string, priority: Priority): ThumbnailLease {
     this.lifecycle.counts.acquisitions++
     const id = identity(path, this.options.endpoint ?? 'thumbnail')
     const versioned = id !== null && id.version !== null
     if (versioned) this.lifecycle.discardOlderRevisions(id)
-    const entry = versioned ? this.reusableEntry(path) : undefined
-    if (entry) {
-      if (entry.state === 'ready') this.lifecycle.counts.memoryHits++
-      else this.lifecycle.counts.inflightJoins++
-      this.lifecycle.touch(entry)
-      if (priority === 'visible') promoteLeaseTarget(entry)
-      return subscribeLease(entry, this.leaseHooks)
+    const inflight = this.joinableInflight(path, versioned)
+    const entry = versioned ? this.reusableEntry(path) : inflight ? this.inflightEntry(path) : undefined
+    if (entry) return this.joinEntry(entry, priority)
+    return this.createEntry(path, { id, priority, inflight })
+  }
+
+  private receiveIfCurrentSession(target: Entry, blob: Blob): void {
+    if (target.sessionId !== undefined && target.sessionId !== this.currentSessionId()) {
+      /* WHY: Session changed while fetching (e.g. cross-tab write before its storage
+       * event). Never publish old-session crop bytes; new-session shared entries stay. */
+      this.lifecycle.dispose(target, aborted())
+      return
     }
-    const target: Entry = {
-      path, identity: id, state: 'fetching', priority, job: null,
-      subscribers: new Set(), resource: null, image: null,
-    }
-    this.lifecycle.entries.add(target)
-    if (versioned) this.lifecycle.shared.set(path, target)
-    const lease = subscribeLease(target, this.leaseHooks)
-    this.startRequest(target)
-    return lease
+    void this.lifecycle.receive(target, blob)
   }
 
   private startRequest(target: Entry): void {
@@ -131,7 +187,7 @@ class ThumbnailCache {
       this.lifecycle.counts.requestsStarted++
       const job = this.options.schedule(target.path, priority)
       void job.ready.then(
-        blob => this.lifecycle.receive(target, blob),
+        blob => this.receiveIfCurrentSession(target, blob),
         error => this.lifecycle.fail(target, error),
       )
       if (target.state === 'disposed') {
@@ -195,3 +251,28 @@ export const clearThumbnails = cache.clear
 export const invalidateThumbnail = cache.invalidate
 export const getThumbnailCacheStats = cache.stats
 export const resetThumbnailCacheStats = cache.resetStats
+
+const FACE_PREFIX = '/system/ai/people/faces/'
+const THUMBNAIL_SUFFIX = '/thumbnail'
+
+export function isFaceThumbnailPath(path: string): boolean {
+  if (!path.startsWith(FACE_PREFIX) || path.includes('?') || path.includes('#')) return false
+  if (!path.endsWith(THUMBNAIL_SUFFIX)) return false
+  const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
+  return id !== '' && !id.includes('/')
+}
+
+/* WHY: Face crops are sensitive and unversioned. Coalesce only overlapping
+ * in-flight requests for one session; every later mount fetches fresh so the
+ * backend re-checks revocation, consent and access. */
+const peopleCache = createThumbnailCache({
+  schedule: scheduleThumbnail,
+  reuse: false,
+  canReuse: () => false,
+  joinInflight: isFaceThumbnailPath,
+  maxBytes: 0,
+  maxEntries: 0,
+})
+
+export const acquirePeopleThumbnail = peopleCache.acquire
+export const clearPeopleThumbnails = peopleCache.clear
