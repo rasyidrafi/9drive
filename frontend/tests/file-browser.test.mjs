@@ -53,13 +53,14 @@ function Workspace() {
   return h('div', { 'data-route-search': search }, h(Outlet, { context: { accounts: [] } }))
 }
 
-async function mount(t) {
+async function mount(t, onRename) {
   const requests = []
   const folderFiles = [file('draft', 'Draft.pdf', 'reports')]
   const unexpected = []
-  t.mock.method(globalThis, 'fetch', async (input, { method = 'GET' } = {}) => {
+  t.mock.method(globalThis, 'fetch', async (input, { method = 'GET', body } = {}) => {
     const url = new URL(input)
     requests.push({ url, method })
+    if (method === 'PATCH' && onRename) return onRename(url.pathname, JSON.parse(body))
     if (method === 'GET' && url.pathname === '/library/stars') return Response.json({ fileIds: [] })
     if (method === 'GET' && url.pathname === '/folders' && url.searchParams.get('all') === '1') {
       return Response.json({ folders: [{ id: 'reports', name: 'Reports', color: 'blue', updatedAt: date }] })
@@ -135,4 +136,39 @@ test('clearing file selection permits opening and closing a URL-backed document 
   assert.equal(search().has('fileId'), false)
   assert.equal(container.querySelector('dialog, iframe, object'), null)
   assert.match(container.textContent, /Guide\.pdf/)
+})
+
+test('file and folder renames keep distinct selection, payload and pending behavior', async t => {
+  const changes = []
+  const pending = Promise.withResolvers()
+  const { container } = await mount(t, (path, body) => {
+    changes.push({ path, body })
+    return changes.length === 1 ? pending.promise : Response.json({ status: 'ok' })
+  })
+  async function rename(label, next, selection) {
+    await click(container, `[aria-label="Open ${label} menu"]`)
+    const action = [...container.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Rename')
+    assert.ok(action)
+    await act(async () => action.click())
+    const field = container.querySelector('dialog[open] input[data-rename]')
+    assert.equal(document.activeElement, field)
+    assert.equal(field.value.slice(field.selectionStart, field.selectionEnd), selection)
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    await act(async () => {
+      setter.call(field, next)
+      field.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    await act(async () => field.form.requestSubmit())
+  }
+  await rename('Guide.pdf', 'Manual.pdf', 'Guide')
+  assert.deepEqual(changes[0], { path: '/files/guide', body: { name: 'Manual.pdf' } })
+  await click(container, 'dialog[open] [aria-label="Close dialog"]')
+  assert.ok(container.querySelector('dialog[open] input[data-rename="file"]'))
+  await act(async () => pending.resolve(Response.json({ status: 'ok' })))
+  assert.equal(container.querySelector('dialog[open]'), null)
+  await rename('Reports', 'Receipts', 'Reports')
+  assert.equal(changes[1].path, '/folders/reports')
+  assert.equal(changes[1].body.name, 'Receipts')
+  assert.deepEqual(Object.keys(changes[1].body).sort(), ['color', 'iconUrl', 'name'])
+  assert.equal(container.querySelector('dialog[open]'), null)
 })

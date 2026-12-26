@@ -101,6 +101,15 @@ function request(complete = true) {
   return req
 }
 
+test('resumable routes scope completed sessions to their owner before returning any status', async t => {
+  const db = fixture(t, { ...initial(), userId: 'another-owner', status: 'completed' })
+  await assert.rejects(route('/resumable/status/:id', 'get', request()), /not found/)
+  await assert.rejects(route('/resumable/chunk/:id', 'put', request()), /not found/)
+  assert.deepEqual((await route('/resumable/:id', 'delete', request())).body, { status: 'canceled' })
+  assert.equal(db.writes, 0)
+  assert.equal(db.deletes, 0)
+})
+
 test('untrusted stored session locations receive no credentials, chunks, or cancellation requests', async t => {
   const db = fixture(t, { ...initial(), googleSessionUri: 'https://other.example.test/upload?upload_id=private-fixture' })
   const transport = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 308 }))

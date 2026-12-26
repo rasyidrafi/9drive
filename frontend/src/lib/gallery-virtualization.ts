@@ -1,5 +1,4 @@
 import type { GalleryFile } from './gallery'
-import { MAX_SCROLL_HEIGHT, mapGalleryScrollOffset } from './gallery-scroll-coordinates.ts'
 
 export type TimelineItem = {
   file: GalleryFile
@@ -84,6 +83,7 @@ export function selectedTimelineFiles(data: TimelineData, selected: ReadonlySet<
     .map((index) => requiredAt(data.items, index).file)
 }
 
+const MAX_SCROLL_HEIGHT = 8_000_000 // WHY: Stay below browser scroll coordinate limits.
 const DAY_GAP = 27
 const HEADER_GAP = 16
 const OVERSCAN = 400
@@ -185,6 +185,14 @@ export function timelineItemRow(layout: TimelineLayout, index: number) {
   const dayIndex = timelineDayAtItem(layout, index)
   const rowIndex = Math.floor((index - requiredAt(layout.data.days, dayIndex).start) / layout.metrics.columns)
   return { dayIndex, rowIndex, ...timelineRow(layout, { dayIndex, rowIndex }) }
+}
+
+// WHY: Scale scrollbar travel, not tiles or scrolling beyond the timeline.
+function mapGalleryScrollOffset(offset: number, { from, to, viewportHeight }: { from: number; to: number; viewportHeight: number }) {
+  if (from === to || offset <= 0) return offset
+  const fromTravel = Math.max(1, from - viewportHeight)
+  const toTravel = Math.max(1, to - viewportHeight)
+  return offset >= fromTravel ? toTravel + (offset - fromTravel) : offset * toTravel / fromTravel
 }
 
 export function timelineVirtualTop(layout: TimelineLayout, { scrollTop, viewportHeight }: { scrollTop: number; viewportHeight: number }) {

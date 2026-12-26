@@ -1,14 +1,20 @@
 import { useCallback, useState, type MouseEvent } from 'react'
 import type { FileItem, FolderItem } from '@/data/drive-data'
-import {
-  closedEmptyMenu,
-  closedFileMenu,
-  closedFolderMenu,
-  menuPosition,
-  type EmptyMenuState,
-  type FileMenuState,
-  type FolderMenuState,
-} from './menu'
+
+type MenuPosition = { left: number; top: number }
+type FileMenuState = MenuPosition & { file: FileItem | null }
+type FolderMenuState = MenuPosition & { folder: FolderItem | null }
+type EmptyMenuState = MenuPosition & { open: boolean }
+
+const closedFileMenu: FileMenuState = { left: 0, top: 0, file: null }
+const closedFolderMenu: FolderMenuState = { left: 0, top: 0, folder: null }
+const closedEmptyMenu: EmptyMenuState = { left: 0, top: 0, open: false }
+
+function menuPosition(event: MouseEvent<HTMLElement>): MenuPosition {
+  if (event.clientX !== 0 || event.clientY !== 0) return { left: event.clientX, top: event.clientY }
+  const rect = event.currentTarget.getBoundingClientRect()
+  return { left: rect.left, top: rect.bottom }
+}
 
 export function useFileContextMenus() {
   const [contextMenu, setContextMenu] = useState<FileMenuState>(closedFileMenu)

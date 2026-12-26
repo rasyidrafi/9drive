@@ -1,30 +1,183 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo } from 'react'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { FolderAppearanceFields } from './appearance-fields'
 import { MoveDialog } from '@/components/drive/MoveDialog'
 import { FileDetailsDrawer } from '@/components/drive/FileDetailsDrawer'
 import type { useFileActions } from './actions'
-import { moveSourceFolder, type useBrowserFiles, type useBrowserFolders, type useBrowserLocation } from './browser-listing'
+import {
+  moveSourceFolder,
+  type useBrowserFiles,
+  type useBrowserFolders,
+  type useBrowserLocation,
+} from './browser-listing'
 import type { useBrowserOperations } from './browser-operations'
-import { ConfirmActionDialog } from './confirm-dialog'
 import type { useFileContextMenus } from './context-menus'
-import { CreateFolderDialog } from './create-folder-dialog'
-import { DialogAlert } from './dialog-alert'
-import { InviteMemberDialog } from './invite-dialog'
 import { providerLabel } from './mapping'
-import { RenameFileDialog } from './rename-file-dialog'
-import { RenameFolderDialog } from './rename-folder-dialog'
 import { ShareLinkDialog } from './share-link-dialog'
 import { UploadFilesDialog } from './upload-files-dialog'
+
+const MAX_FILE_NAME_LENGTH = 255
+
+type Operations = ReturnType<typeof useBrowserOperations>
 
 type DialogProps = {
   location: ReturnType<typeof useBrowserLocation>
   listing: ReturnType<typeof useBrowserFiles>
   folders: ReturnType<typeof useBrowserFolders>
   menus: ReturnType<typeof useFileContextMenus>
-  operations: ReturnType<typeof useBrowserOperations>
+  operations: Operations
   actions: ReturnType<typeof useFileActions>
 }
 
-function BrowserCreationDialogs({ location, folders, operations, loading }: Pick<DialogProps, 'location' | 'folders' | 'operations'> & { loading: boolean }) {
+function DialogAlert({ message }: { message: string }) {
+  if (message === '') return null
+  return (
+    <p role="alert" className="text-sm text-danger">
+      {message}
+    </p>
+  )
+}
+
+function FolderFields({
+  folder,
+}: {
+  folder: Operations['folderCreation'] | Operations['folderRename']
+}) {
+  return (
+    <FolderAppearanceFields
+      color={folder.color}
+      iconUrl={folder.iconUrl}
+      onColorChange={folder.setColor}
+      onIconChange={folder.setIconUrl}
+    />
+  )
+}
+
+function CreateFolderDialog({ folder }: { folder: Operations['folderCreation'] }) {
+  const close = () => folder.setOpen(false)
+  return (
+    <Dialog open={folder.open} title="New folder" className="folio-compact-dialog" onClose={close}>
+      <form
+        onSubmit={(event) => {
+          void folder.createFolder(event)
+        }}
+        className="grid min-w-0 grid-cols-1 gap-3"
+      >
+        <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">
+          Folder name
+          <Input
+            value={folder.name}
+            onChange={(event) => folder.setName(event.target.value)}
+            placeholder="Project Assets"
+            required
+          />
+        </label>
+        <FolderFields folder={folder} />
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button>Create folder</Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
+function RenameDialog({
+  target,
+  name,
+  dialog,
+}: {
+  target: Operations['renameFile'] | Operations['folderRename']
+  name: string | undefined
+  dialog: Operations['dialog']
+}) {
+  const folder = 'renameFolder' in target
+  const close = () => {
+    if (!dialog.dialogPending) target.setOpen(false)
+  }
+  return (
+    <Dialog
+      open={target.open}
+      title={folder ? 'Rename folder' : 'Rename file'}
+      description={name}
+      className={folder ? 'folio-compact-dialog' : undefined}
+      onClose={close}
+    >
+      <form onSubmit={folder ? target.renameFolder : target.renameFile} className="grid gap-4">
+        <label className="grid gap-2 text-sm font-semibold">
+          {folder ? 'Folder name' : 'File name'}
+          <Input
+            data-rename={folder ? 'name' : 'file'}
+            value={target.value}
+            required
+            maxLength={folder ? undefined : MAX_FILE_NAME_LENGTH}
+            onChange={(event) => target.setValue(event.target.value)}
+          />
+        </label>
+        {folder && <FolderFields folder={target} />}
+        <DialogAlert message={dialog.dialogError} />
+        <div className="flex justify-end gap-3">
+          <Button type="button" variant="outline" disabled={dialog.dialogPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button disabled={dialog.dialogPending}>Rename</Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
+function ConfirmActionDialog({
+  open,
+  title,
+  description,
+  dialog,
+  confirmLabel,
+  onClose,
+  onConfirm,
+}: {
+  open: boolean
+  title: string
+  description: string
+  dialog: Operations['dialog']
+  confirmLabel: string
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog
+      open={open}
+      title={title}
+      description={description}
+      onClose={() => {
+        if (!dialog.dialogPending) onClose()
+      }}
+    >
+      <div className="grid gap-4">
+        <DialogAlert message={dialog.dialogError} />
+        <div className="flex justify-end gap-3">
+          <Button variant="outline" disabled={dialog.dialogPending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={dialog.dialogPending} onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+function BrowserCreationDialogs({
+  location,
+  folders,
+  operations,
+  loading,
+}: Pick<DialogProps, 'location' | 'folders' | 'operations'> & { loading: boolean }) {
   const { upload, folderCreation, connectedAccounts } = operations
   return (
     <>
@@ -42,32 +195,30 @@ function BrowserCreationDialogs({ location, folders, operations, loading }: Pick
         onUploadFolderChange={upload.setUploadFolderId}
         allFolders={folders.allFolders}
         onClose={() => upload.setOpen(false)}
-        onSubmit={(event) => { void upload.upload(event) }}
+        onSubmit={(event) => {
+          void upload.upload(event)
+        }}
         onDrag={upload.handleUploadDrag}
         onSelectFiles={upload.selectUploadFiles}
         onRemoveFile={upload.removeUploadFile}
       />
-      <CreateFolderDialog
-        open={folderCreation.open}
-        pending={false}
-        name={folderCreation.name}
-        color={folderCreation.color}
-        iconUrl={folderCreation.iconUrl}
-        onNameChange={folderCreation.setName}
-        onColorChange={folderCreation.setColor}
-        onIconChange={folderCreation.setIconUrl}
-        onClose={() => folderCreation.setOpen(false)}
-        onSubmit={(event) => { void folderCreation.createFolder(event) }}
-        submitLabel="Create folder"
-      />
+      <CreateFolderDialog folder={folderCreation} />
     </>
   )
 }
 
-function BrowserMoveDialog({ listing, folders, actions, operations }: Pick<DialogProps, 'listing' | 'folders' | 'actions' | 'operations'>) {
+function BrowserMoveDialog({
+  listing,
+  folders,
+  actions,
+  operations,
+}: Pick<DialogProps, 'listing' | 'folders' | 'actions' | 'operations'>) {
   const { files } = listing
   const { moveTarget, moveFile, closeMove } = actions
-  const sourceId = useMemo(() => moveTarget === null ? undefined : moveSourceFolder({ files, moveTarget }), [files, moveTarget])
+  const sourceId = useMemo(
+    () => (moveTarget === null ? undefined : moveSourceFolder({ files, moveTarget })),
+    [files, moveTarget],
+  )
   if (moveTarget === null) return null
   return (
     <MoveDialog
@@ -76,7 +227,9 @@ function BrowserMoveDialog({ listing, folders, actions, operations }: Pick<Dialo
       folders={folders.allFolders}
       loading={folders.foldersPending}
       error={folders.foldersError}
-      retry={() => { void folders.loadFolders() }}
+      retry={() => {
+        void folders.loadFolders()
+      }}
       onMove={moveFile}
       onCreate={operations.folderCreation.createDestination}
       onClose={closeMove}
@@ -84,96 +237,109 @@ function BrowserMoveDialog({ listing, folders, actions, operations }: Pick<Dialo
   )
 }
 
-function BrowserTrashDialog({ actions, operations, alert }: Pick<DialogProps, 'actions' | 'operations'> & { alert: ReactNode }) {
+function BrowserInviteDialog({
+  menus,
+  invites,
+}: {
+  menus: DialogProps['menus']
+  invites: Operations['invites']
+}) {
+  const target =
+    invites.targetType === 'file'
+      ? (menus.activeFile?.name ?? 'file')
+      : (menus.activeFolderForMenu?.name ?? 'folder')
+  return (
+    <Dialog
+      open={invites.open}
+      title="Invite Member"
+      description={`Share ${target} with a team member.`}
+      onClose={invites.closeInvite}
+    >
+      <form
+        onSubmit={(event) => {
+          void invites.sendInvite(event)
+        }}
+        className="grid gap-4"
+      >
+        <label className="grid gap-2 text-sm font-semibold">
+          Email Address
+          <Input
+            type="email"
+            value={invites.email}
+            onChange={(event) => invites.patch({ email: event.target.value })}
+            placeholder="member@example.com"
+            required
+          />
+        </label>
+        <label className="grid gap-2 text-sm font-semibold">
+          Role
+          <select
+            className="h-11 rounded-xl border border-slate-200 px-3 text-sm"
+            value={invites.role}
+            onChange={(event) => invites.patch({ role: event.target.value })}
+          >
+            <option value="viewer">Can view</option>
+            <option value="editor">Can edit</option>
+          </select>
+        </label>
+        {invites.message !== '' ? (
+          <p className="rounded-xl bg-blue-50 p-3 text-sm font-semibold text-blue-700">
+            {invites.message}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="outline" onClick={invites.closeInvite}>
+            Cancel
+          </Button>
+          <Button disabled={invites.inviting}>
+            {invites.inviting ? 'Sending...' : 'Send Invite'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
+export function BrowserDialogs({
+  location,
+  listing,
+  folders,
+  menus,
+  operations,
+  actions,
+}: DialogProps) {
+  const { detailOpen, setDetailOpen, renameFile, folderRename, folderDelete, share, dialog } =
+    operations
+  const { activeFile } = menus
+  const folderName = menus.activeFolderForMenu?.name ?? ''
   const { deleteTarget, closeDelete } = actions
   const count = deleteTarget?.ids.length ?? 0
   const name = deleteTarget?.name ?? (count === 1 ? 'the selected file' : `${count} selected files`)
   return (
-    <ConfirmActionDialog
-      open={deleteTarget !== null}
-      title={count === 1 ? 'Move file to Trash' : 'Move files to Trash'}
-      description={`Move ${name} to Trash? You can restore them from Trash.`}
-      pending={operations.dialog.dialogPending}
-      confirmLabel="Move to Trash"
-      confirmVariant="danger"
-      onClose={closeDelete}
-      onConfirm={operations.deleteFile.deleteFile}
-      alert={alert}
-    />
-  )
-}
-
-function BrowserFolderDialogs({ menus, operations, alert }: Pick<DialogProps, 'menus' | 'operations'> & { alert: ReactNode }) {
-  const { folderRename, folderDelete, dialog: { dialogPending } } = operations
-  const name = menus.activeFolderForMenu?.name ?? ''
-  return (
-    <>
-      <RenameFolderDialog
-        open={folderRename.open}
-        pending={dialogPending}
-        folderName={name}
-        value={folderRename.value}
-        color={folderRename.color}
-        iconUrl={folderRename.iconUrl}
-        onChange={folderRename.setValue}
-        onColorChange={folderRename.setColor}
-        onIconChange={folderRename.setIconUrl}
-        onClose={() => folderRename.setOpen(false)}
-        onSubmit={folderRename.renameFolder}
-        alert={alert}
-      />
-      <ConfirmActionDialog
-        open={folderDelete.open}
-        title="Delete Folder"
-        description={`Delete folder ${name} and its subfolders? Files inside move to Trash, where you can restore them.`}
-        pending={dialogPending}
-        confirmLabel="Delete"
-        confirmVariant="danger"
-        onClose={() => folderDelete.setOpen(false)}
-        onConfirm={folderDelete.deleteFolder}
-        alert={alert}
-      />
-    </>
-  )
-}
-
-function BrowserInviteDialog({ menus, operations: { invites } }: Pick<DialogProps, 'menus' | 'operations'>) {
-  return (
-    <InviteMemberDialog
-      open={invites.open}
-      targetLabel={invites.targetType === 'file' ? menus.activeFile?.name ?? 'file' : menus.activeFolderForMenu?.name ?? 'folder'}
-      email={invites.email}
-      role={invites.role}
-      message={invites.message}
-      inviting={invites.inviting}
-      onEmailChange={(value) => invites.patch({ email: value })}
-      onRoleChange={(value) => invites.patch({ role: value })}
-      onClose={invites.closeInvite}
-      onSubmit={(event) => { void invites.sendInvite(event) }}
-    />
-  )
-}
-
-export function BrowserDialogs({ location, listing, folders, menus, operations, actions }: DialogProps) {
-  const { detailOpen, setDetailOpen, renameFile, share, dialog } = operations
-  const { activeFile } = menus
-  const alert = dialog.dialogError !== '' ? <DialogAlert message={dialog.dialogError} /> : null
-  return (
     <>
       <FileDetailsDrawer open={detailOpen} file={activeFile} onClose={() => setDetailOpen(false)} />
-      <BrowserCreationDialogs location={location} folders={folders} operations={operations} loading={actions.loading} />
-      <RenameFileDialog
-        open={renameFile.open}
-        pending={dialog.dialogPending}
-        fileName={activeFile?.name}
-        value={renameFile.value}
-        onChange={renameFile.setValue}
-        onClose={() => renameFile.setOpen(false)}
-        onSubmit={renameFile.renameFile}
-        alert={alert}
+      <BrowserCreationDialogs
+        location={location}
+        folders={folders}
+        operations={operations}
+        loading={actions.loading}
       />
-      <BrowserMoveDialog listing={listing} folders={folders} actions={actions} operations={operations} />
-      <BrowserTrashDialog actions={actions} operations={operations} alert={alert} />
+      <RenameDialog target={renameFile} name={activeFile?.name} dialog={dialog} />
+      <BrowserMoveDialog
+        listing={listing}
+        folders={folders}
+        actions={actions}
+        operations={operations}
+      />
+      <ConfirmActionDialog
+        open={deleteTarget !== null}
+        title={count === 1 ? 'Move file to Trash' : 'Move files to Trash'}
+        description={`Move ${name} to Trash? You can restore them from Trash.`}
+        dialog={dialog}
+        confirmLabel="Move to Trash"
+        onClose={closeDelete}
+        onConfirm={operations.deleteFile.deleteFile}
+      />
       <ShareLinkDialog
         sharing={share.sharing}
         onClose={share.closeShare}
@@ -181,8 +347,17 @@ export function BrowserDialogs({ location, listing, folders, menus, operations, 
         onMakePublic={share.makePublic}
         googleProvider={providerLabel('google_drive')}
       />
-      <BrowserFolderDialogs menus={menus} operations={operations} alert={alert} />
-      <BrowserInviteDialog menus={menus} operations={operations} />
+      <RenameDialog target={folderRename} name={folderName} dialog={dialog} />
+      <ConfirmActionDialog
+        open={folderDelete.open}
+        title="Delete Folder"
+        description={`Delete folder ${folderName} and its subfolders? Files inside move to Trash, where you can restore them.`}
+        dialog={dialog}
+        confirmLabel="Delete"
+        onClose={() => folderDelete.setOpen(false)}
+        onConfirm={folderDelete.deleteFolder}
+      />
+      <BrowserInviteDialog menus={menus} invites={operations.invites} />
     </>
   )
 }
