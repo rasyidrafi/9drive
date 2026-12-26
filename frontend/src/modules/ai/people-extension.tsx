@@ -1,6 +1,6 @@
 import { EmptyState } from '@/components/ui/empty-state'
 import { PageHeader } from '@/components/drive/PageHeader'
-import { lazy, Suspense } from 'react'
+import { lazy } from 'react'
 import { PeopleLoading } from './people/loading'
 import { Navigate, useOutletContext } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -21,5 +21,5 @@ export function PeopleRoute() {
       </div>
     )
   }
-  return <Suspense fallback={<PeopleLoading />}><PeoplePage /></Suspense>
+  return <PeoplePage />
 }

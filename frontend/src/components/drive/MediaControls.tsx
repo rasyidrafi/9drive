@@ -78,12 +78,14 @@ function SubtitleTracks({ video }: { video: HTMLVideoElement | null }) {
 }
 
 type MediaControlsProps = {
-  video: ComponentPropsWithRef<'video'>
+  video?: ComponentPropsWithRef<'video'>
+  surface?: ReactNode
+  onRateChange?: (rate: number) => void
   title: string
   downloadUrl: string
   children: ReactNode
   subtitleTools: ReactNode
-  nativeRef: RefObject<HTMLVideoElement | null>
+  nativeRef: RefObject<HTMLVideoElement | HTMLCanvasElement | null>
   rate: number
   overlay: ReactNode
   timeline: ReactNode
@@ -93,14 +95,16 @@ type MediaControlsProps = {
 function ControlButtons({
   controls,
   floating,
+  subtitles,
 }: {
+  subtitles: boolean
   controls: ReturnType<typeof useControlPopup>
   floating: boolean
 }) {
   const { panel, setPanel, buttons, trigger, id } = controls
   return (
     <div ref={buttons} className={`folio-video-actions${floating ? ' is-floating' : ''}`}>
-      {(['Subtitles', 'Settings'] as const).map((name) => {
+      {(['Subtitles', 'Settings'] as const).filter(name => subtitles || name !== 'Subtitles').map((name) => {
         const Icon = name === 'Subtitles' ? Captions : Settings
         return (
           <button
@@ -164,14 +168,16 @@ function ThumbnailContextMenu({
   )
 }
 
-function PlaybackSpeed({ rate, nativeRef }: Pick<MediaControlsProps, 'rate' | 'nativeRef'>) {
+function PlaybackSpeed({ rate, nativeRef, onRateChange }: Pick<MediaControlsProps, 'rate' | 'nativeRef' | 'onRateChange'>) {
   return (
     <label>
       Playback speed{' '}
       <select
         value={rate}
         onChange={(event) => {
-          if (nativeRef.current) nativeRef.current.playbackRate = Number(event.currentTarget.value)
+          const value = Number(event.currentTarget.value)
+          if (onRateChange) onRateChange(value)
+          else if (nativeRef.current && 'playbackRate' in nativeRef.current) nativeRef.current.playbackRate = value
         }}
       >
         {playbackRateOptions(rate).map((value) => (
@@ -211,8 +217,8 @@ function ControlPopup({
     >
       <strong>{panel}</strong>
       <div hidden={panel !== 'Settings'}>
-        <PlaybackSpeed rate={rate} nativeRef={nativeRef} />
-        <AudioTracks />
+        <PlaybackSpeed rate={rate} nativeRef={nativeRef} onRateChange={props.onRateChange} />
+        {props.video && <AudioTracks />}
         {children}
         {onThumbnailAction && (
           <div className="folio-video-thumbnail-actions">
@@ -228,7 +234,7 @@ function ControlPopup({
         </a>
       </div>
       <div hidden={panel !== 'Subtitles'}>
-        {panel === 'Subtitles' && <SubtitleTracks video={nativeRef.current} />}
+        {panel === 'Subtitles' && <SubtitleTracks video={nativeRef.current && 'textTracks' in nativeRef.current ? nativeRef.current : null} />}
         {subtitleTools}
       </div>
     </div>
@@ -244,11 +250,11 @@ export default function MediaControls(props: MediaControlsProps) {
     const skin = nativeRef.current?.closest('.video-skin')
     if (skin) setTimelineSlot(skin.querySelector('.media-time-slider'))
   }, [nativeRef])
-  const actions = <ControlButtons controls={controls} floating={!toolbar} />
+  const actions = <ControlButtons subtitles={video !== undefined} controls={controls} floating={!toolbar} />
   return (
     <VideoPlayer>
       <VideoSkin className="folio-video-media" aria-label={title}>
-        <Video {...video} />
+        {video ? <Video {...video} /> : props.surface}
         {overlay}
         {timelineSlot ? createPortal(timeline, timelineSlot) : null}
         {toolbar ? createPortal(actions, toolbar) : actions}

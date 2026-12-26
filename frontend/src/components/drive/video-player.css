@@ -15,7 +15,7 @@
 .folio-video-actions button { display: grid; place-items: center; min-width: 32px; min-height: 32px; }
 .folio-video-actions button[aria-expanded=true] { color: white; background: #ffffff26; }
 .folio-video-media:has(.folio-video-actions) :is(.video-controls-settings-button, .video-controls-captions-button) { display: none; }
-.folio-video-media:has(.folio-video-popup:not([hidden])) :is(.video-controls-content, .video-controls-primary) {
+.folio-video-media:has(.folio-video-popup:not([hidden]), .folio-detection-marker) :is(.video-controls-content, .video-controls-primary, .video-controls-secondary) {
   opacity: 1; visibility: visible; filter: none; translate: none; scale: 1; pointer-events: auto;
 }
 .folio-video-popup {
@@ -82,3 +82,16 @@
 @media (prefers-reduced-motion: reduce) {
   .folio-video *, .folio-video *::before, .folio-video *::after { animation-duration: .01ms; transition-duration: .01ms; }
 }
+
+.folio-detection-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid rgb(0 0 0 / 70%);
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.folio-detection-marker:is(:focus-visible, :hover) { outline: 2px solid white; }

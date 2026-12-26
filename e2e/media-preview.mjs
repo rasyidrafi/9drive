@@ -406,6 +406,29 @@ after(async () => {
   assert.deepEqual(state.pageErrors ?? [], [], 'browser must not raise uncaught page errors')
 })
 
+test('session restoration centers a single loading spinner until the page is ready', async () => {
+  const { page } = state
+  const gate = Promise.withResolvers()
+  await page.route('**/auth/refresh', async route => {
+    await gate.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await page.goto(origin + '/all-files', { waitUntil: 'domcontentloaded' })
+    const loading = page.getByRole('status', { name: 'Restoring session' })
+    await loading.waitFor()
+    const centered = await loading.evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      const style = getComputedStyle(element)
+      return rect.width === innerWidth && rect.height === innerHeight && style.display === 'grid' &&
+        style.placeItems === 'center' && getComputedStyle(element, '::before').borderRadius === '50%'
+    })
+    assert.equal(centered, true)
+  } finally { gate.resolve() }
+  await page.locator('.page-loading').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Upload', exact: true }).waitFor()
+})
+
 test('private medium is authorized, decoded WebP and matches the manifest', { timeout: 220_000 }, async () => {
   const medium = `${api}/files/${state.image.id}/medium`
   await deny(medium, 'anonymous medium')
@@ -498,17 +521,25 @@ for (const extension of ['gif', 'webp']) {
     const dialog = page.locator('dialog.media-viewer[open]')
     const canvas = dialog.locator('.media-stage canvas')
     await canvas.waitFor()
-    const play = dialog.getByRole('button', { name: /^Play(?: animation)?$/i })
-    const pause = dialog.getByRole('button', { name: /^Pause(?: animation)?$/i })
-    if (await play.isVisible()) await play.click()
+    const skin = dialog.locator('.video-skin.folio-video-media')
+    await skin.waitFor()
+    assert.equal(await dialog.locator('.animation-controls, .animation-thumbnail-actions, input[type=range]').count(), 0)
+    const play = skin.locator('.media-play-button:visible').first()
+    const pause = skin.locator('.media-play-button:not(.video-controls-center-play)').last()
+    await skin.locator('.folio-video-actions [aria-label=Settings]').click()
+    await skin.getByRole('button', { name: 'Use this frame as thumbnail' }).waitFor()
+    await skin.getByRole('button', { name: 'Next frame' }).click()
+    await page.keyboard.press('Escape')
+    await play.click()
     await pause.waitFor()
     await waitFor(async () => isBlue(await centerPixel(canvas)), 'blue frame during playback', 15_000)
+    await skin.hover()
     await pause.click()
-    await play.waitFor()
-    const timeline = dialog.getByRole('slider', { name: /seek|progress|timeline|position/i })
+    await skin.locator('.media-play-button[data-paused]').first().waitFor()
+    const timeline = skin.locator('.media-time-slider').first()
     const bounds = await timeline.boundingBox()
     assert.ok(bounds, 'seek slider must be visible')
-    await timeline.press('Home')
+    await timeline.click({ position: { x: 2, y: bounds.height / 2 } })
     await waitFor(async () => {
       const [red, green, blue] = await centerPixel(canvas)
       return red > 175 && green < 70 && blue < 70
@@ -547,10 +578,20 @@ for (const extension of ['gif', 'webp']) {
     await withTimedResults({ page, file, video: false, tasks: [
       timedDetection('face.analysis', 'Synthetic face', 2000),
       timedDetection('image.object_detection', 'Synthetic object', 4000),
+      timedDetection('image.object_detection', 'Same time', 2000),
     ], verify: async viewer => {
       const markers = viewer.getByTestId('detection-markers')
       const overlay = viewer.getByTestId('timed-overlay')
-      await markers.getByRole('button', { name: 'Show face at 2000 ms' }).waitFor()
+      const face = markers.getByRole('button', { name: 'Show face at 2000 ms' })
+      const object = markers.getByRole('button', { name: 'Show object at 2000 ms' })
+      await face.waitFor()
+      assert.ok(await face.evaluate(el => !!el.closest('.video-skin .media-time-slider')))
+      const top = await face.boundingBox()
+      const bottom = await object.boundingBox()
+      assert.equal(top.x, bottom.x)
+      assert.ok(bottom.y > top.y)
+      assert.equal(await face.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(153, 237, 185)')
+      assert.equal(await object.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 208, 128)')
       await showDetectionRow(viewer, 'Synthetic face')
       await overlay.getByText('Synthetic face', { exact: true }).waitFor()
       assert.ok(isBlue(await centerPixel(canvas)), 'the face result must display the blue frame')
@@ -559,7 +600,7 @@ for (const extension of ['gif', 'webp']) {
       assert.equal(await overlay.getByText('Synthetic face', { exact: true }).count(), 0)
       const [red, green, blue] = await centerPixel(canvas)
       assert.ok(red < 70 && green > 175 && blue < 70, 'the object marker must display the green frame')
-      await viewer.getByRole('button', { name: /^Play(?: animation)?$/i }).waitFor()
+      await viewer.locator('.video-skin .media-play-button:visible').first().waitFor()
       await viewer.getByRole('button', { name: 'Hide boxes' }).click()
       await overlay.waitFor({ state: 'hidden' })
     } })

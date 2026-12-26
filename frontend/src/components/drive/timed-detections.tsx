@@ -55,8 +55,8 @@ export function DetectionMarkers({ durationMs }: { durationMs: number }) {
   }
   return <div data-testid="detection-markers" className="pointer-events-none absolute inset-0 z-10">
     {[...points].map(([key, marker]) => <button key={key} type="button"
-      className="pointer-events-auto absolute size-3 -translate-x-1/2 rounded-full border border-black/70 focus-visible:outline-2"
-      style={{ left: `${percent * marker.timestampMs / durationMs}%`, top: marker.isFace ? 'calc(50% - 12px)' : '50%', backgroundColor: colorFor(marker) }}
+      className="folio-detection-marker"
+      style={{ left: `${percent * marker.timestampMs / durationMs}%`, top: marker.isFace ? 'calc(50% - 4px)' : 'calc(50% + 10px)', backgroundColor: colorFor(marker) }}
       aria-label={`Show ${marker.isFace ? 'face' : 'object'} at ${marker.timestampMs} ms`}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); show(marker) }} />)}

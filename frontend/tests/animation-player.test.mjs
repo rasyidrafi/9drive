@@ -110,6 +110,9 @@ before(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   globalThis.window = dom.window
+  for (const name of ['Node', 'Element', 'MutationObserver', 'HTMLMediaElement', 'HTMLVideoElement', 'getComputedStyle', 'ShadowRoot', 'Document', 'HTMLButtonElement', 'HTMLInputElement', 'SVGElement', 'CustomEvent', 'PointerEvent', 'Event', 'EventTarget', 'AbortController', 'AbortSignal']) globalThis[name] = window[name]
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.matchMedia = window.matchMedia
   globalThis.document = dom.window.document
   globalThis.HTMLElement = dom.window.HTMLElement
   globalThis.HTMLCanvasElement = dom.window.HTMLCanvasElement
@@ -117,6 +120,9 @@ before(async () => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 16)
   globalThis.cancelAnimationFrame = (id) => clearTimeout(id)
+  window.requestAnimationFrame = globalThis.requestAnimationFrame
+  window.cancelAnimationFrame = globalThis.cancelAnimationFrame
+  window.ResizeObserver = globalThis.ResizeObserver
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   vite = await createServer({
@@ -152,7 +158,7 @@ async function render(props, wrap) {
 function button(label) {
   return [...container.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === label || node.textContent.trim() === label)
 }
-function slider() { return container.querySelector('[role="slider"], input[type="range"]') }
+function slider() { return container.querySelector('.video-skin .media-time-slider') }
 
 test('mime gate accepts only GIF and WebP', () => {
   assert.equal(animationMimeType('image/gif'), 'image/gif')
@@ -246,9 +252,11 @@ test('animated GIF mounts the canvas player with Play/Pause and a seek slider', 
     })
     assert.deepEqual(animated, [false, true])
     assert.ok(container.querySelector('canvas'))
-    assert.ok(button('Play animation'))
+    assert.ok(button('Play'))
     assert.ok(slider())
-    assert.match(slider().getAttribute('aria-label'), /seek|timeline/i)
+    assert.ok(container.querySelector('.video-skin .animation-canvas'))
+    assert.ok(button('Use this frame as thumbnail').closest('[hidden]'))
+    await act(async () => button('Settings').click())
     assert.equal(captureRef.current(), true)
     assert.deepEqual(actions, [['frame', { timestampMs: 0, src: 'data:image/jpeg;base64,preview' }]])
     await act(async () => button('Use this frame as thumbnail').click())
@@ -261,27 +269,26 @@ test('seeking pauses, steps frames, and timed detections seek the head', async (
   const fakes = installFakes()
   const actions = []
   const captureRef = { current: null }
-  let showSeek
-  const wrap = (element) => createElement(TimedHarness, { onReady: (show) => { showSeek = show } }, element)
-  function TimedHarness({ children, onReady }) {
-    const { setMarkers, show } = TimedDetectionsProvider === null ? {} : {}
-    void setMarkers; void show; void onReady; void children
-    return children
-  }
+  const { useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  let controls
+  function Probe() { controls = useTimedDetections(); return null }
   try {
     await render({
       src: '/movie.gif', mimeType: 'image/gif', title: 'Movie.gif',
       onAnimated: () => {},
       onThumbnailAction: (...args) => actions.push(args),
       captureRef,
-    }, (element) => createElement(TimedDetectionsProvider, { playable: true, video: false }, element))
-    const range = slider()
-    range.value = '2000'
-    await act(async () => range.dispatchEvent(new window.Event('input', { bubbles: true })))
-    range.value = '2000'
-    range.dispatchEvent(new window.Event('change', { bubbles: true }))
-    await act(async () => { range.value = '2000'; range.dispatchEvent(new window.Event('input', { bubbles: true })) })
-    assert.ok(button('Play animation'))
+    }, (element) => createElement(TimedDetectionsProvider, { playable: true, video: false }, createElement(Probe), element))
+    const marker = { label: 'Face', isFace: true, timestampMs: 1000, score: 0.9, box: [0, 0, 1, 1] }
+    await act(async () => controls.setMarkers([marker, { ...marker, isFace: false, label: 'Person' }]))
+    const points = slider().querySelectorAll('.folio-detection-marker')
+    assert.equal(points.length, 2)
+    assert.equal(points[0].style.left, points[1].style.left)
+    assert.notEqual(points[0].style.top, points[1].style.top)
+    await act(async () => points[0].click())
+    assert.ok(button('Play'))
+    assert.equal(captureRef.current(), true)
+    assert.equal(actions[0][1].timestampMs, 1000)
   } finally { fakes.restore() }
 })
 
@@ -292,9 +299,10 @@ test('frame step and loop controls toggle player state', async () => {
       src: '/movie.gif', mimeType: 'image/gif', title: 'Movie.gif',
       onAnimated: () => {}, onThumbnailAction: () => {}, captureRef: { current: null },
     })
+    await act(async () => button('Settings').click())
     await act(async () => button('Next frame').click())
-    assert.ok(button('Play animation'))
-    await act(async () => button('Loop animation').click())
-    assert.equal(button('Loop animation').getAttribute('aria-checked'), 'false')
+    assert.ok(button('Play'))
+    await act(async () => button('Loop video').click())
+    assert.equal(button('Loop video').getAttribute('aria-checked'), 'false')
   } finally { fakes.restore() }
 })

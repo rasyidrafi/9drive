@@ -15,7 +15,7 @@ export type AnimationPlayerState = {
   playing: boolean
   rate: number
   loop: boolean
-  toggle: () => void
+  play: () => void
   pause: () => void
   step: (direction: -1 | 1) => void
   seekToFrame: (frame: number) => void
@@ -25,18 +25,6 @@ export type AnimationPlayerState = {
 }
 
 const defaultRate = 1
-const rateQuarter = 0.25
-const doubleRate = 1 + 1
-const rateHalf = rateQuarter + rateQuarter
-const rateThreeQuarters = rateHalf + rateQuarter
-const rateFiveQuarters = rateHalf + rateHalf + rateQuarter
-const rateThreeHalves = rateHalf + rateHalf + rateHalf
-const animationRates = [rateQuarter, rateHalf, rateThreeQuarters, 1, rateFiveQuarters, rateThreeHalves, doubleRate] as const
-
-export function animationPlaybackRates(rate: number): number[] {
-  return [...new Set<number>([...animationRates, rate])].sort((left, right) => left - right)
-}
-
 type AnimationPlaybackOptions = {
   clip: AnimationClip | undefined
   loop: boolean
@@ -147,10 +135,10 @@ export function useAnimationPlayer({ src, mimeType, onAnimated }: AnimationClipO
     },
     [clip, frame, seekToFrame],
   )
-  const toggle = useCallback(() => {
+  const play = useCallback(() => {
     if (clip === undefined) return
     if (!playing && timeMs >= clip.durationMs) seekToTime(0)
-    setPlaying((value) => !value)
+    setPlaying(true)
   }, [clip, playing, seekToTime, timeMs])
   const changeRate = useCallback((next: number) => {
     if (Number.isFinite(next) && next > 0) setRate(next)
@@ -165,7 +153,7 @@ export function useAnimationPlayer({ src, mimeType, onAnimated }: AnimationClipO
     playing,
     rate,
     loop,
-    toggle,
+    play,
     pause,
     step,
     seekToFrame,

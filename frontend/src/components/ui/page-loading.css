@@ -1,0 +1,21 @@
+.page-loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent, #296044);
+  pointer-events: none;
+}
+.page-loading::before {
+  content: '';
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 3px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: page-loading-spin 800ms linear infinite;
+}
+@keyframes page-loading-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .page-loading::before { animation: none; }
+}

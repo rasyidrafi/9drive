@@ -22,7 +22,7 @@ export function subtitleTrackKey(track: TextTrack) {
 }
 
 export function useSkinSlots(
-  nativeRef: RefObject<HTMLVideoElement | null>,
+  nativeRef: RefObject<HTMLElement | null>,
   hasThumbnailAction: boolean,
 ) {
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null)

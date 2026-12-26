@@ -197,7 +197,7 @@ function VideoDetectionTimeline({ durationMs }: { durationMs: number }) {
   </div>
 }
 
-function FrameStepButtons({ disabled, step }: { disabled: boolean; step: (direction: -1 | 1) => void }) {
+export function FrameStepButtons({ disabled, step }: { disabled: boolean; step: (direction: -1 | 1) => void }) {
   return <>
     <button type="button" disabled={disabled} title="Step back approximately one frame" onClick={() => step(-1)}>Previous frame</button>
     <button type="button" disabled={disabled} title="Step forward approximately one frame" onClick={() => step(1)}>Next frame</button>

@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { PageHeader } from '@/components/drive/PageHeader'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { timelineDayGap, timelineHeaderGap, timelineMetrics } from '@/lib/gallery-virtualization'
 import { galleryGeometry } from './gallery-geometry'
@@ -10,11 +9,6 @@ const MAX_PLACEHOLDER_ROWS = 3
 const MAX_ALBUM_PLACEHOLDERS = 14
 const COMPACT_NAME_BONE_HEIGHT = 10
 const NAME_BONE_HEIGHT = 12
-const ALL_TAB_BONE_WIDTH = 40
-const PHOTOS_TAB_BONE_WIDTH = 48
-const VIDEOS_TAB_BONE_WIDTH = 46
-const FAVORITES_TAB_BONE_WIDTH = 76
-const GALLERY_TAB_BONE_WIDTHS = [ALL_TAB_BONE_WIDTH, PHOTOS_TAB_BONE_WIDTH, VIDEOS_TAB_BONE_WIDTH, FAVORITES_TAB_BONE_WIDTH]
 
 function useLoadingMetrics(compact: boolean) {
   const canvas = useRef<HTMLDivElement>(null)
@@ -69,20 +63,4 @@ export function AlbumLoading({ count }: { count: number }) {
   return <LoadingRegion label="Loading albums…" className="album-skeleton">
     {slots.map(id => <div key={id}><Bone className="album-cover" /><Bone w="52%" h={12} /><Bone w={12} h={10} /></div>)}
   </LoadingRegion>
-}
-
-export function GalleryLoading() {
-  return <div className="gallery">
-    <PageHeader title="Gallery" actions={<span className="gallery-search" />} />
-    <div className="gallery-workspace">
-      <aside className="gallery-albums"><AlbumLoading count={3} /></aside>
-      <div className="gallery-content">
-        <LoadingRegion label="Loading gallery tools…" className="gallery-tools">
-          <div className="gallery-tabs">{GALLERY_TAB_BONE_WIDTHS.map(width => <span className="flex h-[42px] items-center max-[760px]:h-[38px]" key={width}><Bone w={width} h={13} /></span>)}</div>
-          <div className="gallery-options"><Bone w={48} h={12} /><Bone w={96} h={12} /><Bone w={74} h={34} /></div>
-        </LoadingRegion>
-        <GalleryGridLoading compact={false} count={8} firstDay={8} />
-      </div>
-    </div>
-  </div>
 }

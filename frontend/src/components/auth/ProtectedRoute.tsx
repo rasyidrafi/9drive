@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Navigate, Outlet } from 'react-router'
+import { PageLoading } from '@/components/ui/page-loading'
 import { Button } from '@/components/ui/button'
 import { restoreBrowserSession } from '@/lib/api'
 import { getAccessToken, getSessionId, onSessionChange } from '@/lib/auth'
@@ -16,9 +17,9 @@ function RestoreSession({ sessionId }: { sessionId: string }) {
     return () => { active = false }
   }, [sessionId])
 
-  if (!failed) return <p role="status">Restoring session…</p>
+  if (!failed) return <PageLoading label="Restoring session" />
   return (
-    <div role="alert">
+    <div role="alert" className="grid min-h-dvh place-content-center justify-items-center gap-4 text-center">
       Could not restore your session.{' '}
       <Button onClick={() => window.location.reload()}>Retry</Button>
     </div>

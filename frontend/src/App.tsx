@@ -2,7 +2,7 @@ import { peopleRoute } from '@people-extension'
 import { type ComponentType, lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
-import { GalleryLoading } from '@/components/gallery/GalleryLoading'
+import { PageLoading } from '@/components/ui/page-loading'
 import { UploadProvider } from '@/context/UploadContext'
 import { DriveLayout } from '@/layouts/DriveLayout'
 import { ActivityLogPage } from '@/pages/ActivityLogPage'
@@ -41,32 +41,18 @@ function App() {
         <Route path="public/files/:token" element={<PublicFilePage />} />
         <Route path="public/files/:token/embed" element={<PublicFilePage embed />} />
         <Route element={<ProtectedRoute />}>
-          <Route element={<DriveLayout />}>
+          <Route element={<Suspense fallback={<PageLoading />}><DriveLayout /></Suspense>}>
             <Route index element={<Navigate to="/all-files" replace />} />
             <Route path="search" element={<SearchResultsPage />} />
             <Route path="all-files" element={<AllFilesPage />} />
-            <Route
-              path="gallery"
-              element={
-                <Suspense fallback={<GalleryLoading />}>
-                  <GalleryPage />
-                </Suspense>
-              }
-            />
+            <Route path="gallery" element={<GalleryPage />} />
             {renderOptionalRoute(peopleRoute)}
             <Route path="quota" element={<QuotaTrackerPage />} />
             <Route path="shared" element={<SharedPage />} />
             <Route path="starred" element={<StarredPage />} />
             <Route path="trash" element={<TrashPage />} />
             <Route path="activity" element={<ActivityLogPage />} />
-            <Route
-              path="settings"
-              element={
-                <Suspense fallback={<p role="status">Loading settings…</p>}>
-                  <SettingsPage />
-                </Suspense>
-              }
-            />
+            <Route path="settings" element={<SettingsPage />} />
             <Route path="api" element={<ApiManagementPage />} />
           </Route>
         </Route>
