@@ -694,7 +694,10 @@ test('file results are private read-only summaries without biometric or embeddin
   for (const row of response.body.tasks) {
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
     const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 },
-      'face.analysis': { faceCount: 2, faces: [{ ...tracked, displayTrack: 0 }, { ...later, displayTrack: 0 }] },
+      'face.analysis': { detections: [{ isFace: true, box: { label: 'Face', box: later.box, score: later.score },
+        frames: [{ frameIndex: 0, score: 0.7 }, { frameIndex: 1, score: 0.4 }, { frameIndex: 2, score: 0.9 }] }] },
+      'image.object_detection': { detections: [{ isFace: false, box: { label: 'cat', box: spatial.box, score: spatial.score },
+        frames: [{ frameIndex: 0, score: 0.7 }, { frameIndex: 1, score: 0.4 }] }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
     assert.deepEqual(output, expected[row.task])
   }

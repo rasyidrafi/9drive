@@ -141,7 +141,7 @@ Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB
 
 Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
 
-Face and object entries may also carry `observations`: 2–4 `{frameIndex,box,score}` records from distinct delivered frames, including the exact representative, which must have the highest score (ties allowed). Without this field the entry describes only its own frame. Do not repeat embeddings or labels here. Upgrade strict result validators before workers start sending this field. Older results remain valid.
+Face and object entries may also carry `observations`: 2–4 `{frameIndex,box,score}` records from distinct delivered frames, including the exact representative, which must have the highest score (ties allowed). Without this field the entry describes only its own frame. Do not repeat embeddings or labels here.
 
 | `task` | Inner `result` | Limits |
 |---|---|---|

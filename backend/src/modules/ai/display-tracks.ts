@@ -1,6 +1,6 @@
 import { cosine } from './people/match-evidence.js'
 
-type Observation = { frameIndex: number; box: [number, number, number, number] }
+type Observation = { score: number; frameIndex: number; box: [number, number, number, number] }
 type Region = Observation & { observations?: Observation[]; vector?: number[]; label?: string }
 type Sample = { region: Region; observation: Observation }
 
@@ -67,11 +67,19 @@ export function displayTracks(regions: Region[]) {
       joinTracks(tracks, [sample.region, next.region])
     }
   }
-  const ids = new Map<Region, number>()
-  for (const group of new Set(tracks.values())) {
-    if (group.size < 2) continue
-    const id = ids.size
-    for (const region of group) ids.set(region, id)
+  return [...new Set(tracks.values())].map(summarizeTrack)
+}
+
+function summarizeTrack(track: Set<Region>) {
+  const regions = [...track]
+  const best = regions.reduce((peak, row) => row.score > peak.score ? row : peak)
+  const frames = regions
+    .flatMap((region) => region.observations ?? [region])
+    .map(({ frameIndex, score }) => ({ frameIndex, score }))
+    .sort((left, right) => left.frameIndex - right.frameIndex)
+  return {
+    box: { label: best.label ?? 'Face', box: best.box, score: best.score },
+    isFace: best.vector !== undefined,
+    frames,
   }
-  return ids
 }

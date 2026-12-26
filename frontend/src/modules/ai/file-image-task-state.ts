@@ -21,18 +21,16 @@ export function isImageFile(
   return file?.kind === 'image'
 }
 
-type Observation = Pick<DetailBox, 'box' | 'score'> & { frameIndex: number }
-type Detection = Pick<DetailBox, 'box' | 'score'> & {
-  frameIndex?: number
-  displayTrack?: number
-  observations?: Observation[]
+export type DetectionGroup = {
+  box: DetailBox
+  frames: { frameIndex: number; score: number }[]
+  isFace: boolean
 }
 export type Output =
   | { labels: ClassificationLabel[] }
   | { caption: string }
-  | { text: string; lines?: (Detection & { text: string })[] }
-  | { objects: (Detection & Pick<DetailBox, 'label'>)[] }
-  | { faceCount: number; faces?: Detection[] }
+  | { text: string; lines?: (Pick<DetailBox, 'box' | 'score'> & { text: string })[] }
+  | { detections: DetectionGroup[] }
   | { dimensions: number }
 export type DisplayJob = Omit<ImageJob, 'result'> & { output: Output | null }
 type Row = { task: Task; status: FileTaskStatus; jobs: DisplayJob[] }
@@ -48,81 +46,21 @@ const order: readonly Task[] = [...sectionOrder, 'face.analysis']
 const delayClockIntervalMs = 30_000
 
 export function displayBoxes(output: Output): DetailBox[] {
-  if ('objects' in output) return output.objects
-  if ('faceCount' in output)
-    return output.faces?.map(({ box, score }) => ({ box, score, label: 'Face' })) ?? []
   if ('text' in output)
     return output.lines?.map(({ box, score, text }) => ({ box, score, label: text })) ?? []
   return []
-}
-
-export type DetectionGroup = {
-  box: DetailBox
-  frames: Map<number, Observation>
-  isFace: boolean
-}
-
-function detectionFrames(detection: Detection) {
-  const frames = new Map(detection.observations?.map((item) => [item.frameIndex, item]))
-  const { frameIndex, box, score } = detection
-  if (frameIndex !== undefined) frames.set(frameIndex, { frameIndex, box, score })
-  return frames
-}
-
-function addObservations(group: DetectionGroup, frames: Map<number, Observation>) {
-  for (const [frame, observation] of frames) {
-    group.frames.set(frame, observation)
-    if (observation.score > group.box.score) {
-      group.box = { label: group.box.label, box: observation.box, score: observation.score }
-    }
-  }
-}
-
-function labeledDetections(output: Output | null) {
-  if (!output) return []
-  if ('objects' in output) return output.objects
-  if ('faceCount' in output) return output.faces?.map((face) => ({ ...face, label: 'Face' })) ?? []
-  return []
-}
-
-function appendDetectionJob(groups: DetectionGroup[], job: DisplayJob) {
-  const isFace = job.task === 'face.analysis'
-  const tracks = new Map<number, DetectionGroup[]>()
-  for (const detection of labeledDetections(job.output)) {
-    const { displayTrack, box, score, label } = detection
-    const frames = detectionFrames(detection)
-    const matches = displayTrack === undefined || !frames.size ? undefined : tracks.get(displayTrack)
-    const match = matches?.find((group) => [...frames.keys()].every((frame) => !group.frames.has(frame)))
-    if (match) {
-      addObservations(match, frames)
-      continue
-    }
-    const group: DetectionGroup = {
-      box: { label, box, score }, frames: new Map(), isFace,
-    }
-    addObservations(group, frames)
-    groups.push(group)
-    if (displayTrack !== undefined && frames.size) tracks.set(displayTrack, [...(matches ?? []), group])
-  }
 }
 
 function groupDetections(rows: Row[]) {
   const jobs = rows
     .filter((row) => row.task === detectionTask || row.task === 'face.analysis')
     .flatMap((row) => row.jobs)
-  const groups: DetectionGroup[] = []
-  for (const job of jobs) appendDetectionJob(groups, job)
-  const objects = groups.map((group) => group.box)
-  const missingBoxes = jobs.reduce(
-    (sum, { output }) =>
-      output && 'faceCount' in output
-        ? sum + Math.max(0, output.faceCount - (output.faces?.length ?? 0))
-        : sum,
-    0,
+  const detections = jobs.flatMap(({ output }) =>
+    output && 'detections' in output ? output.detections : [],
   )
   const pending =
     jobs.find((job) => job.status === 'failed') ?? jobs.find((job) => job.status !== 'completed')
-  return { jobs, groups, output: { objects }, missingBoxes, pending }
+  return { jobs, output: { detections }, pending }
 }
 
 export type TaskSection = NonNullable<ReturnType<typeof taskSection>>

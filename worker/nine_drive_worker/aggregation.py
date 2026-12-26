@@ -99,14 +99,7 @@ def _regions(results, field):
         for other, used in zip(kept, hits):
             if index in used:
                 continue
-            try:
-                matches = _same(item, other)
-            except PluginError:
-                # The old selection stopped at the cap; these comparisons are optional.
-                if len(kept) < cap:
-                    raise
-                continue
-            if matches:
+            if _same(item, other):
                 used[index] = item
                 break
         else:

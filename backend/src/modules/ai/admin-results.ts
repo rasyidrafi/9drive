@@ -25,26 +25,17 @@ function displayResult(task: string, value: unknown) {
     case 'image.ocr':
       return project(resultPayloads['image.ocr'], ({ text, lines }) => ({ text, lines }))
     case 'image.object_detection':
-      return project(resultPayloads['image.object_detection'], ({ objects }) => {
-        const tracks = displayTracks(objects)
-        return { objects: objects.map(row => tracks.has(row) ? { ...row, displayTrack: tracks.get(row) } : row) }
-      })
+      return project(resultPayloads['image.object_detection'], ({ objects }) => ({
+        detections: displayTracks(objects),
+      }))
     case 'image.embedding':
       return project(resultPayloads['image.embedding'], ({ vector }) => ({
         dimensions: vector.length,
       }))
     case 'face.analysis':
-      return project(resultPayloads['face.analysis'], ({ faces }) => {
-        const tracks = displayTracks(faces)
-        return {
-          faceCount: faces.length,
-          faces: faces.map(face => ({
-            box: face.box, score: face.score, frameIndex: face.frameIndex,
-            ...(face.observations && { observations: face.observations }),
-            ...(tracks.has(face) && { displayTrack: tracks.get(face) }),
-          })),
-        }
-      })
+      return project(resultPayloads['face.analysis'], ({ faces }) => ({
+        detections: displayTracks(faces),
+      }))
     default:
       return null
   }

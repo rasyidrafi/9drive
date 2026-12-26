@@ -476,13 +476,17 @@ test('Index & people displays its unavailable state when both services are disab
   assert.equal(index.children.length, 1)
 })
 
+function detection(box, frames = [{ frameIndex: 0, score: box.score }]) {
+  return { box: { label: 'Face', ...box }, isFace: !box.label, frames }
+}
+
 test('OCR and faces share one overlay and classification displays raw match scores', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const box = [0, 0, 1, 1]
   const outputs = {
     'image.classification': { labels: [{ label: 'Cat', score: 0.43 }] },
     'image.ocr': { text: 'Hello', lines: [{ text: 'Hello', box, score: 0.9 }] },
-    'face.analysis': { faceCount: 1, faces: [{ box, score: 0.8 }] },
+    'face.analysis': { detections: [detection({ box, score: 0.8 })] },
   }
   let multiFrame = false
   globalThis.fetch = async () => Response.json({ multiFrame, tasks: Object.entries(outputs).map(([task, output]) => ({
@@ -520,8 +524,8 @@ for (const [scenario, objects, faces] of [
       updatedAt: new Date().toISOString() }] }
   }
   globalThis.fetch = async () => Response.json({ tasks: [
-    row('face.analysis', faces && { faceCount: faces.length, faces }, 'face-model'),
-    row('image.object_detection', { objects }, 'object-model'),
+    row('face.analysis', faces && { detections: faces.map(face => detection(face)) }, 'face-model'),
+    row('image.object_detection', { detections: objects.map(object => detection(object)) }, 'object-model'),
   ] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
@@ -543,22 +547,18 @@ for (const [scenario, objects, faces] of [
   assert.deepEqual(boxes, [])
 })
 
-test('detection summaries group tracked frames without merging faces, untracked rows, or same-frame objects', async () => {
+test('detection summaries show separate tracks, ordered frame details and low-confidence objects', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
-  const frame = (frameIndex, score) => ({ frameIndex, box: person.box, score })
-  const first = frame(0, 0.43)
-  const later = frame(2, 0.94)
-  const objects = [
-    { label: 'Dog', displayTrack: 0, ...first, observations: [frame(1, 0.96), first] },
-    { label: 'Dog', displayTrack: 0, ...later },
-    { label: 'Dog', displayTrack: 0, ...frame(2, 0.63) },
-    person, person,
-    { label: 'Bike', displayTrack: 1, ...frame(0, 0.49) },
-    { label: 'Bike', displayTrack: 1, ...frame(1, 0.38) },
+  const frame = (frameIndex, score) => ({ frameIndex, score })
+  const detections = [
+    detection({ ...person, label: 'Dog', score: 0.96 }, [frame(0, 0.43), frame(1, 0.96), frame(2, 0.94)]),
+    detection({ ...person, label: 'Dog', score: 0.63 }, [frame(2, 0.63)]),
+    detection(person), detection(person),
+    detection({ ...person, label: 'Bike', score: 0.49 }, [frame(0, 0.49), frame(1, 0.38)]),
   ]
-  const faces = [{ ...frame(3, 0.4), displayTrack: 0 }]
   globalThis.fetch = async () => Response.json({ multiFrame: true, tasks: [
-    ['image.object_detection', { objects }], ['face.analysis', { faceCount: 1, faces }],
+    ['image.object_detection', { detections }],
+    ['face.analysis', { detections: [detection({ box: person.box, score: 0.4 }, [frame(3, 0.4)])] }],
   ].map(([task, output]) => ({ task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }] })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
@@ -566,7 +566,7 @@ test('detection summaries group tracked frames without merging faces, untracked 
   assert.match(container.textContent, /Dog96%Detected in 3 frames/)
   assert.match(container.textContent, /Dog63%Detected in 1 frame/)
   assert.match(container.textContent, /Face40%Detected in 1 frame/)
-  assert.equal([...container.querySelectorAll('li')].filter(row => row.textContent === 'Person78%').length, 2)
+  assert.equal([...container.querySelectorAll('li')].filter(row => row.textContent.startsWith('Person78%')).length, 2)
   const details = [...container.querySelectorAll('details')].find(el => el.querySelector('summary').textContent === 'View frame details')
   assert.equal(details.open, false)
   assert.deepEqual([...details.querySelectorAll('p')].map(el => el.textContent), ['Frame 1 · 43%', 'Frame 2 · 96%', 'Frame 3 · 94%'])
@@ -581,7 +581,7 @@ test('detection overlay numbers follow visible groups when low-confidence object
   const threshold = { ...person, score: 0.5 }
   const task = 'image.object_detection'
   globalThis.fetch = async () => Response.json({ tasks: [{ task, status: 'completed', jobs: [
-    { id: task, task, status: 'completed', output: { objects: [low, threshold] }, updatedAt: new Date().toISOString() },
+    { id: task, task, status: 'completed', output: { detections: [detection(low), detection(threshold)] }, updatedAt: new Date().toISOString() },
   ] }] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes

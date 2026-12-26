@@ -94,10 +94,10 @@ function DetectionRows({ groups, showing, offset, multiFrame }: { groups: Detect
           {showing && <BoxNumber index={offset + index} />}
           <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
         </div>
-        {multiFrame && frames.size > 0 && <div className="text-xs text-dim">
-          <p>Detected in {frames.size} {frames.size === 1 ? 'frame' : 'frames'}</p>
+        {multiFrame && frames.length > 0 && <div className="text-xs text-dim">
+          <p>Detected in {frames.length} {frames.length === 1 ? 'frame' : 'frames'}</p>
           <details><summary className="cursor-pointer">View frame details</summary>
-            {[...frames.values()].sort((left, right) => left.frameIndex - right.frameIndex).map(frame =>
+            {frames.map(frame =>
               <p key={frame.frameIndex}>Frame {frame.frameIndex + 1} · {percent(frame.score)}</p>)}
           </details>
         </div>}
@@ -152,11 +152,10 @@ function JobResult({ job, task, now, overlay }: { job: DisplayJob; task: Task; n
 }
 
 function MergedResult({ merged, now, overlay }: { merged: NonNullable<TaskSection['merged']>; now: number; overlay: Overlay }) {
-  const { jobs, groups, output, missingBoxes } = merged
+  const { jobs, output } = merged
   return <div className="space-y-2 pb-3 pl-6">
-    <DetectionResult groups={groups} multiFrame={overlay.multiFrame} onBoxes={overlay.onBoxes} showing={overlay.active === output} toggle={() => overlay.toggle(output)}/>
-    {missingBoxes > 0 && <p>Faces without boxes: {missingBoxes}</p>}
-    {output.objects.length === 0 && missingBoxes === 0 && jobs.every(job => job.output) && <p>No faces or objects detected.</p>}
+    <DetectionResult groups={output.detections} multiFrame={overlay.multiFrame} onBoxes={overlay.onBoxes} showing={overlay.active === output} toggle={() => overlay.toggle(output)}/>
+    {output.detections.length === 0 && jobs.every(job => job.output) && <p>No faces or objects detected.</p>}
     {jobs.filter(job => !job.output).map(job => <p key={job.id}>{taskName(job.task)}: {jobMessage(job, now)}</p>)}
     <details className="text-xs text-dim"><summary className="cursor-pointer">Model details</summary>
       {jobs.map(job => <div key={job.id} className="mt-2">
