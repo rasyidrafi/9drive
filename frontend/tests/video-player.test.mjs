@@ -159,7 +159,16 @@ test('face markers pause and seek, and only the presented frame gets an overlay 
     const timeline = container.querySelector('.media-time-slider [data-testid="detection-markers"]')
     assert.equal(timeline.children.length, 1)
     assert.match(timeline.firstChild.getAttribute('aria-label'), /face.*1500/)
+    // A stream can ignore a seek until the first playable range arrives.
+    let seekable = false
+    let playhead = 0
+    Object.defineProperty(element, 'currentTime', {
+      configurable: true, get: () => playhead, set: value => { if (seekable) playhead = value },
+    })
     await act(async () => timeline.firstChild.click())
+    assert.equal(element.currentTime, 0)
+    seekable = true
+    await act(async () => element.dispatchEvent(new window.Event('canplay')))
     assert.equal(element.currentTime, 1.5)
     assert.equal(element.paused, true)
     assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
@@ -178,7 +187,45 @@ test('face markers pause and seek, and only the presented frame gets an overlay 
     Object.defineProperty(element, 'seeking', { configurable: true, value: false })
     await act(async () => element.dispatchEvent(new window.Event('seeked')))
     assert.ok(container.querySelector('[data-testid="timed-overlay"]'))
+    await act(async () => frames.present(element, 1.499))
+    assert.ok(container.querySelector('[data-testid="timed-overlay"]'))
+    assert.equal(timeline.firstChild.getAttribute('aria-current'), 'true')
   } finally { frames.restore() }
+})
+
+test('Show at zero and repeated marker clicks reveal the first frame after a browser resize', async () => {
+  const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  const face = { label: 'Face', score: 1, box: [0.1, 0.2, 0.3, 0.4], timestampMs: 0, isFace: true }
+  function Actions() {
+    const { setMarkers, show } = useTimedDetections()
+    return createElement('button', { onClick: () => { setMarkers([face]); show(face) } }, 'Show')
+  }
+  const original = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(target) {
+      if (target.tagName === 'VIDEO') this.callback([{ contentRect: Object.create({ width: 500, height: 400 }) }])
+    }
+    disconnect() {}
+    unobserve() {}
+  }
+  try {
+    await render({ src: '/preview/movie', title: 'Movie.mp4' }, child => createElement(TimedDetectionsProvider,
+      { playable: true, video: true }, createElement(Actions), child))
+    const element = video()
+    mockPause(element)
+    position(0)
+    for (const [key, value] of Object.entries({ readyState: 2, videoWidth: 400, videoHeight: 200 })) {
+      Object.defineProperty(element, key, { configurable: true, value })
+    }
+    await act(async () => container.querySelector('button').click())
+    const overlay = () => container.querySelector('[data-testid="timed-overlay"]')
+    assert.equal(overlay().parentElement.style.height, '250px')
+    await act(async () => element.dispatchEvent(new window.Event('seeking')))
+    assert.equal(overlay(), null)
+    await act(async () => container.querySelector('.folio-detection-marker').click())
+    assert.ok(overlay())
+  } finally { globalThis.ResizeObserver = original }
 })
 
 test('frame step buttons pause and seek in both directions', async () => {

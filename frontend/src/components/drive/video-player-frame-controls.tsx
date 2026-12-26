@@ -41,7 +41,8 @@ function observeVideo(video: HTMLVideoElement, update: (size: { width: number; h
   let size: { width: number; height: number } | undefined
   const measure = () => update(size ?? { width: video.clientWidth, height: video.clientHeight })
   const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(([entry]) => {
-    size = entry.contentRect
+    const { width, height } = entry.contentRect
+    size = { width, height }
     measure()
   })
   observer?.observe(video)
@@ -63,11 +64,12 @@ function startFrameTracking({ video, immediate, track }: {
   return () => { video.removeEventListener('playing', start); stop?.() }
 }
 
-function useDetectionSeek({ nativeRef, source, seek, handled, clear }: {
+function useDetectionSeek({ nativeRef, source, seek, handled, clear, presentPaused }: {
   nativeRef: RefObject<HTMLVideoElement | null>
   source: string
   seek: ReturnType<typeof useTimedDetections>['seek']
   handled: RefObject<number | null>
+  presentPaused: RefObject<(() => void) | null>
   clear: () => void
 }) {
   useEffect(() => {
@@ -79,11 +81,13 @@ function useDetectionSeek({ nativeRef, source, seek, handled, clear }: {
       if (element.readyState === 0 || handled.current === request.id) return
       element.pause()
       const time = Math.max(0, Math.min(request.timestampMs / msPerSecond, element.duration || Infinity))
-      if (time !== element.currentTime) {
-        try { element.currentTime = time } catch { return }
-        clear()
-      }
+      const alreadyThere = time === element.currentTime
+      // WHY: Seeking even at zero dismisses the poster and requests the first decoded frame.
+      try { element.currentTime = time } catch { return }
+      if (!element.seeking && element.currentTime !== time) return
       handled.current = request.id
+      if (alreadyThere && !element.seeking) presentPaused.current?.()
+      else clear()
     }
     apply()
     element.addEventListener('loadedmetadata', apply)
@@ -92,7 +96,7 @@ function useDetectionSeek({ nativeRef, source, seek, handled, clear }: {
       element.removeEventListener('loadedmetadata', apply)
       element.removeEventListener('canplay', apply)
     }
-  }, [nativeRef, source, seek, handled, clear])
+  }, [nativeRef, source, seek, handled, clear, presentPaused])
 }
 
 function usePresentedVideo({ nativeRef, source, timestamps }: {
@@ -101,6 +105,7 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
   timestamps: Set<number>
 }) {
   const [frame, setFrame] = useState<Frame>()
+  const presentPaused = useRef<(() => void) | null>(null)
   const clearFrame = useCallback(() => setFrame(undefined), [])
   const [surface, setSurface] = useState<{ rect?: Rect; duration: number; source: string }>()
   const interval = useRef(defaultFrameSeconds)
@@ -115,9 +120,11 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
       const rect = containedVideoRect({ ...size, videoWidth: video.videoWidth, videoHeight: video.videoHeight })
       setSurface({ source, rect, duration: video.duration })
     })
+    let pausedSeek = false
     let hasOverlay = true
     const clear = () => {
       mediaTime.current = undefined
+      pausedSeek = false
       if (hasOverlay) setFrame(undefined)
       hasOverlay = false
     }
@@ -132,18 +139,22 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
     // WHY: A paused seek may complete without another video frame callback.
     const onSeeked = () => {
       if (video.paused && !video.seeking && video.readyState >= video.HAVE_CURRENT_DATA) {
+        pausedSeek = true
         present(video.currentTime)
       }
     }
     const track = () => watchFrames({ video, clear, present: (metadata, seconds) => {
       if (seconds !== undefined) interval.current = seconds
-      present(metadata.mediaTime)
+      // WHY: A decoded frame can start just before the requested millisecond. Keep the paused playhead authoritative.
+      present(pausedSeek && video.paused ? video.currentTime : metadata.mediaTime)
     } })
+    presentPaused.current = onSeeked
     video.addEventListener('seeked', onSeeked)
     video.addEventListener('seeking', clear)
     video.addEventListener('playing', clear)
     const unwatch = startFrameTracking({ video, immediate: timestamps.size > 0, track })
     return () => {
+      presentPaused.current = null
       unobserve()
       unwatch()
       video.removeEventListener('seeked', onSeeked)
@@ -164,7 +175,7 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
   return {
     frame: frame?.source === source ? frame : undefined,
     surface: surface?.source === source ? surface : undefined,
-    step, clearFrame,
+    step, clearFrame, presentPaused,
   }
 }
 
@@ -175,8 +186,8 @@ export function useVideoFrameControls({ nativeRef, source, handled }: {
 }) {
   const { markers, seek } = useTimedDetections()
   const timestamps = useMemo(() => new Set(markers.filter(box => box.isFace).map(box => box.timestampMs)), [markers])
-  const { frame, surface, step, clearFrame } = usePresentedVideo({ nativeRef, source, timestamps })
-  useDetectionSeek({ nativeRef, source, seek, handled, clear: clearFrame })
+  const { frame, surface, step, clearFrame, presentPaused } = usePresentedVideo({ nativeRef, source, timestamps })
+  useDetectionSeek({ nativeRef, source, seek, handled, clear: clearFrame, presentPaused })
   const duration = surface?.duration ?? 0
   const durationMs = Number.isFinite(duration) && duration > 0 ? duration * msPerSecond : 0
   const overlay = surface?.rect && frame && <VideoFrameOverlay frame={frame} rect={surface.rect} />
