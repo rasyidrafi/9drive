@@ -2,7 +2,9 @@
 
 Both services use the same policy in `biome.jsonc`, `scripts/eslint.mjs` and
 `scripts/architecture.mjs`. The frontend adds the framework-independent React
-Doctor recommended preset. No global install or deployment change is required.
+Doctor [recommended ESLint preset](https://www.react.doctor/docs/configuration/eslint-and-oxlint-plugins).
+The [local agent skill](../.agents/skills/react-doctor/SKILL.md) uses the locked CLI;
+no global install or deployment change is required.
 Use Node 24. From the application checkout (`9drive/`):
 
 ```sh
@@ -10,7 +12,7 @@ npm --prefix backend ci --include=dev
 npm --prefix backend/src/modules/ai ci
 npm --prefix backend run prisma:generate
 npm --prefix frontend ci --include=dev
-node --test scripts/architecture.test.mjs
+node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs
 ```
 
 Generation needs a valid `DATABASE_URL` (a disposable fixture URL works); do not
@@ -49,17 +51,22 @@ Run in `backend/` or `frontend/`:
 
 ## Enforcement
 
-`guardrails.yml` runs both Biome lint passes, backend fixture type checking and rule tests. On pull requests,
-`node scripts/lint-changes.mjs --base <full-base-SHA>` checks ESLint diagnostics
-starting on added or edited lines in the checked-out PR merge. This is a line gate,
-not a full clean bill of health: moving existing code can surface old findings,
-and a function-level finding may start on an unchanged line. Manual workflow
-dispatch runs the full ESLint audit. The separate React Doctor PR report is advisory.
+`guardrails.yml` runs both Biome lint passes, backend fixture type checking,
+rule tests and full typed ESLint for both services on PRs and manual runs.
+This covers unchanged callers affected by a type or configuration change.
+The rule tests verify the effective configs for core and optional AI files,
+including every installed React Doctor recommended rule on TS and TSX.
+The separate [React Doctor PR report](https://www.react.doctor/docs/overview/quickstart)
+is advisory and runs without hosted scoring or dependency checks.
 
 To opt into the repository pre-commit hook, check `git config --get core.hooksPath`
-first. If you have no existing hook manager, run `git config --local core.hooksPath .githooks` from `9drive/`. To remove this setting, run `git config --local --unset core.hooksPath`. The hook checks Biome for affected services and ESLint for staged
-lines without rewriting the index. Partially staged source must be staged or
-stashed before this check. No hook is installed globally.
+first. If you have no existing hook manager or pre-commit hook, run
+`git config --local core.hooksPath .githooks` from `9drive/`. To remove this
+setting, run `git config --local --unset core.hooksPath`. The hook checks Biome
+for affected services and ESLint for staged lines without rewriting the index.
+Staged frontend source also gets an advisory [React Doctor scan](https://www.react.doctor/docs/getting-started/install-for-coding-agents).
+Partially staged source must be staged or stashed before this check. No hook is
+installed globally.
 
 Claude Code launched at the application root can use `.claude/settings.json`:
 Edit/Write/MultiEdit requests targeting lint policy are blocked; after source edits,
@@ -85,7 +92,8 @@ real variadic list is not expanded. Update all internal callers in the same chan
 
 ## Reading changed-line results
 
-Use the staged or PR command for the authoritative result. The gate calculates
+For focused feedback use the staged hook or `node scripts/lint-changes.mjs --base <full-base-SHA>`.
+The local gate calculates
 zero-context ranges one file at a time, so a moved module can count as a new
 file even when a repository-wide diff recognizes the rename. Full ESLint,
 React Doctor, Biome lint and formatting are separate checks; their counts

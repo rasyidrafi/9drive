@@ -29,15 +29,11 @@ jobs:
           DATABASE_URL: mysql://fixture:fixture@127.0.0.1:1/unused
       - run: npm ci --include=dev --no-audit --no-fund
         working-directory: frontend
-      - run: node --test scripts/architecture.test.mjs
+      - run: node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs
       - run: npm --prefix backend run typecheck:tests
       - run: npm --prefix backend run lint:biome
       - run: npm --prefix frontend run lint:biome
-      - name: Check ESLint errors on added and edited lines
-        if: github.event_name == 'pull_request'
-        run: node scripts/lint-changes.mjs --base "${{ github.event.pull_request.base.sha }}"
-      - name: Full ESLint audit
-        if: github.event_name == 'workflow_dispatch'
+      - name: Check both services, including unchanged callers affected by a type or rule change
         run: |
           status=0
           npm --prefix backend run lint:eslint || status=1

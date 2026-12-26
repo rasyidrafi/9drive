@@ -11,6 +11,7 @@ if (!target) process.exit(0)
 const path = relative(root, resolve(event.cwd ?? root, target)).replaceAll('\\', '/')
 const protectedFiles = new Set([
   '.claude/settings.json', '.githooks/pre-commit', '.github/workflows/guardrails.yml',
+  '.github/workflows/react-doctor.yml', 'scripts/guardrails.test.mjs', 'scripts/architecture.test.mjs',
   'backend/eslint.config.mjs', 'frontend/eslint.config.js', 'biome.jsonc',
   'scripts/eslint.mjs', 'scripts/architecture.mjs', 'scripts/agent-lint.mjs',
   'scripts/lint-changes.mjs', 'scripts/lint-fix.mjs',
