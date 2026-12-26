@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
@@ -154,7 +155,7 @@ function webpDimensions(bytes) {
 }
 
 async function uploadFixture(fileName, bytes, mimeType = 'image/png') {
-  const { sessionId } = await call('/uploads/resumable/init', admin, { fileName, mimeType, sizeBytes: String(bytes.length) }, 201)
+  const { sessionId } = await call('/uploads/resumable/init', admin, { fileName, mimeType, sizeBytes: String(bytes.length), sha256: createHash('sha256').update(bytes).digest('hex'), allowDuplicate: true }, 201)
   const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
     method: 'PUT', headers: {
       Authorization: `Bearer ${admin}`, 'Content-Type': 'application/octet-stream',

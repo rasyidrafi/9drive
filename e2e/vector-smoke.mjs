@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import { faceGrant, faceResult } from './face-fixture.mjs'
@@ -136,7 +136,7 @@ function fixturePng(seed) {
 async function upload(token, fileName, seed = 0) {
   const bytes = fixturePng(seed)
   const { sessionId } = await call('/uploads/resumable/init', token,
-    { fileName, mimeType: 'image/png', sizeBytes: String(bytes.length) }, 201)
+    { fileName, mimeType: 'image/png', sizeBytes: String(bytes.length), sha256: createHash('sha256').update(bytes).digest('hex'), allowDuplicate: true }, 201)
   const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
     method: 'PUT',
     headers: {

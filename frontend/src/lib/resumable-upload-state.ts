@@ -1,22 +1,19 @@
 import { onSessionChange } from '@/lib/auth'
-import type { ResumableSession } from '@/lib/resumable-upload-transport'
-import { getUploadOwner, MILLISECONDS_PER_SECOND } from '@/lib/upload-checkpoints'
+import type { ResumableSession, UploadIdentityConflict } from '@/lib/resumable-upload-transport'
+import { getUploadOwner, MILLISECONDS_PER_SECOND, type UploadIdentity } from '@/lib/upload-checkpoints'
 
 const COMPLETE_PERCENT = 100
 const MAX_INCOMPLETE_PERCENT = COMPLETE_PERCENT - 1
 
 export type UploadAttempt = {
   file?: File
+  identity: UploadIdentity
   folderId: string | null
   targetAccountId: string | null
   owner: string | null
   session?: ResumableSession
-  fingerprint?: string
-  hashTask?: Promise<void>
-  hashController?: AbortController
   controller?: AbortController
   cancelRequested: boolean
-  finished: boolean
   committed: boolean
   bytes: number
   sampleBytes: number
@@ -35,6 +32,8 @@ export type UploadProgressFile = {
   percent: number
   status: Exclude<UploadProgressStatus, 'partial'> | 'preparing' | 'retrying' | 'finalizing' | 'canceling' | 'cancel_failed'
   canCancel?: boolean
+  canRetry?: boolean
+  errorCode?: UploadIdentityConflict
   bytesPerSecond?: number
 }
 export type UploadProgressState = { open: boolean; fileName: string; percent: number; status: UploadProgressStatus; files: UploadProgressFile[] }
@@ -158,7 +157,6 @@ export class UploadState {
     batch.unwatch = undefined
     for (const item of batch.items) {
       item.controller?.abort()
-      item.hashController?.abort()
       resolveUploadWork(item)
       item.file = undefined
     }
@@ -179,8 +177,6 @@ export class UploadState {
   finish(job: UploadJob, result: 'completed' | 'canceled') {
     const { item, batch, index } = job
     const file = getUploadEntry(batch.progress.files, index)
-    item.finished = true
-    item.hashController?.abort()
     item.file = undefined
     if (result === 'completed') item.bytes = file.size
     this.updateFile(job, {

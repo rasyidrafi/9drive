@@ -1,4 +1,3 @@
-import type { UploadSession } from '@prisma/client'
 import type { Response } from 'express'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
@@ -13,18 +12,20 @@ import {
   requireGoogleSessionUrl,
 } from './google-session.js'
 import { initS3Multipart, S3_MULTIPART_THRESHOLD } from './s3-multipart.js'
+import {
+  admitUpload,
+  assertNoUploadConflict,
+  GOOGLE_INITIALIZING,
+  type UploadSessionInput,
+} from './upload-admission.js'
 import { nonEmptyOrNull, parseResumableInit, resumableSizeFailure } from './upload-request.js'
 import { selectAccount, type SelectedStorageAccount } from './upload-route-account.js'
 
-type SessionInput = Pick<
-  UploadSession,
-  'userId' | 'folderId' | 'fileName' | 'mimeType' | 'sizeBytes'
->
-type SessionOptions = { data: SessionInput; parent?: string | null }
+type SessionOptions = { data: UploadSessionInput; allowDuplicate: boolean; parent?: string | null }
 const GOOGLE_INIT =
   'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,md5Checksum'
 
-async function startGoogleSession(account: SelectedStorageAccount, options: SessionOptions) {
+async function createGoogleSessionUri(account: SelectedStorageAccount, options: SessionOptions) {
   const { data, parent } = options
   const targetParentId = await ensureGoogleAppFolder(account, parent)
   const authorization = await googleAuthorization(account)
@@ -44,22 +45,46 @@ async function startGoogleSession(account: SelectedStorageAccount, options: Sess
   discardUploadResponse(response)
   if (!response.ok)
     throw new HttpError(HTTP.BAD_GATEWAY, 'UPLOAD_INIT_FAILED', 'Could not start the upload.')
-  const googleSessionUri = requireGoogleSessionUrl(response.headers.get('location'))
-  return await prisma.uploadSession.create({
-    data: { ...data, targetConnectedAccountId: account.id, status: 'uploading', googleSessionUri },
-  })
+  return requireGoogleSessionUrl(response.headers.get('location'))
+}
+
+async function startGoogleSession(account: SelectedStorageAccount, options: SessionOptions) {
+  const { data, allowDuplicate } = options
+  const admission = { ...data, allowDuplicate }
+  const target = { ...data, targetConnectedAccountId: account.id }
+  // DESIGN: Reserve the hash before contacting Drive, without holding the user row lock during I/O.
+  const session = await admitUpload(admission, (tx) =>
+    tx.uploadSession.create({ data: { ...target, status: GOOGLE_INITIALIZING }, select: { id: true } }),
+  )
+  const where = { id: session.id, userId: data.userId, status: GOOGLE_INITIALIZING }
+  try {
+    const googleSessionUri = await createGoogleSessionUri(account, options)
+    const { count } = await prisma.uploadSession.updateMany({
+      where: { ...where, targetConnectedAccountId: account.id },
+      data: { status: 'uploading', googleSessionUri },
+    })
+    if (!count)
+      throw new HttpError(HTTP.CONFLICT, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
+    return session
+  } catch (error) {
+    await prisma.uploadSession.deleteMany({ where }).catch(() => undefined)
+    throw error
+  }
 }
 
 async function startSession(account: SelectedStorageAccount, options: SessionOptions) {
-  const { data } = options
+  const { data, allowDuplicate } = options
+  const admission = { ...data, allowDuplicate }
   if (account.provider === 's3' && data.sizeBytes > S3_MULTIPART_THRESHOLD)
-    return await initS3Multipart(data, account.id)
+    return await initS3Multipart(admission, account.id)
   const session =
     account.provider === 'google_drive'
       ? await startGoogleSession(account, options)
-      : await prisma.uploadSession.create({
-          data: { ...data, targetConnectedAccountId: account.id, status: 's3_ready' },
-        })
+      : await admitUpload(admission, (tx) =>
+          tx.uploadSession.create({
+            data: { ...data, targetConnectedAccountId: account.id, status: 's3_ready' },
+          }),
+        )
   return { sessionId: session.id, provider: account.provider, offset: 0 }
 }
 
@@ -79,12 +104,30 @@ export async function initializeUpload(req: AuthRequest, res: Response) {
         })
   const targetAccountId = nonEmptyOrNull(folder?.connectedAccountId) ?? body.targetAccountId
   const account = await selectAccount({ userId, sizeBytes, targetAccountId })
-  if (!account)
+  if (!account) {
+    // WHY: A matching multipart hold may itself be why no account has space.
+    await assertNoUploadConflict(prisma, {
+      userId,
+      expectedSha256: body.sha256,
+      allowDuplicate: body.allowDuplicate,
+    })
     return res.status(HTTP.BAD_REQUEST).json({
       code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE',
       message: 'No connected storage account has enough space.',
     })
-  const data = { userId, folderId, fileName: body.fileName, mimeType: body.mimeType, sizeBytes }
-  const session = await startSession(account, { data, parent: folder?.providerFolderId })
+  }
+  const data = {
+    userId,
+    folderId,
+    fileName: body.fileName,
+    mimeType: body.mimeType,
+    sizeBytes,
+    expectedSha256: body.sha256,
+  }
+  const session = await startSession(account, {
+    data,
+    allowDuplicate: body.allowDuplicate,
+    parent: folder?.providerFolderId,
+  })
   return res.status(HTTP.CREATED).json(session)
 }

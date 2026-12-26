@@ -242,6 +242,12 @@ model File {
   name               String           @db.VarChar(255)
   mimeType           String           @map("mime_type") @db.VarChar(191)
   sizeBytes          BigInt           @map("size_bytes")
+  originalSha256     String?          @map("original_sha256") @db.Char(64)
+  originalSizeBytes  BigInt?          @map("original_size_bytes")
+  contentSha256      String?          @map("content_sha256") @db.Char(64)
+  pendingSha256      String?          @map("pending_sha256") @db.Char(64)
+  visualHash         String?          @map("visual_hash") @db.Char(16)
+  verifyAfter        DateTime?        @map("verify_after")
   checksum           String?          @db.VarChar(191)
   status             String           @default("active") @db.VarChar(32)
   starred            Boolean          @default(false)
@@ -274,6 +280,11 @@ model File {
   @@index([connectedAccountId])
   @@index([folderId])
   @@index([providerFileId])
+  @@index([userId, originalSha256])
+  @@index([userId, contentSha256])
+  @@index([userId, pendingSha256])
+  @@index([userId, visualHash])
+  @@index([status, contentSha256, verifyAfter])
   @@map("files")
 }
 
@@ -357,6 +368,7 @@ model UploadSession {
   userId                   String            @map("user_id") @db.Char(36)
   targetConnectedAccountId String?           @map("target_connected_account_id") @db.Char(36)
   folderId                 String?           @map("folder_id") @db.Char(36)
+  expectedSha256           String            @map("expected_sha256") @db.Char(64)
   fileName                 String            @map("file_name") @db.VarChar(255)
   mimeType                 String            @map("mime_type") @db.VarChar(191)
   sizeBytes                BigInt            @map("size_bytes")
@@ -380,6 +392,7 @@ model UploadSession {
   @@index([status, s3UpdatedAt])
   @@index([cancelRequestedAt, id])
   @@index([targetConnectedAccountId, status])
+  @@index([userId, expectedSha256])
   @@map("upload_sessions")
 }
 

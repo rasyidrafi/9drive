@@ -2,6 +2,7 @@ import { discardSavedUploads, getSavedUploadCount } from '@/lib/resumable-upload
 import { cancelAllUploads, cancelUpload, queueUploads, retryFailedUpload, retryFailedUploads, type UploadFilesOptions } from '@/lib/resumable-upload-queue'
 import { isPending, type PublishUpload, UploadState } from '@/lib/resumable-upload-state'
 
+export type { UploadFilesOptions } from '@/lib/resumable-upload-queue'
 export { initialUploadProgress, type UploadProgressFile, type UploadProgressState, type UploadProgressStatus } from '@/lib/resumable-upload-state'
 
 export function createUploadActions(publish: PublishUpload, onCommitted: () => void) {

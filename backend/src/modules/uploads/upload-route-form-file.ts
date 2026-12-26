@@ -24,7 +24,7 @@ export type UploadContext = {
   completed: Record<string, unknown>[]
   failed: (UploadRequestFailure & { fileName: string })[]
 }
-type UploadInput = { fileStream: Readable; info: UploadFileInfo; fileDone: Promise<void>; meta: UploadMeta | null | undefined }
+type UploadInput = { fileStream: Readable; info: UploadFileInfo; fileDone: Promise<void>; meta: UploadMeta | undefined }
 type UploadRunState = { fileName: string; cleanup: UploadCleanup; prepared?: FormUploadBody; published: boolean }
 
 async function handleUploadError(options: { context: UploadContext; input: UploadInput; run: UploadRunState; error: unknown }) {
@@ -76,10 +76,12 @@ async function reserveFormUpload(options: {
   }
   const config = account.provider === 's3' ? await getS3ConfigForAccount(account.id, userId) : null
   const capped = config !== null && config.quotaBytes !== null
-  const session = await reserveS3Space({ accountId: account.id, quota: config?.quotaBytes ?? null, size: meta.sizeBytes }, tx => tx.uploadSession.create({
+  const admission = { userId, expectedSha256: meta.sha256, allowDuplicate: meta.allowDuplicate }
+  const session = await reserveS3Space({ accountId: account.id, quota: config?.quotaBytes ?? null, size: meta.sizeBytes, admission }, tx => tx.uploadSession.create({
     data: {
       userId, targetConnectedAccountId: account.id, folderId, fileName, mimeType: meta.mimeType,
-      sizeBytes: meta.sizeBytes, status: capped ? 's3_form' : 'uploading', ...(capped ? { s3UpdatedAt: new Date() } : {}),
+      expectedSha256: admission.expectedSha256, sizeBytes: meta.sizeBytes,
+      status: capped ? 's3_form' : 'uploading', ...(capped ? { s3UpdatedAt: new Date() } : {}),
     },
   }))
   cleanup.sessionId = session.id
@@ -105,7 +107,10 @@ async function prepareUpload(options: {
   }
   const reservation = await reserveFormUpload({ context, cleanup, userId, account, folderId, fileName, meta })
   abort.signal.throwIfAborted()
-  const prepared = await prepareFormUpload({ stream: input.fileStream, expected: meta.sizeBytes, max: context.maxUploadBytes, declaredMimeType: meta.mimeType })
+  const prepared = await prepareFormUpload({
+    stream: input.fileStream, expected: meta.sizeBytes, max: context.maxUploadBytes,
+    declaredMimeType: meta.mimeType, expectedSha256: meta.sha256,
+  })
   run.prepared = prepared
   // WHY: googleapis does not forward media stream errors to its request; abort explicitly.
   prepared.body.once('error', error => abort.abort(error))

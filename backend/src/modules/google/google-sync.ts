@@ -66,7 +66,7 @@ async function importFile(owner: SyncOwner, remote: LocatedFile) {
     const file = await tx.file.create({
       data: {
         userId: owner.userId, connectedAccountId: owner.accountId, provider: 'google_drive',
-        providerFileId: remote.id, ...fileProperties(remote), status: 'active', folderId: remote.folderId,
+        providerFileId: remote.id, ...fileProperties(remote), status: 'active', folderId: remote.folderId, verifyAfter: remote.checksum === null ? null : new Date(),
       },
     })
     await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
@@ -107,7 +107,10 @@ function buildUpdate(existing: File, { remote, moved, replaced, rediscovered }: 
       ...fileProperties(remote),
       ...(rediscovered ? { status: 'active', deletedAt: null, providerMissing: false } : {}),
       ...(moved ? { folderId: remote.folderId } : {}),
-      ...(replaced ? { mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, capturedAt: null, galleryAt: existing.createdAt } : {}),
+      ...(replaced ? {
+        originalSha256: null, originalSizeBytes: null, contentSha256: null, pendingSha256: null,
+        visualHash: null, compressedVersion: null, verifyAfter: remote.checksum === null ? null : new Date(),
+        mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, capturedAt: null, galleryAt: existing.createdAt } : {}),
     },
   }
 }

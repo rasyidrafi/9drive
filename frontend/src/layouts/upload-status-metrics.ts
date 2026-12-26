@@ -15,6 +15,7 @@ export type UploadRowItem = { key: string; position: number; file: UploadProgres
 type UploadCounts = {
   done: number
   errorCount: number
+  conflictCount: number
   cancelFailedCount: number
   cancelPendingCount: number
   canceledCount: number
@@ -84,6 +85,7 @@ function trackFileTransition(state: UploadFileHistory, file: UploadProgressFile)
 function countFile(counts: UploadCounts, file: UploadProgressFile) {
   if (file.status === 'done') counts.done += 1
   if (file.status === 'error') counts.errorCount += 1
+  if (file.canRetry === false) counts.conflictCount += 1
   if (file.status === 'cancel_failed') counts.cancelFailedCount += 1
   if (file.status === 'cancel_pending') counts.cancelPendingCount += 1
   if (file.status === 'canceled') counts.canceledCount += 1
@@ -114,6 +116,7 @@ function collectFileMetrics(files: UploadProgressFile[], previous: UploadProgres
   const counts: UploadCounts = {
     done: 0,
     errorCount: 0,
+    conflictCount: 0,
     cancelFailedCount: 0,
     cancelPendingCount: 0,
     canceledCount: 0,
@@ -163,7 +166,7 @@ export function deriveUploadMetrics(options: {
   const { counts, transitions, traffic, rows } = collectFileMetrics(files, previous)
   const count = files.length
   const active = status === 'uploading'
-  const failedCount = counts.errorCount + counts.cancelFailedCount
+  const failedCount = counts.errorCount + counts.cancelFailedCount - counts.conflictCount
   const speedText = formatSpeed(traffic.totalBytesPerSecond)
   const overallEta =
     active && traffic.totalBytesPerSecond > 0 && traffic.remainingBytes > 0

@@ -21,6 +21,8 @@ function file(id = 'file', fields: Partial<File> = {}): File {
   return {
     id, userId: 'owner', connectedAccountId: 'account', folderId: null, localPlacement: false, providerMissing: false, provider: 'google_drive', providerFileId: `provider-${id}`,
     name: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
+    originalSha256: null, originalSizeBytes: null, contentSha256: null,
+    pendingSha256: null, visualHash: null, verifyAfter: null,
     compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
     thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     capturedAt: null, galleryAt: new Date(0), animationDelaysMs: null, mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,

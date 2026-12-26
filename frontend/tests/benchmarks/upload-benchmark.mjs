@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
 if (!process.argv.includes('--run')) {
@@ -40,10 +41,16 @@ async function measure(label, files, serial = false) {
     return Response.json({ status: end === session.size ? 'completed' : 'uploading', offset: end })
   }
   const queue = createUploadActions(snapshot => { progress = snapshot }, () => commits++)
+  const identities = await Promise.all(files.map(async file => ({
+    sha256: createHash('sha256').update(new Uint8Array(await file.arrayBuffer())).digest('hex'),
+    allowDuplicate: true,
+  })))
   const start = performance.now()
   if (serial) {
-    for (const file of files) await queue.uploadFiles({ files: [file], folderId: null })
-  } else await queue.uploadFiles({ files, folderId: null })
+    for (const [index, file] of files.entries()) {
+      await queue.uploadFiles({ files: [file], identities: [identities[index]], folderId: null })
+    }
+  } else await queue.uploadFiles({ files, identities, folderId: null })
   const ms = Math.round(performance.now() - start)
   assert.equal(progress.status, 'done')
   assert.equal(commits, files.length)

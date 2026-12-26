@@ -54,6 +54,8 @@ export function joinProgressText(parts: (string | null)[]) {
 }
 
 export function fileStatus(file: UploadProgressFile) {
+  if (file.errorCode === 'DUPLICATE_FILE') return 'Already in your drive'
+  if (file.errorCode === 'UPLOAD_IN_PROGRESS') return 'Already uploading'
   if (file.queued === true) return 'Queued'
   if (file.status === 'uploading')
     return file.percent >= PROCESSING_PERCENT ? 'Processing' : 'Uploading'

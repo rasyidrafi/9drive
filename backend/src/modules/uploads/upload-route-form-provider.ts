@@ -13,6 +13,7 @@ import type { FormUploadBody } from './form-upload-stream.js'
 
 type S3Config = Awaited<ReturnType<typeof getS3ConfigForAccount>>
 type PreparedS3Upload = PreparedUpload & { config: S3Config }
+type VerifiedContent = ReturnType<FormUploadBody['assertValidated']>
 
 export type UploadCleanup = {
   sessionId?: string
@@ -67,15 +68,19 @@ export async function cleanupUploadFailure(options: {
   }
 }
 
-async function publishS3Upload(options: { input: PreparedS3Upload; provisionalFileId: string; providerFileId: string }) {
-  const { input, provisionalFileId, providerFileId } = options
-  const { account, config, meta, signal, capped, sessionId } = input
+function contentFields({ sha256, sizeBytes }: VerifiedContent) {
+  return { contentSha256: sha256, originalSha256: sha256, sizeBytes, originalSizeBytes: sizeBytes }
+}
+
+async function publishS3Upload(options: { input: PreparedS3Upload; provisionalFileId: string; providerFileId: string; verified: VerifiedContent }) {
+  const { input, provisionalFileId, providerFileId, verified } = options
+  const { account, config, signal, capped, sessionId } = input
   return await prisma.$transaction(async tx => {
     signal.throwIfAborted()
-    if (capped) await recordS3Usage(tx, { accountId: account.id, quota: config.quotaBytes, size: meta.sizeBytes })
+    if (capped) await recordS3Usage(tx, { accountId: account.id, quota: config.quotaBytes, size: verified.sizeBytes })
     const updated = await tx.file.update({
       where: { id: provisionalFileId },
-      data: { providerFileId, status: 'active', ...await uploadPublication(tx) },
+      data: { providerFileId, status: 'active', ...await uploadPublication(tx), ...contentFields(verified) },
     })
     await enqueueInTransaction(tx, { file: updated, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, updated)
@@ -97,10 +102,10 @@ export async function completeS3Upload(input: PreparedS3Upload) {
   const providerFileId = buildS3ObjectKey(config, { userId, fileId: provisionalFile.id, fileName })
   cleanup.cleanupProvider = () => deleteFormS3Object(config, providerFileId)
   await uploadFormS3Object(config, { key: providerFileId, body: prepared.body, mimeType: prepared.mimeType, size: meta.sizeBytes, signal })
-  prepared.assertValidated()
+  const verified = prepared.assertValidated()
   await fileDone
   signal.throwIfAborted()
-  const file = await publishS3Upload({ input, provisionalFileId: provisionalFile.id, providerFileId })
+  const file = await publishS3Upload({ input, provisionalFileId: provisionalFile.id, providerFileId, verified })
   if (capped) syncS3Quota(account.id).catch(() => undefined)
   else input.s3AccountsToSync.add(account.id)
   return file
@@ -114,7 +119,7 @@ async function resolveGoogleParent({ account, folderId, userId }: PreparedUpload
 }
 
 export async function completeGoogleUpload(input: PreparedUpload) {
-  const { userId, account, folderId, fileName, meta, prepared, fileDone, signal, cleanup, sessionId } = input
+  const { userId, account, folderId, fileName, prepared, fileDone, signal, cleanup, sessionId } = input
   const auth = await getAuthedGoogleClient(account)
   const drive = google.drive({ version: 'v3', auth })
   const targetParentId = await resolveGoogleParent(input)
@@ -126,7 +131,7 @@ export async function completeGoogleUpload(input: PreparedUpload) {
   const providerFileId = uploaded.data.id
   if (typeof providerFileId !== 'string' || providerFileId.trim() === '') throw new Error('Upload returned no file ID')
   cleanup.cleanupProvider = () => drive.files.delete({ fileId: providerFileId })
-  prepared.assertValidated()
+  const verified = prepared.assertValidated()
   await fileDone
   signal.throwIfAborted()
   const uploadedName = uploaded.data.name ?? fileName
@@ -137,7 +142,7 @@ export async function completeGoogleUpload(input: PreparedUpload) {
       data: {
         ...prepared.captureFields, ...await uploadPublication(tx), userId, connectedAccountId: account.id,
         folderId, localPlacement: true, provider: 'google_drive', providerFileId, name: uploadedName,
-        mimeType: uploadedMimeType, sizeBytes: meta.sizeBytes, checksum: uploaded.data.md5Checksum ?? null,
+        mimeType: uploadedMimeType, ...contentFields(verified), checksum: uploaded.data.md5Checksum ?? null,
       },
     })
     await enqueueInTransaction(tx, { file: published, priority: UPLOAD_MEDIA_PRIORITY })

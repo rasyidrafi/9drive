@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { admitUpload, assertUploadAdmission, type UploadAdmission } from './upload-admission.js'
 
 const SINGLE_WRITE_HOLD_MS = 86_400_000
 
@@ -23,10 +24,10 @@ export function s3SpaceHolds(): Prisma.UploadSessionWhereInput {
 
 // DESIGN: Keep durable holds separate from periodic bucket accounting; lock the storage row for admissions.
 export async function reserveSpace<T>(
-  { accountId, quota, size }: Space,
+  { accountId, quota, size, admission }: Space & { admission?: UploadAdmission },
   write: (tx: Prisma.TransactionClient) => Promise<T>,
 ) {
-  if (quota === null) return await write(prisma)
+  if (quota === null) return admission ? await admitUpload(admission, write) : await write(prisma)
   return await prisma.$transaction(
     async (tx) => {
       const rows = await tx.$queryRaw<
@@ -35,6 +36,8 @@ export async function reserveSpace<T>(
       SELECT total_bytes AS totalBytes, available_bytes AS availableBytes FROM storage_accounts
       WHERE connected_account_id = ${accountId} FOR UPDATE
     `
+      // WHY: Publication also takes the storage lock before touching the user via the file FK.
+      if (admission) await assertUploadAdmission(tx, admission)
       const held = await tx.uploadSession.aggregate({
         where: { targetConnectedAccountId: accountId, ...s3SpaceHolds() },
         _sum: { sizeBytes: true },

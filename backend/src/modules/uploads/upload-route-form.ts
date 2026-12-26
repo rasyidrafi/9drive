@@ -9,8 +9,8 @@ import type { AuthRequest } from '../../middleware/auth.middleware.js'
 import { syncS3Quota } from '../s3/s3.service.js'
 import { uploadOne, type UploadContext } from './upload-route-form-file.js'
 import {
-  MULTIPART_CONTENT_TYPE, parseBatchMeta, resolveUploadMeta,
-  type FormFields, type UploadFileInfo, type UploadMeta, type UploadRequestFailure,
+  MULTIPART_CONTENT_TYPE, parseBatchMeta,
+  type UploadFileInfo, type UploadMeta, type UploadRequestFailure,
 } from './upload-request.js'
 
 const MAX_FILES_PER_REQUEST = 25
@@ -22,8 +22,7 @@ type FormUploadState = {
   next: NextFunction
   busboy: ReturnType<typeof Busboy>
   context: UploadContext
-  fields: FormFields
-  batchMeta: UploadMeta[] | null
+  batchMeta: Map<string, UploadMeta> | null
   responded: boolean
   fileSeen: boolean
   pendingUploads: Promise<void>[]
@@ -31,18 +30,19 @@ type FormUploadState = {
   finalizeUploads: () => Promise<void>
 }
 
+function formFailureStatus(code: string) {
+  return code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' ? HTTP.CONFLICT : HTTP.BAD_REQUEST
+}
+
 function respondFormResult(state: FormUploadState) {
   const { res, context } = state
   if (context.completed.length === 0) {
-    res.status(HTTP.BAD_REQUEST).json({
-      code: context.failed[0]?.code ?? 'UPLOAD_FAILED',
+    const code = context.failed[0]?.code ?? 'UPLOAD_FAILED'
+    res.status(formFailureStatus(code)).json({
+      code,
       message: context.failed[0]?.message ?? 'Upload failed',
       failed: context.failed,
     })
-    return
-  }
-  if (state.batchMeta === null && context.completed.length === 1 && context.failed.length === 0) {
-    res.status(HTTP.CREATED).json({ file: context.completed[0] })
     return
   }
   res.status(HTTP.CREATED).json({ files: context.completed, failed: context.failed })
@@ -78,7 +78,8 @@ function registerFilePart(state: FormUploadState, part: { fileStream: Readable; 
     part.fileStream.resume()
     return
   }
-  const meta = resolveUploadMeta({ fields: state.fields, batchMeta: state.batchMeta, fieldName: part.fieldName, info: part.info })
+  const meta = state.batchMeta?.get(part.fieldName)
+  state.batchMeta?.delete(part.fieldName)
   const task = state.uploadTail.then(() => uploadOne(state.context, { fileStream: part.fileStream, info: part.info, fileDone, meta }))
   state.uploadTail = task
   state.pendingUploads.push(task)
@@ -123,11 +124,15 @@ function attachFormEvents(state: FormUploadState) {
   const { busboy } = state
   busboy.on('field', (name, value) => {
     try {
-      if (name === 'sizeBytes') state.fields.sizeBytes = BigInt(value)
-      if (name === 'fileName') state.fields.fileName = value
-      if (name === 'mimeType') state.fields.mimeType = value
-      if (name === 'folderId') state.fields.folderId = value
-      if (name === 'filesMeta') state.batchMeta = parseBatchMeta(value)
+      if (name !== 'filesMeta' || state.batchMeta !== null || state.fileSeen) {
+        failFormRequest(state, { code: 'UPLOAD_INVALID_METADATA', message: 'Send filesMeta once before the files.' })
+        return
+      }
+      const entries = parseBatchMeta(value)
+      state.batchMeta = new Map(entries.map(entry => [entry.fieldName, entry]))
+      if (state.batchMeta.size !== entries.length || entries.length > MAX_FILES_PER_REQUEST) {
+        failFormRequest(state, { code: 'UPLOAD_INVALID_METADATA', message: 'Invalid file list or duplicate field names.' })
+      }
     } catch {
       failFormRequest(state, { code: 'UPLOAD_INVALID_METADATA', message: 'Upload metadata is invalid.' })
     }
@@ -171,7 +176,7 @@ export function processFormUpload(options: { req: AuthRequest; res: Response; ne
     failed: [],
   }
   const state: FormUploadState = {
-    req, res, next, busboy, context, fields: {}, batchMeta: null, responded: false, fileSeen: false,
+    req, res, next, busboy, context, batchMeta: null, responded: false, fileSeen: false,
     pendingUploads: [], uploadTail: Promise.resolve(), finalizeUploads: () => Promise.resolve(),
   }
   state.finalizeUploads = createFinalizer({ pendingUploads: state.pendingUploads, s3AccountsToSync: context.s3AccountsToSync })

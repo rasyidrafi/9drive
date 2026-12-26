@@ -1,9 +1,9 @@
 import { apiFetch } from '@/lib/api'
-import { canRestoreSession, restoreSession, startCheckpoint } from '@/lib/resumable-upload-checkpoints'
+import { recordCheckpoint, restoreSession } from '@/lib/resumable-upload-checkpoints'
 import type { UploadJob, UploadState } from '@/lib/resumable-upload-state'
 import {
   checkOwner, checkSignal, hasPartSize, HTTP_GONE, isCancelPending, isTransient, MAX_RETRIES,
-  type ResumableSession, retryRequest, sessionLock, sessionPath, type UploadReply, waitForRetry, withLock,
+  type ResumableSession, retryRequest, sessionLock, sessionPath, uploadIdentityConflict, type UploadReply, waitForRetry, withLock,
 } from '@/lib/resumable-upload-transport'
 import { BYTES_PER_MIB, isNonEmptyUploadString } from '@/lib/upload-checkpoints'
 
@@ -45,6 +45,7 @@ async function initSession({ job: { item }, file, mimeType, signal, assertUpload
       method: 'POST', body: JSON.stringify({
         fileName: file.name, mimeType, sizeBytes: String(file.size),
         folderId: optionalId(item.folderId), targetAccountId: optionalId(item.targetAccountId),
+        sha256: item.identity.sha256, allowDuplicate: item.identity.allowDuplicate,
       }),
     })
   }, { signal, retries: MAX_RETRIES, onRetry: retrying })
@@ -52,12 +53,6 @@ async function initSession({ job: { item }, file, mimeType, signal, assertUpload
   item.session = session
   assertUpload()
   return session
-}
-
-function checkpointNewSession(state: UploadState, input: ChunkTransfer) {
-  const { resumed, session } = input
-  // WHY: Hash in parallel with the first PUT, but publish only a complete file fingerprint.
-  if (!resumed && session.provider === 's3' && hasPartSize(session.partSize)) startCheckpoint(state, input)
 }
 
 export async function transfer(state: UploadState, job: UploadJob) {
@@ -71,18 +66,19 @@ export async function transfer(state: UploadState, job: UploadJob) {
   assertUpload()
   if (!file.size) throw new Error('Invalid upload size')
   const input = { job, file, mimeType, signal, assertUpload, retrying }
-  if (canRestoreSession(owner, { session: item.session, file })) await restoreSession(state, { ...input, owner })
+  restoreSession(state, { item, file, mimeType })
   const existingSession = item.session
   const session = existingSession ?? await initSession(input)
-  const chunkTransfer = { ...input, session, resumed: existingSession !== undefined }
-  checkpointNewSession(state, chunkTransfer)
-  return await transferLocked(state, chunkTransfer)
+  return await transferLocked(state, { ...input, session, resumed: existingSession !== undefined })
 }
 
 async function transferLocked(state: UploadState, input: ChunkTransfer) {
-  const { job, session, signal } = input
-  const name = sessionLock({ owner: job.item.owner, sessionId: session.sessionId })
-  return await withLock({ name, signal }, () => transferChunks(state, input)) === true
+  const { job: { item }, session, signal, file, mimeType, resumed } = input
+  const name = sessionLock({ owner: item.owner, sessionId: session.sessionId })
+  return await withLock({ name, signal }, async () => {
+    if (!resumed) await recordCheckpoint({ item, file, mimeType, signal })
+    return await transferChunks(state, input)
+  }) === true
 }
 
 function validateMultipartOffset(reply: UploadReply, { offset, session }: { offset: number; session: ResumableSession }) {
@@ -153,7 +149,7 @@ async function recoverChunk(state: UploadState, { input, start, failures, error 
   input: ChunkTransfer; start: number; failures: number; error: unknown
 }) {
   input.assertUpload()
-  if (isCancelPending(error)) throw error
+  if (isCancelPending(error) || uploadIdentityConflict(error)) throw error
   state.setBytes(input.job, { value: start })
   input.retrying()
   // WHY: A lost response is ambiguous; always consult the server before a replay.

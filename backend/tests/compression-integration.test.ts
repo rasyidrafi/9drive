@@ -71,6 +71,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex')
   const objects = new Map<string, Buffer>()
   const parts = new Map<string, Buffer>()
+  let truncateSource = false
   type StorageCommand = {
     input: { Key?: string; Range?: string; Body?: Buffer; IfMatch?: string; IfNoneMatch?: string }
   }
@@ -83,7 +84,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
     const key = input.Key
     assert.ok(key)
     const body = objects.get(key)
-    const etag = body ? `"${hash(body)}"` : null
+    const etag = body ? `"fixture-${hash(body)}"` : null
     switch (command.constructor.name) {
       case 'HeadObjectCommand':
         if (!body) throw Object.assign(new Error('Not found'), { $metadata: { httpStatusCode: 404 } })
@@ -94,7 +95,8 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
         assert.ok(input.Range)
         const [a,b] = input.Range.slice(6).split('-').map(Number)
         const bytes = body.subarray(a,b+1)
-        return { $metadata: { httpStatusCode: 206 }, Body: Readable.from([bytes]), ContentLength: bytes.length,
+        const streamed = truncateSource && key === 'src' ? bytes.subarray(0, -1) : bytes
+        return { $metadata: { httpStatusCode: 206 }, Body: Readable.from([streamed]), ContentLength: bytes.length,
           ContentRange: `bytes ${a}-${b}/${body.length}` }
       }
       case 'CreateMultipartUploadCommand': return { ...meta, UploadId: randomUUID() }
@@ -114,7 +116,9 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
     }
   })
   const saved = { userId, connectedAccountId, name: 'sample.png', provider: 's3', mimeType: 'image/png', sizeBytes: BigInt(original.length) }
-  const file = await prisma.file.create({ data: { ...saved, starred: true, providerFileId: 'src' } })
+  const pendingSha256 = '0'.repeat(64)
+  const visualHash = '0123456789abcdef'
+  const file = await prisma.file.create({ data: { ...saved, starred: true, providerFileId: 'src', pendingSha256, visualHash } })
   objects.set('src', original)
   await prisma.file.create({ data: { ...saved, name: 'sample.webp', providerFileId: 'other' } })
   const call = async (path: string, token: string, body?: unknown, lease?: string, method = body ? 'POST' : 'GET') => {
@@ -168,12 +172,20 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   objects.set('src', Buffer.alloc(original.length))
   assert.equal((await call(path + '/replace', owner, {})).status, 409)
   objects.set('src', original)
+  truncateSource = true
+  assert.equal((await call(path + '/replace', owner, {})).status, 409)
+  truncateSource = false
   const results = await Promise.all([call(path + '/replace',owner,{}),call(path + '/replace',owner,{})])
   assert.equal(results.filter(r => r.ok).length, 1)
   const updated = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
   assert.equal(updated.name, 'sample (1).webp')
   assert.equal(updated.starred, true)
   assert.equal(updated.sizeBytes, BigInt(output.length))
+  assert.equal(updated.originalSha256, hash(original))
+  assert.equal(updated.originalSizeBytes, BigInt(original.length))
+  assert.equal(updated.contentSha256, hash(output))
+  assert.equal(updated.pendingSha256, null)
+  assert.equal(updated.visualHash, visualHash)
   assert.ok(objects.has('src'), 'publication commits before deletion')
   await maintainCompression()
   await prisma.compressionObject.updateMany({ where: { jobId: id }, data: { nextCheck: new Date(0) } })
@@ -182,12 +194,19 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.deepEqual(objects.get(updated.providerFileId), output)
   assert.equal((await queue(file.id, 'replace')).queued, 0)
   assert.ok(!(await fetch(`${base}${path}/output?token=${preview}`)).ok)
-  const next = await prisma.file.create({ data: { ...saved, providerFileId: 'second' } })
+  const firstSource = Buffer.concat([original, original])
+  const next = await prisma.file.create({ data: { ...saved, providerFileId: 'second', originalSha256: hash(firstSource),
+    originalSizeBytes: BigInt(firstSource.length), contentSha256: hash(original), visualHash } })
   objects.set('second', original)
   assert.equal((await queue(next.id, 'replace')).queued, 1)
   const auto = await upload()
   await maintainCompression()
   assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: auto } })).status, 'completed')
+  const recompressed = await prisma.file.findUniqueOrThrow({ where: { id: next.id } })
+  assert.equal(recompressed.originalSha256, hash(firstSource))
+  assert.equal(recompressed.originalSizeBytes, BigInt(firstSource.length))
+  assert.equal(recompressed.contentSha256, hash(output))
+  assert.equal(recompressed.visualHash, visualHash)
 
   // No available video worker does not consume an attempt. Start the exact
   // shipped engine under a separate, video-only external registration.

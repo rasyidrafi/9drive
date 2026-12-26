@@ -1,3 +1,5 @@
+import { threeArgumentCallback } from '../../utils/positional-callback.js'
+import { Writable } from 'node:stream'
 import { HTTP } from '../../utils/http-status.js'
 import { mediaConfig } from '../../config/media.js'
 import { type CompressionJob, Prisma } from '@prisma/client'
@@ -6,10 +8,11 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction, retryDelay } from '../workers/runtime.js'
 import { sourceVersion } from '../media/version.js'
 import { enqueueInTransaction } from '../media/queue.js'
-import { conflict, current, includeFile, inspectOutput, inspectSource, type Job } from './provider.js'
+import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
 import { outputName, savesEnough } from './policy.js'
 import { resetAttempt } from './attempt.js'
-import { leaseWhere } from './transfer.js'
+import { hasValue, leaseWhere } from './transfer.js'
+import { transfer } from './validate-io.js'
 
 import { delayAi, retireAi } from './dependencies.js'
 
@@ -17,6 +20,7 @@ const maxAttempts = 3
 const workerCooldownMs = 60_000
 const maxNameCandidates = 1000
 const replacementMediaPriority = 50
+const originalHashTimeoutMs = 120_000
 
 async function detach(tx: Prisma.TransactionClient, job: CompressionJob) {
   if (job.objectId !== null && job.objectId !== '') await tx.compressionObject.updateMany({ where: { jobId: job.id, objectId: job.objectId,
@@ -59,18 +63,37 @@ async function nameFor(tx: Prisma.TransactionClient, job: Job) {
   return conflict()
 }
 
-async function replace(job: Job) {
-  const original = await inspectSource(job)
-  const output = await inspectOutput(job)
-  if ((job.sourceEtag ?? '') === '' || (job.outputEtag ?? '') === '' || !savesEnough(original.size, output.size)) conflict()
+async function readOriginalDigest(job: Job, original: ObjectInfo) {
+  const store = current(job)
+  const dest = new Writable({ write: threeArgumentCallback(([, , done]: [unknown, BufferEncoding, () => void]) => done()) })
+  const hash = await transfer({ size: original.size, mimeType: job.mimeType,
+    open: (start, end) => store.read(job.file, { id: original.id, etag: original.etag, start, end }),
+  }, { dest, signal: AbortSignal.timeout(originalHashTimeoutMs) }).catch(conflict)
+  await inspectSource(job)
+  return hash
+}
+
+async function prepareReplacement(job: Job) {
+  const contentSha256 = job.sha256
+  if (!hasValue(job.sourceEtag) || !hasValue(job.outputEtag) || !hasValue(contentSha256)) conflict()
   if (job.file.provider === 'google_drive' && !mediaConfig.driveConditionalWrites) {
     throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_DRIVE_FENCE', 'Drive replacement requires verified conditional writes.')
   }
+  const original = await inspectSource(job)
+  const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? await readOriginalDigest(job, original)
+  const output = await inspectOutput(job)
+  if (!savesEnough(original.size, output.size)) conflict()
+  return { original, output, originalSha256, contentSha256 }
+}
+
+async function replace(job: Job) {
+  const { original, output, originalSha256, contentSha256 } = await prepareReplacement(job)
   await workerTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
     const live = await tx.compressionJob.findFirst({ where: { id: job.id, userId: job.userId, file: { user: { status: 'active' } } }, include: includeFile })
-    if (!live || live.objectId !== output.id || live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
+    if (!live || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
+      live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
     current(live)
     const file = live.file
     const name = await nameFor(tx, live)
@@ -85,6 +108,8 @@ async function replace(job: Job) {
     const version = sourceVersion({ ...file, ...replacement })
     await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
+      originalSha256, originalSizeBytes: file.originalSizeBytes ?? original.size,
+      contentSha256, pendingSha256: null, verifyAfter: null,
       mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull } })
     await retireAi({ tx, userId: job.userId, fileId: file.id })
     await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })

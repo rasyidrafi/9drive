@@ -47,13 +47,23 @@ Use Node 24, npm, MySQL 8 and recent FFmpeg/ffprobe with development headers, a 
 Create a key under **API Keys** in the app, then send files as `multipart/form-data`. Each upload is routed using the same rules as the dashboard.
 
 ```bash
-curl -X POST "http://localhost:4000/api/v1/uploads" \
-  -H "Authorization: Bearer 9d_live_xxx" \
-  -F 'filesMeta=[{"fieldName":"file-0","fileName":"hello.txt","mimeType":"text/plain","sizeBytes":"12"}]' \
-  -F "file-0=@hello.txt;type=text/plain"
+# Save your key in NINE_DRIVE_API_KEY on this machine.
+bytes=$(wc -c < hello.txt | tr -d '[:space:]')
+sha256=$(sha256sum < hello.txt | cut -d ' ' -f 1)
+metadata=$(printf '[{"fieldName":"file-0","fileName":"hello.txt","mimeType":"text/plain","sizeBytes":"%s","sha256":"%s"}]' "$bytes" "$sha256")
+printf 'Authorization: Bearer %s\n' "${NINE_DRIVE_API_KEY:?Set your API key}" | \
+curl --fail-with-body "http://localhost:4000/api/v1/uploads" --header @- \
+  --form-string "filesMeta=$metadata" \
+  -F 'file-0=@hello.txt;type=text/plain'
 ```
 
-`filesMeta` must come **before** the files. It's a JSON array of `{ fieldName, fileName, mimeType, sizeBytes, folderId? }`, and each `fieldName` matches a file field (`file-0`, `file-1`, …).
+Send `filesMeta` **before** all file fields. It is a required JSON array with one entry per file: `{ fieldName, fileName, mimeType, sizeBytes, sha256, folderId?, allowDuplicate? }`. Each `fieldName` must match its multipart file field (`file-0`, `file-1`, …). Compute `sha256` over the exact file bytes and encode it as 64 lowercase hexadecimal characters. `allowDuplicate` is an optional JSON boolean that defaults to `false`; set it to `true` only when intentionally uploading a duplicate.
+
+For resumable uploads, `POST /uploads/resumable/init` also requires `sha256` in the JSON body. Hash the entire file before starting the session, not each chunk. The optional JSON boolean `allowDuplicate` also defaults to `false`. Duplicate admission returns HTTP 409 (`DUPLICATE_FILE` or `UPLOAD_IN_PROGRESS`); a partially successful multipart request returns HTTP 201 with `files` and `failed` arrays.
+
+The browser hashes each selection in a worker, groups identical bytes, then calls the authenticated `POST /uploads/duplicates` with up to 100 `{ sha256, visualHash? }` entries in `files`. Lookup is limited to the owner's active files across folders and accounts. Only exact matches are skipped by default. Visual suggestions compare 64-bit difference hashes for supported images and are not proof of identity.
+
+Form uploads verify the incoming stream. Resumable uploads publish a pending claim, then the backend reads the stored object to verify its contents. This adds provider read traffic. Pending matches are shown for review, never automatically skipped. Compression preserves the verified original SHA-256 and size, and records the verified compressed SHA-256 separately.
 
 ## File listing
 

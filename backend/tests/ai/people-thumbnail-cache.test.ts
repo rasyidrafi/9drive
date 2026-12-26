@@ -106,6 +106,8 @@ function makeFile(source: Buffer, overrides: Partial<FileWithAccount> = {}): Fil
     mediaIndexedAt: null,
     uploadedAt: null,
     aiAutomationProcessedAt: null,
+    originalSha256: null, originalSizeBytes: null, contentSha256: null,
+    pendingSha256: null, visualHash: null, verifyAfter: null,
     localPlacement: false,
     providerMissing: false,
     compressedVersion: null,

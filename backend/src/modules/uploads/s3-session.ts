@@ -5,7 +5,7 @@ import type { Request } from 'express'
 import { Readable } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import { prisma } from '../../config/prisma.js'
-import { matchesUploadedObject, S3_UPLOAD_SESSION_METADATA_KEY, UPLOAD_MEDIA_PRIORITY, uploadPublication } from './publication.js'
+import { matchesUploadedObject, S3_UPLOAD_SESSION_METADATA_KEY, UPLOAD_MEDIA_PRIORITY, resumablePublication } from './publication.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { HttpError } from '../../utils/http-error.js'
 import { buildS3ObjectKey, acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
@@ -55,7 +55,7 @@ async function publish(session: UploadSession, { config, key, mimeType, capture 
     const folderId = session.folderId
     const folder = typeof folderId === 'string' && folderId !== '' ? await tx.folder.findFirst({ where: { id: folderId, userId: session.userId, deletedAt: null }, select: { id: true } }) : null
     const file = await tx.file.create({ data: {
-      ...capture, ...await uploadPublication(tx), id: session.id, userId: session.userId, folderId: folder?.id ?? null,
+      ...capture, ...await resumablePublication(tx, session), id: session.id, userId: session.userId, folderId: folder?.id ?? null,
       connectedAccountId: config.connectedAccountId, provider: 's3', providerFileId: key,
       name: session.fileName, mimeType, sizeBytes: session.sizeBytes,
     } })

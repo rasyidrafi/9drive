@@ -3,13 +3,13 @@ import {
   type Batch, getUploadEntry, initialUploadProgress, resolveUploadWork, stopWatchingIfIdle,
   type UploadAttempt, type UploadJob, type UploadProgressFile, type UploadState,
 } from '@/lib/resumable-upload-state'
-import { getUploadOwner, isNonEmptyUploadString } from '@/lib/upload-checkpoints'
+import { getUploadOwner, isNonEmptyUploadString, type UploadIdentity } from '@/lib/upload-checkpoints'
 
 const MAX_CONCURRENT_UPLOADS = 3
 const CANCEL_ALL_TIMEOUT_MS = 10_000
 
 type UploadDestination = { folderId: string | null; targetAccountId?: string | null }
-export type UploadFilesOptions = UploadDestination & { files: File[] }
+export type UploadFilesOptions = UploadDestination & { files: File[]; identities: UploadIdentity[] }
 
 function pump(state: UploadState, batch: Batch) {
   if (!state.isCurrent(batch)) return
@@ -43,12 +43,15 @@ function enqueue(state: UploadState, { batch, index, item, mode }: UploadJob & {
   return promise
 }
 
-function createAttempt(file: File, { owner, folderId, targetAccountId }: UploadDestination & Pick<Batch, 'owner'>): UploadAttempt {
+function createAttempt(
+  file: File,
+  { owner, folderId, targetAccountId, identity }: UploadDestination & Pick<UploadAttempt, 'owner' | 'identity'>,
+): UploadAttempt {
   return {
-    file, owner,
+    file, owner, identity: { ...identity },
     folderId: isNonEmptyUploadString(folderId) ? folderId : null,
     targetAccountId: isNonEmptyUploadString(targetAccountId) ? targetAccountId : null,
-    cancelRequested: false, finished: false, committed: false,
+    cancelRequested: false, committed: false,
     bytes: 0, sampleBytes: 0, sampleTime: Date.now(), mode: 'upload',
   }
 }
@@ -65,16 +68,19 @@ function appendProgress(batch: Batch, files: File[]) {
   }
 }
 
-export async function queueUploads(state: UploadState, { files, folderId, targetAccountId }: UploadFilesOptions) {
+export async function queueUploads(state: UploadState, { files, identities, folderId, targetAccountId }: UploadFilesOptions) {
+  if (identities.length !== files.length) throw new Error('Upload identities must align with files')
   if (!files.length) return
   const owner = getUploadOwner()
+  const items = files.map((file, index) => createAttempt(file, {
+    folderId, targetAccountId, owner, identity: getUploadEntry(identities, index),
+  }))
   if (state.current && state.current.owner !== owner) state.abandon(state.current)
   const batch: Batch = state.current ?? {
     owner, progress: { ...initialUploadProgress, files: [] }, items: [], queue: [], running: new Map(), abandoned: false,
   }
   state.current = batch
   const first = batch.items.length
-  const items = files.map(file => createAttempt(file, { folderId, targetAccountId, owner }))
   batch.items.push(...items)
   appendProgress(batch, files)
   const promises = items.map((item, index) => enqueue(state, { batch, index: first + index, mode: 'upload', item }))
@@ -86,6 +92,10 @@ export async function queueUploads(state: UploadState, { files, folderId, target
 
 function isFailed(file: UploadProgressFile) {
   return file.status === 'error' || file.status === 'cancel_failed'
+}
+
+function isRetryable(file: UploadProgressFile) {
+  return isFailed(file) && file.canRetry !== false
 }
 
 function selectJob(state: UploadState, index: number) {
@@ -105,7 +115,7 @@ function requeue(state: UploadState, { job, mode }: { job: UploadJob; mode: Uplo
 
 export async function retryFailedUpload(state: UploadState, index: number) {
   const job = selectJob(state, index)
-  if (!job || !isFailed(job.file)) return
+  if (!job || !isRetryable(job.file)) return
   if (job.batch.running.has(index)) {
     await job.item.work
     return await retryFailedUpload(state, index)
@@ -116,13 +126,12 @@ export async function retryFailedUpload(state: UploadState, index: number) {
 export async function retryFailedUploads(state: UploadState) {
   const batch = state.activeBatch()
   if (!batch) return
-  await Promise.all(batch.progress.files.flatMap((file, index) => isFailed(file) ? [retryFailedUpload(state, index)] : []))
+  await Promise.all(batch.progress.files.flatMap((file, index) => isRetryable(file) ? [retryFailedUpload(state, index)] : []))
 }
 
 function abortRunningUpload(state: UploadState, job: UploadJob) {
   const { item } = job
   item.cancelRequested = true
-  item.hashController?.abort()
   item.controller?.abort()
   state.updateFile(job, { status: 'canceling', canCancel: false, bytesPerSecond: undefined })
 }

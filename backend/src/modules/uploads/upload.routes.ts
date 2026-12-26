@@ -20,6 +20,7 @@ import {
 import { getS3MultipartProgress } from './s3-multipart.js'
 import { recoverS3Session } from './s3-session.js'
 import { requestUploadCancellation } from './upload-cancellation.js'
+import { checkUploadDuplicates } from './upload-duplicates.js'
 import {
   DEFAULT_CANCEL_RETRY_AFTER_SECONDS,
   isContentRangeFailure,
@@ -139,6 +140,7 @@ async function putResumableUploadChunk(req: AuthRequest, res: Response) {
 }
 
 uploadRouter.post('/', requireAuth, handleUpload)
+uploadRouter.post('/duplicates', requireAuth, checkUploadDuplicates)
 uploadRouter.post('/resumable/init', requireAuth, initializeUpload)
 uploadRouter.get('/resumable/status/:id', requireAuth, getResumableUploadStatus)
 uploadRouter.put('/resumable/chunk/:id', requireAuth, putResumableUploadChunk)

@@ -22,3 +22,7 @@ export async function uploadPublication(tx: Prisma.TransactionClient): Promise<{
   const [publication] = await tx.$queryRaw<{ uploadedAt: Date }[]>`SELECT UTC_TIMESTAMP(3) AS uploadedAt`
   return publication
 }
+
+export async function resumablePublication(tx: Prisma.TransactionClient, session: UploadSession) {
+  return { ...await uploadPublication(tx), verifyAfter: new Date(), pendingSha256: session.expectedSha256 }
+}

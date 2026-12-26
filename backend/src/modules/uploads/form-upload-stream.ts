@@ -1,4 +1,5 @@
 import { HTTP } from '../../utils/http-status.js'
+import { createHash } from 'node:crypto'
 import { Readable, Transform, type TransformCallback } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import { threeArgumentCallback } from '../../utils/positional-callback.js'
@@ -10,11 +11,18 @@ const INLINE_LIMIT_BYTES = 16_777_216n
 const FORMAT_PREFIX_BYTES = 16
 
 type SizeLimits = { expected: bigint; max: bigint }
-type FormUploadOptions = SizeLimits & { stream: Readable; declaredMimeType: string }
+type ContentLimits = SizeLimits & { expectedSha256: string }
+type FormUploadOptions = ContentLimits & { stream: Readable; declaredMimeType: string }
+type VerifiedContent = { sha256: string; sizeBytes: bigint }
 
 function sizeError(actual: bigint, { expected, max }: SizeLimits) {
   if (actual > max) return new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_TOO_LARGE', 'File exceeds max upload size.')
   if (actual !== expected) return new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_SIZE_MISMATCH', 'Streamed byte count did not match declared size.')
+  return undefined
+}
+
+function sha256Error(sha256: string, expectedSha256: string) {
+  if (sha256 !== expectedSha256) return new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_SHA256_MISMATCH', 'Streamed SHA-256 did not match declared SHA-256.')
   return undefined
 }
 
@@ -46,18 +54,20 @@ function prefix(stream: Readable): Promise<Buffer> {
   })
 }
 
-class ExactSizeStream extends Transform {
+class VerifiedUploadStream extends Transform {
   private bytes = BigInt(0)
+  private readonly hash = createHash('sha256')
   private lastByte?: Buffer
-  validated = false
+  verified?: VerifiedContent
   validationError?: Error
 
-  constructor(private readonly limits: SizeLimits) { super() }
+  constructor(private readonly limits: ContentLimits) { super() }
 
   override _transform = threeArgumentCallback(([chunk, , callback]: [Buffer, BufferEncoding, TransformCallback]) => {
     const before = this.bytes
     this.bytes += BigInt(chunk.length)
-    // WHY: Withhold the final byte until the multipart boundary proves the declared length.
+    if (this.bytes <= this.limits.expected) this.hash.update(chunk)
+    // WHY: A fixed-length provider request can finish before EOF; withhold the final byte until verification.
     const lastIndex = this.limits.expected - BigInt(1) - before
     const chunkSize = BigInt(chunk.length)
     if (lastIndex > BigInt(0)) this.push(chunk.subarray(0, Number(lastIndex < chunkSize ? lastIndex : chunkSize)))
@@ -68,7 +78,10 @@ class ExactSizeStream extends Transform {
   _flush(callback: TransformCallback) {
     this.validationError = sizeError(this.bytes, this.limits)
     if (this.validationError) return callback(this.validationError)
-    this.validated = true
+    const sha256 = this.hash.digest('hex')
+    this.validationError = sha256Error(sha256, this.limits.expectedSha256)
+    if (this.validationError) return callback(this.validationError)
+    this.verified = { sha256, sizeBytes: this.bytes }
     if (this.lastByte) this.push(this.lastByte)
     callback()
   }
@@ -79,7 +92,7 @@ export type FormUploadBody = {
   mimeType: string
   captureFields: Awaited<ReturnType<typeof uploadCaptureFields>>
   validationError(): Error | undefined
-  assertValidated(): void
+  assertValidated(): VerifiedContent
   stop(): void
 }
 
@@ -98,11 +111,11 @@ async function collectInlineUpload(stream: Readable, limits: SizeLimits) {
   return Buffer.concat(chunks, Number(bytes))
 }
 
-async function prepareStreamedUpload({ stream, expected, max, declaredMimeType }: FormUploadOptions): Promise<FormUploadBody> {
+async function prepareStreamedUpload({ stream, expected, max, declaredMimeType, expectedSha256 }: FormUploadOptions): Promise<FormUploadBody> {
   const head = await prefix(stream)
   if (!head.length) throw new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_SIZE_MISMATCH', 'Streamed byte count did not match declared size.')
   stream.unshift(head)
-  const body = new ExactSizeStream({ expected, max })
+  const body = new VerifiedUploadStream({ expected, max, expectedSha256 })
   const onSourceError = (error: Error) => body.destroy(error)
   stream.once('error', onSourceError)
   body.once('close', () => {
@@ -118,22 +131,30 @@ async function prepareStreamedUpload({ stream, expected, max, declaredMimeType }
     validationError: () => body.validationError,
     assertValidated: () => {
       if (body.validationError) throw body.validationError
-      if (!body.validated || !body.readableEnded) throw new Error('Storage provider did not consume the upload.')
+      if (!body.verified || !body.readableEnded) throw new Error('Storage provider did not consume the upload.')
+      return body.verified
     },
     stop: () => body.destroy(),
   }
 }
 
 export async function prepareFormUpload(options: FormUploadOptions): Promise<FormUploadBody> {
-  const { stream, expected, max, declaredMimeType } = options
+  const { stream, expected, max, declaredMimeType, expectedSha256 } = options
   if (expected > INLINE_LIMIT_BYTES) return await prepareStreamedUpload(options)
   const buffer = await collectInlineUpload(stream, { expected, max })
+  const sha256 = createHash('sha256').update(buffer).digest('hex')
+  const error = sha256Error(sha256, expectedSha256)
+  if (error) throw error
+  const verified = { sha256, sizeBytes: BigInt(buffer.length) }
   const mimeType = uploadMimeType(declaredMimeType, buffer)
   const body = Readable.from(buffer)
   return {
     body, mimeType, captureFields: await uploadCaptureFields(mimeType, buffer),
     validationError: () => undefined,
-    assertValidated: () => { if (!body.readableEnded) throw new Error('Storage provider did not consume the upload.') },
+    assertValidated: () => {
+      if (!body.readableEnded) throw new Error('Storage provider did not consume the upload.')
+      return verified
+    },
     stop: () => body.destroy(),
   }
 }

@@ -7,6 +7,11 @@ import { prepareFormUpload } from '../src/modules/uploads/form-upload-stream.js'
 const mib = 1024 * 1024
 const large = 17 * mib + 31
 const chunkSize = 64 * 1024
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+const largeLimits = {
+  expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain',
+  expectedSha256: digest(Buffer.alloc(large, 0x61)),
+}
 
 function source(size: number, onChunk: () => void = () => {}) {
   return Readable.from((async function* () {
@@ -19,15 +24,15 @@ function source(size: number, onChunk: () => void = () => {}) {
 
 test('large form bodies stream with backpressure and retain all bytes', async () => {
   let produced = 0
-  const upload = await prepareFormUpload({ stream: source(large, () => produced++), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
+  const upload = await prepareFormUpload({ ...largeLimits, stream: source(large, () => produced++) })
   await new Promise<void>(resolve => setImmediate(resolve))
   assert.ok(produced < 10, `read ${produced} chunks without a consumer`)
   const hash = createHash('sha256')
   let actual = 0
   for await (const chunk of upload.body) { actual += chunk.length; hash.update(chunk) }
-  upload.assertValidated()
+  assert.deepEqual(upload.assertValidated(), { sha256: largeLimits.expectedSha256, sizeBytes: BigInt(large) })
   assert.equal(actual, large)
-  assert.equal(hash.digest('hex'), createHash('sha256').update(Buffer.alloc(large, 0x61)).digest('hex'))
+  assert.equal(hash.digest('hex'), largeLimits.expectedSha256)
 })
 
 test('large uploads hold the last byte until the boundary and reject short or overlong input', async () => {
@@ -36,7 +41,7 @@ test('large uploads hold the last byte until the boundary and reject short or ov
     [large + 1, large + 10, 'UPLOAD_SIZE_MISMATCH'],
     [large + 1, large, 'UPLOAD_TOO_LARGE'],
   ] as const) {
-    const upload = await prepareFormUpload({ stream: source(actual), expected: BigInt(large), max: BigInt(max), declaredMimeType: 'text/plain' })
+    const upload = await prepareFormUpload({ ...largeLimits, stream: source(actual), max: BigInt(max) })
     let forwarded = 0
     await assert.rejects(async () => {
       for await (const chunk of upload.body) forwarded += chunk.length
@@ -48,11 +53,24 @@ test('large uploads hold the last byte until the boundary and reject short or ov
   }
 })
 
+test('SHA-256 mismatch withholds the last byte for streamed input and rejects inline input', async () => {
+  const expectedSha256 = '0'.repeat(64)
+  const upload = await prepareFormUpload({ ...largeLimits, stream: source(large), expectedSha256 })
+  let forwarded = 0
+  await assert.rejects(async () => {
+    for await (const chunk of upload.body) forwarded += chunk.length
+  }, { code: 'UPLOAD_SHA256_MISMATCH' })
+  assert.ok(forwarded > 0 && forwarded < large)
+  assert.equal(upload.body.readableEnded, false)
+  assert.throws(() => upload.assertValidated(), { code: 'UPLOAD_SHA256_MISMATCH' })
+  await assert.rejects(prepareFormUpload({ ...largeLimits, stream: source(3), expected: 3n, expectedSha256 }), { code: 'UPLOAD_SHA256_MISMATCH' })
+})
+
 test('small uploads reject extra data without retaining it and sniff camera MIME', async () => {
-  const extra = await assert.rejects(prepareFormUpload({ stream: source(large), expected: 3n, max: BigInt(large), declaredMimeType: 'text/plain' }), { code: 'UPLOAD_SIZE_MISMATCH' })
+  const extra = await assert.rejects(prepareFormUpload({ ...largeLimits, stream: source(large), expected: 3n }), { code: 'UPLOAD_SIZE_MISMATCH' })
   assert.equal(extra, undefined)
   const header = Buffer.from('00000018667479706176696600000000', 'hex')
-  const upload = await prepareFormUpload({ stream: Readable.from([header]), expected: BigInt(header.length), max: BigInt(header.length), declaredMimeType: 'application/octet-stream' })
+  const upload = await prepareFormUpload({ stream: Readable.from([header]), expected: BigInt(header.length), max: BigInt(header.length), declaredMimeType: 'application/octet-stream', expectedSha256: digest(header) })
   assert.equal(upload.mimeType, 'image/avif')
   const chunks: Buffer[] = []
   for await (const chunk of upload.body) chunks.push(chunk)
@@ -67,7 +85,9 @@ test('large camera files are sniffed from a fragmented prefix without buffering 
     yield header.subarray(10)
     for (let left = large - header.length; left > 0; left -= chunkSize) yield Buffer.alloc(Math.min(left, chunkSize))
   })(), { objectMode: false, highWaterMark: chunkSize })
-  const upload = await prepareFormUpload({ stream: input, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'application/octet-stream' })
+  const expectedBody = Buffer.alloc(large)
+  header.copy(expectedBody)
+  const upload = await prepareFormUpload({ ...largeLimits, stream: input, declaredMimeType: 'application/octet-stream', expectedSha256: digest(expectedBody) })
   assert.equal(upload.mimeType, 'image/avif')
   let bytes = 0
   for await (const chunk of upload.body) bytes += chunk.length
@@ -76,17 +96,17 @@ test('large camera files are sniffed from a fragmented prefix without buffering 
 })
 
 test('empty, destroyed and errored inputs terminate without hanging', async () => {
-  await assert.rejects(prepareFormUpload({ stream: Readable.from([]), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' }), { code: 'UPLOAD_SIZE_MISMATCH' })
-  const tiny = await prepareFormUpload({ stream: Readable.from([Buffer.from('abc')]), expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
+  await assert.rejects(prepareFormUpload({ ...largeLimits, stream: Readable.from([]) }), { code: 'UPLOAD_SIZE_MISMATCH' })
+  const tiny = await prepareFormUpload({ ...largeLimits, stream: Readable.from([Buffer.from('abc')]) })
   await assert.rejects(async () => { for await (const _chunk of tiny.body) { /* drain */ } }, { code: 'UPLOAD_SIZE_MISMATCH' })
   const destroyed = new Readable({ read() {} })
   destroyed.destroy()
-  await assert.rejects(prepareFormUpload({ stream: destroyed, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' }), /closed prematurely/)
+  await assert.rejects(prepareFormUpload({ ...largeLimits, stream: destroyed }), /closed prematurely/)
   const failed = Readable.from((async function* () {
     yield Buffer.alloc(chunkSize)
     await new Promise<void>(resolve => setImmediate(resolve))
     throw new Error('incomplete multipart body')
   })(), { objectMode: false, highWaterMark: chunkSize })
-  const upload = await prepareFormUpload({ stream: failed, expected: BigInt(large), max: BigInt(large), declaredMimeType: 'text/plain' })
+  const upload = await prepareFormUpload({ ...largeLimits, stream: failed })
   await assert.rejects(async () => { for await (const _chunk of upload.body) { /* drain */ } }, /incomplete multipart body/)
 })

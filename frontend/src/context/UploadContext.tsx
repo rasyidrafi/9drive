@@ -1,16 +1,20 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { createUploadActions, initialUploadProgress, type UploadProgressState } from '@/lib/resumable-upload'
 import { getUploadOwner } from '@/lib/upload-checkpoints'
+import { DuplicateDialog } from '@/modules/files/duplicate-dialog'
+import { createUploadPreflight, type UploadPreflightReview } from '@/modules/files/upload-preflight-controller'
 
 export type { UploadProgressStatus, UploadProgressFile, UploadProgressState } from '@/lib/resumable-upload'
 
-type UploadContextType = { uploadProgress: UploadProgressState } & ReturnType<typeof createUploadActions>
+type UploadActions = Omit<ReturnType<typeof createUploadActions>, 'uploadFiles'> &
+  Pick<ReturnType<typeof createUploadPreflight>, 'uploadFiles'>
+type UploadContextType = { uploadProgress: UploadProgressState } & UploadActions
 type OwnedUploadContext = UploadContextType & { owner: string | null }
 
 const UPLOAD_REFRESH_DELAY_MS = 350
 
 // WHY: Keep pickers and the drive layout out of high-frequency progress renders.
-const ActionsContext = createContext<ReturnType<typeof createUploadActions> | undefined>(undefined)
+const ActionsContext = createContext<UploadActions | undefined>(undefined)
 
 export function useUploadActions() {
   const actions = useContext(ActionsContext)
@@ -22,10 +26,11 @@ const UploadContext = createContext<OwnedUploadContext | undefined>(undefined)
 
 export function UploadProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState({ uploadProgress: initialUploadProgress, owner: null as string | null })
-  const [actions] = useState(() => {
+  const [review, setReview] = useState<UploadPreflightReview | null>(null)
+  const [{ actions, preflight }] = useState(() => {
     // WHY: Coalesce listing and quota refreshes during bursts while keeping long batches incremental.
     let refreshScheduled = false
-    return createUploadActions((uploadProgress, owner) => setSnapshot({ uploadProgress, owner }), () => {
+    const queue = createUploadActions((uploadProgress, owner) => setSnapshot({ uploadProgress, owner }), () => {
       if (refreshScheduled) return
       refreshScheduled = true
       window.setTimeout(() => {
@@ -34,7 +39,22 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event('9drive:upload-completed'))
       }, UPLOAD_REFRESH_DELAY_MS)
     })
+    const preflight = createUploadPreflight({ queue: queue.uploadFiles, publish: setReview })
+    return {
+      preflight,
+      actions: {
+        ...queue,
+        uploadFiles: preflight.uploadFiles,
+        hasPendingUploads: () => preflight.hasPending() || queue.hasPendingUploads(),
+        cancelAllUploads: () => {
+          preflight.cancel()
+          return queue.cancelAllUploads()
+        },
+      },
+    }
   })
+
+  useLayoutEffect(() => preflight.cancel, [preflight])
 
   const pending = actions.hasPendingUploads()
   useLayoutEffect(() => {
@@ -54,6 +74,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     <ActionsContext.Provider value={actions}>
       <UploadContext.Provider value={contextValue}>
         {children}
+        {review && preflight.isReviewCurrent(review.id) && <DuplicateDialog key={review.id} {...review} />}
       </UploadContext.Provider>
     </ActionsContext.Provider>
   )

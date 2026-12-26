@@ -12,7 +12,6 @@ export const ONE_BYTE = 1n
 
 const MAX_FILE_NAME_LENGTH = 255
 const MAX_MIME_TYPE_LENGTH = 191
-const DEFAULT_MIME_TYPE = 'application/octet-stream'
 const CONTENT_RANGE_PATTERN = /^bytes\s+(\d+)-(\d+)\/(\d+)$/
 const ACKNOWLEDGED_RANGE_PATTERN = /^bytes=0-(\d+)$/i
 const FAILED_PROVIDER_UPLOAD_STATUSES: readonly number[] = [
@@ -27,12 +26,8 @@ export type UploadMeta = {
   mimeType: string
   sizeBytes: bigint
   folderId?: string
-}
-export type FormFields = {
-  sizeBytes?: bigint
-  fileName?: string
-  mimeType?: string
-  folderId?: string
+  sha256: string
+  allowDuplicate: boolean
 }
 export type UploadFileInfo = { filename: string; mimeType: string }
 export type UploadRequestFailure = { code: string; message: string }
@@ -44,11 +39,14 @@ export type ContentRange = {
 }
 export type UploadMetaResult = { meta: UploadMeta } | { failure: UploadRequestFailure }
 
+export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
+const invalidFormMetadata = { code: 'UPLOAD_INVALID_METADATA', message: 'Upload metadata is invalid.' }
+
 const batchMetaSchema = z.array(
   z.object({
-    fieldName: z.string(),
-    fileName: z.string(),
-    mimeType: z.string(),
+    fieldName: z.string().min(1),
+    fileName: z.string().min(1).max(MAX_FILE_NAME_LENGTH),
+    mimeType: z.string().min(1).max(MAX_MIME_TYPE_LENGTH).regex(/^[^\r\n]+$/),
     sizeBytes: z
       .union([z.string().regex(/^\d+$/), z.number().int().nonnegative()])
       .transform((value) => BigInt(value)),
@@ -56,6 +54,8 @@ const batchMetaSchema = z.array(
       .string()
       .nullish()
       .transform((value) => value ?? undefined),
+    sha256: sha256Schema,
+    allowDuplicate: z.boolean().default(false),
   }),
 )
 
@@ -69,6 +69,8 @@ const resumableInitSchema = z.object({
   sizeBytes: z.string().regex(/^\d+$/),
   folderId: z.string().nullable().optional(),
   targetAccountId: z.string().nullable().optional(),
+  sha256: sha256Schema,
+  allowDuplicate: z.boolean().default(false),
 })
 
 export type ResumableInitInput = z.infer<typeof resumableInitSchema>
@@ -89,33 +91,16 @@ export function nonEmptyOrNull(value: string | null | undefined): string | null 
   return typeof value === 'string' && value !== '' ? value : null
 }
 
-export function resolveUploadMeta(options: {
-  fields: FormFields
-  batchMeta: UploadMeta[] | null
-  fieldName: string
-  info: UploadFileInfo
-}): UploadMeta | null | undefined {
-  const { fields, batchMeta, fieldName, info } = options
-  if (batchMeta !== null) return batchMeta.find((item) => item.fieldName === fieldName)
-  if (fields.sizeBytes === undefined || fields.sizeBytes === ZERO_BYTES) return null
-  return {
-    fieldName,
-    sizeBytes: fields.sizeBytes,
-    fileName: nonEmptyOr(fields.fileName, info.filename),
-    mimeType: nonEmptyOr(fields.mimeType, nonEmptyOr(info.mimeType, DEFAULT_MIME_TYPE)),
-    folderId: fields.folderId,
-  }
-}
-
 export function validateFormMeta(
-  meta: UploadMeta | null | undefined,
+  meta: UploadMeta | undefined,
   maxUploadBytes: bigint,
 ): UploadMetaResult {
-  if (meta === null || meta === undefined || meta.sizeBytes <= ZERO_BYTES) {
+  if (!meta) return { failure: invalidFormMetadata }
+  if (meta.sizeBytes <= ZERO_BYTES) {
     return {
       failure: {
         code: 'UPLOAD_SIZE_REQUIRED',
-        message: 'sizeBytes field must be sent before file field.',
+        message: 'File size must be positive.',
       },
     }
   }

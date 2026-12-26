@@ -16,6 +16,7 @@ import {
   snapshot,
   upstreamError,
 } from './s3-multipart-state.js'
+import type { UploadSessionInput } from './upload-admission.js'
 
 const MiB = 1_048_576n
 const MULTIPART_THRESHOLD_MIB = 16n
@@ -81,7 +82,7 @@ async function cleanupFailedInit(
   if (certain) await prisma.uploadSession.deleteMany({ where: snapshot(session) })
 }
 
-type InitData = Pick<UploadSession, 'userId' | 'folderId' | 'fileName' | 'mimeType' | 'sizeBytes'>
+type InitData = UploadSessionInput & { allowDuplicate?: boolean }
 
 export async function initS3Multipart(data: InitData, accountId: string) {
   const partSize = s3MultipartPartSize(data.sizeBytes)
@@ -99,7 +100,7 @@ export async function initS3Multipart(data: InitData, accountId: string) {
 }
 
 async function reserveMultipartSession(
-  data: InitData,
+  { allowDuplicate, ...data }: InitData,
   {
     accountId,
     quota,
@@ -108,7 +109,8 @@ async function reserveMultipartSession(
     partSize,
   }: { accountId: string; quota: bigint | null; id: string; key: string; partSize: number },
 ) {
-  return await reserveSpace({ accountId, quota, size: data.sizeBytes }, (tx) =>
+  const admission = { ...data, allowDuplicate }
+  return await reserveSpace({ accountId, quota, size: data.sizeBytes, admission }, (tx) =>
     tx.uploadSession.create({
       data: {
         ...data,

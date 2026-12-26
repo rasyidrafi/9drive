@@ -1,10 +1,8 @@
 import { prisma } from '../../config/prisma.js'
 import { abortS3Multipart } from './s3-multipart.js'
 import { requestUploadCancellation } from './upload-cancellation.js'
-import { UPLOAD_LEASE_MS } from './upload-state.js'
+import { UPLOAD_EXPIRY_MS, UPLOAD_LEASE_MS } from './upload-state.js'
 
-// WHY: Expiry allows a second day beyond the browser checkpoint lifetime.
-const expiryMs = 172_800_000
 const intervalMs = 900_000
 const cancelIntervalMs = 30_000
 const sweepBatchSize = 25
@@ -20,7 +18,7 @@ export async function sweepExpiredUploads() {
     const candidates = await prisma.uploadSession.findMany({
       where: {
         status: { in: ['s3_multipart', 's3_busy'] },
-        s3UpdatedAt: { lt: new Date(Date.now() - expiryMs) },
+        s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_EXPIRY_MS) },
         ...cursorFilter(after),
       },
       orderBy: { id: 'asc' }, take: sweepBatchSize,

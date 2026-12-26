@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { getStoredUser } from '@/lib/auth'
 
 export const BYTES_PER_MIB = 1_048_576
@@ -7,16 +9,13 @@ export const S3_MULTIPART_THRESHOLD = S3_MULTIPART_THRESHOLD_MIB * BYTES_PER_MIB
 export const CHECKPOINTS_CHANGED = '9drive:upload-checkpoints-changed'
 const SECONDS_PER_DAY = 86_400
 const CHECKPOINT_TTL_MS = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND
-const HASH_SLICE_MIB = 8
-const HASH_SLICE_SIZE = HASH_SLICE_MIB * BYTES_PER_MIB
-const SHA256_DIGEST_BYTES = 32
-const HEX_RADIX = 16
 
 export function isNonEmptyUploadString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
 export type UploadCheckpoint = { fingerprint: string; sessionId: string; partSize: number; expiresAt: number }
+export type UploadIdentity = { sha256: string; allowDuplicate: boolean }
 
 export function getUploadOwner() {
   try {
@@ -26,7 +25,7 @@ export function getUploadOwner() {
 }
 
 function storageKey(owner: string) {
-  return `9drive:upload-checkpoints:v1:${owner}`
+  return `9drive:upload-checkpoints:sha256:${owner}`
 }
 
 export function notifyCheckpointChange() {
@@ -87,74 +86,19 @@ export function removeUploadCheckpoint(owner: string | null, sessionId: string) 
   if (isNonEmptyUploadString(owner)) editCheckpoints(owner, entries => entries.filter(entry => entry.sessionId !== sessionId))
 }
 
-// WHY: Blob reads and WebCrypto cannot be interrupted. Stop waiting without publishing a partial digest.
-function awaitFingerprintOperation<T>(operation: Promise<T>, signal: AbortSignal) {
-  return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'))
-    const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('Aborted', 'AbortError')) }
-    signal.addEventListener('abort', abort, { once: true })
-    void operation.then(value => { signal.removeEventListener('abort', abort); resolve(value) }, error => {
-      signal.removeEventListener('abort', abort)
-      reject(error instanceof Error ? error : new Error('Upload fingerprint operation failed', { cause: error }))
-    })
-  })
-}
-
 type FingerprintInput = {
   owner: string
   file: File
+  identity: UploadIdentity
   mimeType: string
   folderId: string | null
   targetAccountId: string | null
-  shouldStop: () => boolean
-  signal: AbortSignal
 }
 
-type SliceFingerprintOptions = {
-  file: File
-  crypto: SubtleCrypto
-  stopped: () => boolean
-  signal: AbortSignal
-}
-
-async function digestSlice(slice: Blob, { crypto, stopped, signal }: SliceFingerprintOptions) {
-  const bytes = await awaitFingerprintOperation(slice.arrayBuffer(), signal)
-  if (stopped()) return undefined
-  return await awaitFingerprintOperation(crypto.digest('SHA-256', bytes), signal)
-}
-
-async function* digestFileSlices(options: SliceFingerprintOptions) {
-  const { file, stopped } = options
-  for (let offset = 0; offset < file.size && !stopped(); offset += HASH_SLICE_SIZE) {
-    yield digestSlice(file.slice(offset, offset + HASH_SLICE_SIZE), options)
-  }
-}
-
-export async function fingerprintUpload({ owner, file, mimeType, folderId, targetAccountId, shouldStop, signal }: FingerprintInput) {
-  try {
-    if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.subtle === 'undefined') return undefined
-    const crypto = globalThis.crypto.subtle
-    const stopped = () => signal.aborted || shouldStop()
-    if (stopped()) return undefined
-
-    const cancellable = <T>(operation: Promise<T>) => awaitFingerprintOperation(operation, signal)
-
-    const digests = new Uint8Array((Math.ceil(file.size / HASH_SLICE_SIZE) + 1) * SHA256_DIGEST_BYTES)
-    const metadata = new TextEncoder().encode(JSON.stringify([
-      owner, folderId, targetAccountId, file.name, mimeType, file.size,
-    ]))
-    digests.set(new Uint8Array(await cancellable(crypto.digest('SHA-256', metadata))))
-    let digestOffset = SHA256_DIGEST_BYTES
-    for await (const sliceDigest of digestFileSlices({ file, crypto, stopped, signal })) {
-      if (sliceDigest === undefined) return undefined
-      digests.set(new Uint8Array(sliceDigest), digestOffset)
-      digestOffset += SHA256_DIGEST_BYTES
-    }
-    if (digestOffset !== digests.length || stopped()) return undefined
-    const digest = await cancellable(crypto.digest('SHA-256', digests))
-    if (stopped()) return undefined
-    return Array.from(new Uint8Array(digest), byte => byte.toString(HEX_RADIX).padStart(2, '0')).join('')
-  } catch {
-    return undefined
-  }
+export function fingerprintUpload({ owner, file, identity, mimeType, folderId, targetAccountId }: FingerprintInput) {
+  // WHY: A checkpoint must not bypass a different duplicate decision.
+  const metadata = JSON.stringify([
+    owner, folderId, targetAccountId, file.name, mimeType, file.size, identity.sha256, identity.allowDuplicate,
+  ])
+  return bytesToHex(sha256(new TextEncoder().encode(metadata)))
 }

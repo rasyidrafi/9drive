@@ -2,7 +2,7 @@ import { HTTP } from '../../utils/http-status.js'
 import type { ConnectedAccount, File, Prisma, UploadSession } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
-import { UPLOAD_MEDIA_PRIORITY, uploadPublication } from './publication.js'
+import { UPLOAD_MEDIA_PRIORITY, resumablePublication } from './publication.js'
 import { HttpError } from '../../utils/http-error.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { getAuthedGoogleClient, syncGoogleQuota } from '../google/google.service.js'
@@ -174,11 +174,11 @@ function providerMetadata(value: string | undefined, fallback: string) {
   return value === '' ? fallback : value ?? fallback
 }
 
-async function publishExistingGoogleFile(tx: Prisma.TransactionClient, options: { file: File; first: boolean }) {
+async function publishExistingGoogleFile(tx: Prisma.TransactionClient, options: { file: File; first: boolean; session: UploadSession }) {
   const { file, first } = options
-  const publication = await uploadPublication(tx)
-  if (first && publication.uploadedAt && !file.uploadedAt) {
-    await tx.file.updateMany({ where: { id: file.id, uploadedAt: null }, data: publication })
+  if (first && !file.uploadedAt) {
+    const publication = await resumablePublication(tx, options.session)
+    await tx.file.updateMany({ where: { id: file.id, uploadedAt: null, contentSha256: null }, data: publication })
   }
   await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
   if (first) await enqueueAutomaticInTransaction(tx, file)
@@ -201,10 +201,10 @@ export async function commitGoogleSession(session: UploadSession, { accountId, r
       if (current?.status !== 'completed') throw new HttpError(HTTP.CONFLICT, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
     }
     const existing = await tx.file.findFirst({ where: source })
-    if (existing) return await publishExistingGoogleFile(tx, { file: existing, first: Boolean(claim.count) })
+    if (existing) return await publishExistingGoogleFile(tx, { file: existing, first: Boolean(claim.count), session })
     if (!claim.count) throw new HttpError(HTTP.CONFLICT, 'UPLOAD_SESSION_CLOSED', 'Upload session is closed.')
     const file = await tx.file.create({ data: {
-      ...source, ...await uploadPublication(tx), folderId: session.folderId, localPlacement: true, name: providerMetadata(metadata.name, session.fileName),
+      ...source, ...await resumablePublication(tx, session), folderId: session.folderId, localPlacement: true, name: providerMetadata(metadata.name, session.fileName),
       mimeType: providerMetadata(metadata.mimeType, session.mimeType), sizeBytes: session.sizeBytes, checksum: metadata.md5Checksum ?? null,
     } })
     await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })

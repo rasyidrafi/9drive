@@ -4,7 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { createAuditLog } from '../../utils/audit.js'
 import { enqueueAutomaticInTransaction } from '../compression/queue.js'
 import { enqueueInTransaction } from '../media/queue.js'
-import { UPLOAD_MEDIA_PRIORITY, uploadPublication } from './publication.js'
+import { UPLOAD_MEDIA_PRIORITY, resumablePublication } from './publication.js'
 import {
   abortProviderUpload,
   type Config,
@@ -66,7 +66,7 @@ async function publish(session: UploadSession, { config, key }: { config: Config
     const folder = await findOwnedFolder(tx, session)
     const file = await tx.file.create({
       data: {
-        ...(await uploadPublication(tx)),
+        ...(await resumablePublication(tx, session)),
         id: session.id,
         userId: session.userId,
         connectedAccountId: config.connectedAccountId,

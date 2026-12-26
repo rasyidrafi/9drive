@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chromium } from 'playwright-core'
 import { checkThumbnailDelivery } from './thumbnail-delivery.mjs'
 
@@ -42,6 +42,7 @@ assert.equal(report.storage.connected, 1)
 console.log('OK: fresh MySQL migrations, two accounts, S3 connection and admin health')
 
 const { sessionId } = await request('/uploads/resumable/init', owner, 'POST', {
+  sha256: createHash('sha256').update(Buffer.alloc(17 * 1024 ** 2)).digest('hex'),
   fileName: 'discard.bin', mimeType: 'application/octet-stream', sizeBytes: String(17 * 1024 ** 2),
 }, 201)
 const statusPath = `/uploads/resumable/status/${sessionId}`
@@ -57,7 +58,7 @@ console.log('OK: owner-only multipart progress and idempotent cancellation')
 
 const browser = await chromium.launch({
   executablePath: '/usr/bin/chromium', headless: true,
-  args: [`--unsafely-treat-insecure-origin-as-secure=${origin}`], // local fixture only: Web Crypto for resume
+  args: [`--unsafely-treat-insecure-origin-as-secure=${origin}`], // local fixture only: Web Locks for cross-tab resume
 })
 try {
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -106,6 +107,22 @@ try {
   assert.ok(bytes.equals(Buffer.from(await result.arrayBuffer())))
   console.log('OK: browser login, interrupted S3 multipart, resume after reload, byte-identical download')
 
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const lookup = token => request('/uploads/duplicates', token, 'POST', { files: [{ sha256 }] })
+  await page.waitForFunction(async ({ origin, owner, sha256 }) => {
+    const response = await fetch(`${origin}/api/uploads/duplicates`, {
+      method: 'POST', headers: { Authorization: `Bearer ${owner}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: [{ sha256 }] }),
+    })
+    return (await response.json()).matches[0]?.kind === 'original'
+  }, { origin, owner, sha256 }, { polling: 500 })
+  assert.deepEqual((await lookup(other)).matches, [])
+  assert.equal((await lookup(owner)).matches[0].fileId, files[0].id)
+  await upload('renamed.bin', 'application/octet-stream', bytes)
+  await page.getByRole('button', { name: 'Finish without uploading' }).click()
+  assert.equal(ranges.length, 7)
+  console.log('OK: server-verified matching after rename, private to owner, no duplicate PUT')
+
   const { folder } = await request('/folders', owner, 'POST', { name: 'Archive' }, 201)
   const path = `/files/${files[0].id}`
   const { file } = await request(path, owner, 'PATCH', { folderId: folder.id, name: 'archived.bin' })
@@ -123,7 +140,15 @@ try {
     const ctx = canvas.getContext('2d'); ctx.fillStyle = '#204f3b'; ctx.fillRect(0,0,500,320)
     return canvas.toDataURL().split(',')[1]
   })
-  await upload('sample.png', 'image/png', Buffer.from(png, 'base64'))
+  await page.getByRole('button', { name: 'Upload', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Upload files' })
+  await picker.locator('input[type=file]').setInputFiles(['sample.png', 'renamed.png'].map(name => ({
+    name, mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  })))
+  await picker.getByRole('button', { name: 'Upload 2 files' }).click()
+  const review = page.getByRole('dialog', { name: 'Review upload matches' })
+  assert.equal(await review.getByRole('checkbox', { name: 'Upload anyway: renamed.png' }).isChecked(), false)
+  await review.getByRole('button', { name: 'Upload 1 file' }).click()
   await page.getByRole('button', { name: 'Open sample.png menu' }).waitFor()
   await page.goto(origin + '/gallery')
   const photo = page.getByRole('button', { name: 'Preview photo: sample.png' })

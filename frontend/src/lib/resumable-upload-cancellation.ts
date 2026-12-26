@@ -25,6 +25,7 @@ import {
 type DiscardOutcome = 'completed' | 'canceled' | 'cancel_pending'
 
 function publishCancelPending(state: UploadState, job: UploadJob) {
+  job.item.file = undefined
   state.updateFile(job, {
     status: 'cancel_pending',
     queued: false,
@@ -33,18 +34,12 @@ function publishCancelPending(state: UploadState, job: UploadJob) {
   })
 }
 
-export async function markCancelPending(
-  state: UploadState,
-  { job, signal }: { job: UploadJob; signal: AbortSignal },
-) {
-  const { item } = job
+export async function markCancelPending(state: UploadState, job: UploadJob) {
+  const { owner, session } = job.item
   // WHY: The server durably owns cleanup; never resume this session, even if another tab discovered the outcome first.
-  item.finished = true
-  item.file = undefined
-  item.hashController?.abort()
-  if (item.session) {
+  if (session) {
     try {
-      await removeCheckpoint({ owner: item.owner, sessionId: item.session.sessionId, signal })
+      await removeCheckpoint({ owner, sessionId: session.sessionId })
     } catch {
       return
     }
@@ -54,7 +49,6 @@ export async function markCancelPending(
 
 export async function cancelAttempt(state: UploadState, job: UploadJob) {
   const { batch, item } = job
-  item.hashController?.abort()
   const { session } = item
   if (!session) {
     state.finish(job, 'canceled')
@@ -68,8 +62,6 @@ export async function cancelAttempt(state: UploadState, job: UploadJob) {
       { name: sessionLock(request), signal: request.signal },
       async () => {
         const status = await deleteSession(request)
-        // WHY: Prevent a background fingerprint from recreating a removed checkpoint.
-        item.finished = true
         await removeCheckpoint(request)
         return status
       },
@@ -78,7 +70,7 @@ export async function cancelAttempt(state: UploadState, job: UploadJob) {
   } catch (error) {
     if (!state.isCurrent(batch)) return
     if (isCancelPending(error)) {
-      await markCancelPending(state, { job, signal: request.signal })
+      await markCancelPending(state, job)
     } else {
       state.updateFile(job, {
         status: 'cancel_failed',
@@ -133,13 +125,6 @@ async function discardCheckpoint(state: UploadState, request: SessionRequest) {
           return true
         const status = await getDiscardOutcome(request)
         const batch = state.activeBatch()
-        if (batch) {
-          forIdleSessionJobs({ batch, sessionId }, ({ item }) => {
-            item.finished = true
-            item.hashController?.abort()
-            if (status === 'cancel_pending') item.file = undefined
-          })
-        }
         await removeCheckpoint(request)
         if (batch && state.isCurrent(batch)) {
           forIdleSessionJobs({ batch, sessionId }, (job) => {
@@ -167,13 +152,11 @@ export async function discardSavedUploads(state: UploadState) {
   })
   try {
     // WHY: Keep saved-upload deletion and its retries serial rather than issuing an unbounded batch of DELETEs.
-    const discarding = saved.reduce<Promise<boolean> | undefined>((previous, { sessionId }) => {
-      const discard = async (allDiscarded: boolean) =>
-        (await discardCheckpoint(state, { owner, signal: controller.signal, sessionId })) &&
-        allDiscarded
-      return previous ? previous.then(discard) : discard(true)
-    }, undefined)
-    return discarding ? await discarding : true
+    let allDiscarded = true
+    for (const { sessionId } of saved) {
+      if (!(await discardCheckpoint(state, { owner, signal: controller.signal, sessionId }))) allDiscarded = false
+    }
+    return allDiscarded
   } finally {
     stopWatching()
     notifyCheckpointChange()

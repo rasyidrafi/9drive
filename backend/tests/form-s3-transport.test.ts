@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
@@ -43,7 +44,8 @@ test('S3 SDK streams fixed-length form parts over HTTP', { timeout: 5000 }, asyn
       yield Buffer.alloc(Math.min(64 * 1024, size - offset), 0x61)
     }
   })(), { objectMode: false })
-  const upload = await prepareFormUpload({ stream: source, expected: BigInt(size), max: BigInt(size), declaredMimeType: 'text/plain' })
+  const expectedSha256 = createHash('sha256').update(Buffer.alloc(size, 0x61)).digest('hex')
+  const upload = await prepareFormUpload({ stream: source, expected: BigInt(size), max: BigInt(size), declaredMimeType: 'text/plain', expectedSha256 })
   const config = {
     bucket: 'bucket', region: 'us-east-1', endpoint: `http://127.0.0.1:${port}`, forcePathStyle: true,
     accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test'),

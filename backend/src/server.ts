@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { startContentVerification } from './modules/uploads/verification-queue.js'
 import { startExpirySweep } from './modules/uploads/upload-expiry.js'
 import { app, startExtensions } from './app.js'
 import { env } from './config/env.js'
@@ -86,6 +87,7 @@ server.headersTimeout = HEADERS_TIMEOUT_MS
 server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 server.listen(env.APP_PORT, () => {
   startExpirySweep()
+  startContentVerification(server)
   startExtensions()
   process.stdout.write(`Backend listening on port ${env.APP_PORT}\n`)
 })

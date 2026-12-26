@@ -18,6 +18,7 @@ export type ResumableSession = { sessionId: string; provider: 'google_drive' | '
 export type UploadReply = { status: string; offset?: string | number; partSize?: number }
 export type UploadRequest = { owner: string | null; signal: AbortSignal }
 export type SessionRequest = UploadRequest & { sessionId: string }
+export type UploadIdentityConflict = 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS'
 
 export function checkOwner(owner: string | null) {
   if (owner !== getUploadOwner()) throw new Error('Upload account changed')
@@ -40,16 +41,25 @@ export function hasPartSize(size: number | undefined): size is number {
 }
 
 export function isTransient(error: unknown) {
-  if (error === null || typeof error !== 'object' || isCancelPending(error)) return false
+  if (error === null || typeof error !== 'object' || isCancelPending(error) || uploadIdentityConflict(error)) return false
   const { status, name } = error as { status?: unknown; name?: string }
   if (typeof status === 'number') return RETRYABLE_HTTP_STATUSES.has(status) || status >= HTTP_SERVER_ERROR_START
   return name === 'TypeError' || name === 'NetworkError' || name === 'TimeoutError'
 }
 
-export function isCancelPending(error: unknown) {
-  if (error === null || typeof error !== 'object') return false
+function conflictCode(error: unknown) {
+  if (error === null || typeof error !== 'object') return undefined
   const { status, code } = error as { status?: unknown; code?: unknown }
-  return status === HTTP_CONFLICT && code === 'UPLOAD_CANCEL_PENDING'
+  return status === HTTP_CONFLICT ? code : undefined
+}
+
+export function isCancelPending(error: unknown) {
+  return conflictCode(error) === 'UPLOAD_CANCEL_PENDING'
+}
+
+export function uploadIdentityConflict(error: unknown): UploadIdentityConflict | undefined {
+  const code = conflictCode(error)
+  return code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' ? code : undefined
 }
 
 export function waitForRetry(index: number, { signal, error }: { signal: AbortSignal; error: unknown }) {

@@ -9,6 +9,8 @@ const entry = 'upload-lifecycle-test-entry'
 const reactVirtual = 'virtual:upload-lifecycle-react'
 const uploadVirtual = 'virtual:upload-lifecycle-upload'
 const checkpointsVirtual = 'virtual:upload-lifecycle-checkpoints'
+const dialogId = '\0virtual:upload-lifecycle-dialog'
+const hashId = '\0virtual:upload-lifecycle-hash'
 const reactId = `\0${reactVirtual}`
 const uploadId = `\0${uploadVirtual}`
 const checkpointsId = `\0${checkpointsVirtual}`
@@ -138,6 +140,7 @@ export function createUploadActions() {
     },
     retryFailedUpload: async () => {},
     cancelUpload: async () => {},
+    cancelAllUploads: async () => {},
     dismissUploadProgress: () => {},
     getSavedUploadCount: () => 0,
     discardSavedUploads: async () => true,
@@ -148,6 +151,7 @@ export const initialUploadProgress = { open: false, fileName: '', percent: 0, st
 `
 
 const checkpointsStub = `
+export const MILLISECONDS_PER_SECOND = 1000
 export function getUploadOwner() {
   return null
 }
@@ -172,6 +176,8 @@ const bundle = await build({
       if (id === 'react' || id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime' || id === reactVirtual || id === reactId) return reactId
       if (id === '@/lib/resumable-upload' || /\/src\/lib\/resumable-upload(?:\.ts)?$/.test(id) || id === uploadVirtual || id === uploadId) return uploadId
       if (id === '@/lib/upload-checkpoints' || /\/src\/lib\/upload-checkpoints(?:\.ts)?$/.test(id) || id === checkpointsVirtual || id === checkpointsId) return checkpointsId
+      if (id === '@/modules/files/duplicate-dialog' || /\/modules\/files\/duplicate-dialog(?:\.tsx)?$/.test(id)) return dialogId
+      if (id === './content-hash') return hashId
       return null
     },
     load(id) {
@@ -179,6 +185,8 @@ const bundle = await build({
       if (id === reactId) return reactStub
       if (id === uploadId) return uploadStub
       if (id === checkpointsId) return checkpointsStub
+      if (id === dialogId) return 'export const DuplicateDialog = () => null'
+      if (id === hashId) return 'export const createUploadHasher = () => { throw new Error("Unexpected hash") }'
       return null
     },
   }],

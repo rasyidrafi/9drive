@@ -10,13 +10,15 @@ const shellEndpoint = `'${uploadEndpoint.replaceAll("'", "'\"'\"'")}'`
 
 const curlExample = `# Save your key in NINE_DRIVE_API_KEY on this machine.
 bytes=$(wc -c < hello.txt | tr -d '[:space:]')
-metadata=$(printf '[{"fieldName":"file-0","fileName":"hello.txt","mimeType":"text/plain","sizeBytes":"%s"}]' "$bytes")
+sha256=$(sha256sum < hello.txt | cut -d ' ' -f 1)
+metadata=$(printf '[{"fieldName":"file-0","fileName":"hello.txt","mimeType":"text/plain","sizeBytes":"%s","sha256":"%s"}]' "$bytes" "$sha256")
 printf 'Authorization: Bearer %s\\n' "\${NINE_DRIVE_API_KEY:?Set your API key}" | \\
 curl --fail-with-body ${shellEndpoint} --header @- \\
   --form-string "filesMeta=$metadata" \\
   -F 'file-0=@hello.txt;type=text/plain'`
 
 const jsExample = `// Run locally with Node.js 20+; do not ship this key to a browser.
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
 const key = process.env.NINE_DRIVE_API_KEY
@@ -24,10 +26,12 @@ if (!key) throw new Error('Set NINE_DRIVE_API_KEY')
 
 const fileName = 'hello.txt'
 const mimeType = 'text/plain'
-const file = new Blob([await readFile(fileName)], { type: mimeType })
+const bytes = await readFile(fileName)
+const sha256 = createHash('sha256').update(bytes).digest('hex')
+const file = new Blob([bytes], { type: mimeType })
 const form = new FormData()
 form.append('filesMeta', JSON.stringify([
-  { fieldName: 'file-0', fileName, mimeType, sizeBytes: String(file.size) },
+  { fieldName: 'file-0', fileName, mimeType, sizeBytes: String(file.size), sha256 },
 ]))
 form.append('file-0', file, fileName)
 
@@ -50,6 +54,13 @@ export function ApiUploadReference() {
           <Button variant="outline" size="sm" type="button" aria-label="Copy endpoint URL" onClick={() => void copy(uploadEndpoint, { label: 'Endpoint URL' })}><Clipboard size={15} aria-hidden="true" />Copy</Button>
         </div>
         <p className="api-code wrap-anywhere"><code><strong className="text-accent">POST</strong> {uploadEndpoint}</code></p>
+      </div>
+      <div className="api-reference-example">
+        <h3>File metadata</h3>
+        <p className="text-sm text-dim">
+          Each <code>filesMeta</code> entry requires a <code>sha256</code> digest of the exact file bytes as 64 lowercase hexadecimal characters.
+          The optional <code>allowDuplicate</code> JSON boolean defaults to <code>false</code>.
+        </p>
       </div>
       <div className="api-reference-example">
         <h3>Authorization</h3>

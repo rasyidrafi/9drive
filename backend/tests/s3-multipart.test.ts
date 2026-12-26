@@ -20,7 +20,8 @@ const { requestUploadCancellation } = require('../src/modules/uploads/upload-can
 
 const part = 8n * 1024n * 1024n
 const size = 2n * part + 37n
-const input = { userId: 'owner', folderId: null, fileName: 'test.bin', mimeType: 'application/octet-stream', sizeBytes: size }
+const input = { userId: 'owner', folderId: null, fileName: 'test.bin', mimeType: 'application/octet-stream', sizeBytes: size,
+  expectedSha256: 'a'.repeat(64), allowDuplicate: true }
 const config = {
   connectedAccountId: 'account', bucket: 'test', prefix: 'drive', region: 'us-east-1',
   accessKeyIdEncrypted: encryptText('fixture'), secretAccessKeyEncrypted: encryptText('fixture'),
@@ -64,7 +65,7 @@ function fixture(t: TestContext, quotaBytes: bigint | null = null) {
   })
   mock(prisma.uploadSession, 'create', async ({ data }: { data: SessionCreateData }) => {
     const row: UploadSession = {
-      targetConnectedAccountId: null, folderId: null, s3Offset: 0n, s3UploadId: null,
+      targetConnectedAccountId: null, folderId: null, expectedSha256: input.expectedSha256, s3Offset: 0n, s3UploadId: null,
       s3PartSize: null, s3Parts: null, cancelRequestedAt: null, s3UpdatedAt: null,
       googleSessionUri: null, errorMessage: null, createdAt: new Date(), completedAt: null,
       ...data,
@@ -301,6 +302,37 @@ test('capped multipart sessions reserve across requests and abort releases the h
   assert.equal(files.size, 0)
   await initS3Multipart(input, 'account')
   assert.deepEqual(calls, ['create', 'abort', 'create'])
+})
+
+test('capped multipart admits only one concurrent session for a hash', async (t) => {
+  const quota = size
+  const { sessions, mock } = fixture(t, quota)
+  const hash = 'a'.repeat(64)
+  const locks: string[] = []
+  mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, id: string) => {
+    assert.match(sql.join(''), /FOR UPDATE/)
+    locks.push(id)
+    return [{ totalBytes: quota, availableBytes: quota }]
+  })
+  mock(prisma.file, 'findFirst', async () => null)
+  mock(prisma.uploadSession, 'findFirst', async ({ where }: { where: { expectedSha256: string; userId: string } }) => {
+    assert.equal(where.expectedSha256, hash)
+    assert.equal(where.userId, input.userId)
+    return [...sessions.values()].find((session) => session.expectedSha256 === hash) ?? null
+  })
+  const send = t.mock.method(S3Client.prototype, 'send', async () => ({ UploadId: 'reserved' }))
+  const hashed = { ...input, expectedSha256: hash, allowDuplicate: false }
+  const results = await Promise.allSettled([
+    initS3Multipart(hashed, 'account'),
+    initS3Multipart(hashed, 'account'),
+  ])
+  assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1)
+  const rejected = results.find((result) => result.status === 'rejected')
+  assert.ok(rejected)
+  assert.equal(rejected.reason.code, 'UPLOAD_IN_PROGRESS')
+  assert.deepEqual(locks, ['account', 'owner', 'account', 'owner'])
+  assert.equal(send.mock.callCount(), 1)
+  assert.equal(sessions.size, 1)
 })
 
 test('cancellation reports completed when S3 completion won, even if abort returned success', async t => {

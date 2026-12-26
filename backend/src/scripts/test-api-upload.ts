@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { prisma } from '../config/prisma.js'
 import { deleteS3Object } from '../modules/s3/s3.service.js'
@@ -8,7 +9,7 @@ const apiUrl = configuredUrl === '' ? 'http://localhost:4000' : configuredUrl
 const KEY_PREFIX_LENGTH = 16
 
 function smokeUploadForm() {
-  const content = 'api upload smoke test'
+  const content = Buffer.from('api upload smoke test')
   const form = new FormData()
   form.append(
     'filesMeta',
@@ -17,7 +18,8 @@ function smokeUploadForm() {
         fieldName: 'file-0',
         fileName: 'api-upload-smoke.txt',
         mimeType: 'text/plain',
-        sizeBytes: String(Buffer.byteLength(content)),
+        sizeBytes: String(content.length),
+        sha256: createHash('sha256').update(content).digest('hex'),
       },
     ]),
   )

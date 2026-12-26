@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { PassThrough, Readable, Writable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
@@ -139,7 +140,7 @@ test('streamS3File surfaces a provider 416 as a range error', async (t) => {
 async function multipartUpload(files: Array<{ name: string; body: string; declaredSize: number }>, closeMultipart = true) {
   const { handleUpload } = await import('../src/modules/uploads/upload.routes.js')
   const boundary = 's3-test-boundary'
-  const meta = files.map(({ name, declaredSize }, index) => ({ fieldName: `file-${index}`, fileName: name, mimeType: 'text/plain', sizeBytes: declaredSize }))
+  const meta = files.map(({ name, body, declaredSize }, index) => ({ sha256: createHash('sha256').update(body).digest('hex'), allowDuplicate: true, fieldName: `file-${index}`, fileName: name, mimeType: 'text/plain', sizeBytes: declaredSize }))
   const metaPart = `--${boundary}\r\nContent-Disposition: form-data; name="filesMeta"\r\n\r\n${JSON.stringify(meta)}\r\n`
   const fileParts = files.map(({ name, body }, index) => `--${boundary}\r\nContent-Disposition: form-data; name="file-${index}"; filename="${name}"\r\nContent-Type: text/plain\r\n\r\n${body}\r\n`)
   const closing = closeMultipart ? `--${boundary}--\r\n` : ''

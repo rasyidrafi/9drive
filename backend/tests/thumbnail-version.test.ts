@@ -25,6 +25,9 @@ test('thumbnail identity matches the durable source and profile without exposing
   assert.ok(!version.includes(file.providerFileId))
   assert.equal(fileDto(file).thumbnailVersion, version)
   assert.equal(fileDto(file).sizeBytes, '12')
+  const privateFile = { ...file, originalSizeBytes: 19n, originalSha256: 'original', contentSha256: 'content',
+    pendingSha256: 'pending', visualHash: 'visual', verifyAfter: new Date() }
+  assert.deepEqual(fileDto(privateFile), fileDto(file))
 })
 
 test('metadata changes preserve the version but owner, source and same-size replacement change it', () => {

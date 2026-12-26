@@ -135,6 +135,7 @@ function QueuedActions({ file, index, cancelUpload }: RowActionProps) {
 
 function StatusActions({ file, index, retryFailedUpload, cancelUpload }: RowActionProps) {
   const { name, status } = file
+  if (status === 'error' && file.canRetry === false) return null
   if (status === 'error') {
     return <div className="upload-actions">
       <RowActionButton ariaLabel={`Retry ${name}`} icon
