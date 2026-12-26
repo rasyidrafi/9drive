@@ -636,6 +636,33 @@ test('detection overlay numbers follow visible groups when low-confidence object
   assert.deepEqual(boxes, [threshold])
 })
 
+for (const video of [true, false]) {
+  test(`${video ? 'video' : 'animation'} Show buttons follow the timeline across interleaved tracks`, async () => {
+    const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+    const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+    const frame = (frameIndex, timestampMs) => ({ ...detectedFace, frameIndex, timestampMs })
+    const detections = [detection(detectedFace, [frame(3, 9000), frame(0, 0)]),
+      detection({ ...detectedFace, score: 0.85 }, [frame(2, 5000), frame(1, 2000)])]
+    const task = 'face.analysis'
+    globalThis.fetch = async () => Response.json({ multiFrame: true, tasks: [{ task, status: 'completed', jobs: [
+      { id: task, task, status: 'completed', output: { detections }, updatedAt: new Date().toISOString() },
+    ] }] })
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    let observed
+    function Observe() { observed = useTimedDetections(); return null }
+    await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video },
+      createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
+    await act(async () => button(video ? 'Face detection' : 'Face & object detection').click())
+    const times = []
+    for (const show of container.querySelectorAll('button[aria-label^="Show Face at"]')) {
+      await act(async () => show.click())
+      times.push(observed.seek.timestampMs)
+    }
+    assert.deepEqual(times, [0, 2000, 5000, 9000])
+    assert.deepEqual(observed.markers.map(marker => marker.timestampMs), times)
+  })
+}
+
 test('playable single-frame results register disclosed markers and Show seeks using frame geometry', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')

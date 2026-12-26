@@ -144,8 +144,23 @@ function LowConfidenceRows({ disclosed, changeDisclosure, ...rows }: DetectionRo
     <button type="button" aria-expanded={disclosed} className="text-xs text-accent underline underline-offset-2" onClick={() => changeDisclosure(!disclosed)}>
       Low-confidence objects ({rows.groups.length})
     </button>
-    {disclosed && <DetectionRows {...rows} />}
+    {disclosed && !rows.show && <DetectionRows {...rows} />}
   </div>
+}
+
+function timelineRows(groups: DetectionGroup[]) {
+  const samples = groups.flatMap(group => group.frames.map(frame => ({ group, frame })))
+  samples.sort((left, right) => left.frame.timestampMs - right.frame.timestampMs)
+  // WHY: Interleaved tracks need separate runs so successive Show actions never seek backwards.
+  const rows: DetectionGroup[] = []
+  let previous: DetectionGroup | undefined
+  for (const { group, frame } of samples) {
+    const last = rows.at(-1)
+    if (last && previous === group) last.frames.push(frame)
+    else rows.push({ ...group, frames: [frame] })
+    previous = group
+  }
+  return rows.concat(groups.filter(group => !group.frames.length))
 }
 
 function useDetectionBoxes(groups: DetectionGroup[]) {
@@ -155,20 +170,21 @@ function useDetectionBoxes(groups: DetectionGroup[]) {
     high: groups.filter(group => !isLowConfidence(group)), low: groups.filter(isLowConfidence),
   }), [groups])
   const visible = useMemo(() => lowOpen ? [...high, ...low] : high, [high, low, lowOpen])
+  const rows = useMemo(() => playable ? timelineRows(visible) : high, [playable, visible, high])
   const boxes = useMemo(() => visible.map(group => group.box), [visible])
-  const markers = useMemo(() => playable ? visible.flatMap(group => group.frames.map(frame => timedBox(group, frame))) : [], [playable, visible])
+  const markers = useMemo(() => playable ? rows.flatMap(group => group.frames.map(frame => timedBox(group, frame))) : [], [playable, rows])
   useEffect(() => {
     if (!playable) return
     setMarkers(markers)
     return () => setMarkers([])
   }, [playable, markers, setMarkers])
-  return { high, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame: playable ? show : undefined, enabled: enabled && markers.length > 0, setEnabled }
+  return { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame: playable ? show : undefined, enabled: enabled && markers.length > 0, setEnabled }
 }
 
 function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame, open }: BoxToggleProps & {
   groups: DetectionGroup[]; multiFrame: boolean; open: boolean
 }) {
-  const { high, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame, enabled, setEnabled } = useDetectionBoxes(groups)
+  const { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame, enabled, setEnabled } = useDetectionBoxes(groups)
   const showStatic = showing && !playable
   useBoxOverlay({ boxes, showing: showStatic, onBoxes })
   if (!open) return null
@@ -176,8 +192,8 @@ function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame, open }:
   const hasBoxes = playable ? markers.length > 0 : boxes.length > 0
   const canToggle = playable || Boolean(onBoxes)
   return <>
-    <DetectionRows groups={high} showing={showStatic} offset={0} multiFrame={multiFrame} show={showFrame} />
-    <LowConfidenceRows groups={low} showing={showStatic} offset={high.length} multiFrame={multiFrame}
+    <DetectionRows groups={rows} showing={showStatic} offset={0} multiFrame={multiFrame} show={showFrame} />
+    <LowConfidenceRows groups={low} showing={showStatic} offset={rows.length} multiFrame={multiFrame}
       show={showFrame} disclosed={lowOpen} changeDisclosure={setLowOpen} />
     {canToggle && (hasBoxes || active) && <BoxToggle timed={playable} showing={active} toggle={playable ? () => setEnabled(!enabled) : toggle} />}
   </>
