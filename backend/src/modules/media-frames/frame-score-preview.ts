@@ -26,7 +26,9 @@ export function isValidFrame(frame: Frame | null | undefined): frame is Frame {
     frame.rgba.length === frame.width * frame.height * RGBA_CHANNELS &&
     Number.isFinite(frame.time) &&
     frame.time >= 0 &&
-    frame.time <= 1
+    frame.time <= 1 &&
+    Number.isSafeInteger(frame.timestampMs) &&
+    frame.timestampMs >= 0
   )
 }
 

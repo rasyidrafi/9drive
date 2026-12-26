@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { MAX_INPUT_FRAMES } from './input-rendition.js'
+import { parseFrameSamples } from './frame-samples.js'
 import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 
 const MAX_LABEL_LENGTH = 80
@@ -120,8 +121,9 @@ export function validFrameReferences(result: Completion, frameDigests: unknown):
   if (!parsed.success) return false
   const { faces, objects, lines } = parsed.data
   const detections = faces ?? objects ?? lines ?? []
+  const samples = parseFrameSamples(frameDigests)
   function wasDelivered({ frameIndex }: { frameIndex: number }) {
-    return Array.isArray(frameDigests) && typeof frameDigests.at(frameIndex) === 'string'
+    return samples.at(frameIndex) !== undefined
   }
   return detections.every(row => wasDelivered(row) && (row.observations?.every(wasDelivered) ?? true))
 }

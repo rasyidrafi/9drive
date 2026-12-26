@@ -15,6 +15,7 @@ test('shared player saves position before clearing video resources on unmount', 
   const { createElement, act } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const vite = await createServer({ configFile: false, envFile: false,
+    resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } },
     plugins: [{ name: 'cleanup-player', enforce: 'pre',
       resolveId(id, importer) { if (id === './VideoPlayer' && importer?.endsWith('/SharedVideoPlayer.tsx')) return '\0cleanup-player' },
       load(id) { if (id === '\0cleanup-player') return `import { createElement, useEffect, useRef } from 'react'

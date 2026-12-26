@@ -4,6 +4,7 @@ import { profileVersion } from './profile.js'
 import { createHash } from 'node:crypto'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
+import { manualFrameKind } from '../renditions/queue.js'
 import { enqueue, taskFor } from './queue.js'
 import { readOutput } from './storage.js'
 import {
@@ -104,7 +105,7 @@ async function readOverride(file: ThumbnailSource, kind: 'thumbnail' | 'poster')
 // DESIGN: The caller must authorize both the active file and its preview capability.
 export async function getOverridePoster(file: QueueSource & ThumbnailSource, version: string): Promise<Buffer> {
   assertThumbnailVersion(file, version)
-  if (!file.mimeType.toLowerCase().startsWith('video/') || activeThumbnailOverride(file) === undefined) {
+  if (manualFrameKind(file) === undefined || activeThumbnailOverride(file) === undefined) {
     throw new HttpError(HTTP.NOT_FOUND, 'MEDIA_UNAVAILABLE', 'Poster unavailable.')
   }
   return await readOverride(file, 'poster')

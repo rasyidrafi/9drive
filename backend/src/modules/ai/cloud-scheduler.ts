@@ -50,7 +50,7 @@ async function completeCloudJob({ worker, config, signal }: CloudRun, job: Cloud
   const taxonomy = await loadTaxonomy(job.taxonomyVersion)
   const frames = await leasedFrames({ worker, id: job.id, leaseHash: tokenHash(job.leaseToken), signal })
   if (frames?.length !== 1) throw new Error('Preview unavailable')
-  const image = sharp(frames[0]).flatten({ background: '#fff' })
+  const image = sharp(frames[0].encoded).flatten({ background: '#fff' })
   if (config.provider === 'typesafe') image.resize(TYPESAFE_IMAGE_SIDE_PX, TYPESAFE_IMAGE_SIDE_PX, { fit: 'contain', background: '#fff' })
   const jpeg = await image.jpeg({ quality: JPEG_QUALITY }).toBuffer()
   const result = resultSchema.parse(await classifyCloud(config, { image: jpeg, taxonomy }))

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, createElement, act, createRoot, ThumbnailEditor
+let dom, vite, createElement, act, createRoot, ThumbnailEditor, ThumbnailWorkflow
 let root, container, props
 
 before(async () => {
@@ -13,6 +13,7 @@ before(async () => {
   globalThis.window = dom.window
   globalThis.document = dom.window.document
   globalThis.HTMLElement = dom.window.HTMLElement
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage })
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
@@ -22,6 +23,7 @@ before(async () => {
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
   ;({ ThumbnailEditor } = await vite.ssrLoadModule('/src/components/drive/ThumbnailEditor.tsx'))
+  ;({ ThumbnailWorkflow } = await vite.ssrLoadModule('/src/components/drive/ThumbnailWorkflow.tsx'))
 })
 
 afterEach(async () => {
@@ -39,6 +41,70 @@ async function render(overrides = {}) {
   root = createRoot(container)
   await act(async () => root.render(createElement('section', { id: 'fullscreen-parent' }, createElement(ThumbnailEditor, props))))
 }
+
+async function renderWorkflow(t, overrides) {
+  const settings = { x: 0.25, y: 0.75, timestampMs: 500, status: 'ready', thumbnailVersion: 'v1' }
+  const writes = []
+  const paths = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, search } = new URL(url)
+    paths.push(pathname + search)
+    if (pathname.endsWith('/thumbnail')) {
+      const header = Buffer.from('524946461600000057454250565038580a00000000000000090000090000', 'hex')
+      return new Response(header, { headers: { 'Content-Type': 'image/webp' } })
+    }
+    if (options.method !== 'PUT') return Response.json(settings)
+    const value = JSON.parse(options.body)
+    writes.push(value)
+    return Response.json({ ...settings, ...value, thumbnailVersion: 'v2' })
+  })
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root.render(createElement(ThumbnailWorkflow, {
+    fileId: 'animated', isAnimatedImage: true, imageSrc: 'blob:original',
+    close() {}, report() {}, onSaving() {}, ...overrides,
+  })))
+  return { writes, paths }
+}
+
+test('saves a selected animation frame using its still preview and timestamp', async (t) => {
+  const { writes } = await renderWorkflow(t, { action: 'frame', frame: { timestampMs: 0, src: 'blob:still' } })
+  assert.equal(image().getAttribute('src'), 'blob:still')
+  await load(100, 100)
+  await act(async () => button('Save position').click())
+  assert.deepEqual(writes, [{ x: 0.25, y: 0.75, timestampMs: 0 }])
+})
+
+test('repositions the saved still for an animation without submitting a new timestamp', async (t) => {
+  globalThis.Image = class {
+    naturalWidth = 10
+    naturalHeight = 10
+    async decode() {}
+  }
+  t.after(() => { delete globalThis.Image })
+  const { paths, writes } = await renderWorkflow(t, { action: 'position' })
+  assert.ok(paths.includes('/files/animated/thumbnail?v=v1'))
+  assert.match(image().getAttribute('src'), /^blob:/)
+  assert.notEqual(image().getAttribute('src'), 'blob:original')
+  await load(100, 100)
+  await act(async () => button('Reset').click())
+  await act(async () => button('Save position').click())
+  assert.deepEqual(writes, [{ x: 0.5, y: 0.5 }])
+})
+
+test('restores automatic animation thumbnails without loading the original', async (t) => {
+  const { paths, writes } = await renderWorkflow(t, { action: 'restore' })
+  await act(async () => button('Restore').click())
+  assert.ok(paths.every(path => path.endsWith('/thumbnail-settings')))
+  assert.deepEqual(writes, [{ x: 0.5, y: 0.5, timestampMs: null }])
+})
+
+test('static image repositioning still uses the original image', async (t) => {
+  const { paths } = await renderWorkflow(t, { action: 'position', isAnimatedImage: false })
+  assert.ok(paths.every(path => path.endsWith('/thumbnail-settings')))
+  assert.equal(image().getAttribute('src'), 'blob:original')
+})
 async function rerender(overrides) {
   props = { ...props, ...overrides }
   await act(async () => root.render(createElement('section', { id: 'fullscreen-parent' }, createElement(ThumbnailEditor, props))))
@@ -85,7 +151,7 @@ test('renders inline in the viewer with a labeled details panel, using the suppl
   assert.equal(container.querySelector('dialog'), null)
   assert.equal(editor().parentElement.id, 'fullscreen-parent')
   assert.equal(editor().querySelector('aside.media-details').getAttribute('aria-labelledby'), container.querySelector('h2').id)
-  assert.match(container.textContent, /New video frame at 1:01:01\.234/)
+  assert.match(container.textContent, /New frame at 1:01:01\.234/)
   assert.equal(image().getAttribute('src'), 'blob:video-frame')
   assert.equal(button('Save position').disabled, true)
   await load(540, 960)
@@ -257,7 +323,7 @@ test('keeps edits across ordinary rerenders but resets for a new source or video
   await rerender({ src: 'blob:new-frame', timestampMs: 0 })
   assert.ok(preview('Desktop').querySelector('.skeleton-bone'))
   assert.equal(button('Save position').disabled, true)
-  assert.match(container.textContent, /New video frame at 0:00\.000/)
+  assert.match(container.textContent, /New frame at 0:00\.000/)
   await load(1600, 900)
   assert.deepEqual(position(), [0.7, 0.8])
   assert.equal(button('Save position').disabled, false)

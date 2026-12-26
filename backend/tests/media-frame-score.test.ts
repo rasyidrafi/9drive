@@ -22,7 +22,7 @@ function image(width: number, height: number, time: number, pixel: (x: number, y
     const value = pixel(x, y)
     for (let c = 0; c < 4; c++) rgba[offset + c] = value[c]
   }
-  return { rgba, width, height, time }
+  return { rgba, width, height, time, timestampMs: Math.round(time * 4000) }
 }
 
 function solid(color: Color, time: number, width = 48, height = 32): Frame {
@@ -55,6 +55,7 @@ test('validates candidates, bounds work, and returns the original frame without 
   const malformed = [
     { ...good, width: 0 }, { ...good, width: 385 }, { ...good, height: -1 },
     { ...good, rgba: Buffer.alloc(1) }, { ...good, time: NaN }, { ...good, time: 1.1 },
+    { ...good, timestampMs: -1 }, { ...good, timestampMs: 0.5 },
   ]
   assert.throws(() => selectFrame(malformed), RangeError)
   assert.equal(selectFrame([...malformed, good]), good)

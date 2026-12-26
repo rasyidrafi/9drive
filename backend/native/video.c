@@ -2,7 +2,7 @@
  * Seekable, range-backed video thumbnail sampler.
  *
  * stdout: R offset length\n (followed by exactly length bytes on stdin), or
- *         F width height normalized-presentation-time\n followed by RGBA.
+ *         F width height normalized-presentation-time timestamp-ms\n followed by RGBA.
  * No filename, URL, credentials, or media bytes are passed in argv.  The
  * parent enforces the lease, the shared provider budget, and the wall-clock
  * deadline; EOF on stdin means no more ranges are available.
@@ -476,6 +476,26 @@ static int convert_to_srgb(const AVStream *stream, const AVFrame *frame,
     return 1;
 }
 
+/* Exact presentation start in milliseconds relative to the stream start, or
+ * -1 when the frame cannot be timed. pts and start are untrusted container
+ * values: saturating subtraction keeps their difference from wrapping, and a
+ * saturated or negative result is untimeable rather than a seek target. */
+static int64_t frame_timestamp_ms(const Sampler *s, int64_t pts)
+{
+    AVRational millisecond = { 1, 1000 };
+    int64_t relative, timestamp_ms;
+    if (pts == AV_NOPTS_VALUE || s->stream->time_base.num <= 0 ||
+        s->stream->time_base.den <= 0)
+        return -1;
+    relative = av_sat_sub64(pts, s->start);
+    if (relative < 0 || relative == INT64_MAX) return -1;
+    timestamp_ms = av_rescale_q(relative, s->stream->time_base, millisecond);
+    /* The parent parses this as a JavaScript safe integer. */
+    return timestamp_ms >= 0 && timestamp_ms <= INT64_C(9007199254740991)
+               ? timestamp_ms
+               : -1;
+}
+
 static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
 {
     struct SwsContext *scale = NULL;
@@ -490,9 +510,14 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
     int header_size, i, src_range, cs;
     long double time = 0;
     const int *coeff;
+    int64_t timestamp_ms;
 
     if (!valid_dimensions(frame->width, frame->height) || frame->format < 0 ||
         s->output_count >= MAX_CANDIDATES) return 0;
+    /* Untimeable frames are skipped, never stamped 0: a guessed timestamp
+     * would place detection boxes at a presentation time they never had. */
+    timestamp_ms = frame_timestamp_ms(s, pts);
+    if (timestamp_ms < 0) return 0;
     if (pts != AV_NOPTS_VALUE) {
         for (i = 0; i < s->output_count; i++)
             if (s->emitted_pts[i] == pts) return 0;
@@ -554,7 +579,7 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
         if (time < 0) time = 0;
         if (time > 1) time = 1;
     }
-    header_size = snprintf(header, sizeof(header), "F %d %d %.9f\n", ow, oh, (double)time);
+    header_size = snprintf(header, sizeof(header), "F %d %d %.9f %" PRId64 "\n", ow, oh, (double)time, timestamp_ms);
     if (header_size <= 0 || (size_t)header_size >= sizeof(header) ||
         write_all(header, (size_t)header_size) < 0 ||
         write_all(out, (size_t)ow * (size_t)oh * 4) < 0) {
@@ -663,7 +688,9 @@ static int sample(Sampler *s, int64_t target, int target_known, int max_frames)
             s->start = pts;
             s->infer_start = 0;
         }
-        if (target_known && pts == AV_NOPTS_VALUE) continue;
+        /* An untimed frame can never be a seekable sample; skip it rather
+         * than retain it as the latest frame of this batch. */
+        if (pts == AV_NOPTS_VALUE) continue;
         distance = target_known ? fabsl((long double)pts - target) : 0;
         /* Unknown duration: retain the latest frame in this bounded batch. */
         if (!found || distance < best_distance || !target_known) {
@@ -880,7 +907,7 @@ int main(int argc, char **argv)
             if (sample(&sampler, target, 1, limit) < 0) { rc = 1; goto done; }
         }
     } else {
-        /* Unknown duration: bounded forward-only coverage, with unknown time 0. */
+        /* Unknown duration: bounded forward-only coverage over timed frames. */
         for (i = 0; i < 4; i++) {
             if (sample(&sampler, 0, 0, 12) < 0) { rc = 1; goto done; }
             if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||

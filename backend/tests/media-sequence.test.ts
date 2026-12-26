@@ -100,6 +100,7 @@ test('APNG uses real delays, composes blend/disposal, and keeps straight alpha',
   ])
   const frames = await sequenceFrames(input, { mime: 'image/png', signal: signal() })
   assert.deepEqual(frames.map(frame => frame.time), [0, 0.1, 0.4, 0.6])
+  assert.deepEqual(frames.map(frame => frame.timestampMs), [0, 1000, 4000, 6000])
   assert.ok(frames.every(frame => frame.width === 4 && frame.height === 3 && frame.rgba.length === 48))
   assert.deepEqual(pixel(frames[0], 0, 0), [255, 0, 0, 255])
   const blended = pixel(frames[1], 0, 0)
@@ -135,6 +136,7 @@ test('APNG uses 100 ms for a zero delay and preserves valid short delays', async
   // The two very brief frames lie between target times, but their actual
   // 5 ms and 10 ms delays still contribute to the final frame's timestamp.
   assert.ok(frames.some(candidate => Math.abs(candidate.time - 0.115 / 0.615) < 1e-8))
+  assert.ok(frames.some(candidate => Math.abs(candidate.timestampMs - 115) <= 1))
   const last = frames.at(-1)!
   assert.equal(pixel(last, 0, 0)[0], 120, 'planned times and decoded frame indices stay aligned')
 })
@@ -147,6 +149,7 @@ test('APNG excludes a non-animated default image and honours EXIF rotation', asy
   ], { hiddenDefault: true, orientation: 6 })
   const frames = await sequenceFrames(input, { mime: 'image/png', signal: signal() })
   assert.deepEqual(frames.map(frame => [frame.width, frame.height, frame.time]), [[2, 4, 0], [2, 4, 0.5]])
+  assert.deepEqual(frames.map(frame => frame.timestampMs), [0, 1000])
   assert.deepEqual(pixel(frames[0], 0, 0), [255, 0, 0, 255], 'blue default image is not a timed frame')
   assert.deepEqual(pixel(frames[1], 1, 3), [0, 255, 0, 255])
 })
@@ -185,6 +188,7 @@ test('APNG scales down only, and bounds a long cycle to at most 240 decoded fram
   assert.ok(bounded.length >= 3 && bounded.length <= 8)
   assert.ok(bounded.at(-1)!.time > 0.6 && bounded.at(-1)!.time < 236 / 300)
   for (const frame of bounded) assert.equal(frame.rgba[0], Math.round(frame.time * 300) % 256)
+  for (const frame of bounded) assert.equal(frame.timestampMs, Math.round(frame.time * 300) * 1000)
 })
 
 test('static formats stay on the still path and MIME/container mismatches fail closed', async () => {
@@ -233,6 +237,7 @@ test('real timed AVIF samples across the primary AV1 track, not its still cover 
   assert.equal(frames[0].time, 0)
   assert.ok(frames.some(frame => frame.time >= 0.25 && frame.time < 0.5))
   assert.ok(frames.some(frame => frame.time >= 0.7), 'samples the late third')
+  for (let i = 1; i < frames.length; i++) assert.ok(frames[i].timestampMs >= frames[i - 1].timestampMs)
   assert.ok(pixel(frames[0], 20, 20)[0] < 30)
   assert.ok(pixel(frames.at(-1)!, 20, 20)[0] > 200, 'a later frame is actually red')
   assert.ok(frames.every(frame => frame.width === 64 && frame.height === 48 && frame.rgba.length === 64 * 48 * 4))

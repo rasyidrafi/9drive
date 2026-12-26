@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences } from '../../src/modules/ai/tasks.js'
+import { parseFrameSamples } from '../../src/modules/ai/frame-samples.js'
 import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
 
 test('video is closed by default and enabling it admits only faces, never a new image task', t => {
@@ -103,9 +104,11 @@ test('spatial results require an issued frame, not just an in-range number', () 
     assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex }] }).success, false)
   }
   const result = resultSchema.parse({ faces: [{ ...face, frameIndex: 1 }] })
+  const samples = [0, 100].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
   assert.equal(validFrameReferences(result, null), false)
-  assert.equal(validFrameReferences(result, ['first']), false)
-  assert.equal(validFrameReferences(result, ['first', 'second']), true)
+  assert.equal(validFrameReferences(result, ['first']), false, 'legacy strings are never upgraded')
+  assert.equal(validFrameReferences(result, samples.slice(0, 1)), false)
+  assert.equal(validFrameReferences(result, samples), true)
 })
 
 test('OCR accepts text and bounded strict line detections', () => {
@@ -132,9 +135,11 @@ test('face and object observations preserve the exact highest-score representati
   for (const payload of [{ faces: [face] }, { objects: [object] }]) {
     const result = resultSchema.parse(payload)
     assert.deepEqual(JSON.parse(result.json), payload)
-    assert.ok(validFrameReferences(result, ['first', 'second']))
-    assert.ok(!validFrameReferences(result, ['first', null]))
-    assert.ok(!validFrameReferences(result, [null, 'second']))
+    const samples = [0, 100].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
+    assert.ok(validFrameReferences(result, samples))
+    assert.ok(!validFrameReferences(result, [samples[0], null]))
+    assert.ok(!validFrameReferences(result, [null, samples[1]]))
+    assert.ok(!validFrameReferences(result, ['first', 'second']), 'legacy strings fail closed')
   }
   for (const observations of [
     [best], [best, other, best, other, best], [best, best],
@@ -144,4 +149,18 @@ test('face and object observations preserve the exact highest-score representati
     assert.ok(!resultSchema.safeParse({ faces: [{ ...face, observations }] }).success)
     assert.ok(!resultSchema.safeParse({ objects: [{ ...object, observations }] }).success)
   }
+})
+
+test('frame samples parse strictly: chronological objects only, malformed lists fail closed', () => {
+  const digest = 'a'.repeat(64)
+  const good = [{ digest, timestampMs: 0 }, { digest, timestampMs: 125 }]
+  assert.deepEqual(parseFrameSamples(good), good)
+  assert.deepEqual(parseFrameSamples([]), [])
+  for (const invalid of [
+    null, undefined, 'digest', 0, {}, ['digest'], [{ digest }], [{ timestampMs: 0 }],
+    [{ digest: 'short', timestampMs: 0 }], [{ digest: 'A'.repeat(64), timestampMs: 0 }],
+    [{ digest, timestampMs: -1 }], [{ digest, timestampMs: 0.5 }], [{ digest, timestampMs: '0' }],
+    [{ digest, timestampMs: 0, extra: 1 }], [{ digest, timestampMs: 100 }, { digest, timestampMs: 50 }],
+    Array(5).fill({ digest, timestampMs: 0 }),
+  ]) assert.deepEqual(parseFrameSamples(invalid), [], JSON.stringify(invalid))
 })

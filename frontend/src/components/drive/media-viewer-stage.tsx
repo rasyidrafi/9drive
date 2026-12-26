@@ -1,9 +1,12 @@
+import { lazy, Suspense } from 'react'
 import { SharedVideoPlayer } from './SharedVideoPlayer'
 import { ThumbnailWorkflow } from './ThumbnailWorkflow'
 import type { MediaViewerController } from './media-viewer-controller'
 import { DetectionOverlay, MediaImageLayer } from './media-viewer-stage-image'
-import { type StageRuntime, useStageRuntime } from './media-viewer-stage-runtime'
+import { animationMime, type StageRuntime, useStageRuntime } from './media-viewer-stage-runtime'
 import { ambientHeight, ambientWidth, layerRanks } from './media-viewer-stage-state'
+
+const AnimationPlayer = lazy(async () => ({ default: (await import('./AnimationPlayer')).AnimationPlayer }))
 
 const percentPerUnit = 100
 
@@ -17,7 +20,7 @@ export function MediaStage({ viewer }: { viewer: MediaViewerController }) {
   const edit = viewer.editingNow ? viewer.editing : undefined
   return (
     <>
-      {!runtime.video && (
+      {!viewer.playable && (
         <canvas
           ref={runtime.refs.ambient}
           width={ambientWidth}
@@ -45,10 +48,10 @@ export function MediaStage({ viewer }: { viewer: MediaViewerController }) {
 }
 
 function MediaStageContent({ viewer, runtime }: StageViewProps) {
-  const { state, video, initialVideo, rank } = runtime
+  const { state, video, ready } = runtime
   return (
     <>
-      {!rank && !(video && state.access && initialVideo) && !state.accessFailed && (
+      {!ready && !viewer.animated && !state.accessFailed && (
         <div className="media-placeholder" role="status">
           <span className="sr-only">Loading preview…</span>
         </div>
@@ -181,11 +184,19 @@ function MediaZoomInfo({ viewer, runtime }: StageViewProps) {
 }
 
 function MediaImageStage({ viewer, runtime }: StageViewProps) {
+  const mimeType = animationMime(viewer.file)
+  const src = runtime.state.access?.url
   return (
     <>
-      <MediaImageLayers viewer={viewer} runtime={runtime} />
-      <MediaDetection viewer={viewer} runtime={runtime} />
-      <MediaZoomInfo viewer={viewer} runtime={runtime} />
+      {src !== undefined && mimeType !== undefined && <Suspense fallback={null}>
+        <AnimationPlayer key={src} src={src} mimeType={mimeType} title={viewer.file.name}
+          onAnimated={viewer.onAnimated} captureRef={viewer.captureRef} onThumbnailAction={viewer.editThumbnail} />
+      </Suspense>}
+      {!viewer.animated && <>
+        <MediaImageLayers viewer={viewer} runtime={runtime} />
+        <MediaDetection viewer={viewer} runtime={runtime} />
+        <MediaZoomInfo viewer={viewer} runtime={runtime} />
+      </>}
     </>
   )
 }
@@ -200,7 +211,7 @@ function StageThumbnailEditor({
   edit: NonNullable<MediaViewerController['editing']>
 }) {
   const { state } = runtime
-  const imageSrc = runtime.video
+  const imageSrc = viewer.playable
     ? undefined
     : state.originalReady
       ? state.access?.url
@@ -212,6 +223,7 @@ function StageThumbnailEditor({
       fileId={viewer.file.id}
       action={edit.action}
       frame={edit.frame}
+      isAnimatedImage={viewer.animated}
       imageSrc={imageSrc}
       close={viewer.closeEditor}
       report={viewer.report}

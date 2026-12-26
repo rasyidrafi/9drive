@@ -4,7 +4,8 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { sourceVersion, thumbnailVersion } from '../media/version.js'
-import { maxInputBytes, renditionKind } from '../renditions/queue.js'
+import { maxImageBytes } from '../media-frames/timeline.js'
+import { manualFrameKind, maxInputBytes } from '../renditions/queue.js'
 
 // WHY: Settings reads and writes need metadata, not potentially large thumbnail blobs.
 const settingsInclude = {
@@ -99,8 +100,14 @@ export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSe
 }
 
 function assertFrameSelectionSupported(file: SettingsFile) {
-  if (renditionKind(file) !== 'video') throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_MEDIA_TYPE', 'Frame selection requires a supported video.')
-  if (file.sizeBytes <= EMPTY_FILE_SIZE_BYTES || file.sizeBytes > BigInt(maxInputBytes('video'))) {
-    throw new HttpError(HTTP.CONTENT_TOO_LARGE, 'VIDEO_TOO_LARGE', 'Video is outside the frame extraction size limit.')
+  const kind = manualFrameKind(file)
+  if (kind === undefined) {
+    throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_MEDIA_TYPE', 'Frame selection requires a supported video or animated image.')
+  }
+  const limit = kind === 'animated-image' ? maxImageBytes : maxInputBytes('video')
+  if (file.sizeBytes <= EMPTY_FILE_SIZE_BYTES || file.sizeBytes > BigInt(limit)) {
+    const suffix = kind === 'video' ? 'Video' : 'Animated image'
+    throw new HttpError(HTTP.CONTENT_TOO_LARGE, kind === 'video' ? 'VIDEO_TOO_LARGE' : 'IMAGE_TOO_LARGE',
+      `${suffix} is outside the frame extraction size limit.`)
   }
 }

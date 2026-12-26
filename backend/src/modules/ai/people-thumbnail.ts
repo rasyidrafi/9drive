@@ -172,9 +172,9 @@ export async function faceThumbnail(
     signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
   })
   // WHY: Partial decode can shift frame positions; only the original rendition shares the saved coordinates.
-  const preview = frames.find((frame) => frameDigest(frame) === digest)
+  const preview = frames.find((frame) => frameDigest(frame.encoded) === digest)
   if (!preview) throw notFound()
-  const thumbnail = await renderCrop(preview, region)
+  const thumbnail = await renderCrop(preview.encoded, region)
   const current = await loadOwnedActiveFile(key)
   if (!sameFileContent(file, current)) throw notFound()
   return thumbnail

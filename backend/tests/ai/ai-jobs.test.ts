@@ -152,7 +152,7 @@ test('revoked automatic leases cancel on release, failure or expiry but may stil
   const token = 'test-lease'
   const job = { ...grant, id: 'job', userId: worker.userId, workerId: worker.id, fileId: 'file', attempt: 1,
     executionModelId: grant.modelId, executionModelRevision: grant.modelRevision,
-    status: 'leased', frameDigests: ['digest'], automaticRevoked: true, leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
+    status: 'leased', frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }], automaticRevoked: true, leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
   const expired = { ...job, leaseExpiresAt: new Date(at.getTime() - 60_000) }
   const file = { id: job.fileId, mimeType: 'image/png' }
   const update = t.mock.fn(async (_: unknown) => undefined)
@@ -440,7 +440,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
     const lease = (await post('/jobs/claim', a.session)).json.job
     const path = `/jobs/${pending.id}`
-    await prisma.aiJob.update({ where, data: { frameDigests: ['digest'] } })
+    await prisma.aiJob.update({ where, data: { frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }] } })
     const best = { frameIndex: 0, box: [0.1, 0.2, 0.5, 0.6], score: 0.95 }
     const face = { ...best, vector: [0.25, -0.5], observations: [best, { ...best, frameIndex: 1, score: 0.8 }] }
     const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
@@ -452,7 +452,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
     assert.equal((await complete([{ box: face.box, score: 1 }])).status, 400)
     assert.equal((await complete([face])).status, 400)
-    await prisma.aiJob.update({ where, data: { frameDigests: ['digest', 'second'] } })
+    await prisma.aiJob.update({ where, data: { frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }, { digest: 'b'.repeat(64), timestampMs: 100 }] } })
     assert.equal((await complete([face])).status, 200)
     assert.equal((await complete([face])).status, 200)
     assert.deepEqual((await prisma.aiJob.findUniqueOrThrow({ where })).result, { faces: [face] })

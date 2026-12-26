@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
+import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import type { PeopleConfig } from './people/config.js'
 import { access, missing } from './people-repository.js'
@@ -58,10 +59,10 @@ function currentSource(
 function thumbnailFrame(job: ThumbnailJob, face: Face) {
   const result = job.result as { faces: { box: number[]; frameIndex: number }[] } | null
   const detection = result?.faces[face.slot]
-  if (!detection || !Array.isArray(job.frameDigests)) throw missing()
-  const digest = job.frameDigests[detection.frameIndex]
-  if (typeof digest !== 'string') throw missing()
-  return { fileId: face.fileId, box: detection.box, digest, version: job.updatedAt.getTime() }
+  if (!detection) throw missing()
+  const sample = parseFrameSamples(job.frameDigests).at(detection.frameIndex)
+  if (!sample) throw missing()
+  return { fileId: face.fileId, box: detection.box, digest: sample.digest, version: job.updatedAt.getTime() }
 }
 
 export function authorizedThumbnailSource(

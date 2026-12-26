@@ -280,7 +280,7 @@ test('People reconstructs the exact non-opening WebP frame selected by the worke
     signal: new AbortController().signal,
   })
   assert.equal(frames.length, 2)
-  const crop = await renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: frameDigest(frames[1]) })
+  const crop = await renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: frameDigest(frames[1].encoded) })
   assert.equal(await dominantColor(crop), 'blue')
 })
 

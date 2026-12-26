@@ -109,7 +109,8 @@ async function readManifest(
   })
   try {
     const read = async () => {
-      const response = await request.fetch(mediaManifestUrl(previewUrl), {
+      const { fetch: fetchManifest } = request
+      const response = await fetchManifest(mediaManifestUrl(previewUrl), {
         signal: controller.signal,
         credentials: 'omit',
         cache: 'no-store',

@@ -45,7 +45,7 @@ function check(value) { if (!value) throw Error('fixture check failed') }
   return dir
 }
 
-const completeFrame = `await out(Buffer.concat([Buffer.from('F 1 1 0.25\\n'), Buffer.from([1, 2, 3, 255])]))`
+const completeFrame = `await out(Buffer.concat([Buffer.from('F 1 1 0.25 1000\\n'), Buffer.from([1, 2, 3, 255])]))`
 
 test('missing helper and invalid job sizes never read the source', async t => {
   await fixture(t)
@@ -72,11 +72,11 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
     await out('R '); await pause(5); await out('2 5\\n')
     check((await input(5)).equals(Buffer.from([2, 3, 4, 5, 6])))
     const rgba = Buffer.from([0, 10, 2, 255, 7, 8, 9, 255])
-    await out('F 2 '); await pause(5); await out('1 0.25\\n')
+    await out('F 2 '); await pause(5); await out('1 0.25 1000\\n')
     await out(rgba.subarray(0, 3)); await pause(5)
     await out(Buffer.concat([rgba.subarray(3), Buffer.from('R 11 4\\n')]))
     check((await input(4)).equals(Buffer.from([11, 12, 13, 14])))
-    await out(Buffer.concat([Buffer.from('F 1 1 9e-1\\n'), Buffer.from([20, 21, 22, 23])]))
+    await out(Buffer.concat([Buffer.from('F 1 1 9e-1 3600\\n'), Buffer.from([20, 21, 22, 23])]))
   `)
   const signal = new AbortController().signal
   const ranges: number[][] = []
@@ -87,8 +87,8 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
   } })
   assert.deepEqual(ranges, [[2, 6, 64], [11, 14, 64]])
   assert.deepEqual(frames, [
-    { rgba: Buffer.from([0, 10, 2, 255, 7, 8, 9, 255]), width: 2, height: 1, time: 0.25 },
-    { rgba: Buffer.from([20, 21, 22, 23]), width: 1, height: 1, time: 0.9 },
+    { rgba: Buffer.from([0, 10, 2, 255, 7, 8, 9, 255]), width: 2, height: 1, time: 0.25, timestampMs: 1000 },
+    { rgba: Buffer.from([20, 21, 22, 23]), width: 1, height: 1, time: 0.9, timestampMs: 3600 },
   ])
 })
 
@@ -96,7 +96,7 @@ test('the sampler forwards the detailed edge and sorts decoded candidates by tim
   await fixture(t, () => `
     check(process.argv[2] === '4' && process.argv[3] === '1536')
     await out('R 1 1\\n'); check((await input(1))[0] === 2)
-    await out(Buffer.concat([Buffer.from('F 1 1 0.75\\n'), Buffer.from([5, 6, 7, 255])]))
+    await out(Buffer.concat([Buffer.from('F 1 1 0.75 3000\\n'), Buffer.from([5, 6, 7, 255])]))
     ${completeFrame}
   `)
   const signal = new AbortController().signal
@@ -110,7 +110,7 @@ test('the sampler forwards the detailed edge and sorts decoded candidates by tim
       return Buffer.from([2, 3, 4])
     },
   })
-  assert.deepEqual(frames.map(({ time }) => time), [0.25, 0.75])
+  assert.deepEqual(frames.map(({ time, timestampMs }) => [time, timestampMs]), [[0.25, 1000], [0.75, 3000]])
 })
 
 test('the maximum permitted range is written completely with backpressure', async t => {
@@ -173,7 +173,7 @@ test('budget exhaustion keeps candidates but every other read failure propagates
   await t.test('budget exhaustion', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
     const frames = await videoFrames({ total: 4, read: async () => { throw new BudgetExceeded() }, signal: new AbortController().signal })
-    assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
+    assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
   })
   for (const error of [new MediaWorkerError('LEASE_LOST'), new Error('provider unavailable'), Symbol('read failure'), undefined]) {
     await t.test(String(error), async t => {
@@ -206,8 +206,8 @@ test('invalid requests and frames stop safely without discarding completed frame
   const invalid = [
     'R 0 0\n', 'R 0 524289\n', 'R 15 2\n', 'R 9007199254740992 1\n',
     'R -1 1\n', 'R 0 1.0\n', 'R ' + '0'.repeat(200) + ' 1\n',
-    'F 0 1 0\n', 'F 385 1 0\n', 'F 1 385 0\n', 'F 1 1 NaN\n',
-    'F 1 1 1e999\n', 'F 1 1 -0.1\n', 'F 1 1 1.0001\n', 'F 1 1 0\nabc',
+    'F 0 1 0 0\n', 'F 385 1 0 0\n', 'F 1 385 0 0\n', 'F 1 1 NaN 0\n', 'F 1 1 0.25\n', 'F 1 1 0.25 -1\n', 'F 1 1 0.25 1.5\n', 'F 1 1 0.25 9007199254740992\n',
+    'F 1 1 1e999 0\n', 'F 1 1 -0.1 0\n', 'F 1 1 1.0001 0\n', 'F 1 1 0 0\nabc',
   ]
   for (const line of invalid) {
     await t.test(JSON.stringify(line), async t => {
@@ -215,7 +215,7 @@ test('invalid requests and frames stop safely without discarding completed frame
       let reads = 0
       const frames = await videoFrames({ total: 16, read: async () => { reads++; return Buffer.alloc(1) }, signal: new AbortController().signal })
       assert.equal(reads, 0)
-      assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
+      assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
     })
   }
   await t.test('non-ASCII header bytes cannot masquerade as ASCII', async t => {
@@ -234,30 +234,30 @@ test('nonzero exits, incomplete output, and excess frames return only completed 
     assert.equal(frames.length, 1)
   })
   await t.test('incomplete output', async t => {
-    await fixture(t, () => `${completeFrame}; await out('F 2 2 0.5\\nabc')`)
+    await fixture(t, () => `${completeFrame}; await out('F 2 2 0.5 2000\\nabc')`)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.equal(frames.length, 1)
   })
   await t.test('candidate cap', async t => {
     await fixture(t, () => `
       const frames = []
-      for (let i = 0; i < 12; i++) frames.push(Buffer.concat([Buffer.from('F 1 1 0.5\\n'), Buffer.from([i, 0, 0, 255])]))
+      for (let i = 0; i < 12; i++) frames.push(Buffer.concat([Buffer.from('F 1 1 0.5 2000\\n'), Buffer.from([i, 0, 0, 255])]))
       await out(Buffer.concat(frames))
     `)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.deepEqual(frames.map(frame => frame.rgba[0]), [0, 1, 2, 3, 4, 5, 6, 7])
   })
   await t.test('largest frame spans multiple pipe chunks', async t => {
-    await fixture(t, () => `await out('F 384 384 1\\n'); await out(Buffer.alloc(384 * 384 * 4, 0x51))`)
+    await fixture(t, () => `await out('F 384 384 1 4000\\n'); await out(Buffer.alloc(384 * 384 * 4, 0x51))`)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
-    assert.deepEqual([frames.length, frames[0]?.width, frames[0]?.height, frames[0]?.time], [1, 384, 384, 1])
+    assert.deepEqual([frames.length, frames[0]?.width, frames[0]?.height, frames[0]?.time, frames[0]?.timestampMs], [1, 384, 384, 1, 4000])
     assert.equal(frames[0].rgba.length, 384 * 384 * 4)
     assert.ok(frames[0].rgba.every(byte => byte === 0x51))
   })
   await t.test('a decoder that closes its input preserves earlier frames', async t => {
     await fixture(t, () => `${completeFrame}; await out('R 0 524288\\n'); process.stdin.destroy(); await pause(25)`)
     const frames = await videoFrames({ total: 524288, read: async () => Buffer.alloc(524288), signal: new AbortController().signal })
-    assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25 }])
+    assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
   })
 })
 

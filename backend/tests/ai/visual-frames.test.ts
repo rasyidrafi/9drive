@@ -35,7 +35,8 @@ for (const format of ['gif', 'webp'] as const) {
     assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal }))
     assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal }))
     assert.equal(faces.length, 3)
-    for (const [i, bytes] of faces.entries()) {
+    assert.deepEqual(faces.map(frame => frame.timestampMs), [100, 200, 300])
+    for (const [i, bytes] of faces.map(frame => frame.encoded).entries()) {
       const meta = await sharp(bytes).metadata()
       assert.equal(meta.width, width)
       assert.equal(meta.format, 'webp')
@@ -46,8 +47,9 @@ for (const format of ['gif', 'webp'] as const) {
     const caption = await createVisualFrames({ file: input, task: 'image.caption', edge: 384, signal })
     assert.equal(caption.length, 1)
     assert.deepEqual(caption, await createVisualFrames({ file: input, task: 'image.classification', edge: 384, signal, singleFrame: true }))
-    assert.equal((await sharp(caption[0]).metadata()).width, 384)
-    assert.ok((await sharp(caption[0]).raw().toBuffer())[0] > 30)
+    assert.equal((await sharp(caption[0].encoded).metadata()).width, 384)
+    assert.ok((await sharp(caption[0].encoded).raw().toBuffer())[0] > 30)
+    assert.ok(caption[0].timestampMs >= 0 && caption[0].timestampMs < 500, `caption seeks to ${caption[0].timestampMs}ms`)
     for (const task of ['image.classification', 'image.embedding', 'image.object_detection']) {
       assert.equal((await createVisualFrames({ file: input, task, edge: 384, signal })).length, 3)
     }
@@ -65,7 +67,8 @@ test('static WebP stays single; reject incorrect metadata, cancellation and non-
   await assert.rejects(createVisualFrames({ file: { ...input, sizeBytes: 1n }, task: 'image.ocr', edge: 1536, signal }))
   const output = await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal })
   assert.equal(output.length, 1)
-  assert.equal((await sharp(output[0]).metadata()).width, 10)
+  assert.deepEqual(output.map(frame => frame.timestampMs), [0])
+  assert.equal((await sharp(output[0].encoded).metadata()).width, 10)
 })
 
 test('video: bounded inclusive ranges, no ignored range fallback, reproducible face slots', async t => {
@@ -83,7 +86,10 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   const frames = await render()
   assert.equal(frames.length, 4)
   assert.deepEqual(frames, await render())
-  assert.equal((await sharp(frames[0]).metadata()).width, 512, 'face sampling must not use the 384px poster limit')
+  assert.ok(frames.every((frame, i) => frame.timestampMs >= 0 && (i === 0 || frame.timestampMs >= frames[i - 1].timestampMs)),
+    `chronological: ${frames.map(frame => frame.timestampMs)}`)
+  assert.equal(frames[0].timestampMs, 0)
+  assert.equal((await sharp(frames[0].encoded).metadata()).width, 512, 'face sampling must not use the 384px poster limit')
 })
 
 test('video rejects a source revision change across seeks', async t => {

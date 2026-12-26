@@ -214,7 +214,8 @@ async function collectFrames(result: RunResult, { width, height, plan, selected,
     checkAbort(signal)
     const selectedIndex = selected.at(index) ?? invalid()
     const plannedFrame = plan.frames.at(selectedIndex) ?? invalid()
-    frames.push({ rgba, width, height, time: Math.max(0, Math.min(1, plannedFrame.start / plan.duration)) })
+    frames.push({ rgba, width, height, time: Math.max(0, Math.min(1, plannedFrame.start / plan.duration)),
+      timestampMs: Math.max(0, Math.round(plannedFrame.start * MS_PER_SECOND)) })
   }
   return frames
 }

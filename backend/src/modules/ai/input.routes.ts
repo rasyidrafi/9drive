@@ -33,8 +33,8 @@ async function handler(req: Request, res: Response): Promise<void> {
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')
     res.set('Vary', 'Authorization, X-Lease-Token')
-    if (frames.length === 1) res.type('image/webp').send(frames[0])
-    else res.json({ frames: frames.map((frame) => frame.toString('base64')) })
+    if (frames.length === 1) res.type('image/webp').send(frames[0].encoded)
+    else res.json({ frames: frames.map((frame) => frame.encoded.toString('base64')) })
   } catch (error) {
     if (!controller.signal.aborted)
       throw error instanceof Error

@@ -176,13 +176,16 @@ async function bindFrames(
       if (
         !frames.length ||
         frames.length > MAX_INPUT_FRAMES ||
-        frames.some((frame) => frame.length > MAX_PREVIEW_BYTES || !isWebP(frame))
+        frames.some((frame) => frame.encoded.length > MAX_PREVIEW_BYTES || !isWebP(frame.encoded))
       ) {
         throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
       }
       /* WHY: Bind the ordered canvases to this attempt. A second fetch by a different
        * replica cannot replace the basis for coordinates mid-lease. */
-      const frameDigests = frames.map(frameDigest)
+      const frameDigests = frames.map((frame) => ({
+        digest: frameDigest(frame.encoded),
+        timestampMs: frame.timestampMs,
+      }))
       const bound = await prisma.aiJob.updateMany({
         where: {
           id,

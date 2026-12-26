@@ -1,4 +1,4 @@
-import { type RefObject, useId, useRef } from 'react'
+import { type RefObject, useCallback, useId, useRef, useState } from 'react'
 import { useToast } from '@/components/ui/toast'
 import { useDownloadAction, useFullscreenToggle, useStarAction } from './media-viewer-actions'
 import {
@@ -28,9 +28,14 @@ function useViewerFrame(props: MediaViewerProps) {
   const file = fileAt(index)
   const video = !!file.mimeType?.startsWith('video/')
   const mediaKey = `${file.id}:${file.thumbnailVersion}`
+  const [animatedKey, setAnimatedKey] = useState<string | null>(null)
+  const animated = animatedKey === mediaKey
+  const onAnimated = useCallback((active: boolean) => {
+    setAnimatedKey(active ? mediaKey : null)
+  }, [mediaKey])
   const last = index === count - 1
   const multiple = count > 1 || hasMore
-  const view = { title, dialog, strip, toast, file, video, mediaKey, last, multiple, index, count }
+  const view = { title, dialog, strip, toast, file, video, animated, onAnimated, playable: video || animated, mediaKey, last, multiple, index, count }
   return { view, notify }
 }
 
@@ -64,7 +69,7 @@ function useViewerEditingFlow({ view, notify }: { view: ViewerFrameView; notify:
   const editing = useThumbnailEditing({ dialog: view.dialog, mediaKey: view.mediaKey })
   const crop = useCropAction({
     editingNow: editing.editingNow,
-    video: view.video,
+    video: view.playable,
     closeEditor: editing.closeEditor,
     editThumbnail: editing.editThumbnail,
     captureRef: editing.captureRef,
@@ -102,7 +107,7 @@ export function useMediaViewerController(props: MediaViewerProps) {
     details: flow.details,
     closeDetails: flow.closeDetails,
     close: props.close,
-    video: core.view.video,
+    video: core.view.playable,
     zoom: actions.zoom,
     choose: actions.choose,
     index: props.index,

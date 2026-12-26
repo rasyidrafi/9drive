@@ -112,7 +112,7 @@ export function useCropAction({
     if (editingNow) closeEditor()
     else if (!video) editThumbnail('position')
     else if (!captureRef.current?.())
-      report('Wait for the video frame to load, then try again.', true)
+      report('Wait for the frame to load, then try again.', true)
   }
   return { cropLabel, toggleCrop }
 }

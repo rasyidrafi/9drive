@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode 
 import './shared-video.css'
 import './video-player.css'
 import type { VideoPlayerProps as SharedVideoProps } from './VideoPlayer'
+import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 
 const VideoPlayer = lazy(() => import('./VideoPlayer'))
@@ -12,8 +13,12 @@ function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction, capt
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const native = useRef<HTMLVideoElement>(null)
+  const handledSeek = useRef<number | null>(null)
+  const [loop, setLoop] = useState(false)
+  const sourceKey = JSON.stringify([url, attempt])
+  const frames = useVideoFrameControls({ nativeRef: native, source: sourceKey, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(native, {
-    onAction: onThumbnailAction, sourceKey: JSON.stringify([url, attempt]), captureRef,
+    onAction: onThumbnailAction, sourceKey, captureRef,
   })
   async function retry() {
     try {
@@ -23,11 +28,17 @@ function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction, capt
     } catch { setFailed(true) }
   }
   return <div className="shared-video-fallback">
-    <video ref={native} key={attempt} src={url} poster={poster} controls playsInline preload="metadata"
-      aria-label={title} onError={() => setFailed(true)} />
-    {thumbnailAction && <div className="folio-video-tools">
-      {thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => thumbnailAction(action)}>{label}</button>)}
-    </div>}
+    <div className="folio-video-native-surface">
+      <video ref={native} key={attempt} src={url} poster={poster} controls loop={loop} playsInline preload="metadata"
+        aria-label={title} onError={() => setFailed(true)} />
+      {frames.overlay}
+    </div>
+    {frames.timeline}
+    <div className="folio-video-tools">
+      <LoopButton loop={loop} onToggle={() => setLoop(value => !value)} />
+      {frames.steps}
+      {thumbnailAction && thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => thumbnailAction(action)}>{label}</button>)}
+    </div>
     {failed && <div className="shared-video-error" role="alert">Unable to play this video. <button type="button" onClick={() => void retry()}>Retry</button></div>}
   </div>
 }

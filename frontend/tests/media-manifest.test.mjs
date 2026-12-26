@@ -29,7 +29,11 @@ test('pending manifests expose a poster while polling and preserve it on ready',
     previewUrl: 'https://drive.test/preview/t',
     signal: new AbortController().signal,
     onUpdate: result => events.push(result),
-    fetch: async (url, init) => { calls.push({ url, init }); return Response.json(payloads.shift()) },
+    async fetch(url, init) {
+      assert.equal(this, undefined, 'the native browser fetch must not receive the request config as its receiver')
+      calls.push({ url, init })
+      return Response.json(payloads.shift())
+    },
     wait: async ms => delays.push(ms),
   })
   assert.deepEqual(delays, [1000])

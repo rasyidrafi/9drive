@@ -142,6 +142,7 @@ async function matchesReference(input: Buffer, mime: string, starts: number[], t
   assert.equal(selected.length, starts.length)
   for (const [index, frame] of selected.entries()) {
     assert.equal(frame.time, starts[index] / total)
+    assert.equal(frame.timestampMs, starts[index])
     assert.equal(frame.width, expected.width)
     assert.equal(frame.height, expected.height)
     equalPixels(frame.rgba, expected.frames[index], tolerance)
@@ -345,6 +346,7 @@ test('zero GIF delay becomes 100ms while valid short delays remain unchanged', a
   ])
   const frames = await animationFrames(source, { mime: 'image/gif', signal: signal() })
   assert.deepEqual(frames.map(f => f.time), [0, 100 / 210, 110 / 210])
+  assert.deepEqual(frames.map(f => f.timestampMs), [0, 100, 110])
 })
 
 test('frame budget still samples the reachable prefix and preserves actual timeline times', async () => {
@@ -354,8 +356,10 @@ test('frame budget still samples the reachable prefix and preserves actual timel
   const frames = await animationFrames(source, { mime: 'image/gif', signal: signal() })
   assert.ok(frames.length >= 5 && frames.length <= 8)
   assert.equal(frames[0].time, 0)
+  assert.equal(frames[0].timestampMs, 0)
   assert.ok(frames.at(-1)!.time >= 0.7 && frames.at(-1)!.time < 0.8)
   for (const frame of frames) assert.equal(frame.time * 300, Math.round(frame.time * 300))
+  for (const frame of frames) assert.equal(frame.timestampMs, Math.round(frame.time * 300) * 100)
 })
 
 test('rejects malformed animation and canvas bounds and honors cancellation', async () => {

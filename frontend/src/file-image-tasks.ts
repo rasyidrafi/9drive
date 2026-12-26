@@ -1,4 +1,4 @@
-export function isImageFile(
+export function supportsMediaResults(
   _file: { mimeType?: string | null; kind?: string | null } | null | undefined,
 ): boolean {
   return false

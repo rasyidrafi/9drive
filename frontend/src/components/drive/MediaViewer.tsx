@@ -3,6 +3,7 @@ import { type MediaViewerController, useMediaViewerController } from './media-vi
 import { MediaViewerHeader } from './media-viewer-header'
 import { MediaStage } from './media-viewer-stage'
 import type { MediaViewerProps } from './media-viewer-types'
+import { TimedDetectionsProvider } from './timed-detections'
 import './media-viewer.css'
 
 export function MediaViewer(props: MediaViewerProps) {
@@ -22,11 +23,13 @@ function MediaViewerDialog({ viewer }: { viewer: MediaViewerController }) {
       onCancel={viewer.onCancel}
       onKeyDown={viewer.onKeyDown}
     >
+      <TimedDetectionsProvider key={mediaKey} playable={viewer.playable} video={viewer.video}>
       <MediaViewerHeader viewer={viewer} />
       <MediaStage key={mediaKey} viewer={viewer} />
       <MediaViewerNav viewer={viewer} />
       <MediaViewerRail viewer={viewer} />
       <MediaViewerDetails viewer={viewer} />
+      </TimedDetectionsProvider>
       {viewer.toast}
     </dialog>
   )

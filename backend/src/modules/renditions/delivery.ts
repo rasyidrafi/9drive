@@ -8,6 +8,7 @@ import { isArtifactSegment, MAX_ARTIFACT_PATH_DEPTH } from './artifact-name.js'
 import { refreshPlaybackPin, retainRendition } from './cleanup.js'
 import {
   artifactDirectory,
+  manualFrameKind,
   renditionRoot,
   renditionVersion,
   requestRendition,
@@ -90,12 +91,8 @@ async function sendArtifact(file: File, { parts, res }: { parts: unknown; res: R
   )
 }
 
-function isVideo(file: File) {
-  return file.mimeType.toLowerCase().startsWith('video/')
-}
-
 async function currentManualPoster(file: File) {
-  if (!isVideo(file)) return undefined
+  if (manualFrameKind(file) === undefined) return undefined
   await assertThumbnailCurrent(file)
   return activeThumbnailOverride(file) === undefined
     ? undefined

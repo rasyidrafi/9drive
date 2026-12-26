@@ -1,11 +1,11 @@
 import {
-  Component, Suspense, lazy, useEffect, useState,
+  Component, Suspense, lazy, useEffect, useRef, useState,
   type ChangeEvent, type ComponentPropsWithRef, type ErrorInfo, type KeyboardEvent, type ReactNode, type RefObject,
 } from 'react'
-import { Check } from 'lucide-react'
 import { Skeleton } from '../ui/skeleton'
 import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 import { useHlsPlayback } from './video-player-hls'
+import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import type { VideoPlayerSession } from './video-player-lifecycle'
 import {
   hasText, type EngineProps, type Preference, type Quality, type Settings, type SourceChoice, type VideoPlayerProps,
@@ -35,8 +35,9 @@ function QualitySelect({ levels, quality, hlsRef, onQuality }: QualitySelectProp
   </select></label>
 }
 
-export function Playback(props: EngineProps & { fallback?: boolean }) {
-  const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback } = props
+export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
+  const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback, handledSeek } = props
+  const frames = useVideoFrameControls({ nativeRef, source: `${kind}:${url}`, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(nativeRef, {
     onAction: props.onThumbnailAction, sourceKey: `${kind}:${url}`, captureRef: props.captureRef,
   })
@@ -65,19 +66,21 @@ export function Playback(props: EngineProps & { fallback?: boolean }) {
     onError: event => props.onError(event.currentTarget.error?.code),
   }
   if (fallback) return <div className="folio-video-fallback">
-    <video {...video}>
+    <div className="folio-video-native-surface"><video {...video}>
       {hasText(props.captions) && <track key={props.captions} src={props.captions} kind="captions" label="Local subtitles" srcLang="und" default />}
       {hasText(props.storyboard) && <track key={props.storyboard} src={props.storyboard} kind="metadata" label="thumbnails" default />}
-    </video>
-    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}
+    </video>{frames.overlay}</div>
+    {frames.timeline}
+    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}{frames.steps}
       {thumbnailAction && thumbnailActionLabels.map(([action, label]) =>
         <button type="button" key={action} onClick={() => thumbnailAction(action)}>{label}</button>)}
     </div>
   </div>
   return <MediaControls downloadUrl={props.downloadUrl} title={props.title} video={{ ...video, children: tracks }}
-    subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}>
+    subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}
+    overlay={frames.overlay} timeline={frames.timeline}>
     {levels.length > 0 && <QualitySelect levels={levels} quality={quality} hlsRef={hlsRef} onQuality={setQuality} />}
-    {props.tools}
+    {props.tools}{frames.steps}
   </MediaControls>
 }
 
@@ -106,12 +109,6 @@ function NavigationTools({ onPrevious, onNext }: Pick<VideoPlayerProps, 'onPrevi
     {onPrevious !== undefined && <button type="button" onClick={onPrevious}>Previous</button>}
     {onNext !== undefined && <button type="button" onClick={onNext}>Next</button>}
   </>
-}
-
-function LoopButton({ loop, onToggle }: { loop: boolean; onToggle: () => void }) {
-  return <button type="button" role="checkbox" aria-checked={loop} className="folio-video-loop" onClick={onToggle}>
-    Loop video <span aria-hidden="true">{loop && <Check size={15} />}</span>
-  </button>
 }
 
 type SourceSelectInput = {
@@ -222,6 +219,7 @@ function handlePlayerKeys(event: KeyboardEvent<HTMLElement>) {
 export function PlayerSessionView({ session }: { session: VideoPlayerSession }) {
   const { props, settings, captions, refs, progress, events, selection, sources, renewal, failures, sourceActions, settingsActions, processing } = session
   const [loop, setLoop] = useState(false)
+  const handledSeek = useRef<number | null>(null)
   const toggleLoop = () => setLoop(value => !value)
   const navigation = <NavigationTools onPrevious={props.onPrevious} onNext={props.onNext} />
   const tools = <VideoTools session={session} loop={loop} onToggleLoop={toggleLoop} />
@@ -243,9 +241,9 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
     <div className="folio-video-screen">
       {sources.showDrive && hasText(sources.embed)
         ? <DrivePanel embed={sources.embed} title={props.title} onPlayer={() => sourceActions.choose('player')} />
-        : <PlayerBoundary key={progress.revision} fallback={<Playback {...nativeEngine} fallback />}>
+        : <PlayerBoundary key={progress.revision} fallback={<Playback {...nativeEngine} handledSeek={handledSeek} fallback />}>
           <Suspense fallback={<LoadingFallback poster={sources.posterUrl} />}>
-            <Playback key={progress.revision} {...engine} />
+            <Playback key={progress.revision} {...engine} handledSeek={handledSeek} />
           </Suspense>
         </PlayerBoundary>}
       <VideoMessage error={progress.error} refreshing={renewal.refreshing} processing={processing} embed={sources.embed}

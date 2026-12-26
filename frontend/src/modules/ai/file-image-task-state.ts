@@ -12,18 +12,22 @@ import {
   type Task,
 } from './machine-learning'
 
-export function isImageFile(
+const supportedVideoTypes = new Set(['video/mp4', 'video/quicktime', 'video/webm'])
+
+export function supportsMediaResults(
   file: { mimeType?: string | null; kind?: string | null } | null | undefined,
 ): boolean {
   if (getStoredUser()?.role !== 'admin') return false
   const mime = file?.mimeType?.toLowerCase() ?? ''
-  if (mime.startsWith('image/')) return true
+  if (mime.startsWith('image/') || supportedVideoTypes.has(mime)) return true
   return file?.kind === 'image'
 }
 
+export type DetectionFrame = Pick<DetailBox, 'score' | 'box'> & { frameIndex: number; timestampMs: number }
+
 export type DetectionGroup = {
   box: DetailBox
-  frames: { frameIndex: number; score: number }[]
+  frames: DetectionFrame[]
   isFace: boolean
 }
 export type Output =

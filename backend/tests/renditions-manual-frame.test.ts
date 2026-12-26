@@ -86,7 +86,7 @@ test('extracts the displayed frame at the timestamp from both outputs', async t 
       [5_999, 'blue'], // last displayed frame interval
     ]
     for (const [timestampMs, color] of cases) {
-      const { thumbnail, poster } = await renderManualFrame(input, { timestampMs, signal: signal() })
+      const { thumbnail, poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs, signal: signal() })
       assert.ok(Buffer.isBuffer(thumbnail) && Buffer.isBuffer(poster))
       assert.deepEqual(await dimensions(thumbnail), [320, 180], 'thumbnail never enlarges')
       assert.deepEqual(await dimensions(poster), [320, 180], 'poster never enlarges')
@@ -111,7 +111,7 @@ test('bounds long edges at 384 and 1280 without enlarging, including odd sizes',
     for (const [name, lavfi, thumbDims, posterDims] of cases) {
       const input = join(dir, name)
       await ffmpeg(['-f', 'lavfi', '-i', lavfi[0], '-c:v', 'libx264', '-preset', 'ultrafast', '-threads:v', '1', ...lavfi.slice(1), input])
-      const { thumbnail, poster } = await renderManualFrame(input, { timestampMs: 500, signal: signal() })
+      const { thumbnail, poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 500, signal: signal() })
       assert.deepEqual(await dimensions(thumbnail), thumbDims, `${name} thumbnail`)
       assert.deepEqual(await dimensions(poster), posterDims, `${name} poster`)
       assert.ok(thumbnail.length > 0 && poster.length >= thumbnail.length)
@@ -125,7 +125,7 @@ test('preserves displayed aspect for anamorphic (non-square pixel) sources', asy
     const input = join(dir, 'anamorphic.mp4')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=400x300:rate=10:duration=1', '-vf', 'setsar=2/1',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-threads:v', '1', input])
-    const { thumbnail, poster } = await renderManualFrame(input, { timestampMs: 500, signal: signal() })
+    const { thumbnail, poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 500, signal: signal() })
     // Displayed size is 800x300; square-pixel outputs keep that aspect.
     assert.deepEqual(await dimensions(thumbnail), [384, 144])
     assert.deepEqual(await dimensions(poster), [800, 300])
@@ -139,7 +139,7 @@ test('applies container display rotation', async t => {
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=10:duration=2',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-threads:v', '1', base])
     await ffmpeg(['-display_rotation', '90', '-i', base, '-c', 'copy', input])
-    const { thumbnail, poster } = await renderManualFrame(input, { timestampMs: 1_000, signal: signal() })
+    const { thumbnail, poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 1_000, signal: signal() })
     assert.deepEqual(await dimensions(thumbnail), [216, 384])
     assert.deepEqual(await dimensions(poster), [360, 640])
   })
@@ -151,19 +151,19 @@ test('rejects invalid, beyond-duration, missing and unsupported inputs', async t
     const input = join(dir, 'segments.mp4')
     await segmentFixture(input)
     for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      await assert.rejects(renderManualFrame(input, { timestampMs: bad, signal: signal() }), /invalid timestamp/)
+      await assert.rejects(renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: bad, signal: signal() }), /invalid timestamp/)
     }
-    await assert.rejects(renderManualFrame(input, { timestampMs: 6_000, signal: signal() }), /beyond video duration/)
-    await assert.rejects(renderManualFrame(input, { timestampMs: 60_000, signal: signal() }), /beyond video duration/)
-    await assert.rejects(renderManualFrame(join(dir, 'missing.mp4'), { timestampMs: 0, signal: signal() }), /invalid video input/)
+    await assert.rejects(renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 6_000, signal: signal() }), /beyond video duration/)
+    await assert.rejects(renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 60_000, signal: signal() }), /beyond video duration/)
+    await assert.rejects(renderManualFrame(join(dir, 'missing.mp4'), { mimeType: 'video/mp4', timestampMs: 0, signal: signal() }), /invalid video input/)
     await writeFile(join(dir, 'empty.mp4'), '')
-    await assert.rejects(renderManualFrame(join(dir, 'empty.mp4'), { timestampMs: 0, signal: signal() }), /invalid video input/)
+    await assert.rejects(renderManualFrame(join(dir, 'empty.mp4'), { mimeType: 'video/mp4', timestampMs: 0, signal: signal() }), /invalid video input/)
     const garbage = join(dir, 'garbage.mp4')
     await writeFile(garbage, 'not a video')
-    await assert.rejects(renderManualFrame(garbage, { timestampMs: 0, signal: signal() }), /probe failed/)
+    await assert.rejects(renderManualFrame(garbage, { mimeType: 'video/mp4', timestampMs: 0, signal: signal() }), /probe failed/)
     const audio = join(dir, 'audio.m4a')
     await ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '4', '-c:a', 'aac', audio])
-    await assert.rejects(renderManualFrame(audio, { timestampMs: 0, signal: signal() }), /video stream missing/)
+    await assert.rejects(renderManualFrame(audio, { mimeType: 'video/mp4', timestampMs: 0, signal: signal() }), /video stream missing/)
   })
 })
 
@@ -174,14 +174,14 @@ test('pre-abort and mid-flight abort reject without producing output', async t =
     await segmentFixture(input)
     const pre = new AbortController()
     pre.abort()
-    await assert.rejects(renderManualFrame(input, { timestampMs: 1_000, signal: pre.signal }), (error: Error) =>
+    await assert.rejects(renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 1_000, signal: pre.signal }), (error: Error) =>
       error.name === 'AbortError' && /aborted/i.test(error.message))
     const controller = new AbortController()
-    const running = renderManualFrame(input, { timestampMs: 1_000, signal: controller.signal })
+    const running = renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 1_000, signal: controller.signal })
     controller.abort()
     await assert.rejects(running, (error: Error) => error.name === 'AbortError' && /aborted/i.test(error.message))
     // A fresh signal still renders afterwards; no state was poisoned.
-    const { poster } = await renderManualFrame(input, { timestampMs: 1_000, signal: signal() })
+    const { poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 1_000, signal: signal() })
     assertDominant(await centerColor(poster), 'red')
   })
 })
@@ -198,7 +198,7 @@ test('cancellation kills and reaps the extractor', async t => {
     await writeFile(join(bin, 'ffmpeg'), script, { mode: 0o755 })
     const oldPath = process.env.PATH
     process.env.PATH = `${bin}:${oldPath ?? ''}`
-    const controller = new AbortController(), running = renderManualFrame(input, { timestampMs: 500, signal: controller.signal })
+    const controller = new AbortController(), running = renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 500, signal: controller.signal })
     try {
       let pid = 0
       for (let i = 0; i < 400; i++) {

@@ -17,6 +17,7 @@ export type ThumbnailRequest = {
 type Props = ThumbnailRequest & {
   fileId: string
   imageSrc?: string
+  isAnimatedImage?: boolean
   onSaving: (saving: boolean) => void
   close: () => void
   report: (message: string, error?: boolean) => void
@@ -45,7 +46,8 @@ function Message({ title, children, cancel, confirm }: {
 }
 
 export function ThumbnailWorkflow(props: Props) {
-  return <ThumbnailEdit key={JSON.stringify([props.fileId, props.action, props.frame?.timestampMs])} {...props} />
+  const key = JSON.stringify([props.fileId, props.action, props.frame?.timestampMs, props.isAnimatedImage])
+  return <ThumbnailEdit key={key} {...props} />
 }
 
 async function saveEdit({ fileId, action, frame, close, report, onSaving }: Props, {
@@ -72,8 +74,9 @@ async function saveEdit({ fileId, action, frame, close, report, onSaving }: Prop
 }
 
 function ThumbnailEdit(props: Props) {
-  const { fileId, action, frame, close, report, imageSrc } = props
-  const source = useThumbnailWorkflowSource({ fileId, action, pinnedImage: imageSrc, close, report })
+  const { fileId, action, frame, close, report, imageSrc, isAnimatedImage } = props
+  const pinnedImage = isAnimatedImage ? undefined : imageSrc
+  const source = useThumbnailWorkflowSource({ fileId, action, pinnedImage, close, report })
   const ready = source && 'settings' in source ? source : undefined
   const src = ready && (action === 'position' ? ready.src : frame?.src)
   const position = ready?.settings ?? defaultPosition
@@ -102,5 +105,8 @@ function getEditMessage(source: ReturnType<typeof useThumbnailWorkflowSource>, {
       The browser cannot preview this frame. The server will extract it at {(frame.timestampMs / millisecondsPerSecond).toFixed(timestampDecimalPlaces)} seconds. You can reposition it afterward.
     </Message>
   }
-  return <Message title="Frame unavailable" cancel={close}>Wait for the video to load and try again.</Message>
+  if (action === 'position') {
+    return <Message title="Thumbnail unavailable" cancel={close}>Could not load the thumbnail. Please try again.</Message>
+  }
+  return <Message title="Frame unavailable" cancel={close}>Wait for the media to load and try again.</Message>
 }

@@ -7,5 +7,5 @@ export function usePlayer() { return undefined }
 export function VideoPlayer({ children }: { children: ReactNode }) { return <>{children}</> }
 export function VideoSkin({ children }: { children: ReactNode }) {
   if (window.__failSkin) throw new Error('Skin unavailable')
-  return <div className="video-skin">{children}<div className="video-controls-primary" /></div>
+  return <div className="video-skin">{children}<div className="media-time-slider" /><div className="video-controls-primary" /></div>
 }

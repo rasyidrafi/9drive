@@ -17,7 +17,7 @@ async function preview(frame: Frame): Promise<Frame> {
     .raw()
     .timeout({ seconds: 5 })
     .toBuffer({ resolveWithObject: true })
-  return { rgba: data, width: info.width, height: info.height, time: frame.time }
+  return { rgba: data, width: info.width, height: info.height, time: frame.time, timestampMs: frame.timestampMs }
 }
 
 /* WHY: Compare colour as well as luminance. For OCR retain even local edits (a
@@ -107,14 +107,23 @@ function bestCandidate(
   return best
 }
 
-async function encodeCandidates(selected: Candidate[], signal: AbortSignal): Promise<Buffer[]> {
-  const output: Buffer[] = []
-  for (const { original } of selected.sort((left, right) => left.index - right.index)) {
+export type SelectedFrame = { encoded: Buffer; timestampMs: number }
+
+type EncodedCandidate = SelectedFrame & { index: number }
+
+async function encodeCandidates(selected: Candidate[], signal: AbortSignal): Promise<SelectedFrame[]> {
+  const encoded: EncodedCandidate[] = []
+  for (const { original, index } of selected.sort((left, right) => left.index - right.index)) {
     signal.throwIfAborted()
-    const encoded = await pixels(original).webp({ quality: 75 }).timeout({ seconds: 5 }).toBuffer()
-    if (!output.some((bytes) => bytes.equals(encoded))) output.push(encoded)
+    const bytes = await pixels(original).webp({ quality: 75 }).timeout({ seconds: 5 }).toBuffer()
+    // WHY: Identical canvases collapse to the earliest presentation, matching frameIndex semantics.
+    if (!encoded.some((frame) => frame.encoded.equals(bytes)))
+      encoded.push({ encoded: bytes, timestampMs: original.timestampMs, index })
   }
-  return output
+  // WHY: Delivered order is presentation order, so frameIndex seeks chronologically.
+  return encoded
+    .sort((left, right) => left.timestampMs - right.timestampMs || left.index - right.index)
+    .map(({ encoded: bytes, timestampMs }) => ({ encoded: bytes, timestampMs }))
 }
 
 export async function selectFrames(
@@ -125,7 +134,7 @@ export async function selectFrames(
     signal: AbortSignal
     singleFrame?: boolean
   },
-) {
+): Promise<SelectedFrame[]> {
   const candidates = await prepareCandidates(frames, signal)
   const selected = chooseCandidates(candidates, {
     video,

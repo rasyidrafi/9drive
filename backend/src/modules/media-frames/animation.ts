@@ -22,7 +22,7 @@ export type GifAnimation = Cycle & { kind: 'gif'; gifHeader: Buffer; gifPalette:
 export type WebpAnimation = Cycle & { kind: 'webp'; icc?: Buffer; orientation?: number }
 type Animation = GifAnimation | WebpAnimation
 export type Render = { animation: Animation; canvas: Buffer; signal: AbortSignal; stopAt: number;
-  profile?: Buffer; options?: AnimationOptions }
+  profile?: Buffer; options?: AnimationOptions; edge?: number }
 
 async function paint({ animation, canvas, signal }: Render, { frame, pixels }: { frame: DeltaFrame; pixels: Buffer }): Promise<void> {
   const replace = animation.kind === 'webp' && !frame.blend
@@ -113,9 +113,9 @@ function orient(pipeline: sharp.Sharp, orientation: number | undefined): sharp.S
   }
 }
 
-async function candidate(render: Render, frame: DeltaFrame): Promise<Frame> {
+async function renderFullFrame(render: Render, frame: DeltaFrame): Promise<Frame> {
   const { canvas, animation, profile, options } = render
-  const edge = options?.edge === LARGE_EDGE ? LARGE_EDGE : previewEdge
+  const edge = render.edge ?? (options?.edge === LARGE_EDGE ? LARGE_EDGE : previewEdge)
   const pixels = profile ? await convertIcc(render, profile) : canvas
   const pipeline = sharp(pixels, { raw: { width: animation.width, height: animation.height, channels: RGBA },
     limitInputPixels: MAX_INPUT_PIXELS })
@@ -124,7 +124,7 @@ async function candidate(render: Render, frame: DeltaFrame): Promise<Frame> {
     .timeout({ seconds: SHARP_TIMEOUT_SECONDS }).toBuffer({ resolveWithObject: true })
   if (info.width > edge || info.height > edge) invalid()
   validatePixels({ data, info }, info)
-  return { rgba: data, width: info.width, height: info.height, time: frame.start / animation.duration }
+  return { rgba: data, width: info.width, height: info.height, time: frame.start / animation.duration, timestampMs: frame.start }
 }
 
 function targets(animation: Animation, hasProfile: boolean): Set<number> {
@@ -158,7 +158,7 @@ async function decodeFrames(render: Render, wanted: Set<number>): Promise<Frame[
       await paint(render, { frame, pixels: data })
       checkAbort(signal)
       if (wanted.has(index)) {
-        result.push(await candidate(render, frame))
+        result.push(await renderFullFrame(render, frame))
         checkAbort(signal)
       }
       if (hasNext) await dispose(render, { frame, saved })
@@ -211,6 +211,80 @@ function isSequenceMime(mime: string): boolean {
 }
 
 export type AnimationOptions = { edge: typeof previewEdge | typeof LARGE_EDGE; requireComplete: boolean }
+export type ManualAnimationOptions = {
+  timestampMs: number
+  signal: AbortSignal
+  mime: 'image/gif' | 'image/webp'
+  edge: number
+}
+
+async function boundedDecode(render: Render, last: number): Promise<void> {
+  const { animation, signal } = render
+  // DESIGN: Charge each delta a full canvas, matching the sampling bound.
+  for (let index = 0; index <= last; index++) {
+    checkAbort(signal)
+    if (performance.now() >= render.stopAt) throw new Error('animation decode timed out')
+    if ((index + 1) * animation.width * animation.height > maxDecodedPixels) {
+      throw new Error('animation decode budget exceeded')
+    }
+    const frame = animation.frames.at(index) ?? invalid()
+    const { data, info } = await decodeDelta(animation, frame)
+    checkAbort(signal)
+    validatePixels({ data, info }, frame)
+    const saved = frame.disposal === RESTORE_PREVIOUS && index < last ? await rectangle(render, frame) : undefined
+    await paint(render, { frame, pixels: data })
+    checkAbort(signal)
+    if (index < last) await dispose(render, { frame, saved })
+  }
+}
+
+function manualTarget(animation: Animation, timestampMs: number): number {
+  let target = -1
+  for (let index = 0; index < animation.frames.length; index++) {
+    if ((animation.frames.at(index) ?? invalid()).start > timestampMs) break
+    target = index
+  }
+  if (target === -1) invalid()
+  const last = animation.frames.at(-1) ?? invalid()
+  // WHY: Retained deltas are a prefix; a later timestamp needs a dropped frame.
+  if (animation.count > animation.frames.length && timestampMs >= last.start + last.duration) {
+    throw new Error('timestamp beyond reachable animation frames')
+  }
+  return target
+}
+
+// DESIGN: Manual selection fails closed where sampling may return a partial prefix.
+async function parseManualAnimation(input: Buffer, { timestampMs, signal, mime }: ManualAnimationOptions) {
+  const animation = mime === 'image/gif' ? await parseGif(input, signal) : await parseWebp(input, signal)
+  checkAbort(signal)
+  // WHY: A static canvas has no selected animation frame.
+  if (!animation || animation.count < 2) throw new Error('not an animated image')
+  if (timestampMs >= animation.duration) throw new Error('timestamp beyond animation duration')
+  if (animation.kind === 'webp') {
+    // WHY: Never ask libvips for a vertical stack of animation pages.
+    const metadata = await sharp(input, { pages: 1, limitInputPixels: MAX_INPUT_PIXELS }).metadata()
+    checkAbort(signal)
+    animation.orientation = metadata.orientation
+  }
+  const profile = animation.kind === 'webp' && animation.icc ? await iccPngChunk(animation.icc) : undefined
+  checkAbort(signal)
+  return { animation, profile }
+}
+
+export async function animationFrameAt(input: Buffer, options: ManualAnimationOptions): Promise<Frame> {
+  const { timestampMs, signal, edge } = options
+  checkAbort(signal)
+  if (!Number.isFinite(timestampMs) || timestampMs < 0) throw new Error('invalid timestamp')
+  if (input.length > maxImageBytes) throw new Error('animated input too large')
+  const { animation, profile } = await parseManualAnimation(input, options)
+  const full: Render = { animation, canvas: makeCanvas(animation), signal,
+    stopAt: performance.now() + SAMPLING_TIME_MS, profile }
+  const target = manualTarget(animation, timestampMs)
+  await boundedDecode(full, target)
+  // DESIGN: Encode at the caller's edge instead of the sampling preview edge.
+  full.edge = edge
+  return await renderFullFrame(full, animation.frames.at(target) ?? invalid())
+}
 export async function animationFrames(input: Buffer, { mime, signal, options }: {
   mime: string; signal: AbortSignal; options?: AnimationOptions
 }): Promise<Frame[]> {

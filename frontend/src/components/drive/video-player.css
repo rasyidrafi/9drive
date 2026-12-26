@@ -55,8 +55,13 @@
   flex: none; padding: 6px; background: var(--surface); color: var(--ink); font: 500 12px/1.4 var(--ui, sans-serif);
 }
 .folio-video-tools:empty { display: none; }
-.shared-video-fallback:has(.folio-video-tools) { display: flex; flex-direction: column; }
-.shared-video-fallback:has(.folio-video-tools) video { flex: 1; height: auto; min-height: 0; }
+.folio-video-native-surface { position: relative; flex: 1; min-height: 0; }
+.folio-video-native-surface video { display: block; }
+.folio-video-frame-overlay { position: absolute; pointer-events: none; z-index: 1; }
+.folio-video-media .media-time-slider { position: relative; }
+.folio-video-detection-timeline { position: relative; flex: none; height: 24px; margin-inline: 12px; }
+.media-time-slider .folio-video-detection-timeline { position: absolute; inset: 0; height: auto; margin: 0; pointer-events: none; }
+.folio-video-tools button:disabled, .folio-video-popup button:disabled { opacity: .5; cursor: default; }
 .folio-video-tools label { display: inline-flex; align-items: center; gap: 5px; }
 .folio-video :is(button, select, a) { cursor: pointer; }
 .folio-video-tools :is(button, select), .folio-video-message :is(button, a), .folio-video-drive button {

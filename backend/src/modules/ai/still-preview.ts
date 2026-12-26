@@ -3,7 +3,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { sampleAnimation, sampleVideo } from '../media-frames/sample.js'
 import { decodeFirstFramePng, MAX_INPUT_PIXELS } from '../media-frames/still.js'
-import { selectFrames } from './frame-selection.js'
+import { selectFrames, type SelectedFrame } from './frame-selection.js'
 import { MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import {
@@ -108,10 +108,13 @@ async function renderHeic(
   )
     throw unsupported()
   return [
-    await sharpThumbnail(
-      await decodeFirstFramePng({ input, signal, edge: edge === DETAILED_EDGE ? edge : undefined }),
-      edge,
-    ),
+    {
+      encoded: await sharpThumbnail(
+        await decodeFirstFramePng({ input, signal, edge: edge === DETAILED_EDGE ? edge : undefined }),
+        edge,
+      ),
+      timestampMs: 0,
+    },
   ]
 }
 
@@ -138,7 +141,7 @@ async function renderStill({ file, task, edge, singleFrame, total, signal }: Ren
       : []
   return frames.length
     ? await selectFrames(frames, { task, video: false, signal, singleFrame })
-    : [await sharpThumbnail(input, edge)]
+    : [{ encoded: await sharpThumbnail(input, edge), timestampMs: 0 }]
 }
 
 export async function createVisualFrames({
@@ -147,7 +150,7 @@ export async function createVisualFrames({
   edge,
   signal: disconnected,
   singleFrame = false,
-}: VisualFrameOptions): Promise<Buffer[]> {
+}: VisualFrameOptions): Promise<SelectedFrame[]> {
   const mimeType = file.mimeType.toLowerCase()
   const video = isVideo(mimeType)
   if (
@@ -170,7 +173,7 @@ export async function createVisualFrames({
       },
     )
     if (signal.aborted) throw unavailable()
-    if (output.some((frame) => frame.length > MAX_PREVIEW_BYTES)) throw tooLarge()
+    if (output.some((frame) => frame.encoded.length > MAX_PREVIEW_BYTES)) throw tooLarge()
     return output
   })
 }

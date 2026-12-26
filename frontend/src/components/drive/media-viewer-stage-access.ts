@@ -43,7 +43,7 @@ function requestAccess({
 
 export function useOriginalAccess({
   fileId,
-  video,
+  requireOriginal,
   zoom,
   invalidated,
   attempt,
@@ -51,7 +51,7 @@ export function useOriginalAccess({
   state,
 }: {
   fileId: string
-  video: boolean
+  requireOriginal: boolean
   zoom: number
   invalidated: boolean
   attempt: number
@@ -61,7 +61,7 @@ export function useOriginalAccess({
   const { controllers, stopped } = refs
   const { wantOriginal, mediumFailed, setAccess, setAccessFailed, setWantOriginal } = state
   if (zoom > 1 && !wantOriginal) setWantOriginal(true)
-  const needOriginal = video || wantOriginal || mediumFailed
+  const needOriginal = requireOriginal || wantOriginal || mediumFailed
   useEffect(() => {
     return requestAccess({
       fileId,
@@ -118,20 +118,20 @@ export function useStageRetry(state: StageMediaState) {
 
 export function useStageAccess({
   fileId,
-  video,
+  requireOriginal,
   zoom,
   refs,
   state,
 }: {
   fileId: string
-  video: boolean
+  requireOriginal: boolean
   zoom: number
   refs: StageRefs
   state: StageMediaState
 }) {
   const needOriginal = useOriginalAccess({
     fileId,
-    video,
+    requireOriginal,
     zoom,
     invalidated: state.invalidated,
     attempt: state.attempt,

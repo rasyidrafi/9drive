@@ -1,5 +1,6 @@
 import { getStoredUser } from '@/lib/auth'
 import { type MediaManifest, useInitialVideoSources, useMediaManifest } from '@/lib/media-manifest'
+import { animationMimeType } from './animation-decode'
 import type { Media } from './media-viewer-types'
 import { useStageAccess } from './media-viewer-stage-access'
 import { useStagePan } from './media-viewer-stage-pan'
@@ -12,6 +13,10 @@ import {
   useStageRefs,
 } from './media-viewer-stage-state'
 import { useMediumLease, useStagePaths, useThumbnailLease } from './media-viewer-stage-sources'
+
+export function animationMime(file: Media) {
+  return animationMimeType(file.mimeType ?? '')
+}
 
 function isVideo(file: Media) {
   return !!file.mimeType?.startsWith('video/')
@@ -86,7 +91,7 @@ export function useStageRuntime({ file, zoom }: { file: Media; zoom: number }) {
   const sources = useStageSources({ file, video })
   const access = useStageAccess({
     fileId: file.id,
-    video,
+    requireOriginal: video || animationMime(file) !== undefined,
     zoom,
     refs: sources.refs,
     state: sources.state,

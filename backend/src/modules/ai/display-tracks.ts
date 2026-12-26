@@ -55,8 +55,11 @@ function joinTracks(tracks: Map<Region, Set<Region>>, pair: [Region, Region]) {
   }
 }
 
-export function displayTracks(regions: Region[]) {
+type SampleTimes = readonly { timestampMs: number }[]
+
+export function displayTracks(regions: Region[], samples: SampleTimes) {
   const frames = samplesByFrame(regions)
+  if ([...frames.keys()].some(index => !samples.at(index))) return null
   const tracks = new Map(regions.map(region => [region, new Set([region])]))
   for (const frame of [...frames.keys()].sort((left, right) => left - right)) {
     const before = frames.get(frame) ?? []
@@ -67,15 +70,15 @@ export function displayTracks(regions: Region[]) {
       joinTracks(tracks, [sample.region, next.region])
     }
   }
-  return [...new Set(tracks.values())].map(summarizeTrack)
+  return [...new Set(tracks.values())].map(track => summarizeTrack(track, samples))
 }
 
-function summarizeTrack(track: Set<Region>) {
+function summarizeTrack(track: Set<Region>, samples: SampleTimes) {
   const regions = [...track]
   const best = regions.reduce((peak, row) => row.score > peak.score ? row : peak)
   const frames = regions
     .flatMap((region) => region.observations ?? [region])
-    .map(({ frameIndex, score }) => ({ frameIndex, score }))
+    .map(({ frameIndex, score, box }) => ({ frameIndex, score, box, timestampMs: samples.at(frameIndex)?.timestampMs }))
     .sort((left, right) => left.frameIndex - right.frameIndex)
   return {
     box: { label: best.label ?? 'Face', box: best.box, score: best.score },

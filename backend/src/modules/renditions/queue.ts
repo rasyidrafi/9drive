@@ -45,6 +45,20 @@ export function renditionKind(file: Pick<File, 'mimeType'>): RenditionKind | und
   return imageTypes.has(mime) ? 'image' : videoTypes.has(mime) ? 'video' : undefined
 }
 
+const animatedImageTypes = new Set(['image/gif', 'image/webp'])
+
+export type ManualFrameKind = 'video' | 'animated-image'
+
+function isAnimatedImageMime(mimeType: string): boolean {
+  return animatedImageTypes.has(mimeType.toLowerCase())
+}
+
+// DESIGN: Frame selection follows the rendition kind, not a bare prefix check.
+export function manualFrameKind(file: Pick<File, 'mimeType'>): ManualFrameKind | undefined {
+  if (renditionKind(file) === 'video') return 'video'
+  return isAnimatedImageMime(file.mimeType) ? 'animated-image' : undefined
+}
+
 export function renditionVersion(file: File): string {
   const tiers = mediaConfig.tiers
   const video = renditionKind(file) === 'video'

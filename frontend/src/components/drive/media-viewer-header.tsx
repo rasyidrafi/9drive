@@ -117,7 +117,7 @@ function MediaViewerTools({ viewer }: ViewerProps) {
   return (
     <div className="media-tools">
       <MediaViewerStar viewer={viewer} />
-      {!viewer.video && !viewer.editingNow && <MediaViewerZoom viewer={viewer} />}
+      {!viewer.playable && !viewer.editingNow && <MediaViewerZoom viewer={viewer} />}
       <MediaViewerCrop viewer={viewer} />
       <MediaViewerInfo viewer={viewer} />
       <MediaViewerDownload viewer={viewer} />

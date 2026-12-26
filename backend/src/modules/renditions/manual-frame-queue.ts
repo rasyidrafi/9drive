@@ -3,7 +3,7 @@ import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
 import { sourceVersion } from '../media/version.js'
-import { maxInputBytes, renditionKind, setting } from './queue.js'
+import { manualFrameKind, maxInputBytes, setting } from './queue.js'
 import type { StageSourceOptions } from './source.js'
 import { guardWork } from './worker-guard.js'
 
@@ -72,9 +72,9 @@ function claimWhere(claim: Claim) {
   return { fileId: claim.fileId, requestId: claim.requestId, requestStatus: 'running', claimToken: claim.token }
 }
 
-function isCurrentVideo<T extends File>(file: T | null, claim: Claim): file is T {
+function isCurrentSource<T extends File>(file: T | null, claim: Claim): file is T {
   return file?.status === 'active' && file.deletedAt === null
-    && renditionKind(file) === 'video' && sourceVersion(file) === claim.source
+    && manualFrameKind(file) !== undefined && sourceVersion(file) === claim.source
 }
 
 async function discardClaim(db: PrismaClient, claim: Claim) {
@@ -82,7 +82,7 @@ async function discardClaim(db: PrismaClient, claim: Claim) {
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${claim.fileId} FOR UPDATE`
     const file = await tx.file.findUnique({ where: { id: claim.fileId } })
     // WHY: Retry if the source changed back while we waited for the lock.
-    await tx.thumbnailOverride.updateMany({ where: claimWhere(claim), data: isCurrentVideo(file, claim)
+    await tx.thumbnailOverride.updateMany({ where: claimWhere(claim), data: isCurrentSource(file, claim)
       ? { requestStatus: 'queued', availableAt: new Date(), claimToken: null, claimExpiresAt: null }
       : clearRequest })
   })
@@ -124,7 +124,7 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
       requestX: true, requestY: true, claimToken: true, claimExpiresAt: true,
     } })
     if (!hasLiveClaim(row, claim) || signal.aborted) return false
-    if (!isCurrentVideo(file, claim) || row.requestSource !== claim.source) {
+    if (!isCurrentSource(file, claim) || row.requestSource !== claim.source) {
       await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: clearRequest })
       return false
     }
@@ -184,13 +184,15 @@ type ClaimRun = ReturnType<typeof startClaimRun>
 type FrameAttempt = { claim: Claim; deps: ManualFrameDependencies; run: ClaimRun }
 
 function isStageableSource(file: SourceFile): boolean {
+  const kind = manualFrameKind(file)
   return isOwnedConnectedSource(file) && file.connectedAccount.id === file.connectedAccountId
-    && file.sizeBytes > EMPTY_SOURCE_BYTES && file.sizeBytes <= BigInt(maxInputBytes('video'))
+    && file.sizeBytes > EMPTY_SOURCE_BYTES && kind !== undefined
+    && file.sizeBytes <= BigInt(maxInputBytes(kind === 'video' ? 'video' : 'image'))
 }
 
 async function loadClaimSource(db: PrismaClient, { claim, run }: FrameAttempt): Promise<SourceFile | undefined> {
   const file = await run.guarded(db.file.findUnique({ where: { id: claim.fileId }, include: { connectedAccount: true } }))
-  if (!isCurrentVideo(file, claim)) {
+  if (!isCurrentSource(file, claim)) {
     await discardClaim(db, claim)
     return undefined
   }
@@ -209,7 +211,9 @@ async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: Sou
   await run.guarded(deps.stageSource(file, { destination: input, signal: run.signal }))
   const staged = await lstat(input)
   if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
-  const result = await run.guarded(deps.renderManualFrame(input, { timestampMs: claim.timestampMs, signal: run.signal }))
+  const result = await run.guarded(deps.renderManualFrame(input, {
+    timestampMs: claim.timestampMs, signal: run.signal, mimeType: file.mimeType,
+  }))
   if (!isBoundedFrame(result.thumbnail) || !isBoundedFrame(result.poster)) throw new Error('invalid frame output')
   return result
 }

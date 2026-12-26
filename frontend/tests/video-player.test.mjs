@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 let dom, vite, createElement, act, createRoot, VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, bandwidthCapIndex
 let root, container
 const delay = () => new Promise(resolve => setTimeout(resolve, 10))
+const srcAlias = { find: '@', replacement: fileURLToPath(new URL('../src', import.meta.url)) }
 
 before(async () => {
   process.env.NODE_ENV = 'development' // React's production build does not provide act().
@@ -23,7 +24,7 @@ before(async () => {
   const mock = fileURLToPath(new URL('./fixtures/hls.mock.mjs', import.meta.url))
   vite = await createServer({
     configFile: false, envFile: false,
-    resolve: { alias: [{ find: /^hls\.js$/, replacement: mock }, { find: /^@videojs\/react\/video$/, replacement: fileURLToPath(new URL('./fixtures/videojs.mock.tsx', import.meta.url)) }] },
+    resolve: { alias: [srcAlias, { find: /^hls\.js$/, replacement: mock }, { find: /^@videojs\/react\/video$/, replacement: fileURLToPath(new URL('./fixtures/videojs.mock.tsx', import.meta.url)) }] },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
   ;({ default: VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, bandwidthCapIndex } =
@@ -38,11 +39,11 @@ afterEach(async () => {
 })
 after(async () => { await vite?.close(); dom?.window.close() })
 
-async function render(props) {
+async function render(props, wrap = child => child) {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
-  await act(async () => { root.render(createElement(VideoPlayer, props)) })
+  await act(async () => { root.render(wrap(createElement(VideoPlayer, props))) })
   for (let i = 0; i < 50 && (!container.querySelector('video') || !source()); i++) {
     await act(delay)
   }
@@ -137,6 +138,65 @@ test('bandwidth-saving caps ABR at the highest available tier up to 480p', () =>
   assert.equal(bandwidthCapIndex([{ height: 0 }]), -1)
 })
 
+test('face markers pause and seek, and only the presented frame gets an overlay inside letterboxing', async () => {
+  const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  const frames = mockFrameCallbacks()
+  function LoadMarkers() {
+    const { setMarkers } = useTimedDetections()
+    const face = { label: 'Face', score: 1, box: [0.1, 0.2, 0.3, 0.4], timestampMs: 1500, isFace: true }
+    return createElement('button', { onClick: () => setMarkers([face, { ...face, label: 'Object', isFace: false }]) }, 'Load detections')
+  }
+  try {
+    await render({ src: '/preview/movie', title: 'Movie.mp4' }, child => createElement(TimedDetectionsProvider,
+      { playable: true, video: true }, createElement(LoadMarkers), child))
+    const element = video()
+    mockPause(element)
+    position(0, false)
+    for (const [key, value] of Object.entries({ readyState: 2, clientWidth: 500, clientHeight: 400, videoWidth: 400, videoHeight: 200 })) {
+      Object.defineProperty(element, key, { configurable: true, value })
+    }
+    await act(async () => container.querySelector('button').click())
+    const timeline = container.querySelector('.media-time-slider [data-testid="detection-markers"]')
+    assert.equal(timeline.children.length, 1)
+    assert.match(timeline.firstChild.getAttribute('aria-label'), /face.*1500/)
+    await act(async () => timeline.firstChild.click())
+    assert.equal(element.currentTime, 1.5)
+    assert.equal(element.paused, true)
+    assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
+    await act(async () => frames.present(element, 1.499))
+    assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
+    await act(async () => frames.present(element, 1.5))
+    const overlay = container.querySelector('[data-testid="timed-overlay"]')
+    assert.match(overlay.textContent, /Face/)
+    assert.equal(overlay.parentElement.style.top, '75px')
+    assert.equal(overlay.parentElement.style.height, '250px')
+    await act(async () => element.dispatchEvent(new window.Event('seeking')))
+    assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true })
+    await act(async () => frames.present(element, 1.5))
+    assert.equal(container.querySelector('[data-testid="timed-overlay"]'), null)
+    Object.defineProperty(element, 'seeking', { configurable: true, value: false })
+    await act(async () => element.dispatchEvent(new window.Event('seeked')))
+    assert.ok(container.querySelector('[data-testid="timed-overlay"]'))
+  } finally { frames.restore() }
+})
+
+test('frame step buttons pause and seek in both directions', async () => {
+  await render({ src: '/preview/movie', title: 'Movie.mp4' })
+  const element = video()
+  mockPause(element)
+  position(10, false)
+  await act(async () => element.dispatchEvent(new window.Event('durationchange')))
+  const button = label => [...container.querySelectorAll('button')].find(node => node.textContent === label)
+  const next = button('Next frame')
+  assert.equal(next.disabled, false)
+  await act(async () => next.click())
+  assert.equal(element.paused, true)
+  assert.equal(element.currentTime, 10 + 1 / 30)
+  await act(async () => button('Previous frame').click())
+  assert.equal(element.currentTime, 10)
+})
+
 test('prefers HLS, lazily supplies the local HLS engine, and downloads the original', async () => {
   await render({ src: '/preview/old', hls: '/preview/old/hls/master.m3u8', storyboard: 'frames.vtt', title: 'Movie.mp4' })
   assert.equal(source(), '/preview/old/hls/master.m3u8')
@@ -147,7 +207,7 @@ test('prefers HLS, lazily supplies the local HLS engine, and downloads the origi
 
 test('places subtitle and settings controls in the player toolbar and restores focus on Escape', async () => {
   await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner', onPrevious() {}, onNext() {} })
-  assert.doesNotMatch(container.querySelector('.folio-video-popup').textContent, /Previous|Next/)
+  assert.ok(![...container.querySelectorAll('.folio-video-popup button')].some(node => ['Previous', 'Next'].includes(node.textContent)))
   assert.equal(container.querySelectorAll('.folio-video-actions .media-button-icon').length, 2)
   assert.equal(container.querySelector('.folio-video-tools'), null)
   const toolbar = container.querySelector('.video-controls-primary')
@@ -434,6 +494,8 @@ test('uses browser controls if the enhanced player fails', async () => {
     const video = container.querySelector('video')
     assert.ok(video?.controls)
     assert.equal(video.getAttribute('src'), '/preview/a') // JSDOM does not support native HLS.
+    await act(async () => container.querySelector('.folio-video-loop').click())
+    assert.equal(video.loop, true)
   } finally { console.error = originalError; window.__failSkin = false }
 })
 
@@ -501,6 +563,7 @@ test('the real Video.js context menu registers and keyboard-activates thumbnail 
   try {
     realVite = await createServer({
       configFile: false, envFile: false,
+      resolve: { alias: [srcAlias] },
       server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
     })
     const { default: RealVideoPlayer } = await realVite.ssrLoadModule('/src/components/drive/VideoPlayer.tsx')

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -188,6 +188,69 @@ async function makeFixtures() {
       '-pix_fmt', 'yuv420p', '-g', '30', '-sc_threshold', '0', '-movflags', '+faststart', direct], { timeout: 120_000 })
     return { image: png(), video: await readFile(video), direct: await readFile(direct) }
   } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
+async function makeAnimation(extension) {
+  const dir = await mkdtemp(join(tmpdir(), 'animation-e2e-'))
+  try {
+    for (const [index, color] of [[0, [240, 15, 15]], [1, [15, 15, 240]], [2, [15, 240, 15]]]) {
+      const pixels = Buffer.alloc(96 * 64 * 3).fill(Buffer.from(color))
+      for (let frame = index * 4; frame < (index + 1) * 4; frame++) {
+        await writeFile(join(dir, `frame-${frame}.ppm`), Buffer.concat([Buffer.from('P6\n96 64\n255\n'), pixels]))
+      }
+    }
+    const output = join(dir, `fixture.${extension}`)
+    const codec = extension === 'webp' ? ['-c:v', 'libwebp_anim', '-lossless', '1'] : []
+    execFileSync('ffmpeg', ['-v', 'error', '-framerate', '2', '-i', join(dir, 'frame-%d.ppm'),
+      ...codec, '-loop', '0', output], { timeout: 30_000 })
+    return await readFile(output)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
+async function centerPixel(locator) {
+  return locator.evaluate(element => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1; canvas.height = 1
+    const context = canvas.getContext('2d')
+    context.drawImage(element, 0, 0, 1, 1)
+    return Array.from(context.getImageData(0, 0, 1, 1).data)
+  })
+}
+
+const isBlue = ([red, green, blue]) => red < 70 && green < 70 && blue > 175
+
+function timedDetection(task, label, timestampMs) {
+  const box = [0.15, 0.2, 0.45, 0.5]
+  return { task, status: 'completed', jobs: [{
+    id: `fixture-${task}`, task, status: 'completed', attempt: 1,
+    modelId: 'synthetic', modelRevision: '1', updatedAt: '2026-01-01T00:00:00.000Z', output: { detections: [{
+      box: { label, box, score: 0.95 }, isFace: task === 'face.analysis',
+      frames: [{ frameIndex: 1, timestampMs, box, score: 0.95 }],
+    }] },
+  }] }
+}
+
+async function withTimedResults({ page, file, tasks, video, verify }) {
+  const endpoint = `${api}/system/ai/files/${file.id}/results`
+  const handler = route => route.fulfill({ json: { tasks, multiFrame: true } })
+  await page.route(endpoint, handler)
+  try {
+    await page.goto(origin + '/gallery')
+    await page.getByRole('button', { name: `Preview ${video ? 'video' : 'photo'}: ${file.name}` }).click()
+    const dialog = page.locator('dialog.media-viewer[open]')
+    try {
+      await dialog.getByRole('button', { name: 'File details', exact: true }).click()
+      await dialog.getByRole('button', { name: 'AI results', exact: true }).click()
+      await dialog.getByRole('button', { name: video ? /Face detection/i : /Face & object detection/i }).click()
+      await verify(dialog)
+    } finally { await dialog.getByRole('button', { name: 'Close preview' }).click() }
+  } finally { await page.unroute(endpoint, handler) }
+}
+
+async function showDetectionRow(dialog, label) {
+  const row = dialog.getByRole('listitem').filter({ hasText: label })
+  await row.getByText('View frame details', { exact: true }).click()
+  await row.getByRole('button', { name: new RegExp(`^Show ${label} at `) }).click()
 }
 
 async function upload(page, name, mimeType, buffer) {
@@ -422,6 +485,108 @@ test('compatible direct video plays and seeks in the public viewer', { timeout: 
   await verifyVideo(state.publicPage, 'video', 'public direct video')
 })
 
+for (const extension of ['gif', 'webp']) {
+  test(`animated ${extension} plays, pauses, seeks and captures a decoded frame as thumbnail`, { timeout: 220_000 }, async () => {
+    const { page, owner } = state
+    const name = `media-animated.${extension}`
+    await page.goto(origin + '/all-files')
+    await upload(page, name, `image/${extension}`, await makeAnimation(extension))
+    const file = (await json('/files', owner)).files.find(item => item.name === name)
+    assert.ok(file, 'animation upload must be published')
+    await page.goto(origin + '/gallery')
+    await page.getByRole('button', { name: `Preview photo: ${name}` }).click()
+    const dialog = page.locator('dialog.media-viewer[open]')
+    const canvas = dialog.locator('.media-stage canvas')
+    await canvas.waitFor()
+    const play = dialog.getByRole('button', { name: /^Play(?: animation)?$/i })
+    const pause = dialog.getByRole('button', { name: /^Pause(?: animation)?$/i })
+    if (await play.isVisible()) await play.click()
+    await pause.waitFor()
+    await waitFor(async () => isBlue(await centerPixel(canvas)), 'blue frame during playback', 15_000)
+    await pause.click()
+    await play.waitFor()
+    const timeline = dialog.getByRole('slider', { name: /seek|progress|timeline|position/i })
+    const bounds = await timeline.boundingBox()
+    assert.ok(bounds, 'seek slider must be visible')
+    await timeline.press('Home')
+    await waitFor(async () => {
+      const [red, green, blue] = await centerPixel(canvas)
+      return red > 175 && green < 70 && blue < 70
+    }, 'paused red frame after seeking to start', 15_000)
+    await timeline.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } })
+    await waitFor(async () => isBlue(await centerPixel(canvas)), 'paused blue frame after seek', 15_000)
+    await play.waitFor()
+    await dialog.getByRole('button', { name: 'Use current frame as thumbnail' }).click()
+    const editor = dialog.locator('.thumbnail-editor')
+    await editor.locator('.thumbnail-editor-frame').waitFor()
+    assert.ok(isBlue(await centerPixel(editor.locator('.thumbnail-editor-art img'))), 'thumbnail editor must decode the selected blue frame')
+    await editor.getByRole('button', { name: 'Save position' }).click()
+    await editor.waitFor({ state: 'hidden' })
+    await dialog.getByRole('button', { name: 'Close preview' }).click()
+    const selected = await waitFor(async () => {
+      const value = await json(`/files/${file.id}/thumbnail-settings`, owner)
+      assert.notEqual(value.status, 'failed', 'animation thumbnail extraction failed')
+      return value.status === 'ready' && value.timestampMs !== null && value
+    }, 'persisted animation thumbnail')
+    assert.ok(selected.timestampMs >= 2000 && selected.timestampMs < 4000)
+    const thumbnail = await get(`${api}/files/${file.id}/thumbnail?v=${selected.thumbnailVersion}`, {
+      Authorization: `Bearer ${owner}`,
+    })
+    assert.equal(thumbnail.status, 200)
+    const encoded = Buffer.from(await thumbnail.arrayBuffer()).toString('base64')
+    const pixel = await page.evaluate(async data => {
+      const img = new Image()
+      img.src = `data:image/webp;base64,${data}`
+      await img.decode()
+      const context = document.createElement('canvas').getContext('2d')
+      context.drawImage(img, 0, 0, 1, 1)
+      return Array.from(context.getImageData(0, 0, 1, 1).data)
+    }, encoded)
+    assert.ok(isBlue(pixel), 'published thumbnail must match the chosen frame')
+
+    await withTimedResults({ page, file, video: false, tasks: [
+      timedDetection('face.analysis', 'Synthetic face', 2000),
+      timedDetection('image.object_detection', 'Synthetic object', 4000),
+    ], verify: async viewer => {
+      const markers = viewer.getByTestId('detection-markers')
+      const overlay = viewer.getByTestId('timed-overlay')
+      await markers.getByRole('button', { name: 'Show face at 2000 ms' }).waitFor()
+      await showDetectionRow(viewer, 'Synthetic face')
+      await overlay.getByText('Synthetic face', { exact: true }).waitFor()
+      assert.ok(isBlue(await centerPixel(canvas)), 'the face result must display the blue frame')
+      await markers.getByRole('button', { name: 'Show object at 4000 ms' }).click()
+      await overlay.getByText('Synthetic object', { exact: true }).waitFor()
+      assert.equal(await overlay.getByText('Synthetic face', { exact: true }).count(), 0)
+      const [red, green, blue] = await centerPixel(canvas)
+      assert.ok(red < 70 && green > 175 && blue < 70, 'the object marker must display the green frame')
+      await viewer.getByRole('button', { name: /^Play(?: animation)?$/i }).waitFor()
+      await viewer.getByRole('button', { name: 'Hide boxes' }).click()
+      await overlay.waitFor({ state: 'hidden' })
+    } })
+  })
+}
+
+test('video face-only results seek to a paused frame, overlay it, and clear on seek away', { timeout: 90_000 }, async () => {
+  await withTimedResults({ page: state.page, file: state.direct, video: true,
+    tasks: [timedDetection('face.analysis', 'Synthetic face', 2000)], verify: async dialog => {
+      const video = dialog.locator('video')
+      const overlay = dialog.getByTestId('timed-overlay')
+      const markers = dialog.getByTestId('detection-markers')
+      const face = markers.getByRole('button', { name: 'Show face at 2000 ms' })
+      await face.waitFor()
+      assert.equal(await markers.getByRole('button').count(), 1)
+      await showDetectionRow(dialog, 'Synthetic face')
+      await waitFor(() => video.evaluate(el => el.paused && !el.seeking && Math.abs(el.currentTime - 2) < 0.05), 'paused video face frame', 15_000)
+      await overlay.getByText('Synthetic face', { exact: true }).waitFor()
+      await video.evaluate(el => { el.currentTime = 5 })
+      await waitFor(() => video.evaluate(el => !el.seeking && Math.abs(el.currentTime - 5) < 0.05), 'video frame without a detection', 15_000)
+      await overlay.waitFor({ state: 'hidden' })
+      await face.click()
+      await waitFor(() => video.evaluate(el => el.paused && !el.seeking && Math.abs(el.currentTime - 2) < 0.05), 'marker seeks back to face', 10_000)
+      await overlay.getByText('Synthetic face', { exact: true }).waitFor()
+    } })
+})
+
 test('private and public HLS playlists, init and all segments are accessible and byte-ranged', { timeout: 240_000 }, async () => {
   const privateHls = await inspectHls(state.videoPrivate)
   const publicHls = await inspectHls(state.videoShare.preview)
@@ -542,7 +707,7 @@ test('private thumbnail positions persist, a selected frame replaces both deriva
   await capture.click()
   await editor.locator('.thumbnail-editor-frame').waitFor()
   assert.ok(await video.evaluate(el => el.paused), 'toolbar capture pauses playback')
-  assert.match(await editor.innerText(), /New video frame at/)
+  assert.match(await editor.innerText(), /New (?:video )?frame at/)
   await page.keyboard.press('Escape')
   await video.evaluate(el => new Promise(resolve => {
     el.addEventListener('seeked', resolve, { once: true })

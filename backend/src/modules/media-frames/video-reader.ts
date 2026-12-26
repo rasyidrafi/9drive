@@ -15,7 +15,7 @@ const MAX_READ_BYTES = MAX_READ_KIB * BYTES_PER_KIB
 const MAX_IPC_READS = 4096
 const MAX_IPC_MIB = 64
 const MAX_IPC_BYTES = MAX_IPC_MIB * BYTES_PER_MIB
-const FRAME_HEADER_FIELDS = 4
+const FRAME_HEADER_FIELDS = 5
 const LINE_FEED = 10
 const ASCII_SPACE = 32
 const ASCII_TILDE = 126
@@ -84,16 +84,23 @@ function parseTime(text: string) {
   return Number.isFinite(time) && time >= 0 && time <= 1 ? time : undefined
 }
 
+function parseTimestampMs(text: string): number | undefined {
+  if (!/^[0-9]+$/.test(text)) return undefined
+  const value = Number(text)
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
 function parseFrame(line: string, edge: VideoEdge): Frame | undefined {
   const fields = line.split(' ')
   if (fields.length !== FRAME_HEADER_FIELDS) return undefined
-  const [kind, widthText, heightText, timeText] = fields
+  const [kind, widthText, heightText, timeText, timestampText] = fields
   if (kind !== 'F') return undefined
   const width = parseDimension(widthText, edge)
   const height = parseDimension(heightText, edge)
   const time = parseTime(timeText)
-  if (width === undefined || height === undefined || time === undefined) return undefined
-  return { rgba: Buffer.allocUnsafe(width * height * RGBA_BYTES_PER_PIXEL), width, height, time }
+  const timestampMs = parseTimestampMs(timestampText)
+  if (width === undefined || height === undefined || time === undefined || timestampMs === undefined) return undefined
+  return { rgba: Buffer.allocUnsafe(width * height * RGBA_BYTES_PER_PIXEL), width, height, time, timestampMs }
 }
 
 function isValidRange({ offset, size }: RangeRequest, total: number) {

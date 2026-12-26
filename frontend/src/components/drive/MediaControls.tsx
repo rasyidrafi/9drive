@@ -85,6 +85,8 @@ type MediaControlsProps = {
   subtitleTools: ReactNode
   nativeRef: RefObject<HTMLVideoElement | null>
   rate: number
+  overlay: ReactNode
+  timeline: ReactNode
   onThumbnailAction?: (action: ThumbnailAction) => void
 }
 
@@ -234,14 +236,21 @@ function ControlPopup({
 }
 
 export default function MediaControls(props: MediaControlsProps) {
-  const { video, title, nativeRef, onThumbnailAction } = props
+  const { video, title, nativeRef, onThumbnailAction, overlay, timeline } = props
   const controls = useControlPopup()
   const { toolbar, contextMenu } = useSkinSlots(nativeRef, onThumbnailAction !== undefined)
+  const [timelineSlot, setTimelineSlot] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    const skin = nativeRef.current?.closest('.video-skin')
+    if (skin) setTimelineSlot(skin.querySelector('.media-time-slider'))
+  }, [nativeRef])
   const actions = <ControlButtons controls={controls} floating={!toolbar} />
   return (
     <VideoPlayer>
       <VideoSkin className="folio-video-media" aria-label={title}>
         <Video {...video} />
+        {overlay}
+        {timelineSlot ? createPortal(timeline, timelineSlot) : null}
         {toolbar ? createPortal(actions, toolbar) : actions}
         {contextMenu && onThumbnailAction && (
           <ThumbnailContextMenu contextMenu={contextMenu} onAction={onThumbnailAction} />

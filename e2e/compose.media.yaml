@@ -1,5 +1,11 @@
 # Extra services for media-run.sh only. All data and credentials are disposable.
 services:
+  frontend:
+    build:
+      args:
+        # The browser mocks only the AI results route; no AI backend or workers are needed.
+        AI_ENABLED: 'true'
+
   backend:
     environment:
       RENDITION_ROOT: /var/lib/9drive/renditions

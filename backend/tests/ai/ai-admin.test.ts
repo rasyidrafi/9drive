@@ -683,7 +683,8 @@ test('file results are private read-only summaries without biometric or embeddin
     'image.embedding': { vector: [0.125, 0.875] },
     'face.analysis': { faces: [{ ...tracked, vector: [0.125, 0.875] }, { ...later, vector: [0.5, 0.875] }] },
   }
-  for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, status: 'completed' })
+  const frameDigests = [0, 150, 330].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
+  for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, frameDigests, status: 'completed' })
   addJob({ task: 'image.ocr', fileId, status: 'failed', result: { text: 'secret' } })
   addJob({ task: 'image.ocr', status: 'completed', result: { text: 'secret' } })
   assert.equal((await call('GET', path, undefined, memberToken)).status, 403)
@@ -695,9 +696,9 @@ test('file results are private read-only summaries without biometric or embeddin
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
     const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 },
       'face.analysis': { detections: [{ isFace: true, box: { label: 'Face', box: later.box, score: later.score },
-        frames: [{ frameIndex: 0, score: 0.7 }, { frameIndex: 1, score: 0.4 }, { frameIndex: 2, score: 0.9 }] }] },
+        frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }, { frameIndex: 2, score: 0.9, box: spatial.box, timestampMs: 330 }] }] },
       'image.object_detection': { detections: [{ isFace: false, box: { label: 'cat', box: spatial.box, score: spatial.score },
-        frames: [{ frameIndex: 0, score: 0.7 }, { frameIndex: 1, score: 0.4 }] }] },
+        frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
     assert.deepEqual(output, expected[row.task])
   }

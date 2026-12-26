@@ -94,7 +94,7 @@ function EditorDetails(props: PanelProps) {
     {imageFailed && <p className="text-sm text-danger" role="alert">Could not load the image. Cancel and try again.</p>}
     <p hidden={!hasSize} id={ids.instructions} className="thumbnail-editor-hint">{cropHint(props)}</p>
     {timestampMs !== undefined && <p className="thumbnail-editor-hint">
-      {Number.isFinite(timestampMs) ? `New video frame at ${formatFrameTime(timestampMs)}.` : 'New video frame.'}
+      {Number.isFinite(timestampMs) ? `New frame at ${formatFrameTime(timestampMs)}.` : 'New frame.'}
     </p>}
     <span id={ids.position} className="thumbnail-editor-sr-only" aria-live="polite">
       Horizontal position {Math.round(percent(position.horizontal))}%, vertical position {Math.round(percent(position.vertical))}%.

@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { displayTracks } from '../../src/modules/ai/display-tracks.js'
+import { displayTracks as projectTracks } from '../../src/modules/ai/display-tracks.js'
+
+function displayTracks(regions: Parameters<typeof projectTracks>[0]) {
+  const result = projectTracks(regions, [0, 120, 330, 880].map(timestampMs => ({ timestampMs })))
+  assert.ok(result)
+  return result
+}
+
+test('never guesses a timestamp for an unissued sample', () => {
+  assert.equal(projectTracks([{ ...sample(1), label: 'dog' }], [{ timestampMs: 0 }]), null)
+})
 
 function sample(frameIndex: number, x = 0) {
   const box: [number, number, number, number] = [x, 0, x + 0.4, 0.4]
@@ -17,6 +27,8 @@ test('adjacent moving faces can share a display track without changing stored re
   assert.deepEqual(tracks[0]?.frames.map(row => row.frameIndex), [0, 1, 2, 3])
   assert.deepEqual(tracks[0]?.box.box, sample(3, 0.24).box)
   assert.equal(tracks[0]?.isFace, true)
+  assert.deepEqual(tracks[0]?.frames.map(row => row.timestampMs), [0, 120, 330, 880])
+  assert.deepEqual(tracks[0]?.frames[1]?.box, sample(1, 0.08).box)
   assert.deepEqual(faces, original)
 })
 

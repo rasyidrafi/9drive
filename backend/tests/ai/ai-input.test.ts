@@ -201,7 +201,10 @@ test('animated WebP binds ordered static frames to the current lease and rejects
   assert.equal(frames.length, 3)
   const { where, data } = bind.mock.calls[0].arguments[0]
   assert.equal(where.leaseHash, LEASE_HASH)
-  assert.deepEqual(data.frameDigests, frames.map(require('../../src/modules/ai/input-rendition.js').frameDigest))
+  assert.deepEqual(data.frameDigests, frames.map((encoded: Buffer, i: number) => ({
+    digest: require('../../src/modules/ai/input-rendition.js').frameDigest(encoded),
+    timestampMs: [0, 100, 200][i],
+  })))
   for (const frame of frames) assert.equal((await sharp(frame).metadata()).pages ?? 1, 1)
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 0 }))
   assert.equal((await get()).status, 404)

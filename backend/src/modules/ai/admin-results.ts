@@ -5,11 +5,12 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob } from './admin-jobs.js'
 import { displayTracks } from './display-tracks.js'
+import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { resultPayloads, tasks } from './tasks.js'
 
 // WHY: Allowlist display fields so raw model output, especially biometric data, is never serialized.
-function displayResult(task: string, value: unknown) {
+function displayResult({ task, result: value, frameDigests }: { task: string; result: unknown; frameDigests: unknown }) {
   function project<Payload, Display>(
     schema: ZodType<Payload>,
     display: (result: Payload) => Display,
@@ -25,17 +26,19 @@ function displayResult(task: string, value: unknown) {
     case 'image.ocr':
       return project(resultPayloads['image.ocr'], ({ text, lines }) => ({ text, lines }))
     case 'image.object_detection':
-      return project(resultPayloads['image.object_detection'], ({ objects }) => ({
-        detections: displayTracks(objects),
-      }))
+      return project(resultPayloads['image.object_detection'], ({ objects }) => {
+        const detections = displayTracks(objects, parseFrameSamples(frameDigests))
+        return detections && { detections }
+      })
     case 'image.embedding':
       return project(resultPayloads['image.embedding'], ({ vector }) => ({
         dimensions: vector.length,
       }))
     case 'face.analysis':
-      return project(resultPayloads['face.analysis'], ({ faces }) => ({
-        detections: displayTracks(faces),
-      }))
+      return project(resultPayloads['face.analysis'], ({ faces }) => {
+        const detections = displayTracks(faces, parseFrameSamples(frameDigests))
+        return detections && { detections }
+      })
     default:
       return null
   }
@@ -79,7 +82,7 @@ export function listFileTasks({ userId, fileId, includeResults = false }: FileTa
           })
         : []
       const delays = await jobDelays(tx, { userId, jobs: rows })
-      const outputs = new Map(results.map((row) => [row.id, displayResult(row.task, row.result)]))
+      const outputs = new Map(results.map((row) => [row.id, displayResult(row)]))
       const multiFrame = results.some(
         (row) => Array.isArray(row.frameDigests) && row.frameDigests.length > 1,
       )
