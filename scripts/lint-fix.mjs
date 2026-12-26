@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { relative, resolve } from 'node:path'
+import { prepareLintCli } from './eslint.mjs'
 
 const files = process.argv.slice(2).map(file => relative(process.cwd(), resolve(file)).replaceAll('\\', '/'))
 if (!files.length) throw new Error('Specify source files: npm run lint:fix -- src/example.ts')
 if (!files.every(file => /^src\/.+\.tsx?$/.test(file) && !file.includes('/node_modules/'))) {
   throw new Error('Only TypeScript service source files can be fixed.')
 }
+prepareLintCli(process.cwd())
 const load = createRequire(resolve('package.json'))
 const { ESLint } = load('eslint')
 const safeFixes = new Set([

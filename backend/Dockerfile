@@ -1,8 +1,10 @@
+# syntax=docker/dockerfile:1
 # Use the same Alpine release as the runtime for the libav ABI. Only the
 # pipe-based seek adapter is copied; compilers and headers stay in this stage.
 FROM node:24-alpine AS video-build
-RUN apk add --no-cache build-base ffmpeg-dev pkgconf
-COPY native /src/native
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+    apk --cache-dir /var/cache/apk add build-base ffmpeg-dev pkgconf
+COPY native/build.sh native/video.c /src/native/
 RUN sh /src/native/build.sh /9drive-video
 
 FROM node:24-alpine AS ai-deps
@@ -12,7 +14,8 @@ ARG AI_ENABLED=false
 COPY tsconfig.json src/modules/ai/package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
     mkdir /installed && if [ "$AI_ENABLED" = true ]; then \
-      npm ci && mv node_modules /installed/; \
+      npm ci --prefer-offline --no-audit --no-fund && \
+      mkdir -p /installed/src/modules/ai && mv node_modules /installed/src/modules/ai/; \
     fi
 
 FROM node:24-alpine AS base
@@ -27,18 +30,14 @@ RUN addgroup -S -g 10001 media \
   && chmod 0755 /var/lib/9drive \
   && chmod 0750 /var/lib/9drive/renditions
 
-COPY package*.json ./
-COPY prisma ./prisma
-
-RUN --mount=type=cache,target=/root/.npm npm ci
-
 # Bounded media decoding for thumbnail workers and optional AI previews (see
 # src/modules/media-frames/still.ts). Alpine's ffmpeg ships the HEVC,
 # AV1 (dav1d/aom), VP8/VP9 and H.264 decoders thumbnails need; it is only
 # invoked with strict input whitelists. Rendition
 # workers share this image and additionally require ffprobe plus CPU H.264/AAC
 # encoding; GPU selection is an optional runtime override with CPU fallback.
-RUN apk add --no-cache ffmpeg \
+RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
+    apk --cache-dir /var/cache/apk add ffmpeg \
   && ffmpeg -version >/dev/null \
   && ffprobe -version >/dev/null \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
@@ -46,28 +45,35 @@ RUN apk add --no-cache ffmpeg \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 ' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac '
 
-COPY --from=video-build /9drive-video /usr/local/bin/9drive-video
-RUN ldd /usr/local/bin/9drive-video >/dev/null
+COPY --chmod=0644 package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    PRISMA_SKIP_POSTINSTALL_GENERATE=true npm ci --prefer-offline --no-audit --no-fund
 
+COPY prisma/schema.prisma ./prisma/
+RUN npm run prisma:generate
+
+COPY --link --from=ai-deps /installed/ /app/
 COPY tsconfig*.json ./
 ARG AI_ENABLED=false
+# Merge sources into the cached dependency tree. Unlike the standalone
+# build:ai output, this image retains src for tsx scripts and can share it.
 RUN --mount=type=bind,source=src,target=/source \
-    --mount=type=bind,from=ai-deps,source=/installed,target=/installed \
-    cp -R /source ./src && npx prisma generate && \
+    mkdir -p src && cp -R /source/. src/ && \
     if [ "$AI_ENABLED" = true ]; then \
-      cp -a /installed/node_modules src/modules/ai/ && npm run build:ai; \
+      ./node_modules/.bin/tsc -p tsconfig.ai.json && \
+      ln -s ../../../src/modules/ai/node_modules dist/modules/ai/node_modules; \
     else \
       rm -rf src/modules/ai && npm run build; \
     fi
 
-COPY docker/worker-token.cjs /usr/local/lib/9drive/worker-token.cjs
-COPY docker/backend-entrypoint.sh /usr/local/bin/9drive-backend-entrypoint
-COPY docker/media-worker-entrypoint.sh /usr/local/bin/9drive-media-worker-entrypoint
-COPY docker/compression-worker-entrypoint.sh /usr/local/bin/9drive-compression-worker-entrypoint
-RUN chmod 0644 /usr/local/lib/9drive/worker-token.cjs \
-  && chmod 0755 /usr/local/bin/9drive-backend-entrypoint \
-    /usr/local/bin/9drive-media-worker-entrypoint \
-    /usr/local/bin/9drive-compression-worker-entrypoint
+COPY --link --chmod=0755 --from=video-build /9drive-video /usr/local/bin/9drive-video
+RUN ldd /usr/local/bin/9drive-video >/dev/null
+
+COPY --link prisma/migrations ./prisma/migrations
+COPY --link --chmod=0644 docker/worker-token.cjs /usr/local/lib/9drive/worker-token.cjs
+COPY --link --chmod=0755 docker/backend-entrypoint.sh /usr/local/bin/9drive-backend-entrypoint
+COPY --link --chmod=0755 docker/media-worker-entrypoint.sh /usr/local/bin/9drive-media-worker-entrypoint
+COPY --link --chmod=0755 docker/compression-worker-entrypoint.sh /usr/local/bin/9drive-compression-worker-entrypoint
 
 ENV MEDIA_OUTPUT_DIR=/var/lib/9drive/media \
     MEDIA_WORKER_TOKEN_FILE=/var/lib/9drive/media-secrets/token \

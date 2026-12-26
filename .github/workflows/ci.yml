@@ -19,15 +19,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [backend, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Build and test both services
-        run: scripts/verify-ci.sh
+      - name: Build and test core service
+        run: scripts/verify-ci.sh ${{ matrix.service }}
+  check:
+    needs: core
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Require both core services
+        run: test '${{ needs.core.result }}' = success
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: inputs.include_ai
+        with:
+          persist-credentials: false
       - name: Build and test optional AI modules and SDK
         if: inputs.include_ai
         run: scripts/verify-ci.sh ai

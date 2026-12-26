@@ -1,7 +1,15 @@
-node_modules
+# Only send inputs used by the backend image.
+*
+!package.json
+!package-lock.json
+!tsconfig*.json
+!docker/
+!native/
+!prisma/
+!src/
+
 **/node_modules
-dist
-.env
-.env.local
-.env.*.local
-npm-debug.log
+**/dist
+**/.env*
+**/npm-debug.log*
+**/*.tsbuildinfo

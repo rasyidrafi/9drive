@@ -77,10 +77,8 @@ services:
     volumes:
       - media_secrets:/var/lib/9drive/media-secrets:ro
   compression-worker:
-    build:
-      context: ../backend
-      args:
-        AI_ENABLED: 'false'
+    image: ${COMPOSE_PROJECT_NAME}-media-worker
+    pull_policy: never
     depends_on:
       backend: {condition: service_healthy}
     entrypoint: ["/usr/local/bin/9drive-compression-worker-entrypoint"]

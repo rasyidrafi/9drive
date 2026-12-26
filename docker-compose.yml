@@ -58,6 +58,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+      start_interval: 1s
     volumes:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
@@ -66,12 +67,16 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
 
+  # One project-local build for all four core workers. Entrypoints, secrets
+  # and limits remain per service. Never pull a worker image from a registry.
   media-worker:
+    build:
+      context: ./backend
+      args:
+        AI_ENABLED: "false"
     <<: &core-worker
-      build:
-        context: ./backend
-        args:
-          AI_ENABLED: "false"
+      image: ${COMPOSE_PROJECT_NAME}-media-worker
+      pull_policy: never
       restart: unless-stopped
       depends_on:
         backend:
@@ -204,6 +209,8 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
+      start_interval: 1s
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:5173:80"
 

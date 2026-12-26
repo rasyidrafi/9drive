@@ -19,6 +19,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            backend/src/modules/ai/package-lock.json
+            frontend/package-lock.json
       - run: npm ci --include=dev --no-audit --no-fund
         working-directory: backend
       - run: npm ci --no-audit --no-fund
@@ -29,7 +34,7 @@ jobs:
           DATABASE_URL: mysql://fixture:fixture@127.0.0.1:1/unused
       - run: npm ci --include=dev --no-audit --no-fund
         working-directory: frontend
-      - run: node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs
+      - run: node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs scripts/check-core.test.mjs scripts/lint-changes.test.mjs
       - run: npm --prefix backend run typecheck:tests
       - run: npm --prefix backend run lint:biome
       - run: npm --prefix frontend run lint:biome

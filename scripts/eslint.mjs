@@ -1,6 +1,26 @@
-import { createRequire } from 'node:module'
+import { lstatSync, mkdirSync } from 'node:fs'
+import { createRequire, enableCompileCache } from 'node:module'
 import { join } from 'node:path'
 import { architecture, parameterLimits } from './architecture.mjs'
+
+// Only cache Node's compiled modules, never ESLint results or TypeScript programs.
+// Keep bytecode private and tied to the lifetime of the trusted npm install.
+export function prepareLintCli(root) {
+  if (!process.getuid || process.env.NODE_DISABLE_COMPILE_CACHE) return
+  const directory = join(root, 'node_modules/.9drive-lint-bytecode')
+  try {
+    let info = lstatSync(directory, { throwIfNoEntry: false })
+    if (!info) {
+      mkdirSync(directory, { mode: 0o700 })
+      info = lstatSync(directory)
+    }
+    if (info.isDirectory() && info.uid === process.getuid() && (info.mode & 0o077) === 0) {
+      enableCompileCache(directory)
+    }
+  } catch {
+    // Read-only installs can still lint without a compile cache.
+  }
+}
 
 // Resolve plugins from the service being linted; both have independent npm installs.
 export function guardrails(root) {
