@@ -11,7 +11,7 @@ for (const service of ['backend', 'frontend']) {
   for (const entry of globSync('{src,tests}/**/*.{test,spec}.*', { cwd: service, exclude: ['**/node_modules/**'] })) {
     const file = entry.split(sep).join('/')
     assert.ok(/^tests\/(ai\/)?[^/]+$/.test(file) && file.endsWith(`.test.${ext}`),
-      `${service}/${file} is not collected by npm test or test:ai`)
+      `${service}/${file} is not collected by the core shards or test:ai`)
   }
   const root = `${service}/src`
   for (const entry of readdirSync(root, { recursive: true })) {

@@ -13,7 +13,7 @@
     "build": "tsc && vite build",
     "build:ai": "tsc -p tsconfig.ai.json && vite build --mode ai",
     "preview": "vite preview",
-    "test": "NODE_COMPILE_CACHE=./node_modules/.cache/node-compile node --test --test-concurrency=1 tests/*.test.mjs",
+    "test": "bash ../scripts/test-focused.sh",
     "test:1": "NODE_COMPILE_CACHE=./node_modules/.cache/node-compile node --test --test-concurrency=1 --test-shard=1/2 tests/*.test.mjs",
     "test:2": "NODE_COMPILE_CACHE=./node_modules/.cache/node-compile node --test --test-concurrency=1 --test-shard=2/2 tests/*.test.mjs",
     "test:ai": "NODE_COMPILE_CACHE=./node_modules/.cache/node-compile node --test --test-concurrency=1 tests/ai/*.test.mjs",

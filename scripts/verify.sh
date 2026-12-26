@@ -23,7 +23,9 @@ command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.'
     npm run test:ai
   else
     npm run build
-    npm test
+    npm run test:1
+    npm run test:2
+    npm run test:3
   fi
 )
 (
@@ -34,7 +36,8 @@ command -v ffmpeg >/dev/null || { echo 'FFmpeg is required for the media tests.'
     npm run test:ai
   else
     npm run build
-    npm test
+    npm run test:1
+    npm run test:2
   fi
 )
 if [[ ${1:-core} == core ]]; then

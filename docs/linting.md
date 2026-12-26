@@ -30,11 +30,18 @@ changing this module graph.
 
 Run in `backend/` or `frontend/`:
 
-For short local checks, run `../scripts/safe-check.sh npm run test:1` and
-`../scripts/safe-check.sh npm run test:2` sequentially. In `backend/`, also run
-`../scripts/safe-check.sh npm run test:3`. These are disjoint Node test shards;
-run every shard against the same checkout for full core coverage. `npm test`
-still runs the entire core suite. `npm run test:ai` is separate in both services.
+Run only tests affected by the change. Bare `npm test` fails intentionally.
+Pass explicit test files, including `tests/ai/` cases when relevant:
+
+```sh
+# frontend/
+../scripts/safe-check.sh npm test -- tests/video-player.test.mjs
+# backend/
+../scripts/safe-check.sh npm test -- tests/google-startup.test.ts
+```
+
+Reserve the complete core shards (`test:1`, `test:2`, plus backend `test:3`)
+and `test:ai` for CI or explicitly requested full runs.
 Backend tests use `9drive-video` on PATH or build it in a temporary directory
 with a C compiler, pkg-config and the FFmpeg development libraries.
 
@@ -53,7 +60,7 @@ with a C compiler, pkg-config and the FFmpeg development libraries.
 - In `frontend/`, `npm run doctor -- --scope changed --base HEAD --include-untracked`
   checks working changes. `npm run doctor -- --scope full` includes project checks
   outside the ESLint plugin. For a local code-only run, append `--no-telemetry --no-supply-chain`; that skips the hosted score and dependency service.
-- Run `npm test`, `npm run test:ai`, `npm run build` and `npm run build:ai` as
+- Run focused tests, `npm run build` and `npm run build:ai` as
   applicable. `scripts/verify-ci.sh core` and `scripts/verify-ci.sh ai` provide the
   native media dependencies in Docker; use a disposable checkout.
 
