@@ -122,3 +122,26 @@ test('OCR accepts text and bounded strict line detections', () => {
     assert.ok(!valid([{ ...line, ...invalid }]))
   }
 })
+
+test('face and object observations preserve the exact highest-score representative and require delivered frames', () => {
+  const best = { frameIndex: 0, box: [0, 0, 1, 1], score: 0.8 }
+  const other = { ...best, frameIndex: 1, score: 0.7 }
+  const tracked = { ...best, observations: [other, best] }
+  const face = { ...tracked, vector: [1] }
+  const object = { ...tracked, label: 'tree' }
+  for (const payload of [{ faces: [face] }, { objects: [object] }]) {
+    const result = resultSchema.parse(payload)
+    assert.deepEqual(JSON.parse(result.json), payload)
+    assert.ok(validFrameReferences(result, ['first', 'second']))
+    assert.ok(!validFrameReferences(result, ['first', null]))
+    assert.ok(!validFrameReferences(result, [null, 'second']))
+  }
+  for (const observations of [
+    [best], [best, other, best, other, best], [best, best],
+    [other, { ...best, box: [0, 0, 0.9, 1] }], [other, { ...best, score: 0.7 }],
+    [best, { ...other, score: 0.9 }], [best, { ...other, vector: [1] }],
+  ]) {
+    assert.ok(!resultSchema.safeParse({ faces: [{ ...face, observations }] }).success)
+    assert.ok(!resultSchema.safeParse({ objects: [{ ...object, observations }] }).success)
+  }
+})

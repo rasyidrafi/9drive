@@ -81,8 +81,35 @@ class FrameTests(unittest.TestCase):
             self.assertEqual(self.infer(task, {field: [item]})[field], [{**item, 'frameIndex': 0}])
             result = self.infer(task, {field: [item, item]}, {field: [{**item, 'score': 1}]})
             self.assertEqual([x['frameIndex'] for x in result[field]], [1, 0])
+            self.assertEqual(result[field][0]['observations'], [
+                {**self.region, 'frameIndex': 0}, {**self.region, 'frameIndex': 1, 'score': 1},
+            ])
+            self.assertNotIn('observations', result[field][1])
+            for metadata in ({'frameIndex': 3}, {'observations': []}):
+                with self.assertRaises(PluginError):
+                    self.infer(task, {field: [{**item, **metadata}]})
+
+    def test_observations_after_cap(self):
+        for task, field, cap, data in [
+            ('face.analysis', 'faces', 16, {'vector': [1, 0]}),
+            ('image.object_detection', 'objects', 64, {'label': 'dog'}),
+        ]:
+            item = {**self.region, **data}
+            hit = {'box': [0, 0, 0.9, 1], 'score': 0.5}
+            result = self.infer(task, {field: [item] * cap}, {field: [{**item, **hit}]})[field]
+            self.assertEqual(result[0], {**item, 'frameIndex': 0, 'observations': [
+                {**self.region, 'frameIndex': 0}, {**hit, 'frameIndex': 1},
+            ]})
+            self.assertEqual(result[1:], [{**item, 'frameIndex': 0}] * (cap - 1))
+
+    def test_rejects_observations_above_representative_score(self):
+        item = {**self.region, 'label': 'dog'}
+        assembled = {'objects': [{**item, 'frameIndex': 0, 'observations': [
+            {**self.region, 'frameIndex': 0}, {**self.region, 'frameIndex': 1, 'score': 1},
+        ]}]}
+        with patch('nine_drive_worker.runner.aggregate', return_value=assembled):
             with self.assertRaises(PluginError):
-                self.infer(task, {field: [{**item, 'frameIndex': 3}]})
+                self.infer('image.object_detection', {'objects': [item]}, {'objects': [item]})
 
     def test_ocr(self):
         def ocr(text):

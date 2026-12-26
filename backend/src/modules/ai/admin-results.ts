@@ -4,6 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob } from './admin-jobs.js'
+import { displayTracks } from './display-tracks.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { resultPayloads, tasks } from './tasks.js'
 
@@ -24,16 +25,26 @@ function displayResult(task: string, value: unknown) {
     case 'image.ocr':
       return project(resultPayloads['image.ocr'], ({ text, lines }) => ({ text, lines }))
     case 'image.object_detection':
-      return project(resultPayloads['image.object_detection'], ({ objects }) => ({ objects }))
+      return project(resultPayloads['image.object_detection'], ({ objects }) => {
+        const tracks = displayTracks(objects)
+        return { objects: objects.map(row => tracks.has(row) ? { ...row, displayTrack: tracks.get(row) } : row) }
+      })
     case 'image.embedding':
       return project(resultPayloads['image.embedding'], ({ vector }) => ({
         dimensions: vector.length,
       }))
     case 'face.analysis':
-      return project(resultPayloads['face.analysis'], ({ faces }) => ({
-        faceCount: faces.length,
-        faces: faces.map(({ box, score, frameIndex }) => ({ box, score, frameIndex })),
-      }))
+      return project(resultPayloads['face.analysis'], ({ faces }) => {
+        const tracks = displayTracks(faces)
+        return {
+          faceCount: faces.length,
+          faces: faces.map(face => ({
+            box: face.box, score: face.score, frameIndex: face.frameIndex,
+            ...(face.observations && { observations: face.observations }),
+            ...(tracks.has(face) && { displayTrack: tracks.get(face) }),
+          })),
+        }
+      })
     default:
       return null
   }

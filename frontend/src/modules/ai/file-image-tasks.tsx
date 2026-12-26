@@ -5,7 +5,7 @@ import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
 import { jobStatusLabels, jobStatusText, jobModelText, type Task } from './machine-learning'
 import { taskName } from './task-names'
-import { detectionTask, displayBoxes, jobMessage, sectionOrder, taskSections, useFileImageTaskState, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
+import { detectionTask, displayBoxes, jobMessage, sectionOrder, taskSections, useFileImageTaskState, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
 
 const icons = new Map<Task, typeof Tags>([
   ['image.classification', Tags], ['image.ocr', ScanText], ['image.caption', Captions],
@@ -31,24 +31,40 @@ function Ocr({ text }: { text: string }) {
   </div>
 }
 
-function numberedBoxes(boxes: DetailBox[]) {
+function numberedBoxes<Item>(items: Item[], getBox: (item: Item) => DetailBox) {
   const occurrences = new Map<string, number>()
-  return boxes.map((object, index) => {
+  return items.map((item, index) => {
+    const object = getBox(item)
     const identity = JSON.stringify([object.label, object.box, object.score])
     const occurrence = (occurrences.get(identity) ?? 0) + 1
     occurrences.set(identity, occurrence)
-    return { object, index, key: `${identity}:${occurrence}` }
+    return { item, object, index, key: `${identity}:${occurrence}` }
   })
 }
 
-function Result({ output, onBoxes, showing, toggle }: {
-  output: Output; onBoxes?: ImageTaskProps['onBoxes']; showing: boolean; toggle: () => void
-}) {
+type BoxToggleProps = { onBoxes?: ImageTaskProps['onBoxes']; showing: boolean; toggle: () => void }
+
+function BoxToggle({ showing, toggle }: Pick<BoxToggleProps, 'showing' | 'toggle'>) {
+  const Icon = showing ? EyeOff : Eye
+  return <button type="button" className="flex items-center gap-1.5 text-accent underline underline-offset-2" aria-pressed={showing} onClick={toggle}><Icon size={15}/>{showing ? 'Hide boxes' : 'Show on image'}</button>
+}
+
+function BoxNumber({ index }: { index: number }) {
+  return <span className="min-w-5 rounded px-1 text-center text-xs font-semibold leading-5"
+    style={{ background: boxColor(index), color: '#10241e' }}>{index + 1}</span>
+}
+
+function useBoxOverlay({ boxes, showing, onBoxes }: Omit<BoxToggleProps, 'toggle'> & { boxes: DetailBox[] }) {
   useEffect(() => {
     if (!showing || !onBoxes) return
-    onBoxes(displayBoxes(output))
+    onBoxes(boxes)
     return () => onBoxes([])
-  }, [showing, output, onBoxes])
+  }, [showing, boxes, onBoxes])
+}
+
+function Result({ output, onBoxes, showing, toggle }: BoxToggleProps & { output: Output }) {
+  const boxes = useMemo(() => displayBoxes(output), [output])
+  useBoxOverlay({ boxes, showing, onBoxes })
   if ('caption' in output) return <p dir="auto" className="select-text">{output.caption}</p>
   if ('dimensions' in output) return <p>{output.dimensions} dimensions · Image embedding generated</p>
   if ('labels' in output) return <><p className="text-xs text-dim">Raw match scores, not detection confidence.</p><ul className="flex flex-wrap gap-1.5">
@@ -57,16 +73,55 @@ function Result({ output, onBoxes, showing, toggle }: {
       {root.children?.map(child => <div key={child.label} className="text-xs">› {child.label} {matchScore(child.score)}</div>)}
     </li>)}
   </ul></>
-  const boxes = displayBoxes(output)
-  const ToggleIcon = showing ? EyeOff : Eye
   return <>
     {'text' in output && <Ocr text={output.text} />}
-    {boxes.length > 0 && <><ul className="max-h-60 space-y-1 overflow-y-auto">{numberedBoxes(boxes).map(({ object, index, key }) => <li key={key} className="flex items-center gap-2">
-    {showing && <span className="min-w-5 rounded px-1 text-center text-xs font-semibold leading-5"
-      style={{ background: boxColor(index), color: '#10241e' }}>{index + 1}</span>}
+    {boxes.length > 0 && <><ul className="max-h-60 space-y-1 overflow-y-auto">{numberedBoxes(boxes, box => box).map(({ object, index, key }) => <li key={key} className="flex items-center gap-2">
+    {showing && <BoxNumber index={index} />}
     <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
   </li>)}</ul>
-    {onBoxes && <button type="button" className="flex items-center gap-1.5 text-accent underline underline-offset-2" aria-pressed={showing} onClick={toggle}><ToggleIcon size={15}/>{showing ? 'Hide boxes' : 'Show on image'}</button>}</>}
+    {onBoxes && <BoxToggle showing={showing} toggle={toggle} />}</>}
+  </>
+}
+
+const lowConfidenceThreshold = 0.5
+const isLowConfidence = ({ isFace, box }: DetectionGroup) => !isFace && box.score < lowConfidenceThreshold
+
+function DetectionRows({ groups, showing, offset, multiFrame }: { groups: DetectionGroup[]; showing: boolean; offset: number; multiFrame: boolean }) {
+  return <ul className="max-h-60 space-y-1 overflow-y-auto">
+    {numberedBoxes(groups, group => group.box).map(({ item: { frames }, object, index, key }) => {
+      return <li key={key}>
+        <div className="flex items-center gap-2">
+          {showing && <BoxNumber index={offset + index} />}
+          <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
+        </div>
+        {multiFrame && frames.size > 0 && <div className="text-xs text-dim">
+          <p>Detected in {frames.size} {frames.size === 1 ? 'frame' : 'frames'}</p>
+          <details><summary className="cursor-pointer">View frame details</summary>
+            {[...frames.values()].sort((left, right) => left.frameIndex - right.frameIndex).map(frame =>
+              <p key={frame.frameIndex}>Frame {frame.frameIndex + 1} · {percent(frame.score)}</p>)}
+          </details>
+        </div>}
+      </li>
+    })}
+  </ul>
+}
+
+function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame }: BoxToggleProps & { groups: DetectionGroup[]; multiFrame: boolean }) {
+  const [lowOpen, setLowOpen] = useState(false)
+  const { high, low } = useMemo(() => ({
+    high: groups.filter(group => !isLowConfidence(group)), low: groups.filter(isLowConfidence),
+  }), [groups])
+  const boxes = useMemo(() => [...high, ...(lowOpen ? low : [])].map(group => group.box), [high, low, lowOpen])
+  useBoxOverlay({ boxes, showing, onBoxes })
+  return <>
+    {high.length > 0 && <DetectionRows groups={high} showing={showing} offset={0} multiFrame={multiFrame} />}
+    {low.length > 0 && <div>
+      <button type="button" aria-expanded={lowOpen} className="text-xs text-accent underline underline-offset-2" onClick={() => setLowOpen(!lowOpen)}>
+        Low-confidence objects ({low.length})
+      </button>
+      {lowOpen && <DetectionRows groups={low} showing={showing} offset={high.length} multiFrame={multiFrame} />}
+    </div>}
+    {onBoxes && (boxes.length > 0 || showing) && <BoxToggle showing={showing} toggle={toggle} />}
   </>
 }
 
@@ -83,7 +138,7 @@ function FileTasksLoading() {
   </LoadingRegion>
 }
 
-type Overlay = { active: Output | null; onBoxes?: ImageTaskProps['onBoxes']; toggle: (output: Output) => void }
+type Overlay = { active: Output | null; multiFrame: boolean; onBoxes?: ImageTaskProps['onBoxes']; toggle: (output: Output) => void }
 
 function JobResult({ job, task, now, overlay }: { job: DisplayJob; task: Task; now: number; overlay: Overlay }) {
   const { output } = job
@@ -97,9 +152,9 @@ function JobResult({ job, task, now, overlay }: { job: DisplayJob; task: Task; n
 }
 
 function MergedResult({ merged, now, overlay }: { merged: NonNullable<TaskSection['merged']>; now: number; overlay: Overlay }) {
-  const { jobs, output, missingBoxes } = merged
+  const { jobs, groups, output, missingBoxes } = merged
   return <div className="space-y-2 pb-3 pl-6">
-    <Result output={output} onBoxes={overlay.onBoxes} showing={overlay.active === output} toggle={() => overlay.toggle(output)}/>
+    <DetectionResult groups={groups} multiFrame={overlay.multiFrame} onBoxes={overlay.onBoxes} showing={overlay.active === output} toggle={() => overlay.toggle(output)}/>
     {missingBoxes > 0 && <p>Faces without boxes: {missingBoxes}</p>}
     {output.objects.length === 0 && missingBoxes === 0 && jobs.every(job => job.output) && <p>No faces or objects detected.</p>}
     {jobs.filter(job => !job.output).map(job => <p key={job.id}>{taskName(job.task)}: {jobMessage(job, now)}</p>)}
@@ -145,7 +200,7 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
   const [expanded, setExpanded] = useState<ReadonlyMap<Task, boolean>>(() => new Map())
   const sections = useMemo(() => taskSections(rows), [rows])
   const overlay: Overlay = {
-    active, onBoxes: multiFrame ? undefined : onBoxes,
+    active, multiFrame, onBoxes: multiFrame ? undefined : onBoxes,
     toggle: output => setActive(active === output ? null : output),
   }
   function toggleSection(section: TaskSection, open: boolean) {

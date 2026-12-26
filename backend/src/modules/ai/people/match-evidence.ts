@@ -27,7 +27,7 @@ function validNorms({
   )
 }
 
-function cosine(left: readonly number[], right: readonly number[]): number | null {
+export function cosine(left: readonly number[], right: readonly number[]): number | null {
   if (left.length !== right.length || left.length === 0) return null
   let dot = 0
   let normLeft = 0

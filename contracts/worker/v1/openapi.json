@@ -3139,6 +3139,13 @@
           }
         }
       },
+      "RegionObservations": {
+        "type": "array",
+        "description": "Distinct delivered frames, including the exact highest-scoring representative. No labels or vectors on observations.",
+        "minItems": 2,
+        "maxItems": 4,
+        "items": {"$ref": "#/components/schemas/Detection", "unevaluatedProperties": false}
+      },
       "EmbeddingResult": {
         "type": "object",
         "additionalProperties": false,
@@ -3173,6 +3180,7 @@
                 "vector"
               ],
               "properties": {
+                "observations": {"$ref": "#/components/schemas/RegionObservations"},
                 "vector": {
                   "type": "array",
                   "items": {
@@ -3203,6 +3211,7 @@
                 "label"
               ],
               "properties": {
+                "observations": {"$ref": "#/components/schemas/RegionObservations"},
                 "label": {
                   "type": "string",
                   "minLength": 1,

@@ -441,7 +441,8 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const lease = (await post('/jobs/claim', a.session)).json.job
     const path = `/jobs/${pending.id}`
     await prisma.aiJob.update({ where, data: { frameDigests: ['digest'] } })
-    const face = { frameIndex: 0, box: [0.1, 0.2, 0.5, 0.6], score: 0.95, vector: [0.25, -0.5] }
+    const best = { frameIndex: 0, box: [0.1, 0.2, 0.5, 0.6], score: 0.95 }
+    const face = { ...best, vector: [0.25, -0.5], observations: [best, { ...best, frameIndex: 1, score: 0.8 }] }
     const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [
       { ...grant, modelId: 'Other' }, { ...grant, modelRevision: 'Other' },
@@ -450,8 +451,11 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal((await complete([face])).status, 409)
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
     assert.equal((await complete([{ box: face.box, score: 1 }])).status, 400)
+    assert.equal((await complete([face])).status, 400)
+    await prisma.aiJob.update({ where, data: { frameDigests: ['digest', 'second'] } })
     assert.equal((await complete([face])).status, 200)
     assert.equal((await complete([face])).status, 200)
+    assert.deepEqual((await prisma.aiJob.findUniqueOrThrow({ where })).result, { faces: [face] })
     assert.equal((await complete([{ ...face, vector: [0.25, 0.5] }])).status, 409)
     await prisma.file.delete({ where: { id: pending.fileId } })
     assert.equal(await prisma.aiJob.count({ where }), 0)

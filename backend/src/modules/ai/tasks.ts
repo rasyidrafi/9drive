@@ -21,13 +21,35 @@ const box = z.tuple([unit, unit, unit, unit]).refine(([left, top, right, bottom]
 const detection = z.strictObject({ box, score: unit, frameIndex: z.int().min(0).lt(MAX_INPUT_FRAMES) })
 const text = z.string().refine(value => !/\p{Cs}/u.test(value))
 
+type Detection = z.infer<typeof detection>
+type Representative = Detection & { observations?: Detection[] }
+
+function hasValidObservations(row: Representative) {
+  const { observations } = row
+  if (!observations) return true
+  return new Set(observations.map(({ frameIndex }) => frameIndex)).size === observations.length &&
+    observations.every(({ score }) => score <= row.score) &&
+    observations.some(({ frameIndex, box, score }) => frameIndex === row.frameIndex && score === row.score &&
+      box.every((coordinate, index) => coordinate === row.box.at(index)))
+}
+
+const observations = z.array(detection).min(2).max(MAX_INPUT_FRAMES).optional()
+
 export const resultPayloads = {
   'image.classification': hierarchicalClassificationSchema,
   'image.embedding': z.strictObject({ vector: z.array(component).min(1).max(MAX_EMBEDDING_COMPONENTS) }),
   'face.analysis': z.strictObject({
-    faces: z.array(detection.extend({ vector: z.array(component).min(1).max(MAX_FACE_VECTOR_COMPONENTS) })).max(MAX_FACES),
+    faces: z.array(detection.extend({
+      vector: z.array(component).min(1).max(MAX_FACE_VECTOR_COMPONENTS),
+      observations,
+    }).refine(hasValidObservations)).max(MAX_FACES),
   }),
-  'image.object_detection': z.strictObject({ objects: z.array(detection.extend({ label })).max(MAX_OBJECTS) }),
+  'image.object_detection': z.strictObject({
+    objects: z.array(detection.extend({
+      label,
+      observations,
+    }).refine(hasValidObservations)).max(MAX_OBJECTS),
+  }),
   'image.ocr': z.strictObject({
     text: text.max(MAX_OCR_TEXT_LENGTH),
     lines: z.array(detection.extend({
@@ -82,10 +104,12 @@ export const resultSchema = z.union(Object.entries(resultPayloads).map(([key, sc
 }))
 export type Completion = z.infer<typeof resultSchema>
 
+const frameReference = z.object({ frameIndex: z.int().min(0) })
+const trackedFrameReference = frameReference.extend({ observations: z.array(frameReference).optional() })
 const frameReferences = z.object({
-  faces: z.array(z.object({ frameIndex: z.int() })).optional(),
-  objects: z.array(z.object({ frameIndex: z.int() })).optional(),
-  lines: z.array(z.object({ frameIndex: z.int() })).optional(),
+  faces: z.array(trackedFrameReference).optional(),
+  objects: z.array(trackedFrameReference).optional(),
+  lines: z.array(trackedFrameReference).optional(),
 })
 
 // WHY: A result can reference only frames retrieved by this exact lease.
@@ -96,5 +120,8 @@ export function validFrameReferences(result: Completion, frameDigests: unknown):
   if (!parsed.success) return false
   const { faces, objects, lines } = parsed.data
   const detections = faces ?? objects ?? lines ?? []
-  return detections.every(({ frameIndex }) => frameIndex >= 0 && Array.isArray(frameDigests) && typeof frameDigests.at(frameIndex) === 'string')
+  function wasDelivered({ frameIndex }: { frameIndex: number }) {
+    return Array.isArray(frameDigests) && typeof frameDigests.at(frameIndex) === 'string'
+  }
+  return detections.every(row => wasDelivered(row) && (row.observations?.every(wasDelivered) ?? true))
 }

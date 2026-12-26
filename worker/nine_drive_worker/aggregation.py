@@ -91,19 +91,34 @@ def _same(a, b):
 def _regions(results, field):
     candidates = [{**item, 'frameIndex': index} for index, result in enumerate(results)
                   for item in result[field]]
-    kept, slots = [], []
+    kept, hits = [], []
+    cap = 16 if field == 'faces' else 64
     for item in sorted(candidates, key=lambda item: -item['score']):
         # One observation per frame per group: never collapse co-visible instances.
         index = item['frameIndex']
-        for other, used in zip(kept, slots):
-            if index not in used and _same(item, other):
-                used.add(index)
+        for other, used in zip(kept, hits):
+            if index in used:
+                continue
+            try:
+                matches = _same(item, other)
+            except PluginError:
+                # The old selection stopped at the cap; these comparisons are optional.
+                if len(kept) < cap:
+                    raise
+                continue
+            if matches:
+                used[index] = item
                 break
         else:
-            kept.append(item)
-            slots.append({index})
-            if len(kept) == (16 if field == 'faces' else 64):
-                break
+            if len(kept) < cap:
+                kept.append(item)
+                hits.append({index: item})
+    for item, group in zip(kept, hits):
+        if len(group) > 1:
+            item['observations'] = [
+                {key: group[index][key] for key in ('frameIndex', 'box', 'score')}
+                for index in sorted(group)
+            ]
     return {field: kept}
 
 

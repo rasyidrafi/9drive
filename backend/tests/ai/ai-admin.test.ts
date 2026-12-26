@@ -673,12 +673,15 @@ test('local scheduler observes UTC slots and never treats unknown schedules as d
 test('file results are private read-only summaries without biometric or embedding vectors', async () => {
   const fileId = addFile().id
   const path = `/files/${fileId}/results`
+  const spatial = { frameIndex: 0, box: [0, 0, 1, 1], score: 0.7 }
+  const tracked = { ...spatial, observations: [spatial, { ...spatial, frameIndex: 1, score: 0.4 }] }
+  const later = { ...spatial, frameIndex: 2, score: 0.9 }
   const outputs = {
     'image.classification': { taxonomyVersion: 1, labels: [{ label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.81 }] }] },
     'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ frameIndex: 0, text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
-    'image.object_detection': { objects: [{ frameIndex: 0, label: 'cat', score: 0.4, box: [0, 0, 1, 1] }] },
+    'image.object_detection': { objects: [{ ...tracked, label: 'cat' }] },
     'image.embedding': { vector: [0.125, 0.875] },
-    'face.analysis': { faces: [{ frameIndex: 0, box: [0, 0, 1, 1], score: 0.7, vector: [0.125, 0.875] }] },
+    'face.analysis': { faces: [{ ...tracked, vector: [0.125, 0.875] }, { ...later, vector: [0.5, 0.875] }] },
   }
   for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, status: 'completed' })
   addJob({ task: 'image.ocr', fileId, status: 'failed', result: { text: 'secret' } })
@@ -690,7 +693,8 @@ test('file results are private read-only summaries without biometric or embeddin
   assert.doesNotMatch(JSON.stringify(response.body), /vector|secret|0\.875/)
   for (const row of response.body.tasks) {
     const output = row.jobs.find((job: Row) => job.status === 'completed').output
-    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 }, 'face.analysis': { faceCount: 1, faces: [{ frameIndex: 0, box: [0, 0, 1, 1], score: 0.7 }] },
+    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 },
+      'face.analysis': { faceCount: 2, faces: [{ ...tracked, displayTrack: 0 }, { ...later, displayTrack: 0 }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
     assert.deepEqual(output, expected[row.task])
   }

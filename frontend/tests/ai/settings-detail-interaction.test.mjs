@@ -542,3 +542,57 @@ for (const [scenario, objects, faces] of [
   await act(async () => button('Hide boxes').click())
   assert.deepEqual(boxes, [])
 })
+
+test('detection summaries group tracked frames without merging faces, untracked rows, or same-frame objects', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const frame = (frameIndex, score) => ({ frameIndex, box: person.box, score })
+  const first = frame(0, 0.43)
+  const later = frame(2, 0.94)
+  const objects = [
+    { label: 'Dog', displayTrack: 0, ...first, observations: [frame(1, 0.96), first] },
+    { label: 'Dog', displayTrack: 0, ...later },
+    { label: 'Dog', displayTrack: 0, ...frame(2, 0.63) },
+    person, person,
+    { label: 'Bike', displayTrack: 1, ...frame(0, 0.49) },
+    { label: 'Bike', displayTrack: 1, ...frame(1, 0.38) },
+  ]
+  const faces = [{ ...frame(3, 0.4), displayTrack: 0 }]
+  globalThis.fetch = async () => Response.json({ multiFrame: true, tasks: [
+    ['image.object_detection', { objects }], ['face.analysis', { faceCount: 1, faces }],
+  ].map(([task, output]) => ({ task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }] })) })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
+  await act(async () => button('Face & object detection').click())
+  assert.match(container.textContent, /Dog96%Detected in 3 frames/)
+  assert.match(container.textContent, /Dog63%Detected in 1 frame/)
+  assert.match(container.textContent, /Face40%Detected in 1 frame/)
+  assert.equal([...container.querySelectorAll('li')].filter(row => row.textContent === 'Person78%').length, 2)
+  const details = [...container.querySelectorAll('details')].find(el => el.querySelector('summary').textContent === 'View frame details')
+  assert.equal(details.open, false)
+  assert.deepEqual([...details.querySelectorAll('p')].map(el => el.textContent), ['Frame 1 · 43%', 'Frame 2 · 96%', 'Frame 3 · 94%'])
+  assert.doesNotMatch(container.textContent, /Bike|Show on image/)
+  await act(async () => button('Low-confidence objects (1)').click())
+  assert.match(container.textContent, /Bike49%Detected in 2 frames/)
+})
+
+test('detection overlay numbers follow visible groups when low-confidence objects are disclosed', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const low = { ...person, label: 'Bike', score: 0.49 }
+  const threshold = { ...person, score: 0.5 }
+  const task = 'image.object_detection'
+  globalThis.fetch = async () => Response.json({ tasks: [{ task, status: 'completed', jobs: [
+    { id: task, task, status: 'completed', output: { objects: [low, threshold] }, updatedAt: new Date().toISOString() },
+  ] }] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let boxes
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
+  await act(async () => button('Face & object detection').click())
+  await act(async () => button('Show on image').click())
+  assert.deepEqual(boxes, [threshold])
+  assert.equal(container.querySelector('li').textContent, '1Person50%')
+  await act(async () => button('Low-confidence objects (1)').click())
+  assert.deepEqual(boxes, [threshold, low])
+  assert.deepEqual([...container.querySelectorAll('li')].map(el => el.textContent), ['1Person50%', '2Bike49%'])
+  await act(async () => button('Low-confidence objects (1)').click())
+  assert.deepEqual(boxes, [threshold])
+})

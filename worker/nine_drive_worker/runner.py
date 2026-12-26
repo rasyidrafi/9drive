@@ -334,6 +334,24 @@ def _report_failure(client, lease, keeper, code):
     return "job failed"
 
 
+def _validate_observations(region, index, frame_count):
+    observations = region.pop('observations')
+    if type(observations) is not list or not 2 <= len(observations) <= frame_count:
+        raise PluginError('INFERENCE_FAILED')
+    frames = set()
+    for observation in observations:
+        if type(observation) is not dict or observation.keys() != {'frameIndex', 'box', 'score'}:
+            raise PluginError('INFERENCE_FAILED')
+        _validate_region(observation)
+        frame = observation['frameIndex']
+        if (type(frame) is not int or not 0 <= frame < frame_count or frame in frames
+                or observation['score'] > region['score']):
+            raise PluginError('INFERENCE_FAILED')
+        frames.add(frame)
+    if {'frameIndex': index, 'box': region['box'], 'score': region['score']} not in observations:
+        raise PluginError('INFERENCE_FAILED')
+
+
 def _infer_frames(frames, job, plugin):
     if not 1 <= len(frames) <= 4:
         raise PluginError('INVALID_INPUT')
@@ -354,6 +372,9 @@ def _infer_frames(frames, job, plugin):
                 index = region.pop('frameIndex', None)
                 if type(index) is not int or not 0 <= index < len(frames):
                     raise PluginError('INFERENCE_FAILED')
+                if field in ('faces', 'objects') and 'observations' in region:
+                    _validate_region(region)
+                    _validate_observations(region, index, len(frames))
                 regions.append(region)
             validate_result({**result, field: regions}, job.task, job)
             return result
