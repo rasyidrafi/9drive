@@ -1,4 +1,4 @@
-import { usePlayer, Video, VideoPlayer, VideoSkin } from '@videojs/react/video'
+import { usePlayer, Video, VideoSkin } from '@videojs/react/video'
 import {
   type ComponentPropsWithRef,
   type ReactNode,
@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import '@videojs/react/video/skin.css'
+import { VideoPlayer } from './video-player-fullscreen'
 import { Captions, Crop, Download, ImagePlus, RotateCcw, Settings } from 'lucide-react'
 import {
   forwardSkinMenuKey,
@@ -82,7 +83,7 @@ type MediaControlsProps = {
   surface?: ReactNode
   onRateChange?: (rate: number) => void
   title: string
-  downloadUrl: string
+  downloadUrl?: string
   children: ReactNode
   subtitleTools: ReactNode
   nativeRef: RefObject<HTMLVideoElement | HTMLCanvasElement | null>
@@ -229,9 +230,9 @@ function ControlPopup({
             ))}
           </div>
         )}
-        <a href={downloadUrl} download={title} referrerPolicy="no-referrer">
+        {downloadUrl !== undefined && <a href={downloadUrl} download={title} referrerPolicy="no-referrer">
           Download original <Download size={16} />
-        </a>
+        </a>}
       </div>
       <div hidden={panel !== 'Subtitles'}>
         {panel === 'Subtitles' && <SubtitleTracks video={nativeRef.current && 'textTracks' in nativeRef.current ? nativeRef.current : null} />}
@@ -247,8 +248,13 @@ export default function MediaControls(props: MediaControlsProps) {
   const { toolbar, contextMenu } = useSkinSlots(nativeRef, onThumbnailAction !== undefined)
   const [timelineSlot, setTimelineSlot] = useState<HTMLElement | null>(null)
   useEffect(() => {
-    const skin = nativeRef.current?.closest('.video-skin')
-    if (skin) setTimelineSlot(skin.querySelector('.media-time-slider'))
+    const skin = nativeRef.current?.closest<HTMLElement>('.video-skin')
+    if (!skin) return
+    setTimelineSlot(skin.querySelector('.media-time-slider'))
+    const dialog = skin.closest('dialog.media-viewer[open]')
+    if (dialog && !document.activeElement?.closest('.media-details, input, textarea, select, [contenteditable]')) {
+      skin.focus({ preventScroll: true })
+    }
   }, [nativeRef])
   const actions = <ControlButtons subtitles={video !== undefined} controls={controls} floating={!toolbar} />
   return (

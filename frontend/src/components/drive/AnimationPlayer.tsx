@@ -10,14 +10,15 @@ import {
 import MediaControls from './MediaControls'
 import { AnimationSurface } from './animation-surface'
 import { FrameStepButtons, LoopButton } from './video-player-frame-controls'
-import { useAnimationPlayer, type AnimationPlayerState } from './animation-playback'
+import { useAnimationPlayer } from './animation-playback'
 import type { AnimationFrame } from './animation-decode'
 import { DetectionMarkers, TimedOverlay, useTimedDetections } from './timed-detections'
 import type { ThumbnailAction, ThumbnailActionHandler } from './video-thumbnail'
 import './animation-player.css'
 
 export type AnimationPlayerProps = {
-  src: string
+  src?: string
+  poster?: string
   mimeType: string
   title: string
   captureRef: RefObject<(() => boolean) | null>
@@ -61,20 +62,19 @@ function useStageSize(stageRef: RefObject<HTMLCanvasElement | null>, enabled: bo
 
 function useDrawAnimationFrame(options: {
   canvasRef: RefObject<HTMLCanvasElement | null>
-  clip: AnimationPlayerState['clip']
   frame: AnimationFrame | undefined
 }) {
-  const { canvasRef, clip, frame } = options
+  const { canvasRef, frame } = options
   useLayoutEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !clip || !frame) return
-    canvas.width = clip.width
-    canvas.height = clip.height
+    if (!canvas || !frame) return
+    if (canvas.width !== frame.source.displayWidth) canvas.width = frame.source.displayWidth
+    if (canvas.height !== frame.source.displayHeight) canvas.height = frame.source.displayHeight
     const context = canvas.getContext('2d')
     if (!context) return
     context.clearRect(0, 0, canvas.width, canvas.height)
     context.drawImage(frame.source, 0, 0, canvas.width, canvas.height)
-  }, [canvasRef, clip, frame])
+  }, [canvasRef, frame])
 }
 
 function containedRect(options: { stage: { width: number; height: number }; width: number; height: number }) {
@@ -88,16 +88,15 @@ function containedRect(options: { stage: { width: number; height: number }; widt
 export function AnimationPlayer(props: AnimationPlayerProps) {
   const { src, mimeType, title, captureRef, onThumbnailAction, onAnimated } = props
   const player = useAnimationPlayer({ src, mimeType, onAnimated })
-  const { clip, rate, loop, frameIndex, frameStartMs } = player
+  const { clip, rate, loop, frame, frameStartMs } = player
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const handledSeek = useRef<number | null>(null)
   const { seek } = useTimedDetections()
   const stageSize = useStageSize(canvasRef, clip !== undefined)
-  const frame = clip?.frames.at(frameIndex)
-  useDrawAnimationFrame({ canvasRef, clip, frame })
+  useDrawAnimationFrame({ canvasRef, frame })
 
   useEffect(() => {
-    if (!seek || seek.id === handledSeek.current || !clip) return
+    if (!seek || seek.id === handledSeek.current || !clip?.complete) return
     handledSeek.current = seek.id
     player.pause()
     player.seekToTime(seek.timestampMs)
@@ -124,22 +123,25 @@ export function AnimationPlayer(props: AnimationPlayerProps) {
     [captureFrame, onThumbnailAction],
   )
 
-  if (!clip || !frame) return null
+  if (player.failed) return null
 
-  const rect = containedRect({ stage: stageSize, width: clip.width, height: clip.height })
+  const rect = clip && containedRect({ stage: stageSize, width: clip.width, height: clip.height })
   return (
-    <div className="shared-video">
+    <div className="shared-video" data-media-player>
       <section className="folio-video" aria-label={`Animation player: ${title}`}>
         <div className="folio-video-screen">
           <MediaControls title={title} nativeRef={canvasRef} downloadUrl={src} rate={rate}
-            onRateChange={player.setRate} onThumbnailAction={act} subtitleTools={null}
-            surface={<AnimationSurface src={src} canvasRef={canvasRef} player={player} />}
-            timeline={<DetectionMarkers durationMs={clip.durationMs} />}
-            overlay={<div className="folio-video-frame-overlay" style={rect}>
+            onRateChange={player.setRate} onThumbnailAction={clip ? act : undefined} subtitleTools={null}
+            surface={<>
+              {!frame && props.poster !== undefined && props.poster !== '' && <img className="media-video-poster" data-visible="true" src={props.poster} alt="" referrerPolicy="no-referrer" />}
+              <AnimationSurface canvasRef={canvasRef} player={player} />
+            </>}
+            timeline={clip?.complete && <DetectionMarkers durationMs={clip.durationMs} currentMs={frameStartMs} />}
+            overlay={clip && <div className="folio-video-frame-overlay" style={rect}>
               <TimedOverlay timestampMs={frameStartMs} />
             </div>}>
             <LoopButton loop={loop} onToggle={() => player.setLoop(!loop)} />
-            <FrameStepButtons disabled={false} step={player.step} />
+            <FrameStepButtons disabled={!clip} step={player.step} />
           </MediaControls>
         </div>
       </section>

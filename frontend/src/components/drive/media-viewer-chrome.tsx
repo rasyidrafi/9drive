@@ -14,6 +14,8 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
         type="button"
         className="media-prev"
         aria-label="Previous item"
+        aria-keyshortcuts="Shift+P"
+        title="Previous item (Shift+P)"
         disabled={!viewer.index}
         onClick={() => viewer.choose(viewer.index - 1)}
       >
@@ -23,6 +25,8 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
         type="button"
         className="media-next"
         aria-label="Next item"
+        aria-keyshortcuts="Shift+N"
+        title="Next item (Shift+N)"
         disabled={viewer.last && !viewer.hasMore}
         onClick={() => viewer.choose(viewer.index + 1)}
       >

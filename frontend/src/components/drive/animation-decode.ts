@@ -1,7 +1,7 @@
 // WHY: ImageDecoder's per-frame VideoFrame durations make variable-duration frames seekable by presentation time.
 
-export type AnimationFrame = { index: number; startMs: number; durationMs: number; source: ImageBitmap }
-export type AnimationClip = { width: number; height: number; frames: AnimationFrame[]; durationMs: number }
+export type AnimationFrame = { index: number; startMs: number; durationMs: number; source: VideoFrame }
+export type AnimationClip = { complete: boolean; width: number; height: number; frames: AnimationFrame[]; durationMs: number }
 
 const bytesPerMebibyte = 1_048_576
 const maxImageMebibytes = 16
@@ -17,12 +17,11 @@ const microsecondsPerMillisecond = 1000
 type AnimationWindow = {
   ImageDecoder?: typeof ImageDecoder
   fetch: typeof fetch
-  createImageBitmap: typeof createImageBitmap
 }
 
 function animationWindow(): AnimationWindow | undefined {
   const view = typeof window === 'undefined' ? globalThis : window
-  if (typeof view.fetch !== 'function' || typeof view.createImageBitmap !== 'function') return undefined
+  if (typeof view.fetch !== 'function') return undefined
   return view
 }
 
@@ -55,195 +54,133 @@ export function releaseAnimationFrames(frames: readonly AnimationFrame[]) {
   for (const frame of frames) frame.source.close()
 }
 
-type ClipBuilder = {
-  decoder: ImageDecoder
-  view: AnimationWindow
-  isCancelled: () => boolean
-  frames: AnimationFrame[]
-  width: number
-  height: number
-  startMs: number
-  totalPixels: number
+type AnimationRequest = {
+  src: string
+  mimeType: string
+  signal?: AbortSignal
+  onProgress?: (clip: AnimationClip) => void
 }
 
-function isUsableTrack(track: ImageTrack | null): track is ImageTrack {
-  return track?.animated === true && track.frameCount >= 2 && track.frameCount <= maxAnimationFrames
+function canRetainFrame(clip: AnimationClip, frame: AnimationFrame) {
+  const { displayWidth: width, displayHeight: height } = frame.source
+  const pixels = width * height
+  return width > 0 && height > 0 && width <= maxAnimationDimension && height <= maxAnimationDimension &&
+    pixels <= maxAnimationFramePixels && pixels * (frame.index + 1) <= maxAnimationTotalPixels &&
+    frame.startMs + frame.durationMs <= maxAnimationDurationMs &&
+    (!frame.index || (clip.width === width && clip.height === height))
 }
 
-function exceedsAnimationCaps(options: { builder: ClipBuilder; bitmap: ImageBitmap; durationMs: number }): boolean {
-  const { builder, bitmap, durationMs } = options
-  const pixels = bitmap.width * bitmap.height
-  return (
-    bitmap.width <= 0 ||
-    bitmap.height <= 0 ||
-    bitmap.width > maxAnimationDimension ||
-    bitmap.height > maxAnimationDimension ||
-    pixels > maxAnimationFramePixels ||
-    builder.totalPixels + pixels > maxAnimationTotalPixels ||
-    builder.startMs + durationMs > maxAnimationDurationMs ||
-    (builder.width !== 0 && (bitmap.width !== builder.width || bitmap.height !== builder.height))
-  )
-}
-
-function retainFrame(options: { builder: ClipBuilder; bitmap: ImageBitmap; durationMs: number }): boolean {
-  const { builder, bitmap, durationMs } = options
-  if (exceedsAnimationCaps(options)) return false
-  builder.frames.push({ index: builder.frames.length, startMs: builder.startMs, durationMs, source: bitmap })
-  builder.width = bitmap.width
-  builder.height = bitmap.height
-  builder.startMs += durationMs
-  builder.totalPixels += bitmap.width * bitmap.height
-  return true
-}
-
-async function decodeNextFrame(options: { builder: ClipBuilder; index: number }): Promise<boolean> {
-  const { builder, index } = options
-  const { image } = await builder.decoder.decode({ frameIndex: index, completeFramesOnly: true })
-  try {
-    const durationMs = frameDurationMs(image)
-    const bitmap = await builder.view.createImageBitmap(image)
-    if (!retainFrame({ builder, bitmap, durationMs })) bitmap.close()
-    return builder.frames.length > index
-  } finally {
+async function appendFrame(decoder: ImageDecoder, clip: AnimationClip) {
+  const index = clip.frames.length
+  const { image } = await decoder.decode({ frameIndex: index, completeFramesOnly: true })
+  const frame = { index, startMs: clip.durationMs, durationMs: frameDurationMs(image), source: image }
+  if (!canRetainFrame(clip, frame)) {
     image.close()
+    throw new RangeError('Animation exceeds playback limits')
   }
+  clip.width = image.displayWidth
+  clip.height = image.displayHeight
+  clip.durationMs += frame.durationMs
+  clip.frames.push(frame)
 }
 
-async function decodeAllFrames(options: { builder: ClipBuilder; frameCount: number }): Promise<boolean> {
-  const { builder, frameCount } = options
-  for (let index = 0; index < frameCount; index += 1) {
-    if (builder.isCancelled() || !(await decodeNextFrame({ builder, index }))) return false
-  }
-  return true
+function checkCancellation(request: AnimationRequest) {
+  request.signal?.throwIfAborted()
 }
 
-async function buildAnimationClip(options: { decoder: ImageDecoder; view: AnimationWindow; isCancelled: () => boolean }) {
-  const { decoder, view, isCancelled } = options
-  await decoder.tracks.ready
-  const track = decoder.tracks.selectedTrack
-  if (isCancelled() || !isUsableTrack(track)) return undefined
-  const builder: ClipBuilder = { decoder, view, isCancelled, frames: [], width: 0, height: 0, startMs: 0, totalPixels: 0 }
-  let complete = false
+const progressIntervalMs = 100
+
+async function readNextFrame(decoder: ImageDecoder, { clip, track }: { clip: AnimationClip; track: ImageTrack }) {
   try {
-    complete = await decodeAllFrames({ builder, frameCount: track.frameCount }) && !isCancelled()
-    if (!complete) return undefined
-    return { width: builder.width, height: builder.height, frames: builder.frames, durationMs: builder.startMs }
-  } finally {
-    if (!complete) releaseAnimationFrames(builder.frames)
+    await appendFrame(decoder, clip)
+    return true
+  } catch (error) {
+    if (error instanceof RangeError && decoder.complete && clip.frames.length === track.frameCount) return false
+    throw error
   }
 }
 
-function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
-  return reader.cancel().then(
-    () => undefined,
-    () => undefined,
-  )
-}
-
-type BoundedChunks = { chunks: Uint8Array[]; total: number; overflow: boolean }
-
-async function collectChunks(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<BoundedChunks> {
-  const chunks: Uint8Array[] = []
-  let total = 0
-  let overflow = false
-  let result = await reader.read()
-  while (!result.done) {
-    total += result.value.byteLength
-    if (total > maxAnimationBytes) {
-      overflow = true
-      break
+async function readFrames(decoder: ImageDecoder, options: { clip: AnimationClip; track: ImageTrack; request: AnimationRequest }) {
+  const { clip, track, request } = options
+  let lastUpdate = 0
+  // WHY: While streaming, decode waits for the next frame. EOF may arrive during that wait.
+  while (!decoder.complete || clip.frames.length < track.frameCount) {
+    checkCancellation(request)
+    if (track.frameCount > maxAnimationFrames || clip.frames.length === maxAnimationFrames) return
+    if (!(await readNextFrame(decoder, { clip, track }))) return
+    checkCancellation(request)
+    const now = performance.now()
+    if (clip.frames.length <= 2 || now - lastUpdate >= progressIntervalMs) {
+      request.onProgress?.({ ...clip, frames: clip.frames.slice() })
+      lastUpdate = now
     }
-    chunks.push(result.value)
-    result = await reader.read()
   }
-  return { chunks, total, overflow }
 }
 
-function joinChunks(options: BoundedChunks): ArrayBuffer {
-  const bytes = new Uint8Array(options.total)
-  let offset = 0
-  for (const chunk of options.chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes.buffer
-}
-
-async function readStreamedBytes(response: Response): Promise<ArrayBuffer | undefined> {
-  const body = response.body
-  if (body === null) return undefined
-  const reader = body.getReader()
-  let collected: BoundedChunks
+async function decodeFrames(decoder: ImageDecoder, request: AnimationRequest) {
+  const clip: AnimationClip = { complete: false, width: 0, height: 0, frames: [], durationMs: 0 }
   try {
-    collected = await collectChunks(reader)
-  } catch {
-    await cancelReader(reader)
-    return undefined
+    await decoder.tracks.ready
+    const track = decoder.tracks.selectedTrack
+    if (!track) return undefined
+    if (!track.animated) await decoder.completed
+    if (!track.animated || track.frameCount > maxAnimationFrames) return undefined
+    await readFrames(decoder, { clip, track, request })
+    await decoder.completed
+    checkCancellation(request)
+    if (clip.frames.length < 2 || clip.frames.length !== track.frameCount) return undefined
+    clip.complete = true
+    return clip
+  } finally {
+    if (!clip.complete) releaseAnimationFrames(clip.frames)
   }
-  if (collected.overflow) {
-    await cancelReader(reader)
-    return undefined
-  }
-  reader.releaseLock()
-  return joinChunks(collected)
 }
 
-async function readBoundedBytes(response: Response): Promise<ArrayBuffer | undefined> {
-  const declared = Number(response.headers.get('content-length') ?? '')
-  if (Number.isFinite(declared) && declared > maxAnimationBytes) {
+async function boundedSource(response: Response) {
+  if (!response.ok || Number(response.headers.get('content-length')) > maxAnimationBytes) {
     await response.body?.cancel()
     return undefined
   }
-  if (response.body === null) {
+  if (!response.body) {
     const data = await response.arrayBuffer()
     return data.byteLength > 0 && data.byteLength <= maxAnimationBytes ? data : undefined
   }
-  // WHY: Counting streamed chunks keeps the byte cap without relying on Content-Length.
-  return await readStreamedBytes(response)
+  let total = 0
+  return response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength
+      if (total > maxAnimationBytes) throw new RangeError('Animation exceeds byte limit')
+      controller.enqueue(chunk)
+    },
+  }))
 }
 
-type AnimationRequest = { src: string; mimeType: string; signal?: AbortSignal }
-
-function isAborted(request: AnimationRequest): boolean {
-  return request.signal?.aborted ?? false
-}
-
-type AnimationSource = { view: AnimationWindow; Decoder: typeof ImageDecoder; mime: string }
-
-function animationSource(request: AnimationRequest): AnimationSource | undefined {
-  const mime = animationMimeType(request.mimeType)
-  const view = animationWindow()
-  const Decoder = view?.ImageDecoder
-  if (mime === undefined || view === undefined || Decoder === undefined || isAborted(request)) return undefined
-  return { view, Decoder, mime }
-}
-
-async function fetchAnimationData(options: { source: AnimationSource; request: AnimationRequest }): Promise<ArrayBuffer | undefined> {
-  const { source, request } = options
-  if (!(await isSupportedAnimation(source.mime, source.view)) || isAborted(request)) return undefined
-  const response = await source.view.fetch(request.src, { signal: request.signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
-  if (!response.ok) return undefined
-  const data = await readBoundedBytes(response)
-  return data === undefined || isAborted(request) ? undefined : data
-}
-
-async function decodeAnimationData(options: { source: AnimationSource; request: AnimationRequest; data: ArrayBuffer }) {
-  const { source, request, data } = options
-  const decoder = new source.Decoder({ data, type: source.mime, preferAnimation: true })
+async function readDecoder(decoder: ImageDecoder, request: AnimationRequest) {
+  const stop = () => decoder.close()
+  request.signal?.addEventListener('abort', stop, { once: true })
+  // WHY: Closing an incomplete decoder rejects completed, including on static-image fallback.
+  void decoder.completed.catch(() => undefined)
   try {
-    return await buildAnimationClip({ decoder, view: source.view, isCancelled: () => isAborted(request) })
+    return await decodeFrames(decoder, request)
   } finally {
+    request.signal?.removeEventListener('abort', stop)
     decoder.close()
   }
 }
 
 export async function loadAnimationClip(request: AnimationRequest): Promise<AnimationClip | undefined> {
-  const source = animationSource(request)
-  if (source === undefined) return undefined
+  const view = animationWindow()
+  const type = animationMimeType(request.mimeType)
+  if (!view?.ImageDecoder || type === undefined) return undefined
   try {
-    const data = await fetchAnimationData({ source, request })
-    if (data === undefined) return undefined
-    return await decodeAnimationData({ source, request, data })
+    if (!(await isSupportedAnimation(type, view))) return undefined
+    checkCancellation(request)
+    const response = await view.fetch(request.src, { signal: request.signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
+    const data = await boundedSource(response)
+    if (!data) return undefined
+    checkCancellation(request)
+    const decoder = new view.ImageDecoder({ data, type, preferAnimation: true })
+    return await readDecoder(decoder, request)
   } catch {
     return undefined
   }

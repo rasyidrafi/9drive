@@ -92,7 +92,7 @@ function useViewerEditingFlow({ view, notify }: { view: ViewerFrameView; notify:
 
 export function useMediaViewerController(props: MediaViewerProps) {
   const core = useViewerFrame(props)
-  const { fullscreen, requestedFullscreen } = useDialogLifecycle(core.view.dialog)
+  const { fullscreen, requestedFullscreen } = useDialogLifecycle(core.view.dialog, core.view.mediaKey)
   const actions = useViewerActionFlow({
     props,
     view: core.view,

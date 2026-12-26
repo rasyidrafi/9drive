@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useCallback, useState } from 'react'
 import { SharedVideoPlayer } from './SharedVideoPlayer'
 import { ThumbnailWorkflow } from './ThumbnailWorkflow'
 import type { MediaViewerController } from './media-viewer-controller'
@@ -186,17 +186,23 @@ function MediaZoomInfo({ viewer, runtime }: StageViewProps) {
 function MediaImageStage({ viewer, runtime }: StageViewProps) {
   const mimeType = animationMime(viewer.file)
   const src = runtime.state.access?.url
+  const [staticSrc, setStaticSrc] = useState<string>()
+  const { onAnimated } = viewer
+  const resolved = useCallback((animated: boolean) => {
+    if (!animated) setStaticSrc(src)
+    onAnimated(animated)
+  }, [onAnimated, src])
+  if (mimeType !== undefined && !runtime.state.accessFailed && (src === undefined || staticSrc !== src)) {
+    return <Suspense fallback={<MediaVideoPoster runtime={runtime} />}>
+      <AnimationPlayer key={runtime.state.attempt} src={src} poster={runtime.state.thumb} mimeType={mimeType} title={viewer.file.name}
+        onAnimated={resolved} captureRef={viewer.captureRef} onThumbnailAction={viewer.editThumbnail} />
+    </Suspense>
+  }
   return (
     <>
-      {src !== undefined && mimeType !== undefined && <Suspense fallback={null}>
-        <AnimationPlayer key={src} src={src} mimeType={mimeType} title={viewer.file.name}
-          onAnimated={viewer.onAnimated} captureRef={viewer.captureRef} onThumbnailAction={viewer.editThumbnail} />
-      </Suspense>}
-      {!viewer.animated && <>
-        <MediaImageLayers viewer={viewer} runtime={runtime} />
-        <MediaDetection viewer={viewer} runtime={runtime} />
-        <MediaZoomInfo viewer={viewer} runtime={runtime} />
-      </>}
+      <MediaImageLayers viewer={viewer} runtime={runtime} />
+      <MediaDetection viewer={viewer} runtime={runtime} />
+      <MediaZoomInfo viewer={viewer} runtime={runtime} />
     </>
   )
 }

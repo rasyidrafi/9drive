@@ -5,7 +5,7 @@ function isViewerShortcut(event: ReactKeyboardEvent<HTMLDialogElement>) {
   if (event.altKey || event.metaKey || event.ctrlKey) return false
   return !(
     event.target instanceof HTMLElement &&
-    event.target.closest('input, textarea, select, [contenteditable="true"], [data-media-player]')
+    event.target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')
   )
 }
 
@@ -51,7 +51,8 @@ export function viewerKeyDownHandler({
 }) {
   return (event: ReactKeyboardEvent<HTMLDialogElement>) => {
     event.stopPropagation()
-    if (editingNow || !isViewerShortcut(event)) return
+    if (editingNow || event.defaultPrevented || !isViewerShortcut(event)) return
+    if ((event.target as Element).closest('[data-media-player]')) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       choose(index + (event.key === 'ArrowLeft' ? -1 : 1))
@@ -105,5 +106,13 @@ export function viewerDialogEvents({
     index,
     resize,
   })
-  return { onCancel, onKeyDown }
+  const onKeyDownCapture = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
+    if (editingNow || !event.shiftKey || !isViewerShortcut(event)) return
+    const key = event.key.toLowerCase()
+    if (key !== 'n' && key !== 'p') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) choose(index + (key === 'n' ? 1 : -1))
+  }
+  return { onCancel, onKeyDown, onKeyDownCapture }
 }

@@ -85,13 +85,24 @@
 
 .folio-detection-marker {
   position: absolute;
-  transform: translate(-50%, -50%);
-  width: 14px;
-  height: 14px;
+  top: 50%;
+  translate: -50% -50%;
+  width: 6px;
+  height: 6px;
   padding: 0;
-  border: 1px solid rgb(0 0 0 / 70%);
+  border: 0;
   border-radius: 50%;
   pointer-events: auto;
   cursor: pointer;
 }
-.folio-detection-marker:is(:focus-visible, :hover) { outline: 2px solid white; }
+.folio-detection-marker::after { content: ''; position: absolute; inset: -8px -5px; }
+.folio-detection-marker[data-paired=top] { top: calc(50% - 3px); }
+.folio-detection-marker[data-paired=bottom] { top: calc(50% + 3px); }
+.folio-detection-marker[data-paired=top]::after { bottom: 0; }
+.folio-detection-marker[data-paired=bottom]::after { top: 0; }
+.folio-detection-marker:is(:focus-visible, :hover) { box-shadow: 0 0 0 1px white; }
+.folio-video-media .media-time-slider:has(.folio-detection-marker[aria-current]) .media-time-slider-thumb {
+  opacity: 1;
+  scale: 1;
+  pointer-events: none;
+}

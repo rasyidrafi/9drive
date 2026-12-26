@@ -3,18 +3,27 @@ import type { DetailBox } from '@/lib/detail-box'
 import type { Notify } from './media-viewer-types'
 import type { ThumbnailRequest } from './ThumbnailWorkflow'
 
-export function useDialogLifecycle(dialog: RefObject<HTMLDialogElement | null>) {
+export function useDialogLifecycle(dialog: RefObject<HTMLDialogElement | null>, mediaKey: string) {
+  useLayoutEffect(() => {
+    // WHY: Replacing the focused player otherwise sends navigation hotkeys to the page behind the dialog.
+    dialog.current?.querySelector<HTMLElement>('.media-player-host:fullscreen')?.focus({ preventScroll: true })
+  }, [dialog, mediaKey])
   const [fullscreen, setFullscreen] = useState({ active: false, available: false })
   const requestedFullscreen = useRef(false)
   useLayoutEffect(() => {
     const element = dialog.current
     if (!element) return
     element.showModal()
-    const changed = () =>
+    const changed = () => {
+      const host = document.fullscreenElement
+      if (host?.matches('.media-player-host') && element.contains(host)) {
+        host.querySelector<HTMLElement>('.video-skin')?.focus({ preventScroll: true })
+      }
       setFullscreen({
         active: document.fullscreenElement !== null,
         available: document.fullscreenEnabled,
       })
+    }
     changed()
     document.addEventListener('fullscreenchange', changed)
     return () => {

@@ -45,21 +45,27 @@ export function TimedDetectionsProvider({ children, playable, video }: {
 const percent = 100
 const colorFor = (box: TimedBox) => boxColor(box.isFace ? 0 : 1)
 
-export function DetectionMarkers({ durationMs }: { durationMs: number }) {
-  const { markers, show } = useTimedDetections()
+export function DetectionMarkers({ durationMs, currentMs }: { durationMs: number; currentMs?: number }) {
+  const { markers, show, seek } = useTimedDetections()
   if (!markers.length || !Number.isFinite(durationMs) || durationMs <= 0) return null
   const points = new Map<string, TimedBox>()
   for (const marker of markers) {
     if (marker.timestampMs >= durationMs) continue
     points.set(`${marker.timestampMs}:${marker.isFace}`, marker)
   }
-  return <div data-testid="detection-markers" className="pointer-events-none absolute inset-0 z-10">
+  return <div data-testid="detection-markers" className="pointer-events-none absolute inset-0 z-[5]">
     {[...points].map(([key, marker]) => <button key={key} type="button"
       className="folio-detection-marker"
-      style={{ left: `${percent * marker.timestampMs / durationMs}%`, top: marker.isFace ? 'calc(50% - 4px)' : 'calc(50% + 10px)', backgroundColor: colorFor(marker) }}
+      data-paired={points.has(`${marker.timestampMs}:${!marker.isFace}`) ? (marker.isFace ? 'top' : 'bottom') : undefined}
+      aria-current={currentMs === marker.timestampMs && seek?.timestampMs === currentMs && seek.selected.isFace === marker.isFace ? 'true' : undefined}
+      style={{ left: `${percent * marker.timestampMs / durationMs}%`, backgroundColor: colorFor(marker) }}
       aria-label={`Show ${marker.isFace ? 'face' : 'object'} at ${marker.timestampMs} ms`}
-      onPointerDown={event => event.stopPropagation()}
-      onClick={event => { event.stopPropagation(); show(marker) }} />)}
+      onPointerDownCapture={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        show(marker)
+        if (event.detail > 0) event.currentTarget.closest<HTMLElement>('.video-skin')?.focus({ preventScroll: true })
+      }} />)}
   </div>
 }
 

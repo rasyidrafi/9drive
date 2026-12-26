@@ -180,7 +180,7 @@ export function useVideoFrameControls({ nativeRef, source, handled }: {
   const duration = surface?.duration ?? 0
   const durationMs = Number.isFinite(duration) && duration > 0 ? duration * msPerSecond : 0
   const overlay = surface?.rect && frame && <VideoFrameOverlay frame={frame} rect={surface.rect} />
-  const timeline = timestamps.size > 0 && durationMs > 0 && <VideoDetectionTimeline durationMs={durationMs} />
+  const timeline = timestamps.size > 0 && durationMs > 0 && <VideoDetectionTimeline durationMs={durationMs} frame={frame} />
   return { overlay, timeline, steps: <FrameStepButtons disabled={durationMs <= 0} step={step} /> }
 }
 
@@ -190,10 +190,10 @@ function VideoFrameOverlay({ frame, rect }: { frame: Frame; rect: Rect }) {
   </div>, frame.host)
 }
 
-function VideoDetectionTimeline({ durationMs }: { durationMs: number }) {
+function VideoDetectionTimeline({ durationMs, frame }: { durationMs: number; frame?: Frame }) {
   return <div className="folio-video-detection-timeline" onPointerDown={event => event.stopPropagation()}
     onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-    <DetectionMarkers durationMs={durationMs} />
+    <DetectionMarkers durationMs={durationMs} currentMs={frame?.timestampMs} />
   </div>
 }
 

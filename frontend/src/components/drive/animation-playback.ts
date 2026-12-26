@@ -5,11 +5,14 @@ import {
   loadAnimationClip,
   releaseAnimationFrames,
   type AnimationClip,
+  type AnimationFrame,
 } from './animation-decode'
 
 export type AnimationPlayerState = {
+  src?: string
   clip: AnimationClip | undefined
-  frameIndex: number
+  frame: AnimationFrame | undefined
+  failed: boolean
   frameStartMs: number
   timeMs: number
   playing: boolean
@@ -51,10 +54,10 @@ function useAnimationClock({ clip, loop, rate, playing, onEnded }: AnimationPlay
     let frame: number | undefined
     const tick = () => {
       const elapsed = anchor.current.offsetMs + (performance.now() - anchor.current.startedAt) * rate
-      if (!loop && elapsed >= clip.durationMs) {
+      if ((!loop || !clip.complete) && elapsed >= clip.durationMs) {
         anchor.current = { startedAt: performance.now(), offsetMs: clip.durationMs }
         setTimeMs(clip.durationMs)
-        onEnded()
+        if (clip.complete) onEnded()
         return
       }
       setTimeMs(loop ? elapsed % clip.durationMs : elapsed)
@@ -65,7 +68,7 @@ function useAnimationClock({ clip, loop, rate, playing, onEnded }: AnimationPlay
       if (frame !== undefined) cancelAnimationFrame(frame)
       anchor.current = {
         startedAt: performance.now(),
-        offsetMs: loop
+        offsetMs: loop && clip.complete
           ? (anchor.current.offsetMs + (performance.now() - anchor.current.startedAt) * rate) % clip.durationMs
           : Math.min(clip.durationMs, anchor.current.offsetMs + (performance.now() - anchor.current.startedAt) * rate),
       }
@@ -74,45 +77,44 @@ function useAnimationClock({ clip, loop, rate, playing, onEnded }: AnimationPlay
   return { timeMs, seekToTime }
 }
 
-type AnimationClipOptions = { src: string; mimeType: string; onAnimated: (animated: boolean) => void }
+type AnimationClipOptions = { src?: string; mimeType: string; onAnimated: (animated: boolean) => void }
 
 function useAnimationClip({ src, mimeType, onAnimated }: AnimationClipOptions) {
-  const [clip, setClip] = useState<AnimationClip | undefined>(undefined)
+  const [clip, setClip] = useState<AnimationClip>()
+  const [failed, setFailed] = useState(false)
   const onAnimatedRef = useRef(onAnimated)
   useEffect(() => { onAnimatedRef.current = onAnimated }, [onAnimated])
   useEffect(() => {
+    if (src === undefined) return
     const controller = new AbortController()
-    let active = true
-    setClip(undefined)
-    onAnimatedRef.current(false)
-    void loadAnimationClip({ src, mimeType, signal: controller.signal }).then((loaded) => {
-      if (!active || controller.signal.aborted) {
+    const { signal } = controller
+    let retained: AnimationClip | undefined
+    const onProgress = (partial: AnimationClip) => {
+      setClip(partial)
+      if (partial.frames.length === 1) onAnimatedRef.current(true)
+    }
+    void loadAnimationClip({ src, mimeType, signal, onProgress }).then(loaded => {
+      if (signal.aborted) {
         if (loaded) releaseAnimationFrames(loaded.frames)
         return
       }
-      if (loaded === undefined) {
-        onAnimatedRef.current(false)
-        return
-      }
+      retained = loaded
       setClip(loaded)
-      onAnimatedRef.current(true)
+      if (!loaded) {
+        setFailed(true)
+        onAnimatedRef.current(false)
+      }
     })
     return () => {
-      active = false
       controller.abort()
+      if (retained) releaseAnimationFrames(retained.frames)
     }
   }, [mimeType, src])
-  useEffect(
-    () => () => {
-      if (clip !== undefined) releaseAnimationFrames(clip.frames)
-    },
-    [clip],
-  )
-  return clip
+  return { clip, failed }
 }
 
 export function useAnimationPlayer({ src, mimeType, onAnimated }: AnimationClipOptions): AnimationPlayerState {
-  const clip = useAnimationClip({ src, mimeType, onAnimated })
+  const { clip, failed } = useAnimationClip({ src, mimeType, onAnimated })
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(defaultRate)
   const [loop, setLoop] = useState(true)
@@ -136,8 +138,7 @@ export function useAnimationPlayer({ src, mimeType, onAnimated }: AnimationClipO
     [clip, frame, seekToFrame],
   )
   const play = useCallback(() => {
-    if (clip === undefined) return
-    if (!playing && timeMs >= clip.durationMs) seekToTime(0)
+    if (clip?.complete && !playing && timeMs >= clip.durationMs) seekToTime(0)
     setPlaying(true)
   }, [clip, playing, seekToTime, timeMs])
   const changeRate = useCallback((next: number) => {
@@ -146,8 +147,10 @@ export function useAnimationPlayer({ src, mimeType, onAnimated }: AnimationClipO
   const changeLoop = useCallback((next: boolean) => setLoop(next), [])
   const pause = useCallback(() => setPlaying(false), [])
   return {
+    src,
     clip,
-    frameIndex: frame?.index ?? 0,
+    frame,
+    failed,
     frameStartMs: frame?.startMs ?? 0,
     timeMs,
     playing,
