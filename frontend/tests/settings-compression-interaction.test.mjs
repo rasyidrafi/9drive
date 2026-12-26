@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { after, afterEach, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
@@ -140,6 +141,27 @@ test('admin jobs retry only failed jobs and keep review in personal Compression'
   failed.closest('details').open = true
   await act(async () => failed.click())
   assert.deepEqual(calls.find(call => call.method === 'POST'), { path: '/compression/jobs/failed/retry', method: 'POST', body: {} })
+})
+
+test('policy dividers leave space before warnings and hints without spreading adjacent rows', async t => {
+  const style = document.createElement('style')
+  style.textContent = await readFile(new URL('../src/modules/storage/storage-ui.css', import.meta.url), 'utf8')
+  document.head.append(style)
+  t.after(() => style.remove())
+  await render('#compression', { isAdmin: false })
+  const mode = container.querySelector('.policy-mode select')
+  const topGap = selector => dom.window.getComputedStyle(container.querySelector(selector)).marginTop
+  const changeMode = async value => act(async () => {
+    mode.value = value
+    mode.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await changeMode('replace')
+  assert.equal(topGap('.policy-rows > [role="note"]'), '12px')
+  assert.equal(topGap('.policy-rows > .storage-meta'), '12px')
+  assert.equal(parseFloat(topGap('.policy-row + .policy-row')) || 0, 0)
+  await changeMode('review')
+  await act(async () => container.querySelector('.policy-switch').click())
+  assert.equal(topGap('.policy-row + .storage-meta'), '12px')
 })
 
 test('owner retains last known policy after a refresh error and pauses writes', async () => {

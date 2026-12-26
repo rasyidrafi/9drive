@@ -219,6 +219,8 @@
 /* Processing policies use compact controls aligned with the end of each row. */
 .processing-extension { margin-top: 14px; }
 .policy-rows { min-width: 0; }
+/* Rows already have vertical padding; notes and hints need their own gap. */
+.policy-rows > * + :not(.policy-row) { margin-top: 12px; }
 .policy-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
