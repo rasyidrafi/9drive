@@ -71,6 +71,8 @@ RUN ldd /usr/local/bin/9drive-video >/dev/null
 
 COPY --link prisma/migrations ./prisma/migrations
 COPY --link --chmod=0644 docker/worker-token.cjs /usr/local/lib/9drive/worker-token.cjs
+# COPY --link can apply the file mode to the new directory as well.
+RUN chmod 0755 /usr/local/lib/9drive
 COPY --link --chmod=0755 docker/backend-entrypoint.sh /usr/local/bin/9drive-backend-entrypoint
 COPY --link --chmod=0755 docker/media-worker-entrypoint.sh /usr/local/bin/9drive-media-worker-entrypoint
 COPY --link --chmod=0755 docker/compression-worker-entrypoint.sh /usr/local/bin/9drive-compression-worker-entrypoint
