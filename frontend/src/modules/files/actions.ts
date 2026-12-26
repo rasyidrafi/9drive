@@ -194,20 +194,22 @@ export function useMoveShortcut(onMove: (target: FileActionTarget) => void) {
 }
 
 type DialogRunner = {
+  notify: (message: string) => void
   dialogPending: boolean
   setDialogPending: (value: boolean) => void
   setDialogError: (value: string) => void
 }
 
-export function createDialogRunner({ dialogPending, setDialogPending, setDialogError }: DialogRunner) {
-  return async (action: () => Promise<void>, fallback: string) => {
+export function createDialogRunner({ dialogPending, setDialogPending, setDialogError, notify }: DialogRunner) {
+  return async (action: () => Promise<void>, messages: { fallback: string; success: string }) => {
     if (dialogPending) return
     setDialogPending(true)
     setDialogError('')
     try {
       await action()
+      notify(messages.success)
     } catch (error) {
-      setDialogError(error instanceof Error ? error.message : fallback)
+      setDialogError(error instanceof Error ? error.message : messages.fallback)
     } finally {
       setDialogPending(false)
     }

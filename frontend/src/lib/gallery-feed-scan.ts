@@ -21,6 +21,7 @@ function isAtOrPastGalleryTail({
   tail: GalleryFile
   order: GalleryFeedOrder
 }): boolean | undefined {
+  if (order !== 'asc' && order !== 'desc') return undefined
   const time = Date.parse(file.galleryAt ?? '')
   const tailTime = Date.parse(tail.galleryAt ?? '')
   if (!Number.isFinite(time) || !Number.isFinite(tailTime)) return undefined

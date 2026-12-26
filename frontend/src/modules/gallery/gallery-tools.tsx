@@ -1,4 +1,6 @@
-import { ArrowDownWideNarrow, ArrowUpWideNarrow, Grid2X2, Grid3X3, Star } from 'lucide-react'
+import { Info, List, Grid2X2, Grid3X3, Star } from 'lucide-react'
+import { fileOrderChoices } from '@/lib/file-pages'
+import { SortPicker } from '@/modules/files/controls'
 import type { RefObject } from 'react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ViewSwitch } from '@/components/ui/view-switch'
@@ -8,11 +10,11 @@ import { galleryTabs, type GalleryTab } from './gallery-tabs'
 
 type GalleryToolsProps = {
   tab: GalleryTab; chooseTab: (tab: GalleryTab) => void; activeTabRef: RefObject<HTMLButtonElement | null>
-  feed: UseGalleryFeedResult; slots: number; oldest: boolean; toggleOrder: () => void
-  compact: boolean; setCompact: (compact: boolean) => void
+  feed: UseGalleryFeedResult; slots: number
+  options: { sort: string; changeSort: (value: string) => void; mode: string; setMode: (value: string) => void; metadata: boolean; toggleMetadata: () => void }
 }
 
-export function GalleryTools({ tab, chooseTab, activeTabRef, feed, slots, oldest, toggleOrder, compact, setCompact }: GalleryToolsProps) {
+export function GalleryTools({ tab, chooseTab, activeTabRef, feed, slots, options }: GalleryToolsProps) {
   return (
     <div className="gallery-tools">
       <div className="gallery-tabs" role="group" aria-label="Gallery view">
@@ -30,32 +32,25 @@ export function GalleryTools({ tab, chooseTab, activeTabRef, feed, slots, oldest
           </button>
         ))}
       </div>
-      {(feed.files.length > 0 || (feed.loading && slots > 0)) && <GalleryOptions feed={feed} oldest={oldest}
-        toggleOrder={toggleOrder} compact={compact} setCompact={setCompact} />}
+      {(feed.files.length > 0 || (feed.loading && slots > 0)) && <GalleryOptions feed={feed} options={options} />}
     </div>
   )
 }
 
-function GalleryOptions({ feed, oldest, toggleOrder, compact, setCompact }: Pick<GalleryToolsProps, 'feed' | 'oldest' | 'toggleOrder' | 'compact' | 'setCompact'>) {
+function GalleryOptions({ feed, options }: Pick<GalleryToolsProps, 'feed' | 'options'>) {
   return <div className="gallery-options">
     <GalleryItemCount feed={feed} />
-    <button
-      type="button"
-      className="gallery-sort"
-      title="Sort by gallery date"
-      aria-pressed={oldest}
-      onClick={toggleOrder}
-    >
-      {oldest ? <ArrowUpWideNarrow size={15} aria-hidden="true" /> : <ArrowDownWideNarrow size={15} aria-hidden="true" />}
-      {oldest ? 'Oldest first' : 'Newest first'}
-    </button>
+    <SortPicker label="Sort gallery" choices={fileOrderChoices} value={options.sort} onChange={options.changeSort} />
+    {options.mode !== 'list' && <button type="button" className="gallery-sort" aria-label="Show metadata" title="Show metadata"
+      aria-pressed={options.metadata} onClick={options.toggleMetadata}><Info size={18} /></button>}
     <ViewSwitch
-      label="Grid density"
-      value={compact ? 'compact' : 'large'}
-      onChange={(value) => setCompact(value === 'compact')}
+      label="Gallery layout"
+      value={options.mode}
+      onChange={options.setMode}
       options={[
         { value: 'large', label: 'Large thumbnails', icon: Grid2X2 },
         { value: 'compact', label: 'Compact thumbnails', icon: Grid3X3 },
+        { value: 'list', label: 'List with metadata', icon: List },
       ]}
     />
   </div>

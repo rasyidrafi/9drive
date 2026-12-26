@@ -127,11 +127,11 @@ function StorageConnectionsSection({ connections, accountSlots, sync, disconnect
 
 function DisconnectDialog({ disconnect }: { disconnect: DisconnectAccount }) {
   const account = disconnect.account
-  return <Dialog open={account !== null} title="Disconnect storage?" description="Existing files on this account may no longer be accessible from 9Drive." className="storage-dialog" onClose={disconnect.cancel}>
+  return <Dialog open={account !== null} busy={disconnect.disconnecting} title="Disconnect storage?" description="Existing files on this account may no longer be accessible from 9Drive." className="storage-dialog" onClose={disconnect.cancel}>
     {account !== null && <div className="storage-stack">
       <div className="storage-identity storage-inset"><ProviderBadge provider={account.provider} /><div><p className="font-semibold">{accountName(account)}</p><p className="storage-meta">{providerLabel(account.provider)}</p></div></div>
       {disconnect.error !== '' && <StorageNotice feedback={{ text: disconnect.error, error: true }} />}
-      <div className="storage-actions storage-actions--end"><Button type="button" variant="outline" onClick={disconnect.cancel} disabled={disconnect.disconnecting}>Cancel</Button><Button type="button" variant="danger" onClick={() => void disconnect.disconnect()} disabled={disconnect.disconnecting}><Unplug size={16} aria-hidden="true" />{disconnect.disconnecting ? 'Disconnecting…' : 'Disconnect'}</Button></div>
+      <div className="storage-actions storage-actions--end"><Button type="button" variant="outline" onClick={disconnect.cancel} disabled={disconnect.disconnecting}>Cancel</Button><Button type="button" variant="danger" onClick={() => void disconnect.disconnect()} loading={disconnect.disconnecting}><Unplug size={16} aria-hidden="true" />Disconnect</Button></div>
     </div>}
   </Dialog>
 }

@@ -68,7 +68,8 @@ export function BrowserSectionHeaders({ location, listing, folders, actions, ope
         <FilesSectionHeader
           title={filesTitle({ location, listing })}
           pending={listing.loadingFiles}
-          toolbar={<FilesToolbar showDriveTools={!folders.showFolders} driveTools={driveTools} fileOrder={listing.fileOrder} onFileOrderChange={listing.setFileOrder} fileViewMode={fileViewMode} onFileViewModeChange={changeFileViewMode} />}
+          toolbar={<FilesToolbar showDriveTools={!folders.showFolders} driveTools={driveTools} fileOrder={listing.fileOrder} onFileOrderChange={listing.setFileOrder}
+            showSizes={listing.showSizes} toggleSizes={() => listing.setShowSizes(!listing.showSizes)} fileViewMode={fileViewMode} onFileViewModeChange={changeFileViewMode} />}
         />
       ) : null}
     </>
@@ -129,6 +130,7 @@ export function BrowserListing({ location, listing, folders, actions, operations
   return (
     <ListingBody
       files={listing.files}
+      showSizes={listing.showSizes || ['Largest first', 'Smallest first'].includes(listing.fileOrder)}
       gridRevision={operations.gridRevision}
       fileViewMode={preferences.fileViewMode}
       folderSizeScale={preferences.folderSizeScale}

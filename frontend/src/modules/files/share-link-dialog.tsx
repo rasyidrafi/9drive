@@ -33,15 +33,15 @@ function ShareLinkField({ sharing }: { sharing: ShareSnapshot }) {
 }
 
 function ShareActions({ sharing, onClose, onCopy }: {
-  sharing: ShareSnapshot | null
+  sharing: ShareSnapshot
   onClose: () => void
   onCopy: (sharing: ShareSnapshot) => void
 }) {
   return (
     <div className="flex justify-end gap-3">
-      <Button variant="outline" disabled={sharing?.makingPublic === true} onClick={onClose}>Close</Button>
-      {sharing !== null && sharing.url !== '' ? (
-        <Button onClick={() => onCopy(sharing)}>
+      <Button variant="outline" disabled={sharing.makingPublic || sharing.pending} onClick={onClose}>Close</Button>
+      {sharing.pending || sharing.url !== '' ? (
+        <Button loading={sharing.pending} disabled={sharing.makingPublic} onClick={() => onCopy(sharing)}>
           {sharing.copied ? <CheckCircle className="h-4 w-4" /> : null}
           {sharing.copied ? 'Copied!' : 'Copy Link'}
         </Button>
@@ -68,11 +68,11 @@ function PublicLinkPanel({ sharing, onMakePublic }: {
       ) : (
         <Button
           variant="outline"
-          disabled={sharing.makingPublic}
+          loading={sharing.makingPublic}
           onClick={() => onMakePublic(sharing)}
           className="w-full text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100 dark:text-blue-400 dark:bg-blue-950/30 dark:border-blue-900/50"
         >
-          {sharing.makingPublic ? 'Making Public...' : 'Make Public (View Only) & Copy GDrive Link'}
+          Make Public (View Only) &amp; Copy GDrive Link
         </Button>
       )}
     </div>
@@ -83,7 +83,6 @@ function ShareBody({ sharing, onClose, onCopy, onMakePublic, googleProvider }: S
   const google = sharing.file.accountProvider === googleProvider
   return (
     <div className="grid gap-4">
-      {sharing.pending ? <p role="status" className="text-sm text-dim">Creating share link…</p> : null}
       {sharing.url !== '' ? <ShareLinkField sharing={sharing} /> : null}
       <ShareActions sharing={sharing} onClose={onClose} onCopy={onCopy} />
       {sharing.copied ? <Toast message="Share link copied" /> : null}
@@ -97,7 +96,7 @@ export function ShareLinkDialog({ sharing, onClose, onCopy, onMakePublic, google
   if (sharing === null) return null
   return (
     <Dialog open title="Share link" description={sharing.file.name}
-      onClose={() => { if (!sharing.makingPublic) onClose() }}>
+      busy={sharing.pending || sharing.makingPublic} onClose={onClose}>
       <ShareBody sharing={sharing} onClose={onClose} onCopy={onCopy} onMakePublic={onMakePublic} googleProvider={googleProvider} />
     </Dialog>
   )

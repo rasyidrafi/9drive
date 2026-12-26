@@ -6,6 +6,11 @@ import { isSessionStorageChange, onSessionChange } from './auth'
 
 let channel: BroadcastChannel | undefined
 
+export function discardPeopleThumbnails() {
+  clearPeopleThumbnails()
+  channel?.postMessage('people-changed')
+}
+
 // WHY: Broadcast only invalidation, never credentials, paths or IDs; other tabs re-read their listings for removed tiles.
 export function discardThumbnails(ids?: readonly string[]) {
   if (ids) {
@@ -41,6 +46,10 @@ export function watchThumbnailSession() {
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel('9drive:thumbnail-invalidation')
     channel.onmessage = ({ data }) => {
+      if (data === 'people-changed') {
+        clearPeopleThumbnails()
+        return
+      }
       if (data !== 'library-changed') return
       clearMediaCaches()
       window.dispatchEvent(new Event('9drive:library-invalidated'))

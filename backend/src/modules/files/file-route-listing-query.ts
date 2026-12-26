@@ -47,7 +47,7 @@ const fileListQuerySchema = z.object({
     .pipe(z.number().int().min(1).max(MAX_PAGE_SIZE))
     .optional(),
   cursor: z.string().min(1).optional(),
-  sort: z.enum(['newest', 'oldest', 'name']).optional(),
+  sort: z.enum(['newest', 'oldest', 'name', 'name-desc', 'largest', 'smallest']).optional(),
   starred: z.literal('1').optional(),
   idsOnly: z.literal('1').optional(),
   fileId: z.string().min(1).optional(),
@@ -56,7 +56,7 @@ const fileListQuerySchema = z.object({
 
 export type FileListQuery = z.infer<typeof fileListQuerySchema>
 type ListingSearch = { filter: Prisma.FileWhereInput }
-type CursorAnchor = { id: string; createdAt: Date; name: string }
+type CursorAnchor = { id: string; createdAt: Date; name: string; sizeBytes: bigint }
 
 export function parseFileListQuery(input: unknown) {
   return fileListQuerySchema.parse(input)
@@ -119,6 +119,9 @@ export function buildFileListOrder(
   limit: number | undefined,
 ): Prisma.FileOrderByWithRelationInput | Prisma.FileOrderByWithRelationInput[] {
   if (query.sort === 'name') return [{ name: 'asc' }, { id: 'asc' }]
+  if (query.sort === 'name-desc') return [{ name: 'desc' }, { id: 'desc' }]
+  if (query.sort === 'largest') return [{ sizeBytes: 'desc' }, { id: 'desc' }]
+  if (query.sort === 'smallest') return [{ sizeBytes: 'asc' }, { id: 'asc' }]
   const direction = query.sort === 'oldest' ? 'asc' : 'desc'
   if (limit !== undefined || query.sort !== undefined) {
     return [{ createdAt: direction }, { id: direction }]
@@ -132,6 +135,13 @@ export function resolveFileListLimit(query: FileListQuery): number | undefined {
 }
 
 function cursorAfter(anchor: CursorAnchor, query: FileListQuery): Prisma.FileWhereInput[] {
+  if (query.sort === 'largest' || query.sort === 'smallest') {
+    const op = query.sort === 'largest' ? 'lt' : 'gt'
+    return [{ sizeBytes: { [op]: anchor.sizeBytes } }, { sizeBytes: anchor.sizeBytes, id: { [op]: anchor.id } }]
+  }
+  if (query.sort === 'name-desc') {
+    return [{ name: { lt: anchor.name } }, { name: anchor.name, id: { lt: anchor.id } }]
+  }
   if (query.sort === 'name') {
     return [{ name: { gt: anchor.name } }, { name: anchor.name, id: { gt: anchor.id } }]
   }
@@ -155,7 +165,7 @@ export async function buildFileListCursorWhere(input: {
   if (query.cursor === undefined) return where
   const anchor = await prisma.file.findFirst({
     where: { AND: [where, { id: query.cursor }] },
-    select: { id: true, createdAt: true, name: true },
+    select: { id: true, createdAt: true, name: true, sizeBytes: true },
   })
   if (anchor === null) return null
   const after = cursorAfter(anchor, query)

@@ -1,5 +1,7 @@
 import { memo, useMemo, useRef, type RefObject } from 'react'
+import { shifted } from '@/lib/collection-selection'
 import { Star } from 'lucide-react'
+import { formatBytes } from '@/lib/api'
 import { FileCover } from '@/components/drive/FileCover'
 import { GALLERY_SELECTION_LIMIT } from '@/lib/gallery'
 import { galleryGeometry } from '@/components/gallery/gallery-geometry'
@@ -24,6 +26,7 @@ import { useTimelineScrollAnchor, useTimelineViewport } from './gallery-timeline
 type GalleryTimelineProps = {
   data: TimelineData
   compact: boolean
+  list?: boolean
   selectedIds: ReadonlySet<string>
   atLimit: boolean
   feed: UseGalleryFeedResult
@@ -35,6 +38,7 @@ type GalleryTimelineProps = {
 export function GalleryTimeline({
   data,
   compact,
+  list = false,
   selectedIds,
   atLimit,
   feed,
@@ -45,8 +49,8 @@ export function GalleryTimeline({
   const canvasRef = useRef<HTMLElement>(null)
   const { viewport, measure } = useTimelineViewport(canvasRef)
   const metrics = useMemo(
-    () => timelineMetrics({ width: viewport.width, viewportWidth: viewport.windowWidth, compact }),
-    [viewport.width, viewport.windowWidth, compact],
+    () => timelineMetrics({ width: viewport.width, viewportWidth: viewport.windowWidth, compact, list }),
+    [viewport.width, viewport.windowWidth, compact, list],
   )
   const rowCounts = useMemo(
     () => timelineRowCounts(data.days, metrics.columns),
@@ -89,7 +93,9 @@ export function GalleryTimeline({
     <>
       <p className="sr-only" id="gallery-timeline-help">
         Use the arrow keys to move between items, Enter to preview, Space to select, and Shift+Space
-        to select a range. Control+Home and Control+End jump to the first and last loaded items.
+        to select a range. Ctrl or Command-click toggles an item. Shift-click selects a range.
+        Ctrl or Command+A selects loaded items up to the limit of {GALLERY_SELECTION_LIMIT}.
+        Control+Home and Control+End jump to the first and last loaded items.
       </p>
       <section
         ref={canvasRef}
@@ -224,7 +230,10 @@ const GalleryTile = memo(function GalleryTile({
         data-gallery-control="open"
         title={`${file.name} — ${item.label}`}
         aria-label={`Preview ${video ? 'video' : 'photo'}: ${file.name}`}
-        onClick={() => onPreview(file.id)}
+        onClick={event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey) onToggle(file.id, event.shiftKey)
+          else onPreview(file.id)
+        }}
       >
         <span className="gallery-tile">
           <GalleryCover file={file} />
@@ -242,6 +251,8 @@ const GalleryTile = memo(function GalleryTile({
         <span className="gallery-name" title={file.name}>
           {file.name}
         </span>
+        <span className="gallery-meta"><span>{item.label} · {file.mimeType.split('/')[1]?.toUpperCase()}</span>
+          <strong>{file.sizeBytes !== undefined ? formatBytes(file.sizeBytes) : '—'}</strong></span>
       </button>
       <input
         type="checkbox"
@@ -255,9 +266,7 @@ const GalleryTile = memo(function GalleryTile({
             ? `Selection is limited to ${GALLERY_SELECTION_LIMIT} items`
             : undefined
         }
-        onChange={(event) =>
-          onToggle(file.id, 'shiftKey' in event.nativeEvent && event.nativeEvent.shiftKey === true)
-        }
+        onChange={event => onToggle(file.id, shifted(event))}
       />
     </article>
   )

@@ -17,6 +17,7 @@ Object.assign(process.env, {
 })
 
 const { prisma } = require('../../src/config/prisma.js')
+const { prepareThumbnails } = require('../../src/modules/ai/people-thumbnail-worker.js')
 const { encryptText } = require('../../src/utils/crypto.js')
 const { signAccessToken } = require('../../src/utils/jwt.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js')
@@ -191,6 +192,12 @@ async function makeState(source: Buffer): Promise<FixtureState> {
 }
 
 function installStubs(state: FixtureState) {
+  const crops = new Map<string, { image: Uint8Array; identity: string; proof: string }>()
+  Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', async ({ where }: any) => crops.get(where.userId_faceId.faceId) ?? null)
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async ({ data: [crop] }: any) => {
+    if (!crops.has(crop.faceId)) crops.set(crop.faceId, crop)
+  })
+  Reflect.set(prisma.aiPeopleThumbnail, 'deleteMany', async ({ where }: any) => { crops.delete(where.faceId) })
   let fileLoads = 0
   Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
     fileLoads += 1
@@ -344,7 +351,7 @@ test('sequential same-crop hits avoid provider content reads while revalidating 
   const loads = installStubs(state)
   stubS3(t, state)
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.equal(state.reads, 1)
   assert.equal(await dominantColor(first), 'green')
@@ -367,7 +374,7 @@ test('provider overwrite with unchanged DB metadata or invisible delete never se
   installStubs(state)
   stubS3(t, state)
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const original = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.equal(await dominantColor(original), 'green')
   assert.equal(state.reads, 1)
@@ -403,7 +410,9 @@ test('untrusted weak or missing S3 ETag retains nothing and stays single-flight 
   state.etag = 'W/"weak-etag"'
   stubS3(t, state)
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1, background: true }))
+  assert.equal(state.reads, 0, 'background retries never redownload originals that cannot be cached')
   const a = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   const b = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.deepEqual(a, b)
@@ -454,7 +463,7 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
     )
   })
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.equal(await dominantColor(first), 'green')
   assert.equal(mediaFetches, 1)
@@ -486,7 +495,7 @@ test('concurrent different boxes and same-crop bursts coalesce source reconstruc
   installStubs(state)
   stubS3(t, state, { delayMs: 20 })
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
   const [green, blue] = await Promise.all([
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
@@ -496,7 +505,7 @@ test('concurrent different boxes and same-crop bursts coalesce source reconstruc
   assert.equal(await dominantColor(blue), 'blue')
   assert.equal(state.reads, 1, 'different boxes share one source reconstruction')
 
-  cache.clear()
+  installStubs(state)
   const greenReads = state.reads
   const burst = await Promise.all(
     Array.from({ length: 8 }, () =>
@@ -532,7 +541,7 @@ test('source flight shares complete frame set across callers selecting different
   state.reads = 0
 
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const [firstCrop, secondCrop, missingResult] = await Promise.all([
     cache.get(key, { box: BLUE_BOX, digest: firstDigest, version: 1 }),
     cache.get(key, { box: BLUE_BOX, digest: secondDigest, version: 1 }),
@@ -564,7 +573,7 @@ test('post-render race on full identity fields (updatedAt or compressedVersion) 
     stubS3(t, state, { delayMs: 10 })
     const cache = createPeopleThumbnailCache()
     await assert.rejects(
-      cache.get({ userId: OWNER_ID, fileId: FILE_ID }, {
+      cache.get({ userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }, {
         box: GREEN_BOX,
         digest: stateDigest,
         version: 1,
@@ -581,7 +590,7 @@ test('provider generation change or deletion during reconstruction fails closed 
   installStubs(state)
   stubS3(t, state, { delayMs: 10 })
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
   state.onRead = () => { state.etag = '"etag-changed-during-render"' }
   await assert.rejects(
@@ -612,7 +621,7 @@ test('in-flight admission cap rejects excess work with busy instead of starting 
   installStubs(state)
   stubS3(t, state, { delayMs: 25 })
   const cache = createPeopleThumbnailCache({ maxFlights: 1 })
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
   const active = cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   await assert.rejects(
@@ -631,7 +640,7 @@ test('cache hits fail closed on revocation, account disconnect and unknown diges
   installStubs(state)
   stubS3(t, state)
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   const baselineReads = state.reads
 
@@ -659,58 +668,19 @@ test('cache hits fail closed on revocation, account disconnect and unknown diges
   assert.equal(state.reads, baselineReads + 1, 'revoked hits never touch provider content')
 })
 
-test('TTL expiry, entry cap and byte cap bound retained crops', async (t) => {
+test('persistent crops survive a renderer restart and stay scoped to their face', async (t) => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
   stubS3(t, state)
-  let clock = 10_000
-  const cache = createPeopleThumbnailCache({
-    ttlMs: 1_000,
-    maxEntries: 2,
-    now: () => clock,
-  })
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
-  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const input = { box: GREEN_BOX, digest: stateDigest, version: 1 }
+  const first = await createPeopleThumbnailCache().get(key, input)
+  const restarted = createPeopleThumbnailCache()
+  assert.deepEqual(await restarted.get(key, input), first)
+  assert.equal(state.reads, 1)
+  await restarted.get({ ...key, faceId: FACE_ID_B }, input)
   assert.equal(state.reads, 2)
-  clock += 500
-  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 2, 'LRU touch stays cached')
-
-  const lruCache = createPeopleThumbnailCache({ ttlMs: 60_000, maxEntries: 2 })
-  const greenFirst = await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  const blueSecond = await lruCache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 4)
-  await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  const thirdBox = [0.6, 0.6, 0.9, 0.9]
-  await lruCache.get(key, { box: thirdBox, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 5)
-  await lruCache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 5, 'recently used entry survived LRU eviction')
-  await lruCache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 6, 'least recently used entry was evicted at entry cap')
-
-  const pairBytes = greenFirst.length + blueSecond.length
-  const byteBound = createPeopleThumbnailCache({
-    ttlMs: 60_000,
-    maxEntries: 10,
-    maxBytes: pairBytes - 1,
-  })
-  await byteBound.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  await byteBound.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 8)
-  await byteBound.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 9, 'byte cap evicted the older crop to fit the newer crop')
-
-  clock += 1_100
-  await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 10, 'expired TTL entry is re-rendered')
-
-  const noBytes = createPeopleThumbnailCache({ maxBytes: 1 })
-  await noBytes.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  await noBytes.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  assert.equal(state.reads, 12, 'oversized cache budget retains nothing')
 })
 
 test('provider failures are not cached and do not wedge later requests', async (t) => {
@@ -728,7 +698,7 @@ test('provider failures are not cached and do not wedge later requests', async (
     return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
   })
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const results = await Promise.allSettled([
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
@@ -753,7 +723,7 @@ test('request disconnect without other consumers cancels provider work; other co
   installStubs(state)
   stubS3(t, state, { delayMs: 60 })
   const cache = createPeopleThumbnailCache()
-  const key = { userId: OWNER_ID, fileId: FILE_ID }
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
   const solo = new AbortController()
   const soloPromise = cache.get(key, {
@@ -839,14 +809,21 @@ test('HTTP route enforces auth/admin, People/job/consent/source checks and versi
       headers: { Authorization: `Bearer ${token}`, ...headers },
     })
 
-  peopleThumbnailCache.clear()
+  Reflect.set(prisma.aiPeopleFace, 'findMany', async ({ where }: any) => {
+    assert.equal(where.thumbnail, null)
+    return [FACE_ID_A, FACE_ID_B].map(id => ({ id, userId: OWNER_ID }))
+  })
+  const prepared = await prepareThumbnails(peopleConfig(), '')
+  assert.equal(prepared.failed, false)
+  assert.equal(prepared.after, FACE_ID_B)
+  assert.equal(state.reads, 1, 'both thumbnails generated before browsing from one source read')
   const [resA, resB] = await Promise.all([getFace(FACE_ID_A), getFace(FACE_ID_B)])
   assert.equal(resA.status, 200)
   assert.equal(resB.status, 200)
   assert.equal(resA.headers.get('content-type'), 'image/webp')
   assert.equal(await dominantColor(Buffer.from(await resA.arrayBuffer())), 'green')
   assert.equal(await dominantColor(Buffer.from(await resB.arrayBuffer())), 'blue')
-  assert.equal(state.reads, 1, 'two different faces on same source share provider read')
+  assert.equal(state.reads, 1, 'first HTTP page uses stored crops without loading the original')
 
   const hit = await getFace(FACE_ID_A)
   assert.equal(hit.status, 200)
@@ -890,7 +867,7 @@ test('HTTP route enforces auth/admin, People/job/consent/source checks and versi
   state.sessionActive = true
   assert.equal((await fetch(`${base}/${FACE_ID_A}/thumbnail`)).status, 401)
 
-  peopleThumbnailCache.clear()
+  installStubs(state)
   state.onRead = () => { state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 60_000) }
   const raced = await getFace(FACE_ID_A)
   assert.equal(raced.status, 404)

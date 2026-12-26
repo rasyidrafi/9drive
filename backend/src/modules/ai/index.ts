@@ -19,6 +19,7 @@ import { startSync } from './vector-sync.js'
 import { peopleConfig } from './people/config.js'
 import { peopleRouter } from './people.routes.js'
 import { startPeople } from './people-sync.js'
+import { startThumbnailWorker } from './people-thumbnail-worker.js'
 
 import { ensureDefaultTaxonomy } from './taxonomy-repository.js'
 import { taxonomyAdminRouter, taxonomyWorkerRouter } from './taxonomy.routes.js'
@@ -31,7 +32,10 @@ export function start() {
   startQueue()
   if (!aiConfig.externalClock) startCloudScheduler()
   if (vectors) startSync(vectors)
-  if (people) startPeople(people)
+  if (people) {
+    startPeople(people)
+    startThumbnailWorker(people)
+  }
 }
 
 export function mount(app: express.Express) {

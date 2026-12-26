@@ -1,4 +1,6 @@
 import { Eye } from 'lucide-react'
+import { shifted } from '@/lib/collection-selection'
+import { useFacePress } from './face-press'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { cn } from '@/lib/utils'
@@ -28,29 +30,30 @@ function FaceViewSelection({ chosenFaces, view, run, busy, controlsBusy, onClear
   )
 }
 
-function FaceCard({ face, selected, onSelectFace, onToggleFace, onOpenPhoto }: {
-  face: Face; selected: boolean; onSelectFace: (face: Face) => void; onToggleFace: (faceId: string) => void; onOpenPhoto: (fileId: string) => void
+function FaceCard({ face, selected, selecting, onSelectFace, onToggleFace, onOpenPhoto }: {
+  selecting: boolean
+  face: Face; selected: boolean; onSelectFace: (face: Face) => void; onToggleFace: (faceId: string, shift?: boolean) => void; onOpenPhoto: (fileId: string) => void
 }) {
   const stateText = faceStateText(face)
+  const press = useFacePress(face, { onSelectFace, onToggleFace })
   const dateLabel = faceDateLabel(face.date)
-  const dateSuffix = dateLabel !== null ? `, ${dateLabel}` : ''
-  const photoSuffix = dateLabel !== null ? ` from ${dateLabel}` : ''
+  const photoLabel = dateLabel === null ? 'View full photo' : `View full photo from ${dateLabel}`
   return (
     <article data-selected={selected || undefined} className={cn('relative min-w-0 rounded-xl', selected && 'bg-selected')}>
       <span className={cn('block overflow-hidden rounded-xl', selected && 'ring-2 ring-accent ring-offset-2 ring-offset-paper')}>
-        <button type="button" data-face={face.id} aria-pressed={selected}
-          aria-label={`${selected ? 'Deselect' : 'Select'} face — ${stateText}${dateSuffix}`}
-          className="block w-full text-left" onClick={() => onSelectFace(face)}>
+        <button type="button" data-face={face.id} data-photo={selecting ? undefined : face.fileId} aria-pressed={selecting ? selected : undefined}
+          aria-label={selecting ? `Toggle face — ${stateText}` : photoLabel}
+          className="block w-full text-left" {...press}>
           <span className="block aspect-[4/3]"><Thumbnail id={face.id} alt="" className="size-full" /></span>
         </button>
       </span>
       <input type="checkbox" checked={selected} aria-label={`Select face — ${stateText}`}
-        className="absolute top-2 left-2 size-4 accent-primary" onChange={() => onToggleFace(face.id)} />
-      <button type="button" data-photo={face.fileId}
+        className="absolute top-2 left-2 size-4 accent-primary" onChange={event => onToggleFace(face.id, shifted(event))} />
+      {selecting && <button type="button" data-photo={face.fileId}
         className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-2 py-1 text-xs text-white"
-        aria-label={`View full photo${photoSuffix}`} onClick={() => onOpenPhoto(face.fileId)}>
+        aria-label={photoLabel} onClick={() => onOpenPhoto(face.fileId)}>
         <Eye size={13} aria-hidden="true" /> Photo
-      </button>
+      </button>}
       <p className="mt-2 truncate text-sm font-semibold text-ink" title={stateText}>{stateText}</p>
       {dateLabel !== null && <p className="text-xs text-dim"><time dateTime={face.date}>{dateLabel}</time></p>}
     </article>
@@ -62,13 +65,13 @@ function FaceCards({ faces, selectedIds, view, onSelectFace, onToggleFace, onOpe
   selectedIds: ReadonlySet<string>
   view: MainView
   onSelectFace: (face: Face) => void
-  onToggleFace: (faceId: string) => void
+  onToggleFace: (faceId: string, shift?: boolean) => void
   onOpenPhoto: (fileId: string) => void
 }) {
   return (
     <div className={peopleGrid} aria-label={view === 'review' ? 'Faces awaiting review' : 'Unassigned faces'}>
       {faces.map((face) => (
-        <FaceCard key={face.id} face={face} selected={selectedIds.has(face.id)} onSelectFace={onSelectFace}
+        <FaceCard key={face.id} face={face} selecting={selectedIds.size > 0} selected={selectedIds.has(face.id)} onSelectFace={onSelectFace}
           onToggleFace={onToggleFace} onOpenPhoto={onOpenPhoto} />
       ))}
     </div>

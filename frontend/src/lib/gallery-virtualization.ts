@@ -116,8 +116,9 @@ function regularGaps(viewportWidth: number) {
 }
 
 // WHY: The canvas passes this measured geometry to CSS.
-export function timelineMetrics({ width, viewportWidth, compact }: { width: number; viewportWidth: number; compact: boolean }) {
+export function timelineMetrics({ width, viewportWidth, compact, list }: { width: number; viewportWidth: number; compact: boolean; list?: boolean }) {
   const { headingHeight, ratio, compactGap } = viewportWidth <= MOBILE_WIDTH ? MOBILE_GEOMETRY : DESKTOP_GEOMETRY
+  if (list) return { columns: 1, columnGap: 0, rowGap: 12, nameGap: 0, nameHeight: 0, headingHeight, tileHeight: 64 }
   const columns = columnCounts(viewportWidth)[compact ? 'compact' : 'regular']
   const { columnGap, rowGap } = compact ? { columnGap: compactGap, rowGap: compactGap } : regularGaps(viewportWidth)
   const { nameGap, nameHeight } = compact ? COMPACT_NAME : REGULAR_NAME

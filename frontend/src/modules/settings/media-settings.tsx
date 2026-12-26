@@ -85,6 +85,7 @@ export function MediaWorkers() {
     <p><Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link></p>
     {registerOpen && <RegisterWorkerDialog validateDraft={validateMediaWorkerDraft} onSubmit={registerMediaWorker}
       onRegistered={handleRegistered} onFailed={notifyMediaChanged} onClose={() => setRegisterOpen(false)} submitLabel="Approve and register" />}
+    {lifecycle.toast}
     <RevokeWorkerDialog target={lifecycle.revokeTarget} changingWorker={lifecycle.changingWorker} readBlocked={readBlocked}
       error={lifecycle.revokeError} onChange={(worker, status) => void lifecycle.changeStatus(worker, status)} onCancel={lifecycle.closeRevoke} />
     <WorkerTokenDialog tokenInputId="media-worker-token" copyState={token.copyState} onCopy={() => void token.copyToken()} onClose={token.close}

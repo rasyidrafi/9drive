@@ -99,12 +99,12 @@ function useInviteState() {
   return { state, patch }
 }
 
-export function useInvites({ activeFile, activeFolder }: InviteOptions) {
+export function useInvites({ activeFile, activeFolder }: InviteOptions, notify: (message: string) => void) {
   const { state, patch } = useInviteState()
 
   async function sendInvite(event: FormEvent) {
     event.preventDefault()
-    if (state.targetId === '') return
+    if (state.inviting || state.targetId === '') return
     patch({ inviting: true, message: '' })
     try {
       await submitInvite({
@@ -113,7 +113,8 @@ export function useInvites({ activeFile, activeFolder }: InviteOptions) {
         targetType: state.targetType,
         targetId: state.targetId,
       })
-      patch({ email: '', role: 'viewer', message: 'Invite saved. Member will appear in Shared.' })
+      patch(initialInviteState)
+      notify('Invite saved. Member will appear in Shared.')
       window.dispatchEvent(new Event('9drive:invites-changed'))
     } catch (error) {
       patch({ message: error instanceof Error ? error.message : 'Failed to send invite' })
@@ -132,7 +133,7 @@ export function useInvites({ activeFile, activeFolder }: InviteOptions) {
       if (hasFolderId(activeFolder))
         patch({ targetType: 'folder', targetId: activeFolder.id, open: true })
     },
-    closeInvite: () => patch({ open: false }),
+    closeInvite: () => patch({ open: false, message: '' }),
     sendInvite,
   }
 }

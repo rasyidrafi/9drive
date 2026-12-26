@@ -15,7 +15,7 @@ import { undoOperation } from './people/history.js'
 import { indexingStatus } from './people-source-work.js'
 import { scheduleEdit } from './people/work.js'
 import type { Action, Book } from './people/types.js'
-import { cachedFaceThumbnail } from './people-thumbnail-cache.js'
+import { peopleThumbnailCache } from './people-thumbnail-cache.js'
 import { views } from './people/views.js'
 
 const MAX_PAGE_SIZE = 100
@@ -174,8 +174,8 @@ function thumbnailHandler(config: PeopleConfig) {
       const lookup = { id, userId }
       const source = await authorizedThumbnailSource(config, lookup)
       if (!canSendThumbnail(res, abort.signal)) return
-      const image = await cachedFaceThumbnail(
-        { userId, fileId: source.fileId },
+      const image = await peopleThumbnailCache.get(
+        { userId, fileId: source.fileId, faceId: id },
         { box: source.box, digest: source.digest, version: source.version, signal: abort.signal },
       )
       if (!canSendThumbnail(res, abort.signal)) return

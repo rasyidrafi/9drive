@@ -25,7 +25,7 @@ export function CompressionReview(props: CompressionReviewProps) {
     if (action.busy === null) onClose()
   }
   return (
-    <Dialog open title="Review compressed copy" description={job.name} onClose={requestClose} className="compression-review-dialog">
+    <Dialog open busy={action.busy !== null} title="Review compressed copy" description={job.name} onClose={requestClose} className="compression-review-dialog">
       <ReviewContents key={job.id} job={job} action={action} onClose={requestClose} />
     </Dialog>
   )

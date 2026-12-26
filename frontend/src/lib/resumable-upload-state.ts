@@ -192,6 +192,7 @@ export class UploadState {
   dismiss() {
     const batch = this.activeBatch()
     if (!batch) return
+    if (batch.progress.status !== 'uploading') return this.abandon(batch)
     const files = batch.progress.files.map(file => ({ ...file, preview: undefined }))
     batch.progress = { ...batch.progress, open: false, files }
     this.publish(batch.progress, batch.owner)

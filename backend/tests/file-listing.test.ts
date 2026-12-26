@@ -92,7 +92,8 @@ test('legacy listing retains its shape and default query', async () => {
 })
 
 test('all sorts page globally through ties without losing or repeating IDs', async () => {
-  for (const [sort, expected] of Object.entries({ newest: ['c', 'a', 'b'], oldest: ['b', 'a', 'c'], name: ['b', 'a', 'c'] })) {
+  for (const [sort, expected] of Object.entries({ newest: ['c', 'a', 'b'], oldest: ['b', 'a', 'c'], name: ['b', 'a', 'c'],
+    'name-desc': ['c', 'a', 'b'], largest: ['c', 'b', 'a'], smallest: ['a', 'b', 'c'] })) {
     const query = { limit: '2', sort, starred: '1' }
     const { body: first } = await list(query)
     const { body: last } = await list({ ...query, cursor: first.nextCursor })

@@ -5,7 +5,7 @@ import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { useS3Connection } from './administration-settings-storage-state'
 
 export function S3ConnectDialog({ s3 }: { s3: ReturnType<typeof useS3Connection> }) {
-  return <Dialog open={s3.open} title="Connect S3 storage" className="storage-dialog max-w-xl" onClose={s3.close}>
+  return <Dialog open={s3.open} busy={s3.connecting} title="Connect S3 storage" className="storage-dialog max-w-xl" onClose={s3.close}>
     <form className="storage-stack" onSubmit={(event) => void s3.connect(event)}>
       <fieldset disabled={s3.connecting} className="storage-stack">
         <label className="storage-field">Display name<Input value={s3.form.name} onChange={(event) => s3.change('name', event.target.value)} maxLength={191} required /></label>
@@ -22,7 +22,7 @@ export function S3ConnectDialog({ s3 }: { s3: ReturnType<typeof useS3Connection>
         <label className="storage-check"><input type="checkbox" checked={s3.form.forcePathStyle} onChange={(event) => s3.change('forcePathStyle', event.target.checked)} />Force path-style requests</label>
       </fieldset>
       {s3.error !== '' && <StorageNotice feedback={{ text: s3.error, error: true }} />}
-      <div className="storage-actions storage-actions--end"><Button type="button" variant="outline" onClick={s3.close} disabled={s3.connecting}>Cancel</Button><Button type="submit" disabled={s3.connecting}>{s3.connecting ? 'Connecting…' : 'Connect S3'}</Button></div>
+      <div className="storage-actions storage-actions--end"><Button type="button" variant="outline" onClick={s3.close} disabled={s3.connecting}>Cancel</Button><Button type="submit" loading={s3.connecting}>Connect S3</Button></div>
     </form>
   </Dialog>
 }

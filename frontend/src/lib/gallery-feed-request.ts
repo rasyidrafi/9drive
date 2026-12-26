@@ -1,7 +1,7 @@
 import type { GalleryFile } from './gallery'
 
 export type GalleryFeedKind = 'all' | 'photo' | 'video'
-export type GalleryFeedOrder = 'asc' | 'desc'
+export type GalleryFeedOrder = 'asc' | 'desc' | 'name' | 'name-desc' | 'largest' | 'smallest'
 export type FetchMode = 'first' | 'more'
 
 export type GalleryFeedParams = {
@@ -31,7 +31,7 @@ export const GALLERY_FEED_FALLBACK_ERROR = 'Could not load gallery.'
 export function normalizeGalleryFeedParams(params: GalleryFeedParams): Required<GalleryFeedParams> {
   return {
     kind: params.kind === 'photo' || params.kind === 'video' ? params.kind : 'all',
-    order: params.order === 'asc' ? 'asc' : 'desc',
+    order: ['asc', 'name', 'name-desc', 'largest', 'smallest'].includes(params.order) ? params.order : 'desc',
     'q': typeof params.q === 'string' ? params.q.trim() : '',
     starred: params.starred === true,
     albumId: typeof params.albumId === 'string' ? params.albumId.trim() : '',

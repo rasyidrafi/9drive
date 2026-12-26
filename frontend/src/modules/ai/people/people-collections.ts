@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { groupFacesByFile, isPeopleUnavailable, peopleApi, pruneFaceSelection, selectedFaces, toggleFaceSelection, uniqueFileIds, type Action, type Face, type Person, type Status } from './api'
 import { faceViewFor } from './people-format'
@@ -65,13 +66,19 @@ export function usePeopleNavigation() {
 
 export type PeopleNavigationState = ReturnType<typeof usePeopleNavigation>
 
-export function useFaceSelection(faces: Face[]) {
+export function useFaceSelection(faces: Face[], { grouped, active }: { grouped: boolean; active: boolean }) {
   const [storedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const selectedIds = useMemo(() => pruneFaceSelection(storedIds, faces), [storedIds, faces])
   if (selectedIds.size !== storedIds.size) setSelectedIds(selectedIds)
-  const toggleFace = useCallback((id: string) => {
-    setSelectedIds((current) => toggleFaceSelection(current, id))
-  }, [])
+  useSelectAll(active && faces.length > 0, () => setSelectedIds(new Set(faces.map(face => face.id))))
+  const rangeFor = useSelectionRange(selectedIds, () => {
+    const ordered = grouped ? groupFacesByFile(faces).flatMap(group => group.faces) : faces
+    return ordered.map(face => face.id)
+  })
+  function toggleFace(id: string, shift = false) {
+    const range = rangeFor(id, shift)
+    setSelectedIds(current => range ? new Set([...current, ...range]) : toggleFaceSelection(current, id))
+  }
   const clearSelection = useCallback(() => setSelectedIds(new Set<string>()), [])
   return { selectedIds, setSelectedIds, toggleFace, clearSelection }
 }
@@ -201,7 +208,9 @@ export function usePeopleCollections() {
   const people = usePeopleList({ allowed, hidden: nav.hidden, query: nav.deferredQuery, offset: nav.peopleOffset, setOffset: nav.setPeopleOffset })
   const faces = useFaceList({ allowed, faceView, personId: facePersonId, offset: nav.facesOffset, setOffset: nav.setFacesOffset,
     revisionRef: nav.revisionRef, setDetailPerson: nav.setDetailPerson, setNotice: nav.setNotice })
-  const selection = useFaceSelection(faces.faces)
+  const selection = useFaceSelection(faces.faces, {
+    grouped: faceView === 'person', active: allowed && faceView !== null && !faces.loading,
+  })
   const derived = useFaceDerived(faces.faces, selection.selectedIds)
   const viewer = usePhotoViewer(derived.viewerFileIds)
   useSelectionEscape(selection.selectedIds.size, selection.clearSelection)

@@ -13,6 +13,7 @@ export function CompressionRevokeDialog({
   const { changingWorker, revokeTarget, revokeError, changeWorker, closeRevoke } = lifecycle
   return (
     <Dialog
+      busy={Boolean(changingWorker)}
       open={Boolean(revokeTarget)}
       title="Revoke worker?"
       description="This permanently disables the worker's credentials. To reconnect it, register a new worker."
@@ -40,9 +41,10 @@ export function CompressionRevokeDialog({
               type="button"
               variant="danger"
               disabled={Boolean(changingWorker) || readBlocked}
+              loading={changingWorker === revokeTarget.id}
               onClick={() => void changeWorker(revokeTarget, 'revoke')}
             >
-              {changingWorker === revokeTarget.id ? 'Revoking…' : 'Revoke worker'}
+              Revoke worker
             </Button>
           </div>
         </div>

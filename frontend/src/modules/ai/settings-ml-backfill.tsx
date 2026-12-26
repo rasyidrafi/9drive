@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import {
   describeGrant, faceDisclosure, isModelAgnosticTask, taskNames,
@@ -41,12 +42,21 @@ function TaskSelect({ form, unavailable }: { form: BackfillForm; unavailable: bo
 
 function TrialButtons({ form, onFinished }: { form: BackfillForm; onFinished: () => void }) {
   const { view } = form
+  const { toast, notify } = useToast()
+  function finishTrial(queued: boolean) {
+    if (queued && form.trial !== null) {
+      notify(`One ${form.trial} queued. Refresh jobs to check its status.`)
+      form.setTrial(null)
+    }
+    onFinished()
+  }
   return <>
+    {toast}
     {view.progress.target === null && <div className="storage-actions">
       <Button type="button" variant="outline" disabled={!view.canRun} onClick={() => form.startTrial('image')}>Try one image</Button>
       {view.videoEnabled && <Button type="button" variant="outline" disabled={!view.canRun} onClick={() => form.startTrial('video')}>Try one video</Button>}
     </div>}
-    {form.trial !== null && view.current !== undefined && (form.trial === 'image' || view.videoEnabled) && <TryFile key={form.trial} video={form.trial === 'video'} target={view.current} onClose={() => form.setTrial(null)} onFinished={onFinished} />}
+    {form.trial !== null && view.current !== undefined && (form.trial === 'image' || view.videoEnabled) && <TryFile key={form.trial} video={form.trial === 'video'} target={view.current} onClose={() => form.setTrial(null)} onFinished={finishTrial} />}
   </>
 }
 

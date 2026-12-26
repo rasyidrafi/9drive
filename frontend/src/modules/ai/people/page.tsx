@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ArrowLeft, Eye, EyeOff, RefreshCw, Undo2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
+import { FetchedFileInfo } from '@/components/drive/FileDetailsDrawer'
+import { useImageDimensions } from '@/components/drive/use-image-dimensions'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
 import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
@@ -39,6 +42,7 @@ function actionRevision({ type, questionRevision, statusRevision, listRevision }
 }
 
 function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
+  const { toast, notify } = useToast()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const { nav, selection, status } = data
@@ -59,7 +63,7 @@ function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
       const result = await peopleApi.postAction({ revision, action })
       nav.revisionRef.current = result.revision
       actions.handleActionSuccess(action)
-      nav.setNotice({ text: successText(action), error: false })
+      notify(successText(action))
       return true
     } catch (error) {
       const failure = actionFailureNotice(error)
@@ -70,15 +74,13 @@ function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
     } finally {
       updateBusy(false)
     }
-  }, [actions, canUndo, nav, selection, statusRevision, updateBusy])
-  return { busy, run }
+  }, [actions, canUndo, nav, notify, selection, statusRevision, updateBusy])
+  return { busy, run, toast }
 }
 
 function selectFaceByClick(face: Face, data: PeopleCollections) {
-  const { faceView } = data
-  const { setSelectedIds, toggleFace } = data.selection
-  if (faceView === 'review') setSelectedIds(new Set([face.id]))
-  else toggleFace(face.id)
+  if (data.selection.selectedIds.size) data.selection.toggleFace(face.id)
+  else data.viewer.openPhoto(face.fileId)
 }
 
 function PeopleSearchField({ query, onChange }: { query: string; onChange: (value: string) => void }) {
@@ -192,6 +194,8 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
   onSelect: (fileId: string) => void; onToggleFace: (faceId: string) => void; onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const [details, setDetails] = useState(false)
+  const { dimensions, measureOriginal } = useImageDimensions(fileId)
   const index = fileIds.indexOf(fileId)
   const faces = facesByFile.get(fileId) ?? []
   const title = photoViewerTitle(faces.at(0))
@@ -211,8 +215,14 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
       className="m-auto max-h-[calc(100dvh-2rem)] w-[94%] max-w-4xl overflow-y-auto rounded-[14px] border border-line bg-surface p-4 text-ink shadow-[var(--shadow-menu)] backdrop:bg-black/50 sm:p-5"
       onCancel={(event) => { event.preventDefault(); onClose() }} onKeyDown={(event) => handlePhotoViewerKeyDown(event, step)}>
       <PhotoViewerHeader title={title} index={index} total={fileIds.length} faceCount={faces.length} onClose={onClose} />
-      <div className="flex max-h-[62dvh] items-center justify-center overflow-hidden rounded-xl bg-inset"><ViewerPreview key={fileId} fileId={fileId} alt={title} /></div>
-      {faces.length > 0 && (
+      <div className="flex max-h-[62dvh] items-center justify-center overflow-hidden rounded-xl bg-inset"><ViewerPreview key={fileId} fileId={fileId} alt={title} measure={measureOriginal} /></div>
+      <div className="mt-3 flex gap-2" role="group" aria-label="Photo information">
+        <Button size="sm" variant="ghost" aria-pressed={!details} onClick={() => setDetails(false)}>People</Button>
+        <Button size="sm" variant="ghost" aria-pressed={details} onClick={() => setDetails(true)}>File details</Button>
+        <a className="ml-auto self-center text-sm underline" href={`/gallery?photo=${encodeURIComponent(fileId)}`} target="_blank" rel="noopener noreferrer">Open in Gallery</a>
+      </div>
+      {details && <FetchedFileInfo key={fileId} fileId={fileId} file={{ id: fileId, name: title, dimensions }} />}
+      {!details && faces.length > 0 && (
         <div className="mt-4">
           <h3 className="mb-2 text-sm font-semibold">Faces in this photo</h3>
           <PhotoViewerFaceList faces={faces} selectedIds={selectedIds} onToggleFace={onToggleFace} />
@@ -223,7 +233,7 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
   )
 }
 
-function ViewerPreview({ fileId, alt }: { fileId: string; alt: string }) {
+function ViewerPreview({ fileId, alt, measure }: { fileId: string; alt: string; measure: (image: HTMLImageElement) => void }) {
   const [url, setUrl] = useState('')
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -242,7 +252,7 @@ function ViewerPreview({ fileId, alt }: { fileId: string; alt: string }) {
   return (
     <>
       {!ready && <Skeleton variant="preview" label="Loading preview…" />}
-      {url !== '' && <img src={url} alt={alt} referrerPolicy="no-referrer" className="max-h-[62dvh] max-w-full object-contain" onLoad={() => setReady(true)} onError={() => setFailed(true)} />}
+      {url !== '' && <img src={url} alt={alt} referrerPolicy="no-referrer" className="max-h-[62dvh] max-w-full object-contain" onLoad={event => { measure(event.currentTarget); setReady(true) }} onError={() => setFailed(true)} />}
     </>
   )
 }
@@ -265,6 +275,7 @@ export default function PeoplePage() {
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
       <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
+      {action.toast}
       {isDetail ? (
         <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} onSelectFace={onSelectFace} />
       ) : (

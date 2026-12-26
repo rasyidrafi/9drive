@@ -1,4 +1,5 @@
 import { Ellipsis } from 'lucide-react'
+import { shifted } from '@/lib/collection-selection'
 import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import { FileCover } from '@/components/drive/FileCover'
 import type { FolderSizeScale } from '@/components/drive/FolderGrid'
@@ -33,7 +34,7 @@ export type FileCollectionProps = {
   files: FileItem[]
   selectedFileIds?: Set<string>
   onFileContextMenu?: (event: MouseEvent<HTMLElement>, file: FileItem) => void
-  onToggleFile?: (file: FileItem) => void
+  onToggleFile?: (file: FileItem, shift?: boolean) => void
   onOpen?: (file: FileItem) => void
 }
 
@@ -47,7 +48,7 @@ type FileCardProps = {
   listMeta?: (file: FileItem) => ReactNode
   shortcuts?: (file: FileItem) => ReactNode
   onFileContextMenu?: (event: MouseEvent<HTMLElement>, file: FileItem) => void
-  onToggleFile?: (file: FileItem) => void
+  onToggleFile?: (file: FileItem, shift?: boolean) => void
   onOpen?: (file: FileItem) => void
   onFocus: () => void
   onBlur: () => void
@@ -79,7 +80,7 @@ function FileCard({ file, index, count, selected, selecting, style, listMeta, sh
         type="button" className="folio-open" title={[file.name, file.size, file.access, file.folderName].filter(Boolean).join(' · ')}
         disabled={!onOpen && !onToggleFile}
         onClick={(event) => {
-          if (selecting || event.ctrlKey || event.metaKey || !onOpen) onToggleFile?.(file)
+          if (selecting || event.ctrlKey || event.metaKey || event.shiftKey || !onOpen) onToggleFile?.(file, event.shiftKey)
           else onOpen(file)
         }}
       >
@@ -87,16 +88,18 @@ function FileCard({ file, index, count, selected, selecting, style, listMeta, sh
         <span className="folio-details">
           <FileType file={file} />
           <span className="folio-name"><b>{file.name}</b><small>{listMeta ? listMeta(file) : file.date}</small></span>
+          <span className="folio-bytes">{file.size}</span>
         </span>
       </button>
-      {onToggleFile && <input type="checkbox" className="folio-select" aria-label={`Select ${file.name}`} checked={!!selected} onChange={() => onToggleFile(file)} />}
+      {onToggleFile && <input type="checkbox" className="folio-select" aria-label={`Select ${file.name}`} checked={!!selected} onChange={event => onToggleFile(file, shifted(event))} />}
       {shortcuts?.(file)}
       {onFileContextMenu && <Button variant="ghost" size="icon" className="folio-more" onClick={(event) => onFileContextMenu(event, file)} aria-label={`Open ${file.name} menu`}><Ellipsis /></Button>}
     </article>
   )
 }
 
-export function FileGrid({ files, selectedFileIds, sizeScale = 'md', onFileContextMenu, onToggleFile, onOpen, listMeta, shortcuts }: FileCollectionProps & {
+export function FileGrid({ files, selectedFileIds, sizeScale = 'md', showSizes, onFileContextMenu, onToggleFile, onOpen, listMeta, shortcuts }: FileCollectionProps & {
+  showSizes?: boolean
   sizeScale?: FolderSizeScale
   listMeta?: (file: FileItem) => ReactNode
   shortcuts?: (file: FileItem) => ReactNode
@@ -104,7 +107,7 @@ export function FileGrid({ files, selectedFileIds, sizeScale = 'md', onFileConte
   const windowed = useFileWindow({ count: files.length, list: !!listMeta, scale: sizeScale })
   return (
     <div ref={windowed.root} style={windowed.height === undefined ? undefined : { position: 'relative', height: windowed.height, overflowAnchor: 'none' }}
-      className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale}>
+      className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale} data-sizes={showSizes}>
       {windowed.indices.map(index => {
         const file = files.at(index)
         if (!file) return null

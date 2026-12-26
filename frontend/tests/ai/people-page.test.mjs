@@ -81,5 +81,6 @@ test('people page covers grid, search, hidden, review, unassigned, detail and vi
     'Search people by name', 'Hidden people', 'Review', 'Unassigned',
     'preview-token', 'PhotoViewer', 'Faces in this photo', 'Back to people',
   ]) assert.ok(source.includes(needle), `missing: ${needle}`)
-  assert.match(source, /faceView === 'review'\) setSelectedIds\(new Set\(\[face\.id\]\)\)/)
+  assert.match(source, /if \(data.selection.selectedIds.size\) data.selection.toggleFace\(face.id\)\s+else data.viewer.openPhoto\(face.fileId\)/)
+  assert.ok(source.includes('FetchedFileInfo'))
 })

@@ -123,6 +123,7 @@ function RestoreDialog({
   return (
     <Dialog
       open={confirmed}
+      busy={restoring}
       title="Restore database backup?"
       description="This replaces the active database, including accounts, storage configurations, and file records. The server will restart."
       className="storage-dialog"
@@ -140,10 +141,10 @@ function RestoreDialog({
           <Button
             type="button"
             variant="danger"
-            disabled={restoring}
+            loading={restoring}
             onClick={() => void restore()}
           >
-            {restoring ? 'Restoring…' : 'Restore database'}
+            Restore database
           </Button>
         </div>
       </div>

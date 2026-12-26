@@ -164,35 +164,34 @@ function AlbumNameDialogs({ uid, state }: { uid: string; state: ActionsState }) 
   const disabled = !normalizeAlbumName(albumName) || busy !== null
   return (
     <>
-      <Dialog open={dialog === 'create'} title="New album" description={fileIds.length ? `Selected ${itemText(fileIds.length)} will be added to the new album.` : 'Group photos and videos in an album. Originals stay in your library.'} onClose={closeDialog}>
+      <Dialog open={dialog === 'create'} busy={submitting} title="New album" description={fileIds.length ? `Selected ${itemText(fileIds.length)} will be added to the new album.` : 'Group photos and videos in an album. Originals stay in your library.'} onClose={closeDialog}>
         <form className="gallery-actions-form" onSubmit={(event) => void createAlbum(event)}>
           <label className="gallery-actions-field" htmlFor={`${uid}-new-album-name`}>
             Album name
-            <Input id={`${uid}-new-album-name`} value={albumName} onChange={(event) => setAlbumName(event.target.value)} placeholder="Beach trip" maxLength={255} required autoFocus />
+            <Input id={`${uid}-new-album-name`} disabled={submitting} value={albumName} onChange={(event) => setAlbumName(event.target.value)} placeholder="Beach trip" maxLength={255} required />
           </label>
           {alert}
           <div className="gallery-actions-dialog-actions">
             <Button type="button" variant="outline" onClick={closeDialog} disabled={busy !== null}>Cancel</Button>
-            <Button type="submit" disabled={disabled}>{busy === 'create-album' ? 'Creating…' : 'Create album'}</Button>
+            <Button type="submit" disabled={disabled} loading={submitting}>Create album</Button>
           </div>
         </form>
       </Dialog>
 
-      <Dialog open={dialog === 'rename'} title="Rename album" description={currentAlbum ? `Rename “${currentAlbum.name}”.` : 'Rename the selected album.'} onClose={closeDialog}>
+      <Dialog open={dialog === 'rename'} busy={submitting} title="Rename album" description={currentAlbum ? `Rename “${currentAlbum.name}”.` : 'Rename the selected album.'} onClose={closeDialog}>
         <form className="gallery-actions-form" onSubmit={(event) => void renameAlbum(event)}>
           <label className="gallery-actions-field" htmlFor={`${uid}-rename-album-name`}>
             Album name
-            <Input id={`${uid}-rename-album-name`} value={albumName} onChange={(event) => setAlbumName(event.target.value)} maxLength={255} required data-rename="name" />
+            <Input id={`${uid}-rename-album-name`} disabled={submitting} value={albumName} onChange={(event) => setAlbumName(event.target.value)} maxLength={255} required data-rename="name" />
           </label>
           {alert}
           <div className="gallery-actions-dialog-actions">
             <Button type="button" variant="outline" onClick={closeDialog} disabled={busy !== null}>Cancel</Button>
-            <Button type="submit" disabled={disabled}>{busy === 'rename-album' ? 'Saving…' : 'Save name'}</Button>
+            <Button type="submit" disabled={disabled} loading={submitting}>Save name</Button>
           </div>
         </form>
       </Dialog>
 
-      {submitting && <span className="gallery-actions-sr" role="status">Saving…</span>}
     </>
   )
 }
@@ -201,22 +200,22 @@ function RemovalDialogs({ dialog, currentAlbum, closeDialog, busy, deleteAlbum, 
   const alert = error !== null ? <p className="gallery-actions-error" role="alert">{error}</p> : null
   return (
     <>
-      <Dialog open={dialog === 'deleteAlbum'} title="Delete album" description={`Delete album “${currentAlbum?.name ?? 'this album'}”? Photos and videos stay in your library; only the album is removed.`} onClose={closeDialog}>
+      <Dialog open={dialog === 'deleteAlbum'} busy={busy === 'delete-album'} title="Delete album" description={`Delete album “${currentAlbum?.name ?? 'this album'}”? Photos and videos stay in your library; only the album is removed.`} onClose={closeDialog}>
         <div className="gallery-actions-form">
           {alert}
           <div className="gallery-actions-dialog-actions">
             <Button type="button" variant="outline" onClick={closeDialog} disabled={busy !== null}>Cancel</Button>
-            <Button type="button" variant="danger" onClick={() => void deleteAlbum()} disabled={busy !== null}>{busy === 'delete-album' ? 'Deleting…' : 'Delete album'}</Button>
+            <Button type="button" variant="danger" onClick={() => void deleteAlbum()} loading={busy === 'delete-album'} disabled={busy !== null}>Delete album</Button>
           </div>
         </div>
       </Dialog>
 
-      <Dialog open={dialog === 'trash'} title="Move to trash" description={`Move ${itemText(fileIds.length)} to Trash? You can restore them from Trash.`} onClose={closeDialog}>
+      <Dialog open={dialog === 'trash'} busy={busy === 'trash'} title="Move to trash" description={`Move ${itemText(fileIds.length)} to Trash? You can restore them from Trash.`} onClose={closeDialog}>
         <div className="gallery-actions-form">
           {alert}
           <div className="gallery-actions-dialog-actions">
             <Button type="button" variant="outline" onClick={closeDialog} disabled={busy !== null}>Cancel</Button>
-            <Button type="button" variant="danger" onClick={() => void trashSelected()} disabled={!fileIds.length || busy !== null}>{busy === 'trash' ? 'Moving…' : 'Move to trash'}</Button>
+            <Button type="button" variant="danger" onClick={() => void trashSelected()} loading={busy === 'trash'} disabled={!fileIds.length || busy !== null}>Move to trash</Button>
           </div>
         </div>
       </Dialog>

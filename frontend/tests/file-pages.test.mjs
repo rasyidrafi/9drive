@@ -2,7 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registerHooks } from 'node:module'
 import { JSDOM } from 'jsdom'
-import { appendFilePage, filePagePath } from '../src/lib/file-pages.ts'
+import { appendFilePage, fileOrderChoices, filePagePath, galleryOrder, orderResources } from '../src/lib/file-pages.ts'
+
+test('files and gallery use the same choices with their respective date keys', () => {
+  assert.deepEqual(fileOrderChoices.map(galleryOrder), ['desc', 'asc', 'name', 'name-desc', 'largest', 'smallest'])
+  const sorts = fileOrderChoices.map(order => filePagePath({ path: '/files', order, starred: false }).split('sort=')[1])
+  assert.deepEqual(sorts, ['newest', 'oldest', 'name', 'name-desc', 'largest', 'smallest'])
+})
+
+test('shared and deleted file sorts compare bytes precisely and keep missing sizes last', () => {
+  const rows = [{ name: 'folder' }, { name: 'a', sizeBytes: '9007199254740992' }, { name: 'b', sizeBytes: '9007199254740993' }]
+  const names = order => orderResources(rows, { order, resource: row => row }).map(row => row.name)
+  assert.deepEqual(names('Largest first'), ['b', 'a', 'folder'])
+  assert.deepEqual(names('Smallest first'), ['a', 'b', 'folder'])
+  assert.deepEqual(names('Newest first'), ['folder', 'a', 'b'])
+})
 
 test('server sort and Starred scope apply to the full filtered listing', () => {
   assert.equal(filePagePath({ path: '/files', order: 'Newest first', starred: false }), '/files?limit=100&sort=newest')

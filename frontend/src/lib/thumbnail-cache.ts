@@ -23,7 +23,7 @@ type CacheOptions = {
   canReuse: () => boolean
   /* DESIGN: Medium images use the same lease/invalidation machinery, but never
    * share entries with thumbnails and have their own much smaller resident budget. */
-  endpoint?: 'thumbnail' | 'medium'
+  endpoint?: 'thumbnail' | 'medium' | 'face'
   maxBytes?: number
   maxEntries?: number
   profileEdge?: number
@@ -52,8 +52,13 @@ function currentSessionId(): string | null {
   }
 }
 
-/* WHY: Only this exact, versioned file endpoint can be resident/shared. In
- * particular, face paths, unversioned paths and arbitrary URLs never are. */
+function faceIdentity(path: string): EntryIdentity | null {
+  // WHY: Observation IDs include the result fingerprint, source revision and detection slot.
+  if (!isFaceThumbnailPath(path)) return null
+  const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
+  return /^[a-f0-9]{64}$/.test(id) ? { fileId: id, version: id } : null
+}
+
 function identity(path: string, endpoint: 'thumbnail' | 'medium'): EntryIdentity | null {
   const prefix = '/files/'
   if (!path.startsWith(prefix) || path.includes('#')) return null
@@ -101,7 +106,8 @@ class ThumbnailCache {
 
   private reusableEntry(path: string): Entry | undefined {
     const entry = this.lifecycle.shared.get(path)
-    if (entry?.state === 'ready' && (!this.options.reuse || !this.sessionReusable())) {
+    if (!entry || !this.sameSession(entry)) return undefined
+    if (entry.state === 'ready' && (!this.options.reuse || !this.sessionReusable())) {
       /* WHY: Never hand a warm URL to a newly mounted tile with an expired or
        * uncertain session. Preserve existing leases but force a fresh request. */
       if (this.options.reuse) this.lifecycle.counts.sessionBypasses++
@@ -160,19 +166,29 @@ class ThumbnailCache {
     return lease
   }
 
+  private sameSession(entry: Entry): boolean {
+    return entry.sessionId === undefined || entry.sessionId === this.currentSessionId()
+  }
+
+  private pathIdentity(path: string): EntryIdentity | null {
+    if (this.options.endpoint === 'face') return this.sessionReusable() ? faceIdentity(path) : null
+    return identity(path, this.options.endpoint ?? 'thumbnail')
+  }
+
   acquire(path: string, priority: Priority): ThumbnailLease {
     this.lifecycle.counts.acquisitions++
-    const id = identity(path, this.options.endpoint ?? 'thumbnail')
+    const face = this.options.endpoint === 'face'
+    const id = this.pathIdentity(path)
     const versioned = id !== null && id.version !== null
     if (versioned) this.lifecycle.discardOlderRevisions(id)
     const inflight = this.joinableInflight(path, versioned)
     const entry = versioned ? this.reusableEntry(path) : inflight ? this.inflightEntry(path) : undefined
     if (entry) return this.joinEntry(entry, priority)
-    return this.createEntry(path, { id, priority, inflight })
+    return this.createEntry(path, { id, priority, inflight: inflight || (face && versioned) })
   }
 
   private receiveIfCurrentSession(target: Entry, blob: Blob): void {
-    if (target.sessionId !== undefined && target.sessionId !== this.currentSessionId()) {
+    if (!this.sameSession(target)) {
       /* WHY: Session changed while fetching (e.g. cross-tab write before its storage
        * event). Never publish old-session crop bytes; new-session shared entries stay. */
       this.lifecycle.dispose(target, aborted())
@@ -246,7 +262,9 @@ export function createThumbnailCache(options: CacheOptions) {
 const cache = createThumbnailCache({ schedule: scheduleThumbnail, reuse: thumbnailReuse, canReuse: canReuseSession })
 
 export const acquireThumbnail = cache.acquire
-export const hasReadyThumbnail = cache.hasReady
+export function hasReadyThumbnail(path: string) {
+  return isFaceThumbnailPath(path) ? peopleCache.hasReady(path) : cache.hasReady(path)
+}
 export const clearThumbnails = cache.clear
 export const invalidateThumbnail = cache.invalidate
 export const getThumbnailCacheStats = cache.stats
@@ -262,16 +280,16 @@ export function isFaceThumbnailPath(path: string): boolean {
   return id !== '' && !id.includes('/')
 }
 
-/* WHY: Face crops are sensitive and unversioned. Coalesce only overlapping
- * in-flight requests for one session; every later mount fetches fresh so the
- * backend re-checks revocation, consent and access. */
+const FACE_CACHE_MIB = 16
 const peopleCache = createThumbnailCache({
   schedule: scheduleThumbnail,
-  reuse: false,
-  canReuse: () => false,
+  endpoint: 'face',
+  reuse: thumbnailReuse,
+  canReuse: canReuseSession,
   joinInflight: isFaceThumbnailPath,
-  maxBytes: 0,
-  maxEntries: 0,
+  profileEdge: 192,
+  maxBytes: FACE_CACHE_MIB * BYTES_PER_MIB,
+  maxEntries: 100,
 })
 
 export const acquirePeopleThumbnail = peopleCache.acquire

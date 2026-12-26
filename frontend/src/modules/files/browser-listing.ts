@@ -69,6 +69,7 @@ export function useBrowserFiles(location: ReturnType<typeof useBrowserLocation>)
   const starsState = useStarredFiles()
   const { stars, loading: starsLoading } = starsState
   const [fileOrder, setFileOrder] = useState('Newest first')
+  const [showSizes, setShowSizes] = useState(false)
   const pagePath = filePagePath({ path: filesPath, order: fileOrder, starred: starredOnly })
   const waitingForStars = starredOnly && stars === null
   const { page, error: filesError, pending, reload: loadFiles, sentinel, loadMore, loadingMore, moreError } =
@@ -87,7 +88,7 @@ export function useBrowserFiles(location: ReturnType<typeof useBrowserLocation>)
   }, [loadFiles])
 
   return {
-    starsState, fileOrder, setFileOrder, page, pagePath, files, total,
+    starsState, fileOrder, setFileOrder, showSizes, setShowSizes, page, pagePath, files, total,
     filesError, loadingFiles, fileSlots, showFiles: loadingFiles ? fileSlots > 0 : files.length > 0,
     loadFiles, reloadFiles: async () => { await loadFiles() },
     hasNextCursor, sentinel, loadMore, loadingMore, moreError,

@@ -4,6 +4,7 @@ import { layoutBoxes } from '@/lib/detail-box'
 import type { MediaViewerController } from './media-viewer-controller'
 import type { Pan } from './media-viewer-types'
 import { imageLayerEvents } from './media-viewer-stage-events'
+import { layerRanks } from './media-viewer-stage-state'
 import { layerPointerHandlers, useImageLayerSize } from './media-viewer-stage-pan'
 import type { StageRuntime } from './media-viewer-stage-runtime'
 
@@ -53,7 +54,10 @@ export function MediaImageLayer({
       referrerPolicy="no-referrer"
       decoding="async"
       style={imageTransform(runtime.pan, viewer.zoom)}
-      onLoad={events.onLoad}
+      onLoad={event => {
+        if (layerRank === layerRanks.original) viewer.measureOriginal(event.currentTarget)
+        events.onLoad(event)
+      }}
       onError={events.onError}
       onPointerDown={gestures.onPointerDown}
       onPointerMove={gestures.onPointerMove}

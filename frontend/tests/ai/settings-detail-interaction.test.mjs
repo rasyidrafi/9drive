@@ -456,7 +456,8 @@ for (const video of [false, true]) test(`face library runs require scoped consen
     assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs' && call.method === 'POST').body, {
       workerId: worker.id, grant: worker.grants[0], fileIds: ['v1'], faceConsent: true, videoFaceConsent: true,
     })
-    await act(async () => button('Done').click())
+    assert.ok(!dialog.isConnected)
+    assert.match(container.textContent, /One video queued/)
     await act(async () => [...panel.querySelectorAll('label')].find(label => label.textContent.includes('all eligible videos')).querySelector('input').click())
   }
   const general = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')

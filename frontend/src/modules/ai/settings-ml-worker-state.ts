@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Feedback } from '@/modules/storage/storage-feedback'
+import { useToast } from '@/components/ui/toast'
 import { isExactTarget, workerActions, type ImageWorker, type WorkerAction, type Target } from './machine-learning'
 import { api } from './settings-ml-api'
 import type { Snapshot } from './settings-ml-snapshot'
@@ -22,6 +23,7 @@ export function useWorkerChanges({ workers, externalWorkers, jobs, runner, built
   const [revoke, setRevoke] = useState<ImageWorker | null>(null)
   const [changing, setChanging] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const { toast, notify } = useToast()
   const [register, setRegister] = useState(false)
   const closeRegistration = useCallback(() => setRegister(false), [])
 
@@ -46,7 +48,7 @@ export function useWorkerChanges({ workers, externalWorkers, jobs, runner, built
       const { worker: updated } = await api.changeWorker(worker.id, action)
       saveWorker(updated)
       setRevoke(null)
-      setFeedback({ text: `${updated.name}: ${workerStatusLabel(updated.status)}.` })
+      notify(`${updated.name}: ${workerStatusLabel(updated.status)}.`)
       jobs.reload()
     } catch {
       setFeedback({ text: 'Could not change worker status. Refresh the worker list to check its current status.', error: true })
@@ -61,7 +63,7 @@ export function useWorkerChanges({ workers, externalWorkers, jobs, runner, built
   }
 
   return {
-    register, setRegister, revoke, setRevoke, changing, feedback, setFeedback,
+    register, setRegister, revoke, setRevoke, changing, feedback, setFeedback, toast,
     saveWorker, reloadWorkers, changeStatus, requestRevoke,
     closeRevoke: () => { if (changing === null) { setFeedback(null); setRevoke(null) } },
     closeRegistration,

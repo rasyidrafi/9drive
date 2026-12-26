@@ -91,6 +91,7 @@ function CompressionWorkerOverview({
   return (
     <div className="storage-stack" aria-busy={loading}>
       <StorageNotice feedback={lifecycle.workerFeedback} />
+      {lifecycle.toast}
       {builtin.length > 0 && (
         <div className="storage-stack">
           <h4 className="font-semibold">Built-in worker</h4>

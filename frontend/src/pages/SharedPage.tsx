@@ -10,6 +10,8 @@ import { Input } from '@/components/ui/input'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { EmptySkeleton } from '@/components/ui/skeleton'
 import { PublicLinks, ReceivedInvites, SentInvites } from '@/modules/sharing/shared-sections'
+import { SortPicker } from '@/modules/files/controls'
+import { fileOrderChoices, orderResources } from '@/lib/file-pages'
 import { useSharing } from '@/modules/sharing/use-sharing'
 
 type Sharing = ReturnType<typeof useSharing>
@@ -75,6 +77,7 @@ function SharedContent({
   empty: boolean
   onCopy: (url: string) => Promise<void>
 }) {
+  const [order, setOrder] = useState('Newest first')
   if (showSkeleton) return <EmptySkeleton label="Loading shared items…" />
   if (empty)
     return (
@@ -93,15 +96,16 @@ function SharedContent({
     )
   return (
     <>
+      <div className="flex justify-end"><SortPicker label="Sort shared items" choices={fileOrderChoices} value={order} onChange={setOrder} /></div>
       <PublicLinks
         listing={sharing.links}
-        shares={sharing.shares}
+        shares={orderResources(sharing.shares, { order, resource: share => share.file })}
         onCopy={onCopy}
         onRevoke={(share) => sharing.confirmRevocation({ type: 'link', share })}
       />
-      <ReceivedInvites listing={sharing.invites} invites={sharing.received} />
+      <ReceivedInvites listing={sharing.invites} invites={orderResources(sharing.received, { order, resource: invite => invite.target })} />
       <SentInvites
-        invites={sharing.sent}
+        invites={orderResources(sharing.sent, { order, resource: invite => invite.target })}
         onRevoke={(invite) => sharing.confirmRevocation({ type: 'invite', invite })}
       />
     </>
@@ -158,7 +162,7 @@ function RevocationDialog({
       ? revocation.share.file.name
       : (revocation.invite.target?.name ?? 'Unavailable item')
   return (
-    <Dialog open title={text.title} description={text.description} onClose={closeRevocation}>
+    <Dialog open busy={working} title={text.title} description={text.description} onClose={closeRevocation}>
       <p className="break-words font-semibold">{name}</p>
       {revocation.type === 'invite' && (
         <p className="break-all text-dim">{revocation.invite.email}</p>
@@ -168,8 +172,8 @@ function RevocationDialog({
         <Button type="button" variant="outline" disabled={working} onClick={closeRevocation}>
           Cancel
         </Button>
-        <Button type="button" variant="danger" disabled={working} onClick={() => void revoke()}>
-          {working ? 'Updating…' : text.action}
+        <Button type="button" variant="danger" loading={working} onClick={() => void revoke()}>
+          {text.action}
         </Button>
       </div>
     </Dialog>

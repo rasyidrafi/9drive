@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/api'
 import type { Feedback } from '@/modules/storage/storage-feedback'
+import { useToast } from '@/components/ui/toast'
 import type { CompressionJob } from './compression'
 
 type BulkAction = 'replace' | 'discard'
@@ -58,6 +59,8 @@ type BulkOptions = {
 
 export function useCompressionBulk({ jobs, reload, scope, setJobFeedback }: BulkOptions) {
   const [bulkAction, setBulkAction] = useState<BulkAction | null>(null)
+  const [replaceError, setReplaceError] = useState('')
+  const { toast, notify } = useToast()
   const selection = useReviewSelection({ jobs, scope, setJobFeedback })
   async function runBulk(action: BulkAction) {
     if (bulkAction) return
@@ -71,10 +74,13 @@ export function useCompressionBulk({ jobs, reload, scope, setJobFeedback }: Bulk
     const result = await processSelectedJobs({ ids, action })
     setBulkAction(null)
     selection.clearBulkSelection()
-    setJobFeedback(bulkFeedback({ action, ...result }))
+    const outcome = bulkFeedback({ action, ...result })
+    if (!outcome.error) notify(outcome.text)
+    else if (action === 'replace') setReplaceError(outcome.text)
+    else setJobFeedback(outcome)
     reload()
   }
-  return { ...selection, bulkAction, runBulk }
+  return { ...selection, bulkAction, runBulk, toast, notify, replaceError, clearError: () => setReplaceError('') }
 }
 
 function useReviewSelection({ jobs, scope, setJobFeedback }: Omit<BulkOptions, 'reload'>) {

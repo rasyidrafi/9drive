@@ -122,7 +122,7 @@ test('in-flight joining predicate accepts only exact People face thumbnail paths
   }
 })
 
-test('People cache coalesces only overlapping in-flight requests and never hands warm URLs to new mounts', async (t) => {
+test('unversioned requests coalesce only while in flight', async (t) => {
   const { created, revoked } = installUrls(t)
   const cache = await peopleCache(() => 'session-a')
   t.after(() => cache.clear())
@@ -377,6 +377,34 @@ test('session watcher, library invalidation and People thumbnails wire joining w
   assert.equal(jobs().length, 3, 'already ready tile entry is not joined by another consumer')
   lease.release()
   await act(async () => { root.render(createElement('div')) })
+
+  const claims = Buffer.from(JSON.stringify({ sub: 'owner', exp: Date.now() / 1000 + 300 })).toString('base64url')
+  auth.setAuthSession({ accessToken: `test.${claims}.test`, sessionId: 'active', user: { id: 'owner', role: 'admin' } })
+  const id = 'a'.repeat(64)
+  const tile = createElement(Thumbnail, { id, alt: 'Versioned face' })
+  const priorImage = Object.getOwnPropertyDescriptor(globalThis, 'Image')
+  Object.defineProperty(window.HTMLImageElement.prototype, 'naturalWidth', { value: 192 })
+  Object.defineProperty(window.HTMLImageElement.prototype, 'naturalHeight', { value: 192 })
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: window.Image })
+  t.after(() => {
+    if (priorImage) Object.defineProperty(globalThis, 'Image', priorImage)
+    else delete globalThis.Image
+  })
+  await act(async () => { root.render(tile) })
+  const count = jobs().length
+  await act(async () => {
+    const header = Buffer.from('524946461600000057454250565038580a00000000000000bf0000bf0000', 'hex')
+    jobs().at(-1).resolve(new Blob([header], { type: 'image/webp' }))
+    await nextTurn()
+  })
+  const url = host.querySelector('img').getAttribute('src')
+  await act(async () => { root.render(null) })
+  await act(async () => { root.render(tile) })
+  assert.equal(jobs().length, count, 'returning to the same observation skips HTTP')
+  assert.equal(host.querySelector('img').getAttribute('src'), url)
+  await act(async () => { root.render(null) })
+  discardThumbnails(['changed-file'])
+  assert.ok(revoked.includes(url))
 
   const inFlightLease = acquirePeopleThumbnail(facePath('session-switch'), 'visible')
   const sessionJob = jobs().at(-1)

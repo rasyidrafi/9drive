@@ -19,6 +19,7 @@ export function CompressionRegistrationDialogs({ registration }: { registration:
   return (
     <>
       <Dialog
+        busy={registration.attempt.pending}
         open={open}
         title="Register compression worker"
         description="External workers process leased compression jobs and need approved task grants."
@@ -81,8 +82,8 @@ function CompressionRegistrationForm({ registration }: { registration: Registrat
           {failed ? 'Close' : 'Cancel'}
         </Button>
         {!failed && (
-          <Button type="submit" disabled={pending}>
-            {pending ? 'Registering…' : 'Register worker'}
+          <Button type="submit" loading={pending}>
+            Register worker
           </Button>
         )}
       </div>

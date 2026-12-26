@@ -29,8 +29,8 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
   )
 }
 
-type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem>
-type Metadata = { sizeBytes: string; createdAt: string; folder?: { name: string } | null; connectedAccount?: { email: string; provider: string } }
+type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem> & { capturedAt?: string | null; galleryAt?: string | null; dimensions?: string }
+type Metadata = { name: string; mimeType: string; capturedAt?: string | null; sizeBytes: string; createdAt: string; folder?: { id: string; name: string } | null; connectedAccount?: { email: string; provider: string } }
 
 function useFileMetadata(fileId: string) {
   const [result, setResult] = useState<{ fileId: string; meta?: Metadata; failed?: true }>()
@@ -51,11 +51,20 @@ function hasText(value?: string): value is string {
   return value !== undefined && value !== ''
 }
 
+function ImageProperties({ file, meta }: DetailFields) {
+  const taken = file.capturedAt ?? meta?.capturedAt ?? undefined
+  return <>
+    <DetailRow icon={Tag} label="Name" value={meta?.name ?? file.name} />
+    {hasText(file.dimensions) && <DetailRow icon={Tag} label="Resolution" value={file.dimensions} />}
+    {hasText(taken) && <DetailRow icon={CalendarClock} label="Taken" value={formatDate(taken)} />}
+  </>
+}
+
 function FileProperties({ file, meta, fallback }: DetailFields) {
   const uploaded = hasText(file.createdAt) ? file.createdAt : meta?.createdAt
   const size = file.sizeBytes ?? meta?.sizeBytes
   return <>
-    <DetailRow icon={Tag} label="Name" value={file.name} />
+    <ImageProperties file={file} meta={meta} fallback={fallback} />
     <DetailRow icon={Database} label="Size" value={<>
       <div>{hasText(size) ? formatBytes(size) : file.size ?? fallback}</div>
       <CompressDetailsAction mimeType={file.mimeType} />
@@ -72,21 +81,30 @@ function AccountProperties({ file, meta, fallback }: DetailFields) {
   </>
 }
 
+function folderPath(id?: string | null) {
+  return hasText(id ?? undefined) ? `/all-files?folderId=${encodeURIComponent(id ?? '')}` : '/all-files'
+}
+
+function FolderLink({ file, meta, fallback }: DetailFields) {
+  if (!meta && file.folderId === undefined) return file.folderName ?? fallback
+  const folder = meta ? meta.folder : { id: file.folderId, name: file.folderName }
+  return <a href={folderPath(folder?.id)} className="underline" title="Show in folder">{folder?.name ?? 'My drive'}</a>
+}
+
 function StorageProperties({ file, meta, fallback }: DetailFields) {
-  const folderFallback = meta || file.sizeBytes !== undefined ? 'My drive' : fallback
   return <>
     <AccountProperties file={file} meta={meta} fallback={fallback} />
-    <DetailRow icon={Folder} label="Folder" value={file.folderName ?? meta?.folder?.name ?? folderFallback} />
-    <DetailRow icon={Tag} label="MIME type" value={file.mimeType ?? 'Unknown'} />
+    <DetailRow icon={Folder} label="Folder" value={<FolderLink file={file} meta={meta} fallback={fallback} />} />
+    <DetailRow icon={Tag} label="MIME type" value={file.mimeType ?? meta?.mimeType ?? fallback} />
   </>
 }
 
 function FileInfo({ file }: { file: DetailsFile }) {
-  if (file.sizeBytes === undefined && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
+  if ((file.sizeBytes === undefined || file.galleryAt !== undefined) && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
   return <FileInfoRows file={file} fallback={file.sizeBytes === undefined ? '…' : 'Unknown'} />
 }
 
-function FetchedFileInfo({ fileId, file }: { fileId: string; file: DetailsFile }) {
+export function FetchedFileInfo({ fileId, file }: { fileId: string; file: DetailsFile }) {
   const result = useFileMetadata(fileId)
   return <FileInfoRows file={file} meta={result?.meta} fallback={result?.failed ? 'Unknown' : '…'} failed={result?.failed} />
 }

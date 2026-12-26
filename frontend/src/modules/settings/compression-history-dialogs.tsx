@@ -9,8 +9,15 @@ type BulkDialogProps = { bulk: ReturnType<typeof useCompressionBulk>; readBlocke
 
 export function CompressionBulkDialog({ bulk, readBlocked }: BulkDialogProps) {
   const { bulkConfirm, bulkAction, selection, setBulkConfirm, runBulk } = bulk
+  if (bulk.replaceError !== '') return (
+    <Dialog open title="Replacement incomplete" onClose={bulk.clearError} className="storage-dialog">
+      <p role="alert" className="text-danger">{bulk.replaceError}</p>
+      <div className="storage-actions storage-actions--end"><Button type="button" onClick={bulk.clearError}>Close</Button></div>
+    </Dialog>
+  )
   return (
     <Dialog
+      busy={bulkAction === 'replace'}
       open={bulkConfirm}
       title="Replace selected originals?"
       description="Only jobs still ready for review will be replaced."
@@ -42,10 +49,11 @@ export function CompressionBulkDialog({ bulk, readBlocked }: BulkDialogProps) {
           <Button
             type="button"
             variant="danger"
-            disabled={bulkAction === 'replace' || readBlocked}
+            loading={bulkAction === 'replace'}
+            disabled={readBlocked}
             onClick={() => void runBulk('replace')}
           >
-            {bulkAction === 'replace' ? 'Replacing…' : 'Replace originals'}
+            Replace originals
           </Button>
         </div>
       </div>

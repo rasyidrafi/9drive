@@ -48,6 +48,7 @@ function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
       description="This permanently disables this worker’s credentials or enrollment token. To reconnect it, register a new worker."
       className="storage-dialog"
       onClose={changes.closeRevoke}
+      busy={busy}
     >
       {revoke !== null && (
         <div className="storage-stack">
@@ -60,10 +61,10 @@ function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
             <Button
               type="button"
               variant="danger"
-              disabled={busy}
+              loading={busy}
               onClick={() => void changes.changeStatus(revoke, 'revoked')}
             >
-              {busy ? 'Revoking…' : 'Revoke worker'}
+              Revoke worker
             </Button>
           </div>
         </div>
@@ -177,6 +178,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
         />
       )}
       <RevokeWorkerDialog changes={changes} />
+      {changes.toast}
     </>
   )
 }

@@ -81,12 +81,15 @@ function useCancelConfirm(options: {
 }) {
   const { cancellableCount, minimized, headerButtonRef, cancelAllButtonRef } = options
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState(false)
   const keepButtonRef = useRef<HTMLButtonElement>(null)
   if (confirmOpen && cancellableCount === 0) setConfirmOpen(false)
   useEffect(() => {
     if (confirmOpen && !minimized) keepButtonRef.current?.focus()
   }, [confirmOpen, minimized])
   function closeConfirm(restoreFocus: boolean, focusHeader = false) {
+    setCancelError(false)
     setConfirmOpen(false)
     if (!restoreFocus && !focusHeader) return
     focusSoon(() => {
@@ -97,10 +100,10 @@ function useCancelConfirm(options: {
   function onPanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape' && confirmOpen) {
       event.preventDefault()
-      closeConfirm(true)
+      if (!cancelling) closeConfirm(true)
     }
   }
-  return { confirmOpen, setConfirmOpen, keepButtonRef, closeConfirm, onPanelKeyDown }
+  return { confirmOpen, setConfirmOpen, keepButtonRef, closeConfirm, onPanelKeyDown, cancelling, setCancelling, cancelError, setCancelError }
 }
 
 export function useUploadPanel(progress: UploadProgressState) {
@@ -121,9 +124,18 @@ export function useUploadPanel(progress: UploadProgressState) {
     signature: snapshot.metrics.signature,
     previousRef: snapshot.previousRef,
   })
-  function confirmCancelAll() {
-    void actions.cancelAllUploads()
-    confirm.closeConfirm(false, true)
+  async function confirmCancelAll() {
+    if (confirm.cancelling) return
+    confirm.setCancelling(true)
+    confirm.setCancelError(false)
+    try {
+      await actions.cancelAllUploads()
+      confirm.closeConfirm(false, true)
+    } catch {
+      confirm.setCancelError(true)
+    } finally {
+      confirm.setCancelling(false)
+    }
   }
   function retryAllFailed() {
     void actions.retryFailedUploads()

@@ -1,5 +1,6 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { useLayoutCount } from '@/components/ui/layout-counts'
+import { useToast } from '@/components/ui/toast'
 import { apiFetch } from '@/lib/api'
 import { discardThumbnails } from '@/lib/thumbnail-session'
 import { runTrashBatch } from '@/lib/trash-batch'
@@ -68,8 +69,9 @@ function useTrashSelection(data: TrashFile[] | undefined) {
       selectAllRef.current.indeterminate = selectedFiles.length > 0 && !allSelected
   }, [selectedFiles.length, allSelected, files.length])
 
-  function toggle(id: string) {
+  function toggle(id: string, range: string[] | null = null) {
     setSelection((previous) => {
+      if (range) return new Set([...previous, ...range])
       const next = new Set(previous)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -112,6 +114,8 @@ export function useTrash() {
   const inFlight = useRef(false)
   const [toDelete, setToDelete] = useState<TrashFile[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
+  const { toast, notify } = useToast()
+  const [deleteError, setDeleteError] = useState('')
   const listHeadingRef = useRef<HTMLHeadingElement>(null)
   const slots = useLayoutCount(
     'trash',
@@ -129,19 +133,27 @@ export function useTrash() {
       const storageMayHaveChanged = result.succeeded > 0 || result.unconfirmed > 0
       if (action === 'permanent' && storageMayHaveChanged) discardThumbnails(ids)
       if (result.removedIds.length) selection.hideRemoved(result.removedIds)
-      setNotice(trashNotice(action, result))
+      const outcome = trashNotice(action, result)
       if (storageMayHaveChanged) window.dispatchEvent(new Event('9drive:storage-changed'))
       await listing.reload()
+      if (action === 'restore') setNotice(outcome)
+      else if (outcome.error) setDeleteError(outcome.text)
+      else {
+        setToDelete([])
+        notify(outcome.text)
+      }
     } finally {
       inFlight.current = false
       setOperation(null)
-      setToDelete([])
       restoreTrashFocus(listHeadingRef)
     }
   }
 
   function closeDelete() {
-    if (!inFlight.current) setToDelete([])
+    if (inFlight.current) return
+    setDeleteError('')
+    setToDelete([])
+    restoreTrashFocus(listHeadingRef)
   }
   return {
     ...selection,
@@ -149,6 +161,8 @@ export function useTrash() {
     listHeadingRef,
     operation,
     notice,
+    toast,
+    deleteError,
     toDelete,
     slots,
     closeDelete,

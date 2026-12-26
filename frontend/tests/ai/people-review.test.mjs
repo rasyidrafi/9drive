@@ -12,7 +12,10 @@ before(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
-    resolve: { alias: { '@': fileURLToPath(new URL('../../src', import.meta.url)) } },
+    resolve: { alias: {
+      '@': fileURLToPath(new URL('../../src', import.meta.url)),
+      '@file-image-tasks': fileURLToPath(new URL('../../src/file-image-tasks.ts', import.meta.url)),
+    } },
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })

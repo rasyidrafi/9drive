@@ -57,8 +57,9 @@ function FolderFields({
 
 function CreateFolderDialog({ folder }: { folder: Operations['folderCreation'] }) {
   const close = () => folder.setOpen(false)
+  const { dialogPending, dialogError } = folder.dialog
   return (
-    <Dialog open={folder.open} title="New folder" className="folio-compact-dialog" onClose={close}>
+    <Dialog open={folder.open} busy={dialogPending} title="New folder" className="folio-compact-dialog" onClose={close}>
       <form
         onSubmit={(event) => {
           void folder.createFolder(event)
@@ -69,17 +70,21 @@ function CreateFolderDialog({ folder }: { folder: Operations['folderCreation'] }
           Folder name
           <Input
             value={folder.name}
+            disabled={dialogPending}
             onChange={(event) => folder.setName(event.target.value)}
             placeholder="Project Assets"
             required
           />
         </label>
-        <FolderFields folder={folder} />
+        <fieldset disabled={dialogPending} className="min-w-0">
+          <FolderFields folder={folder} />
+        </fieldset>
+        <DialogAlert message={dialogError} />
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" onClick={close}>
+          <Button type="button" variant="outline" disabled={dialogPending} onClick={close}>
             Cancel
           </Button>
-          <Button>Create folder</Button>
+          <Button type="submit" loading={dialogPending}>Create folder</Button>
         </div>
       </form>
     </Dialog>
@@ -102,6 +107,7 @@ function RenameDialog({
   return (
     <Dialog
       open={target.open}
+      busy={dialog.dialogPending}
       title={folder ? 'Rename folder' : 'Rename file'}
       description={name}
       className={folder ? 'folio-compact-dialog' : undefined}
@@ -113,18 +119,21 @@ function RenameDialog({
           <Input
             data-rename={folder ? 'name' : 'file'}
             value={target.value}
+            disabled={dialog.dialogPending}
             required
             maxLength={folder ? undefined : MAX_FILE_NAME_LENGTH}
             onChange={(event) => target.setValue(event.target.value)}
           />
         </label>
-        {folder && <FolderFields folder={target} />}
+        {folder && <fieldset disabled={dialog.dialogPending} className="min-w-0">
+          <FolderFields folder={target} />
+        </fieldset>}
         <DialogAlert message={dialog.dialogError} />
         <div className="flex justify-end gap-3">
           <Button type="button" variant="outline" disabled={dialog.dialogPending} onClick={close}>
             Cancel
           </Button>
-          <Button disabled={dialog.dialogPending}>Rename</Button>
+          <Button type="submit" loading={dialog.dialogPending}>Rename</Button>
         </div>
       </form>
     </Dialog>
@@ -153,9 +162,8 @@ function ConfirmActionDialog({
       open={open}
       title={title}
       description={description}
-      onClose={() => {
-        if (!dialog.dialogPending) onClose()
-      }}
+      busy={dialog.dialogPending}
+      onClose={onClose}
     >
       <div className="grid gap-4">
         <DialogAlert message={dialog.dialogError} />
@@ -163,7 +171,7 @@ function ConfirmActionDialog({
           <Button variant="outline" disabled={dialog.dialogPending} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="danger" disabled={dialog.dialogPending} onClick={onConfirm}>
+          <Button variant="danger" loading={dialog.dialogPending} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>
@@ -251,6 +259,7 @@ function BrowserInviteDialog({
   return (
     <Dialog
       open={invites.open}
+      busy={invites.inviting}
       title="Invite Member"
       description={`Share ${target} with a team member.`}
       onClose={invites.closeInvite}
@@ -265,6 +274,7 @@ function BrowserInviteDialog({
           Email Address
           <Input
             type="email"
+            disabled={invites.inviting}
             value={invites.email}
             onChange={(event) => invites.patch({ email: event.target.value })}
             placeholder="member@example.com"
@@ -276,24 +286,19 @@ function BrowserInviteDialog({
           <select
             className="h-11 rounded-xl border border-slate-200 px-3 text-sm"
             value={invites.role}
+            disabled={invites.inviting}
             onChange={(event) => invites.patch({ role: event.target.value })}
           >
             <option value="viewer">Can view</option>
             <option value="editor">Can edit</option>
           </select>
         </label>
-        {invites.message !== '' ? (
-          <p className="rounded-xl bg-blue-50 p-3 text-sm font-semibold text-blue-700">
-            {invites.message}
-          </p>
-        ) : null}
+        <DialogAlert message={invites.message} />
         <div className="flex justify-end gap-3 pt-2">
-          <Button type="button" variant="outline" onClick={invites.closeInvite}>
+          <Button type="button" variant="outline" disabled={invites.inviting} onClick={invites.closeInvite}>
             Cancel
           </Button>
-          <Button disabled={invites.inviting}>
-            {invites.inviting ? 'Sending...' : 'Send Invite'}
-          </Button>
+          <Button type="submit" loading={invites.inviting}>Send Invite</Button>
         </div>
       </form>
     </Dialog>

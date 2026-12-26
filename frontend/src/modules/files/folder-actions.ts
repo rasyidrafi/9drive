@@ -14,9 +14,8 @@ type DialogAction = ReturnType<typeof useDialogAction>['runDialogAction']
 
 type FolderContext = {
   activeFolderId: string | null
-  loadFiles: () => Promise<void>
   loadFolders: () => Promise<void>
-  setMessage: (message: string) => void
+  dialog: ReturnType<typeof useDialogAction>
 }
 
 type FolderRenameOptions = {
@@ -37,8 +36,8 @@ type FolderDeleteOptions = {
 export function useFolderCreation({
   activeFolderId,
   loadFolders,
-  setMessage,
-}: Pick<FolderContext, 'activeFolderId' | 'loadFolders' | 'setMessage'>) {
+  dialog,
+}: FolderContext) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [color, setColor] = useState(defaultFolderColor)
@@ -46,7 +45,7 @@ export function useFolderCreation({
 
   async function createFolder(event: FormEvent) {
     event.preventDefault()
-    try {
+    await dialog.runDialogAction(async () => {
       await apiFetch('/folders', {
         method: 'POST',
         body: JSON.stringify({ name, color, iconUrl, parentId: activeFolderId ?? null }),
@@ -56,9 +55,7 @@ export function useFolderCreation({
       setIconUrl(defaultFolderIconUrl)
       setOpen(false)
       await loadFolders()
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to create folder')
-    }
+    }, { fallback: 'Failed to create folder', success: 'Folder created' })
   }
 
   async function createDestination(name: string, parentId: string | null) {
@@ -72,7 +69,11 @@ export function useFolderCreation({
 
   return {
     open,
-    setOpen,
+    dialog,
+    setOpen: (next: boolean) => {
+      dialog.setDialogError('')
+      setOpen(next)
+    },
     name,
     setName,
     color,
@@ -113,7 +114,7 @@ export function useFolderRename({
       })
       setOpen(false)
       await Promise.all([loadFolders(), loadFiles()])
-    }, 'Failed to rename folder')
+    }, { fallback: 'Failed to rename folder', success: 'Folder renamed' })
   }
 
   return {
@@ -149,7 +150,7 @@ export function useFolderDelete({
       await Promise.all([loadFolders(), loadFiles()])
       bumpGridRevision()
       window.dispatchEvent(new Event('9drive:storage-changed'))
-    }, 'Failed to delete folder')
+    }, { fallback: 'Failed to delete folder', success: 'Folder deleted' })
   }
 
   return { open, setOpen, deleteFolder }

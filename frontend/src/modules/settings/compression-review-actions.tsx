@@ -36,8 +36,8 @@ export function ReviewActions({ id, blockedReason, action, onClose }: ActionProp
         <div className="compression-review__footer">
           <Button type="button" variant="ghost" disabled={busy !== null} onClick={onClose}>Close</Button>
           <div className="compression-review__actions">
-            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => submit('discard')}>
-              {busy === 'discard' ? 'Keeping original…' : 'Keep original'}
+            <Button type="button" variant="outline" loading={busy === 'discard'} disabled={busy !== null} onClick={() => submit('discard')}>
+              Keep original
             </Button>
             <Button type="button" variant="danger" disabled={busy !== null || blockedReason !== ''}
               aria-describedby={blockedReason ? blockedNoteId : undefined} onClick={() => changeConfirmation(true)}>
@@ -60,8 +60,8 @@ function ReplaceConfirmation({ id, busy, onCancel, onReplace }: ConfirmationProp
       </p>
       <div className="compression-review__actions">
         <Button type="button" variant="outline" disabled={busy !== null} onClick={onCancel}>Cancel</Button>
-        <Button type="button" variant="danger" disabled={busy !== null} onClick={onReplace}>
-          {busy === 'replace' ? 'Replacing…' : 'Replace permanently'}
+        <Button type="button" variant="danger" loading={busy === 'replace'} disabled={busy !== null} onClick={onReplace}>
+          Replace permanently
         </Button>
       </div>
     </div>

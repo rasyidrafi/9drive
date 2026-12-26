@@ -39,7 +39,7 @@ function useFileBrowser(view: BrowserView) {
   const folders = useBrowserFolders({ location, listing, moveTarget: actions.moveTarget })
   const preview = useFilePreview({ files, pagePath, hasNextCursor, starredOnly, stars, loadingFiles, filesError, loadMore, loadingMore, moreError, notify })
   const menus = useFileContextMenus()
-  const operations = useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage })
+  const operations = useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage, notify })
   const preferences = useFileBrowserPreferences()
   const compression = useBrowserCompression({ forgetSelection, notify, setMessage })
   useMoveShortcut((target) => actions.setMoveTarget(target))

@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 
@@ -5,6 +6,30 @@ const CURSOR_VERSION = 1
 const fields = { version: 'v', galleryAt: 'g', id: 'i' } as const
 
 export type GalleryCursor = { galleryAt: Date; id: string }
+
+type AttributeOrder = 'largest' | 'smallest' | 'name' | 'name-desc'
+const MAX_FILE_ID = 191
+const MAX_NAME_UNITS = 510
+const MAX_SIGNED_BIGINT = 9223372036854775807n
+const attributeCursor = z.object({ id: z.string().min(1).max(MAX_FILE_ID), order: z.string(), value: z.string().max(MAX_NAME_UNITS) })
+
+export function encodeAttributeCursor(row: { id: string; name: string; sizeBytes: bigint }, order: AttributeOrder) {
+  const value = order === 'name' || order === 'name-desc' ? row.name : String(row.sizeBytes)
+  return Buffer.from(JSON.stringify({ id: row.id, order, value })).toString('base64url')
+}
+
+export function decodeAttributeCursor(token: string, order: AttributeOrder) {
+  try {
+    const payload = attributeCursor.parse(JSON.parse(Buffer.from(token, 'base64url').toString('utf8')))
+    if (payload.order !== order) throw new Error('wrong order')
+    const { id, value } = payload
+    if (order === 'name' || order === 'name-desc') return { id, value }
+    if (!/^\d{1,19}$/.test(value) || BigInt(value) > MAX_SIGNED_BIGINT) throw new Error('bad size')
+    return { id, value: BigInt(value) }
+  } catch {
+    throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_CURSOR', 'Invalid cursor.')
+  }
+}
 
 /* WHY: Opaque keyset cursor over the stable (galleryAt, id) ordering. The short payload keys are
    the wire format; issued cursors must keep decoding. */

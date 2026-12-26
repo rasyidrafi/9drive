@@ -96,16 +96,15 @@ function KeyActionForm({ action, busy, error, onClose, onSubmit }: {
 }) {
   const creating = action.type === 'create'
   const submitLabel = creating ? 'Create key' : 'Revoke key'
-  const busyLabel = creating ? 'Creating…' : 'Revoking…'
   return (
     <form className="grid gap-4" aria-busy={busy} onSubmit={(event) => void onSubmit(event)}>
       {creating ? <label className="grid gap-2 font-semibold">Key name
-        <Input autoFocus required name="keyName" maxLength={191} disabled={busy} autoComplete="off" />
+        <Input required name="keyName" maxLength={191} disabled={busy} autoComplete="off" />
       </label> : <p className="api-code font-semibold wrap-anywhere">{action.key.name}</p>}
       {error !== '' && <p className="text-sm text-danger" role="alert">{error}</p>}
       <div className="api-dialog-actions">
         <Button autoFocus={!creating} variant="outline" type="button" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button variant={creating ? 'default' : 'danger'} type="submit" disabled={busy}>{busy ? busyLabel : submitLabel}</Button>
+        <Button variant={creating ? 'default' : 'danger'} type="submit" loading={busy}>{submitLabel}</Button>
       </div>
     </form>
   )
@@ -117,7 +116,7 @@ export function ApiKeyDialog(props: ActionProps) {
     if (!busy) props.onClose()
   }
   return (
-    <Dialog open {...dialogCopy[secret === null ? props.action.type : 'secret']} onClose={close}>
+    <Dialog open busy={busy} {...dialogCopy[secret === null ? props.action.type : 'secret']} onClose={close}>
       {secret === null
         ? <KeyActionForm action={props.action} busy={busy} error={error} onClose={close} onSubmit={submit} />
         : <SecretDisplay secret={secret} onClose={close} />}

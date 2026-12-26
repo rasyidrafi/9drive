@@ -49,7 +49,6 @@ function useLogout() {
 
   async function logout(cancelUploads: boolean) {
     if (loggingOut) return
-    setConfirming(false)
     setLoggingOut(true)
     if (cancelUploads) await uploads.cancelAllUploads().catch(() => undefined)
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => undefined)
@@ -87,11 +86,11 @@ export function DriveAccountMenu({ user, workspace, open, onToggle, accountRef }
       {storage && <WorkspaceInfo storage={storage} breakdown={breakdown} />}
       <button type="button" disabled={logout.loggingOut} onClick={logout.requestLogout}><LogOut />Log out</button>
     </div>}
-    <Dialog open={logout.confirming} title="Stop remaining uploads and log out?"
+    <Dialog open={logout.confirming} busy={logout.loggingOut} title="Stop remaining uploads and log out?"
       description="Files already uploaded will stay in your drive." onClose={logout.cancel}>
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={logout.cancel}>Keep uploading</Button>
-        <Button type="button" variant="danger" onClick={logout.confirm}>Stop uploads and log out</Button>
+        <Button type="button" variant="outline" disabled={logout.loggingOut} onClick={logout.cancel}>Keep uploading</Button>
+        <Button type="button" variant="danger" loading={logout.loggingOut} onClick={logout.confirm}>Stop uploads and log out</Button>
       </div>
     </Dialog>
   </div>

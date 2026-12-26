@@ -1,6 +1,7 @@
 export { GALLERY_SELECTION_LIMIT, pruneGallerySelection, selectedGalleryFiles, selectGalleryRange, toggleGallerySelection } from './gallery-selection.ts'
 
 export type GalleryFile = {
+  sizeBytes?: string
   thumbnailVersion: string
   thumbnailPositionX?: number | null
   thumbnailPositionY?: number | null

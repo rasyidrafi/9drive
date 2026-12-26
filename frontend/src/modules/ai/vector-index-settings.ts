@@ -34,7 +34,7 @@ function samePolicy(left: VectorPolicy, right: VectorPolicy) {
   return left.image === right.image && left.face === right.face
 }
 
-export function createVectorIndexApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
+export function createVectorIndexApi(fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>, onFaceWithdrawal?: () => void) {
   return {
     async status(signal: AbortSignal) {
       const data = await fetchJson<unknown>('/system/ai/vector/status', { signal, cache: 'no-store' })
@@ -42,6 +42,7 @@ export function createVectorIndexApi(fetchJson: <T>(path: string, options?: Requ
       return data
     },
     async save({ image, face }: VectorPolicy, signal: AbortSignal) {
+      if (!face) onFaceWithdrawal?.()
       const policy = await fetchJson<unknown>('/system/ai/vector/policy', { method: 'PUT', signal, body: JSON.stringify({ image, face }) })
       if (!validPolicy(policy) || !samePolicy(policy, { image, face })) throw new Error('Unconfirmed vector index policy')
       return policy

@@ -86,7 +86,7 @@ export function MediaViewerDetails({ viewer }: ViewerProps) {
           <X size={17} />
         </button>
       </div>
-      <FileDetails file={viewer.file} onBoxes={viewer.onBoxes} />
+      <FileDetails file={{ ...viewer.file, dimensions: viewer.dimensions }} onBoxes={viewer.onBoxes} />
     </aside>
   )
 }

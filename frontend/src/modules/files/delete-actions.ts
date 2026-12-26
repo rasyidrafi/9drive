@@ -43,7 +43,7 @@ export function useDeleteFile({
       forgetSelection(fileIds)
       await loadFiles()
       window.dispatchEvent(new Event('9drive:storage-changed'))
-    }, 'Failed to delete files')
+    }, { fallback: 'Failed to delete files', success: 'Moved to Trash' })
   }
   return { deleteFile }
 }

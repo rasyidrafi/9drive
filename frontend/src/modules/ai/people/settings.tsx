@@ -1,16 +1,18 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
 import { Dialog } from '@/components/ui/dialog'
 import { apiFetch } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { createVectorIndexSettings } from '../vector-index-settings'
 import { PeopleSettingsLoading } from './loading'
 import { createPeopleSettingsApi, type PeopleSettingsAction } from './settings-api'
+import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
 import { GroupingProgress, GroupingSummary } from './settings-grouping-status'
 import { canChangePeopleSettings, createPeopleSettings } from './settings-state'
 
-const api = createPeopleSettingsApi({ fetchJson: apiFetch })
+const api = createPeopleSettingsApi({ fetchJson: apiFetch, onWithdrawal: discardPeopleThumbnails })
 const actions = {
   enable: {
     label: 'Enable People grouping',
@@ -116,18 +118,16 @@ function SettingsHeader({ settings, snapshot }: { settings: Settings; snapshot: 
   )
 }
 
-function changeFeedback(notice: NonNullable<Snapshot['notice']>) {
+function changeFeedback(notice: 'conflict' | 'unconfirmed') {
   if (notice === 'conflict')
     return {
       text: 'People settings changed before your action could be saved. Review the current status and confirm again if you still want to make the change.',
       error: true,
     }
-  if (notice === 'unconfirmed')
-    return {
-      text: 'Could not confirm your action. Check the refreshed People status before trying again.',
-      error: true,
-    }
-  return { text: getActionDetails(notice).notice, error: false }
+  return {
+    text: 'Could not confirm your action. Check the refreshed People status before trying again.',
+    error: true,
+  }
 }
 
 function GroupingActions({ settings, snapshot }: { settings: Settings; snapshot: Snapshot }) {
@@ -154,26 +154,32 @@ function GroupingActions({ settings, snapshot }: { settings: Settings; snapshot:
   )
 }
 
-type ConfirmationProps = { confirmation: PeopleSettingsAction; settings: Settings }
+type ConfirmationProps = { confirmation: PeopleSettingsAction; settings: Settings; saving: boolean; notify: (message: string) => void }
 
-function ConfirmPeopleChange({ confirmation, settings }: ConfirmationProps) {
+function ConfirmPeopleChange({ confirmation, settings, saving, notify }: ConfirmationProps) {
   const { label, description } = getActionDetails(confirmation)
+  async function submit() {
+    await settings.confirm()
+    if (settings.getSnapshot().notice === confirmation) notify(getActionDetails(confirmation).notice)
+  }
   return (
     <Dialog
       open
       title={`${label}?`}
+      busy={saving}
       description={description}
       className="storage-dialog"
       onClose={settings.close}
     >
       <div className="storage-actions storage-actions--end">
-        <Button type="button" variant="outline" onClick={settings.close}>
+        <Button type="button" variant="outline" disabled={saving} onClick={settings.close}>
           Cancel
         </Button>
         <Button
           type="button"
           variant={confirmation === 'reset' ? 'danger' : 'default'}
-          onClick={() => void settings.confirm()}
+          loading={saving}
+          onClick={() => void submit()}
         >
           {label}
         </Button>
@@ -186,13 +192,15 @@ type PeopleSettingsProps = { vectorSettings: ReturnType<typeof createVectorIndex
 
 export function PeopleSettings({ vectorSettings }: PeopleSettingsProps) {
   const { settings, snapshot } = usePeopleSettings(vectorSettings)
+  const { toast, notify } = useToast()
   const { status, phase, confirmation, indexUpdating, notice } = snapshot
   if (phase === 'disabled') return null
 
   return (
     <section className="storage-stack" aria-labelledby="ml-people-title">
       <SettingsHeader settings={settings} snapshot={snapshot} />
-      {notice && <StorageNotice feedback={changeFeedback(notice)} />}
+      {toast}
+      {(notice === 'conflict' || notice === 'unconfirmed') && <StorageNotice feedback={changeFeedback(notice)} />}
       {phase === 'failed' && (
         <StorageNotice
           feedback={{
@@ -210,7 +218,7 @@ export function PeopleSettings({ vectorSettings }: PeopleSettingsProps) {
           <GroupingActions settings={settings} snapshot={snapshot} />
         </>
       )}
-      {confirmation && <ConfirmPeopleChange confirmation={confirmation} settings={settings} />}
+      {confirmation && <ConfirmPeopleChange confirmation={confirmation} settings={settings} saving={phase === 'saving'} notify={notify} />}
     </section>
   )
 }

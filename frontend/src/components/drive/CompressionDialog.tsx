@@ -130,10 +130,11 @@ function CompressionConfirmationButtons({
       <Button
         type="button"
         variant={notice?.mode === 'replace' ? 'danger' : 'default'}
-        disabled={pending || loading || !policy}
+        loading={pending}
+        disabled={loading || !policy}
         onClick={onConfirm}
       >
-        {pending ? 'Queueing…' : (notice?.confirmLabel ?? 'Queue compression')}
+        {notice?.confirmLabel ?? 'Queue compression'}
       </Button>
     </div>
   )
@@ -231,7 +232,7 @@ export function CompressionDialog(props: CompressionDialogProps) {
   const confirmation = useCompressionConfirmation(props)
   const copy = compressionTargetCopy(props.target)
   return (
-    <Dialog open title={copy.title} description={copy.description} onClose={confirmation.onClose}>
+    <Dialog open busy={confirmation.pending} title={copy.title} description={copy.description} onClose={confirmation.onClose}>
       <CompressionConfirmation {...confirmation} />
     </Dialog>
   )

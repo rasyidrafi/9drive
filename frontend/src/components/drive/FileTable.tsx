@@ -10,7 +10,7 @@ export function FileTable({ mode = 'default', onCopy, ...collection }: FileColle
   function metadata(file: FileItem) {
     const detail = mode === 'archived' ? file.location : mode === 'shared' ? file.owner : file.folderName
     const date = mode === 'archived' ? file.archivedDate : mode === 'recent' ? file.openedDate : mode === 'starred' ? file.starredDate : file.date
-    return [detail, date, file.size, file.access].filter(Boolean).join(' · ')
+    return [detail, date, file.access].filter(Boolean).join(' · ')
   }
 
   return (

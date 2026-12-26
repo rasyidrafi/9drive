@@ -122,7 +122,7 @@ async function confirmChange(runtime: SettingsRuntime) {
   const { confirmation, revision } = change
   const controller = new AbortController()
   requests.write = controller
-  update({ phase: 'saving', confirmation: null, notice: null })
+  update({ phase: 'saving', notice: null })
   try {
     await api.mutate({ action: confirmation, revision, signal: controller.signal })
     if (!controller.signal.aborted) update({ notice: confirmation })
@@ -183,7 +183,7 @@ export function createPeopleSettings(api: SettingsApi) {
       if (canChangePeopleSettings(getSnapshot(), action)) update({ confirmation: action })
     },
     close(this: void) {
-      if (getSnapshot().confirmation) update({ confirmation: null })
+      if (!requests.write && getSnapshot().confirmation) update({ confirmation: null })
     },
     confirm: () => confirmChange(runtime),
     cancel() {

@@ -76,8 +76,8 @@ function EditorActions({ hasSize, saving, imageFailed, onReset, onCancel, onSave
       <RotateCcw size={14} aria-hidden="true" /> Reset
     </Button>
     <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
-    <Button type="button" size="sm" disabled={saving || !hasSize || imageFailed} onClick={onSave}>
-      <Check size={15} aria-hidden="true" /> {saving ? 'Saving…' : 'Save position'}
+    <Button type="button" size="sm" loading={saving} disabled={!hasSize || imageFailed} onClick={onSave}>
+      <Check size={15} aria-hidden="true" /> Save position
     </Button>
   </footer>
 }

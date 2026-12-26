@@ -26,7 +26,7 @@ export function useRenameFile({ activeFile, loadFiles, runDialogAction }: Rename
       await apiFetch(`/files/${fileId}`, { method: 'PATCH', body: JSON.stringify({ name: value }) })
       setOpen(false)
       await loadFiles()
-    }, 'Failed to rename file')
+    }, { fallback: 'Failed to rename file', success: 'File renamed' })
   }
 
   return { open, setOpen, value, setValue, openRename, renameFile }

@@ -53,14 +53,16 @@ function Workspace() {
   return h('div', { 'data-route-search': search }, h(Outlet, { context: { accounts: [] } }))
 }
 
-async function mount(t, onRename) {
+async function mount(t, onMutation) {
   const requests = []
   const folderFiles = [file('draft', 'Draft.pdf', 'reports')]
   const unexpected = []
   t.mock.method(globalThis, 'fetch', async (input, { method = 'GET', body } = {}) => {
     const url = new URL(input)
     requests.push({ url, method })
-    if (method === 'PATCH' && onRename) return onRename(url.pathname, JSON.parse(body))
+    if (onMutation && (method === 'PATCH' || (method === 'POST' && url.pathname === '/folders'))) {
+      return onMutation(url.pathname, JSON.parse(body))
+    }
     if (method === 'GET' && url.pathname === '/library/stars') return Response.json({ fileIds: [] })
     if (method === 'GET' && url.pathname === '/folders' && url.searchParams.get('all') === '1') {
       return Response.json({ folders: [{ id: 'reports', name: 'Reports', color: 'blue', updatedAt: date }] })
@@ -112,6 +114,36 @@ test('folder navigation scopes listing requests and upload completion refreshes 
   assert.deepEqual(listings().map(({ url }) => url.searchParams.get('folderId')), [null, 'reports', 'reports'])
 })
 
+test('modifier clicks extend selection in display order and select-all leaves editors alone', async t => {
+  const { container, folderFiles, search } = await mount(t)
+  for (const id of ['a', 'b', 'c', 'd']) folderFiles.push(file(id, `${id}.pdf`, 'reports'))
+  await click(container, 'button[title="Reports"]')
+  const cards = container.querySelectorAll('button.folio-open[title*=".pdf"]')
+  const boxes = container.querySelectorAll('input[aria-label^="Select "][aria-label$=".pdf"]')
+  const checked = () => [...boxes].map(box => box.checked)
+  async function modified(node, keys) {
+    await act(async () => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, ...keys })))
+  }
+  await modified(cards[0], { ctrlKey: true })
+  await modified(cards[4], { metaKey: true })
+  await modified(boxes[2], { shiftKey: true })
+  assert.deepEqual(checked(), [true, false, true, true, true])
+  await modified(cards[3], { ctrlKey: true })
+  assert.deepEqual(checked(), [true, false, true, false, true])
+  assert.equal(search().has('fileId'), false)
+  async function selectAll(target) {
+    const event = new window.KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })
+    await act(async () => target.dispatchEvent(event))
+    return event.defaultPrevented
+  }
+  const editor = container.appendChild(document.createElement('input'))
+  assert.equal(await selectAll(editor), false)
+  editor.remove()
+  assert.equal(await selectAll(boxes[0]), true)
+  assert.equal(await selectAll(document.body), true)
+  assert.deepEqual(checked(), [true, true, true, true, true])
+})
+
 test('clearing file selection permits opening and closing a URL-backed document preview', async t => {
   const { container, search, requests } = await mount(t)
   const checkbox = '[aria-label="Select Guide.pdf"]'
@@ -138,6 +170,102 @@ test('clearing file selection permits opening and closing a URL-backed document 
   assert.match(container.textContent, /Guide\.pdf/)
 })
 
+async function submitName(field, next) {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  await act(async () => {
+    setter.call(field, next)
+    field.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  // JSDOM doesn't perform Enter's implicit click on the first submit button.
+  const submit = [...field.form.elements].find(control => control.type === 'submit')
+  assert.ok(submit)
+  await act(async () => submit.click())
+}
+
+test('new folder focuses the name and creates with the default submit button', async t => {
+  const names = []
+  const { container } = await mount(t, (path, body) => {
+    names.push(body.name)
+    return Response.json({ status: 'ok' })
+  })
+  await click(container, '[aria-label="New folder"]')
+  const field = container.querySelector('dialog[open] input[required]')
+  assert.ok(document.activeElement === field)
+  await submitName(field, 'Invoices')
+  assert.deepEqual(names, ['Invoices'])
+  assert.ok(container.querySelector('dialog[open]') === null)
+  assert.match(container.textContent, /Folder created/)
+})
+
+test('pending folder creation locks dismissal, then allows retry with the original name', async t => {
+  const pending = Promise.withResolvers()
+  let attempts = 0
+  const { container } = await mount(t, () => ++attempts === 1 ? pending.promise : Response.json({ status: 'ok' }))
+  await click(container, '[aria-label="New folder"]')
+  const dialog = container.querySelector('dialog[open]')
+  const field = dialog.querySelector('input[required]')
+  await submitName(field, 'Invoices')
+  const submit = dialog.querySelector('button[type="submit"]')
+  assert.ok(submit.disabled && submit.querySelector('svg.animate-spin'))
+  assert.equal(submit.getAttribute('aria-busy'), 'true')
+  assert.ok(dialog.querySelector('[aria-label="Close dialog"]').disabled)
+  assert.ok([...dialog.querySelectorAll('button')].find(button => button.textContent === 'Cancel').disabled)
+  await act(async () => {
+    submit.click()
+    const escape = new window.Event('cancel', { cancelable: true })
+    dialog.dispatchEvent(escape)
+    assert.ok(escape.defaultPrevented)
+    dialog.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: 100 }))
+  })
+  assert.equal(attempts, 1)
+  assert.ok(dialog.open)
+  await act(async () => pending.resolve(Response.json({ message: 'Name already taken' }, { status: 409 })))
+  assert.ok(dialog.open && !submit.disabled && !field.disabled)
+  assert.equal(field.value, 'Invoices')
+  assert.ok(dialog.querySelector('[role="alert"]').textContent)
+  await submitName(field, 'Invoices 2')
+  assert.equal(attempts, 2)
+  assert.ok(!dialog.open)
+})
+
+test('permanent deletion shows progress on the button, keeps uncertain results open and toasts success', async t => {
+  const { TrashPage } = await vite.ssrLoadModule('/src/pages/TrashPage.tsx')
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const originalFrame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    globalThis.requestAnimationFrame = originalFrame
+  })
+  const pending = Promise.withResolvers()
+  let attempts = 0
+  const item = { ...file('old', 'Old.pdf'), provider: 'google_drive', connectedAccount: null, deletedAt: date }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'DELETE') return ++attempts === 1 ? pending.promise : Response.json({ deleted: 1, failed: [] })
+    return Response.json({ files: attempts === 2 ? [] : [item] })
+  })
+  await act(async () => root.render(h(MemoryRouter, null, h(TrashPage))))
+  const start = async () => {
+    await click(container, '[aria-label="Permanently delete Old.pdf"]')
+    const submit = [...container.querySelectorAll('dialog button')].find(button => button.textContent.trim() === 'Delete permanently')
+    await act(async () => submit.click())
+    return submit
+  }
+  const submit = await start()
+  assert.ok(submit.disabled && submit.querySelector('svg.animate-spin'))
+  assert.doesNotMatch(container.textContent, /Deleting files/)
+  await act(async () => pending.resolve(Response.json({ deleted: 0, failed: [] })))
+  assert.match(container.querySelector('dialog[open] [role="alert"]').textContent, /could not be confirmed/)
+  assert.ok(!submit.isConnected)
+  await click(container, '[aria-label="Close dialog"]')
+  await start()
+  assert.ok(!container.querySelector('dialog'))
+  assert.match(container.textContent, /Permanently deleted 1 file/)
+  assert.ok(container.querySelector('[aria-label="Dismiss notification"]'))
+})
+
 test('file and folder renames keep distinct selection, payload and pending behavior', async t => {
   const changes = []
   const pending = Promise.withResolvers()
@@ -153,12 +281,7 @@ test('file and folder renames keep distinct selection, payload and pending behav
     const field = container.querySelector('dialog[open] input[data-rename]')
     assert.ok(document.activeElement === field)
     assert.equal(field.value.slice(field.selectionStart, field.selectionEnd), selection)
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
-    await act(async () => {
-      setter.call(field, next)
-      field.dispatchEvent(new window.Event('input', { bubbles: true }))
-    })
-    await act(async () => field.form.requestSubmit())
+    await submitName(field, next)
   }
   await rename('Guide.pdf', 'Manual.pdf', 'Guide')
   assert.deepEqual(changes[0], { path: '/files/guide', body: { name: 'Manual.pdf' } })

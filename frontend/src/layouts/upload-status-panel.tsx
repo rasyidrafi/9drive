@@ -1,5 +1,6 @@
 import { Ban, CheckCircle, ChevronDown, CircleAlert, CloudUpload, Minus, RotateCcw, TriangleAlert, X } from 'lucide-react'
 import type { UploadProgressState } from '@/context/UploadContext'
+import { Button } from '@/components/ui/button'
 import { ProgressBar, UploadRow } from '@/layouts/upload-status-row'
 import { useUploadPanel, type UploadPanelModel } from '@/layouts/upload-status-panel-state'
 
@@ -19,7 +20,7 @@ function PanelLiveRegion({ announcement }: { announcement: UploadPanelModel['ann
 function UploadDismissButton({ panel }: { panel: UploadPanelModel }) {
   const { snapshot, elements, actions, handlers } = panel
   if (snapshot.active) {
-    return <button ref={elements.headerButtonRef} type="button" aria-label="Minimize upload status" title="Minimize" onClick={handlers.minimize}><Minus size={17} /></button>
+    return <button ref={elements.headerButtonRef} type="button" disabled={panel.confirm.cancelling} aria-label="Minimize upload status" title="Minimize" onClick={handlers.minimize}><Minus size={17} /></button>
   }
   return <button ref={elements.headerButtonRef} type="button" aria-label="Close upload status" title="Close" onClick={actions.dismissUploadProgress}><X size={17} /></button>
 }
@@ -83,10 +84,11 @@ function UploadConfirmDialog({ panel }: { panel: UploadPanelModel }) {
     <p id={elements.confirmDescriptionId}>
       Completed uploads are kept. {cancellableCount} remaining {cancellableCount === 1 ? 'file' : 'files'} will be canceled.
     </p>
+    {confirm.cancelError && <p role="alert">Could not cancel all uploads. Check the remaining files and try again.</p>}
     <div className="upload-confirm-actions">
-      <button ref={confirm.keepButtonRef} type="button" onClick={() => confirm.closeConfirm(true)}>Keep uploading</button>
-      <button type="button" className="upload-confirm-danger" aria-label={`Cancel ${cancellableCount} remaining uploads`}
-        onClick={handlers.confirmCancelAll}>Cancel uploads</button>
+      <button ref={confirm.keepButtonRef} type="button" disabled={confirm.cancelling} onClick={() => confirm.closeConfirm(true)}>Keep uploading</button>
+      <Button type="button" loading={confirm.cancelling} variant="danger" className="upload-confirm-danger" aria-label={`Cancel ${cancellableCount} remaining uploads`}
+        onClick={() => void handlers.confirmCancelAll()}>Cancel uploads</Button>
     </div>
   </dialog>
 }

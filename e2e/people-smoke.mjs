@@ -74,6 +74,11 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   const right = await albumFor(rightFiles)
   const ambiguous = await fixture(vector([0, 1], [1, 1]))
   const candidate = await observation(ambiguous, 'review')
+  const reviewThumbnail = await thumbnail(candidate)
+  assert.equal(reviewThumbnail.status, 200, 'first Review visit')
+  assert.match(reviewThumbnail.headers.get('content-type') ?? '', /^image\/webp/)
+  const reviewBytes = Buffer.from(await reviewThumbnail.arrayBuffer())
+  assert.ok(reviewBytes.length > 0 && reviewBytes.length <= 262_144)
   const proposed = candidate.suggestion?.id
   assert.ok(proposed === left.id || proposed === right.id, 'review must propose a plausible person')
   const destination = proposed === left.id ? right.id : left.id
@@ -117,7 +122,7 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   const good = await thumbnail(candidate)
   assert.equal(good.status, 200, 'eligible face thumbnail')
   assert.match(good.headers.get('content-type') ?? '', /^image\/webp/)
-  await good.arrayBuffer()
+  assert.ok(reviewBytes.equals(Buffer.from(await good.arrayBuffer())), 'album reuses the Review observation after correction')
   assert.equal((await thumbnail(candidate, B)).status, 404, 'foreign face thumbnail')
   await putPolicy(A, false, false)
   await pp('/people', undefined, 403)

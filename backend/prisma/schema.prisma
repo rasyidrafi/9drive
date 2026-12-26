@@ -730,6 +730,7 @@ model AiPeopleFace {
   source      AiPeopleSource @relation(fields: [userId, jobId, fileId, space], references: [userId, jobId, fileId, space], onDelete: Cascade)
   person      AiPerson? @relation(fields: [userId, personId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
   work        AiPeopleWork?
+  thumbnail   AiPeopleThumbnail?
 
   @@unique([userId, id], map: "ai_people_face_owner_key")
   @@unique([userId, jobId, slot], map: "ai_people_face_slot_key")
@@ -737,6 +738,18 @@ model AiPeopleFace {
   @@index([userId, personId, space, confirmed, core], map: "ai_people_face_membership_idx")
   @@index([userId, fileId], map: "ai_people_face_file_idx")
   @@map("ai_people_faces")
+}
+
+model AiPeopleThumbnail {
+  userId     String @map("user_id") @db.Char(36)
+  faceId     String @map("face_id") @db.Char(64)
+  identity   String @db.Char(64)
+  proof      String @db.Char(64)
+  image      Bytes  @db.MediumBlob
+  face       AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade)
+
+  @@id([userId, faceId])
+  @@map("ai_people_thumbnails")
 }
 
 model AiPeopleRejection {

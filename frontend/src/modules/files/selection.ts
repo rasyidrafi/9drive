@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useState } from 'react'
 import { apiFetch } from '@/lib/api'
+import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 import type { FileItem } from '@/data/drive-data'
 import { fileWithId } from './mapping'
@@ -100,19 +101,21 @@ function useClearSelection({ request, setSelecting, setSelected }: SelectionRese
   }, [request, setSelecting, setSelected])
 }
 
-function useToggleFileSelection({ request, setSelecting, setSelected }: SelectionReset) {
-  return useCallback((file: FileItem) => {
+function useToggleFileSelection({ request, setSelecting, setSelected }: SelectionReset, rangeFor: ReturnType<typeof useSelectionRange>) {
+  return useCallback((file: FileItem, shift = false) => {
     const fileId = fileWithId(file)
     if (fileId === undefined) return
+    const range = rangeFor(fileId, shift)
     request.cancel()
     setSelecting(false)
     setSelected((current) => {
+      if (range) return new Set([...current, ...range])
       const next = new Set(current)
       if (!current.has(fileId)) next.add(fileId)
       else next.delete(fileId)
       return next
     })
-  }, [request, setSelecting, setSelected])
+  }, [request, setSelecting, setSelected, rangeFor])
 }
 
 function useForgetSelection(setSelected: SelectionUpdate) {
@@ -163,10 +166,15 @@ export function useFileSelection(options: FileSelectionOptions) {
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set())
   const reset: SelectionReset = { request, setSelecting, setSelected: setSelectedFileIds }
   const clearSelection = useClearSelection(reset)
-  const toggleFileSelection = useToggleFileSelection(reset)
+  const rangeFor = useSelectionRange(selectedFileIds, () => options.files.map(fileWithId).filter(id => id !== undefined))
+  const toggleFileSelection = useToggleFileSelection(reset, rangeFor)
   const forgetSelection = useForgetSelection(setSelectedFileIds)
   const toggleAllVisibleFiles = useToggleAllVisible({
     options, selectedFileIds, request, setSelecting, setSelected: setSelectedFileIds, clearSelection,
+  })
+  const allSelected = allVisibleSelected(selectedFileIds, options)
+  useSelectAll(options.files.length > 0, () => {
+    if (!selecting && !allSelected) toggleAllVisibleFiles()
   })
 
   useSelectionReset({ ...reset, filesPath: options.filesPath, starredOnly: options.starredOnly })
@@ -178,7 +186,7 @@ export function useFileSelection(options: FileSelectionOptions) {
   return {
     selectedFileIds,
     selecting,
-    allVisibleSelected: allVisibleSelected(selectedFileIds, options),
+    allVisibleSelected: allSelected,
     toggleFileSelection,
     toggleAllVisibleFiles,
     clearSelection,

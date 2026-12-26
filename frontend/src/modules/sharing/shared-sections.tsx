@@ -57,6 +57,7 @@ function InviteRow({ invite, onRevoke }: { invite: Invite; onRevoke?: () => void
         {onRevoke ? (
           <>
             Invited {invite.email} · {formatDate(invite.createdAt)}
+            {sizeBytes !== '' ? ` · ${formatBytes(sizeBytes)}` : ''}
           </>
         ) : (
           <>

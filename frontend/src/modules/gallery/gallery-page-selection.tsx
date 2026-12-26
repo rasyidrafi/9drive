@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSelectAll } from '@/lib/collection-selection'
 import { Button } from '@/components/ui/button'
 import { GALLERY_SELECTION_LIMIT, toggleGallerySelection } from '@/lib/gallery-selection'
 import { selectedTimelineFiles, timelineRange, type TimelineData } from '@/lib/gallery-virtualization'
@@ -15,6 +16,16 @@ export function useGalleryPageSelection(data: TimelineData) {
 
   const selected = useMemo(() => selectedTimelineFiles(data, selectedIds), [data, selectedIds])
   const atLimit = selectedIds.size >= GALLERY_SELECTION_LIMIT
+  useSelectAll(data.items.length > 0, () => {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      for (const { file } of data.items) {
+        if (next.size >= GALLERY_SELECTION_LIMIT) break
+        next.add(file.id)
+      }
+      return next
+    })
+  })
 
   const clearSelection = useCallback(() => setSelectedIds(new Set()), [])
   const toggleSelection = useCallback((id: string) => {

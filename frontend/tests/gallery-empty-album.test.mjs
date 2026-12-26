@@ -10,13 +10,14 @@ function control(container, tag, label) {
   return element
 }
 
-test('Show all albums clears the empty album filter and loads the whole gallery', async (t) => {
+async function mountGallery(t, files = []) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://9drive.test/' })
   const globals = {
     window: dom.window,
     document: dom.window.document,
     localStorage: dom.window.localStorage,
     HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
     AbortController: dom.window.AbortController,
     ResizeObserver: class {
       observe() {}
@@ -42,6 +43,7 @@ test('Show all albums clears the empty album filter and loads the whole gallery'
     }
   })
   Object.assign(globalThis, globals)
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 900, 600)
   process.env.NODE_ENV = 'development'
 
   const album = { id: 'empty-album', name: 'Empty album', count: 0, coverFileId: null, coverThumbnailVersion: null }
@@ -53,7 +55,7 @@ test('Show all albums clears the empty album filter and loads the whole gallery'
     if (method === 'GET' && url.pathname === '/library/albums') return Response.json({ albums: [album] })
     if (method === 'GET' && url.pathname === '/gallery') {
       galleryRequests.push(url.searchParams.get('albumId'))
-      return Response.json({ files: [], nextCursor: null })
+      return Response.json({ files, nextCursor: null })
     }
     unexpected.push(`${method} ${url.pathname}${url.search}`)
     throw new Error(`Unexpected request: ${unexpected.at(-1)}`)
@@ -80,6 +82,30 @@ test('Show all albums clears the empty album filter and loads the whole gallery'
   await act(async () => root.render(createElement(MemoryRouter, null,
     createElement(UploadProvider, null, createElement(GalleryPage)))))
 
+  return { container, act, album, galleryRequests, unexpected }
+}
+
+test('gallery modifier clicks and select-all include unmounted items up to the action limit', async t => {
+  const files = Array.from({ length: 105 }, (_, index) => ({
+    id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
+  }))
+  const { container, act } = await mountGallery(t, files)
+  const tiles = container.querySelectorAll('.gallery-open')
+  assert.ok(tiles.length >= 4 && tiles.length < files.length)
+  async function click(index, keys) {
+    await act(async () => tiles[index].dispatchEvent(new window.MouseEvent('click', { bubbles: true, ...keys })))
+  }
+  await click(0, { ctrlKey: true })
+  await click(3, { shiftKey: true })
+  assert.equal(container.querySelectorAll('.gallery-select:checked').length, 4)
+  await click(1, { metaKey: true })
+  assert.equal(container.querySelectorAll('.gallery-select:checked').length, 3)
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', metaKey: true })))
+  assert.match(container.textContent, /100 selected \(limit 100\)/)
+})
+
+test('Show all albums clears the empty album filter and loads the whole gallery', async (t) => {
+  const { container, act, album, galleryRequests, unexpected } = await mountGallery(t)
   const allAlbums = control(container, 'button', 'All albums')
   const albumButton = container.querySelector('button[title="Empty album (0)"]')
   assert.ok(albumButton, 'Missing empty album button')

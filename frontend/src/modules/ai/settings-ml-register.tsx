@@ -66,7 +66,7 @@ function RegisterWorkerForm({ draft, request, onClose }: {
     {error !== '' && <StorageNotice feedback={{ text: error, error: true }} />}
     <div className="storage-actions storage-actions--end">
       <Button type="button" variant="outline" onClick={onClose} disabled={saving}>{attemptFailed ? 'Close' : 'Cancel'}</Button>
-      {!attemptFailed && <Button type="submit" disabled={saving || (draft.grantsFace && !draft.faceConsent)}>{saving ? 'Registering…' : 'Register worker'}</Button>}
+      {!attemptFailed && <Button type="submit" loading={saving} disabled={draft.grantsFace && !draft.faceConsent}>Register worker</Button>}
     </div>
   </form>
 }
@@ -109,7 +109,7 @@ export function RegisterWorker({ onClose, onRegistered, onUnconfirmed }: {
   useTokenExpiry({ expiresAt: request.registration?.expiresAt, confirmation, setRegistration: request.setRegistration })
   const close = () => { if (!request.saving) onClose() }
   const registration = request.registration
-  return <Dialog open title={registration !== null ? 'One-time enrollment token' : 'Register worker'} className="storage-dialog" onClose={close}
+  return <Dialog open busy={request.saving} title={registration !== null ? 'One-time enrollment token' : 'Register worker'} className="storage-dialog" onClose={close}
     description={registration !== null ? 'The worker is pending until it enrolls. Registering it does not queue or process any images.' : 'Register a worker you trust. Any-model tasks enroll by task only; the worker supplies its actual model on its host. Image embedding and Face analysis must match exactly.'}>
     {registration !== null
       ? <EnrollmentToken registration={registration} saving={request.saving} confirmation={confirmation} tokenField={tokenField} onClose={close} />

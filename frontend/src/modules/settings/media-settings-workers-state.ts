@@ -1,5 +1,6 @@
 import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import type { Feedback } from '@/modules/storage/storage-feedback'
+import { useToast } from '@/components/ui/toast'
 import {
   mediaTasks,
   notifyMediaChanged,
@@ -59,6 +60,7 @@ export function useIssuedWorkerToken() {
 
 export function useWorkerLifecycle({ setData, loading, hasError, refresh, updateWorker }: WorkerLifecycleOptions) {
   const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const { toast, notify } = useToast()
   const [changingWorker, setChangingWorker] = useState<string | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<MediaWorker | null>(null)
   const [revokeError, setRevokeError] = useState('')
@@ -76,7 +78,7 @@ export function useWorkerLifecycle({ setData, loading, hasError, refresh, update
         workers: previous.workers.map((candidate) => candidate.id === worker.id ? { ...candidate, status } : candidate),
       } : previous)
       const message = status === 'paused' ? `${worker.name} paused.` : status === 'active' ? `${worker.name} resumed.` : `${worker.name} revoked.`
-      setFeedback({ text: message })
+      notify(message)
       if (status === 'revoked') setRevokeTarget(null)
       notifyMediaChanged()
     } catch {
@@ -102,7 +104,7 @@ export function useWorkerLifecycle({ setData, loading, hasError, refresh, update
     }
   }
 
-  return { feedback, setFeedback, changingWorker, revokeTarget, revokeError, changeStatus, requestRevoke, closeRevoke }
+  return { feedback, toast, setFeedback, changingWorker, revokeTarget, revokeError, changeStatus, requestRevoke, closeRevoke }
 }
 
 export function useRegisterWorkerForm({ validateDraft, onSubmit, onRegistered, onFailed }: RegistrationFormOptions) {

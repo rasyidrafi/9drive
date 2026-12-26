@@ -26,7 +26,7 @@ function useTryFile({
 }: {
   target: Target
   video: boolean
-  onFinished: () => void
+  onFinished: (queued: boolean) => void
 }) {
   const kind: 'image' | 'video' = video ? 'video' : 'image'
   const { data, loading, failed } = useSnapshot(video ? api.recentVideos : api.recentImages)
@@ -49,13 +49,8 @@ function useTryFile({
         },
         fileId,
       )
-      setFeedback({
-        text:
-          queued > 0
-            ? `One ${kind} queued. Refresh jobs to check its status.`
-            : 'No new job. This file may already have a job or may no longer be available.',
-      })
-      onFinished()
+      if (!queued) setFeedback({ text: 'No new job. This file may already have a job or may no longer be available.' })
+      onFinished(queued > 0)
     } catch {
       setFeedback({
         text: 'Could not confirm queueing. Check the jobs list before retrying.',
@@ -161,10 +156,11 @@ function TryFileActions({ state, onClose }: { state: TryFileState; onClose: () =
         {!hasResult && state.data !== null && state.data.files.length > 0 && (
           <Button
             type="button"
-            disabled={saving || fileId === '' || needsConsent}
+            loading={saving}
+            disabled={fileId === '' || needsConsent}
             onClick={() => void state.submit()}
           >
-            {saving ? 'Queueing…' : 'Queue one preview'}
+            Queue one preview
           </Button>
         )}
       </div>
@@ -181,13 +177,14 @@ export function TryFile({
   target: Target
   video: boolean
   onClose: () => void
-  onFinished: () => void
+  onFinished: (queued: boolean) => void
 }) {
   const state = useTryFile({ target, video, onFinished })
   const { task } = target.grant
   const hasFiles = state.data !== null && state.data.files.length > 0
   return (
     <Dialog
+      busy={state.saving}
       open
       title={`Try one ${state.kind}`}
       className="storage-dialog"

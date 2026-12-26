@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
 import { saveThumbnailSettings, type ThumbnailSettings } from '@/lib/thumbnail-settings'
 import type { ThumbnailAction, ThumbnailFrame } from './video-thumbnail'
 import { ThumbnailEditor } from './ThumbnailEditor'
@@ -29,7 +30,8 @@ function Message({ title, children, cancel, confirm }: {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   async function submit() {
-    if (!confirm) return
+    if (!confirm || busy) return
+    setFailed(false)
     setBusy(true)
     try { await confirm.run() } catch { setFailed(true); setBusy(false) }
   }
@@ -39,8 +41,7 @@ function Message({ title, children, cancel, confirm }: {
     {failed && <p role="alert" className="mt-2 text-danger">Could not save the thumbnail. Try again.</p>}
     <div className="mt-4 flex justify-end gap-3">
       <button type="button" disabled={busy} onClick={cancel}>{confirm ? 'Cancel' : 'Close'}</button>
-      {confirm && <button type="button" className="rounded-lg bg-primary px-3 py-2 text-white" disabled={busy}
-        onClick={() => void submit()}>{busy ? 'Saving…' : confirm.text}</button>}
+      {confirm && <Button type="button" loading={busy} onClick={() => void submit()}>{confirm.text}</Button>}
     </div>
   </div>
 }

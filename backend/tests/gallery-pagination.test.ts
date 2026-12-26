@@ -12,9 +12,27 @@ const { signAccessToken } = require('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
 const { thumbnailVersion } = require('../src/modules/media/version.js')
 const {
-  galleryRouter, encodeGalleryCursor, decodeGalleryCursor, localDayRangeUtc,
+  galleryRouter, encodeGalleryCursor, decodeGalleryCursor, localDayRangeUtc, buildGalleryQuery,
 } = require('../src/modules/gallery/gallery.routes.js')
 const token = signAccessToken({ sub: 'owner', sid: 'session' })
+
+test('gallery attribute sorts seek by exact key and id, without forcing the date index', () => {
+  const { encodeAttributeCursor } = require('../src/modules/gallery/cursor.js')
+  const row = { id: 'tie', name: 'a photo.jpg', sizeBytes: 9007199254740993n }
+  for (const order of ['largest', 'smallest', 'name', 'name-desc']) {
+    const cursor = encodeAttributeCursor(row, order)
+    const query = buildGalleryQuery('owner', { order, cursor, kind: 'all', limit: 2, tzOffset: 0 })
+    const column = order.startsWith('name') ? 'files.name' : 'files.size_bytes'
+    const desc = order === 'largest' || order === 'name-desc'
+    const direction = desc ? 'DESC' : 'ASC'
+    assert.ok(query.sql.includes(`ORDER BY ${column} ${direction}, files.id ${direction}`))
+    assert.ok(query.sql.includes(`${column} ${desc ? '<' : '>'} ?`))
+    assert.ok(!query.sql.includes('FORCE INDEX'))
+    const value = order.startsWith('name') ? row.name : row.sizeBytes
+    assert.deepEqual(query.values, ['owner', value, value, row.id, 3])
+    assert.throws(() => buildGalleryQuery('owner', { cursor, order: 'desc' }), /Invalid cursor/)
+  }
+})
 
 // In-memory stand-in for the file/album tables. The gallery router now sends
 // one parameterized statement ($queryRaw) to MySQL; the mock below interprets
@@ -256,19 +274,19 @@ test('defaults: owner-only active media, newest first, exact serialized shape', 
   assert.equal(body.nextCursor, null)
   assert.deepEqual(body.files, [
     {
-      id: 'newest', name: 'beach.jpg', mimeType: 'image/jpeg',
+      id: 'newest', name: 'beach.jpg', mimeType: 'image/jpeg', sizeBytes: '123',
       createdAt: '2026-01-04T10:00:00.000Z', capturedAt: '2025-12-25T09:00:00.000Z',
       galleryAt: '2026-01-03T10:00:00.000Z', starred: false, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('newest')),
     },
     {
-      id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4',
+      id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4', sizeBytes: '123',
       createdAt: '2026-01-02T10:00:00.000Z', capturedAt: null,
       galleryAt: '2026-01-02T10:00:00.000Z', starred: true, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('clip')),
     },
     {
-      id: 'oldest', name: 'oldest.jpg', mimeType: 'image/jpeg',
+      id: 'oldest', name: 'oldest.jpg', mimeType: 'image/jpeg', sizeBytes: '123',
       createdAt: '2026-01-01T10:00:00.000Z', capturedAt: null,
       galleryAt: '2026-01-01T10:00:00.000Z', starred: false, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('oldest')),

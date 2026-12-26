@@ -44,17 +44,16 @@ export function ActionDialog({ title, description, submit, impact, action, run, 
   const hasSubmit = submit !== undefined && submit !== ''
 
   return (
-    <Dialog open title={title} description={description} onClose={form.close}>
+    <Dialog open busy={form.saving} title={title} description={description} onClose={form.close}>
       <form onSubmit={(event) => { void form.submit(event) }}>
         <fieldset className="grid min-w-0 gap-3" disabled={busy || form.saving}>
           {children}
           {hasImpact && <p className="rounded-[10px] bg-inset p-3 text-sm break-words">{impact}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={form.close}>{hasSubmit ? 'Cancel' : 'Close'}</Button>
-            {hasSubmit && <Button type="submit" disabled={action === null}>{submit}</Button>}
+            {hasSubmit && <Button type="submit" loading={form.saving} disabled={action === null}>{submit}</Button>}
           </div>
         </fieldset>
-        {form.saving && <p role="status" className="mt-2 text-sm text-dim">Saving…</p>}
         {form.failed && <p role="alert" className="mt-2 text-sm text-danger">Couldn’t save this change. Check the current details before trying again.</p>}
       </form>
     </Dialog>

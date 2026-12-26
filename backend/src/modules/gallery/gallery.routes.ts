@@ -9,7 +9,7 @@ import {
 } from '../../middleware/auth.middleware.js'
 import { galleryEvidence } from '../files/search.js'
 import { type ThumbnailSource, thumbnailVersion } from '../media/version.js'
-import { decodeGalleryCursor, encodeGalleryCursor } from './cursor.js'
+import { decodeAttributeCursor, decodeGalleryCursor, encodeAttributeCursor, encodeGalleryCursor } from './cursor.js'
 
 export { decodeGalleryCursor, encodeGalleryCursor, type GalleryCursor } from './cursor.js'
 
@@ -18,7 +18,7 @@ galleryRouter.use(requireAuth)
 
 const DEFAULT_LIMIT = 60
 const MAX_LIMIT = 100
-const MAX_CURSOR_LENGTH = 1024
+const MAX_CURSOR_LENGTH = 4096
 const MAX_SEARCH_LENGTH = 255
 const MAX_ALBUM_ID_LENGTH = 191
 const MAX_TZ_OFFSET_MINUTES = 840
@@ -36,7 +36,7 @@ const galleryQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
   cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
   kind: z.enum(['all', 'photo', 'video']).default('all'),
-  order: z.enum(['asc', 'desc']).default('desc'),
+  order: z.enum(['asc', 'desc', 'name', 'name-desc', 'largest', 'smallest']).default('desc'),
   'q': z.string().trim().max(MAX_SEARCH_LENGTH).optional(),
   starred: z.enum(['1', 'true', '0', 'false']).optional(),
   albumId: z.string().trim().min(1).max(MAX_ALBUM_ID_LENGTH).optional(),
@@ -87,6 +87,7 @@ function escapeLikeTerm(term: string): string {
 }
 
 type GalleryRow = ThumbnailSource & {
+  sizeBytes: bigint
   id: string
   name: string
   mimeType: string
@@ -133,7 +134,22 @@ function searchCondition(input: { userId: string; tzOffset: number; searchTerm: 
   return evidence === undefined ? nameOrDate : Prisma.sql`(${nameOrDate} OR ${evidence})`
 }
 
-function cursorCondition(input: { cursor: string; cursorOp: Prisma.Sql }): Prisma.Sql {
+function orderColumn(order: GalleryQuery['order']) {
+  if (order === 'name' || order === 'name-desc') return Prisma.sql`files.name`
+  if (order === 'largest' || order === 'smallest') return Prisma.sql`files.size_bytes`
+  return Prisma.sql`files.gallery_at`
+}
+
+function nextCursor(row: GalleryRow, order: GalleryQuery['order']) {
+  return order === 'asc' || order === 'desc' ? encodeGalleryCursor(row) : encodeAttributeCursor(row, order)
+}
+
+function cursorCondition(input: { cursor: string; cursorOp: Prisma.Sql; order: GalleryQuery['order'] }): Prisma.Sql {
+  if (input.order !== 'asc' && input.order !== 'desc') {
+    const { id, value } = decodeAttributeCursor(input.cursor, input.order)
+    const column = orderColumn(input.order)
+    return Prisma.sql`(${column} ${input.cursorOp} ${value} OR (${column} = ${value} AND files.id ${input.cursorOp} ${id}))`
+  }
   const cursor = decodeGalleryCursor(input.cursor)
   /* WHY: MySQL 8.4 scanned the preceding pages for a row-value comparison. Spell out the two
      ranges so even a burst with identical timestamps can seek on the final ID column rather than
@@ -146,6 +162,7 @@ function cursorCondition(input: { cursor: string; cursorOp: Prisma.Sql }): Prism
    literals predicts a range seek. Only constrain the main timeline; sparse favorites and albums
    have other useful indexes. */
 function indexHint(query: GalleryQuery): Prisma.Sql {
+  if (query.order !== 'asc' && query.order !== 'desc') return Prisma.empty
   return query.albumId !== undefined || isStarredFilterActive(query.starred)
     ? Prisma.empty
     : Prisma.sql`FORCE INDEX (files_user_id_status_gallery_at_id_idx)`
@@ -180,14 +197,14 @@ function combineConditions(conditions: Prisma.Sql[]): Prisma.Sql {
 /* WHY: Fetch one extra row instead of counting the whole library. Keep owner and active status
    first in the existing (user_id, status, gallery_at, id) index. */
 export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.Sql {
-  const descending = query.order === 'desc'
+  const descending = ['desc', 'name-desc', 'largest'].includes(query.order)
   /* WHY: The only interpolated identifiers are these fixed literals, chosen from the validated
      enum -- never from user input. */
   const orderDir = Prisma.raw(descending ? 'DESC' : 'ASC')
   const cursorOp = descending ? Prisma.raw('<') : Prisma.raw('>')
   const conditions = collectConditions({ userId, query })
   if (query.cursor !== undefined) {
-    conditions.push(cursorCondition({ cursor: query.cursor, cursorOp }))
+    conditions.push(cursorCondition({ cursor: query.cursor, cursorOp, order: query.order }))
   }
   const where = combineConditions(conditions)
   const hint = indexHint(query)
@@ -203,7 +220,7 @@ export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.S
            files.thumbnailOverrideVersion, files.thumbnailOverrideSource
     FROM files ${hint}
     ${where}
-    ORDER BY files.gallery_at ${orderDir}, files.id ${orderDir}
+    ORDER BY ${orderColumn(query.order)} ${orderDir}, files.id ${orderDir}
     LIMIT ${query.limit + EXTRA_ROW}
   `
 }
@@ -212,6 +229,7 @@ function toGalleryFile(file: GalleryRow) {
   return {
     id: file.id,
     name: file.name,
+    sizeBytes: String(file.sizeBytes),
     mimeType: file.mimeType,
     createdAt: toIsoString(file.createdAt),
     capturedAt: toIsoString(file.capturedAt),
@@ -234,6 +252,6 @@ galleryRouter.get('/', async (req: AuthRequest, res) => {
   const page = hasMore ? rows.slice(0, query.limit) : rows
   return res.json({
     files: page.map(toGalleryFile),
-    nextCursor: hasMore ? encodeGalleryCursor(page[page.length - 1]) : null,
+    nextCursor: hasMore ? nextCursor(page[page.length - 1], query.order) : null,
   })
 })

@@ -268,6 +268,23 @@ test('concurrent upload conflicts are reported per file and never retried', asyn
   assert.deepEqual(chunkPaths, ['/uploads/resumable/chunk/winner'])
 })
 
+test('closing finished uploads resets the history and progress for the next batch', async t => {
+  const upload = setup()
+  t.mock.method(globalThis, 'fetch', (url, options) =>
+    pathOf(url).endsWith('/init') ? init(JSON.parse(options.body).fileName) : complete())
+  await upload.uploadFiles(uploadOptions([testFile(['a'], 'first')]))
+  assert.equal(upload.progress.status, 'done')
+  upload.dismissUploadProgress()
+  assert.equal(upload.progress.open, false)
+  assert.equal(upload.progress.files.length, 0)
+  const next = upload.uploadFiles(uploadOptions([testFile(['b'], 'second')]))
+  assert.equal(upload.progress.open, true)
+  assert.equal(upload.progress.percent, 0)
+  assert.deepEqual(upload.progress.files.map(file => file.name), ['second'])
+  await next
+  assert.equal(upload.progress.status, 'done')
+})
+
 test('uploads append with stable indexes, bounded concurrency, queued cancel and incremental commits', async t => {
   const upload = setup()
   const starts = []

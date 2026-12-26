@@ -15,6 +15,7 @@ import { useDriveSync } from './sync-actions'
 import { useUploadDialog } from './upload-dialog'
 
 type OperationsOptions = {
+  notify: BrowserNotify
   location: ReturnType<typeof useBrowserLocation>
   listing: ReturnType<typeof useBrowserFiles>
   folders: ReturnType<typeof useBrowserFolders>
@@ -26,17 +27,17 @@ type OperationsOptions = {
 
 export type BrowserNotify = ReturnType<typeof useToast>['notify']
 
-export function useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage }: OperationsOptions) {
+export function useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage, notify }: OperationsOptions) {
   const { activeFolderId, filesPath, browsing } = location
   const { activeFile, activeFolderForMenu } = menus
   const { loading, deleteTarget, closeDelete, openDelete } = actions
   const [gridRevision, setGridRevision] = useState(0)
   const bumpGridRevision = () => setGridRevision((value) => value + 1)
   const [detailOpen, setDetailOpen] = useState(false)
-  const dialog = useDialogAction()
+  const dialog = useDialogAction(notify)
   const { setDialogError, runDialogAction } = dialog
   const upload = useUploadDialog({ activeFolderId, loading, setMessage })
-  const folderCreation = useFolderCreation({ activeFolderId, loadFolders: folders.reloadFolders, setMessage })
+  const folderCreation = useFolderCreation({ activeFolderId, loadFolders: folders.reloadFolders, dialog })
   const folderRename = useFolderRename({ activeFolder: activeFolderForMenu, loadFiles: listing.reloadFiles, loadFolders: folders.reloadFolders, runDialogAction })
   const folderDelete = useFolderDelete({
     activeFolder: activeFolderForMenu, bumpGridRevision,
@@ -45,7 +46,7 @@ export function useBrowserOperations({ location, listing, folders, menus, action
   const renameFile = useRenameFile({ activeFile, loadFiles: listing.reloadFiles, runDialogAction })
   const deleteFile = useDeleteFile({ deleteTarget, loadFiles: listing.reloadFiles, forgetSelection, closeDelete, runDialogAction })
   const share = useShareDialog({ setMessage, filesPath })
-  const invites = useInvites({ activeFile, activeFolder: activeFolderForMenu })
+  const invites = useInvites({ activeFile, activeFolder: activeFolderForMenu }, notify)
   const sync = useDriveSync({ loadFiles: listing.reloadFiles, bumpGridRevision, setMessage })
   const { accounts: connectedAccounts } = useDriveLayoutActions()
 

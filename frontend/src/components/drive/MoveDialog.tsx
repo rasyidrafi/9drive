@@ -172,7 +172,7 @@ function MoveCreateFolder({ browser }: { browser: MoveBrowser }) {
         value={name}
         onChange={(event) => setName(event.target.value)}
       />
-      <Button disabled={pending || !name.trim()}>Create</Button>
+      <Button type="submit" loading={pending} disabled={!name.trim()}>Create</Button>
       <Button
         type="button"
         size="icon"
@@ -213,6 +213,7 @@ function MoveButtons({ browser, props }: { browser: MoveBrowser; props: Props })
         type="button"
         size="sm"
         disabled={unavailable || current === props.sourceId || searching || creating}
+        loading={pending && !creating}
         onClick={() => void submit()}
       >
         Move here
@@ -229,6 +230,7 @@ export function MoveDialog(props: Props) {
     <Dialog
       open
       title="Move to folder"
+      busy={browser.pending}
       className="move-dialog"
       description={Boolean(sourceName) ? `${description} · From ${sourceName}` : description}
       onClose={close}

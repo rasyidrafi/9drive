@@ -54,6 +54,10 @@
 .folio-open:hover .folio-thumb { transform: translateY(-3px); }
 .folio-select { position: absolute; top: 10px; left: 10px; width: 17px; height: 17px; cursor: pointer; }
 .folio-list { display: block; }
+.folio-bytes { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.folio-list .folio-bytes { min-width: 6em; text-align: right; }
+.folio-files:not(.folio-list) .folio-bytes { display: none; }
+.folio-files[data-sizes=true] .folio-bytes { display: block; position: absolute; top: 8px; right: 8px; color: white; background: rgb(0 0 0 / 68%); border-radius: 6px; padding: 2px 6px; }
 .folio-list .folio-item { display: flex; align-items: center; padding-right: 40px; border-bottom: 1px solid var(--line); }
 .folio-list .folio-open { display: flex; align-items: center; gap: 15px; padding: 10px 0; }
 .folio-list .folio-thumb { width: 74px; flex-shrink: 0; border-radius: 6px; }

@@ -41,6 +41,7 @@ export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) 
       {loading && !data && <CompressionSettingsLoading />}
       {data && <CompressionOwnerSections state={state} data={data} isAdmin={isAdmin} />}
       <CompressionBulkDialog bulk={bulk} readBlocked={readBlocked} />
+      {bulk.toast}
       {reviewJob && (
         <SelectedCompressionReview
           reviewJob={reviewJob}
@@ -78,10 +79,11 @@ function useOwnerCompression() {
     setData((previous) => (previous ? { ...previous, policy } : previous))
   }
   const closeReview = useCallback(() => setReviewJob(null), [])
-  const reviewChanged = useCallback(() => {
+  function reviewChanged() {
     closeReview()
+    bulk.notify('Compression review saved')
     reload()
-  }, [closeReview, reload])
+  }
   return {
     tab,
     overview,

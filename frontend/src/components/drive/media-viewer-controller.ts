@@ -17,6 +17,7 @@ import {
 import { useMediaPrefetch } from './media-viewer-prefetch'
 import type { MediaViewerProps, Notify } from './media-viewer-types'
 import { useViewerZoom } from './media-viewer-zoom'
+import { useImageDimensions } from './use-image-dimensions'
 
 function useViewerFrame(props: MediaViewerProps) {
   const { index, count, fileAt, hasMore } = props
@@ -27,6 +28,7 @@ function useViewerFrame(props: MediaViewerProps) {
   const file = fileAt(index)
   const video = !!file.mimeType?.startsWith('video/')
   const mediaKey = `${file.id}:${file.thumbnailVersion}`
+  const dimensions = useImageDimensions(mediaKey)
   const [animatedKey, setAnimatedKey] = useState<string | null>(null)
   const animated = animatedKey === mediaKey
   const onAnimated = useCallback((active: boolean) => {
@@ -35,7 +37,7 @@ function useViewerFrame(props: MediaViewerProps) {
   const last = index === count - 1
   const multiple = count > 1 || hasMore
   const view = { title, dialog, strip, toast, file, video, animated, onAnimated, playable: video || animated, mediaKey, last, multiple, index, count }
-  return { view, notify }
+  return { view: { ...view, ...dimensions }, notify }
 }
 
 type ViewerFrameView = ReturnType<typeof useViewerFrame>['view']

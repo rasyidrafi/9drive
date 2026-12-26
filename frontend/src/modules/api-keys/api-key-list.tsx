@@ -54,10 +54,10 @@ function KeyListLoading() {
 
 type ListProps = {
   keys: ApiKey[] | null; loading: boolean; error: boolean; reload: () => void
-  heading: Ref<HTMLHeadingElement>; revocationStatus: string; onRevoke: (key: ApiKey) => void
+  heading: Ref<HTMLHeadingElement>; onRevoke: (key: ApiKey) => void
 }
 
-export function ApiKeyList({ keys, loading, error, reload, heading, revocationStatus, onRevoke }: ListProps) {
+export function ApiKeyList({ keys, loading, error, reload, heading, onRevoke }: ListProps) {
   const activeCount = keys?.filter((key) => keyStatus(key) === 'Active').length
   return (
     <section className="min-w-0" aria-labelledby="api-key-list-title" aria-busy={loading}>
@@ -66,7 +66,6 @@ export function ApiKeyList({ keys, loading, error, reload, heading, revocationSt
         {activeCount !== undefined && <p className="text-xs text-dim">{activeCount} active</p>}
       </div>
       <p className="mt-1 text-sm text-dim">Upload only. Keys can’t read or manage your files.</p>
-      <p className="sr-only" role="status">{revocationStatus}</p>
       {loading && keys === null && <KeyListLoading />}
       {error && (
         <div className="api-key-state grid justify-items-start gap-3">

@@ -46,7 +46,7 @@ export function RegisterWorkerDialog({ validateDraft, onSubmit, onRegistered, on
     if (form.registering) return
     onClose()
   }
-  return <Dialog open title="Register external worker"
+  return <Dialog open busy={form.registering} title="Register external worker"
     description="External workers run thumbnail jobs outside this server and need explicit approval for source access."
     className="storage-dialog" onClose={close}>
     <form className="storage-stack" autoComplete="off" onSubmit={(event) => void form.submit(event)}>
@@ -64,7 +64,7 @@ export function RegisterWorkerDialog({ validateDraft, onSubmit, onRegistered, on
       <StorageNotice feedback={form.error !== '' ? { text: form.error, error: true } : null} />
       <div className="storage-actions storage-actions--end">
         <Button type="button" variant="outline" disabled={form.registering} onClick={close}>{form.failed ? 'Close' : 'Cancel'}</Button>
-        {!form.failed && <Button type="submit" disabled={form.registering}>{form.registering ? 'Registering…' : submitLabel}</Button>}
+        {!form.failed && <Button type="submit" loading={form.registering}>{submitLabel}</Button>}
       </div>
     </form>
   </Dialog>
@@ -77,7 +77,7 @@ export function RevokeWorkerDialog({ target, changingWorker, readBlocked, error,
   const busy = changingWorker !== null
   return <Dialog open={target !== null} title="Revoke worker?"
     description="This permanently disables the worker’s credentials. To reconnect it, register a new worker."
-    className="storage-dialog" onClose={() => { if (!busy) onCancel() }}>
+    className="storage-dialog" busy={busy} onClose={onCancel}>
     {target !== null && <div className="storage-stack">
       <p className="storage-inset font-semibold">{target.name}</p>
       <p className="storage-meta">Any job leased by this worker is released to another eligible worker. No new jobs are granted to it.</p>
@@ -85,7 +85,7 @@ export function RevokeWorkerDialog({ target, changingWorker, readBlocked, error,
       <div className="storage-actions storage-actions--end">
         <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
         <Button type="button" variant="danger" disabled={busy || readBlocked}
-          onClick={() => onChange(target, 'revoked')}>{changingWorker === target.id ? 'Revoking…' : 'Revoke worker'}</Button>
+          loading={changingWorker === target.id} onClick={() => onChange(target, 'revoked')}>Revoke worker</Button>
       </div>
     </div>}
   </Dialog>

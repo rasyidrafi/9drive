@@ -94,10 +94,15 @@
   .media-viewer[data-details=true] .media-next { right: calc(var(--details-width) + 10px + env(safe-area-inset-right)); }
 }
 @media (max-width: 679px) {
+  .media-viewer[data-details=true]:not([data-editing=true]) .media-details {
+    align-self: end; max-height: 58%; width: 100%; border-radius: 16px 16px 0 0;
+    animation-name: media-sheet-in;
+  }
   .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) .media-details { align-self: end; max-height: 35%; }
   .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) { grid-template-rows: 54px minmax(0, 1fr) 35%; }
   .media-viewer[data-details=true]:not([data-editing=true]):has(.media-stage svg) .media-rail { visibility: hidden; }
 }
+@keyframes media-sheet-in { from { transform: translateY(100%); } }
 @media (prefers-reduced-motion: reduce) {
   .media-viewer .media-details { animation: none; }
   .media-stage :is(.media-image-layer, .media-video-poster) { transition: none; }

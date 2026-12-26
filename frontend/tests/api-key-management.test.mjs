@@ -57,7 +57,9 @@ async function click(container, label) {
 
 async function create(container) {
   await click(container, 'Create API key')
-  container.querySelector('input[name="keyName"]').value = `  ${fixture.name}  `
+  const field = container.querySelector('input[name="keyName"]')
+  assert.ok(document.activeElement === field)
+  field.value = `  ${fixture.name}  `
   await click(container, 'Create key')
 }
 
@@ -83,7 +85,8 @@ test('a created key is revealed only on demand; closing removes it and revocatio
   await click(container, 'Revoke key')
   assert.deepEqual(mutations.at(-1), ['/api-keys/fixture-key', 'DELETE', undefined])
   assert.equal(container.querySelector('.api-key-status').textContent, 'Revoked')
-  assert.equal(container.querySelector('.sr-only[role="status"]').textContent, 'API key revoked.')
+  const toast = container.querySelector('[aria-label="Dismiss notification"]').parentElement
+  assert.equal(toast.querySelector('[role="status"]').textContent, 'API key revoked.')
   assert.equal(document.activeElement.id, 'api-key-list-title')
 })
 

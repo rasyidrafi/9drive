@@ -7,6 +7,7 @@ import {
   type CompressionWorkerAction,
 } from './compression'
 import type { useCompressionOverview } from './compression-settings-overview'
+import { useToast } from '@/components/ui/toast'
 
 type WorkerOverview = Pick<
   ReturnType<typeof useCompressionOverview>,
@@ -15,6 +16,7 @@ type WorkerOverview = Pick<
 type WorkerChange = { worker: CompressionWorker; action: CompressionWorkerAction }
 
 export function useCompressionWorkerLifecycle(overview: WorkerOverview) {
+  const { toast, notify } = useToast()
   const [workerFeedback, setWorkerFeedback] = useState<Feedback | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<CompressionWorker | null>(null)
   const [revokeError, setRevokeError] = useState('')
@@ -30,7 +32,7 @@ export function useCompressionWorkerLifecycle(overview: WorkerOverview) {
   }
   function onFinished({ worker, action }: WorkerChange) {
     const status = action === 'pause' ? 'paused' : action === 'resume' ? 'resumed' : 'revoked'
-    setWorkerFeedback({ text: `${worker.name} ${status}.` })
+    notify(`${worker.name} ${status}.`)
     if (action === 'revoke') setRevokeTarget(null)
   }
   function onFailed({ action, message }: { action: CompressionWorkerAction; message: string }) {
@@ -53,6 +55,7 @@ export function useCompressionWorkerLifecycle(overview: WorkerOverview) {
   return {
     workerFeedback,
     setWorkerFeedback,
+    toast,
     changingWorker,
     revokeTarget,
     revokeError,

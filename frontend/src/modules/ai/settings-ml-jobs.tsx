@@ -114,13 +114,14 @@ function JobActionDialog({ actions }: { actions: JobActionsState }) {
   if (pending === null) return null
   const busy = busyId !== null
   const confirmDisabled = busy || pendingConfirmDisabled({ pending, confirmConsent, faceConfirm })
-  return <Dialog open title={`${jobActionLabel(pending.action)}?`} className="storage-dialog" onClose={actions.closeAction} description={jobDialogDescription(pending)}>
+  return <Dialog open busy={busy} title={`${jobActionLabel(pending.action)}?`} className="storage-dialog" onClose={actions.closeAction} description={jobDialogDescription(pending)}>
     <div className="storage-stack">
       <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{describeJob(pending.job)} · File {pending.job.fileId}</p>
       <JobConsentFields actions={actions} pending={pending} busy={busy} />
+      <StorageNotice feedback={actions.feedback} />
       <div className="storage-actions storage-actions--end">
         <Button type="button" variant="outline" disabled={busy} onClick={actions.closeAction}>Cancel</Button>
-        <Button type="button" variant={pending.action === 'deleteResult' ? 'danger' : 'default'} disabled={confirmDisabled} onClick={() => void actions.runPending()}>{busy ? 'Working…' : jobActionLabel(pending.action)}</Button>
+        <Button type="button" variant={pending.action === 'deleteResult' ? 'danger' : 'default'} loading={busy} disabled={confirmDisabled} onClick={() => void actions.runPending()}>{jobActionLabel(pending.action)}</Button>
       </div>
     </div>
   </Dialog>
@@ -152,7 +153,7 @@ export function ImageJobsPanel({ snapshot, videoEnabled }: { snapshot: Snapshot<
       {jobStatuses.map(status => <Lines key={status} />)}
     </LoadingRegion>}
     {failed && <StorageNotice feedback={{ text: data !== null ? 'Could not refresh AI jobs. Showing the last results.' : 'Could not load AI jobs.', error: true }} />}
-    <StorageNotice feedback={actions.feedback} />
+    {actions.toast}
     {data !== null && <div className="storage-stack" aria-busy={loading}>
       {data.jobs.length > 0 && <JobCounts data={data} />}
       <JobsList jobs={jobs} statusFilter={statusFilter} loading={loading} failed={failed} videoEnabled={videoEnabled} now={now} busyId={actions.busyId} onAction={actions.openAction} />

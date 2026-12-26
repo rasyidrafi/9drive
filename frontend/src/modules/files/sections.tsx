@@ -58,13 +58,14 @@ export function FoldersSection(props: FoldersSectionProps) {
 }
 
 type ListingBodyProps = {
+  showSizes: boolean
   files: FileItem[]
   gridRevision: number
   fileViewMode: FileViewMode
   folderSizeScale: FolderSizeScale
   collection: {
     selectedFileIds: Set<string>
-    onToggleFile: (file: FileItem) => void
+    onToggleFile: (file: FileItem, shift?: boolean) => void
     onFileContextMenu: (event: MouseEvent<HTMLElement>, file: FileItem) => void
     onOpen: (file: FileItem) => void
   }
@@ -72,6 +73,7 @@ type ListingBodyProps = {
 }
 
 export function ListingBody({
+  showSizes,
   files,
   gridRevision,
   fileViewMode,
@@ -80,7 +82,7 @@ export function ListingBody({
   onCopyFile,
 }: ListingBodyProps) {
   if (fileViewMode === 'grid') {
-    return <FileGrid key={gridRevision} files={files} {...collection} sizeScale={folderSizeScale} />
+    return <FileGrid key={gridRevision} files={files} {...collection} sizeScale={folderSizeScale} showSizes={showSizes} />
   }
   return (
     <FileTable

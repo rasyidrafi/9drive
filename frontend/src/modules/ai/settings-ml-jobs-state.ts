@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useToast } from '@/components/ui/toast'
 import type { Feedback } from '@/modules/storage/storage-feedback'
 import {
   jobActions, reprocessedFeedback, type ImageJob, type JobAction, type JobStatus,
@@ -94,6 +95,7 @@ async function performJobAction({ job, action }: { job: ImageJob; action: JobAct
 
 export function useJobActions({ reload, videoEnabled }: { reload: () => void; videoEnabled: boolean }) {
   const [busyId, setBusyId] = useState<string | null>(null)
+  const { toast, notify } = useToast()
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [pending, setPending] = useState<PendingJobAction | null>(null)
   const [confirmConsent, setConfirmConsent] = useState(false)
@@ -122,7 +124,7 @@ export function useJobActions({ reload, videoEnabled }: { reload: () => void; vi
     setFeedback(null)
     try {
       const text = await performJobAction({ job, action: pending.action })
-      setFeedback({ text })
+      notify(text)
       setPending(null)
       setConfirmConsent(false)
       setFaceConfirm(false)
@@ -134,5 +136,5 @@ export function useJobActions({ reload, videoEnabled }: { reload: () => void; vi
     }
   }
 
-  return { busyId, feedback, pending, confirmConsent, faceConfirm, setConfirmConsent, setFaceConfirm, openAction, closeAction, runPending }
+  return { busyId, feedback, toast, pending, confirmConsent, faceConfirm, setConfirmConsent, setFaceConfirm, openAction, closeAction, runPending }
 }
