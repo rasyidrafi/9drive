@@ -9,7 +9,7 @@ import {
   type SourceAssets, type SourceSelection,
 } from './video-player-source'
 import {
-  capabilityRefreshDelayMs, hasText, hlsNetworkError, manifestPingIntervalMs, manifestPingTimeoutMs,
+  capabilityRefreshDelayMs, hasText, hlsNativeError, hlsNetworkError, manifestPingIntervalMs, manifestPingTimeoutMs,
   shouldDisableDirectAfterRenew, type Preference, type SourceChoice, type SourceKind, type VideoPlayerProps,
 } from './video-player-utils'
 
@@ -57,6 +57,11 @@ export function useRenewal({ onRefresh, selection, assets, progress, refs }: Ren
   return { refreshing, renew }
 }
 
+function mayHaveExpired(code: number | undefined, sourceKind: SourceKind) {
+  // WHY: Browsers can report an expired preview as MEDIA_ERR_SRC_NOT_SUPPORTED before metadata loads.
+  return code === hlsNetworkError || code === undefined || (sourceKind === 'proxy' && code === hlsNativeError)
+}
+
 type FailureInput = {
   onRefresh?: () => Promise<string>
   progress: PlaybackProgress
@@ -77,7 +82,7 @@ export function useFailureActions({ onRefresh, progress, selection, refs, refres
       setNoDirect(true)
       return
     }
-    if (onRefresh !== undefined && !recoveryAttempted.current && (code === hlsNetworkError || code === undefined)) {
+    if (onRefresh !== undefined && !recoveryAttempted.current && mayHaveExpired(code, sourceKind)) {
       recoveryAttempted.current = true
       await renew()
       return

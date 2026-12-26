@@ -233,15 +233,11 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
     onPause: events.paused, onEnded: () => { if (progress.revision === refs.revisionRef.current) progress.saveProgress(true) },
     onSettings: settingsActions.updateSettings, onError: code => void failures.failed(code, sources.kind), onQualities: events.restoreQuality,
   }
-  const needsNativeHls = sources.kind === 'hls' && typeof document !== 'undefined' &&
-    document.createElement('video').canPlayType('application/vnd.apple.mpegurl') === ''
-  const nativeEngine = needsNativeHls
-    ? { ...engine, url: selection.base, kind: 'proxy' as const, onError: (code?: number) => void failures.failed(code, 'proxy') } : engine
   return <section className="folio-video" aria-label={`Video player: ${props.title}`} onKeyDown={handlePlayerKeys}>
     <div className="folio-video-screen">
       {sources.showDrive && hasText(sources.embed)
         ? <DrivePanel embed={sources.embed} title={props.title} onPlayer={() => sourceActions.choose('player')} />
-        : <PlayerBoundary key={progress.revision} fallback={<Playback {...nativeEngine} handledSeek={handledSeek} fallback />}>
+        : <PlayerBoundary key={progress.revision} fallback={<Playback {...engine} handledSeek={handledSeek} fallback />}>
           <Suspense fallback={<LoadingFallback poster={sources.posterUrl} />}>
             <Playback key={progress.revision} {...engine} handledSeek={handledSeek} />
           </Suspense>

@@ -449,6 +449,16 @@ test('renews HLS and restores time, playing state and selected quality', async (
   assert.equal(source(), '/preview/new')
 })
 
+test('renews a rejected preview once when the browser reports an unsupported source', async () => {
+  let requests = 0
+  await render({ src: '/preview/old', title: 'movie.mp4', onRefresh: async () => { requests++; return '/preview/new' } })
+  await fail(4)
+  assert.equal(source(), '/preview/new')
+  await fail(4)
+  assert.equal(requests, 1)
+  assert.match(container.querySelector('[role=alert]').textContent, /Retry/)
+})
+
 test('falls back from direct delivery to the proxy and handles a denied renewal', async () => {
   let requests = 0
   await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4', onRefresh: async () => { requests++; throw new Error('denied') } })
@@ -532,7 +542,7 @@ test('ignores a late refresh after changing file identity', async () => {
   assert.equal(source(), '/preview/two')
 })
 
-test('uses browser controls if the enhanced player fails', async () => {
+test('browser controls keep HLS playback when the enhanced controls fail', async () => {
   window.__failSkin = true
   const originalError = console.error
   console.error = () => {} // React reports errors caught by an error boundary.
@@ -540,9 +550,13 @@ test('uses browser controls if the enhanced player fails', async () => {
     await render({ src: '/preview/a', hls: 'hls/master.m3u8', title: 'a.mp4' })
     const video = container.querySelector('video')
     assert.ok(video?.controls)
-    assert.equal(video.getAttribute('src'), '/preview/a') // JSDOM does not support native HLS.
+    assert.equal(source(), '/preview/a/hls/master.m3u8')
+    assert.ok(video.engine)
     await act(async () => container.querySelector('.folio-video-loop').click())
     assert.equal(video.loop, true)
+    await fail()
+    assert.equal(source(), '/preview/a')
+    assert.ok(container.querySelector('video').controls)
   } finally { console.error = originalError; window.__failSkin = false }
 })
 
