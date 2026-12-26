@@ -65,8 +65,6 @@ export function guardrails(root) {
       'no-comments/disallowComments': ['error', { allow: ['@license', '@preserve', 'WHY:', 'DESIGN:'] }],
       'better-max-params/better-max-params': ['error', parameterLimits],
       'architecture/max-expanded-params': 'error',
-      'max-lines-per-function': ['error', { max: 50, skipBlankLines: true }],
-      'max-lines': ['error', { max: 250, skipBlankLines: true }],
       'no-magic-numbers': ['error', {
         detectObjects: false, enforceConst: true, ignore: [0, 1, -1, 2], ignoreArrayIndexes: true,
       }],

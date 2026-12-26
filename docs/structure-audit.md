@@ -52,12 +52,13 @@ for repeatable commands. This is not a penetration test or a live deployment aud
 - **Size:** 332 of 369 frontend and 242 of 305 backend source files have at most
   200 physical lines. The combined share (574 of 674) exceeds the guide's 64%
   reference. There are 37 files over 250 physical lines and none over 500.
-  ESLint excludes blank lines when checking file length. New modules increase
+  The initial lint policy excluded blank lines from its now-removed file and
+  function length limits. New modules increase
   the denominator, so the percentage alone does not establish improvement.
   Formatting was applied to 120 new modules after comparing their parsed
   TypeScript, checking file and function limits, and excluding JSX changes
   that altered text nodes. The remaining formatting differences include large
-  modules where reflow alone would exceed the structural limits.
+  modules where reflow alone would have exceeded the former line limits.
 
 ## Follow-up verification
 

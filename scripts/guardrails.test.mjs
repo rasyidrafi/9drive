@@ -30,8 +30,8 @@ for (const [service, entry, ai] of [
       assert.equal(rules['no-warning-comments'][0], 1)
       assert.equal(rules['better-max-params/better-max-params'][0], 2)
       assert.equal(rules['better-max-params/better-max-params'][1].func, 2)
-      assert.equal(rules['max-lines-per-function'][1].max, 50)
-      assert.equal(rules['max-lines'][1].max, 250)
+      assert.equal(rules['max-lines-per-function']?.[0] ?? 0, 0)
+      assert.equal(rules['max-lines']?.[0] ?? 0, 0)
       assert.equal(rules['sonarjs/cognitive-complexity'][1], 15)
     }
   })

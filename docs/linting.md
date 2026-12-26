@@ -81,7 +81,8 @@ The [AI lint guide](https://github.com/sneg55/agent-starter/blob/main/guides/lin
 assigns syntax to Biome and typing, imports, complexity and security to ESLint.
 We use `import-x` with the TypeScript resolver for ESLint 10, NodeNext `.js`
 specifiers and Vite aliases. The [readability article](https://medium.com/@albro/eslint-as-ai-guardrails-the-rules-that-make-ai-code-readable-8899c71d3446)
-supplies stricter parameter, size and literal limits. The [large-codebase guide](https://github.com/sneg55/agent-starter/blob/main/guides/large-codebase-best-practices.md)
+supplies stricter parameter and literal limits. Use cohesion and complexity, not
+line counts, to decide when to split functions or files. The [large-codebase guide](https://github.com/sneg55/agent-starter/blob/main/guides/large-codebase-best-practices.md)
 adds import direction, flag parsing, nonblocking I/O and startup checks. Necessary
 `WHY:`/`DESIGN:` comments and license notices take precedence over a blanket ban.
 Keep API field names, Express signatures and database mappings compatible; do not
