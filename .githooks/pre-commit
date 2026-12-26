@@ -1,13 +1,5 @@
 #!/bin/sh
 set -eu
-for service in backend frontend; do
-  if ! git diff --cached --quiet -- "$service/src"; then
-    npm --prefix "$service" run lint:biome
-  fi
-done
-if ! git diff --cached --quiet --diff-filter=ACMR -- frontend/src; then
-  # The CLI's project checks are advisory; ESLint still enforces the recommended preset.
-  npm --prefix frontend run doctor -- --staged --no-score --no-supply-chain --blocking none ||
-    echo 'React Doctor could not complete the staged scan. Run it manually from frontend/.' >&2
-fi
+# Project-wide React Doctor advice runs separately in CI. Typed ESLint
+# still enforces the recommended React Doctor rules on staged lines.
 exec node scripts/lint-changes.mjs --staged

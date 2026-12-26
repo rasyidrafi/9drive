@@ -4,6 +4,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'node:path'
 
 export default defineConfig(({ mode }) => ({
+  build: { reportCompressedSize: false },
   plugins: [
     react(),
     VitePWA({

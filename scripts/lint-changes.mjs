@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 
@@ -23,18 +23,37 @@ function addedLines(file) {
   return ranges
 }
 
-for (const service of ['backend', 'frontend']) {
-  const files = paths.filter(file => file.startsWith(`${service}/src/`) && /\.tsx?$/.test(file))
-  if (!files.length) continue
+const services = ['backend', 'frontend'].map(service => ({
+  service,
+  files: paths.filter(file => file.startsWith(`${service}/src/`) && /\.tsx?$/.test(file)),
+})).filter(({ files }) => files.length)
+
+for (const { service, files } of services) {
   const cwd = join(root, service)
   if (staged && git('diff', '--name-only', '--', ...files)) {
     throw new Error('Partially staged source detected. Stage or stash the remaining changes before linting.')
   }
+  if (staged) {
+    const biome = join(cwd, 'node_modules/@biomejs/biome/bin/biome')
+    const sources = files.filter(file => service === 'frontend' || file.endsWith('.ts'))
+    if (sources.length) {
+      const result = spawnSync(process.execPath, [biome, 'lint', ...sources], { cwd: root, stdio: 'inherit' })
+      if (result.error) throw result.error
+      if (result.status !== 0) process.exit(result.status ?? 1)
+    }
+  }
+}
+
+// This API invocation is a one-shot CLI, not an editor watch session.
+process.env.TSESTREE_SINGLE_RUN = 'true'
+for (const { service, files } of services) {
+  const cwd = join(root, service)
   const load = createRequire(join(cwd, 'package.json'))
   const { ESLint } = load('eslint')
   const eslint = new ESLint({ cwd, globInputPaths: false })
   const results = await eslint.lintFiles(files.map(file => join(root, file)))
   for (const result of results) {
+    if (!result.messages.length) continue
     const path = relative(root, result.filePath)
     const ranges = addedLines(path)
     for (const message of result.messages) {

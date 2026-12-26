@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
+// Invalidate file-local results when this inline plugin changes.
+const version = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex')
+
 // Failed Node equality assertions recursively inspect React fibers attached to DOM nodes.
 const lookups = new Set(['querySelector', 'querySelectorAll', 'getElementById', 'closest', 'createElement'])
 const references = new Set(['activeElement', 'parentElement', 'firstChild', 'lastChild', 'nextElementSibling', 'previousElementSibling'])
@@ -44,6 +50,6 @@ const rule = {
 export default [{
   files: ['tests/**/*.mjs'],
   linterOptions: { noInlineConfig: true },
-  plugins: { safety: { rules: { 'no-dom-diff': rule } } },
+  plugins: { safety: { meta: { name: 'safety', version }, rules: { 'no-dom-diff': rule } } },
   rules: { 'safety/no-dom-diff': 'error' },
 }]

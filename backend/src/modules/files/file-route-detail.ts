@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { Response } from 'express'
-import { google } from 'googleapis'
+import { google } from '../google/google-sdk.js'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'

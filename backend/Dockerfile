@@ -5,6 +5,16 @@ RUN apk add --no-cache build-base ffmpeg-dev pkgconf
 COPY native /src/native
 RUN sh /src/native/build.sh /9drive-video
 
+FROM node:24-alpine AS ai-deps
+WORKDIR /deps
+ARG AI_ENABLED=false
+# Keep a required input so the glob can be empty in a core-only checkout.
+COPY tsconfig.json src/modules/ai/package*.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    mkdir /installed && if [ "$AI_ENABLED" = true ]; then \
+      npm ci && mv node_modules /installed/; \
+    fi
+
 FROM node:24-alpine AS base
 
 WORKDIR /app
@@ -20,7 +30,7 @@ RUN addgroup -S -g 10001 media \
 COPY package*.json ./
 COPY prisma ./prisma
 
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 
 # Bounded media decoding for thumbnail workers and optional AI previews (see
 # src/modules/media-frames/still.ts). Alpine's ffmpeg ships the HEVC,
@@ -42,9 +52,10 @@ RUN ldd /usr/local/bin/9drive-video >/dev/null
 COPY tsconfig*.json ./
 ARG AI_ENABLED=false
 RUN --mount=type=bind,source=src,target=/source \
+    --mount=type=bind,from=ai-deps,source=/installed,target=/installed \
     cp -R /source ./src && npx prisma generate && \
     if [ "$AI_ENABLED" = true ]; then \
-      npm ci --prefix src/modules/ai && npm run build:ai; \
+      cp -a /installed/node_modules src/modules/ai/ && npm run build:ai; \
     else \
       rm -rf src/modules/ai && npm run build; \
     fi

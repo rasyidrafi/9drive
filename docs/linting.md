@@ -30,6 +30,14 @@ changing this module graph.
 
 Run in `backend/` or `frontend/`:
 
+For short local checks, run `../scripts/safe-check.sh npm run test:1` and
+`../scripts/safe-check.sh npm run test:2` sequentially. In `backend/`, also run
+`../scripts/safe-check.sh npm run test:3`. These are disjoint Node test shards;
+run every shard against the same checkout for full core coverage. `npm test`
+still runs the entire core suite. `npm run test:ai` is separate in both services.
+Backend tests use `9drive-video` on PATH or build it in a temporary directory
+with a C compiler, pkg-config and the FFmpeg development libraries.
+
 - `npm run lint` runs Biome lint then typed ESLint over `src`. Run
   `npm run lint:eslint` independently when Biome fails. Formatting is checked
   separately by `npm run format:check`.

@@ -1,6 +1,6 @@
 import { HTTP } from '../../utils/http-status.js'
 import { Prisma } from '@prisma/client'
-import { google } from 'googleapis'
+import { google } from './google-sdk.js'
 import { z } from 'zod'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'

@@ -17,7 +17,7 @@ Object.assign(process.env, {
 const googleServicePath = require.resolve('../src/modules/google/google.service.js')
 const googleService = { ...require(googleServicePath) }
 require.cache[googleServicePath]!.exports = googleService
-const { google } = require('googleapis')
+const { google } = require('../src/modules/google/google-sdk.js')
 
 const mib = 1024 * 1024
 const size = 17 * mib + 31

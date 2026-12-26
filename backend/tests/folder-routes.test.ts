@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock, test, type TestContext } from 'node:test'
 import type { Prisma } from '@prisma/client'
-import { google } from 'googleapis'
+import { google } from '../src/modules/google/google-sdk.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@127.0.0.1:1/test',

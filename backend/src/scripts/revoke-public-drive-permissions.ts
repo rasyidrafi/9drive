@@ -1,4 +1,4 @@
-import { type drive_v3, google } from 'googleapis'
+import { type drive_v3, google } from '../modules/google/google-sdk.js'
 import { prisma } from '../config/prisma.js'
 import { getAuthedGoogleClient } from '../modules/google/google.service.js'
 

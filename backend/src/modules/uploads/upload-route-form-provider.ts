@@ -1,4 +1,4 @@
-import { google } from 'googleapis'
+import { google } from '../google/google-sdk.js'
 import { prisma } from '../../config/prisma.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient } from '../google/google.service.js'
 import { buildS3ObjectKey, type getS3ConfigForAccount, syncS3Quota } from '../s3/s3.service.js'

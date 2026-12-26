@@ -42,7 +42,7 @@ for (const [scenario, state, endpoint] of [
 }
 
 const { Prisma } = require('@prisma/client') as typeof import('@prisma/client')
-const { google } = require('googleapis') as typeof import('googleapis')
+const { google } = require('../src/modules/google/google-sdk.js') as typeof import('../src/modules/google/google-sdk.js')
 
 function substitute(context: TestContext, target: object, method: string, mock: unknown) {
   const original = Reflect.get(target, method)

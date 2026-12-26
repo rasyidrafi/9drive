@@ -1,5 +1,5 @@
 import type { ConnectedAccount, Folder } from '@prisma/client'
-import { google } from 'googleapis'
+import { google } from '../google/google-sdk.js'
 import { prisma } from '../../config/prisma.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient } from '../google/google.service.js'
 

@@ -1,5 +1,5 @@
 import { type File, Prisma } from '@prisma/client'
-import { type drive_v3, google } from 'googleapis'
+import { type drive_v3, google } from './google-sdk.js'
 import { prisma } from '../../config/prisma.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { sourceVersion } from '../media/version.js'

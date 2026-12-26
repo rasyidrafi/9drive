@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/ai.tsbuildinfo",
     "paths": {
       "@admin-extension": ["src/modules/ai/settings-machine-learning.tsx"],
       "@file-image-tasks": ["src/modules/ai/file-image-task-composition.ts"],

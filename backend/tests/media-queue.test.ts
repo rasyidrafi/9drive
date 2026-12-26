@@ -15,7 +15,7 @@ const { commitGoogleSession } = require('../src/modules/uploads/google-session.j
 const { receiveS3Session, recoverS3Session } = require('../src/modules/uploads/s3-session.js') as typeof import('../src/modules/uploads/s3-session.js')
 const { syncGoogleAppFolderFiles } = require('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
-const { google } = require('googleapis') as typeof import('googleapis')
+const { google } = require('../src/modules/google/google-sdk.js') as typeof import('../src/modules/google/google-sdk.js')
 
 function file(id = 'file', fields: Partial<File> = {}): File {
   return {

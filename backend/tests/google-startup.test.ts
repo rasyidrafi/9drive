@@ -7,7 +7,7 @@ Object.assign(process.env, {
 })
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
-const { google } = require('googleapis') as typeof import('googleapis')
+const { google } = require('../src/modules/google/google-sdk.js') as typeof import('../src/modules/google/google-sdk.js')
 const { decryptText, encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { ensureGoogleAppFolder, getAuthedGoogleClient } = require('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
 

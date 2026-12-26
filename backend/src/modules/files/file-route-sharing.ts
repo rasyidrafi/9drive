@@ -1,5 +1,5 @@
 import type { Response } from 'express'
-import { google } from 'googleapis'
+import { google } from '../google/google-sdk.js'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
