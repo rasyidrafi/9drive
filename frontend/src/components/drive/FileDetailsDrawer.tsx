@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { CompressDetailsAction, MediaCompression } from './MediaCompression'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { ImageTaskProps } from '@/lib/detail-box'
 import { CalendarClock, Database, Folder, HardDrive, Mail, Tag } from 'lucide-react'
 import { Dialog } from '@/components/ui/dialog'
@@ -6,7 +7,7 @@ import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FileItem } from '@/data/drive-data'
 import { FileImageTasks, useMediaResultsAvailable } from '@file-image-tasks'
 
-function DetailRow({ icon: Icon, label, value }: { icon: typeof Tag; label: string; value: string }) {
+function DetailRow({ icon: Icon, label, value }: { icon: typeof Tag; label: string; value: ReactNode }) {
   return (
     <div className="border-t border-line py-3">
       <dt className="flex items-center gap-2 text-xs text-dim"><Icon size={15} aria-hidden="true" />{label}</dt>
@@ -19,7 +20,11 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
   if (!file) return null
   return (
     <Dialog open={open} title="File details" onClose={onClose} className="my-0 mr-0 h-dvh max-h-dvh rounded-none border-y-0 border-r-0">
-      {open && <FileDetails key={file.id} file={file} />}
+      {open && (
+        <MediaCompression key={file.id} file={file}>
+          <FileDetails file={file} />
+        </MediaCompression>
+      )}
     </Dialog>
   )
 }
@@ -51,7 +56,10 @@ function FileProperties({ file, meta, fallback }: DetailFields) {
   const size = file.sizeBytes ?? meta?.sizeBytes
   return <>
     <DetailRow icon={Tag} label="Name" value={file.name} />
-    <DetailRow icon={Database} label="Size" value={hasText(size) ? formatBytes(size) : file.size ?? fallback} />
+    <DetailRow icon={Database} label="Size" value={<>
+      <div>{hasText(size) ? formatBytes(size) : file.size ?? fallback}</div>
+      <CompressDetailsAction mimeType={file.mimeType} />
+    </>} />
     <DetailRow icon={CalendarClock} label="Uploaded" value={hasText(uploaded) ? formatDate(uploaded) : file.date ?? fallback} />
   </>
 }

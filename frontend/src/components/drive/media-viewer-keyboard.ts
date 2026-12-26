@@ -51,7 +51,7 @@ export function viewerKeyDownHandler({
   return (event: ReactKeyboardEvent<HTMLDialogElement>) => {
     event.stopPropagation()
     if (editingNow || event.defaultPrevented || !isViewerShortcut(event)) return
-    if ((event.target as Element).closest('[data-media-player]')) return
+    if ((event.target as Element).closest('dialog dialog, [data-media-player]')) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       move(event.key === 'ArrowLeft' ? -1 : 1)

@@ -79,4 +79,28 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   assert.deepEqual(JSON.parse(calls[4].options.body), { fileIds: ['one', 'two'], folderIds: [], expectedMode: 'replace' })
   await act(async () => calls[4].resolve({ queued: 1, skipped: 1 }))
   assert.deepEqual(queued, [[{ queued: 1, skipped: 1 }, target]])
+
+  await context.test('media shortcuts confirm only the current file and report the queue result', async () => {
+    const { MediaCompression, CompressShortcut, CompressDetailsAction } =
+      await vite.ssrLoadModule('/src/components/drive/MediaCompression.tsx')
+    const preview = (file) => act(async () => root.render(createElement(MediaCompression, { file },
+      createElement(CompressShortcut), createElement(CompressDetailsAction, { mimeType: file.mimeType }),
+    )))
+    await preview({ id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf' })
+    assert.equal(container.querySelectorAll('button').length, 0)
+    await preview({ id: 'pic', name: 'pic.jpg', mimeType: 'image/jpeg' })
+    assert.ok(button('Compress image'))
+    await act(async () => container.querySelector('[aria-label="Compress media"]').click())
+    assert.match(container.textContent, /pic.jpg/)
+    await act(async () => button('Cancel').click())
+    assert.equal(calls.at(-1).options.signal.aborted, true)
+    await preview({ id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4' })
+    await act(async () => button('Compress video').click())
+    await act(async () => calls.at(-1).resolve(policy('review')))
+    await act(async () => button('Queue for review').click())
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body).fileIds, ['clip'])
+    await act(async () => calls.at(-1).resolve({ queued: 1, skipped: 0 }))
+    assert.equal(container.querySelectorAll('dialog').length, 0)
+    assert.match(container.textContent, /1 file queued for compression/)
+  })
 })

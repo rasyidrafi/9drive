@@ -54,6 +54,7 @@
   .media-viewer[open] { grid-template-rows: 54px minmax(0, 1fr) 76px; }
   .media-player-host > header { padding: 0 7px 0 12px; gap: 5px; }
   .media-tools { gap: 1px; }
+  .media-tools button.media-compress { display: none; }
   .media-tools button { width: 30px; height: 32px; }
   .media-tools svg { width: 16px; }
   .media-viewer .media-name h2 { font-size: 12px; }

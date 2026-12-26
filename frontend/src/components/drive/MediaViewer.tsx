@@ -1,3 +1,4 @@
+import { MediaCompression } from './MediaCompression'
 import { MediaViewerDetails, MediaViewerNav, MediaViewerRail } from './media-viewer-chrome'
 import { type MediaViewerController, useMediaViewerController } from './media-viewer-controller'
 import { MediaViewerHeader } from './media-viewer-header'
@@ -23,15 +24,17 @@ function MediaViewerDialog({ viewer }: { viewer: MediaViewerController }) {
       onCancel={viewer.onCancel}
       onKeyDown={viewer.onKeyDown}
     >
-      <div className="media-player-host" tabIndex={-1}>
-        <TimedDetectionsProvider key={mediaKey} playable={viewer.playable} video={viewer.video}>
-          <MediaViewerHeader viewer={viewer} />
-          <MediaStage key={mediaKey} viewer={viewer} />
-          <MediaViewerDetails viewer={viewer} />
-        </TimedDetectionsProvider>
-        <MediaViewerNav viewer={viewer} />
-        <MediaViewerRail viewer={viewer} />
-      </div>
+      <MediaCompression file={viewer.file}>
+        <div className="media-player-host" tabIndex={-1}>
+          <TimedDetectionsProvider key={mediaKey} playable={viewer.playable} video={viewer.video}>
+            <MediaViewerHeader viewer={viewer} />
+            <MediaStage key={mediaKey} viewer={viewer} />
+            <MediaViewerDetails viewer={viewer} />
+          </TimedDetectionsProvider>
+          <MediaViewerNav viewer={viewer} />
+          <MediaViewerRail viewer={viewer} />
+        </div>
+      </MediaCompression>
       {viewer.toast}
     </dialog>
   )

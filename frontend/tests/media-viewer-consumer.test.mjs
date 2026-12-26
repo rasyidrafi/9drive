@@ -105,6 +105,7 @@ test('viewer first paint keeps the stage placeholder and filmstrip thumbnail box
     select() {},
     close() {},
   }))
+  assert.match(html, /aria-label="Compress media"/)
   assert.match(html, /class="media-stage" data-ready="false"/)
   assert.match(html, /class="media-placeholder"/)
   assert.equal(html.match(/class="private-thumbnail"/g)?.length, files.length)

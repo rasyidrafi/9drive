@@ -1,0 +1,66 @@
+import { Minimize2 } from 'lucide-react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
+import { CompressionDialog } from './CompressionDialog'
+import {
+  formatCompressionQueueResult,
+  isCompressibleMime,
+  type CompressionTarget,
+} from './compression'
+
+type MediaFile = { id?: string; name: string; mimeType?: string }
+const CompressionAction = createContext<(() => void) | null>(null)
+
+export function MediaCompression({ file, children }: { file: MediaFile; children: ReactNode }) {
+  const [target, setTarget] = useState<CompressionTarget | null>(null)
+  const { toast, notify } = useToast()
+  const { id, name, mimeType } = file
+  const open = id !== undefined && id !== '' && isCompressibleMime(mimeType)
+    ? () => setTarget({ kind: 'file', name, fileIds: [id] })
+    : null
+  return (
+    <CompressionAction.Provider value={open}>
+      {children}
+      {target && (
+        <CompressionDialog
+          target={target}
+          onClose={() => setTarget(null)}
+          onQueued={(result) => {
+            setTarget(null)
+            notify(formatCompressionQueueResult(result), result.queued === 0)
+          }}
+        />
+      )}
+      {toast}
+    </CompressionAction.Provider>
+  )
+}
+
+export function CompressShortcut() {
+  const open = useContext(CompressionAction)
+  if (!open) return null
+  return (
+    <button
+      type="button"
+      className="media-compress"
+      aria-label="Compress media"
+      title="Compress media"
+      aria-haspopup="dialog"
+      onClick={open}
+    >
+      <Minimize2 size={18} aria-hidden="true" />
+    </button>
+  )
+}
+
+export function CompressDetailsAction({ mimeType }: { mimeType?: string }) {
+  const open = useContext(CompressionAction)
+  if (!open) return null
+  return (
+    <Button type="button" variant="outline" size="sm" className="mt-2" aria-haspopup="dialog" onClick={open}>
+      <Minimize2 size={15} aria-hidden="true" />
+      {mimeType?.trim().toLowerCase().startsWith('video/') ? 'Compress video' : 'Compress image'}
+    </Button>
+  )
+}

@@ -1,4 +1,5 @@
 import { Crop, Download, Info, Maximize, Minimize, Star, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { CompressShortcut } from './MediaCompression'
 import type { MediaViewerController } from './media-viewer-controller'
 import { maxZoom, zoomStep } from './media-viewer-zoom'
 
@@ -119,6 +120,7 @@ function MediaViewerTools({ viewer }: ViewerProps) {
       <MediaViewerStar viewer={viewer} />
       {!viewer.playable && !viewer.editingNow && <MediaViewerZoom viewer={viewer} />}
       <MediaViewerCrop viewer={viewer} />
+      {!viewer.editingNow && <CompressShortcut />}
       <MediaViewerInfo viewer={viewer} />
       <MediaViewerDownload viewer={viewer} />
       {viewer.fullscreen.available && <MediaViewerFullscreen viewer={viewer} />}
