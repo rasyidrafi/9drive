@@ -1,4 +1,4 @@
-.processing-storage-summary__heading { font-size: 15px; font-weight: 600; margin: 21px 0 3px; }
+.processing-storage-summary > .settings-section-header { margin-top: 21px; }
 .processing-storage-summary__content { padding-top: 10.5px; }
 .processing-storage-summary__title { display: flex; align-items: center; gap: 10.5px; font-weight: 500; }
 .processing-storage-summary__title svg { color: var(--accent); flex: none; }

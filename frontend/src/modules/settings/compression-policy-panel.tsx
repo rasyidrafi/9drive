@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Film, Image as ImageIcon, Minimize2, Replace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -54,9 +55,9 @@ export function CompressionPolicyPanel({
 export function CompressionPolicySkeleton() {
   return (
     <LoadingRegion label="Loading compression settings…" className="compression-policy-skeleton">
-      <h3>New uploads &amp; imports</h3>
+      <SettingsSectionHeader title="New uploads &amp; imports" />
       <div className="compression-skeleton-automatic"><PolicySkeletonRow control={<Bone w={38} h={22} />} /></div>
-      <h3>File size limits</h3>
+      <SettingsSectionHeader title="File size limits" />
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={168} h={35} />} />
@@ -88,7 +89,7 @@ function PolicyFields({
 }: DraftFields & { disabled: boolean }) {
   return (
     <fieldset className="policy-rows" disabled={disabled}>
-      <h3>New uploads &amp; imports</h3>
+      <SettingsSectionHeader title="New uploads &amp; imports" />
       <label className="policy-row">
         <Minimize2 aria-hidden="true" size={18} />
         <span>
@@ -103,7 +104,7 @@ function PolicyFields({
           onChange={(event) => updateDraft({ automatic: event.target.checked })}
         />
       </label>
-      <h3>File size limits</h3>
+      <SettingsSectionHeader title="File size limits" />
       <PolicyLimit
         label="Images"
         icon={ImageIcon}

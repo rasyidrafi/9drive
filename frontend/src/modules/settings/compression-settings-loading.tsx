@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import type { CompressionTab } from './navigation'
 import { CompressionPolicySkeleton } from './compression-policy-panel'
 import { Button } from '@/components/ui/button'
@@ -29,16 +30,17 @@ export function CompressionReadError({
 
 export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
   if (tab === 'settings') return <CompressionPolicySkeleton />
-  if (tab === 'review') return <CompressionReviewLoading />
-  return <div className="storage-stack">
-    <div className="storage-row"><Bone w={65} h={16} /><Bone w="32%" h={34} /></div>
-    <CompressionJobsLoading />
+  const review = tab === 'review'
+  return <div className="storage-stack compression-owner-history">
+    <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'History'}>
+      {!review && <Bone w="32%" h={34} />}
+    </SettingsSectionHeader>
+    {review ? <CompressionReviewLoading /> : <CompressionJobsLoading />}
   </div>
 }
 
 export function CompressionReviewLoading() {
   return <LoadingRegion label="Loading copies awaiting review…">
-    <Bone w={126} h={20} />
     <div className="settings-review-head"><Bone w={80} h={15} /></div>
     {['first', 'second'].map(key => <div key={key} className="settings-review-row">
       <Bone w={15} h={15} />

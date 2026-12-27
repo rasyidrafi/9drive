@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -60,10 +61,9 @@ export function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: {
   const editor = usePolicyEditor(snapshot, onSaved)
   const { draft } = editor
   return <div className="storage-stack" aria-labelledby="ml-policy-title">
-    <div className="storage-row">
-      <h4 id="ml-policy-title" className="text-[15px] font-semibold">Automatic processing</h4>
+    <SettingsSectionHeader id="ml-policy-title" title="Automatic processing">
       {draft?.consent === true && <span className="storage-meta" role="status">{editor.enabledCount} of {draft.tasks.length} tasks enabled</span>}
-    </div>
+    </SettingsSectionHeader>
     {editor.toast}
     {draft === null && !editor.failed && <Skeleton variant="checks" count={1} label="Loading automatic processing settings…" />}
     {editor.failed && <div className="storage-row"><StorageNotice feedback={{ text: editor.data !== null ? 'Could not refresh automatic processing. Showing the last known settings — saving is paused until a refresh succeeds.' : 'Could not load automatic processing settings.', error: true }} /><Button type="button" variant="outline" size="sm" disabled={editor.loading} onClick={editor.reload}>{editor.loading ? 'Retrying…' : 'Retry'}</Button></div>}

@@ -66,6 +66,31 @@ test('compression details explain current and legacy skips without guessing a re
   assert.match(container.textContent, /did not report/)
 })
 
+test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {
+  await render('#compression')
+  for (const [tab, title] of [['Settings', 'New uploads & imports'], ['Review', 'Ready for review'], ['History', 'History']]) {
+    const link = [...container.querySelectorAll('.compression-subtabs a')].find(node => node.textContent.trim() === tab)
+    await act(async () => link.click())
+    const header = container.querySelector('.settings-section-header')
+    assert.equal(header.querySelector('h4').textContent, title)
+    assert.ok(header.classList.contains('h-[34px]'))
+    assert.ok(header.classList.contains('items-center'))
+    assert.equal(Boolean(header.querySelector('select')), tab === 'History')
+  }
+})
+
+test('review keeps its heading visible when the queue becomes empty', async () => {
+  await render('#compression-review')
+  const title = () => container.querySelector('#compression-jobs-title')
+  assert.equal(title().textContent, 'Ready for review')
+  assert.ok(!title().classList.contains('sr-only'))
+  jobs = []
+  await act(async () => container.querySelector('.compression-subtabs a[aria-current]').click())
+  assert.match(container.textContent, /Nothing to review/)
+  assert.equal(title().textContent, 'Ready for review')
+  assert.ok(!title().classList.contains('sr-only'))
+})
+
 test('Reselecting the review subtab reloads the currently selected review query', async () => {
   await render('#compression-review')
   const refresh = container.querySelector('.compression-subtabs a[aria-current]')
