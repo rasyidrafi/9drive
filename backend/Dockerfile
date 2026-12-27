@@ -28,8 +28,8 @@ RUN addgroup -S -g 10001 media \
   && adduser -S -D -H -u 10001 -G media media \
   && mkdir -p /var/lib/9drive /var/lib/9drive/renditions \
   && chmod 0755 /var/lib/9drive \
-  && mkdir -p /var/lib/9drive/worker-budget \
-  && chown media:media /var/lib/9drive/worker-budget \
+  && mkdir -p /var/lib/9drive/worker-budget /var/lib/9drive/scratch \
+  && chmod 0700 /var/lib/9drive/scratch && chown media:media /var/lib/9drive/worker-budget /var/lib/9drive/scratch \
   && chmod 0700 /var/lib/9drive/worker-budget \
   && chmod 0750 /var/lib/9drive/renditions
 

@@ -12,6 +12,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { recentActivity } from './activity.js'
 import { processingAdminRouter } from './processing-admin.routes.js'
 import { listWorkerRegistry } from './registry.js'
+import { ownerReadiness } from './readiness.js'
 
 const registry = Router()
 
@@ -22,11 +23,12 @@ registry.use('/processing', processingAdminRouter)
 registry.get('/', async (req: AuthRequest, res) => {
   const { id: userId } = authenticatedUser(req)
   const registry = await listWorkerRegistry({ userId })
+  const readiness = await ownerReadiness({ userId, workers: registry.workers })
   if (req.query.activity === 'recent') {
-    res.json({ ...registry, activity: await recentActivity(userId) })
+    res.json({ ...registry, readiness, activity: await recentActivity(userId) })
     return
   }
-  res.json(registry)
+  res.json({ ...registry, readiness })
 })
 
 registry.use(() => {

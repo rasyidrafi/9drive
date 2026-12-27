@@ -39,7 +39,11 @@ test('claim scan reaches compatible work past an incompatible page and applies r
   }
   const result: ProcessingJob[] = await claimCandidates(tx, { worker, tasks: worker.tasks, now })
   assert.deepEqual(result.map(job => job.id), ['128'])
-  assert.equal(queries.length, 2)
+  const tooSmall = await claimCandidates(tx, { worker, tasks: worker.tasks, now, maxInputBytes: 0n })
+  assert.deepEqual(tooSmall, [])
+  const boundary = await claimCandidates(tx, { worker, tasks: worker.tasks, now, maxInputBytes: 1n })
+  assert.deepEqual(boundary.map(job => job.id), ['128'])
+  assert.equal(queries.length, 6)
   assert.ok(JSON.stringify(queries[0]).includes('external-only'))
 })
 

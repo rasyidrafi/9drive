@@ -25,6 +25,12 @@ export const mediaConfig = {
   get tiers() {
     return process.env.RENDITION_TIERS
   },
+  get videoOutputFileBytes() {
+    return process.env.VIDEO_OUTPUT_FILE_BYTES
+  },
+  get videoOutputTotalBytes() {
+    return process.env.VIDEO_OUTPUT_TOTAL_BYTES
+  },
   get storyboard() {
     return process.env.RENDITION_STORYBOARD === 'true'
   },

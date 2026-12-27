@@ -24,12 +24,13 @@ import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOpt
 import type { CompressionEngine } from './engine.js'
 import type { EncodeProgress } from './video-progress.js'
 import { createHostResourceReporter } from '../workers/host-resources.js'
+import { createScratchAdmission } from '../workers/scratch-capacity.js'
 
 export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 
 export type CompressionWorkerClientLike = {
   heartbeat(tasks: CompressionTask[], request: AbortSignal | CompressionHeartbeatOptions): Promise<void>
-  claim(signal: AbortSignal): Promise<CompressionJob | null>
+  claim(signal: AbortSignal, maxInputBytes?: string): Promise<CompressionJob | null>
   renew(job: CompressionJob & { progress?: EncodeProgress }, signal: AbortSignal): Promise<void>
   downloadInput(options: DownloadInputOptions): Promise<void>
   skip(options: SkipOptions): Promise<void>
@@ -59,6 +60,7 @@ export type CompressionRunnerOptions = CompressionWorkerTiming & {
   workRoot?: string
   concurrency?: number
   capabilities?: Record<string, unknown>
+  scratchBytes?: bigint
 }
 
 const DEFAULT_HEARTBEAT_MS = 15_000
@@ -283,6 +285,22 @@ function resolveConcurrency(value: number | undefined): number {
   return value
 }
 
+function scratchCapabilities(capabilities: Record<string, unknown> | undefined, maxInputBytes: bigint): Record<string, unknown> {
+  const previous = capabilities?.maxInputBytes
+  const limits = previous !== null && typeof previous === 'object' && !Array.isArray(previous)
+    ? new Map(Object.entries(previous as Record<string, unknown>)) : undefined
+  const cap = (task: string, policy: bigint) => {
+    const configured = limits?.get(task)
+    if (limits !== undefined && configured === undefined) return undefined
+    if (configured !== undefined && (typeof configured !== 'string' || !/^[1-9][0-9]{0,17}$/.test(configured))) return configured
+    const original = configured === undefined ? policy : BigInt(configured)
+    const policyLimit = original < policy ? original : policy
+    return (policyLimit < maxInputBytes ? policyLimit : maxInputBytes).toString()
+  }
+  if (previous !== undefined && limits === undefined) return { ...capabilities }
+  return { ...capabilities, maxInputBytes: { [IMAGE_TASK]: cap(IMAGE_TASK, maxImageBytes), [VIDEO_TASK]: cap(VIDEO_TASK, maxVideoBytes) } }
+}
+
 async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs, concurrency, active, capabilities }: {
   tasks: CompressionTask[]; signal: AbortSignal; intervalMs: number; concurrency?: number; active: Set<Promise<void>>; capabilities?: Record<string, unknown>
 }): Promise<void> {
@@ -296,26 +314,38 @@ async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, sign
   }
 }
 
-async function pollJobs(client: CompressionWorkerClientLike, { signal, options, concurrency, active }: {
-  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>
+async function pollOnce(client: CompressionWorkerClientLike, { signal, options, concurrency, active, admission }: {
+  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
 }): Promise<void> {
+  if (active.size >= concurrency) {
+    await Promise.race(active)
+    return
+  }
+  const limit = await admission.claimLimit(active.size)
+  if (limit === undefined) {
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    return
+  }
+  const job = await raceAbort(client.claim(signal, limit), signal)
+  assertLease(signal)
+  if (job === null) {
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    return
+  }
+  const work = processCompressionJob(client, { job, signal, options })
+    .catch(() => undefined)
+    .finally(() => { active.delete(work) })
+  active.add(work)
+}
+
+async function pollJobs(client: CompressionWorkerClientLike, context: {
+  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
+}): Promise<void> {
+  const { signal, options, active } = context
   try {
     while (!signal.aborted) {
       try {
-        if (active.size >= concurrency) {
-          await Promise.race(active)
-          continue
-        }
-        const job = await raceAbort(client.claim(signal), signal)
-        assertLease(signal)
-        if (job === null) {
-          await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
-          continue
-        }
-        const work = processCompressionJob(client, { job, signal, options })
-          .catch(() => undefined)
-          .finally(() => { active.delete(work) })
-        active.add(work)
+        await pollOnce(client, context)
       } catch {
         await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
       }
@@ -333,12 +363,14 @@ export async function runCompressionWorker(
   if (tasks.length === 0) throw new CompressionWorkerError('INVALID_JOB')
   const concurrency = resolveConcurrency(options.concurrency)
   const engines = selectEngines(tasks, options.engines ?? defaultEngines)
+  const admission = createScratchAdmission({ workRoot: options.workRoot, budgetBytes: options.scratchBytes, concurrency })
+  const capabilities = scratchCapabilities(options.capabilities, admission.maxInputBytes)
   const active = new Set<Promise<void>>()
   const heartbeat = sendHeartbeats(client, {
-    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities: options.capabilities,
+    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities,
   })
   try {
-    await pollJobs(client, { signal, options: { ...options, tasks, engines }, concurrency, active })
+    await pollJobs(client, { signal, options: { ...options, tasks, engines, capabilities }, concurrency, active, admission })
   } finally {
     await Promise.allSettled([heartbeat])
   }

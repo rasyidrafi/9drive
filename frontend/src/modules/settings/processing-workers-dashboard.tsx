@@ -7,7 +7,9 @@ import { StorageNotice } from '@/modules/storage/storage-ui'
 import { SettingsRefresh } from './detail'
 import {
   processingDashboardWorkers,
+  processingTaskLabel,
   processingWorkerOnline,
+  type WorkerReadiness,
 } from './processing-workers'
 import {
   processingActiveJobs,
@@ -54,6 +56,7 @@ export function ProcessingWorkersDashboard() {
       {data !== null && (
         <>
           <ProcessingDashboardSummary data={data} loading={loading} checkedAt={checkedAt} />
+          <ExternalReadiness readiness={data.registry.readiness} />
           <StorageNotice feedback={lifecycle.workerFeedback} />
           <WorkerFleet workers={data.fleet} />
           <ProcessingBuiltinSection state={displayWorkers.builtin} />
@@ -94,6 +97,24 @@ export function ProcessingWorkersDashboard() {
       <ProcessingRevokeDialog lifecycle={lifecycle} readBlocked={disabled} />
       {lifecycle.toast}
     </div>
+  )
+}
+
+function ExternalReadiness({ readiness }: { readiness: WorkerReadiness | null }) {
+  const modes = { hybrid: 'Hybrid', 'builtin-only': 'Built-in only', 'external-only': 'External only' }
+  return (
+    <section className="settings-processing-section storage-stack" aria-label="External-only readiness">
+      <h4 className="font-semibold">External-only readiness</h4>
+      {readiness === null ? <p className="storage-meta">Readiness information is unavailable.</p> : <>
+        <p className="storage-meta">Current executor mode: {modes[readiness.mode]}. Readiness describes whether each task can run externally, not its current route.</p>
+        {readiness.tasks.length === 0 ? <p className="storage-meta">No task readiness reported.</p> : <ul>
+          {readiness.tasks.map(task => <li key={task.task}>
+            {processingTaskLabel(task.task)}: {task.ready ? 'Ready' : 'Not ready'}{task.reason !== null ? ` — ${task.reason}` : ''}
+          </li>)}
+        </ul>}
+      </>}
+      <p className="storage-meta">Managed Cloud is scheduled cloud classification, not a local or external worker; it is excluded in external-only mode.</p>
+    </section>
   )
 }
 

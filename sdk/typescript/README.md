@@ -29,7 +29,7 @@ For compression, advertise `{tasks, concurrency}` and use `openOutput` and
 validation, not final acceptance. For AI, register with concrete grants, open
 a session with the long-lived credential, then call `setToken` with the session
 access token; heartbeat capabilities are `{}`. Renew sessions before expiry.
-AI completion is `{schemaVersion: 1, result}`; fail uses an allowlisted code
+AI completion is `{schemaVersion: 2, result}`; fail uses an allowlisted code
 and `retryable`. `cancel` voluntarily releases an AI lease, while `retry`
 reports a retryable failure. Consult the actual v2 routes and
 `contracts/worker/v2/AI.md` for task-specific result and input contracts.
@@ -86,7 +86,7 @@ Resource keys are all optional: `cpuPercent`, `memoryBytes`, `memoryLimitBytes`,
 - Inputs are written once with exclusive create (`wx`) and mode `0600`, checking declared length and actual bytes. Partial files and scratch directories are removed on abort or failure.
 - Engines receive `{ task, input, outputDir, params, signal }`. They write flat regular files directly into `outputDir` and return a plain result object.
 - Output names must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,190}$`. Directories, symlinks and path escapes are rejected. Files upload in deterministic order with their real byte length and raw stream body; zero-byte or unreadable files fail the job.
-- The backend route accepts at most 64 files, 1 GiB per file and 4 GiB total per job.
+- The backend route accepts at most 64 files, 1 GiB per file and 4 GiB total, except `video.rendition` (7,300 files, up to 16 GiB per file and 32 GiB total).
 
 ## Backend executable integration
 
@@ -187,3 +187,20 @@ if (job) {
 ```
 
 `ProcessingWorkerClient` validates jobs, tasks, output names, progress and resource payloads before sending them. The runner validates engines and concurrency before the first heartbeat, reports active job counts dynamically, renews each job independently, and isolates lease loss to its own job. It does not ship backend engines; external workers must register only engines for their own tasks and permissions.
+
+Task artifact metadata and flat-file requirements are specified in `contracts/worker/v2/PROTOCOL.md` under Consumer artifact contracts. The shared `sdk/processing-artifact-fixtures.json` illustrates valid and invalid consumer shapes (validity assumes the referenced files contain valid media). The SDK transports both; it does not validate or publish results. A successful completion only closes the lease. Size, format, digest, playlist relationships and final publication are checked by the consumer.
+## Range input for preview engines
+
+Range input is opt-in. Advertise an `ai.preview` capability descriptor with
+`rangeInput: true` only when the engine implements it, for example
+`capabilities: { tasks: [{ task: 'ai.preview', concurrency: 1, rangeInput: true }] }`.
+For a range-mode job the engine receives `rangeInput: { size, read }` instead
+of a downloaded input file. Call `read({ start, end, total: size, signal })`
+with inclusive offsets. Each request is limited to 1 MiB, and the job to
+12 requests and 8 MiB total; the source size may be at most 10 GiB. The
+provided signal is combined with the lease signal. Other jobs continue to use
+the downloaded input path.
+
+The low-level client optionally accepts `client.claim(signal, maxInputBytes)`
+where `maxInputBytes` is a decimal string. Omitting it preserves the existing
+claim behavior; the runner does not set it automatically.

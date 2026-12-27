@@ -1,3 +1,5 @@
+import { captureProviderProof } from './preview-proof.js'
+import { canonicalSourceVersion, getCanonicalPreview } from './canonical-preview.js'
 import type { ConnectedAccount, File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -11,7 +13,7 @@ import { createVisualFrames } from './still-preview.js'
 
 export type OwnedFile = File & { connectedAccount: ConnectedAccount }
 
-const PREVIEW_TIMEOUT_MS = 15_000
+const PREVIEW_TIMEOUT_MS = 100_000
 export type { FaceBox }
 
 function notFound() {
@@ -111,6 +113,12 @@ export async function reconstructSourceFrame(
   file: OwnedFile,
   { digest, signal }: { digest: string; signal: AbortSignal },
 ): Promise<Buffer> {
+  const proof = await captureProviderProof(file, signal)
+  const retained = proof === null ? null : await getCanonicalPreview(prisma, {
+    proof,
+    userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file), digest,
+  })
+  if (retained) return retained
   const frames = await loadPeopleSourceFrames(file, signal)
   return selectFrameByDigest(frames, digest)
 }

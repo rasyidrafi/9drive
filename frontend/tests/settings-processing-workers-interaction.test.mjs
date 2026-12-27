@@ -86,6 +86,10 @@ const baseRegistry = () => ({
     },
   },
   workers: baseWorkers(),
+  readiness: { mode: 'hybrid', tasks: [
+    { task: 'people.grouping', ready: false, reason: 'Missing eligible worker' },
+    { task: 'image.classification', ready: true, reason: null },
+  ] },
 })
 
 const baseRouting = () => ({
@@ -211,9 +215,9 @@ async function setInputValue(input, value) {
   })
 }
 
-async function render({ rejectPatch = false, failState = { fail: false } } = {}) {
+async function render({ rejectPatch = false, failState = { fail: false }, readiness = baseRegistry().readiness } = {}) {
   calls = []
-  let registry = baseRegistry()
+  let registry = { ...baseRegistry(), readiness }
   let overview = baseOverview()
   globalThis.fetch = async (input, request = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
@@ -292,6 +296,10 @@ test('processing dashboard renders resources, performance, running progress and 
   assert.match(container.textContent, /Video box/)
   assert.match(container.textContent, /Built-in worker/)
   assert.match(container.textContent, /Thumbnail box · Thumbnails/)
+  assert.match(container.textContent, /Current executor mode: Hybrid/)
+  assert.match(container.textContent, /People merge proposals: Not ready — Missing eligible worker/)
+  assert.match(container.textContent, /image.classification: Ready/)
+  assert.match(container.textContent, /Managed Cloud is scheduled cloud classification/)
   assert.ok(!container.querySelector('button[aria-label="Revoke Thumbnail box"]'))
   assert.match(container.textContent, /16 GiB/)
   assert.match(container.textContent, /cuda/)
@@ -308,6 +316,11 @@ test('processing dashboard renders resources, performance, running progress and 
   assert.equal(container.querySelector('#processing-image-rendition-routing').value, 'builtin-only')
   assert.equal(container.querySelector('#processing-video-rendition-routing').value, 'automatic')
   assert.equal(container.querySelectorAll('.settings-processing-routing select').length, 6)
+})
+
+test('dashboard does not claim readiness when diagnostics are unavailable', async () => {
+  await render({ readiness: null })
+  assert.match(container.textContent, /Readiness information is unavailable/)
 })
 
 test('processing registration confirms sensitive grants and shows the token once', async () => {

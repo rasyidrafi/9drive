@@ -14,7 +14,7 @@ export const processingTaskLabels: Record<ProcessingTask, string> = {
   'video.frame': 'Video frame extraction',
   'ai.preview': 'AI previews',
   'people.thumbnail': 'People thumbnails',
-  'people.grouping': 'People grouping',
+  'people.grouping': 'People merge proposals',
 }
 const processingTaskLabelMap = new Map(Object.entries(processingTaskLabels))
 
@@ -41,7 +41,7 @@ export const processingTaskDescriptions: Record<ProcessingTask, string> = {
   'video.frame': 'Read original videos to extract requested frames.',
   'ai.preview': 'Read original media to generate bounded AI previews.',
   'people.thumbnail': 'Receive face data to generate people thumbnails.',
-  'people.grouping': 'Receive face data to compute people grouping.',
+  'people.grouping': 'Receive face data to propose people merges; final decisions remain internal.',
 }
 const processingTaskDescriptionMap = new Map(Object.entries(processingTaskDescriptions))
 const processingTaskSet = new Set<string>(processingTasks)
@@ -145,24 +145,18 @@ export function readOptionalTimestamp(value: unknown): string | null {
 
 export function readUniqueStrings(value: unknown): string[] {
   if (!Array.isArray(value)) return []
-  const result: string[] = []
+  const result = new Set<string>()
   for (const entry of value) {
     if (typeof entry !== 'string') continue
     const trimmed = entry.trim()
-    if (trimmed === '' || result.includes(trimmed)) continue
-    result.push(trimmed)
+    if (trimmed !== '') result.add(trimmed)
   }
-  return result
+  return [...result]
 }
 
 export function readProcessingTaskList(value: unknown): ProcessingTask[] {
   if (!Array.isArray(value)) return []
-  const tasks: ProcessingTask[] = []
-  for (const entry of value) {
-    if (!isProcessingTask(entry) || tasks.includes(entry)) continue
-    tasks.push(entry)
-  }
-  return tasks
+  return [...new Set(value.filter(isProcessingTask))]
 }
 
 export function readPositiveInteger(value: unknown, fallback: number): number {
@@ -194,6 +188,33 @@ export type ProcessingRegistry = {
     processing: ProcessingWorkerState | null
   }
   workers: ProcessingRegistryWorker[]
+  readiness: WorkerReadiness | null
+}
+
+export type WorkerReadiness = {
+  mode: 'hybrid' | 'builtin-only' | 'external-only'
+  tasks: { task: string; ready: boolean; reason: string | null }[]
+}
+
+function parseReadyTask(value: unknown): WorkerReadiness['tasks'][number] | null {
+  const entry = readPlainRecord(value)
+  if (entry === null || typeof entry.task !== 'string' || entry.task.trim() === '') return null
+  if (typeof entry.ready !== 'boolean' || (entry.reason !== null && typeof entry.reason !== 'string')) return null
+  return { task: entry.task, ready: entry.ready, reason: entry.reason }
+}
+
+function parseWorkerReadiness(value: unknown): WorkerReadiness | null {
+  const record = readPlainRecord(value)
+  if (record === null || !Array.isArray(record.tasks)) return null
+  const { mode } = record
+  if (mode !== 'hybrid' && mode !== 'builtin-only' && mode !== 'external-only') return null
+  const tasks = new Map<string, WorkerReadiness['tasks'][number]>()
+  for (const candidate of record.tasks) {
+    const entry = parseReadyTask(candidate)
+    if (!entry || tasks.has(entry.task)) return null
+    tasks.set(entry.task, entry)
+  }
+  return { mode, tasks: [...tasks.values()] }
 }
 
 function normalizeProcessingState(value: unknown): ProcessingWorkerState | null {
@@ -250,6 +271,7 @@ export function parseProcessingRegistryResponse(value: unknown): ProcessingRegis
   return {
     builtin: { processing: builtinProcessing },
     workers,
+    readiness: parseWorkerReadiness(record.readiness),
   }
 }
 

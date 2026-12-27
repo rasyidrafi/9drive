@@ -88,6 +88,7 @@ async function solidPng(width: number, height: number, background = 'red') {
 }
 
 function stubFileSequence(rows: any[]) {
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async () => null)
   let load = 0
   let ownedLoads = 0
   Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {

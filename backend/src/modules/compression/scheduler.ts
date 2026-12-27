@@ -7,6 +7,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { sourceVersion } from '../media/version.js'
 import { tokenHash, workerTransaction } from '../workers/runtime.js'
 import { builtinId, builtinStatus, denied, isBuiltinWorker, MAX_COMPRESSION_CONCURRENCY, parseStoredTasks, WORKER_ONLINE_MS, type Worker } from './auth.js'
+import { allowsExecutor } from '../workers/executor-mode.js'
 import { compressionTaskFor } from './queue.js'
 import { supportsCompression } from './capabilities.js'
 import { compressionPriorityTime } from './priority.js'
@@ -47,6 +48,7 @@ type ClaimScope = {
   startedAt: Date
   capacity: number
   capabilities: unknown
+  maxInputBytes?: bigint
   routes: Map<string, ResolvedRouting>
 }
 type ScanResult = { job: ClaimedJob | null; next: Cursor | null | undefined }
@@ -78,7 +80,7 @@ function matchesSource(job: CompressionJob, file: File): boolean {
 
 function claimableFile(job: CompressionJob & { file: File | null | undefined }, scope: ClaimScope): boolean {
   const { file } = job
-  return !!file && isQueuedForScope(job, scope) && supportsCompression(scope.capabilities, job) && matchesSource(job, file) &&
+  return !!file && (scope.maxInputBytes === undefined || job.originalBytes <= scope.maxInputBytes) && isQueuedForScope(job, scope) && supportsCompression(scope.capabilities, job) && matchesSource(job, file) &&
     (file.provider !== 'google_drive' || mediaConfig.driveConditionalWrites) &&
     file.compressedVersion !== job.sourceVersion && job.originalBytes === file.sizeBytes
 }
@@ -109,6 +111,7 @@ async function hasCapacity(db: LeaseDb, { workerId, capacity, now }: {
 async function externalCanTake(tx: Prisma.TransactionClient, { job, now }: {
   job: CompressionJob; now: Date
 }): Promise<boolean> {
+  if (!allowsExecutor(false)) return false
   const workers = await tx.registeredWorker.findMany({
     where: {
       userId: job.userId, status: 'active', managedKey: null,
@@ -131,7 +134,8 @@ async function builtinCanTake(tx: Prisma.TransactionClient, { job, now }: {
   job: CompressionJob; now: Date
 }): Promise<boolean> {
   const state = builtinStatus()
-  return state.online && state.tasks.includes(job.task) && supportsCompression(state.capabilities, job) &&
+  const runtime = await tx.mediaRuntime.findUnique({ where: { id: 'compression' } })
+  return state.online && !(runtime?.cooldownUntil && runtime.cooldownUntil > now) && state.tasks.includes(job.task) && supportsCompression(state.capabilities, job) &&
     await hasCapacity(tx, { workerId: builtinId, capacity: state.capacity, now })
 }
 
@@ -174,7 +178,8 @@ async function claimTasks(tx: Prisma.TransactionClient, { worker, ownerId, now }
     await tx.$executeRaw`INSERT INTO media_runtime (id, failures) VALUES ('compression', 0) ON DUPLICATE KEY UPDATE id = id`
     await tx.$queryRaw`SELECT id FROM media_runtime WHERE id = 'compression' FOR UPDATE`
     const state = builtinStatus()
-    return state.online
+    const runtime = await tx.mediaRuntime.findUniqueOrThrow({ where: { id: 'compression' } })
+    return state.online && !(runtime.cooldownUntil && runtime.cooldownUntil > now)
       ? { tasks: parseStoredTasks(state.tasks), capacity: state.capacity, capabilities: state.capabilities }
       : { tasks: [], capacity: 0 }
   }
@@ -290,8 +295,9 @@ function updateCursor(workerId: string, next: ScanResult['next']) {
   if (!oldest.done) cursors.delete(oldest.value)
 }
 
-export async function claim(worker: Worker | null | undefined): Promise<ClaimedJob | null> {
+export async function claim(worker: Worker | null | undefined, maxInputBytes?: bigint): Promise<ClaimedJob | null> {
   if (!worker || !isNonemptyString(worker.id) || worker.id.length > MAX_WORKER_ID_LENGTH) denied()
+  if (!allowsExecutor(isBuiltinWorker(worker))) denied()
   if (worker.userId !== null && typeof worker.userId !== 'string') denied()
   const ownerId = ownerScope(worker)
   const result = await workerTransaction(async tx => {
@@ -301,7 +307,7 @@ export async function claim(worker: Worker | null | undefined): Promise<ClaimedJ
       !await hasCapacity(tx, { workerId: worker.id, capacity: limits.capacity, now: startedAt })) return null
     return await scanQueue(tx, {
       workerId: worker.id, ownerId, tasks: limits.tasks, startedAt,
-      capacity: limits.capacity, capabilities: limits.capabilities, routes: new Map<string, ResolvedRouting>(),
+      capacity: limits.capacity, capabilities: limits.capabilities, routes: new Map<string, ResolvedRouting>(), maxInputBytes,
     })
   })
   if (!result) return null
@@ -334,6 +340,7 @@ function verifySource(job: CompressionJob & { file: (File & { connectedAccount: 
 async function readLease(db: LeaseDb, { workerId, ownerId, proof, now }: {
   workerId: string; ownerId: string | null; proof: LeaseProof; now: Date
 }): Promise<LeaseJob> {
+  if (!allowsExecutor(workerId === builtinId && ownerId === null)) throw stale()
   if (!isNonemptyString(proof.id) || !validToken(proof.lease)) throw stale()
   const job = await db.compressionJob.findUnique({ where: { id: proof.id }, include: { file: { include: { connectedAccount: true } } } })
   if (!job || (ownerId !== null && job.userId !== ownerId)) throw stale()

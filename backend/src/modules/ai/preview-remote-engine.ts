@@ -19,7 +19,7 @@ import {
 } from './still-preview-render.js'
 
 export const PREVIEW_TASK = 'ai.preview'
-const MAX_VIDEO_STAGED_BYTES = 1_099_511_627_776
+const MAX_VIDEO_STAGED_BYTES = 10_737_418_240
 const PRIVATE_DIRECTORY = 0o700
 const PRIVATE_FILE = 0o600
 const FRAME_PREFIX = 'frame-'
@@ -35,6 +35,7 @@ export type ExecuteOptions = {
   outputDir: string
   params: Record<string, unknown>
   signal: AbortSignal
+  rangeInput?: { size: number; read: ReadRange }
 }
 
 type PreviewRequest = {
@@ -61,8 +62,7 @@ function assertAbsolutePath(value: string, name: string): void {
 }
 
 function parseMediaTask(params: Record<string, unknown>): string {
-  const { mediaTask, task, aiTask, sourceTask } = params
-  const value = mediaTask ?? task ?? aiTask ?? sourceTask
+  const value = params.mediaTask
   if (typeof value !== 'string' || !taskSchema.safeParse(value).success) {
     throw new Error('Invalid preview media task.')
   }
@@ -269,6 +269,31 @@ async function executeImage(options: ExecuteOptions & { request: PreviewRequest;
 }
 
 async function executeVideo(options: ExecuteOptions & { request: PreviewRequest; signal: AbortSignal }): Promise<Record<string, unknown>> {
+  if (options.rangeInput !== undefined) {
+    const { size, read } = options.rangeInput
+    validateInputSize(size, true)
+    if (size <= 0) throw new Error('Invalid preview input.')
+    const boundedRead: ReadRange = async (range) => {
+      const length = range.end - range.start + 1
+      if (!validRange({ start: range.start, end: range.end, requestedTotal: range.total, total: size, length })) {
+        throw new RangeError('Invalid preview input range.')
+      }
+      range.signal.throwIfAborted()
+      const bytes = await read(range)
+      range.signal.throwIfAborted()
+      if (!Buffer.isBuffer(bytes) || bytes.length !== length) throw new Error('Incomplete preview input range.')
+      return bytes
+    }
+    const frames = await renderVideoPreview({
+      total: size,
+      read: boundedRead,
+      task: options.request.mediaTask,
+      edge: options.request.edge,
+      singleFrame: options.request.singleFrame,
+      signal: options.signal,
+    })
+    return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+  }
   const opened = await openInput({ input: options.input, video: true, signal: options.signal })
   try {
     const read = createRangeReader({ handle: opened.handle, total: opened.size })
@@ -289,9 +314,10 @@ async function executeVideo(options: ExecuteOptions & { request: PreviewRequest;
 export async function execute(options: ExecuteOptions): Promise<Record<string, unknown>> {
   if (options.task !== PREVIEW_TASK) throw new Error('Unsupported preview task.')
   options.signal.throwIfAborted()
-  assertAbsolutePath(options.input, 'input')
   assertAbsolutePath(options.outputDir, 'output')
   const request = parseRequest(options.params)
+  if (options.rangeInput === undefined) assertAbsolutePath(options.input, 'input')
+  else if (!request.video) throw new Error('Range input requires video.')
   if (request.video) return await executeVideo({ ...options, request })
   return await executeImage({ ...options, request })
 }

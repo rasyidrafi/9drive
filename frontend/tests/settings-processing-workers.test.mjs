@@ -93,7 +93,7 @@ test('processing tasks expose labels, access explanations and safe formatters', 
   assert.equal(processingTaskDescription('unknown'), '')
   assert.equal(
     formatProcessingTasks(['image.rendition', 'people.grouping']),
-    'Image renditions, People grouping',
+    'Image renditions, People merge proposals',
   )
   assert.equal(formatProcessingTasks([]), 'No processing tasks')
   assert.equal(processingTaskAccessSummary(['image.rendition']), 'original media')
@@ -176,6 +176,17 @@ test('registry parser normalizes built-in and external processing workers withou
   )
   assert.equal(parseProcessingRegistryResponse({ workers: 'bad' }), null)
   assert.equal(parseProcessingRegistryResponse(null), null)
+})
+
+test('registry readiness preserves task diagnostics and rejects malformed data', () => {
+  const readiness = { mode: 'hybrid', tasks: [
+    { task: 'ai.preview', ready: false, reason: 'Missing external grant' },
+    { task: 'image.classification', ready: true, reason: null },
+  ] }
+  assert.deepEqual(parseProcessingRegistryResponse({ workers: [], readiness }).readiness, readiness)
+  assert.equal(parseProcessingRegistryResponse({ workers: [] }).readiness, null)
+  assert.equal(parseProcessingRegistryResponse({ workers: [], readiness: { ...readiness, mode: 'other' } }).readiness, null)
+  assert.equal(parseProcessingRegistryResponse({ workers: [], readiness: { ...readiness, tasks: [{ task: 'ai.preview', ready: 'yes', reason: null }] } }).readiness, null)
 })
 
 test('overview parser applies built-in-only defaults and keeps valid jobs and stats', () => {

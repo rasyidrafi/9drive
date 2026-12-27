@@ -196,6 +196,7 @@ async function makeState(source: Buffer): Promise<FixtureState> {
 
 function installStubs(state: FixtureState) {
   const crops = new Map<string, { image: Uint8Array; identity: string; proof: string }>()
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async () => null)
   Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', async ({ where }: any) => crops.get(where.userId_faceId.faceId) ?? null)
   Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async ({ data: [crop] }: any) => {
     if (!crops.has(crop.faceId)) crops.set(crop.faceId, crop)
@@ -925,4 +926,30 @@ test('disconnect during initial auth or already-destroyed response aborts before
   assert.equal(state.reads, 0, 'client disconnect during initial auth never reached provider')
   assert.ok(routeRes !== undefined)
   assert.equal(routeRes.listenerCount('close'), 0, 'close listener removed after disconnect')
+})
+
+
+test('cold crop uses the exact retained canvas even with a different WebP encoder', async t => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(t, state)
+  const bytes = await sharp(source).webp({ lossless: true }).toBuffer()
+  const digest = frameDigest(bytes)
+  assert.notEqual(digest, stateDigest)
+  let version: string | undefined
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async ({ where }: any) => {
+    version ??= where.sourceVersion
+    return where.sourceVersion === version && where.digest === digest ? { bytes, sizeBytes: bytes.length } : null
+  })
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const cache = createPeopleThumbnailCache()
+  const options = { box: GREEN_BOX, digest, version: 1 }
+  const cold = await cache.get(key, options)
+  assert.equal(await dominantColor(cold), 'green')
+  assert.deepEqual(await cache.get(key, options), cold)
+  assert.equal(state.reads, 0)
+  state.etag = '"changed"'
+  await assert.rejects(cache.get(key, options))
+  assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
 })

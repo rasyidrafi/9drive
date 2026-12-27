@@ -16,6 +16,7 @@ const allowedShared = new Set([
   'config/media.ts',
   'modules/workers/host-resources.ts',
   'modules/workers/host-budget.ts',
+  'modules/workers/scratch-capacity.ts',
   'modules/compression/capabilities.ts',
   'modules/compression/heif.ts',
   'modules/compression/movie-source.ts',
@@ -81,6 +82,17 @@ test('compression validators do not import compressor encoders', async () => {
         dependency !== compressorRoot && !dependency.startsWith(`${compressorRoot}${sep}`),
         `${relative(sourceRoot, validator)} must not import ${relative(sourceRoot, dependency)}`,
       )
+    }
+  }
+})
+
+test('shared scratch admission depends only on worker configuration and Node builtins', async () => {
+  const entry = join(sourceRoot, 'modules/workers/scratch-capacity.ts')
+  const shared = await localClosure(entry)
+  assert.deepEqual(shared, new Set([entry, join(sourceRoot, 'config/worker-scratch.ts')]))
+  for (const file of shared) {
+    for (const specifier of importsOf(await readFile(file, 'utf8'))) {
+      assert.ok(specifier.startsWith('node:') || resolveLocalImport(file, specifier) !== undefined)
     }
   }
 })

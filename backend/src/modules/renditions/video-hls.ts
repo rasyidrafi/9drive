@@ -1,19 +1,12 @@
 import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mediaConfig } from '../../config/media.js'
+import { HLS_AUDIO_BITRATE, HLS_DEFAULT_TIERS, HLS_SEGMENT_SECONDS, hlsVideoBitrate } from './video-hls-policy.js'
 import {
   aborted, BITS_PER_BYTE, durationMatches, ENCODE_TIMEOUT_MS, isAacLc, MAX_REPORT_BYTES,
   nonempty, number, probe, runVideoTool, type Source, streamMaps, videoInputOptions,
 } from './video-source.js'
 
-const LADDER = {
-  low: { height: 360, bitrate: 600_000 },
-  sd: { height: 480, bitrate: 1_200_000 },
-  hd: { height: 720, bitrate: 2_500_000 },
-  fullHd: { height: 1080, bitrate: 5_000_000 },
-}
-const MIN_BITRATE = 100_000
-const SEGMENT_SECONDS = 4
 const MAXRATE_FACTOR = 1.2
 const DURATION_PADDING_SECONDS = 0.5
 const DURATION_DECIMALS = 3
@@ -32,30 +25,30 @@ const INVALID_DURATION = 'invalid HLS duration'
 type Variant = { height: number; width: number; actualHeight: number; durations: number[]; bandwidth: number; average: number; codecs?: string }
 type VariantTarget = { input: string; dir: string; height: number; source: Source; signal: AbortSignal }
 
-export function configuredTiers(): number[] {
-  const setting = mediaConfig.tiers?.trim()
-  if (setting === undefined || setting === '') return [LADDER.sd.height, LADDER.hd.height]
+export function configuredTiers(value: unknown = mediaConfig.tiers): number[] {
+  if (value !== undefined && typeof value !== 'string') throw new Error('invalid RENDITION_TIERS')
+  const setting = value?.trim()
+  if (setting === undefined || setting === '') return [...HLS_DEFAULT_TIERS]
   const parts = setting.split(',').map(part => part.trim())
-  if (parts.some(part => !/^(360|480|720|1080)$/.test(part))) throw new Error('invalid RENDITION_TIERS')
+  if (parts.some(part => !/^(720|1080)$/.test(part))) throw new Error('invalid RENDITION_TIERS')
   return [...new Set(parts.map(Number))].sort((left, right) => left - right)
 }
 
-function tiers(height: number): number[] {
-  const configured = configuredTiers().filter(tier => tier <= height)
+export function outputTiers(height: number, requested: number[]): number[] {
+  const configured = requested.filter(tier => tier <= height)
   // WHY: A small source still gets one usable rendition without upscaling.
   return configured.length ? configured : [Math.floor(height / 2) * 2]
 }
 
 function encodingOptions({ height, source }: VariantTarget, gpu: boolean): string[] {
-  const tier = Object.values(LADDER).find(candidate => candidate.height === height)
-  const bitrate = tier?.bitrate ?? Math.max(MIN_BITRATE, Math.round(LADDER.low.bitrate * height / LADDER.low.height))
+  const bitrate = hlsVideoBitrate(height)
   const scale = `scale=w='max(2,trunc(iw*min(1,${height}/ih)/2)*2)':h='max(2,trunc(ih*min(1,${height}/ih)/2)*2)'`
   return ['-vf', scale, '-pix_fmt', 'yuv420p',
     '-c:v', gpu ? 'h264_nvenc' : 'libx264', '-preset', gpu ? 'p4' : 'veryfast', '-threads:v', '2',
     '-profile:v', 'high', '-b:v', String(bitrate), '-maxrate', String(Math.ceil(bitrate * MAXRATE_FACTOR)), '-bufsize', String(bitrate * 2),
-    '-g', String(Math.ceil(source.fps * SEGMENT_SECONDS)), '-sc_threshold', '0', '-flags', '+cgop',
-    '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_SECONDS})`, ...(gpu ? ['-forced-idr', '1'] : ['-x264-params', 'open-gop=0:scenecut=0']),
-    ...(source.audio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000', '-threads:a', '1'] : ['-an'])]
+    '-g', String(Math.ceil(source.fps * HLS_SEGMENT_SECONDS)), '-sc_threshold', '0', '-flags', '+cgop',
+    '-force_key_frames', `expr:gte(t,n_forced*${HLS_SEGMENT_SECONDS})`, ...(gpu ? ['-forced-idr', '1'] : ['-x264-params', 'open-gop=0:scenecut=0']),
+    ...(source.audio ? ['-c:a', 'aac', '-b:a', String(HLS_AUDIO_BITRATE), '-ac', '2', '-ar', '48000', '-threads:a', '1'] : ['-an'])]
 }
 
 async function encodeVariant(target: VariantTarget, gpu: boolean): Promise<boolean> {
@@ -64,7 +57,7 @@ async function encodeVariant(target: VariantTarget, gpu: boolean): Promise<boole
   const args = ['-nostdin', '-y', '-v', 'error', '-filter_threads', '1', '-filter_complex_threads', '1',
     ...videoInputOptions(input), ...streamMaps(source), '-map_metadata', '-1', '-map_chapters', '-1', ...encodingOptions(target, gpu),
     '-fps_mode', 'passthrough', '-t', (source.duration + DURATION_PADDING_SECONDS).toFixed(DURATION_DECIMALS), '-f', 'hls',
-    '-hls_time', String(SEGMENT_SECONDS), '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4',
+    '-hls_time', String(HLS_SEGMENT_SECONDS), '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4',
     '-hls_fmp4_init_filename', INIT, '-hls_flags', 'independent_segments', '-start_number', '1',
     '-hls_segment_filename', join(dir, 'segment-%04d.m4s'), join(dir, PLAYLIST)]
   return (await runVideoTool('ffmpeg', { args, signal, timeout: ENCODE_TIMEOUT_MS })).code === 0
@@ -191,11 +184,11 @@ async function writeMaster(dir: string, variants: Variant[]): Promise<void> {
   await writeFile(join(dir, MASTER), `${lines.join('\n')}\n`, { flag: 'wx', mode: PRIVATE_FILE })
 }
 
-export async function makeHls({ input, dir, source, signal }: Omit<VariantTarget, 'height'>): Promise<void> {
+export async function makeHls({ input, dir, source, signal, requestedTiers }: Omit<VariantTarget, 'height'> & { requestedTiers: number[] }): Promise<void> {
   await mkdir(dir, { mode: PRIVATE_DIR })
   let gpu = mediaConfig.nvenc
   const variants: Variant[] = []
-  for (const height of tiers(source.height)) {
+  for (const height of outputTiers(source.height, requestedTiers)) {
     aborted(signal)
     const target = { input, dir: join(dir, `${height}p`), height, source, signal }
     const accelerated = gpu ? await gpuVariant(target) : undefined

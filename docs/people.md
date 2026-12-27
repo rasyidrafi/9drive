@@ -62,3 +62,10 @@ Run from the app directory, never against live resources:
 bash e2e/run.sh core
 bash e2e/run.sh people
 ```
+
+
+### Canonical face frames
+
+The API retains only digest-bound, validated face-analysis WebP frames when the provider supplies a stable revision proof. The private cache is scoped to owner, file, source version, provider proof and frame digest. Its limits are 24 hours and 64 MiB per owner, with oldest-first eviction. Source invalidation, erasure, reprocessing and consent revocation purge affected entries. Expired entries are unreadable before the next sweep. A missing or unprovable entry can be reconstructed only if its exact digest matches. No new original copy or provider credentials are shared with inference workers.
+
+`people.grouping` returns a merge proposal, not a decision. If dispatch fails, assigned targets are deferred for five minutes; unassigned targets can still proceed. A valid null result is not a failure. The trusted writer rechecks revision, assignment and evidence before committing.

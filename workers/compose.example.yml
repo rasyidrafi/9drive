@@ -17,9 +17,10 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     user: "10001:10001"
+    volumes:
+      - compression_scratch:/var/lib/9drive/scratch
     tmpfs:
-      # Size for every concurrent slot: input, output and encoder scratch.
-      - /tmp:size=4g,uid=10001,gid=10001,mode=0700
+      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 2.0
     mem_limit: 6g
     deploy:
@@ -39,7 +40,8 @@ services:
       VIDEO_CRF: ${VIDEO_CRF:-37}
       VIDEO_THREADS: ${VIDEO_THREADS:-2}
       HOME: /tmp
-      TMPDIR: /tmp
+      TMPDIR: /var/lib/9drive/scratch
+      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-10737418240}
     secrets:
       - compression-worker
 
@@ -83,9 +85,10 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     user: "10001:10001"
+    volumes:
+      - processing_scratch:/var/lib/9drive/scratch
     tmpfs:
-      # Video renditions/frames may need a larger scratch volume per slot.
-      - /tmp:size=8g,uid=10001,gid=10001,mode=0700
+      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 4.0
     mem_limit: 8g
     deploy:
@@ -99,9 +102,12 @@ services:
       WORKER_TOKEN_FILE: /run/secrets/processing-worker
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
       WORKER_TASKS: ${WORKER_TASKS:-image.rendition,video.rendition,video.frame}
-      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      RENDITION_GPU: ${RENDITION_GPU:-}
+      VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
+      VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
       HOME: /tmp
-      TMPDIR: /tmp
+      TMPDIR: /var/lib/9drive/scratch
+      WORKER_SCRATCH_BYTES: ${PROCESSING_SCRATCH_BYTES:-51539607552}
     secrets:
       - processing-worker
 
@@ -112,3 +118,7 @@ secrets:
     file: ${MEDIA_WORKER_SECRET_FILE:-./secrets/media-worker}
   processing-worker:
     file: ${PROCESSING_WORKER_SECRET_FILE:-./secrets/processing-worker}
+
+volumes:
+  processing_scratch:
+  compression_scratch:

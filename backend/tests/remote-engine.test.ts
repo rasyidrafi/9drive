@@ -58,6 +58,39 @@ test('remote engine does not load database or authentication modules', () => {
   assert.deepEqual(loaded, [])
 })
 
+test('remote video validates job tiers before rendering', async () => {
+  await temporary(async directory => {
+    for (const tiers of ['480', '720,garbage', null, [720]]) {
+      await assert.rejects(execute({
+        task: 'video.rendition', input: path.join(directory, 'missing'), outputDir: path.join(directory, 'out'),
+        params: { tiers }, signal: signal(),
+      }), /invalid RENDITION_TIERS/)
+    }
+  })
+})
+
+test('remote video uses job tiers rather than executor tier settings', async t => {
+  if (!available) return t.skip('FFmpeg and encoders required')
+  await temporary(async directory => {
+    const input = path.join(directory, 'source.mp4'), outputDir = path.join(directory, 'out')
+    await exec('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=640x1080:rate=5:duration=1',
+      '-c:v', 'mpeg4', '-threads:v', '1', input], { timeout: 90_000 })
+    const previous = process.env.RENDITION_TIERS
+    process.env.RENDITION_TIERS = '1080'
+    try {
+      const result = await execute({ task: 'video.rendition', input, outputDir, params: { tiers: '720' }, signal: signal() })
+      assert.equal(result.hls, 'master.m3u8')
+      const master = await readFile(path.join(outputDir, 'master.m3u8'), 'utf8')
+      assert.match(master, /720p-playlist\.m3u8/)
+      assert.doesNotMatch(master, /1080p-playlist\.m3u8/)
+    } finally {
+      if (previous === undefined) delete process.env.RENDITION_TIERS
+      else process.env.RENDITION_TIERS = previous
+    }
+  })
+})
+
 test('remote engine renders an image preview into flat files', async () => {
   await temporary(async directory => {
     const input = path.join(directory, 'source.jpg')

@@ -1,4 +1,5 @@
 import { Prisma, type RegisteredWorker } from '@prisma/client'
+import { allowsExecutor } from '../workers/executor-mode.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { MediaSource } from '../media/version.js'
@@ -67,6 +68,7 @@ async function ownerRouting(tx: Tx, userId: string): Promise<ResolvedRouting> {
 }
 
 export async function acquireClaim(tx: Tx, { worker, now, signal }: ClaimSearch) {
+  if (!allowsExecutor(isBuiltinAiWorker(worker))) return null
   const active = await tx.aiJob.count({
     where: { workerId: worker.id, status: 'leased', leaseExpiresAt: { gt: now } },
   })
@@ -83,7 +85,7 @@ function isAborted(signal: AbortSignal) {
 
 function classificationRoute(worker: RegisteredWorker, routing: ResolvedRouting) {
   // WHY: With explicit cloud consent the scheduled worker exclusively owns classification under the historical automatic rule.
-  if (worker.managedKey === 'cloud') return Prisma.empty
+  if (worker.managedKey === 'cloud' || !allowsExecutor(true)) return Prisma.empty
   if (routeForTask(routing, 'image.classification').mode !== 'automatic') return Prisma.empty
   return Prisma.sql`
       AND (j.task <> 'image.classification' OR NOT EXISTS (
@@ -155,6 +157,7 @@ function preferredRowCanTake({
   now: Date
 }) {
   if (row.compressionGrants != null || row.processingGrants != null) return false
+  if (!allowsExecutor(isBuiltinAiWorker(row))) return false
   if (isBuiltinAiWorker(row) !== (side === 'builtin')) return false
   if (!isAvailableWorker(row, now)) return false
   const grants = grantsSchema.safeParse(row.grants)

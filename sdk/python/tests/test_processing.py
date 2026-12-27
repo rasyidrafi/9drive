@@ -121,6 +121,14 @@ class MockApi(BaseHTTPRequestHandler):
                     self._json(405, {"code": "NOT_FOUND", "message": "Resource not found."})
                 elif self.server.input_status != 200:
                     self._error(self.server.input_status, self.server.error_code)
+                elif self.headers.get("Range") and getattr(self.server, "range_enabled", False):
+                    start, end = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
+                    data = self.server.input_data[start:end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", getattr(self.server, "range_header", f"bytes {start}-{end}/{len(self.server.input_data)}"))
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
                 else:
                     self._raw(200, self.server.input_data, "application/octet-stream")
                 return
@@ -209,6 +217,13 @@ class ProcessingClientTests(unittest.TestCase):
         if rel is not None:
             result = [call for call in result if call["rel"] == rel]
         return result
+
+    def test_artifact_fixture_metadata_is_transported_not_consumer_validated(self):
+        fixtures = json.loads((Path(__file__).resolve().parents[2] / "processing-artifact-fixtures.json").read_text())
+        for fixture in fixtures:
+            with self.subTest(task=fixture["task"], valid=fixture["valid"]):
+                self.client.complete(make_lease(task=fixture["task"]), fixture["result"])
+                self.assertEqual(self.calls("POST", f"/jobs/{JOB}/complete")[-1]["json"], {"result": fixture["result"]})
 
     def test_config_normalizes_https_and_hides_token(self):
         self.assertEqual(
@@ -391,6 +406,37 @@ class ProcessingClientTests(unittest.TestCase):
         with self.assertRaises(LeaseLost):
             self.client.fail(expired)
         self.assertEqual(len(self.calls()), before)
+
+    def test_range_input_and_claim_limit(self):
+        self.assertIsNone(self.client.claim(max_input_bytes="1234"))
+        self.assertEqual(self.calls("POST", "/claim")[-1]["json"], {"maxInputBytes": "1234"})
+        self.assertIsNone(self.client.claim(max_input_bytes="0"))
+        for invalid in ("01", 123, "-1"):
+            with self.assertRaises(ValidationError):
+                self.client.claim(max_input_bytes=invalid)
+        lease = make_lease(task="ai.preview", params={"inputMode": "range", "sizeBytes": 6})
+        self.server.range_enabled = True
+        reader = self.client.range_input(lease)
+        self.assertEqual(reader.read(1, 3), b"bcd")
+        self.assertEqual(self.calls("GET", f"/jobs/{JOB}/input")[-1]["headers"]["range"], "bytes=1-3")
+        with self.assertRaises(ValidationError):
+            self.client.open_input(lease)
+        with self.assertRaises(ValidationError):
+            reader.read(0, 6)
+        self.server.range_header = "bytes 0-2/7"
+        with self.assertRaises(ProtocolError):
+            reader.read(0, 2)
+        del self.server.range_header
+        for _ in range(10):
+            reader.read(0, 0)
+        with self.assertRaises(ValidationError):
+            reader.read(0, 0)
+        self.server.range_enabled = False
+        with self.assertRaises(ProtocolError):
+            self.client.range_input(lease).read(0, 1)
+        for size in (0, True, "6", 10 * 1024**3 + 1):
+            with self.assertRaises(ValidationError):
+                self.client.range_input(make_lease(task="ai.preview", params={"inputMode": "range", "sizeBytes": size}))
 
     def test_streaming_input_and_input_errors(self):
         data = bytes(range(256)) * 800
@@ -588,6 +634,23 @@ class ProcessingRunnerTests(unittest.TestCase):
                 "inputBytes": str(input_bytes),
             }
         }
+
+    def test_worker_range_requires_advertisement(self):
+        self.server.range_enabled = True
+        job = self.job(task="ai.preview", params={"inputMode": "range", "sizeBytes": 6})
+        seen = []
+        def handler(context):
+            self.assertIsNone(context.input_path)
+            seen.append(context.range_input.read(2, 4))
+            return {}
+        self.server.claim_responses = [job]
+        worker = ProcessingWorker(self.client, {"ai.preview": handler})
+        self.assertEqual(worker.run_once(), 1)
+        self.assertEqual(seen, [])
+        self.server.claim_responses = [job]
+        worker = ProcessingWorker(self.client, {"ai.preview": handler}, capabilities={"tasks": [{"task": "ai.preview", "rangeInput": True}]})
+        self.assertEqual(worker.run_once(), 0)
+        self.assertEqual(seen, [b"cde"])
 
     def test_worker_processes_job_with_heartbeat_renewal_output_and_shutdown(self):
         self.server.claim_responses = [self.job()]

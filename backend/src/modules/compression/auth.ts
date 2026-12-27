@@ -7,6 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { tokenHash, workerTransaction } from '../workers/runtime.js'
 import { type CompressionTask, compressionTasks } from './policy.js'
+import { allowsExecutor } from '../workers/executor-mode.js'
 
 export type Worker = { id: string; userId: string | null; tasks: string[] }
 
@@ -90,7 +91,7 @@ let builtinState = {
 
 export function builtinStatus() {
   const online =
-    builtinState.timestamp > 0 && Date.now() - builtinState.timestamp < WORKER_ONLINE_MS
+    allowsExecutor(true) && builtinState.timestamp > 0 && Date.now() - builtinState.timestamp < WORKER_ONLINE_MS
   return {
     online,
     tasks: [...builtinState.tasks],
@@ -117,9 +118,16 @@ export async function authenticate(token: string): Promise<Worker> {
 
   const secret = builtinToken()
   if (secret !== null && tokensMatch(token, secret)) {
+    if (!allowsExecutor(true)) denied()
     return { id: builtinId, userId: null, tasks: [...builtinState.tasks] }
   }
 
+  if (!allowsExecutor(false)) denied()
+
+  return await authenticateExternal(token)
+}
+
+async function authenticateExternal(token: string): Promise<Worker> {
   const credentialHash = tokenHash(token)
   const row = await prisma.registeredWorker.findFirst({
     where: {

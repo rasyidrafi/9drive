@@ -22,6 +22,8 @@ import type {
 } from './protocol.ts'
 import { createHostResourceReporter } from './resources.ts'
 import type { ProcessingResourceReporter } from './resources.ts'
+import { validateRange } from './range-input.ts'
+import type { RangeReadOptions } from './range-input.ts'
 
 const DEFAULT_CONCURRENCY = MIN_PROCESSING_CONCURRENCY
 const DEFAULT_IDLE_POLL_MS = 2_000
@@ -44,6 +46,7 @@ export type ProcessingEngineOptions = {
   outputDir: string
   params: Record<string, unknown>
   signal: AbortSignal
+  rangeInput?: { size: number; read: (options: RangeReadOptions) => Promise<Buffer> }
 }
 
 export type ProcessingExecute = (
@@ -63,7 +66,8 @@ export type ProcessingWorkerClientLike = {
     tasks: readonly ProcessingTask[],
     request: AbortSignal | ProcessingHeartbeatOptions,
   ): Promise<void>
-  claim(signal: AbortSignal): Promise<ProcessingJob | null>
+  claim(signal: AbortSignal, maxInputBytes?: string): Promise<ProcessingJob | null>
+  readRange?(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer>
   renew(job: ProcessingJob, request: AbortSignal): Promise<void>
   downloadInput(options: {
     job: ProcessingJob
@@ -348,11 +352,12 @@ async function acquireJobSlot(
 }
 
 async function executeEngine(
-  { job, engine, paths, signal }: {
+  { job, engine, paths, signal, rangeInput }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
+    rangeInput?: ProcessingEngineOptions['rangeInput']
   },
 ): Promise<Record<string, unknown>> {
   const result = await engine.execute({
@@ -361,6 +366,7 @@ async function executeEngine(
     outputDir: paths.output,
     params: job.params,
     signal,
+    ...(rangeInput === undefined ? {} : { rangeInput }),
   })
   return assertResultRecord(result)
 }
@@ -372,16 +378,39 @@ async function runJobPhases(
     engine,
     paths,
     signal,
+    capabilities,
   }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
+    capabilities?: ProcessingCapabilities
   },
 ): Promise<void> {
-  await client.downloadInput({ job, destination: paths.input, signal })
+  let rangeInput: ProcessingEngineOptions['rangeInput']
+  if (job.task === 'ai.preview' && job.params.inputMode === 'range') {
+    const size = job.params.sizeBytes
+    const descriptors = capabilities?.tasks
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > 10 * 1024 ** 3 ||
+        !Array.isArray(descriptors) || !descriptors.some(entry => isRecord(entry) && entry.task === job.task && entry.rangeInput === true) || !client.readRange) {
+      throw new ProcessingWorkerError('INVALID_JOB')
+    }
+    const readRange = client.readRange.bind(client)
+    let requests = 0
+    let bytes = 0
+    rangeInput = { size, read: request => {
+      validateRange(request)
+      const length = request.end - request.start + 1
+      if (request.total !== size || requests >= 12 || bytes + length > 8 * 1024 ** 2) throw new ProcessingWorkerError('INVALID_JOB')
+      requests += 1
+      bytes += length
+      return readRange(job, { ...request, signal: AbortSignal.any([signal, request.signal]) })
+    } }
+  } else {
+    await client.downloadInput({ job, destination: paths.input, signal })
+  }
   assertLease(signal)
-  const result = await executeEngine({ job, engine, paths, signal })
+  const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
   assertLease(signal)
   const names = await listOutputFiles(paths.output)
   await uploadOutputs(client, { job, outputDir: paths.output, names, signal })
@@ -440,7 +469,7 @@ async function executeJob(
     assertLease(workSignal)
     directory = await createWorkDirectory(options.workRoot)
     const paths = await prepareJobPaths(directory)
-    await runJobPhases(client, { job, engine, paths, signal: workSignal })
+    await runJobPhases(client, { job, engine, paths, signal: workSignal, capabilities: options.capabilities })
   } catch (error) {
     if (error instanceof ProcessingWorkerError && error.code === 'LEASE_LOST') {
       leaseLost.abort()

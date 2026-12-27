@@ -222,6 +222,7 @@ async function deleteFolder(req: AuthRequest, res: Response) {
       where: { userId, status: 'active', folderId: { in: folderIds } },
       data: { status: 'deleted', deletedAt, providerMissing: false },
     }),
+    prisma.aiCanonicalPreview.deleteMany({ where: { userId, file: { folderId: { in: folderIds }, status: 'deleted', deletedAt } } }),
     prisma.folder.updateMany({ where: { id: { in: folderIds }, userId }, data: { deletedAt } }),
   ])
   await createAuditLog(userId, { action: 'DELETE_FOLDER', entityType: 'folder', entityId: root.id, metadata: { name: root.name } })

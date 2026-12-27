@@ -1,5 +1,6 @@
 import { imageFormats, renditionVideoFormats } from '../media/profile.js'
 import { execute as executeRendition } from '../renditions/remote-engine.js'
+import type { ReadRange } from '../media-frames/types.js'
 import {
   ProcessingWorkerError,
   isRecord,
@@ -17,6 +18,7 @@ export type ProcessingEngineOptions = {
   outputDir: string
   params: Record<string, unknown>
   signal: AbortSignal
+  rangeInput?: { size: number; read: ReadRange }
 }
 
 export type ProcessingExecute = (
@@ -83,7 +85,7 @@ export async function resolveProcessingEngines({
   const normalizedTasks = normalizeTasks(tasks)
   const resolved = new Map<ProcessingTask, ProcessingEngine>()
   for (const task of normalizedTasks) {
-    const override = normalizeEngine(engines?.[task])
+    const override = normalizeEngine(engines && Object.getOwnPropertyDescriptor(engines, task)?.value)
     const engine = override ?? (await defaultEngineForTask(task))
     if (engine === undefined) throw new Error(UNSUPPORTED_CONFIGURATION)
     resolved.set(task, engine)
@@ -98,7 +100,7 @@ export async function resolveEngineForTask({
   task: ProcessingTask
   engines?: ProcessingEngineOverrides
 }): Promise<ProcessingEngine> {
-  const override = normalizeEngine(engines?.[task])
+  const override = normalizeEngine(engines && Object.getOwnPropertyDescriptor(engines, task)?.value)
   const engine = override ?? (await defaultEngineForTask(task))
   if (engine === undefined) throw new ProcessingWorkerError('INVALID_JOB')
   return engine
@@ -106,16 +108,36 @@ export async function resolveEngineForTask({
 
 const limits = {
   'image.rendition': { maxInputBytes: '67108864', inputFormats: imageFormats, outputFormats: ['webp'] },
-  'video.rendition': { maxInputBytes: '1099511627776', inputFormats: renditionVideoFormats, outputFormats: ['mp4', 'hls', 'webp'] },
-  'video.frame': { maxInputBytes: '1099511627776', inputFormats: [...renditionVideoFormats, 'image/gif', 'image/webp'], outputFormats: ['webp'] },
-  'ai.preview': { maxInputBytes: '1099511627776', maxStillBytes: '16777216', inputFormats: [...imageFormats, ...renditionVideoFormats], outputFormats: ['webp'] },
+  'video.rendition': { maxInputBytes: '10737418240', inputFormats: renditionVideoFormats, outputFormats: ['mp4', 'hls', 'webp'] },
+  'video.frame': { maxInputBytes: '10737418240', inputFormats: [...renditionVideoFormats, 'image/gif', 'image/webp'], outputFormats: ['webp'] },
+  'ai.preview': { rangeInput: true, maxInputBytes: '10737418240', maxStillBytes: '16777216', inputFormats: [...imageFormats, ...renditionVideoFormats], outputFormats: ['webp'] },
   'people.thumbnail': { maxInputBytes: '2097152', inputFormats: ['image/webp'], outputFormats: ['webp'] },
   'people.grouping': { maxInputBytes: '67108864', outputFormats: ['json'] },
 } satisfies Record<ProcessingTask, Record<string, unknown>>
 
-export function capabilityReport({ tasks, concurrency }: {
+const taskLimits = new Map(Object.entries(limits))
+
+export function capabilityReport({ tasks, concurrency, maxInputBytes }: {
   tasks: readonly ProcessingTask[]
   concurrency: number
+  maxInputBytes?: bigint
 }): Record<string, unknown> {
-  return { tasks: tasks.map(task => ({ task, concurrency, ...limits[task] })) }
+  return { tasks: tasks.map(task => {
+    const capability = taskLimits.get(task)
+    if (!capability) throw new Error(UNSUPPORTED_CONFIGURATION)
+    const limit = BigInt(capability.maxInputBytes)
+    return { task, concurrency, ...capability, maxInputBytes: (maxInputBytes !== undefined && maxInputBytes < limit ? maxInputBytes : limit).toString() }
+  }) }
+}
+
+export function limitCapabilities(capabilities: Record<string, unknown>, maxInputBytes: bigint): Record<string, unknown> {
+  if (!Array.isArray(capabilities.tasks)) return capabilities
+  return { ...capabilities, tasks: capabilities.tasks.map((entry: unknown) => {
+    if (!isRecord(entry)) return entry
+    const existing = entry.maxInputBytes
+    if (existing !== undefined && !(typeof existing === 'string' && /^\d+$/.test(existing)) &&
+      !(typeof existing === 'number' && Number.isSafeInteger(existing) && existing >= 0)) return entry
+    const limit = existing === undefined ? maxInputBytes : BigInt(existing)
+    return { ...entry, maxInputBytes: (limit < maxInputBytes ? limit : maxInputBytes).toString() }
+  }) }
 }

@@ -28,14 +28,14 @@ export type Job = {
 
 const imageTypes = new Set<string>(imageFormats)
 const videoTypes = new Set<string>(renditionVideoFormats)
-const DEFAULT_VIDEO_TIERS = '480,720'
+const DEFAULT_VIDEO_TIERS = '720,1080'
 const BACKFILL_CAPACITY_DIVISOR = 4
 const DEFAULT_JOB_CAPACITY = 256
 const MAX_JOB_CAPACITY = 4096
 const PRIVATE_FILE_MODE = 0o600
 const IMAGE_INPUT_LIMIT_BYTES = 67_108_864
 const DEFAULT_VIDEO_INPUT_LIMIT_BYTES = 10_737_418_240
-const MAX_VIDEO_INPUT_LIMIT_BYTES = 1_099_511_627_776
+const MAX_VIDEO_INPUT_LIMIT_BYTES = DEFAULT_VIDEO_INPUT_LIMIT_BYTES
 const EMPTY_FILE_BYTES = 0n
 
 export function renditionKind(file: Pick<File, 'mimeType'>): RenditionKind | undefined {

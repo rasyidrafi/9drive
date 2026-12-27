@@ -22,7 +22,8 @@ import {
 } from './still-preview-source.js'
 
 const MAX_CONCURRENT_RENDERS = 4
-const RENDER_TIMEOUT_MS = 15_000
+const RENDER_TIMEOUT_MS = 90_000
+const MAX_VIDEO_BYTES = 10_737_418_240n
 let running = 0
 
 type VisualFrameOptions = {
@@ -31,6 +32,7 @@ type VisualFrameOptions = {
   edge: PreviewEdge
   signal: AbortSignal
   singleFrame?: boolean
+  authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
   stage?: RemoteStage
 }
@@ -42,6 +44,7 @@ type RemoteFrameOptions = {
   edge: PreviewEdge
   singleFrame: boolean
   signal: AbortSignal
+  authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
   stage?: RemoteStage
 }
@@ -70,6 +73,7 @@ async function remoteFrames(options: RemoteFrameOptions): Promise<SelectedFrame[
       edge: options.edge,
       singleFrame: options.singleFrame,
       signal: options.signal,
+      ...(options.authorize && { authorize: options.authorize }),
       ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
       ...(options.stage === undefined ? {} : { stage: options.stage }),
     })
@@ -80,15 +84,7 @@ async function remoteFrames(options: RemoteFrameOptions): Promise<SelectedFrame[
   }
 }
 
-export async function createVisualFrames({
-  file,
-  task,
-  edge,
-  signal: disconnected,
-  singleFrame = false,
-  dispatch,
-  stage,
-}: VisualFrameOptions): Promise<SelectedFrame[]> {
+function validateSource(file: FileWithAccount, task: string) {
   const mimeType = file.mimeType.toLowerCase()
   const video = isVideo(mimeType)
   if (
@@ -99,8 +95,23 @@ export async function createVisualFrames({
   const total = Number(file.sizeBytes)
   if (!Number.isSafeInteger(total) || total <= 0) throw unsupported()
   // WHY: Cap both the declared still size and actual streamed bytes.
-  if (!video && file.sizeBytes > MAX_STILL_BYTES) throw tooLarge()
+  const limit = video ? MAX_VIDEO_BYTES : MAX_STILL_BYTES
+  if (file.sizeBytes > limit) throw tooLarge()
 
+  return mimeType
+}
+
+export async function createVisualFrames({
+  file,
+  task,
+  edge,
+  signal: disconnected,
+  singleFrame = false,
+  dispatch,
+  authorize,
+  stage,
+}: VisualFrameOptions): Promise<SelectedFrame[]> {
+  const mimeType = validateSource(file, task)
   return await withRenderSlot(disconnected, async (signal) => {
     const remote = await remoteFrames({
       file,
@@ -109,6 +120,7 @@ export async function createVisualFrames({
       edge,
       singleFrame,
       signal,
+      ...(authorize && { authorize }),
       ...(dispatch === undefined ? {} : { dispatch }),
       ...(stage === undefined ? {} : { stage }),
     })

@@ -2,7 +2,7 @@ import { Prisma, type AiPeopleState } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { access, conflict, inventory, save, writer, type Tx } from './people-repository.js'
 import { applyMerge, proposeMerge } from './people/auto-merge.js'
-import { externalMergeProposal, type ExternalProposal, type GroupingPairing, samePairing } from './people-remote.js'
+import { GroupingDispatchError, externalMergeProposal, type ExternalProposal, type GroupingPairing, samePairing } from './people-remote.js'
 import { askAboutNames } from './people/questions.js'
 import type { PeopleConfig } from './people/config.js'
 import { match } from './people/match.js'
@@ -11,13 +11,14 @@ import { cleanSources, hasIncompleteIndex, prepare, reconcileAvailability } from
 import { getFace } from './people/match-evidence.js'
 import type { Book } from './people/types.js'
 import { batchRetriever } from './people/sync-matching.js'
-import { claim, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
+import { claim, defer, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
+import { gatherAvailable } from './people/grouping-deferral.js'
 
 const OWNER_PAGE_SIZE = 16
 const GROUPING_TIMEOUT_MS = 30_000
 type Context = { config: PeopleConfig; userId: string }
 type Evidence = Awaited<ReturnType<ReturnType<typeof batchRetriever>>>
-type Gathered = { target: Target; evidence: Evidence; external: ExternalProposal | null }
+type Gathered = { target: Target; evidence: Evidence; external: ExternalProposal | null; personId: string | null }
 type Decision = Context & Gathered & { revision: number }
 
 function groupingSignal(): AbortSignal {
@@ -29,14 +30,14 @@ async function hasConsent(userId: string): Promise<boolean> {
   return owner.enabled && owner.indexing
 }
 
-async function gather(context: Context, batch: Target[]): Promise<Gathered[]> {
+async function gather(context: Context, batch: Target[]) {
   const jobIds = batch.map(row => row.jobId)
   const { book, active, indexed } = await inventory(prisma, { ...context, jobIds })
-  const decisions: Gathered[] = []
   const retrieve = batchRetriever(context)
-  for (const target of batch) {
+  return await gatherAvailable(batch, async (target, proposalUnavailable): Promise<Gathered> => {
     const face = getFace(book.faces, target.id)
     if (!face || !indexed.has(face.id)) throw conflict()
+    if (proposalUnavailable && face.personId !== null) throw new GroupingDispatchError()
     const evidence = await retrieve(face)
     if (evidence.retry) throw new Error('People evidence temporarily unavailable')
     const external = face.personId === null ? null
@@ -53,9 +54,8 @@ async function gather(context: Context, batch: Target[]): Promise<Gathered[]> {
         signal: groupingSignal(),
         check: () => hasConsent(context.userId),
       })
-    decisions.push({ target, evidence, external })
-  }
-  return decisions
+    return { target, evidence, external, personId: face.personId }
+  })
 }
 
 async function lockEvidence(tx: Tx, { userId, evidence }: Decision) {
@@ -103,11 +103,13 @@ function mergeCandidate(
   return undefined
 }
 
-async function decide(tx: Tx, decision: Decision): Promise<boolean> {
+async function decide(tx: Tx, decision: Decision): Promise<boolean | null> {
   const { userId, evidence, revision, target } = decision
   await lockEvidence(tx, decision)
   const current = await inventory(tx, { ...decision, jobIds: evidence.jobIds })
   assertCurrent(current, decision)
+  if (getFace(current.book.faces, target.id)?.personId !== decision.personId) return null
+  if (!await claim(tx, { userId, target })) return null
   const candidate = mergeCandidate(current, decision)
   if (candidate && await commitMerge(tx, { ...decision, ...candidate })) return true
   const next = match(current.book, { ...evidence, target: target.id })
@@ -124,14 +126,16 @@ async function runBatch(config: PeopleConfig, state: AiPeopleState) {
   const { userId, revision } = state
   const batch = await targets(prisma, userId)
   if (!batch.length || await hasIncompleteIndex(prisma, userId)) return
-  const decisions = await gather({ userId, config }, batch)
+  const { ready, deferred } = await gather({ userId, config }, batch)
   await prisma.$transaction(async tx => {
     const owner = await writer(tx, { userId, revision })
     if (!owner.enabled || !owner.indexing || await hasIncompleteIndex(tx, userId)) return
-    await claim(tx, { userId, batch })
+    await defer(tx, { userId, batch: deferred })
     let nextRevision = revision
-    for (const decision of decisions) {
-      if (await decide(tx, { userId, config, revision: nextRevision + 1, ...decision })) nextRevision++
+    for (const decision of ready) {
+      const changed = await decide(tx, { userId, config, revision: nextRevision + 1, ...decision })
+      if (changed === null) continue
+      if (changed) nextRevision++
     }
     await tx.aiPeopleState.update({ where: { userId }, data: { revision: nextRevision, failed: false, lastSyncAt: new Date() } })
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })

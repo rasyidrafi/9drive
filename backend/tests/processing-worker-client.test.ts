@@ -79,6 +79,26 @@ async function temporary(t: TestContext): Promise<string> {
   return dir
 }
 
+test('range input requires exact partial response and bounded bytes', async t => {
+  let mode = 'valid'
+  const { url, errors } = await fixture(t, (req, res) => {
+    assert.equal(req.headers.range, 'bytes=2-4')
+    assert.equal(req.headers['x-worker-lease'], lease)
+    assert.equal(req.headers['accept-encoding'], 'identity')
+    res.statusCode = mode === 'full' ? 200 : 206
+    res.setHeader('Content-Range', mode === 'wrong' ? 'bytes 2-4/9' : 'bytes 2-4/10')
+    res.end(mode === 'short' ? 'ab' : 'abc')
+  })
+  const client = new ProcessingWorkerClient(url, credential)
+  const options = { start: 2, end: 4, total: 10, signal: new AbortController().signal }
+  assert.equal((await client.readRange(job(), options)).toString(), 'abc')
+  for (mode of ['full', 'wrong', 'short']) {
+    await assert.rejects(client.readRange(job(), options), ProcessingWorkerError)
+  }
+  await assert.rejects(client.readRange(job(), { ...options, end: 10 }), ProcessingWorkerError)
+  assert.deepEqual(errors, [])
+})
+
 test('processing worker configuration parses CSV tasks, bounds concurrency and reads token files', async t => {
   const directory = await temporary(t)
   const tokenFile = join(directory, 'token')

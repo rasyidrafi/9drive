@@ -8,6 +8,7 @@ import math
 import os
 import re
 import ssl
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -35,6 +36,10 @@ COMPLETE_TIMEOUT = 60.0
 CHUNK_SIZE = 1024 * 1024
 
 MAX_INPUT_BYTES = (1 << 53) - 1
+MAX_RANGE_SOURCE_BYTES = 10 * 1024**3
+MAX_RANGE_BYTES = 1024**2
+MAX_RANGE_TOTAL_BYTES = 8 * 1024**2
+MAX_RANGE_REQUESTS = 12
 MAX_JSON_BYTES = 1024 * 1024
 MAX_ERROR_BYTES = 16 * 1024
 MAX_TOKEN_BYTES = 2048
@@ -420,6 +425,42 @@ class InputResponse:
         return total
 
 
+def range_source_size(job: Job) -> int | None:
+    if job.task != "ai.preview" or job.params.get("inputMode") != "range":
+        return None
+    size = job.params.get("sizeBytes")
+    if not _is_finite_number(size) or not 1 <= size <= MAX_RANGE_SOURCE_BYTES or int(size) != size:
+        raise ValidationError("Invalid range input size.")
+    return int(size)
+
+
+class RangeInput:
+    """Lease-bound, budgeted random access to a preview source."""
+
+    def __init__(self, client: Client, lease: Lease):
+        client._require_live(lease)
+        size = range_source_size(lease.job)
+        if size is None:
+            raise ValidationError("The job does not have range input.")
+        self.size = size
+        self._client = client
+        self._lease = lease
+        self._bytes = 0
+        self._requests = 0
+        self._lock = threading.Lock()
+
+    def read(self, start: int, end: int, timeout: float = TRANSFER_TIMEOUT) -> bytes:
+        if not _is_int(start) or not _is_int(end) or start < 0 or end < start or end >= self.size:
+            raise ValidationError("Invalid input range.")
+        length = end - start + 1
+        with self._lock:
+            if length > MAX_RANGE_BYTES or self._requests >= MAX_RANGE_REQUESTS or self._bytes + length > MAX_RANGE_TOTAL_BYTES:
+                raise ValidationError("Range input budget exceeded.")
+            self._requests += 1
+            self._bytes += length
+        return self._client._read_range(self._lease, start, end, self.size, timeout)
+
+
 def _read_input_length(response: http.client.HTTPResponse, expected: int) -> int:
     encoding = response.getheader("Content-Encoding")
     if encoding is not None and encoding.strip().lower() not in ("", "identity"):
@@ -638,8 +679,13 @@ class Client:
         response = self._request_json("POST", "/heartbeat", payload={"protocolVersion": 2, "capabilities": payload})
         _expect_empty(response)
 
-    def claim(self) -> Lease | None:
-        response = self._request_json("POST", "/claim", payload={})
+    def claim(self, max_input_bytes: str | None = None) -> Lease | None:
+        payload = {}
+        if max_input_bytes is not None:
+            if not isinstance(max_input_bytes, str) or re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", max_input_bytes) is None:
+                raise ValidationError("max_input_bytes must be a non-negative decimal string of at most 19 digits.")
+            payload["maxInputBytes"] = max_input_bytes
+        response = self._request_json("POST", "/claim", payload=payload)
         if "job" not in response:
             raise ProtocolError()
         raw = response["job"]
@@ -671,10 +717,51 @@ class Client:
         if "priority" in raw and (not _is_int(priority) or not 0 <= priority <= 4):
             raise ProtocolError()
         job = Job(job_id, task, dict(params), input_bytes, priority)
+        try:
+            range_source_size(job)
+        except ValidationError:
+            raise ProtocolError() from None
         return Lease(job, lease_token, time.monotonic() + LEASE_SECONDS)
+
+    def range_input(self, lease: Lease) -> RangeInput:
+        return RangeInput(self, lease)
+
+    def _read_range(self, lease: Lease, start: int, end: int, total: int, timeout: float) -> bytes:
+        checked = self._require_live(lease)
+        connection = self._connect(timeout)
+        headers = {
+            "Accept": "*/*", "Accept-Encoding": "identity",
+            "Authorization": "Bearer " + self.config.token, "Connection": "close",
+            "X-Worker-Lease": checked.token, "Range": f"bytes={start}-{end}",
+        }
+        try:
+            connection.request("GET", self._base_path + f"/jobs/{quote(checked.job.id, safe='')}/input", headers=headers)
+            response = connection.getresponse()
+            if response.status != 206:
+                if response.status == 200:
+                    raise ProtocolError()
+                status = response.status
+                try:
+                    data = _read_bounded(response, MAX_ERROR_BYTES)
+                except (ProtocolError, http.client.HTTPException, OSError, ValueError):
+                    data = b""
+                raise ApiError(status, _extract_code(data))
+            if response.getheader("Content-Range") != f"bytes {start}-{end}/{total}":
+                raise ProtocolError()
+            _read_input_length(response, end - start + 1)
+            data = _read_bounded(response, end - start + 1)
+            if len(data) != end - start + 1:
+                raise ProtocolError()
+            return data
+        except (http.client.HTTPException, OSError, ValueError):
+            raise TransportError("Could not read the worker input range.") from None
+        finally:
+            connection.close()
 
     def open_input(self, lease: Lease, timeout: float = TRANSFER_TIMEOUT) -> InputResponse:
         checked = self._require_live(lease)
+        if range_source_size(checked.job) is not None:
+            raise ValidationError("Range jobs require range input.")
         connection = self._connect(timeout)
         path = self._base_path + f"/jobs/{quote(checked.job.id, safe='')}/input"
         headers = {

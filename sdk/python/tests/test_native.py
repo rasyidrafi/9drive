@@ -38,7 +38,7 @@ class NativeTests(unittest.TestCase):
         with patch.object(client, "_json", return_value={"status": "completed"}) as request:
             client.heartbeat({})
             request.assert_called_with("POST", "/heartbeat", {"protocolVersion": 2, "capabilities": {}})
-            client.action(lease, "complete", {"schemaVersion": 1, "result": {"text": ""}})
+            client.action(lease, "complete", {"schemaVersion": 2, "result": {"text": ""}})
             self.assertEqual(request.call_args.args[1], "/jobs/abc/complete")
         with self.assertRaises(LeaseLost):
             client.renew(lease)

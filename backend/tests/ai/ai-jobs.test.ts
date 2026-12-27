@@ -261,6 +261,34 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
       availableAt: new Date('2000-01-01') } })
   }
 
+  await t.test('canonical face preview: concurrent writes, identity, revocation and expiry', async ctx => {
+    const { default: sharp } = await import('sharp')
+    const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
+    const { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreview, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
+    const owned = await owner(ctx)
+    const local = await worker(owned.userId)
+    const queued = await job(owned, local.row)
+    const file = await prisma.file.findUniqueOrThrow({ where: { id: queued.fileId } })
+    const leaseHash = tokenHash(issueToken())
+    const where = { id: queued.id }
+    await prisma.aiJob.update({ where, data: { task: 'face.analysis', status: 'leased', workerId: local.row.id,
+      leaseHash, leaseExpiresAt: new Date(Date.now() + 60_000) } })
+    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).webp().toBuffer()
+    const input = { bytes, digest: frameDigest(bytes), fileId: file.id, userId: file.userId, jobId: queued.id,
+      leaseHash, sourceVersion: canonicalSourceVersion(file), proof: 'provider-generation' }
+    assert.deepEqual(await Promise.all([putCanonicalPreview(prisma, input), putCanonicalPreview(prisma, input)]), [true, true])
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 1)
+    assert.deepEqual(await getCanonicalPreview(prisma, input), bytes)
+    assert.equal(await getCanonicalPreview(prisma, { ...input, proof: 'changed' }), null)
+    assert.equal(await putCanonicalPreview(prisma, { ...input, leaseHash: tokenHash(issueToken()) }), false)
+    await prisma.aiJob.update({ where, data: { automaticRevoked: true } })
+    assert.equal(await putCanonicalPreview(prisma, input), false)
+    await prisma.aiCanonicalPreview.updateMany({ where: { fileId: file.id }, data: { expiresAt: new Date(0) } })
+    assert.equal(await getCanonicalPreview(prisma, input), null)
+    assert.ok(await sweepCanonicalPreviews(prisma) >= 1)
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 0)
+  })
+
   await t.test('scheduled cloud routing excludes local claims until the schedule is removed', async ctx => {
     const owned = await owner(ctx)
     const local = await worker(owned.userId)

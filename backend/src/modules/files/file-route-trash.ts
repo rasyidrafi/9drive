@@ -107,9 +107,12 @@ export async function trashFile(req: AuthRequest, res: Response) {
   const file = await prisma.file.findFirstOrThrow({
     where: { id: String(req.params.id), userId, status: 'active' },
   })
-  await prisma.file.update({
-    where: { id: file.id },
-    data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
+  await prisma.$transaction(async tx => {
+    await tx.file.update({
+      where: { id: file.id },
+      data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
+    })
+    await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: file.id } })
   })
   await createAuditLog(userId, {
     action: 'TRASH_FILE',

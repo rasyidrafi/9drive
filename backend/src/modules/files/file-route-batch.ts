@@ -41,9 +41,13 @@ export async function trashBatchFiles(req: AuthRequest, res: Response) {
   const files = await prisma.file.findMany({
     where: { id: { in: body.fileIds }, userId, status: 'active' },
   })
-  const result = await prisma.file.updateMany({
-    where: { id: { in: body.fileIds }, userId, status: 'active' },
-    data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
+  const result = await prisma.$transaction(async tx => {
+    const updated = await tx.file.updateMany({
+      where: { id: { in: body.fileIds }, userId, status: 'active' },
+      data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
+    })
+    await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: { in: body.fileIds } } })
+    return updated
   })
   for (const file of files) {
     await createAuditLog(userId, {

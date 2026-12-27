@@ -98,6 +98,18 @@ function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
 // worker session from `prisma.registeredWorker.findFirst` (mirrors worker-auth).
 function stubDatabase(sequenceRows: any[]) {
   let load = 0
+  const previews = new Map<string, any>()
+  const findFirst = async ({ where }: any) => previews.get(where.digest) ?? null
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', findFirst)
+  Reflect.set(prisma, '$transaction', async (run: any) => run({
+    $queryRaw: async () => [{ id: JOB_ID }],
+    file: { findFirst: async () => sequenceRows[0].file },
+    aiCanonicalPreview: {
+      deleteMany: async () => ({ count: 0 }),
+      aggregate: async () => ({ _sum: { sizeBytes: 0 } }),
+      create: async ({ data }: any) => previews.set(data.digest, data),
+    },
+  }))
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 1 }))
   Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
     load += 1
@@ -200,7 +212,7 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
   assert.equal(metadata.xmp, undefined)
   assert.ok(!String(result.body).includes('fixture-secret-name'))
   assert.ok(!String(result.body).includes('provider-file-1'))
-  assert.equal(loads(), 2, 'lease checked before and after production')
+  assert.ok(loads() >= 2, 'lease checked before and after production')
 })
 
 test('animated WebP binds ordered static frames to the current lease and rejects a changed manifest', async t => {
@@ -235,7 +247,7 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  stubS3(t, () => source)
+  const provider = stubS3(t, () => source)
   const writeFile = t.mock.fn(async () => ({ count: 1 }))
   const original = prisma.file.updateMany
   Reflect.set(prisma.file, 'updateMany', writeFile)
@@ -244,14 +256,25 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
     const grant = task === 'face.analysis' ? faceGrant : { task, modelId: 'model-a', modelRevision: 'rev-1' }
     const worker = makeWorkerRow({ grants: [grant] })
     const job = { ...grant, executionModelId: grant.modelId, executionModelRevision: grant.modelRevision }
-    const loads = stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job, worker })])
+    const context = makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }), job, worker })
+    const loads = stubDatabase([context])
     const result = await get({ query: '?rendition=preview-384' })
     assert.equal(result.status, 200, task)
     assert.equal(result.headers['cache-control'], 'private, no-store')
     const { format, width, height, exif, xmp, icc } = await sharp(result.body).metadata()
     assert.deepEqual([format, width, height], ['webp', 1536, 768])
     assert.deepEqual([exif, xmp, icc], [undefined, undefined, undefined])
-    assert.equal(loads(), 2)
+    assert.ok(loads() >= 2)
+    if (task === 'face.analysis') {
+      const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
+      Object.assign(context, { frameDigests: [{ digest: frameDigest(result.body), timestampMs: 0 }] })
+      const reads = () => provider.mock.calls.filter((call: any) => call.arguments[0] instanceof GetObjectCommand).length
+      const before = reads()
+      const repeated = await get()
+      assert.equal(repeated.status, 200)
+      assert.deepEqual(repeated.body, result.body)
+      assert.equal(reads(), before, 'a valid bound frame must not be rendered again')
+    }
   }
   source = await sourcePng(80, 40)
   stubDatabase([makeContext({ file: makeFile({ sizeBytes: BigInt(source.length) }) })])
@@ -354,6 +377,7 @@ test('re-checks after production: changes during production fail closed', async 
     { name: 'file deleted', after: makeContext({ file: { ...file, status: 'deleted' } }) },
     { name: 'file replaced', after: makeContext({ file: { ...file, providerFileId: 'provider-file-2' } }) },
     { name: 'checksum changed', after: makeContext({ file: { ...file, checksum: 'replacement' } }) },
+    { name: 'compressed version changed', after: makeContext({ file: { ...file, compressedVersion: 'replacement' } }) },
     { name: 'task changed despite a matching grant', after: makeContext({ file,
       job: { task: 'image.ocr' }, worker: makeWorkerRow({ grants: [{ task: 'image.ocr', modelId: 'model-a', modelRevision: 'rev-1' }] }),
     }) },
@@ -366,7 +390,7 @@ test('re-checks after production: changes during production fail closed', async 
     const result = await get()
     assert.equal(result.status, 404, name)
     assert.deepEqual(result.body, NOT_FOUND, name)
-    assert.equal(loads(), 2, name)
+    assert.ok(loads() >= 2, name)
   }
 })
 

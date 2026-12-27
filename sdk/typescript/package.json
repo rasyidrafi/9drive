@@ -18,7 +18,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 tests/protocol.test.ts tests/native.test.ts"
+    "test": "node --test --test-concurrency=1 tests/protocol.test.ts tests/native.test.ts tests/range-input.test.ts"
   },
   "devDependencies": {
     "@types/node": "^25.9.1",

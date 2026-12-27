@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { PrismaClient } from '@prisma/client'
+import { frameDigest } from '../../src/modules/ai/input-rendition.js'
+import {
+  CANONICAL_PREVIEW_OWNER_QUOTA_BYTES,
+  canonicalSourceVersion,
+  getCanonicalPreview,
+  putCanonicalPreview,
+  purgeCanonicalPreviews,
+  sweepCanonicalPreviews,
+} from '../../src/modules/ai/canonical-preview.js'
+
+const bytes = Buffer.from('524946460400000057454250', 'hex')
+const file = { id: 'file', userId: 'owner', mimeType: 'image/jpeg', updatedAt: new Date() } as import('@prisma/client').File
+const key = { proof: 'verified-version', jobId: 'job', leaseHash: 'lease', userId: 'owner', fileId: 'file', sourceVersion: canonicalSourceVersion(file), digest: frameDigest(bytes) }
+
+test('reads scope owner, file, source and expiry and reject corrupt bytes', async () => {
+  let query: any
+  let stored = bytes
+  const db = { aiCanonicalPreview: { findFirst: async (args: unknown) => { query = args; return { bytes: stored, sizeBytes: stored.length } } } } as unknown as PrismaClient
+  assert.deepEqual(await getCanonicalPreview(db, key), bytes)
+  assert.equal(query.where.userId, key.userId)
+  assert.equal(query.where.file.userId, key.userId)
+  assert.notEqual(query.where.sourceVersion, key.sourceVersion)
+  assert.ok(query.where.expiresAt.gt instanceof Date)
+  stored = Buffer.from('524946460400000057454251', 'hex')
+  assert.equal(await getCanonicalPreview(db, key), null)
+  assert.equal(await getCanonicalPreview(db, { ...key, digest: 'invalid' }), null)
+})
+
+test('writes validate bytes and ownership, evict under owner lock, and expire', async () => {
+  const events: string[] = []
+  let created: any
+  let owned = true
+  const tx = {
+    $queryRaw: async () => { events.push('lock'); return [{ id: key.userId }] },
+    file: { findFirst: async () => owned ? file : null },
+    aiCanonicalPreview: {
+      deleteMany: async () => { events.push('deleteMany'); return { count: 0 } },
+      aggregate: async () => ({ _sum: { sizeBytes: CANONICAL_PREVIEW_OWNER_QUOTA_BYTES } }),
+      findFirst: async () => ({ id: 'old', sizeBytes: bytes.length }),
+      delete: async () => { events.push('evict') },
+      create: async ({ data }: any) => { events.push('create'); created = data },
+    },
+  }
+  const db = { $transaction: async (fn: any) => fn(tx) } as unknown as PrismaClient
+  assert.equal(await putCanonicalPreview(db, { ...key, bytes: Buffer.from('bad') }), false)
+  assert.equal(events.length, 0)
+  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), true)
+  assert.equal(events[0], 'lock')
+  assert.ok(events.indexOf('evict') < events.indexOf('create'))
+  assert.ok(created.expiresAt > created.createdAt)
+  owned = false
+  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
+})
+
+test('purges by owner and optional file; sweep is bounded and rechecks expiry', async () => {
+  let where: any
+  const delegate = {
+    deleteMany: async (args: any) => { where = args.where; return { count: 1 } },
+    findMany: async () => [{ id: 'expired' }],
+  }
+  const tx = { $queryRaw: async () => [{ id: key.userId }], aiCanonicalPreview: delegate }
+  const db = { $transaction: async (fn: any) => fn(tx), aiCanonicalPreview: delegate } as unknown as PrismaClient
+  assert.equal(await purgeCanonicalPreviews(db, { userId: key.userId, fileId: key.fileId }), 1)
+  assert.deepEqual(where, { userId: key.userId, fileId: key.fileId })
+  const now = new Date()
+  assert.equal(await sweepCanonicalPreviews(db, { now, limit: 1 }), 1)
+  assert.deepEqual(where, { id: { in: ['expired'] }, expiresAt: { lte: now } })
+  await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
+})

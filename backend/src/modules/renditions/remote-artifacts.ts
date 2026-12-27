@@ -1,13 +1,13 @@
 import { lstat, open, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactSegment } from './artifact-name.js'
+import { MAX_VIDEO_OUTPUT_FILES, videoOutputLimits } from './video-output-budget.js'
 import { webpSize } from './storyboard-webp.js'
 import { fastStart, inspectVideo } from './video-source.js'
 import type { Rendered } from './worker-types.js'
 
 const MAX_NAME_BYTES = 240
 const MAX_PLAYLIST_BYTES = 1_048_576
-const MAX_HLS_FILES = 10_000
 const MAX_IMAGE_BYTES = 8_388_608
 const MAX_POSTER_BYTES = 8_388_608
 const MAX_FRAME_BYTES = 8_388_608
@@ -148,10 +148,12 @@ async function validateHls({ directory, master, maxBytes, signal }: HlsOptions):
     for (const resource of playlistResources(playlist.toString('utf8'))) {
       const name = named(resource, ['m3u8', 'mp4', 'm4s'])
       if (name === undefined) throw new Error('invalid remote HLS resource name')
-      await assertFile({ directory, name, maxBytes })
-      names.add(name)
+      if (!names.has(name)) {
+        names.add(name)
+        if (names.size > MAX_VIDEO_OUTPUT_FILES) throw new Error('too many remote HLS resources')
+        await assertFile({ directory, name, maxBytes })
+      }
     }
-    if (names.size > MAX_HLS_FILES) throw new Error('too many remote HLS resources')
   }
   return [...names]
 }
@@ -220,6 +222,16 @@ async function validateVideoNames({ directory, names, maxBytes, signal }: VideoN
   return [...files]
 }
 
+function renderedVideo(state: Rendered['state'], names: VideoNames): Rendered {
+  return {
+    state,
+    ...(names.poster === undefined ? {} : { poster: names.poster }),
+    ...(names.remux === undefined ? {} : { remux: names.remux }),
+    ...(names.hls === undefined ? {} : { hls: names.hls }),
+    ...(names.storyboard === undefined ? {} : { storyboard: names.storyboard }),
+  }
+}
+
 export async function validateVideoResult({
   directory,
   result,
@@ -231,15 +243,17 @@ export async function validateVideoResult({
   if (state === 'ready' && names.poster === undefined && names.remux === undefined && names.hls === undefined) {
     throw new Error('missing remote video artifacts')
   }
-  const files = await validateVideoNames({ directory, names, maxBytes, signal })
-  const rendered: Rendered = {
-    state,
-    ...(names.poster === undefined ? {} : { poster: names.poster }),
-    ...(names.remux === undefined ? {} : { remux: names.remux }),
-    ...(names.hls === undefined ? {} : { hls: names.hls }),
-    ...(names.storyboard === undefined ? {} : { storyboard: names.storyboard }),
+  const limits = videoOutputLimits()
+  const files = await validateVideoNames({ directory, names, maxBytes: Math.min(maxBytes, limits.fileBytes), signal })
+  if (files.length > limits.files) throw new Error('too many remote video artifacts')
+  let total = 0
+  for (const name of files) {
+    signal.throwIfAborted()
+    const info = await lstat(path.join(directory, name))
+    total += info.size
+    if (total > limits.totalBytes) throw new Error('remote video output budget exceeded')
   }
-  return { rendered, names: files }
+  return { rendered: renderedVideo(state, names), names: files }
 }
 
 export async function validateFrameResult(

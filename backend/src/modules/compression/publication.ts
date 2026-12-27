@@ -38,8 +38,13 @@ export async function endAttempt(job: CompressionJob, { code, outcome, expired =
       availableAt: new Date(Date.now() + retryDelay(job.attempt)) } })
     if (!changed.count) conflict()
     await detach(tx, job)
-    if (job.workerId !== null && job.workerId !== '' && job.workerId !== 'builtin' && outcome === 'retry') {
-      await tx.registeredWorker.updateMany({ where: { id: job.workerId }, data: { compressionCooldownUntil: new Date(Date.now() + workerCooldownMs) } })
+    if (job.workerId !== null && job.workerId !== '' && outcome === 'retry') {
+      const until = new Date(Date.now() + workerCooldownMs)
+      if (job.workerId === 'builtin') {
+        await tx.$executeRaw`INSERT INTO media_runtime (id, failures, cooldownUntil) VALUES ('compression', 0, ${until}) ON DUPLICATE KEY UPDATE cooldownUntil = GREATEST(COALESCE(cooldownUntil, VALUES(cooldownUntil)), VALUES(cooldownUntil))`
+      } else {
+        await tx.registeredWorker.updateMany({ where: { id: job.workerId }, data: { compressionCooldownUntil: until } })
+      }
     }
   })
 }
@@ -112,6 +117,7 @@ async function replace(job: Job) {
       contentSha256, pendingSha256: null, verifyAfter: null,
       mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull } })
     await retireAi({ tx, userId: job.userId, fileId: file.id })
+    await tx.aiCanonicalPreview.deleteMany({ where: { userId: job.userId, fileId: file.id } })
     await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
       objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })

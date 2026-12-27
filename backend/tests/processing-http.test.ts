@@ -358,6 +358,40 @@ test('input and output stay lease-bound and output names stay flat', async () =>
   assert.equal(renew.json().code, 'LEASE_STALE')
 })
 
+test('video output accepts more than 64 files and enforces configured byte boundaries', async () => {
+  const job = jobs.get(JOB_ID)
+  assert.ok(job)
+  job.task = 'video.rendition'
+  currentWorker.processingGrants = ['video.rendition']
+  currentWorker.processingTasks = ['video.rendition']
+  process.env.VIDEO_OUTPUT_FILE_BYTES = '3'
+  process.env.VIDEO_OUTPUT_TOTAL_BYTES = '72'
+  try {
+    assert.equal((await heartbeat({ tasks: ['video.rendition'] })).status, 200)
+    const lease = (await claim()).json().job.leaseToken as string
+    for (let index = 0; index < 70; index++) {
+      const result = await call('PUT', `/jobs/${JOB_ID}/output/seg-${index}.m4s`, { token: TOKEN, lease, raw: 'x' })
+      assert.equal(result.status, 200)
+    }
+    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/large.mp4`, { token: TOKEN, lease, raw: 'xxxx' })).status, 413)
+    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/last.m4s`, { token: TOKEN, lease, raw: 'xx' })).status, 200)
+    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/extra.m4s`, { token: TOKEN, lease, raw: 'x' })).status, 413)
+    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/last.m4s`, { token: TOKEN, lease, raw: 'x' })).status, 200)
+  } finally {
+    delete process.env.VIDEO_OUTPUT_FILE_BYTES
+    delete process.env.VIDEO_OUTPUT_TOTAL_BYTES
+  }
+})
+
+test('non-video output retains the 64-file limit', async () => {
+  assert.equal((await heartbeat()).status, 200)
+  const lease = (await claim()).json().job.leaseToken as string
+  const output = join(root, 'processing-v2', JOB_ID, 'output')
+  for (let index = 0; index < 64; index++) await writeFile(join(output, `file-${index}`), 'x')
+  const result = await call('PUT', `/jobs/${JOB_ID}/output/extra.webp`, { token: TOKEN, lease, raw: 'x' })
+  assert.equal(result.status, 413)
+})
+
 test('complete refuses while another process holds the workspace lock', async () => {
   assert.equal((await heartbeat()).status, 200)
   const leased = (await claim()).json().job
@@ -379,4 +413,97 @@ test('priority aging promotes old low-priority jobs', async () => {
   const now = new Date()
   const old = new Date(now.getTime() - 10 * 60_000)
   assert.equal(priorityScore({ priority: 0, createdAt: old }, now) > priorityScore({ priority: 3, createdAt: now }, now), true)
+})
+
+
+test('range-only AI preview requires an explicit capable worker and live producer and lease', async t => {
+  const { env } = await import('../src/config/env.js')
+  const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
+  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
+  const size = 10 * 1024 ** 3
+  const previous = env.AI_ENABLED
+  env.AI_ENABLED = true
+  t.after(() => { env.AI_ENABLED = previous; discardRange(JOB_ID) })
+  const row = jobs.get(JOB_ID)
+  assert.ok(row)
+  Object.assign(row, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: size }, inputBytes: BigInt(size) })
+  currentWorker.processingGrants = ['ai.preview']
+  await rm(join(root, 'processing-v2', JOB_ID, 'input'))
+  let reads = 0
+  let checks = 0
+  const producer = new AbortController()
+  registerRange(JOB_ID, {
+    size, signal: producer.signal,
+    check: async () => { checks++ },
+    read: async ({ start, end, total }) => {
+      assert.equal(start, size - 4)
+      assert.equal(end, size - 1)
+      assert.equal(total, size)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      reads++
+      return Buffer.from('tail')
+    },
+  })
+  const tasks = ['ai.preview']
+  assert.equal((await heartbeat({ tasks })).status, 200)
+  assert.equal((await claim()).json().job, null)
+  const capabilities = { tasks: [{ task: 'ai.preview', rangeInput: true, maxInputBytes: '8388608' }] }
+  assert.equal((await heartbeat({ tasks, capabilities })).status, 200)
+  const client = new ProcessingWorkerClient(base, TOKEN)
+  const signal = new AbortController().signal
+  const leased = await client.claim(signal, '8388608')
+  assert.ok(leased)
+  const options = { start: size - 4, end: size - 1, total: size, signal }
+  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease: leased.leaseToken })).status, 416)
+  await assert.rejects(client.readRange({ ...leased, leaseToken: 'wrong-lease' }, options))
+  assert.equal((await client.readRange(leased, options)).toString(), 'tail')
+  assert.equal(checks, 2)
+  discardRange(JOB_ID)
+  await assert.rejects(client.readRange(leased, options))
+  assert.equal(reads, 1)
+})
+
+
+test('external-only HLS travels through the worker HTTP loop into playable, verified artifacts', async t => {
+  const { promisify } = await import('node:util')
+  const { execFile } = await import('node:child_process')
+  const exec = promisify(execFile)
+  const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
+  if (!encoders?.stdout.includes('libx264') || !encoders.stdout.includes('libwebp')) return t.skip('FFmpeg encoders required')
+  const { stat, readdir } = await import('node:fs/promises')
+  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
+  const { processProcessingJob } = await import('../src/modules/processing-worker/runner.js')
+  const { validateVideoResult } = await import('../src/modules/renditions/remote-artifacts.js')
+  const previous = process.env.WORKER_MODE
+  process.env.WORKER_MODE = 'external-only'
+  t.after(() => {
+    if (previous === undefined) delete process.env.WORKER_MODE
+    else process.env.WORKER_MODE = previous
+  })
+  const directory = join(root, 'processing-v2', JOB_ID)
+  const input = join(directory, 'input')
+  await exec('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=size=320x1080:rate=1:duration=132',
+    '-c:v', 'mpeg4', '-threads:v', '1', '-f', 'mp4', input], { timeout: 90_000 })
+  const size = (await stat(input)).size
+  const row = jobs.get(JOB_ID)
+  assert.ok(row)
+  Object.assign(row, { task: 'video.rendition', params: { mimeType: 'video/mp4', sizeBytes: String(size), tiers: '720,1080' },
+    inputBytes: BigInt(size), executionMode: 'external-only' })
+  currentWorker.processingGrants = ['video.rendition']
+  const client = new ProcessingWorkerClient(base, TOKEN)
+  const signal = AbortSignal.timeout(60_000)
+  await client.heartbeat(['video.rendition'], { signal, concurrency: 1 })
+  assert.equal(await client.claim(signal, String(size - 1)), null)
+  const leased = await client.claim(signal, String(size))
+  assert.ok(leased)
+  await processProcessingJob(client, { job: leased, signal })
+  assert.equal(row.status, 'completed')
+  const output = join(directory, 'output')
+  const verified = await validateVideoResult({ directory: output, result: row.result, maxBytes: 1_073_741_824, signal })
+  assert.ok(verified.names.length > 64)
+  assert.equal(verified.names.length, (await readdir(output)).length)
+  assert.equal(verified.rendered.hls, 'master.m3u8')
+  const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=height', '-of', 'csv=p=0', join(output, 'master.m3u8')])
+  assert.match(stdout, /720/)
+  assert.match(stdout, /1080/)
 })

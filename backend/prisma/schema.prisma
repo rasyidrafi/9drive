@@ -39,6 +39,7 @@ model User {
   aiAutomationPolicy AiAutomationPolicy?
   aiVectorPolicy AiVectorPolicy?
   aiPeopleState  AiPeopleState?
+  canonicalPreviews AiCanonicalPreview[]
 
   @@map("users")
 }
@@ -269,6 +270,7 @@ model File {
   mediaJobs          MediaJob[]
   aiJobs             AiJob[]
   thumbnailOverride  ThumbnailOverride?
+  canonicalPreviews  AiCanonicalPreview[]
 
   @@index([userId])
   @@index([userId, status, createdAt])
@@ -286,6 +288,26 @@ model File {
   @@index([userId, pendingSha256])
   @@index([status, contentSha256, verifyAfter])
   @@map("files")
+}
+
+model AiCanonicalPreview {
+  id            String   @id @default(uuid()) @db.Char(36)
+  userId        String   @map("user_id") @db.Char(36)
+  fileId        String   @map("file_id") @db.Char(36)
+  sourceVersion String   @map("source_version") @db.Char(64)
+  digest        String   @db.Char(64)
+  bytes         Bytes    @db.MediumBlob
+  sizeBytes     Int      @map("size_bytes")
+  createdAt     DateTime @default(now()) @map("created_at")
+  expiresAt     DateTime @map("expires_at")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  file          File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, fileId, sourceVersion, digest], map: "ai_canonical_preview_key")
+  @@index([userId, createdAt, id], map: "ai_canonical_preview_quota_idx")
+  @@index([fileId])
+  @@index([expiresAt])
+  @@map("ai_canonical_previews")
 }
 
 // Active bytes and the latest requested frame share a row, but pending work
@@ -870,10 +892,12 @@ model AiPeopleWork {
   faceId   String @map("face_id") @db.Char(64)
   pass     Int    @default(0)
   revision Int
+  readyAt  DateTime @default(now()) @map("ready_at") @db.DateTime(3)
   face     AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade)
 
   @@id([userId, faceId])
   @@index([userId, pass, faceId], map: "ai_people_work_pass_idx")
+  @@index([userId, readyAt, pass, faceId], map: "ai_people_work_ready_idx")
   @@map("ai_people_work")
 }
 

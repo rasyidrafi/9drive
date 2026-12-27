@@ -214,6 +214,36 @@ test('dispatch failure does not fall back to local preview generation', async (t
   assert.equal(dispatches, 1)
 })
 
+test('rejects videos above the preview size limit before staging', async () => {
+  const file = makeFile(Buffer.from('fixture'), {
+    mimeType: 'video/mp4',
+    sizeBytes: 10n * 1024n * 1024n * 1024n + 1n,
+  })
+  let staged = false
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 384,
+    signal: new AbortController().signal,
+    stage: async () => { staged = true },
+  }))
+  assert.equal(staged, false)
+})
+
+test('range inputs reject oversized video before reading', async () => {
+  let reads = 0
+  const rangeInput = {
+    size: 10 * 1024 * 1024 * 1024 + 1,
+    read: async () => { reads++; return Buffer.alloc(0) },
+  }
+  await assert.rejects(execute({
+    task: 'ai.preview', input: '', outputDir: tmpdir(),
+    params: { mediaTask: 'face.analysis', mimeType: 'video/mp4', edge: 384 },
+    signal: new AbortController().signal, rangeInput,
+  }))
+  assert.equal(reads, 0)
+})
+
 test('fails closed when access is stale before dispatch or revoked after output', async (t) => {
   const source = await pngFixture()
   const file = makeFile(source)
@@ -369,4 +399,40 @@ test('rejects malformed, unsafe, oversized, excessive and unordered remote artif
       (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
     )
   }
+})
+
+
+test('large video dispatch proxies only requested provider bytes and removes scratch', async t => {
+  const size = 10 * 1024 ** 3
+  const file = makeFile(Buffer.from('video'), { mimeType: 'video/mp4', sizeBytes: BigInt(size) })
+  stubFileLookup(t, () => file)
+  stubS3Config(t)
+  let fetched = 0
+  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+    assert.equal(command.input.Range, 'bytes=2-5')
+    fetched++
+    return {
+      $metadata: { httpStatusCode: 206 }, ContentLength: 4, ContentRange: `bytes 2-5/${size}`, ETag: '"first"',
+      Body: { transformToWebStream: () => new Response('part').body },
+    }
+  })
+  let scratch = ''
+  const output = await sharp(await pngFixture()).webp().toBuffer()
+  const frames = await createVisualFrames({
+    file, task: 'face.analysis', edge: 1536, signal: new AbortController().signal,
+    stage: async () => assert.fail('whole video must not be staged'),
+    dispatch: async options => {
+      scratch = options.outputDir
+      assert.equal(options.params.inputMode, 'range')
+      assert.ok(options.rangeSource)
+      await assert.rejects(lstat(options.input), { code: 'ENOENT' })
+      const bytes = await options.rangeSource.read({ start: 2, end: 5, total: size, signal: options.signal })
+      assert.equal(bytes.toString(), 'part')
+      await writeFile(path.join(scratch, 'frame.webp'), output)
+      return { frames: [{ file: 'frame.webp', timestampMs: 0 }] }
+    },
+  })
+  assert.equal(fetched, 1)
+  assert.deepEqual(frames[0].encoded, output)
+  await assert.rejects(lstat(scratch), { code: 'ENOENT' })
 })

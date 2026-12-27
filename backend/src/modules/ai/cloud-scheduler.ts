@@ -7,6 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { classifyCloud, cloudConfigSchema } from './cloud.js'
 import { leasedFrames } from './input-service.js'
+import { allowsExecutor } from '../workers/executor-mode.js'
 import { claimJob, actOnLease } from './job-service.js'
 import { resultSchema } from './tasks.js'
 import { loadTaxonomy } from './taxonomy-repository.js'
@@ -101,6 +102,7 @@ async function runScheduledWorker(row: RegisteredWorker, { now, slot }: { now: D
 }
 
 export async function runSchedules(now: Date) {
+  if (!allowsExecutor(true)) return
   if (now.getUTCMinutes() !== 0) return
   const slot = new Date(Math.floor(now.getTime() / MINUTE_MS) * MINUTE_MS)
   const rows = await prisma.registeredWorker.findMany({ where: { managedKey: 'cloud', status: 'active', cloudConfig: { not: null }, compressionGrants: { equals: Prisma.DbNull },

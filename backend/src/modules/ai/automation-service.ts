@@ -79,6 +79,10 @@ async function revokeAutomaticWork(tx: Tx, options: {
   `)
 }
 
+function revokedConsent(current: Pick<Policy, 'consent' | 'faceConsent'>, { policy, revokeVideo }: { policy: Policy; revokeVideo: boolean }) {
+  return revokeVideo || (current.consent && !policy.consent) || (current.faceConsent && !policy.faceConsent)
+}
+
 export function replacePolicy(userId: string, policy: Policy) {
   return write(async tx => {
     if (!await activeAdmin(tx, userId)) throw new HttpError(HTTP.FORBIDDEN, 'ADMIN_REQUIRED', 'Administrator access required.')
@@ -90,6 +94,9 @@ export function replacePolicy(userId: string, policy: Policy) {
     const videoFaceEffectiveAfter = await videoConsentStart(tx, { policy, current })
     const revokeVideo = current.videoFaceConsent && (!policy.videoFaceConsent || stopped.includes('face.analysis'))
     await revokeAutomaticWork(tx, { userId, stopped, revokeVideo })
+    if (revokedConsent(current, { policy, revokeVideo })) {
+      await tx.aiCanonicalPreview.deleteMany({ where: { userId } })
+    }
     if (changed.length || started.length) {
       const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
       if (changed.length) await tx.aiAutomationGrant.updateMany({

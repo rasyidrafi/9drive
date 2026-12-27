@@ -10,6 +10,18 @@ test('worker OpenAPI has resolvable references and describes every processing ta
     assert.ok(target, `Unresolved OpenAPI reference: ${path}`)
   }
   const { ProcessingTask, ProcessingJob } = doc.components.schemas
+  const completion = doc.components.schemas.ProcessingCompleteRequest.properties.result
+  assert.equal(completion.type, 'object')
+  assert.equal(completion.additionalProperties, true)
+  assert.match(completion.description, /after completion/)
+  assert.deepEqual(completion.examples, [
+    { state: 'ready', image: 'image.webp' },
+    { state: 'original' },
+    { state: 'ready', poster: 'poster.webp', hls: 'master.m3u8' },
+    { thumbnail: 'thumbnail.webp', poster: 'poster.webp' },
+    { frames: [{ file: 'frame-0.webp', timestampMs: 0 }] },
+    {},
+  ])
   const variants = ProcessingJob.oneOf.map((entry: { properties: { task: { const: string } } }) => entry.properties.task.const)
   assert.deepEqual(variants.sort(), [...ProcessingTask.enum].sort())
   for (const family of ['media', 'compression', 'processing', 'ai']) {

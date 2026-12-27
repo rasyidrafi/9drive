@@ -407,7 +407,7 @@ class Client:
         return self._authorized(method, f"/jobs/{lease.job.id}/{action}", lease=lease, **kwargs)
 
     def frames(self, lease) -> list[bytes]:
-        return self._job_request("input", lease, method="GET", image=True, timeout=30)
+        return self._job_request("input", lease, method="GET", image=True, timeout=105)
 
     def renew(self, lease):
         return deadline(self._job_request("renew", lease).get("leaseExpiresAt"))

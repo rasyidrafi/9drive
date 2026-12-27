@@ -8,6 +8,7 @@ import {
   type DispatchOptions,
   externalMergeProposal,
   externalThumbnail,
+  GroupingDispatchError,
   samePairing,
 } from '../../src/modules/ai/people-remote.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
@@ -118,7 +119,20 @@ test('grouping dispatch failure does not fall back to local computation', async 
     userId: OWNER, book,
     input: { target: RIGHT, vectors, active, complete: true },
     signal: new AbortController().signal, dispatch: fake.dispatch,
-  }), /worker unavailable/)
+  }), GroupingDispatchError)
+})
+
+test('a worker null proposal is a successful decision', async () => {
+  const { book, active, vectors } = album()
+  const fake = recordingDispatch(async ({ outputDir }) => {
+    await writeFile(join(outputDir, 'proposal.json'), 'null')
+    return { file: 'proposal.json' }
+  })
+  assert.deepEqual(await externalMergeProposal({
+    userId: OWNER, book,
+    input: { target: RIGHT, vectors, active, complete: true },
+    signal: new AbortController().signal, dispatch: fake.dispatch,
+  }), { pairing: null })
 })
 
 test('external grouping rejects a malformed worker pairing', async () => {

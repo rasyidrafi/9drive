@@ -29,7 +29,7 @@ client.heartbeat(
     ["image.rendition", "video.frame"],
     concurrency=2,
     resources={"cpuPercent": 25, "hostId": "home-worker"},
-    capabilities={"encoders": ["libvpx-vp9"]},
+    capabilities={"tasks": [{"task": "image.rendition", "inputFormats": ["image/jpeg"]}, {"task": "video.frame"}]},
 )
 ```
 
@@ -56,11 +56,10 @@ from nine_drive_processing import Config, JobContext, ProcessingWorker
 
 def handle_rendition(context: JobContext) -> dict:
     context.raise_if_cancelled()
-    output = context.directory / "out.bin"
-    # Use context.input_path (streamed download) or process context.job.params.
-    output.write_bytes(context.input_path.read_bytes())
-    context.upload_output("out.bin", output)
-    return {"output": "out.bin"}
+    # Render a valid bounded WebP from context.input_path before uploading.
+    output = render_webp(context.input_path, context.job.params)
+    context.upload_output("image.webp", output)
+    return {"state": "ready", "image": "image.webp"}
 
 worker = ProcessingWorker(
     Config.from_env(),
@@ -70,9 +69,11 @@ worker = ProcessingWorker(
 worker.run(install_signals=True)
 ```
 
-The runner advertises handlers with heartbeat, claims up to `concurrency` (1–8) jobs, streams each input into a private temporary workspace, renews each lease in the background, uploads handler outputs individually, and completes with the returned result object. Handler exceptions report `fail` with `{}` unless the lease was lost or shutdown cancelled the job. `context.renew(progress_percent=..., eta_seconds=...)` sends progress immediately; `context.set_progress(...)` stores values for the next periodic renewal. On SIGTERM/SIGINT the runner stops claiming and heartbeating, drains active jobs up to a bounded timeout, cancels remaining handlers, discards partial work and removes temporary files.
+The example requires an application-provided `render_webp`; copying the source as an output is not a rendition. The runner advertises handlers with heartbeat, claims up to `concurrency` (1–8) jobs, streams each input into a private temporary workspace, renews each lease in the background, uploads handler outputs individually, and completes with the returned result object. Handler exceptions report `fail` with `{}` unless the lease was lost or shutdown cancelled the job. `context.renew(progress_percent=..., eta_seconds=...)` sends progress immediately; `context.set_progress(...)` stores values for the next periodic renewal. On SIGTERM/SIGINT the runner stops claiming and heartbeating, drains active jobs up to a bounded timeout, cancels remaining handlers, discards partial work and removes temporary files.
 
-See `examples/simple_worker.py` for a complete runnable example.
+For `ai.preview` range jobs, explicitly advertise `capabilities={"tasks": [{"task": "ai.preview", "rangeInput": True}]}` only when the handler supports them. For these jobs `context.input_path` is `None`; use `context.range_input.size` and `context.range_input.read(start, end)` with inclusive byte offsets. The source size is numeric and at most 10 GiB. Each read is at most 1 MiB; the lease permits at most 12 reads and 8 MiB total. Reads are lease-bound and enforce exact partial responses. Normal jobs still download to `input_path`. Low-level clients may call `client.range_input(lease)` and `client.claim(max_input_bytes="123456")`; the optional claim limit is a non-negative decimal string. The server enforces the aggregate range budget even if multiple readers are created.
+
+`examples/simple_worker.py` is a JPEG-only example using optional Pillow with WebP support. See `contracts/worker/v2/PROTOCOL.md` for task artifact requirements. The shared `sdk/processing-artifact-fixtures.json` illustrates valid and invalid consumer shapes (validity assumes referenced files contain valid media). The SDK transports both; it does not validate or publish results. A successful completion only closes the lease; consumers independently check files and metadata.
 
 ## Other native v2 namespaces
 
@@ -95,7 +96,7 @@ The example is schematic: use private temporary files and remove them on success
 
 Compression advertises `{"tasks": ["image.compress"], "concurrency": 1}`. Download to a private file, compute the output size and SHA-256, then call `compression_declare(lease, size, mime, digest)`. Send each chunk with `compression_chunk(lease, bytes, offset, total)`, using the server's returned `offset` and `chunkSize`; honor acknowledged offsets and never assume an interrupted chunk was accepted. Complete with `action(lease, "complete", {"normalized": False})`; this is a handoff for trusted validation, not proof that the result passed validation. `action(..., "skip", {"reason": "unsupported"})` and fail/cancel/retry are also available.
 
-For AI, construct a client with an enrollment token and call `register(enrollment_token, grants)` once. Store the returned credential securely; use a client with that credential to call `session()`, then construct a client with the returned access token. Refresh the session before its expiry, coordinating concurrent jobs because a new session supersedes the old one. AI heartbeat capabilities are `{}`; `claim(wait_seconds=0)` accepts up to 20 seconds. `input(lease, max_bytes=12 * 1024 * 1024)` returns bytes and content type: one WebP or a JSON frame envelope. `taxonomy()` fetches the classification catalogue. Complete with `action(lease, "complete", {"schemaVersion": 1, "result": result})`, or use `fail` with an allowlisted code and `retryable`, or `release` for neutral surrender. See `contracts/worker/v2/AI.md` for exact grants, input and result schemas, consent requirements and limits.
+For AI, construct a client with an enrollment token and call `register(enrollment_token, grants)` once. Store the returned credential securely; use a client with that credential to call `session()`, then construct a client with the returned access token. Refresh the session before its expiry, coordinating concurrent jobs because a new session supersedes the old one. AI heartbeat capabilities are `{}`; `claim(wait_seconds=0)` accepts up to 20 seconds. `input(lease, max_bytes=12 * 1024 * 1024)` returns bytes and content type: one WebP or a JSON frame envelope. `taxonomy()` fetches the classification catalogue. Complete with `action(lease, "complete", {"schemaVersion": 2, "result": result})`, or use `fail` with an allowlisted code and `retryable`, or `release` for neutral surrender. See `contracts/worker/v2/AI.md` for exact grants, input and result schemas, consent requirements and limits.
 
 `NativeClient` does not run a heartbeat or renewal thread. Renew well before expiry, stop processing on lease/auth loss, and never log job inputs, results, credentials or proofs. Its conservative local deadline does not replace server lease checks. `download_input` requires an explicit byte limit and a writable binary file; discard partial output on any exception. `input` buffers and is intended for bounded AI previews only. `NativeLease` hides its token in `repr` and removes it from the job descriptor. Avoid logging the descriptor as it may contain sensitive metadata.
 

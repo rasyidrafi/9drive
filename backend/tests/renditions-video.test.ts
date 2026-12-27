@@ -137,12 +137,12 @@ test('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and r
     assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal() }), { state: 'ready', hls: 'hls/master.m3u8', poster: 'poster.webp' })
     assert.equal(await hash(input), before)
     const master = await readFile(join(out, 'hls/master.m3u8'), 'utf8')
-    assert.deepEqual(parts(master).names, ['480p/playlist.m3u8', '720p/playlist.m3u8'])
-    assert.match(master, /RESOLUTION=284x480/); assert.match(master, /RESOLUTION=426x720/)
+    assert.deepEqual(parts(master).names, ['720p/playlist.m3u8'])
+    assert.match(master, /RESOLUTION=426x720/)
     assert.match(master, /#EXT-X-INDEPENDENT-SEGMENTS/)
     assert.match(master, /CODECS="avc1\.[0-9a-f]{6},mp4a\.40\.2"/)
     const boundaries: number[][] = [], keys: number[][] = []
-    for (const height of [480, 720]) {
+    for (const height of [720]) {
       const path = join(out, `hls/${height}p/playlist.m3u8`), playlist = await readFile(path, 'utf8')
       assert.match(playlist, /#EXT-X-MAP:URI="init.mp4"/); assert.match(playlist, /#EXT-X-ENDLIST/)
       const { names, durations } = parts(playlist)
@@ -156,7 +156,6 @@ test('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and r
       boundaries.push(durations); keys.push(await keyframes(path))
       await ffmpeg(['-protocol_whitelist', 'file,pipe', '-i', path, '-ss', '4', '-map', '0', '-f', 'null', '-'])
     }
-    assert.deepEqual(boundaries[0], boundaries[1]); assert.deepEqual(keys[0], keys[1])
     assert.ok(keys[0].length >= 3)
     assert.ok(Math.abs(keys[0][1] - keys[0][0] - 4) < 0.11)
     await noWork(out)
@@ -191,7 +190,7 @@ test('variable-frame-rate video retains frame timing, aligned variants, and audi
     const before = await frameTimes(input), originalAudioOffset = (await firstAudioTime(input)) - before[0]
     assert.ok(before.length > 20)
     const keys: number[][] = []
-    for (const height of [480, 720]) {
+    for (const height of [720]) {
       const playlist = join(out, `hls/${height}p/playlist.m3u8`)
       const after = await frameTimes(playlist)
       assert.equal(after.length, before.length)
@@ -199,17 +198,17 @@ test('variable-frame-rate video retains frame timing, aligned variants, and audi
       assert.ok(Math.abs(((await firstAudioTime(playlist)) - after[0]) - originalAudioOffset) < 0.03)
       keys.push(await keyframes(playlist))
     }
-    assert.deepEqual(keys[0], keys[1])
+    assert.ok(keys[0].length > 0)
   })
 })
 
 test('optional tiers are filtered to source size; tiny silent sources get one non-upscaled variant', async t => {
   if (!available) return t.skip('FFmpeg and encoders required')
   const previous = process.env.RENDITION_TIERS
-  process.env.RENDITION_TIERS = '1080,360,720,480,360'
+  process.env.RENDITION_TIERS = '1080,720,720'
   try {
     await temporary(async dir => {
-      for (const [height, expected] of [[600, ['360p/playlist.m3u8', '480p/playlist.m3u8']], [120, ['120p/playlist.m3u8']]] as const) {
+      for (const [height, expected] of [[600, ['600p/playlist.m3u8']], [120, ['120p/playlist.m3u8']]] as const) {
         const input = join(dir, `${height}.mp4`), out = join(dir, `${height}-out`)
         await fixture(input, { width: height === 600 ? 400 : 160, height, duration: 1 })
         const result = await renderVideo(input, { outputDir: out, signal: signal() })
@@ -225,16 +224,16 @@ test('optional tiers are filtered to source size; tiny silent sources get one no
   } finally { if (previous === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = previous }
 })
 
-test('all four configured tiers including 1080p are produced when the source supports them', async t => {
+test('720p and 1080p tiers are produced when the source supports them', async t => {
   if (!available) return t.skip('FFmpeg and encoders required')
   const previous = process.env.RENDITION_TIERS
-  process.env.RENDITION_TIERS = '360,480,720,1080'
+  process.env.RENDITION_TIERS = '720,1080'
   try {
     await temporary(async dir => {
       const input = join(dir, 'source.mp4'), out = join(dir, 'out')
       await fixture(input, { width: 640, height: 1080, duration: 0.5 })
       await renderVideo(input, { outputDir: out, signal: signal() })
-      const expected = [360, 480, 720, 1080]
+      const expected = [720, 1080]
       assert.deepEqual(parts(await readFile(join(out, 'hls/master.m3u8'), 'utf8')).names,
         expected.map(height => `${height}p/playlist.m3u8`))
       for (const height of expected) {
@@ -289,9 +288,9 @@ test('rotated silent video is physically rotated, retains aspect and has no dupl
     const source = await inspect(input)
     assert.equal(source.streams[0].side_data_list[0].rotation, 90)
     await renderVideo(input, { outputDir: out, signal: signal() })
-    assert.deepEqual(parts(await readFile(join(out, 'hls/master.m3u8'), 'utf8')).names, ['480p/playlist.m3u8'])
-    const video = (await inspect(join(out, 'hls/480p/playlist.m3u8'))).streams[0]
-    assert.equal(video.width, 270); assert.equal(video.height, 480)
+    assert.deepEqual(parts(await readFile(join(out, 'hls/master.m3u8'), 'utf8')).names, ['640p/playlist.m3u8'])
+    const video = (await inspect(join(out, 'hls/640p/playlist.m3u8'))).streams[0]
+    assert.equal(video.width, 360); assert.equal(video.height, 640)
     assert.ok(!video.side_data_list?.some((side: any) => side.rotation))
     const image = await sharp(join(out, 'poster.webp')).metadata()
     assert.equal(image.width, 360); assert.equal(image.height, 640)
@@ -312,8 +311,8 @@ test('failed NVENC is cleaned up and CPU encodes all tiers', async t => {
       assert.equal((await renderVideo(input, { outputDir: out, signal: signal() })).state, 'ready')
       const calls = (await readFile(log, 'utf8')).trim().split('\n')
       assert.equal(calls.filter(line => line.includes('h264_nvenc')).length, 1)
-      assert.equal(calls.filter(line => line.includes('libx264')).length, 2)
-      assert.ok(!(await readdir(join(out, 'hls/480p'))).includes('segment-9999.m4s'))
+      assert.equal(calls.filter(line => line.includes('libx264')).length, 1)
+      assert.ok(!(await readdir(join(out, 'hls/720p'))).includes('segment-9999.m4s'))
       await noWork(out)
     } finally {
       if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath

@@ -170,6 +170,8 @@ async function fetchRange(file: FileWithAccount, request: RangeRequest) {
   }
 }
 
+export class RangeUnsupported extends Error {}
+
 type Origin = Awaited<ReturnType<typeof fetchRange>>
 
 function isIdentityEncoding(encoding: Origin['encoding']) {
@@ -208,7 +210,7 @@ export function sourceReader({
   let validator: string | undefined
 
   function verifyRevision(etag: Origin['etag']) {
-    if (etag == null || etag === '' || etag.startsWith('W/')) throw unavailable()
+    if (etag == null || etag === '' || etag.startsWith('W/')) throw new RangeUnsupported()
     validator ??= etag
     if (validator !== etag) throw unavailable()
   }
@@ -217,6 +219,7 @@ export function sourceReader({
     const origin = await fetchRange(file, { range: `bytes=${start}-${end}`, signal })
     try {
       const size = end - start + 1
+      if (video && origin.status === HTTP.OK) throw new RangeUnsupported()
       validateRange(origin, { size, video, expected: `bytes ${start}-${end}/${total}` })
       // WHY: A video seek must not mix revisions; complete reads need no cross-request validator.
       if (video && size !== total) verifyRevision(origin.etag)

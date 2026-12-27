@@ -13,6 +13,7 @@ import {
   type ProcessingJob,
 } from '../src/modules/processing-worker/protocol.js'
 import {
+  processProcessingJob,
   runProcessingWorker,
   type ProcessingWorkerClientLike,
 } from '../src/modules/processing-worker/runner.js'
@@ -26,6 +27,34 @@ function job(id: string, task: ProcessingJob['task'] = 'image.rendition'): Proce
     inputBytes: '4',
   }
 }
+
+test('range preview passes a lease-bound reader without downloading the input', async t => {
+  const workRoot = await temporary(t)
+  const { calls, client } = stubClient({
+    readRange: async (_job, request) => {
+      assert.equal(request.total, 10)
+      assert.equal(request.signal.aborted, false)
+      return Buffer.from('abc')
+    },
+  })
+  await processProcessingJob(client, {
+    job: { ...job('range', 'ai.preview'), params: { inputMode: 'range', sizeBytes: 10 } },
+    signal: new AbortController().signal,
+    options: {
+      workRoot,
+      acquireSlot: async () => async () => {},
+      engines: { 'ai.preview': async ({ rangeInput, signal }) => {
+        assert.ok(rangeInput)
+        assert.equal(rangeInput.size, 10)
+        assert.equal((await rangeInput.read({ start: 0, end: 2, total: 10, signal })).toString(), 'abc')
+        return {}
+      } },
+    },
+  })
+  assert.deepEqual(calls.downloads, [])
+  assert.equal(calls.completed.length, 1)
+  assert.deepEqual(calls.failed, [])
+})
 
 async function temporary(t: TestContext): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-processing-runner-test-'))
@@ -199,10 +228,12 @@ test('processing runner reports truthful capabilities/resources, uses host slots
   assert.equal(typeof heartbeat.resources?.memoryBytes, 'number')
   assert.ok((heartbeat.resources?.memoryLimitBytes ?? 0) > 0)
   assert.ok((heartbeat.resources?.memoryBytes ?? -1) >= 0)
+  const videoLimit = (heartbeat.capabilities as { tasks: { maxInputBytes: string }[] }).tasks[1].maxInputBytes
+  assert.ok(BigInt(videoLimit) > 0n && BigInt(videoLimit) <= 10737418240n)
   assert.deepEqual(heartbeat.capabilities, {
     tasks: [
       { task: 'image.rendition', concurrency: 2, maxInputBytes: '67108864', inputFormats: imageFormats, outputFormats: ['webp'] },
-      { task: 'video.frame', concurrency: 2, maxInputBytes: '1099511627776', inputFormats: [...renditionVideoFormats, 'image/gif', 'image/webp'], outputFormats: ['webp'] },
+      { task: 'video.frame', concurrency: 2, maxInputBytes: videoLimit, inputFormats: [...renditionVideoFormats, 'image/gif', 'image/webp'], outputFormats: ['webp'] },
     ],
   })
   assert.deepEqual(await readdir(workRoot), [])

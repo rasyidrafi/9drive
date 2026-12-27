@@ -10,6 +10,8 @@ import { MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import {
   type FileWithAccount,
   previewSourceUnchanged,
+  RangeUnsupported,
+  sourceReader,
   unavailable,
 } from './still-preview-source.js'
 import type { PreviewEdge } from './still-preview-render.js'
@@ -35,6 +37,7 @@ export type PreviewDispatchOptions = {
   task: string
   signal: AbortSignal
   input: string
+  rangeSource?: import('../workers/processing-range.js').RangeSource
   outputDir: string
   params: Record<string, unknown>
   priority?: number
@@ -56,12 +59,13 @@ export type RemotePreviewOptions = {
   edge: PreviewEdge
   singleFrame: boolean
   signal: AbortSignal
+  authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
   stage?: RemoteStage
 }
 
 type PreviewRunner = { dispatch: PreviewDispatch }
-type Scratch = { root: string; input: string; outputDir: string }
+type Scratch = { root: string; input: string; outputDir: string; rangeSource?: { size: number; read: ReturnType<typeof sourceReader> } }
 
 type PrepareOptions = { file: FileWithAccount; signal: AbortSignal; stage: RemoteStage }
 type DispatchOptions = {
@@ -209,12 +213,33 @@ async function defaultStage(file: FileWithAccount, options: { destination: strin
   await stageSource(file, options)
 }
 
+const SMALL_VIDEO_BYTES = 33_554_432n
+const FALLBACK_VIDEO_BYTES = 67_108_864n
+
+async function adaptiveSource(file: FileWithAccount, signal: AbortSignal) {
+  if (!file.mimeType.toLowerCase().startsWith('video/') || file.sizeBytes <= SMALL_VIDEO_BYTES) return
+  const read = sourceReader({ file, video: true })
+  const size = Number(file.sizeBytes)
+  // WHY: Probe only if unsupported ranges can fall back without an unbounded download.
+  if (file.sizeBytes <= FALLBACK_VIDEO_BYTES) {
+    try {
+      await read({ start: 0, end: 0, total: size, signal })
+    } catch (error) {
+      if (error instanceof RangeUnsupported && !signal.aborted) return
+      throw error
+    }
+  }
+  return { size, read }
+}
+
 async function prepareScratch({ file, signal, stage }: PrepareOptions): Promise<Scratch> {
   const root = await mkdtemp(path.join(tmpdir(), '9drive-preview-'))
   try {
     const input = path.join(root, 'input')
     const outputDir = path.join(root, 'output')
     await mkdir(outputDir, { mode: PRIVATE_DIRECTORY })
+    const rangeSource = await adaptiveSource(file, signal)
+    if (rangeSource) return { root, input, outputDir, rangeSource }
     await stage(file, { destination: input, signal })
     const staged = await lstat(input)
     if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw unavailable()
@@ -232,12 +257,12 @@ async function callDispatch({
 }: DispatchOptions): Promise<Record<string, unknown>> {
   const { file, task, mimeType, edge, singleFrame, signal } = options
   const params: Record<string, unknown> = {
-    task,
     mediaTask: task,
     mimeType: mimeType.toLowerCase(),
     edge,
     singleFrame,
-    sizeBytes: file.sizeBytes.toString(),
+    sizeBytes: Number(file.sizeBytes),
+    inputMode: scratch.rangeSource ? 'range' : 'full',
   }
   try {
     const result: unknown = await runner.dispatch({
@@ -245,12 +270,14 @@ async function callDispatch({
       task: PREVIEW_TASK,
       signal,
       input: scratch.input,
+      ...(scratch.rangeSource && { rangeSource: scratch.rangeSource }),
       outputDir: scratch.outputDir,
       params,
       priority: PREVIEW_PRIORITY,
       check: async () => {
         if (signal.aborted) return false
         try {
+          if (options.authorize && !await options.authorize()) return false
           return await previewSourceUnchanged(file)
         } catch {
           return false

@@ -1,3 +1,4 @@
+import { HTTP } from '../../utils/http-status.js'
 import type { ProcessingResources } from '../workers/host-resources.js'
 import { Readable } from 'node:stream'
 import { discard, jsonBody, readJson } from './http.js'
@@ -27,6 +28,8 @@ import {
   validateLeaseJob,
 } from './protocol.js'
 import { openOutputSource, receiveInput, type OutputSource } from './transfer.js'
+import type { RangeReadOptions } from '../media-frames/types.js'
+import { receiveRange, validateRange } from './range-input.js'
 
 export * from './protocol.js'
 
@@ -249,12 +252,12 @@ export class ProcessingWorkerClient {
     if (!response.ok) throw new ProcessingWorkerError(ERROR_INPUT_UNAVAILABLE, response.status)
   }
 
-  async claim(signal: AbortSignal): Promise<ProcessingJob | null> {
+  async claim(signal: AbortSignal, maxInputBytes?: string): Promise<ProcessingJob | null> {
     const response = await this.request({
       path: '/claim',
       method: 'POST',
       headers: { 'Content-Type': JSON_CONTENT_TYPE },
-      body: EMPTY_JSON,
+      body: maxInputBytes === undefined ? EMPTY_JSON : JSON.stringify({ maxInputBytes }),
       signal,
       timeoutMs: this.apiTimeoutMs,
       code: ERROR_INPUT_UNAVAILABLE,
@@ -325,6 +328,28 @@ export class ProcessingWorkerClient {
     if (!response.ok) {
       throw failure(response.status, { leased: true, code: ERROR_OUTPUT_FAILED })
     }
+  }
+
+  async readRange(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer> {
+    validateLeaseJob(job)
+    validateRange(options)
+    const response = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/input`,
+      method: 'GET',
+      headers: {
+        [LEASE_HEADER]: job.leaseToken,
+        Range: `bytes=${options.start}-${options.end}`,
+      },
+      signal: options.signal,
+      timeoutMs: this.transferTimeoutMs,
+      code: ERROR_INPUT_UNAVAILABLE,
+      leased: true,
+    })
+    if (response.status !== HTTP.PARTIAL_CONTENT) {
+      await discard(response)
+      throw failure(response.status, { leased: true, code: ERROR_INPUT_UNAVAILABLE })
+    }
+    return await receiveRange(response, options)
   }
 
   async downloadInput({

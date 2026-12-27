@@ -45,8 +45,8 @@ compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
   res.json({})
 })
 compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
-  z.strictObject({}).parse(req.body ?? {})
-  res.json({ job: await claim(res.locals.worker) })
+  const { maxInputBytes } = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() }).parse(req.body ?? {})
+  res.json({ job: await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes)) })
 })
 function scope(req: Request, res: WorkerResponse) {
   const { worker } = res.locals

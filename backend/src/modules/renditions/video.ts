@@ -2,7 +2,8 @@ import type { BigIntStats } from 'node:fs'
 import { chmod, link, lstat, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import type { RenderOptions } from './render-options.js'
-import { configuredTiers, makeHls, publishHls } from './video-hls.js'
+import { configuredTiers, makeHls, outputTiers, publishHls } from './video-hls.js'
+import { preflightVideoOutput, videoOutputLimits } from './video-output-budget.js'
 import {
   aborted, BITS_PER_BYTE, durationMatches, ENCODE_TIMEOUT_MS, fastStart, inspectVideo, nonempty,
   PROBE_TIMEOUT_MS, runVideoTool, type Source, streamIndex, streamMaps, videoInputOptions,
@@ -134,31 +135,43 @@ async function renditionPlan(source: Source, file: { input: string; size: number
   const needsRemux = source.compatible && (!source.mp4 || !await fastStart(file.input, file.size))
   const needsHls = !source.compatible || Math.max(source.width, source.height) >= DIRECT_MAX_AXIS_EXCLUSIVE ||
     (source.duration > DIRECT_SHORT_SECONDS && source.bitrate > DIRECT_MAX_BITRATE)
-  // WHY: Reject invalid configuration before expensive rendering.
-  if (needsHls) configuredTiers()
   return { needsRemux, needsHls }
 }
 
+type VideoWork = { input: string; work: string; source: Source; signal: AbortSignal; requestedTiers: number[]; plan: RenditionPlan }
+
+async function renderArtifacts({ input, work, source, signal, requestedTiers, plan }: VideoWork): Promise<void> {
+  await poster({ input, path: join(work, POSTER), source, signal })
+  if (plan.needsRemux) await remux({ input, path: join(work, PREVIEW), source, signal })
+  if (plan.needsHls) await makeHls({ input, dir: join(work, HLS), source, signal, requestedTiers })
+}
+
+function videoResult({ needsHls, needsRemux }: RenditionPlan): VideoResult {
+  return { state: needsHls || needsRemux ? 'ready' : 'original', ...(needsHls ? { hls: 'hls/master.m3u8' } : {}),
+    ...(needsRemux ? { remux: PREVIEW } : {}), poster: POSTER }
+}
+
 // WHY: Keep original input untouched. Caller owns view-based scheduling and browser-specific fallback.
-export async function renderVideo(input: string, { outputDir, signal }: RenderOptions): Promise<VideoResult> {
+export async function renderVideo(input: string, { outputDir, signal, tiers, remoteBudget }: RenderOptions & { tiers?: unknown; remoteBudget?: { storyboard: boolean } }): Promise<VideoResult> {
   aborted(signal)
   input = resolve(input)
   outputDir = resolve(outputDir)
   const before = await statInput(input, outputDir)
   const source = await inspectVideo(input, { size: Number(before.size), signal })
   const plan = await renditionPlan(source, { input, size: Number(before.size) })
-  const { needsRemux, needsHls } = plan
+  const requestedTiers = plan.needsHls ? configuredTiers(tiers) : []
+  if (remoteBudget !== undefined) {
+    preflightVideoOutput({ duration: source.duration, tiers: plan.needsHls ? outputTiers(source.height, requestedTiers) : [],
+      remuxBytes: plan.needsRemux ? Number(before.size) : 0, storyboard: remoteBudget.storyboard, limits: videoOutputLimits() })
+  }
   await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIR })
   const work = await mkdtemp(join(outputDir, '.video-'))
   const published: Artifact[] = []
   try {
-    await poster({ input, path: join(work, POSTER), source, signal })
-    if (needsRemux) await remux({ input, path: join(work, PREVIEW), source, signal })
-    if (needsHls) await makeHls({ input, dir: join(work, HLS), source, signal })
+    await renderArtifacts({ input, work, source, signal, requestedTiers, plan })
     await assertUnchanged(input, before)
     await publish({ work, outputDir, signal, published }, plan)
-    return { state: needsHls || needsRemux ? 'ready' : 'original', ...(needsHls ? { hls: 'hls/master.m3u8' } : {}),
-      ...(needsRemux ? { remux: PREVIEW } : {}), poster: POSTER }
+    return videoResult(plan)
   } catch (error) {
     await rollback(outputDir, published)
     throw error

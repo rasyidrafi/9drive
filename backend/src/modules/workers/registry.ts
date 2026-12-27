@@ -198,7 +198,7 @@ function aiGrantList(value: unknown): RegistryAiGrant[] {
     const record = asRecord(entry)
     if (record === null) continue
     const { task, modelId, modelRevision } = record
-    if (typeof task !== 'string' || task === '') continue
+    if (typeof task !== 'string' || task === '' || isMediaTask(task)) continue
     grants.push({
       task,
       modelId: typeof modelId === 'string' ? modelId : '',
@@ -238,8 +238,8 @@ function normalizeMediaState({ row, grants, now }: MediaStateOptions): RegistryM
       freshnessMs: MEDIA_HEARTBEAT_FRESH_MS,
     }),
     concurrency: Math.min(
-      positiveInt(row.mediaCapacity, 1),
-      positiveInt(row.maxConcurrency, 1),
+      nonNegativeInt(row.mediaCapacity, 0),
+      nonNegativeInt(row.maxConcurrency, 0),
     ),
     onlineSince: isoDate(row.mediaOnlineSince),
     cooldownUntil: isoDate(row.mediaCooldownUntil),
@@ -306,8 +306,9 @@ export function normalizeRegistryWorker(
   const compression = hasCompressionState(row)
     ? normalizeCompressionState({ row, now: options.now })
     : null
-  const aiGrants = aiGrantList(row.grants)
-  const ai = media === null && compression === null && (aiGrants.length > 0 || hasValue(row.managedKey))
+  const aiGrants = aiGrantList(row.grants).filter(grant =>
+    (media === null && compression === null) || (grant.modelId !== '' && grant.modelRevision !== ''))
+  const ai = aiGrants.length > 0 || (media === null && compression === null && hasValue(row.managedKey))
     ? normalizeAiState({ row, grants: aiGrants, now: options.now })
     : null
   return {

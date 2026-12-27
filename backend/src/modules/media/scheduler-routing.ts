@@ -1,4 +1,5 @@
 import { Prisma, type MediaPolicy } from '@prisma/client'
+import { allowsExecutor } from '../workers/executor-mode.js'
 import { builtinStatus } from './auth.js'
 import { builtinSlots, profileVersion } from './profile.js'
 import { taskFor } from './queue.js'
@@ -46,6 +47,7 @@ export function routing(policy: MediaPolicy, task: MediaTask): { enabled: boolea
 }
 
 export function permitted(route: string, { builtin, id }: { builtin: boolean; id: string }): boolean {
+  if (!allowsExecutor(builtin)) return false
   if (route.startsWith('worker:')) return !builtin && route === `worker:${id}`
   return routingModes.some(mode => mode === route) && (builtin ? route !== 'external-only' : route !== 'built-in-only')
 }
@@ -86,7 +88,7 @@ async function externalPreferences(tx: Prisma.TransactionClient, { page, now }: 
 }
 
 export async function preferenceContext(tx: Prisma.TransactionClient, { builtin, page, now }: { builtin: boolean; page: CandidateProfile[]; now: Date }): Promise<PreferenceContext> {
-  const externals = builtin ? await externalPreferences(tx, { page, now }) : []
+  const externals = builtin && allowsExecutor(false) ? await externalPreferences(tx, { page, now }) : []
   const checkBuiltin = !builtin && page.some(candidate => candidate.route === 'prefer-built-in')
   const runtime = checkBuiltin ? await tx.mediaRuntime.findUnique({ where: { id: 'builtin' } }) : null
   const slots = checkBuiltin ? await tx.mediaJob.groupBy({ by: ['task'],
@@ -113,7 +115,7 @@ function builtinPreference(candidate: CandidateProfile, { state, now }: { state:
 
 function canPreferBuiltin(candidate: CandidateProfile, { state, now }: { state: PreferenceContext; now: Date }): boolean {
   const builtin = state.builtin
-  return Boolean(builtin.online) && !(builtin.capacity <= 0) && supports(formats(builtin.formats), candidate.mimeType) &&
+  return Boolean(builtin.online) && builtinTaskSlots(candidate.task) > 0 && !(builtin.capacity <= 0) && supports(formats(builtin.formats), candidate.mimeType) &&
     !hasCooldown(state.builtinCooldown, now)
 }
 

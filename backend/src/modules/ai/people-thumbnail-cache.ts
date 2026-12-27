@@ -1,12 +1,9 @@
-import { HeadObjectCommand, type HeadObjectCommandOutput } from '@aws-sdk/client-s3'
+import { captureProviderProof } from './preview-proof.js'
+import { canonicalSourceVersion as contentKey, getCanonicalPreview } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
 import { digest as fingerprint } from './people-repository.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { abortable } from '../media-frames/abortable.js'
-import { normalizeHeaders } from '../files/stream-google-file.js'
-import { getAuthedGoogleClient } from '../google/google.service.js'
-import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { externalThumbnail } from './people-remote.js'
 import {
@@ -24,13 +21,7 @@ import { unavailable } from './still-preview-source.js'
 
 const MAX_SINGLE_CROP_BYTES = 262_144
 const DEFAULT_MAX_FLIGHTS = 32
-const PROOF_TIMEOUT_MS = 8_000
-const HTTP_OK_MIN = 200
-const HTTP_OK_MAX = 299
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/
-const DRIVE_INTEGER_PATTERN = /^\d+$/
-const S3_NULL_VERSION = 'null'
-const GOOGLE_DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
 
 type FaceKey = FileKey & { faceId: string }
 
@@ -58,14 +49,6 @@ type CropIdentity = {
   background: boolean
 }
 
-type DriveProofBody = {
-  id?: unknown
-  version?: unknown
-  size?: unknown
-  trashed?: unknown
-  mimeType?: unknown
-}
-
 function notFound() {
   return new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
 }
@@ -74,116 +57,8 @@ function busy() {
   return new HttpError(HTTP.TOO_MANY_REQUESTS, 'THUMBNAIL_BUSY', 'Retry thumbnail later.')
 }
 
-function contentKey(file: OwnedFile): string {
-  return JSON.stringify([
-    file.id,
-    file.userId,
-    file.connectedAccountId,
-    file.provider,
-    file.providerFileId,
-    String(file.sizeBytes),
-    file.mimeType.toLowerCase(),
-    file.checksum,
-    file.compressedVersion,
-    file.updatedAt.getTime(),
-  ])
-}
-
-function proofSignal(callerSignal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(PROOF_TIMEOUT_MS)
-  return callerSignal !== undefined ? AbortSignal.any([callerSignal, timeout]) : timeout
-}
-
-function hasOkStatus(status: number | undefined): boolean {
-  return status === undefined || (status >= HTTP_OK_MIN && status < HTTP_OK_MAX)
-}
-
-function strongEtag(etag: unknown): etag is string {
-  return typeof etag === 'string' && etag !== '' && !etag.startsWith('W/')
-}
-
-function validByteSize(size: number | undefined, expected: bigint): size is number {
-  return size !== undefined && Number.isSafeInteger(size) && size >= 0 && BigInt(size) === expected
-}
-
-function parseS3Proof(response: HeadObjectCommandOutput, expectedSize: bigint): string | null {
-  if (!strongEtag(response.ETag) || !hasOkStatus(response.$metadata.httpStatusCode)) return null
-  if (!validByteSize(response.ContentLength, expectedSize)) return null
-  const size = response.ContentLength
-  const versionId =
-    typeof response.VersionId === 'string' && response.VersionId !== S3_NULL_VERSION
-      ? response.VersionId
-      : null
-  return JSON.stringify(['s3', response.ETag, versionId, size])
-}
-
-async function captureS3Proof(file: OwnedFile, signal: AbortSignal): Promise<string | null> {
-  const config = await abortable(signal, () =>
-    getS3ConfigForAccount(file.connectedAccountId, file.userId))
-  const client = createS3Client(config, { maxAttempts: 1 })
-  try {
-    const response = await client.send(
-      new HeadObjectCommand({ Bucket: config.bucket, Key: file.providerFileId }),
-      { abortSignal: signal },
-    )
-    return parseS3Proof(response, file.sizeBytes)
-  } finally {
-    client.destroy()
-  }
-}
-
-function driveSizeMatches(raw: unknown, expected: bigint): boolean {
-  if (typeof raw !== 'string' || !DRIVE_INTEGER_PATTERN.test(raw)) return false
-  return BigInt(raw) === expected
-}
-
-function parseDriveProof(file: OwnedFile, body: DriveProofBody): string | null {
-  if (body.id !== file.providerFileId || body.trashed !== false) return null
-  if (typeof body.version !== 'string' || !DRIVE_INTEGER_PATTERN.test(body.version)) return null
-  if (!driveSizeMatches(body.size, file.sizeBytes)) return null
-  if (typeof body.mimeType !== 'string') return null
-  const mimeType = body.mimeType.toLowerCase()
-  if (mimeType !== file.mimeType.toLowerCase()) return null
-  return JSON.stringify(['google_drive', body.version, Number(body.size), mimeType])
-}
-
-async function captureGoogleProof(file: OwnedFile, signal: AbortSignal): Promise<string | null> {
-  const auth = await abortable(signal, () => getAuthedGoogleClient(file.connectedAccount))
-  const headers = normalizeHeaders(await abortable(signal, () => auth.getRequestHeaders()))
-  const url =
-    `${GOOGLE_DRIVE_API}/${encodeURIComponent(file.providerFileId)}` +
-    '?fields=id,version,size,trashed,mimeType&supportsAllDrives=true'
-  const response = await fetch(url, {
-    headers: { ...headers, 'Accept-Encoding': 'identity' },
-    signal,
-  })
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
-    return null
-  }
-  const raw: unknown = await response.json()
-  if (typeof raw !== 'object' || raw === null) return null
-  return parseDriveProof(file, raw)
-}
-
 function isSignalAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true
-}
-
-// DESIGN: Only live provider validators rechecked per hit allow retention; otherwise single-flight only.
-async function captureProviderProof(
-  file: OwnedFile,
-  callerSignal?: AbortSignal,
-): Promise<string | null> {
-  const signal = proofSignal(callerSignal)
-  try {
-    if (file.provider === 's3') return await captureS3Proof(file, signal)
-    if (file.provider === 'google_drive') return await captureGoogleProof(file, signal)
-    return null
-  } catch {
-    if (isSignalAborted(signal)) throw unavailable()
-    return null
-  }
 }
 
 function watchFlight<T>({ entry, signal }: { entry: Flight<T>; signal?: AbortSignal }): Promise<T> {
@@ -301,7 +176,11 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
     // WHY: Never repeatedly download originals that cannot be cached on background sweeps.
     if (identity.background && proofBefore === null) throw unavailable()
     const sourceKey = JSON.stringify([key.userId, key.fileId, version, contentKey(file)])
-    const frames = await coalesceFlight<SelectedFrame[]>({
+    const retained = proofBefore === null ? null : await getCanonicalPreview(prisma, {
+      proof: proofBefore,
+      userId: key.userId, fileId: key.fileId, sourceVersion: contentKey(file), digest,
+    })
+    const frames = retained ? [] : await coalesceFlight<SelectedFrame[]>({
       map: sourceFlights,
       key: sourceKey,
       limit: maxFlights,
@@ -317,7 +196,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
       },
     })
     if (isSignalAborted(signal)) throw unavailable()
-    const preview = selectFrameByDigest(frames, digest)
+    const preview = retained ?? selectFrameByDigest(frames, digest)
     // WHY: The worker computes the crop; the backend keeps eligibility and persistence.
     const rendered = await externalThumbnail({
       userId: key.userId, preview, box: region, signal,

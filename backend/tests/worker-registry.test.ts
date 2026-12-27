@@ -15,6 +15,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 const { workerRegistryRouter } = require('../src/modules/workers/registry.routes.js') as typeof import('../src/modules/workers/registry.routes.js')
+const { normalizeRegistryWorker } = require('../src/modules/workers/registry.js') as typeof import('../src/modules/workers/registry.js')
 const { builtinStatus: mediaBuiltinStatus } = require('../src/modules/media/auth.js') as typeof import('../src/modules/media/auth.js')
 const { builtinStatus: compressionBuiltinStatus } = require('../src/modules/compression/auth.js') as typeof import('../src/modules/compression/auth.js')
 
@@ -71,6 +72,19 @@ function addWorker(over: Row = {}): Row {
   return row
 }
 
+test('normalizes AI grants alongside compression without labeling media grants as AI', () => {
+  const now = new Date()
+  const mixed = addWorker({
+    lastSeenAt: now, compressionGrants: ['image.compress'],
+    grants: [{ task: 'image.caption', modelId: 'model', modelRevision: 'v1' }],
+  })
+  const result = normalizeRegistryWorker(mixed as Parameters<typeof normalizeRegistryWorker>[0], { now })
+  assert.equal(result.ai?.grants[0]?.task, 'image.caption')
+  assert.ok(result.compression)
+  const media = addWorker({ grants: [{ task: 'image.thumbnail' }], mediaFormats: ['image/jpeg'] })
+  assert.equal(normalizeRegistryWorker(media as Parameters<typeof normalizeRegistryWorker>[0], { now }).ai, null)
+})
+
 function pick(row: Row, select: Row): Row {
   const result: Row = {}
   for (const [key, enabled] of Object.entries(select)) {
@@ -92,8 +106,10 @@ Reflect.set(prisma.user, 'findUnique', async ({ where }: Row) => {
   const row = users.get(where.id)
   return row ? { ...row } : null
 })
+Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
+Reflect.set(prisma.mediaPolicy, 'findUnique', async () => null)
 Reflect.set(prisma.registeredWorker, 'findMany', async (args: Row) => {
-  findManyCalls.push(args)
+  if (args.select?.status) findManyCalls.push(args)
   return [...workers.values()]
     .filter((row) => row.userId === args.where?.userId)
     .sort(newestFirst)

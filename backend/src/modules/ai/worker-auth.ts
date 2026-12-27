@@ -8,6 +8,8 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { mediaGrants } from '../media/types.js'
 import { tokenHash } from '../workers/runtime.js'
+import { allowsExecutor } from '../workers/executor-mode.js'
+import { isBuiltinAiWorker } from './routing.js'
 import { enrollmentGrantsSchema, matchesEnrollment } from './enrollment.js'
 import { grantsSchema } from './tasks.js'
 
@@ -101,6 +103,7 @@ export const requireWorker: RequestHandler = requestCallback(async ([req, res, n
   const sessionHash = bearerHash(req, res)
   const worker = await findWorker(liveSession(sessionHash, new Date()))
   if (!worker?.sessionExpiresAt || worker.sessionExpiresAt.getTime() <= Date.now()) rejectAuthentication(res)
+  if (!allowsExecutor(isBuiltinAiWorker(worker))) rejectAuthentication(res)
   authenticatedWorkers.set(req, worker)
   next()
 })

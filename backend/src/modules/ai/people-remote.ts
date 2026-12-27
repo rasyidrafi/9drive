@@ -154,6 +154,12 @@ function projectBook(book: Book, input: GroupingEvidence): Book {
   }
 }
 
+export class GroupingDispatchError extends Error {
+  constructor(cause?: unknown) {
+    super('People grouping dispatch failed', { cause })
+  }
+}
+
 export async function externalMergeProposal(
   { userId, book, input, signal, dispatch, check }: ExternalOptions & { book: Book; input: GroupingEvidence },
 ): Promise<ExternalProposal> {
@@ -174,16 +180,20 @@ export async function externalMergeProposal(
   if (Buffer.byteLength(content) > MAX_GROUPING_BYTES) throw new Error('Grouping evidence exceeds limit.')
   const staged = await stage('grouping.json', content)
   try {
-    await run({
-      userId,
-      task: PEOPLE_GROUPING_TASK,
-      signal,
-      input: staged.input,
-      outputDir: staged.outputDir,
-      params: {},
-      priority: GROUPING_PRIORITY,
-      check: check ?? (() => Promise.resolve(!signal.aborted)),
-    })
+    try {
+      await run({
+        userId,
+        task: PEOPLE_GROUPING_TASK,
+        signal,
+        input: staged.input,
+        outputDir: staged.outputDir,
+        params: {},
+        priority: GROUPING_PRIORITY,
+        check: check ?? (() => Promise.resolve(!signal.aborted)),
+      })
+    } catch (cause) {
+      throw new GroupingDispatchError(cause)
+    }
     const raw: unknown = JSON.parse((await readBounded(join(staged.outputDir, PROPOSAL_FILE), MAX_PROPOSAL_BYTES)).toString('utf8'))
     return { pairing: parsePairing(raw) }
   } finally {

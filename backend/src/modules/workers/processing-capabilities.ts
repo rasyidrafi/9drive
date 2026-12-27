@@ -1,3 +1,5 @@
+import { MAX_VIDEO_BYTES } from '../media-frames/budget.js'
+
 type RecordValue = Record<string, unknown>
 const ZERO_BYTES = BigInt(0)
 
@@ -44,13 +46,24 @@ function matchesFormats(params: RecordValue, entry: RecordValue): boolean {
     matchesList(params.encoder, entry.encoders)
 }
 
+type JobInput = { task: string; params: unknown; inputBytes: bigint }
+
+export function needsRange(job: JobInput): boolean {
+  return job.task === 'ai.preview' && record(job.params) && job.params.inputMode === 'range'
+}
+
+export function scratchInputBytes(job: JobInput): bigint {
+  return needsRange(job) ? BigInt(MAX_VIDEO_BYTES) : job.inputBytes
+}
+
 export function canProcess(capabilities: unknown, job: { task: string; params: unknown; inputBytes: bigint }): boolean {
   const { params } = job
   if (!record(capabilities) || !Array.isArray(capabilities.tasks) || !record(params)) return false
   return capabilities.tasks.some(entry => {
     if (!record(entry) || entry.task !== job.task) return false
+    if (needsRange(job) && entry.rangeInput !== true) return false
     const still = typeof params.mimeType === 'string' && params.mimeType.startsWith('image/')
-    return withinBytes(job.inputBytes, entry.maxInputBytes) && (!still || withinBytes(job.inputBytes, entry.maxStillBytes)) &&
+    return withinBytes(scratchInputBytes(job), entry.maxInputBytes) && (!still || withinBytes(job.inputBytes, entry.maxStillBytes)) &&
       withinResolution(params, entry) && matchesFormats(params, entry)
   })
 }

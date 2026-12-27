@@ -130,6 +130,7 @@ async function updateFile(existing: File, remote: LocatedFile) {
     if (sourceChanged) {
       // WHY: Retire stale jobs under the file lock before a publisher can commit old bytes.
       await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId: existing.userId, sourceVersion: { not: version } } })
+      await tx.aiCanonicalPreview.deleteMany({ where: { fileId: file.id, userId: existing.userId } })
     }
     if (sourceChanged || plan.rediscovered) await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
     return { sourceChanged }
@@ -148,9 +149,13 @@ async function markMissing(userId: string, scan: Scan) {
     !scan.protectedIds.has(file.providerFileId) && !present.has(file.providerFileId))
     .map(({ id, providerFileId, updatedAt }) => ({ id, providerFileId, updatedAt }))
   if (missing.length === 0) return 0
-  const result = await prisma.file.updateMany({
-    where: { OR: missing, userId, status: 'active' },
-    data: { status: 'deleted', deletedAt: new Date(), providerMissing: true },
+  const result = await prisma.$transaction(async tx => {
+    const updated = await tx.file.updateMany({
+      where: { OR: missing, userId, status: 'active' },
+      data: { status: 'deleted', deletedAt: new Date(), providerMissing: true },
+    })
+    await tx.aiCanonicalPreview.deleteMany({ where: { userId, file: { status: 'deleted', providerMissing: true }, fileId: { in: missing.map(file => file.id) } } })
+    return updated
   })
   return result.count
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { ProcessingWorkerClient } from '../src/client.ts'
 import {
@@ -71,6 +72,26 @@ test('processing SDK rejects unsafe client configuration', () => {
     () => new ProcessingWorkerClient('http://localhost/', 'bad\ntoken'),
     /Invalid processing worker configuration/,
   )
+})
+
+test('artifact fixture result metadata is transported without claiming consumer validation', async () => {
+  const fixtures = JSON.parse(await readFile(new URL('../../processing-artifact-fixtures.json', import.meta.url), 'utf8'))
+  const original = globalThis.fetch
+  const bodies: unknown[] = []
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return new Response('{}', { status: 200 })
+  }
+  try {
+    const client = new ProcessingWorkerClient('https://example.com', 'token')
+    for (const fixture of fixtures) {
+      const job = { id: 'job-1', task: fixture.task, leaseToken: 'lease', params: {}, inputBytes: '1' }
+      await client.complete(job, { result: fixture.result, signal: new AbortController().signal })
+      assert.deepEqual(bodies.at(-1), { result: fixture.result })
+    }
+  } finally {
+    globalThis.fetch = original
+  }
 })
 
 test('processing lifecycle uses v2 envelope and lease header', async () => {

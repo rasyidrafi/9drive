@@ -86,6 +86,7 @@ async function queueAgain({
       },
     })
     if (count !== 1) throw requeueConflict(reprocess)
+    if (job.task === 'face.analysis') await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: job.fileId } })
     await delayAi({ tx, userId, fileId: job.fileId })
   })
   wakeQueue(1)
@@ -137,7 +138,7 @@ async function tombstoneJob({
           'Only completed job results can be deleted.',
         )
   await workerTransaction(async (tx) => {
-    const job = await tx.aiJob.findFirst({ where, select: { status: true, updatedAt: true } })
+    const job = await tx.aiJob.findFirst({ where, select: { status: true, updatedAt: true, task: true, fileId: true } })
     if (!job) throw jobNotFound()
     if (job.status !== expected) throw conflict()
 
@@ -147,6 +148,9 @@ async function tombstoneJob({
       data: { ...clearedResult, status },
     })
     if (count !== 1) throw conflict()
+    if (status === 'deleted' && job.task === 'face.analysis') {
+      await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: job.fileId } })
+    }
   })
   return { status }
 }

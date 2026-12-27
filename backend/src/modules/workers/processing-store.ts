@@ -37,13 +37,19 @@ async function stageFile(source: string, target: string) {
   }
 }
 
-export async function stageInput(id: string, input: string) {
+async function prepareWorkspace(id: string) {
   const dir = processingDir(id)
-  const source = await lstat(input)
-  if (!source.isFile() || source.size <= 0) throw new Error('Invalid processing input')
   await mkdir(path.dirname(dir), { recursive: true, mode: PRIVATE_DIRECTORY })
   await mkdir(dir, { mode: PRIVATE_DIRECTORY })
   await mkdir(path.join(dir, 'output'), { mode: PRIVATE_DIRECTORY })
+  return dir
+}
+
+export async function stageInput(id: string, input: string | { size: number }) {
+  const dir = await prepareWorkspace(id)
+  if (typeof input !== 'string') return BigInt(input.size)
+  const source = await lstat(input)
+  if (!source.isFile() || source.size <= 0) throw new Error('Invalid processing input')
   await stageFile(input, path.join(dir, 'input'))
   return BigInt(source.size)
 }

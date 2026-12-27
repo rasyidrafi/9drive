@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { acquireHostSlot, type HostSlotRelease } from '../modules/workers/host-budget.js'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { builtinCapacity, supportedFormats } from '../modules/media/profile.js'
+import { builtinCapacity, builtinSlots, imageFormats, videoFormats } from '../modules/media/profile.js'
 import { BUILTIN_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
 import { MediaWorkerClient } from '../modules/media-renderer/client.js'
 import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
@@ -121,7 +121,10 @@ async function sendHeartbeats(client: WorkerClient, { signal, intervalMs, active
   while (!isStopped(signal)) {
     try {
       const resources = await reportResources({ activeJobs: active.size })
-      await client.heartbeat({ formats: [...supportedFormats], signal, capacity: builtinCapacity, resources })
+      await client.heartbeat({ formats: [
+        ...(builtinSlots['image.thumbnail'] > 0 ? imageFormats : []),
+        ...(builtinSlots['video.thumbnail'] > 0 ? videoFormats : []),
+      ], signal, capacity: builtinCapacity, resources })
     } catch {
       // WHY: Keep heartbeating after transient failures without leaking response details.
     }

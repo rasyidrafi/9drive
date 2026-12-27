@@ -26,18 +26,23 @@ services:
         condition: service_healthy
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      WORKER_MODE: ${WORKER_MODE:-hybrid}
+      VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
+      VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
       VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
       APP_PORT: 4000
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
+      MEDIA_BUILTIN_IMAGE_SLOTS: ${MEDIA_BUILTIN_IMAGE_SLOTS:-3}
+      MEDIA_BUILTIN_VIDEO_SLOTS: ${MEDIA_BUILTIN_VIDEO_SLOTS:-1}
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
       PROCESSING_WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
       # Private derived previews shared with the two single-flight workers.
       RENDITION_ROOT: /var/lib/9drive/renditions
       RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
-      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      RENDITION_TIERS: ${RENDITION_TIERS:-720,1080}
       S3_DIRECT_PLAYBACK_ENABLED: ${S3_DIRECT_PLAYBACK_ENABLED:-false}
       S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST: ${S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST:-}
       S3_DIRECT_PLAYBACK_TTL_SECONDS: ${S3_DIRECT_PLAYBACK_TTL_SECONDS:-300}
@@ -100,6 +105,8 @@ services:
           pids: 128
     environment:
       MEDIA_API_URL: http://backend:4000/worker/v2/media
+      MEDIA_BUILTIN_IMAGE_SLOTS: ${MEDIA_BUILTIN_IMAGE_SLOTS:-3}
+      MEDIA_BUILTIN_VIDEO_SLOTS: ${MEDIA_BUILTIN_VIDEO_SLOTS:-1}
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       HOME: /tmp
       TMPDIR: /tmp
@@ -111,7 +118,7 @@ services:
     entrypoint: ["/usr/local/bin/9drive-compression-worker-entrypoint"]
     user: "10001:10001"
     tmpfs:
-      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
+      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 2.0
     mem_limit: 4g
     deploy:
@@ -130,8 +137,10 @@ services:
       VIDEO_THREADS: "2"
       COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
       HOME: /tmp
-      TMPDIR: /tmp
+      TMPDIR: /var/lib/9drive/scratch
+      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-10737418240}
     volumes:
+      - compression_scratch:/var/lib/9drive/scratch
       - compression_secrets:/var/lib/9drive/compression-secrets:ro
 
   processing-worker:
@@ -148,7 +157,7 @@ services:
     security_opt: [no-new-privileges:true]
     user: "10001:10001"
     tmpfs:
-      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
+      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 2.0
     mem_limit: 4g
     deploy:
@@ -159,6 +168,12 @@ services:
           pids: 128
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      TMPDIR: /var/lib/9drive/scratch
+      WORKER_SCRATCH_BYTES: ${PROCESSING_SCRATCH_BYTES:-51539607552}
+      WORKER_CONCURRENCY: ${PROCESSING_CONCURRENCY:-1}
+      RENDITION_GPU: ${RENDITION_GPU:-}
+      VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
+      VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
       WORKER_URL: http://backend:4000/worker/v2/processing
       WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
     entrypoint: ["/bin/sh", "-c"]
@@ -171,6 +186,7 @@ services:
         export WORKER_TASKS
         exec node dist/scripts/processing-worker.js
     volumes:
+      - processing_scratch:/var/lib/9drive/scratch
       - processing_secrets:/var/lib/9drive/processing-secrets:ro
 
   rendition-image-worker:
@@ -198,11 +214,14 @@ services:
         AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
         AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
         RENDITION_ROOT: /var/lib/9drive/renditions
+        WORKER_MODE: ${WORKER_MODE:-hybrid}
+        VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
+        VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
         RENDITION_METRICS: ${RENDITION_METRICS:-false}
         RENDITION_ACCOUNT_MAX_BYTES: ${RENDITION_ACCOUNT_MAX_BYTES:-0}
         RENDITION_CACHE_MAX_BYTES: ${RENDITION_CACHE_MAX_BYTES:-21474836480}
         RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
-        RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+        RENDITION_TIERS: ${RENDITION_TIERS:-720,1080}
         HOME: /tmp
         TMPDIR: /tmp
       RENDITION_IMAGE_BACKFILL: ${RENDITION_IMAGE_BACKFILL:-false}
@@ -224,7 +243,6 @@ services:
           pids: 128
     environment:
       <<: *rendition-env
-      RENDITION_GPU: ${RENDITION_GPU:-}
     volumes:
       - rendition_outputs:/var/lib/9drive/renditions
 
@@ -267,4 +285,6 @@ volumes:
   compression_secrets:
   processing_secrets:
   rendition_outputs:
+  compression_scratch:
+  processing_scratch:
   mysql_data:

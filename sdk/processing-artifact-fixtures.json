@@ -1,0 +1,15 @@
+[
+  {"task":"image.rendition","valid":true,"result":{"state":"ready","image":"image.webp"}},
+  {"task":"image.rendition","valid":false,"result":{"state":"ready"}},
+  {"task":"video.rendition","valid":true,"result":{"state":"ready","poster":"poster.webp","hls":"master.m3u8"}},
+  {"task":"video.rendition","valid":false,"result":{"state":"ready"}},
+  {"task":"video.frame","valid":true,"result":{"thumbnail":"thumbnail.webp","poster":"poster.webp"}},
+  {"task":"video.frame","valid":false,"result":{"thumbnail":"thumbnail.webp"}},
+  {"task":"ai.preview","valid":true,"result":{"frames":[{"file":"frame-0.webp","timestampMs":0}]}},
+  {"task":"ai.preview","valid":false,"result":{"frames":[{"file":"frame-0.webp","timestampMs":1},{"file":"frame-0.webp","timestampMs":0}]}},
+  {"task":"people.thumbnail","valid":true,"result":{},"output":"thumbnail.webp"},
+  {"task":"people.thumbnail","valid":false,"result":{},"output":"other.webp"},
+  {"task":"people.grouping","valid":true,"result":{},"output":"proposal.json","content":null},
+  {"task":"people.grouping","valid":true,"result":{},"output":"proposal.json","content":{"personId":"person-id","sourceId":"source-id"}},
+  {"task":"people.grouping","valid":false,"result":{},"output":"proposal.json","content":{"pairing":null}}
+]

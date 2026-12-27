@@ -49,7 +49,7 @@ The processing namespace supports six tasks:
 | `video.frame` | Extract the requested frame(s) from the leased video input. |
 | `ai.preview` | Generate bounded AI preview files; available only when AI is enabled. |
 | `people.thumbnail` | Generate people thumbnail files; available only when AI is enabled. |
-| `people.grouping` | Compute people grouping data; available only when AI is enabled. |
+| `people.grouping` | Propose a People merge (not authoritative clustering); available only when AI is enabled. |
 
 Task-specific parameters live in the claimed job's `params` object. Do not put credentials, owner identifiers, raw URLs or unbounded diagnostics in `params`, `resources`, `capabilities` or `result`.
 
@@ -76,11 +76,13 @@ Request body:
 - `resources` (optional): JSON object with only these optional fields: `cpuPercent` (finite number 0–100), `memoryBytes`, `memoryLimitBytes`, `gpuMemoryBytes`, `activeJobs` (non-negative integers), and `hostId` (non-empty, at most 128 characters, no whitespace/control characters).
 - `capabilities` (optional): Object with a `tasks` array of task descriptors. A descriptor names `task` and can constrain `inputFormats`, `outputFormats`, `encoders`, `maxInputBytes`, `maxStillBytes`, and `maxResolution` (`width`, `height`). Only advertise supported tasks; missing descriptors in a supplied report do not match.
 
+Descriptor matching is conditional on the requirements actually present in the job. Input bytes are checked against `maxInputBytes` and, for an image MIME type, `maxStillBytes`. Format, encoder and resolution checks only apply to supplied job parameters; many rendition jobs do not supply dimensions, encoder or output format. A missing capabilities report uses standard task eligibility, not a resource guarantee. Descriptor concurrency is not a claim limit: the heartbeat's aggregate `concurrency` is. Workers must independently ensure sufficient local scratch for input, output, temporary files and a safety margin for every concurrent slot; skip claims when incapable. These checks are not a global resource scheduler.
+
 Response: `200 {}`. Heartbeats are fresh for **45 seconds**; send at startup and at least every 15 seconds (the SDK sends every 15 seconds). A worker without a fresh heartbeat is ineligible to claim. Heartbeat does not extend an existing lease. Rejected or revoked credentials return `401 PROCESSING_AUTH` with `WWW-Authenticate: Bearer`; tasks outside the worker's grants/availability are also rejected.
 
 ### `POST /claim`
 
-Request body: `{}` (empty JSON object; no long-poll fields).
+Request body: `{}` or `{"maxInputBytes":"67108864"}`. Processing and compression accept this optional decimal-string ceiling (1–19 digits, no leading zeros except `0`); it can only narrow advertised capacity.
 
 Response `200`:
 
@@ -101,7 +103,11 @@ No claimable work returns `{"job": null}`. Claim is atomic per worker and enforc
 
 ### `GET /jobs/:id/input`
 
-Requires `X-Worker-Lease`. Streams the job's exact input bytes as `application/octet-stream` with `Content-Length` equal to `inputBytes` and no non-identity `Content-Encoding`. Send `Accept-Encoding: identity` and stream to disk with bounded chunks; never buffer an unbounded input in memory. The backend rechecks the lease, worker status and task availability before and during the stream and aborts a stale stream.
+For `ai.preview`, `params.inputMode` is `full` or `range`, and `params.sizeBytes` is the numeric original size. Only advertise `rangeInput: true` on the `ai.preview` task descriptor if the engine can use random access. Range jobs require this explicit flag; `inputBytes` is the original size but scratch admission charges the bounded 8 MiB transfer budget. A full-input worker cannot claim range jobs.
+
+**Range mode:** send `X-Worker-Lease` and a single inclusive `Range: bytes=start-end` (up to 1 MiB each, 12 reads and 8 MiB total per attempt). Require `206` and the exact `Content-Range: bytes start-end/total` and byte count. Missing or invalid ranges, exhausted budget or an expired producer can return `416`. Never retry as an unrestricted GET. The API independently checks the producer, owner, lease, source revision and route. This endpoint is not the AI inference endpoint.
+
+**Full input:** requires `X-Worker-Lease`. Streams the job's exact input bytes as `application/octet-stream` with `Content-Length` equal to `inputBytes` and no non-identity `Content-Encoding`. Send `Accept-Encoding: identity` and stream to disk with bounded chunks; never buffer an unbounded input in memory. The backend rechecks the lease, worker status and task availability before and during the stream and aborts a stale stream.
 
 - Success: `200` raw input stream.
 - `401 PROCESSING_AUTH`: credential/worker revoked or task unavailable; stop the worker and check status.
@@ -116,7 +122,7 @@ Requires `X-Worker-Lease`. Uploads one **individual flat file** as a raw streami
 
 - `Content-Length` is required and must equal the exact raw byte length of the single file. Do not use `Transfer-Encoding: chunked`, multipart, base64 or a JSON/archive envelope. `Content-Type` is optional metadata (for example `application/octet-stream` or an appropriate media type).
 - The server writes to a private temporary file, rechecks the lease, and atomically renames the file into the job workspace. Upload every output before `complete`; output names are independent flat files.
-- Server limits: at most 64 output files per job, 1 GiB per file and 4 GiB total output bytes. Larger uploads return `413 PROCESSING_OUTPUT_LIMIT`; known oversized `Content-Length`/overflow is bounded and the connection may close.
+- Output file count and byte limits are enforced per job; video rendition budgets depend on duration and tiers and remain bounded by server hard caps. Video hard ceilings are 16 GiB per file and 32 GiB total, configurable downwards. Other tasks allow 64 files, 1 GiB per file and 4 GiB total. Larger uploads return `413 PROCESSING_OUTPUT_LIMIT`; known oversized `Content-Length`/overflow is bounded and the connection may close. Account for playlists, initialization files, segments, poster and storyboard, not just video streams.
 - Responses: `200 {}` on success; `400 VALIDATION_ERROR` for invalid name/Content-Length; `401 PROCESSING_AUTH`; `409 LEASE_STALE` or `409 WORKSPACE_BUSY`; `413 PROCESSING_OUTPUT_LIMIT`.
 
 Stream from the output source with backpressure and do not retry a partial upload under a stale lease. A `401/403/404/409/410` response means the lease is lost: abort, discard remaining work and do not call `complete`/`fail` with that lease.
@@ -140,12 +146,23 @@ Success: `200 {}`, extending the lease by up to **120 seconds** from the renewal
 Requires `X-Worker-Lease`. Request body:
 
 ```json
-{ "result": { "artifacts": ["rendition.bin"] } }
+{ "result": { "state": "ready", "image": "image.webp" } }
 ```
 
 - `result` is required and must be a JSON object (task-specific result metadata; never secrets, tokens, local paths or raw media). Requests are bounded to the backend JSON limit.
 - All output files must already have been uploaded under this lease. The backend records the result and marks the job completed atomically after rechecking the lease and workspace.
 - Success: `200 {}`. Completion is terminal for this lease; stop renewing and do not reuse the lease. A stale or already-finalized lease returns `409 LEASE_STALE`; do not retry with that lease.
+
+#### Consumer artifact contracts
+
+Completion acknowledges transport, **not publication**. The consumer independently checks files and metadata after completion; a 200 response does not guarantee the rendition, frame or proposal was accepted. The following examples show the `result` object, with the named files uploaded individually. They are illustrative, not a substitute for valid encoded media.
+
+* `image.rendition`: `{"state":"ready","image":"image.webp"}` requires a nonempty valid WebP, at most 8 MiB and 1600 px per edge. `{"state":"original"}` has no image. `{"state":"ready"}` and `{"state":"original","image":"image.webp"}` are invalid.
+* `video.rendition`: `{"state":"ready","poster":"poster.webp","hls":"master.m3u8"}` requires at least a poster, compatible fast-start MP4 `remux`, or HLS master; `state` is `ready` or `original`. Optional `storyboard` is a VTT naming a WebP sprite via `#xywh=`. Poster is WebP at most 8 MiB/1280 px; VTT at most 64 KiB and sprite WebP at most 4 MiB/1600 px. Remux must be independently verified as compatible fast-start MP4. HLS master starts `#EXTM3U` and names at least one flat `.m3u8` variant after `#EXT-X-STREAM-INF`; each variant starts `#EXTM3U`, contains `#EXT-X-ENDLIST`, and references uploaded flat `.m3u8`, `.mp4` or `.m4s` resources. An `#EXT-X-MAP` URI uses the exact quoted form; other URI-bearing tags are rejected. Playlists are at most 1 MiB each; the video job permits at most 7,300 flat files including non-HLS artifacts (four hours, four-second segments, two tiers). Missing referenced files, paths or external URLs are invalid. Target 720p and 1080p only where supported, never upscale; preserve sub-720p source resolution when rendering is needed. Job tiers are authoritative, hardware selection is worker-local.
+* `video.frame`: `{"thumbnail":"thumbnail.webp","poster":"poster.webp"}` requires both valid WebPs, each at most 8 MiB, with maximum edges 384 and 1280 px respectively. A missing poster is invalid.
+* `ai.preview`: `{"frames":[{"file":"frame-0.webp","timestampMs":0}]}` requires 1 through the requested maximum distinct flat files, ordered by nondecreasing nonnegative safe-integer timestamps. Each is a valid WebP at most 2 MiB within the requested edge, without EXIF, XMP, ICCP or animation chunks. Duplicate files, descending timestamps or missing files are invalid. The exact encoded bytes are digest-bound; visually identical re-encodings are not substitutes. Inference workers receive bounded verified frames, not originals or provider credentials.
+* `people.thumbnail`: upload `thumbnail.webp`, a valid WebP at most 256 KiB and 192 px per edge. `result` can be `{}`; a differently named output is invalid.
+* `people.grouping`: upload `proposal.json` containing either JSON `null` or `{"personId":"person-id","sourceId":"source-id"}` (at most 4096 bytes). `result` can be `{}`. A missing file or `{"pairing":null}` is invalid. Null is a valid no-proposal result, not a dispatch failure; the backend rechecks evidence and makes the final decision.
 
 ### `POST /jobs/:id/fail`
 

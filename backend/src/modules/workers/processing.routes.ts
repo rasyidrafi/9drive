@@ -1,3 +1,4 @@
+import { readProcessingRange } from './processing-range.js'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
@@ -14,9 +15,11 @@ import { privateResponse } from '../../middleware/private-response.middleware.js
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { availableProcessingTasks, processingDir, processingTasks } from './processing-store.js'
-import { canProcess } from './processing-capabilities.js'
+import { canProcess, needsRange, scratchInputBytes } from './processing-capabilities.js'
 import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-builtin.js'
+import { allowsExecutor } from './executor-mode.js'
+import { videoOutputLimits, type VideoOutputLimits } from '../renditions/video-output-budget.js'
 
 export const PROCESSING_LEASE_MS = 120_000
 export { PROCESSING_HEARTBEAT_MS } from './processing-builtin.js'
@@ -102,6 +105,7 @@ type ClaimOptions = {
   candidates: ProcessingJob[]
   tasks: string[]
   now: Date
+  maxInputBytes?: bigint
 }
 type LeaseWhereOptions = { worker: ProcessingWorker; proof: LeaseProof; now: Date }
 type LeaseRequest = { worker: ProcessingWorker; proof: LeaseProof; now?: Date }
@@ -116,7 +120,7 @@ type OutputBudget = {
   existingSize: bigint
   hasTarget: boolean
 }
-type BudgetCheck = { declared: number | null }
+type BudgetCheck = { declared: number | null; limits: VideoOutputLimits }
 type WriteOutputOptions = {
   req: Request
   worker: ProcessingWorker
@@ -125,6 +129,7 @@ type WriteOutputOptions = {
   outputDir: string
   name: string
   budget: OutputBudget
+  limits: VideoOutputLimits
 }
 type WorkspaceLock = { release: () => Promise<void> }
 type LeaseGuard = { signal: AbortSignal; stop: () => void }
@@ -165,6 +170,7 @@ const completeSchema = z.strictObject({
   result: z.record(z.string(), z.unknown()),
 })
 const emptySchema = z.strictObject({})
+const claimSchema = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() })
 
 function denied(): never {
   throw new HttpError(HTTP.UNAUTHORIZED, 'PROCESSING_AUTH', 'Processing worker authentication failed.')
@@ -288,12 +294,14 @@ async function authenticate(token: string): Promise<ProcessingWorker> {
   const credentialHash = tokenHash(token)
   const builtinToken = mediaConfig.processingToken
   if (builtinToken != null && builtinToken !== '' && hashesEqual(credentialHash, tokenHash(builtinToken))) {
+    if (!allowsExecutor(true)) denied()
     return {
       id: BUILTIN_ID, userId: '', credentialHash, builtin: true,
       grants: [...availableProcessingTasks(env.AI_ENABLED)],
       tasks: [], heartbeatAt: null, concurrency: 1, resources: null, capabilities: null,
     }
   }
+  if (!allowsExecutor(false)) denied()
   const row = await prisma.registeredWorker.findFirst({
     where: {
       credentialHash,
@@ -421,11 +429,16 @@ function claimTasks(row: WorkerRow): string[] {
   return grants.filter(task => advertised.includes(task) && allowed.has(task))
 }
 
+function graceExpired(job: ProcessingJob, now: Date) {
+  const fallback = asDate(job.fallbackAt)
+  return fallback !== null && fallback <= now
+}
+
 function executionAllowed(job: ProcessingJob, options: ClaimOptions): boolean {
   const builtin = options.worker.builtin === true
+  if (!allowsExecutor(builtin)) return false
   const mode = job.executionMode
-  const fallback = asDate(job.fallbackAt)
-  const fallbackAllowed = fallback !== null && fallback <= options.now
+  const fallbackAllowed = !allowsExecutor(!builtin) || graceExpired(job, options.now)
   return mode === 'automatic' ||
     (mode === 'builtin-only' && builtin) ||
     (mode === 'external-only' && !builtin) ||
@@ -448,7 +461,8 @@ function isClaimable(job: ProcessingJob, options: ClaimOptions): boolean {
 function workerCanClaim(job: ProcessingJob, options: ClaimOptions): boolean {
   return (options.worker.builtin === true || job.userId === options.worker.userId) &&
     options.tasks.includes(job.task) &&
-    (options.worker.capabilities == null || canProcess(options.worker.capabilities, job))
+    (options.maxInputBytes === undefined || scratchInputBytes(job) <= options.maxInputBytes) &&
+    (options.worker.capabilities == null ? !needsRange(job) : canProcess(options.worker.capabilities, job))
 }
 
 async function claimCandidate(
@@ -506,7 +520,7 @@ async function claimCandidate(
 
 export async function claimCandidates(
   tx: Prisma.TransactionClient,
-  { worker, tasks, now }: { worker: ProcessingWorker; tasks: string[]; now: Date },
+  { worker, tasks, now, maxInputBytes }: { worker: ProcessingWorker; tasks: string[]; now: Date; maxInputBytes?: bigint },
 ): Promise<ProcessingJob[]> {
   const where = claimCandidatesWhere({ worker, tasks, now })
   const eligible: ProcessingJob[] = []
@@ -516,7 +530,7 @@ export async function claimCandidates(
       where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: CLAIM_SCAN_LIMIT,
       ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
     })
-    const options = { worker, tasks, now, candidates: page }
+    const options = { worker, tasks, now, candidates: page, maxInputBytes }
     for (const job of page) if (isClaimable(job, options)) eligible.push(job)
     if (page.length < CLAIM_SCAN_LIMIT) break
     const last = page.at(-1)
@@ -535,7 +549,7 @@ function claimCandidatesWhere({ worker, tasks, now }: { worker: ProcessingWorker
       { OR: [{ targetWorkerId: null }, { targetWorkerId: worker.id }] },
       { OR: [
         { executionMode: { in: ['automatic', worker.builtin ? 'builtin-only' : 'external-only', worker.builtin ? 'prefer-builtin' : 'prefer-external'] } },
-        { executionMode: worker.builtin ? 'prefer-external' : 'prefer-builtin', fallbackAt: { lte: now } },
+        { executionMode: worker.builtin ? 'prefer-external' : 'prefer-builtin', ...(allowsExecutor(!worker.builtin) ? { fallbackAt: { lte: now } } : {}) },
         { executionMode: 'specific', targetWorkerId: worker.id },
       ] },
     ],
@@ -543,7 +557,8 @@ function claimCandidatesWhere({ worker, tasks, now }: { worker: ProcessingWorker
   }
 }
 
-async function claimProcessingJob(worker: ProcessingWorker): Promise<ClaimedProcessingJob | null> {
+async function claimProcessingJob(worker: ProcessingWorker, maxInputBytes?: bigint): Promise<ClaimedProcessingJob | null> {
+  if (!allowsExecutor(worker.builtin === true)) denied()
   if (worker.builtin) {
     return await processingTransaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM processing_builtin WHERE id = 1 FOR UPDATE`
@@ -556,8 +571,8 @@ async function claimProcessingJob(worker: ProcessingWorker): Promise<ClaimedProc
       if (active >= normalizeConcurrency(row.concurrency)) return null
       const current = { ...worker, capabilities: row.capabilities }
       const tasks = parseTaskList(row.tasks).filter(task => worker.grants.includes(task))
-      const candidates = await claimCandidates(tx, { worker: current, tasks, now })
-      return await claimCandidate(tx, { worker: current, candidates, tasks, now })
+      const candidates = await claimCandidates(tx, { worker: current, tasks, now, maxInputBytes })
+      return await claimCandidate(tx, { worker: current, candidates, tasks, now, maxInputBytes })
     })
   }
   return await processingTransaction(async (tx) => {
@@ -573,12 +588,13 @@ async function claimProcessingJob(worker: ProcessingWorker): Promise<ClaimedProc
     })
     if (active >= capacity) return null
     const current = { ...worker, capabilities: row.processingCapabilities }
-    const candidates = await claimCandidates(tx, { worker: current, tasks, now })
-    return await claimCandidate(tx, { worker: current, candidates, tasks, now })
+    const candidates = await claimCandidates(tx, { worker: current, tasks, now, maxInputBytes })
+    return await claimCandidate(tx, { worker: current, candidates, tasks, now, maxInputBytes })
   })
 }
 
 function leaseWhere({ worker, proof, now }: LeaseWhereOptions): Prisma.ProcessingJobWhereInput {
+  if (!allowsExecutor(worker.builtin === true)) staleLease()
   return {
     id: proof.id,
     ...(worker.builtin ? {} : { userId: worker.userId }),
@@ -738,8 +754,30 @@ async function failJob(worker: ProcessingWorker, proof: LeaseProof): Promise<voi
   }
 }
 
+async function serveRange({ res, worker, proof }: InputRequest, jobId: string) {
+  const guard = guardLease({ worker, proof })
+  const disconnect = new AbortController()
+  const close = () => disconnect.abort()
+  res.once('close', close)
+  try {
+    const signal = AbortSignal.any([guard.signal, disconnect.signal])
+    const range = await readProcessingRange(jobId, { header: res.req.get('range') ?? '', signal })
+    await requireLease({ worker, proof })
+    signal.throwIfAborted()
+    res.status(HTTP.PARTIAL_CONTENT).set({
+      'Content-Type': 'application/octet-stream', 'Content-Range': range.contentRange,
+      'Content-Length': String(range.bytes.length), 'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
+    }).end(range.bytes)
+  } finally {
+    res.off('close', close)
+    guard.stop()
+  }
+}
+
 async function serveInput({ res, worker, proof }: InputRequest): Promise<void> {
   const job = await requireLease({ worker, proof })
+  if (needsRange(job)) return await serveRange({ res, worker, proof }, job.id)
   const inputPath = join(processingDir(job.id), INPUT_FILE_NAME)
   const info = await stat(inputPath).catch(() => null)
   if (info === null || !info.isFile()) notFound()
@@ -761,31 +799,52 @@ async function serveInput({ res, worker, proof }: InputRequest): Promise<void> {
   }
 }
 
+// WHY: The single API writes under the job lock; on eviction or restart, rebuild totals from disk.
+const MAX_ACTIVE_OUTPUTS = 128
+const outputTotals = new Map<string, { bytes: bigint; files: number; modified: bigint }>()
+
 async function outputBudget(outputDir: string, name: string): Promise<OutputBudget> {
+  const previous = outputTotals.get(outputDir)
+  if (previous && previous.modified === (await stat(outputDir, { bigint: true })).mtimeNs) {
+    const target = await stat(join(outputDir, name), { bigint: true }).catch((error: unknown) => {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+      return null
+    })
+    return { existingBytes: previous.bytes, existingFiles: previous.files, existingSize: target?.size ?? BigInt(0), hasTarget: target !== null }
+  }
   const entries = await readdir(outputDir, { withFileTypes: true })
   let existingBytes = BigInt(0)
-  let existingFiles = 0
   let existingSize = BigInt(0)
   let hasTarget = false
   for (const entry of entries) {
-    if (!entry.isFile() || entry.name.startsWith(OUTPUT_TEMP_PREFIX)) continue
-    const info = await stat(join(outputDir, entry.name)).catch(() => null)
-    if (info === null) continue
-    existingBytes += BigInt(info.size)
-    existingFiles += 1
+    if (!entry.isFile()) outputLimit()
+    const { size } = await stat(join(outputDir, entry.name), { bigint: true })
+    existingBytes += size
     if (entry.name === name) {
       hasTarget = true
-      existingSize = BigInt(info.size)
+      existingSize = size
     }
   }
-  return { existingBytes, existingFiles, existingSize, hasTarget }
+  return { existingBytes, existingFiles: entries.length, existingSize, hasTarget }
 }
 
-function checkOutputBudget(budget: OutputBudget, { declared }: BudgetCheck): void {
-  if (!budget.hasTarget && budget.existingFiles >= MAX_OUTPUT_FILES) outputLimit()
+async function recordOutput(outputDir: string, update: { budget: OutputBudget; received: number }) {
+  const { budget, received } = update
+  outputTotals.delete(outputDir)
+  const oldest = outputTotals.keys().next().value
+  if (oldest !== undefined && outputTotals.size >= MAX_ACTIVE_OUTPUTS) outputTotals.delete(oldest)
+  outputTotals.set(outputDir, {
+    modified: (await stat(outputDir, { bigint: true })).mtimeNs,
+    bytes: budget.existingBytes - budget.existingSize + BigInt(received),
+    files: budget.existingFiles + (budget.hasTarget ? 0 : 1),
+  })
+}
+
+function checkOutputBudget(budget: OutputBudget, { declared, limits }: BudgetCheck): void {
+  if (!budget.hasTarget && budget.existingFiles >= limits.files) outputLimit()
   if (declared === null) return
-  if (BigInt(declared) > MAX_OUTPUT_FILE_BYTES) outputLimit()
-  if (budget.existingBytes - budget.existingSize + BigInt(declared) > MAX_OUTPUT_TOTAL_BYTES) {
+  if (declared > limits.fileBytes) outputLimit()
+  if (budget.existingBytes - budget.existingSize + BigInt(declared) > BigInt(limits.totalBytes)) {
     outputLimit()
   }
 }
@@ -826,7 +885,7 @@ async function* countedChunks({ source, limit, onBytes }: CountOptions): AsyncGe
 }
 
 async function writeOutput({
-  req, worker, proof, workspaceDir, outputDir, name, budget,
+  req, worker, proof, workspaceDir, outputDir, name, budget, limits,
 }: WriteOutputOptions): Promise<void> {
   const finalPath = safeOutputPath(outputDir, name)
   const tempPath = join(workspaceDir, `${OUTPUT_TEMP_PREFIX}${randomUUID()}${OUTPUT_TEMP_SUFFIX}`)
@@ -836,7 +895,7 @@ async function writeOutput({
   try {
     await pipeline(countedChunks({
       source: req,
-      limit: MAX_OUTPUT_FILE_BYTES,
+      limit: Math.min(limits.fileBytes, Number(BigInt(limits.totalBytes) - budget.existingBytes + budget.existingSize)),
       onBytes: (total) => { received = total },
     }), sink, { signal: guard.signal })
   } catch (error) {
@@ -849,8 +908,9 @@ async function writeOutput({
   }
   try {
     await requireLease({ worker, proof })
-    if (budget.existingBytes - budget.existingSize + BigInt(received) > MAX_OUTPUT_TOTAL_BYTES) outputLimit()
+    if (budget.existingBytes - budget.existingSize + BigInt(received) > BigInt(limits.totalBytes)) outputLimit()
     await rename(tempPath, finalPath)
+    await recordOutput(outputDir, { budget, received })
   } finally {
     await removeTemp(tempPath)
   }
@@ -866,8 +926,11 @@ async function storeOutput({ req, worker, proof }: OutputRequest): Promise<void>
     const name = outputName(req)
     const declared = contentLength(req)
     const budget = await outputBudget(outputDir, name)
-    checkOutputBudget(budget, { declared })
-    await writeOutput({ req, worker, proof, workspaceDir, outputDir, name, budget })
+    const limits = job.task === 'video.rendition' ? videoOutputLimits() : {
+      files: MAX_OUTPUT_FILES, fileBytes: MAX_OUTPUT_FILE_BYTES, totalBytes: MAX_OUTPUT_TOTAL_BYTES,
+    }
+    checkOutputBudget(budget, { declared, limits })
+    await writeOutput({ req, worker, proof, workspaceDir, outputDir, name, budget, limits })
   } finally {
     await lock.release()
   }
@@ -928,8 +991,8 @@ function registerRoutes(router: Router): void {
     res.json({})
   })
   router.post('/claim', requireWorker, async (req, res) => {
-    parseBody(emptySchema, req.body ?? {})
-    res.json({ job: await claimProcessingJob(workerOf(req)) })
+    const { maxInputBytes } = parseBody(claimSchema, req.body ?? {})
+    res.json({ job: await claimProcessingJob(workerOf(req), maxInputBytes === undefined ? undefined : BigInt(maxInputBytes)) })
   })
   router.get('/jobs/:id/input', requireWorker, async (req, res) => {
     await serveInput({ res, worker: workerOf(req), proof: leaseProof(req) })

@@ -1,3 +1,7 @@
+import { captureProviderProof } from './preview-proof.js'
+import { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreview } from './canonical-preview.js'
+import { parseFrameSamples } from './frame-samples.js'
+import type { SelectedFrame } from './frame-selection.js'
 import { timingSafeEqual } from 'node:crypto'
 import {
   type AiJob,
@@ -18,6 +22,8 @@ import {
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { createVisualFrames } from './still-preview.js'
 import { permitsExecution } from './tasks.js'
+import { allowsExecutor } from '../workers/executor-mode.js'
+import { isBuiltinAiWorker } from './routing.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
@@ -117,6 +123,7 @@ function leaseIsLive(
   const token = { hash: job.leaseHash, expiresAt: job.leaseExpiresAt }
   return (
     isAssignedLease(job, worker) &&
+    allowsExecutor(isBuiltinAiWorker(current)) &&
     isAuthorizedWorker(current, worker) &&
     permitsExecution(current, job) &&
     hasLiveToken(token, now) &&
@@ -134,6 +141,7 @@ function sameFileVersion(before: PreviewFile, after: PreviewFile): boolean {
     before.provider === after.provider &&
     before.providerFileId === after.providerFileId &&
     before.checksum === after.checksum &&
+    before.compressedVersion === after.compressedVersion &&
     before.mimeType.toLowerCase() === after.mimeType.toLowerCase() &&
     String(before.sizeBytes) === String(after.sizeBytes) &&
     before.updatedAt.getTime() === after.updatedAt.getTime()
@@ -158,10 +166,29 @@ type RenderRequest = {
   signal: AbortSignal
 }
 
+async function faceFrames({ job, file }: LeaseSnapshot, proof: string): Promise<SelectedFrame[] | null> {
+  if (job.task !== 'face.analysis') return null
+  const samples = parseFrameSamples(job.frameDigests)
+  if (!samples.length) return null
+  const frames: SelectedFrame[] = []
+  for (const sample of samples) {
+    const encoded = await getCanonicalPreview(prisma, {
+      userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file), proof, digest: sample.digest,
+    })
+    if (!encoded) return null
+    frames.push({ encoded, timestampMs: sample.timestampMs })
+  }
+  return frames
+}
+
 async function bindFrames(
-  { file, job }: LeaseSnapshot,
+  snapshot: LeaseSnapshot,
   { worker, id, leaseHash, signal }: RenderRequest,
 ) {
+  const { file, job } = snapshot
+  const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
+  const cached = proof === null ? null : await faceFrames(snapshot, proof)
+  if (cached) return cached
   const { edge } = inputRendition(job.task)
 
   return await createVisualFrames({
@@ -170,6 +197,11 @@ async function bindFrames(
     edge,
     signal,
     singleFrame: worker.managedKey === 'cloud',
+    authorize: async () => {
+      const current = await loadLease(id)
+      return leaseIsLive(current, { worker, leaseHash, now: new Date() }) &&
+        sameJob(job, current.job) && sameFileVersion(file, current.file)
+    },
   })
     .then(async (frames) => {
       if (signal.aborted) return null
@@ -202,7 +234,19 @@ async function bindFrames(
         },
         data: { frameDigests },
       })
-      return bound.count === 1 ? frames : null
+      if (bound.count !== 1) return null
+      if (proof !== null) {
+        if (await captureProviderProof(file, signal) !== proof) return null
+        for (const { encoded } of frames) {
+          signal.throwIfAborted()
+          const stored = await putCanonicalPreview(prisma, {
+            userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file),
+            jobId: id, leaseHash, proof, digest: frameDigest(encoded), bytes: encoded,
+          })
+          if (!stored) return null
+        }
+      }
+      return frames
     })
     .catch((error: unknown) => ({ error }))
 }

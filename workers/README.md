@@ -4,7 +4,7 @@ Build and run compression, thumbnail, and processing workers on a separate host 
 
 The images come from [`Dockerfile`](./Dockerfile) with build context `../backend` from this directory. The default Compose deployment also uses the processing target as its managed renderer; the backend remains responsible for authentication, scheduling, source access, validation, and publication. The external override disables the managed renderer while retaining trusted staging and publication services.
 
-The managed renderer has a 2 CPU, 4 GiB memory, 128 PID and 2 GiB scratch limit, in addition to the limits of the other services. Account for all containers when sizing a host. These per-container limits are not a shared host budget; the optional [budget overlay](compose.budget.yml) coordinates participating standalone workers on one host.
+The managed renderer has a 2 CPU, 4 GiB memory, 128 PID and a configurable local scratch budget, in addition to the limits of the other services. Account for all containers when sizing a host. These per-container limits are not a shared host budget; the optional [budget overlay](compose.budget.yml) coordinates participating standalone workers on one host.
 
 ## Images and tasks
 
@@ -67,7 +67,7 @@ cp workers/env.example .env
 docker compose up -d worker-processing
 ```
 
-The example keeps the root filesystem read-only, drops all capabilities, sets `no-new-privileges`, uses a private `/tmp` tmpfs for staging, and applies CPU, memory, and PID limits. Size `/tmp` for every concurrent slot, including input, output, and encoder intermediates. Video tasks need substantially more scratch than image or People tasks.
+The example keeps the root filesystem read-only, drops all capabilities, sets `no-new-privileges`, uses private local disk volumes for compression and processing and tmpfs for thumbnail scratch, and applies CPU, memory, and PID limits. Size each scratch volume for every concurrent slot, including input, output, and encoder intermediates. Video tasks need substantially more scratch than image or People tasks.
 
 The example is self-contained under `workers/`; it does not alter `9drive/docker-compose.yml`.
 
@@ -79,7 +79,7 @@ Processing worker:
 docker run -d --name 9drive-processing-worker \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --user 10001:10001 --pids-limit 128 --cpus 4 --memory 8g \
-  --tmpfs /tmp:size=8g,uid=10001,gid=10001,mode=0700 \
+  --mount type=volume,src=processing_scratch,dst=/var/lib/9drive/scratch -e TMPDIR=/var/lib/9drive/scratch \
   --mount type=bind,src="$PWD/secrets/processing-worker",dst=/run/secrets/processing-worker,readonly \
   -e WORKER_URL=https://drive.example.com/api/worker/v2/processing \
   -e WORKER_TOKEN_FILE=/run/secrets/processing-worker \
@@ -94,7 +94,7 @@ Compression worker:
 docker run -d --name 9drive-compression-worker \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --user 10001:10001 --pids-limit 128 --cpus 2 --memory 6g \
-  --tmpfs /tmp:size=4g,uid=10001,gid=10001,mode=0700 \
+  --mount type=volume,src=compression_scratch,dst=/var/lib/9drive/scratch -e TMPDIR=/var/lib/9drive/scratch \
   --mount type=bind,src="$PWD/secrets/compression-worker",dst=/run/secrets/compression-worker,readonly \
   -e COMPRESSION_API_URL=https://drive.example.com/api/worker/v2/compression \
   -e COMPRESSION_WORKER_TOKEN_FILE=/run/secrets/compression-worker \
@@ -128,7 +128,7 @@ docker run -d --name 9drive-thumbnail-worker \
 | `WORKER_TOKEN` | unset | Direct token alternative; keep unset when using files. |
 | `WORKER_CONCURRENCY` | `1` | Independent job slots, integer 1–8. Size CPU, RAM, and scratch per slot. |
 | `WORKER_TASKS` | unset | Required comma-separated task list: `image.rendition,video.rendition,video.frame,ai.preview,people.thumbnail,people.grouping`. Every advertised task must also be granted to the registered worker. |
-| `RENDITION_TIERS` | `480,720` | HLS heights from `360,480,720,1080`. Keep aligned with the backend rendition profile. |
+| `WORKER_SCRATCH_BYTES` | available disk | Per-worker scratch budget, divided among concurrent slots. Set `TMPDIR` to private local disk. The coordinator supplies the 720/1080 ladder. |
 | `RENDITION_GPU` | unset | Set to `nvenc` to request NVENC for HLS encoding with automatic CPU fallback. Requires matching drivers and GPU access supplied by the host. |
 
 The processing worker reports resources and capabilities at heartbeat, renews leases while working, downloads only the leased staged input, uploads only named flat output files, and reports failure with a stable code. Do not run it with `RENDITION_ROOT`; external processing uses HTTP workspaces, not the backend's shared filesystem.
@@ -164,7 +164,7 @@ The thumbnail worker advertises its supported image/video formats and handles im
 ## Networking, security, and operations
 
 - Put the 9Drive API behind HTTPS and keep worker credentials in headers only. The clients reject URL credentials, queries, fragments, and redirects. Never log tokens, lease headers, media, or provider responses.
-- Keep the worker containers private: no published ports, read-only root filesystem, dropped capabilities, `no-new-privileges`, non-root UID/GID `10001`, and explicit CPU/memory/PID limits. Mount only the token file and a private tmpfs for scratch.
+- Keep the worker containers private: no published ports, read-only root filesystem, dropped capabilities, `no-new-privileges`, non-root UID/GID `10001`, and explicit CPU/memory/PID limits. Mount only the token file and private worker-local scratch.
 - The token file must be a regular readable file containing a single token. Remove trailing whitespace/newlines; the token loader trims it. Never bake a token into an image layer or pass it in the build context.
 - Restart policy `unless-stopped` is recommended. Workers handle `SIGTERM`/`SIGINT` by aborting active work and cleaning scratch directories; give the container a grace period long enough to stop encoders and FFmpeg/9drive-video child processes.
 - Verify startup by checking that the worker appears online in **Settings → Workers** / `GET /me/workers` with the expected tasks and capabilities, then run one small job of each enabled task. Use `docker compose logs` or `docker logs` only on the worker host; do not enable debug logging of network payloads or credentials.
@@ -174,3 +174,12 @@ The thumbnail worker advertises its supported image/video formats and handles im
 ### Share a host budget
 
 On one trusted host, add `-f compose.budget.yml` **after** `-f compose.example.yml` to coordinate the three worker containers through a local volume. The defaults admit at most four estimated CPU cores, 8192 MiB RAM and one heavy job at once. GPU memory is unbounded unless configured. Keep container limits in place. See [resource estimates and overrides](../docs/worker-budgets.md). Do not share this volume with another host or with an untrusted tenant.
+
+
+## Executor modes and capacity
+
+`WORKER_MODE=hybrid` allows both classes, intersected with each task's owner policy. `builtin-only` denies external work. For `external-only` use `docker-compose.yml` plus `compose.external.yml` in the app checkout or the deployment release selector. Changing only the API mode blocks excluded claims but does not remove running containers. Keep the trusted rendition coordinators, validator and configured indexer. Stop separately managed model services and cloud timers; do not pass provider credentials to workers.
+
+Check **Workers → External-only readiness** for each owner before switching. This tests task routes, grants and liveness, not file-specific MIME, size, encoding, profile or disk eligibility. All inference tasks need a separate trusted `ai.preview` grant. For large video, the preview worker must advertise `rangeInput: true`. The single API maintains the live authorized reader; restart cancels that attempt. Images and videos up to 32 MiB use full input. Videos up to 64 MiB may use a full transfer when a bounded probe confirms unsupported ranges. Larger video requires ranges and is capped at 10 GiB. The caller deadline is 90 seconds; renew the inference lease during input fetch.
+
+The local Compose defaults budget 48 GiB for processing and 10 GiB for compression. These are admission estimates, not reserved disk. Set `PROCESSING_SCRATCH_BYTES` and `COMPRESSION_SCRATCH_BYTES` to independent budgets that fit the host; provision for all concurrent slots. Each slot allows up to `(capacity − 256 MiB) / 4` input bytes, narrowed by actual free space at claim. Budget additional storage for the trusted staging volume. Hardware selection belongs to the processing executor; set `RENDITION_GPU=nvenc` only on hosts with encoder support and device access.

@@ -1,10 +1,12 @@
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactSegment } from './artifact-name.js'
 import { renderImage } from './image.js'
 import { renderManualFrame } from './manual-frame.js'
 import { renderStoryboard } from './storyboard.js'
 import { renderVideo } from './video.js'
+import { configuredTiers } from './video-hls.js'
+import { videoOutputLimits } from './video-output-budget.js'
 
 const PRIVATE_DIRECTORY = 0o700
 const PRIVATE_FILE = 0o600
@@ -105,8 +107,28 @@ async function imageTask(options: RemoteEngineOptions): Promise<Record<string, u
   return await renderImage(options.input, { outputDir: options.outputDir, signal: options.signal })
 }
 
+async function assertVideoBudget(directory: string, signal: AbortSignal): Promise<void> {
+  const limits = videoOutputLimits()
+  const entries = await readdir(directory, { withFileTypes: true })
+  if (entries.length > limits.files) throw new Error('video output budget exceeded')
+  let total = 0
+  for (const entry of entries) {
+    signal.throwIfAborted()
+    if (!entry.isFile()) throw new Error('invalid video output')
+    const info = await lstat(path.join(directory, entry.name))
+    if (!info.isFile() || info.size <= 0 || info.size > limits.fileBytes) throw new Error('video output budget exceeded')
+    total += info.size
+    if (total > limits.totalBytes) throw new Error('video output budget exceeded')
+  }
+}
+
 async function videoTask(options: VideoOptions): Promise<Record<string, unknown>> {
-  const result = await renderVideo(options.input, { outputDir: options.outputDir, signal: options.signal })
+  const tiers = options.params.tiers === undefined ? '' : options.params.tiers
+  configuredTiers(tiers)
+  const result = await renderVideo(options.input, {
+    outputDir: options.outputDir, signal: options.signal, tiers,
+    remoteBudget: { storyboard: options.params.storyboard === true },
+  })
   const flattened: Record<string, unknown> = { ...result }
   if (result.hls !== undefined) {
     flattened.hls = await flattenHls({ directory: options.outputDir, hls: result.hls, signal: options.signal })
@@ -118,6 +140,7 @@ async function videoTask(options: VideoOptions): Promise<Record<string, unknown>
     })
     if (storyboard !== undefined) flattened.storyboard = storyboard
   }
+  await assertVideoBudget(options.outputDir, options.signal)
   return flattened
 }
 

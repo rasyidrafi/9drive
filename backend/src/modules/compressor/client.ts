@@ -151,10 +151,10 @@ export class CompressionWorkerClient {
     if (!response.ok) throw new CompressionWorkerError('INPUT_UNAVAILABLE', response.status)
   }
 
-  async claim(signal: AbortSignal): Promise<CompressionJob | null> {
+  async claim(signal: AbortSignal, maxInputBytes?: string): Promise<CompressionJob | null> {
     const response = await this.request({
       path: '/claim',
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(maxInputBytes === undefined ? {} : { maxInputBytes }) },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     if (!response.ok) {

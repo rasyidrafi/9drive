@@ -3,10 +3,13 @@ import type { Queue } from 'bullmq'
 import { lookup } from 'node:dns/promises'
 import { AUTOMATION_OWNER_BATCH, listAutomationOwners, reconcileUploads } from './automation-service.js'
 import { reapExpiredJobLeases } from './job-service.js'
+import { prisma } from '../../config/prisma.js'
+import { sweepCanonicalPreviews } from './canonical-preview.js'
 
 const MAX_QUEUE_WAIT_MS = 20_000
 const AUTOMATION_POLL_MS = 5_000
 const AUTOMATION_BACKLOG_POLL_MS = 50
+const PREVIEW_SWEEP_INTERVAL_MS = 60_000
 
 // DESIGN: MySQL owns all leases. Redis carries only wakeups and housekeeping.
 const waiters = new Set<() => void>()
@@ -49,9 +52,17 @@ function startAutomation() {
   automationStarted = true
   let after: string | undefined
   let backlog = false
+  let nextPreviewSweep = 0
+  async function expirePreviews() {
+    if (Date.now() < nextPreviewSweep) return
+    nextPreviewSweep = Date.now() + PREVIEW_SWEEP_INTERVAL_MS
+    try { await sweepCanonicalPreviews(prisma) }
+    catch { console.warn('{"event":"ai_preview_sweep_failed"}') }
+  }
   const run = async () => {
     let delay = AUTOMATION_POLL_MS
     try {
+      await expirePreviews()
       const owners = await listAutomationOwners(after)
       for (const { userId } of owners) {
         try {

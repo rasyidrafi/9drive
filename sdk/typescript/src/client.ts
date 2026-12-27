@@ -28,6 +28,8 @@ import type {
 } from './protocol.ts'
 import { openOutputSource, receiveInput } from './transfer.ts'
 import type { OutputSource } from './transfer.ts'
+import { receiveRange, validateRange } from './range-input.ts'
+import type { RangeReadOptions } from './range-input.ts'
 
 const API_TIMEOUT_MS = 15_000
 const TRANSFER_TIMEOUT_MS = 1_800_000
@@ -245,12 +247,13 @@ export class ProcessingWorkerClient {
     if (!response.ok) throw new ProcessingWorkerError('INPUT_UNAVAILABLE', response.status)
   }
 
-  async claim(signal: AbortSignal): Promise<ProcessingJob | null> {
+  async claim(signal: AbortSignal, maxInputBytes?: string): Promise<ProcessingJob | null> {
+    if (maxInputBytes !== undefined && !/^(0|[1-9][0-9]{0,18})$/.test(maxInputBytes)) throw new ProcessingWorkerError('INVALID_JOB')
     const response = await this.request({
       path: '/claim',
       method: 'POST',
       headers: { 'Content-Type': JSON_CONTENT_TYPE },
-      body: EMPTY_JSON,
+      body: maxInputBytes === undefined ? EMPTY_JSON : JSON.stringify({ maxInputBytes }),
       signal,
       timeoutMs: this.apiTimeoutMs,
       code: 'INPUT_UNAVAILABLE',
@@ -333,6 +336,21 @@ export class ProcessingWorkerClient {
     if (!response.ok) {
       throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
     }
+  }
+
+  async readRange(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer> {
+    validateLeaseJob(job)
+    validateRange(options)
+    const response = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
+      headers: { [LEASE_HEADER]: job.leaseToken, Range: `bytes=${options.start}-${options.end}` },
+      signal: options.signal, timeoutMs: this.transferTimeoutMs, code: 'INPUT_UNAVAILABLE', leased: true,
+    })
+    if (response.status !== 206) {
+      await discard(response)
+      throw failure(response.status, { leased: true, code: 'INPUT_UNAVAILABLE' })
+    }
+    return await receiveRange(response, options)
   }
 
   async downloadInput({

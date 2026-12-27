@@ -19,12 +19,14 @@ from .client import (
     Config,
     Lease,
     LeaseLost,
+    RangeInput,
     TransportError,
     ValidationError,
     WorkerError,
     _encode_json,
     _heartbeat_payload,
     _is_int,
+    range_source_size,
 )
 
 HEARTBEAT_SECONDS = 15
@@ -185,6 +187,7 @@ class JobContext:
         directory: Path,
         keeper: LeaseKeeper,
         cancel_event: threading.Event,
+        range_input: RangeInput | None = None,
     ):
         self._client = client
         self._lease = lease
@@ -192,8 +195,9 @@ class JobContext:
         self._cancel_event = cancel_event
         self.job = lease.job
         self.directory = directory
-        self.input_path = directory / "input"
+        self.input_path = None if range_input is not None else directory / "input"
         self.input_bytes = lease.job.input_bytes
+        self.range_input = range_input
         self._uploaded: list[str] = []
 
     @property
@@ -327,6 +331,7 @@ def process_job(
     keeper: LeaseKeeper | None = None,
     workspace_root: str | None = None,
     chunk_size: int = CHUNK_SIZE,
+    allow_range_input: bool = False,
 ) -> str:
     """Download one job's input, run its handler, upload outputs and complete."""
     cancel = cancel_event if cancel_event is not None else threading.Event()
@@ -342,9 +347,14 @@ def process_job(
             directory = Path(tempfile.mkdtemp(prefix="9drive-processing-", dir=workspace_root))
         except OSError:
             return _report_failure(client, lease, lease_keeper, cancel)
-        input_path = directory / "input"
+        range_input = None
         try:
-            client.download_input(lease, input_path, chunk_size=chunk_size)
+            if range_source_size(lease.job) is not None:
+                if not allow_range_input:
+                    raise ValidationError("Range input was not advertised.")
+                range_input = client.range_input(lease)
+            else:
+                client.download_input(lease, directory / "input", chunk_size=chunk_size)
         except WorkerError as error:
             if _is_lease_lost(error):
                 lease_keeper.mark_lost()
@@ -356,7 +366,7 @@ def process_job(
             return "cancelled"
         if lease_keeper.lost:
             return "lease lost"
-        context = JobContext(client, lease, directory, lease_keeper, cancel)
+        context = JobContext(client, lease, directory, lease_keeper, cancel, range_input)
         try:
             result = handler(context)
         except (JobCancelled, LeaseLost):
@@ -424,6 +434,11 @@ class ProcessingWorker:
             capabilities,
         )
         _encode_json(self.heartbeat_body)
+        descriptors = capabilities.get("tasks", []) if isinstance(capabilities, dict) else []
+        self.allow_range_input = isinstance(descriptors, list) and any(
+            isinstance(item, dict) and item.get("task") == "ai.preview" and item.get("rangeInput") is True
+            for item in descriptors
+        )
         self._heartbeat_extras: dict[str, Any] = {}
         if "resources" in self.heartbeat_body:
             self._heartbeat_extras["resources"] = self.heartbeat_body["resources"]
@@ -494,6 +509,7 @@ class ProcessingWorker:
                 cancel_event=cancel_event,
                 keeper=keeper,
                 workspace_root=self.workspace_root,
+                allow_range_input=self.allow_range_input,
             )
         finally:
             with self._active_lock:

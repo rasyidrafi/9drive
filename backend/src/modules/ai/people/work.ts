@@ -8,6 +8,7 @@ const RECONCILE_PAGE = 128
 const FOLLOW_UP_LIMIT = 32
 const MAX_PASS = 2
 const MATCH_BATCH = 8
+const GROUPING_RETRY_SECONDS = 300
 type Owner = Pick<AiPeopleState, 'userId' | 'revision'>
 
 export function decisionKey(config: PeopleConfig) {
@@ -21,7 +22,8 @@ export async function enqueue(tx: Tx, { userId, revision, ids, pass = 0 }: Owner
   if (!rows.length) return
   const values = rows.map(id => Prisma.sql`(${userId},${id},${revision},${pass})`)
   await tx.$executeRaw`INSERT INTO ai_people_work (user_id,face_id,revision,pass) VALUES ${Prisma.join(values)}
-    ON DUPLICATE KEY UPDATE revision=GREATEST(revision,VALUES(revision)), pass=LEAST(pass,VALUES(pass))`
+    ON DUPLICATE KEY UPDATE ready_at=IF(VALUES(revision)>revision,CURRENT_TIMESTAMP(3),ready_at),
+      revision=GREATEST(revision,VALUES(revision)), pass=LEAST(pass,VALUES(pass))`
 }
 
 export async function scheduleEdit(tx: Tx, options: Owner & { active: ReadonlySet<string>; ids: Iterable<string> }) {
@@ -57,13 +59,23 @@ export function targets(tx: Tx, userId: string) {
     JOIN ai_jobs j ON j.id=a.job_id AND j.user_id=w.user_id
     JOIN files f ON f.id=j.file_id AND f.user_id=w.user_id
     JOIN ai_vector_entries e ON e.job_id=j.id AND e.user_id=w.user_id AND e.collection=a.space
-    WHERE w.user_id=${userId} AND j.status='completed' AND f.status='active' AND f.deleted_at IS NULL
+    WHERE w.user_id=${userId} AND w.ready_at <= CURRENT_TIMESTAMP(3) AND j.status='completed' AND f.status='active' AND f.deleted_at IS NULL
       AND ${eligibleMediaSql()} AND e.state='indexed' AND e.source_updated_at=j.updated_at
-    ORDER BY w.pass,w.face_id LIMIT ${MATCH_BATCH}`
+    ORDER BY w.ready_at,w.pass,w.face_id LIMIT ${MATCH_BATCH}`
 }
 
-export async function claim(tx: Tx, { userId, batch }: { userId: string; batch: Target[] }) {
-  const { count } = await tx.aiPeopleWork.deleteMany({ where: { userId,
-    OR: batch.map(({ id: faceId, pass, revision }) => ({ faceId, pass, revision })) } })
-  if (count !== batch.length) throw new Error('People work was rescheduled')
+export async function defer(tx: Tx, { userId, batch }: { userId: string; batch: Target[] }) {
+  for (const { id, revision, pass } of batch) {
+    const count = await tx.$executeRaw`UPDATE ai_people_work SET ready_at=TIMESTAMPADD(SECOND, ${GROUPING_RETRY_SECONDS}, CURRENT_TIMESTAMP(3))
+      WHERE user_id=${userId} AND face_id=${id} AND revision=${revision} AND pass=${pass} AND ready_at <= CURRENT_TIMESTAMP(3)`
+    if (count !== 1) throw new Error('People work was rescheduled')
+  }
+}
+
+export async function claim(tx: Tx, { userId, target }: { userId: string; target: Target }): Promise<boolean> {
+  const { id, revision, pass } = target
+  // WHY: An earlier decision in this batch can enqueue a newer revision. Leave it for the next scan.
+  const count = await tx.$executeRaw`DELETE FROM ai_people_work
+    WHERE user_id=${userId} AND face_id=${id} AND revision=${revision} AND pass=${pass} AND ready_at <= CURRENT_TIMESTAMP(3)`
+  return count === 1
 }

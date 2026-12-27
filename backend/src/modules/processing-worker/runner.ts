@@ -4,8 +4,11 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { acquireHostSlot } from '../workers/host-budget.js'
 import { canProcess } from '../workers/processing-capabilities.js'
+import type { RangeReadOptions, ReadRange } from '../media-frames/types.js'
+import { createScratchAdmission } from '../workers/scratch-capacity.js'
 import {
   capabilityReport,
+  limitCapabilities,
   resolveEngineForTask,
   type ProcessingEngine,
   type ProcessingEngineOverrides,
@@ -37,6 +40,7 @@ const DEFAULT_CONCURRENCY = MIN_PROCESSING_CONCURRENCY
 const DEFAULT_IDLE_POLL_MS = 2_000
 const DEFAULT_ERROR_POLL_MS = 5_000
 const DEFAULT_FAIL_TIMEOUT_MS = 15_000
+const MAX_RANGE_INPUT_BYTES = 10_737_418_240
 const MAX_RM_RETRIES = 3
 const PRIVATE_DIRECTORY_MODE = 0o700
 const PROCESSING_DIRECTORY_PREFIX = '9drive-processing-'
@@ -53,13 +57,14 @@ export type ProcessingWorkerClientLike = {
     tasks: readonly ProcessingTask[],
     request: AbortSignal | ProcessingHeartbeatOptions,
   ): Promise<void>
-  claim(signal: AbortSignal): Promise<ProcessingJob | null>
+  claim(signal: AbortSignal, maxInputBytes?: string): Promise<ProcessingJob | null>
   renew(job: ProcessingJob, request: AbortSignal): Promise<void>
   downloadInput(options: {
     job: ProcessingJob
     destination: string
     signal: AbortSignal
   }): Promise<void>
+  readRange?(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer>
   uploadOutput(options: {
     job: ProcessingJob
     name: string
@@ -102,6 +107,7 @@ export type ProcessingRunnerOptions = ProcessingWorkerTiming & {
   resources?: ProcessingResourceSource
   capabilities?: ProcessingCapabilities
   acquireSlot?: ProcessingSlotAcquirer
+  scratchBytes?: bigint
 }
 
 type JobPaths = {
@@ -301,11 +307,12 @@ async function uploadOutputs(
 }
 
 async function executeEngine(
-  { job, engine, paths, signal }: {
+  { job, engine, paths, signal, rangeInput }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
+    rangeInput?: { size: number; read: ReadRange }
   },
 ): Promise<Record<string, unknown>> {
   const result = await engine.execute({
@@ -314,6 +321,7 @@ async function executeEngine(
     outputDir: paths.output,
     params: job.params,
     signal,
+    ...(rangeInput === undefined ? {} : { rangeInput }),
   })
   return assertResultRecord(result)
 }
@@ -340,9 +348,22 @@ async function runJobPhases(
     signal: AbortSignal
   },
 ): Promise<void> {
-  await client.downloadInput({ job, destination: paths.input, signal })
+  let rangeInput: { size: number; read: ReadRange } | undefined
+  if (job.task === 'ai.preview' && job.params.inputMode === 'range') {
+    const size = job.params.sizeBytes
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_RANGE_INPUT_BYTES || client.readRange === undefined) {
+      throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
+    }
+    const readRange = client.readRange.bind(client)
+    rangeInput = { size, read: request => {
+      if (request.total !== size) throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
+      return readRange(job, { ...request, signal: AbortSignal.any([signal, request.signal]) })
+    } }
+  } else {
+    await client.downloadInput({ job, destination: paths.input, signal })
+  }
   assertLease(signal)
-  const result = await executeEngine({ job, engine, paths, signal })
+  const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
   assertLease(signal)
   const names = await listOutputFiles(paths.output)
   await uploadOutputs(client, { job, outputDir: paths.output, names, signal })
@@ -518,35 +539,41 @@ function trackJob(
   active.add(work)
 }
 
-async function pollJobs(
-  client: ProcessingWorkerClientLike,
-  {
-    options,
-    signal,
-    concurrency,
-    activeCount,
-  }: {
-    options: ProcessingRunnerOptions
-    signal: AbortSignal
-    concurrency: number
-    activeCount: ActiveCounter
-  },
-): Promise<void> {
+type PollContext = {
+  options: ProcessingRunnerOptions
+  signal: AbortSignal
+  concurrency: number
+  activeCount: ActiveCounter
+  admission: ReturnType<typeof createScratchAdmission>
+}
+
+async function pollOnce(client: ProcessingWorkerClientLike, context: PollContext & { active: Set<Promise<void>> }): Promise<void> {
+  const { options, signal, concurrency, activeCount, admission, active } = context
+  if (active.size >= concurrency) {
+    await Promise.race(active)
+    return
+  }
+  const limit = await admission.claimLimit(active.size)
+  if (limit === undefined) {
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    return
+  }
+  const job = await client.claim(signal, limit)
+  if (signal.aborted) return
+  if (job === null) {
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    return
+  }
+  trackJob(client, { job, signal, options, active, activeCount })
+}
+
+async function pollJobs(client: ProcessingWorkerClientLike, context: PollContext): Promise<void> {
+  const { signal, options } = context
   const active = new Set<Promise<void>>()
   try {
     while (!stopped(signal)) {
       try {
-        if (active.size >= concurrency) {
-          await Promise.race(active)
-          continue
-        }
-        const job = await client.claim(signal)
-        if (signal.aborted) continue
-        if (job === null) {
-          await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
-          continue
-        }
-        trackJob(client, { job, signal, options, active, activeCount })
+        await pollOnce(client, { ...context, active })
       } catch {
         await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
       }
@@ -562,7 +589,11 @@ export async function runProcessingWorker(
 ): Promise<void> {
   const { tasks, concurrency } = await validateRunnerOptions(options)
   const { signal } = options
-  const capabilities = options.capabilities ?? capabilityReport({ tasks, concurrency })
+  const admission = createScratchAdmission({ workRoot: options.workRoot, budgetBytes: options.scratchBytes, concurrency })
+  const { maxInputBytes } = admission
+  const capabilities = options.capabilities === undefined
+    ? capabilityReport({ tasks, concurrency, maxInputBytes })
+    : limitCapabilities(options.capabilities, maxInputBytes)
   const activeCount: ActiveCounter = { value: 0 }
   const heartbeat = heartbeatLoop(client, {
     tasks,
@@ -574,7 +605,7 @@ export async function runProcessingWorker(
     intervalMs: options.heartbeatMs ?? PROCESSING_HEARTBEAT_MS,
   })
   try {
-    await pollJobs(client, { options: { ...options, capabilities }, signal, concurrency, activeCount })
+    await pollJobs(client, { options: { ...options, capabilities }, signal, concurrency, activeCount, admission })
   } finally {
     await Promise.allSettled([heartbeat])
   }

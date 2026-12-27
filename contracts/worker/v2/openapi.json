@@ -252,7 +252,7 @@
         ],
         "operationId": "processingClaim",
         "summary": "Claim at most one processing job under a 120-second lease",
-        "description": "Request body is `{}`. Returns `{ \"job\": null }` when no work is claimable or the worker is at capacity. Each leased job must be renewed before its 120-second lease expires.",
+        "description": "Optionally narrow available scratch with maxInputBytes. Returns `{ \"job\": null }` when no work is claimable or the worker is at capacity. Each leased job must be renewed before its 120-second lease expires.",
         "security": [
           {
             "bearerAuth": []
@@ -318,7 +318,7 @@
         ],
         "operationId": "processingInput",
         "summary": "Stream the leased job input",
-        "description": "Returns the exact raw input bytes with Content-Length equal to the claimed `inputBytes`, application/octet-stream and identity content encoding. Stream with bounded chunks and discard partial files on error.",
+        "description": "Full mode: Returns the exact raw input bytes with Content-Length equal to the claimed `inputBytes`, application/octet-stream and identity content encoding. Stream with bounded chunks and discard partial files on error. Range mode requires ai.preview rangeInput:true, a single explicit range, up to 12 requests and 8 MiB total per attempt.",
         "security": [
           {
             "bearerAuth": []
@@ -345,6 +345,16 @@
               "minLength": 1,
               "maxLength": 2048,
               "pattern": "^\\S+$"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "Required for range mode only. At most 1 MiB per request.",
+            "schema": {
+              "type": "string",
+              "pattern": "^bytes=[0-9]+-[0-9]+$"
             }
           }
         ],
@@ -413,6 +423,28 @@
                 }
               }
             }
+          },
+          "206": {
+            "description": "Exact requested bytes, identity encoding.",
+            "headers": {
+              "Content-Range": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Invalid or unavailable range or transfer budget exhausted."
           }
         }
       }
@@ -424,7 +456,7 @@
         ],
         "operationId": "processingUploadOutput",
         "summary": "Upload one individual flat output file as a raw stream",
-        "description": "Uploads raw bytes for one flat file into the job workspace using the exact required Content-Length. No multipart, archive, base64 or JSON envelope is accepted, and Transfer-Encoding chunked is not allowed. Limits: 1 GiB per file, 4 GiB total and 64 files per job. Response is exactly `{}`.",
+        "description": "Uploads raw bytes for one flat file into the job workspace using the exact required Content-Length. No multipart, archive, base64 or JSON envelope is accepted, and Transfer-Encoding chunked is not allowed. Limits: 1 GiB per file, 4 GiB total and 64 files per job except video.rendition (at most 16 GiB per file, 32 GiB total, 7300 files). Response is exactly `{}`.",
         "security": [
           {
             "bearerAuth": []
@@ -3745,7 +3777,13 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {}
+                "description": "Optional per-claim scratch ceiling. Cannot widen worker capabilities.",
+                "properties": {
+                  "maxInputBytes": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,18})$"
+                  }
+                }
               }
             }
           }
@@ -5228,8 +5266,13 @@
       "ProcessingClaimRequest": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Empty JSON object.",
-        "properties": {}
+        "description": "Optional per-claim scratch ceiling. Cannot widen worker capabilities.",
+        "properties": {
+          "maxInputBytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          }
+        }
       },
       "ProcessingJob": {
         "type": "object",
@@ -5327,7 +5370,8 @@
                     "type": "boolean"
                   },
                   "tiers": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Comma-separated subset of 720,1080; default both. Do not upscale."
                   }
                 },
                 "required": [
@@ -5381,11 +5425,9 @@
                     "type": "string"
                   },
                   "sizeBytes": {
-                    "type": "string",
-                    "pattern": "^[1-9][0-9]*$"
-                  },
-                  "task": {
-                    "type": "string"
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10737418240
                   },
                   "mediaTask": {
                     "type": "string"
@@ -5396,15 +5438,22 @@
                   },
                   "singleFrame": {
                     "type": "boolean"
+                  },
+                  "inputMode": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "range"
+                    ]
                   }
                 },
                 "required": [
                   "mimeType",
                   "sizeBytes",
-                  "task",
                   "mediaTask",
                   "edge",
-                  "singleFrame"
+                  "singleFrame",
+                  "inputMode"
                 ],
                 "additionalProperties": false
               }
@@ -5493,7 +5542,34 @@
           "result": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Task-specific result metadata; never secrets, tokens, local paths or raw media."
+            "description": "Transport accepts a generic object; consumer validation after completion determines publication. See PROTOCOL.md Consumer artifact contracts. Never include secrets, tokens, local paths or raw media.",
+            "examples": [
+              {
+                "state": "ready",
+                "image": "image.webp"
+              },
+              {
+                "state": "original"
+              },
+              {
+                "state": "ready",
+                "poster": "poster.webp",
+                "hls": "master.m3u8"
+              },
+              {
+                "thumbnail": "thumbnail.webp",
+                "poster": "poster.webp"
+              },
+              {
+                "frames": [
+                  {
+                    "file": "frame-0.webp",
+                    "timestampMs": 0
+                  }
+                ]
+              },
+              {}
+            ]
           }
         }
       },
