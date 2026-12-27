@@ -276,11 +276,12 @@ test('heartbeat keeps an active reservation fresh beyond the stale timeout', asy
     WORKER_BUDGET_RAM_MB: '2048',
     WORKER_BUDGET_GPU_MEMORY_MB: '1024',
     WORKER_BUDGET_HEAVY_JOBS: '1',
-    WORKER_BUDGET_STALE_MS: '60',
+    WORKER_BUDGET_STALE_MS: '1000',
   })
   const signal = new AbortController().signal
   const first = await acquireHostSlot({ task: 'video.compress', signal })
-  await sleep(200)
+  // Exercise multiple refreshes without treating a brief CI scheduling pause as a dead worker.
+  await sleep(2_100)
   const second = acquireHostSlot({ task: 'video.compress', signal })
   const state = await Promise.race([
     second.then(() => 'acquired'),

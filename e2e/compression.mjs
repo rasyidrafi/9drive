@@ -58,10 +58,10 @@ export async function checkCompression({ origin, page, upload, owner, other, req
   await page.getByRole('button', { name: 'Replace permanently', exact: true }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
   const updated = (await request('/files', owner)).files.find(f => f.id === source.id)
-  assert.equal(updated.name, 'compress.webp')
+  assert.equal(updated.name, 'compress.avif')
   assert.notEqual(updated.thumbnailVersion, source.thumbnailVersion)
   const output = Buffer.from(await (await download()).arrayBuffer())
-  assert.equal(output.toString('ascii', 8, 12), 'WEBP')
+  assert.equal(output.toString('ascii', 4, 12), 'ftypavif')
   assert.ok(output.length * 100 <= original.length * 95)
   console.log('OK: isolated S3 compression, private review, explicit replacement and preserved File ID')
 }
