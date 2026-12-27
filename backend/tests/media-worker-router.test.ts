@@ -79,7 +79,7 @@ function call(
 async function serve(t: TestContext, deps: WorkerRouterDeps) {
   const app = express()
   app.use(express.json({ limit: '1mb' }))
-  app.use('/media-worker/v1', createWorkerRouter(deps))
+  app.use('/worker/v2/media', createWorkerRouter(deps))
   app.use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -89,7 +89,7 @@ async function serve(t: TestContext, deps: WorkerRouterDeps) {
   })
   const { port } = server.address() as AddressInfo
   return (method: string, path: string, options?: Parameters<typeof call>[3]) =>
-    call(port, method, `/media-worker/v1${path}`, options)
+    call(port, method, `/worker/v2/media${path}`, options)
 }
 
 function makeDeps(overrides: Partial<WorkerRouterDeps> = {}) {
@@ -141,7 +141,7 @@ function assertSafeHeaders(headers: IncomingHttpHeaders) {
   assert.equal(headers['cache-control'], 'private, no-store')
   assert.equal(headers['x-content-type-options'], 'nosniff')
   assert.match(String(headers.vary), /Authorization/)
-  assert.match(String(headers.vary), /X-Media-Lease/)
+  assert.match(String(headers.vary), /X-Worker-Lease/)
 }
 
 function assertError(reply: Reply, status: number, code: string) {
@@ -154,7 +154,7 @@ const jsonHeaders = (extra: Record<string, string | string[]> = {}) => ({
   Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...extra,
 })
 const jobHeaders = (extra: Record<string, string | string[]> = {}) => ({
-  Authorization: `Bearer ${TOKEN}`, 'X-Media-Lease': LEASE, ...extra,
+  Authorization: `Bearer ${TOKEN}`, 'X-Worker-Lease': LEASE, ...extra,
 })
 
 test('worker credentials are single strict bearer tokens checked before any work', async t => {
@@ -233,7 +233,7 @@ test('heartbeat accepts only explicit supported MIME formats and bounded capacit
   assert.equal(MAX_FORMATS, SUPPORTED_FORMATS.length)
 
   const valid = await post('POST', '/heartbeat', {
-    headers: jsonHeaders(), body: JSON.stringify({ capacity: 2, formats: ['image/jpeg', 'image/png', 'video/mp4'] }),
+    headers: jsonHeaders(), body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: 2, formats: ['image/jpeg', 'image/png', 'video/mp4'] } }),
   })
   assert.equal(valid.status, 204)
   assert.equal(valid.body.length, 0)
@@ -241,7 +241,7 @@ test('heartbeat accepts only explicit supported MIME formats and bounded capacit
   assert.deepEqual(calls.heartbeat, [[worker, 2, ['image/jpeg', 'image/png', 'video/mp4']]])
 
   const all = await post('POST', '/heartbeat', {
-    headers: jsonHeaders(), body: JSON.stringify({ capacity: MAX_CAPACITY, formats: [...SUPPORTED_FORMATS] }),
+    headers: jsonHeaders(), body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: MAX_CAPACITY, formats: [...SUPPORTED_FORMATS] } }),
   })
   assert.equal(all.status, 204)
   assert.equal(calls.heartbeat.length, 2)
@@ -274,7 +274,7 @@ test('heartbeat accepts only explicit supported MIME formats and bounded capacit
   ]
   for (const body of invalidBodies) {
     const reply = await post('POST', '/heartbeat', {
-      headers: jsonHeaders(), body: body === undefined ? undefined : JSON.stringify(body),
+      headers: jsonHeaders(), body: body === undefined ? undefined : JSON.stringify({ protocolVersion: 2, capabilities: { ...body, concurrency: 'capacity' in body ? body.capacity : undefined, capacity: undefined } }),
     })
     assertError(reply, 400, 'VALIDATION_ERROR')
   }
@@ -304,7 +304,7 @@ test('claim and renew strictly validate payloads and serialize only protocol fie
 
   const claimed = await post('POST', '/claim', { headers: jsonHeaders(), body: '{}' })
   assert.equal(claimed.status, 200)
-  assert.deepEqual(claimed.json(), { job: claim })
+  assert.deepEqual(claimed.json(), { job: { id: claim.id, task: claim.task, leaseToken: claim.lease, leaseExpiresAt: claim.expiresAt, mimeType: claim.mimeType, sizeBytes: claim.sizeBytes, profileVersion: claim.profileVersion } })
   assertSafeHeaders(claimed.headers)
   assert.deepEqual(calls.claim, [[worker]])
 
@@ -371,6 +371,10 @@ test('job routes require canonical job ids and one lease header, never a URL lea
   for (const [method, action, headers, body] of routes) {
     const missing = await serveRoutes(method, `/jobs/${JOB_ID}/${action}`, { headers: { Authorization: `Bearer ${TOKEN}`, ...headers }, body })
     assertError(missing, 409, 'LEASE_STALE')
+    const legacy = await serveRoutes(method, `/jobs/${JOB_ID}/${action}`, {
+      headers: { Authorization: `Bearer ${TOKEN}`, 'X-Media-Lease': LEASE, ...headers }, body,
+    })
+    assertError(legacy, 409, 'LEASE_STALE')
     const query = await serveRoutes(method, `/jobs/${JOB_ID}/${action}?lease=${LEASE}`, {
       headers: { Authorization: `Bearer ${TOKEN}`, ...headers }, body,
     })
@@ -382,7 +386,7 @@ test('job routes require canonical job ids and one lease header, never a URL lea
     assertError(bodyLease, 409, 'LEASE_STALE')
     for (const lease of ['', 'bad lease', 'a'.repeat(513), 'bad\tlease']) {
       const bad = await serveRoutes(method, `/jobs/${JOB_ID}/${action}`, {
-        headers: jobHeaders({ ...headers, 'X-Media-Lease': lease }), body,
+        headers: jobHeaders({ ...headers, 'X-Worker-Lease': lease }), body,
       })
       assertError(bad, 409, 'LEASE_STALE')
     }
@@ -394,7 +398,7 @@ test('job routes require canonical job ids and one lease header, never a URL lea
 
   const repeated = await serveRoutes('POST', `/jobs/${JOB_ID}/renew`, {
     headers: jobHeaders({
-      'Content-Type': 'application/json', 'X-Media-Lease': [LEASE, LEASE],
+      'Content-Type': 'application/json', 'X-Worker-Lease': [LEASE, LEASE],
     }), body: '{}',
   })
   assertError(repeated, 409, 'LEASE_STALE')
@@ -402,10 +406,26 @@ test('job routes require canonical job ids and one lease header, never a URL lea
 
   const longLease = 'a'.repeat(512)
   const allowed = await serveRoutes('POST', `/jobs/${JOB_ID}/renew`, {
-    headers: jobHeaders({ 'Content-Type': 'application/json', 'X-Media-Lease': longLease }), body: '{}',
+    headers: jobHeaders({ 'Content-Type': 'application/json', 'X-Worker-Lease': longLease }), body: '{}',
   })
   assert.equal(allowed.status, 200)
   assert.deepEqual(calls.renew, [[worker, JOB_ID, longLease]])
+})
+
+test('native cancel and retry require an empty body and a worker lease', async t => {
+  const { deps, calls } = makeDeps()
+  const post = await serve(t, deps)
+  for (const action of ['cancel', 'retry']) {
+    const invalid = await post('POST', `/jobs/${JOB_ID}/${action}`, {
+      headers: jobHeaders({ 'Content-Type': 'application/json' }), body: '{"extra":true}',
+    })
+    assert.equal(invalid.status, 400)
+    const response = await post('POST', `/jobs/${JOB_ID}/${action}`, {
+      headers: jobHeaders({ 'Content-Type': 'application/json' }), body: '{}',
+    })
+    assert.equal(response.status, 204)
+  }
+  assert.deepEqual(calls.fail, [[worker, JOB_ID, LEASE, 'WORKER_CANCELLED'], [worker, JOB_ID, LEASE, 'TEMPORARY']])
 })
 
 test('input delegates authorized range reads and propagates safe errors', async t => {

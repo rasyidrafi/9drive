@@ -7,6 +7,22 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
+import { encoderArgs, videoSettings } from '../src/modules/compressor/normalize-video.js'
+
+test('video configuration validates encoder-specific limits and constructs encoder arguments', () => {
+  assert.deepEqual(videoSettings({}), { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 })
+  const aom = videoSettings({ VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '8', VIDEO_CRF: '63', VIDEO_THREADS: '4' })
+  assert.deepEqual(encoderArgs(aom), ['-c:v', 'libaom-av1', '-row-mt', '1', '-cpu-used', '8', '-crf', '63'])
+  const nvenc = videoSettings({ VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: 'p7', VIDEO_CRF: '40', VIDEO_THREADS: '3' })
+  assert.deepEqual(encoderArgs(nvenc), ['-c:v', 'av1_nvenc', '-preset', 'p7', '-rc', 'vbr', '-cq', '40'])
+  assert.deepEqual(encoderArgs(videoSettings({ VIDEO_THREADS: '4' })),
+    ['-c:v', 'libsvtav1', '-preset', '7', '-svtav1-params', 'lp=4', '-crf', '37'])
+  for (const env of [
+    { VIDEO_ENCODER: 'h264_nvenc' }, { VIDEO_PRESET: '14' }, { VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '9' },
+    { VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: '7' }, { VIDEO_ENCODER: 'av1_nvenc', VIDEO_CRF: '52' },
+    { VIDEO_CRF: '-1' }, { VIDEO_CRF: '64' }, { VIDEO_THREADS: '0' }, { VIDEO_THREADS: '65' }, { VIDEO_THREADS: '1.5' },
+  ]) assert.throws(() => videoSettings(env), /Invalid VIDEO_/)
+})
 
 const backendRoot = dirname(__dirname)
 
@@ -22,10 +38,10 @@ test('loadConfiguration defaults image on, video off, honors env booleans and to
   await writeFile(tokenFile, 'file-token\n', { mode: 0o600 })
 
   assert.deepEqual(await loadConfiguration({
-    COMPRESSION_API_URL: 'http://127.0.0.1:1234/compression-worker/v1',
+    COMPRESSION_API_URL: 'http://127.0.0.1:1234/worker/v2/compression',
     COMPRESSION_WORKER_TOKEN: 'env-token',
   } as NodeJS.ProcessEnv), {
-    apiUrl: 'http://127.0.0.1:1234/compression-worker/v1',
+    apiUrl: 'http://127.0.0.1:1234/worker/v2/compression',
     token: 'env-token',
     tasks: ['image.compress'],
   })
@@ -34,7 +50,7 @@ test('loadConfiguration defaults image on, video off, honors env booleans and to
     COMPRESSION_WORKER_TOKEN_FILE: tokenFile,
     COMPRESSION_VIDEO_ENABLED: 'true',
   } as NodeJS.ProcessEnv), {
-    apiUrl: 'http://backend:4000/compression-worker/v1',
+    apiUrl: 'http://backend:4000/worker/v2/compression',
     token: 'file-token',
     tasks: ['image.compress', 'video.compress'],
   })
@@ -45,7 +61,7 @@ test('loadConfiguration defaults image on, video off, honors env booleans and to
     COMPRESSION_IMAGE_ENABLED: 'false',
     COMPRESSION_VIDEO_ENABLED: 'true',
   } as NodeJS.ProcessEnv), {
-    apiUrl: 'http://backend:4000/compression-worker/v1',
+    apiUrl: 'http://backend:4000/worker/v2/compression',
     token: 'direct',
     tasks: ['video.compress'],
   })
@@ -86,7 +102,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
-    const path = (req.url ?? '').replace('/compression-worker/v1', '')
+    const path = (req.url ?? '').replace('/worker/v2/compression', '')
     assert.equal(req.headers.authorization, 'Bearer cli-token')
     if (path === '/heartbeat') {
       heartbeats.push(JSON.parse(Buffer.concat(chunks).toString()))
@@ -112,7 +128,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
-      COMPRESSION_API_URL: `http://127.0.0.1:${address.port}/compression-worker/v1`,
+      COMPRESSION_API_URL: `http://127.0.0.1:${address.port}/worker/v2/compression`,
       COMPRESSION_WORKER_TOKEN_FILE: tokenFile,
       COMPRESSION_VIDEO_ENABLED: 'true',
     },
@@ -127,7 +143,18 @@ test('standalone CLI process reads the token file, advertises configured tasks a
     gotHeartbeat.then(() => { clearTimeout(timer); resolve() }, reject)
   })
   await heartbeat
-  assert.deepEqual(heartbeats[0], { tasks: ['image.compress', 'video.compress'], capacity: 1 })
+  const heartbeatBody = heartbeats[0] as { protocolVersion: number; capabilities: { tasks: string[]; concurrency: number; resources: { activeJobs: number; hostId: string }; capabilities: { mimeTypes: string[]; maxInputBytes: Record<string, string>; encoders: string[]; outputFormats: string[] } } }
+  assert.equal(heartbeatBody.protocolVersion, 2)
+  assert.deepEqual(heartbeatBody.capabilities.tasks, ['image.compress', 'video.compress'])
+  assert.equal(heartbeatBody.capabilities.concurrency, 1)
+  assert.equal(heartbeatBody.capabilities.resources.activeJobs, 0)
+  assert.ok(heartbeatBody.capabilities.resources.hostId)
+  assert.ok(heartbeatBody.capabilities.capabilities.mimeTypes.includes('image/jpeg'))
+  assert.ok(heartbeatBody.capabilities.capabilities.mimeTypes.includes('video/mp4'))
+  assert.deepEqual(heartbeatBody.capabilities.capabilities.encoders, ['libsvtav1', 'libopus'])
+  assert.deepEqual(heartbeatBody.capabilities.capabilities.outputFormats, ['image/webp', 'image/avif', 'video/webm'])
+  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['image.compress'], '67108864')
+  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['video.compress'], '2147483648')
   assert.equal(stderr, '')
 
   const exited = once(child, 'exit')

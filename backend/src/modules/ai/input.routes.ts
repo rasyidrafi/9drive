@@ -1,3 +1,4 @@
+import { readWorkerLease } from '../workers/lease-header.js'
 import { HTTP } from '../../utils/http-status.js'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
@@ -14,8 +15,8 @@ function denyNotFound(res: Response): void {
 
 function parseInputLease(req: Request) {
   const parsed = jobIdSchema.safeParse(req.params.id)
-  const token = req.get('X-Lease-Token')
-  if (!parsed.success || token === undefined || token === '' || token.length > maxLeaseTokenLength)
+  const token = readWorkerLease(req)
+  if (!parsed.success || token == null || token === '' || token.length > maxLeaseTokenLength)
     return null
   return { worker: authenticatedWorker(req), id: parsed.data, leaseHash: tokenHash(token) }
 }
@@ -32,7 +33,7 @@ async function handler(req: Request, res: Response): Promise<void> {
     if (!frames) return denyNotFound(res)
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')
-    res.set('Vary', 'Authorization, X-Lease-Token')
+    res.set('Vary', 'Authorization, X-Worker-Lease')
     if (frames.length === 1) res.type('image/webp').send(frames[0].encoded)
     else res.json({ frames: frames.map((frame) => frame.encoded.toString('base64')) })
   } catch (error) {

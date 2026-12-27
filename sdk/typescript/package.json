@@ -1,0 +1,27 @@
+{
+  "name": "@9drive/processing-worker-sdk",
+  "version": "2.0.0",
+  "description": "Independent zero-dependency Node TypeScript SDK and worker runtime for the 9Drive /worker/v2/processing protocol.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": ["src", "README.md"],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 tests/protocol.test.ts tests/native.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "typescript": "^6.0.3"
+  }
+}

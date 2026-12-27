@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict'
+import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { S3Client } from '@aws-sdk/client-s3'
+import type { ConnectedAccount } from '@prisma/client'
+import sharp from 'sharp'
+import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
+import type {
+  PreviewDispatch,
+  PreviewDispatchOptions,
+} from '../../src/modules/ai/still-preview-remote.js'
+
+// Isolated fixtures only: env is set before any app module is required and
+// Prisma/S3 are stubbed. Remote workspaces are private temp directories.
+
+Object.assign(process.env, {
+  VIDEO_FACE_ANALYSIS_ENABLED: 'true',
+  DATABASE_URL: 'mysql://test:test@localhost/test',
+  FRONTEND_URL: 'http://localhost',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4),
+  TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+})
+delete process.env.RENDITION_ROOT
+
+const { prisma } = require('../../src/config/prisma.js')
+const { encryptText } = require('../../src/utils/crypto.js')
+const { createVisualFrames }: typeof import('../../src/modules/ai/still-preview.js') =
+  require('../../src/modules/ai/still-preview.js')
+const { execute }: typeof import('../../src/modules/ai/preview-remote-engine.js') =
+  require('../../src/modules/ai/preview-remote-engine.js')
+
+const encrypted = encryptText('fixture')
+const OWNER_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '33333333-3333-4333-8333-333333333333'
+const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+type FileOverrides = Partial<FileWithAccount>
+
+async function tempDir(t: TestContext) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'preview-remote-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  return dir
+}
+
+async function pngFixture(width = 64, height = 32, background = '#336699') {
+  return await sharp({ create: { width, height, channels: 3, background } }).png().toBuffer()
+}
+
+function makeAccount(overrides: Partial<ConnectedAccount> = {}): ConnectedAccount {
+  return {
+    id: ACCOUNT_ID,
+    userId: OWNER_ID,
+    providerConfigId: 'config',
+    provider: 's3',
+    providerAccountId: 'provider-account',
+    email: 'owner@example.test',
+    displayName: null,
+    avatarUrl: null,
+    accessTokenEncrypted: encrypted,
+    refreshTokenEncrypted: encrypted,
+    tokenExpiresAt: new Date(Date.now() + 3_600_000),
+    scopes: [],
+    status: 'connected',
+    lastError: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  }
+}
+
+function makeFile(source: Buffer, overrides: FileOverrides = {}): FileWithAccount {
+  return {
+    id: FILE_ID,
+    userId: OWNER_ID,
+    connectedAccountId: ACCOUNT_ID,
+    folderId: null,
+    provider: 's3',
+    providerFileId: 'provider-file-1',
+    name: 'fixture.png',
+    mimeType: 'image/png',
+    sizeBytes: BigInt(source.length),
+    checksum: null,
+    status: 'active',
+    starred: false,
+    capturedAt: null,
+    galleryAt: new Date(),
+    animationDelaysMs: null,
+    mediaIndexedAt: null,
+    uploadedAt: null,
+    aiAutomationProcessedAt: null,
+    originalSha256: null,
+    originalSizeBytes: null,
+    contentSha256: null,
+    pendingSha256: null,
+    verifyAfter: null,
+    localPlacement: false,
+    providerMissing: false,
+    compressedVersion: null,
+    thumbnailPositionX: 0.5,
+    thumbnailPositionY: 0.5,
+    thumbnailOverrideVersion: null,
+    thumbnailOverrideSource: null,
+    createdAt: new Date(),
+    updatedAt: new Date('2025-01-01T00:00:00.000Z'),
+    deletedAt: null,
+    connectedAccount: makeAccount(),
+    ...overrides,
+  }
+}
+
+function stubFileLookup(t: TestContext, read: () => FileWithAccount | null) {
+  const original = Reflect.get(prisma.file, 'findFirst')
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.id, FILE_ID)
+    assert.equal(where.userId, OWNER_ID)
+    assert.equal(where.status, 'active')
+    return read()
+  })
+  t.after(() => Reflect.set(prisma.file, 'findFirst', original))
+}
+
+function stubS3Config(t: TestContext) {
+  const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted,
+    secretAccessKeyEncrypted: encrypted,
+    region: 'us-east-1',
+    bucket: 'fixture',
+  }))
+  t.after(() => Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original))
+}
+
+function stubS3Body(t: TestContext, source: Buffer) {
+  return t.mock.method(S3Client.prototype, 'send', async () => ({
+    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
+  }))
+}
+
+function localStage(source: Buffer) {
+  return async (
+    _file: FileWithAccount,
+    options: { destination: string; signal: AbortSignal },
+  ): Promise<void> => {
+    await writeFile(options.destination, source, { signal: options.signal, mode: 0o600 })
+  }
+}
+
+test('remote ai.preview sends originals only to the dedicated processing task and verifies outputs', async (t) => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  stubFileLookup(t, () => file)
+  const calls: PreviewDispatchOptions[] = []
+  const dispatch: PreviewDispatch = async (options) => {
+    calls.push(options)
+    assert.equal(options.task, 'ai.preview')
+    assert.ok(path.isAbsolute(options.input))
+    assert.ok(path.isAbsolute(options.outputDir))
+    assert.equal((await lstat(options.input)).size, source.length)
+    assert.equal((await lstat(options.outputDir)).mode & 0o077, 0)
+    return await execute({
+      task: options.task,
+      input: options.input,
+      outputDir: options.outputDir,
+      params: options.params,
+      signal: options.signal,
+    })
+  }
+  const frames = await createVisualFrames({
+    file,
+    task: 'image.ocr',
+    edge: 1536,
+    signal: new AbortController().signal,
+    dispatch,
+    stage: localStage(source),
+  })
+  assert.equal(frames.length, 1)
+  const metadata = await sharp(frames[0].encoded).metadata()
+  assert.equal(metadata.format, 'webp')
+  assert.equal(metadata.width, 64)
+  assert.equal(metadata.height, 32)
+  assert.equal(calls.length, 1)
+  const call = calls[0]
+  assert.ok(call !== undefined)
+  assert.equal(call.task, 'ai.preview')
+  assert.notEqual(call.task, 'image.ocr')
+  assert.equal(call.params.mediaTask, 'image.ocr')
+  assert.equal(call.params.mimeType, 'image/png')
+  assert.equal(call.params.edge, 1536)
+  assert.equal(call.params.singleFrame, false)
+  const priority = call.priority
+  assert.ok(typeof priority === 'number' && priority >= 0 && priority <= 4)
+  const check = call.check
+  assert.ok(check !== undefined)
+  assert.equal(await check(), true)
+  await assert.rejects(lstat(call.input), { code: 'ENOENT' })
+})
+
+test('dispatch failure does not fall back to local preview generation', async (t) => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  stubFileLookup(t, () => file)
+  let dispatches = 0
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'image.ocr',
+    edge: 1536,
+    signal: new AbortController().signal,
+    dispatch: async () => { dispatches += 1; throw new Error('worker unavailable') },
+    stage: localStage(source),
+  }))
+  assert.equal(dispatches, 1)
+})
+
+test('fails closed when access is stale before dispatch or revoked after output', async (t) => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  const state = { row: null as FileWithAccount | null }
+  stubFileLookup(t, () => state.row)
+  let dispatches = 0
+  let stages = 0
+  const dispatch: PreviewDispatch = async (options) => {
+    dispatches += 1
+    return await execute({
+      task: options.task,
+      input: options.input,
+      outputDir: options.outputDir,
+      params: options.params,
+      signal: options.signal,
+    })
+  }
+  const stage = async (target: FileWithAccount, options: { destination: string; signal: AbortSignal }) => {
+    stages += 1
+    await localStage(source)(target, options)
+  }
+  await assert.rejects(
+    createVisualFrames({
+      file,
+      task: 'image.ocr',
+      edge: 1536,
+      signal: new AbortController().signal,
+      dispatch,
+      stage,
+    }),
+    (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
+  )
+  assert.equal(dispatches, 0)
+  assert.equal(stages, 0)
+
+  state.row = file
+  const changed = makeFile(source, { checksum: 'replacement' })
+  dispatches = 0
+  stages = 0
+  const dispatchThenRevoke: PreviewDispatch = async (options) => {
+    dispatches += 1
+    const result = await execute({
+      task: options.task,
+      input: options.input,
+      outputDir: options.outputDir,
+      params: options.params,
+      signal: options.signal,
+    })
+    state.row = changed
+    return result
+  }
+  await assert.rejects(
+    createVisualFrames({
+      file,
+      task: 'image.ocr',
+      edge: 1536,
+      signal: new AbortController().signal,
+      dispatch: dispatchThenRevoke,
+      stage,
+    }),
+    (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
+  )
+  assert.equal(dispatches, 1)
+  assert.equal(stages, 1)
+})
+
+test('external-only failure does not fall back to built-in decoding', async (t) => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  stubFileLookup(t, () => file)
+  stubS3Config(t)
+  const send = stubS3Body(t, source)
+  const dispatch: PreviewDispatch = async () => {
+    throw new Error('External worker unavailable')
+  }
+  await assert.rejects(
+    createVisualFrames({
+      file,
+      task: 'image.ocr',
+      edge: 1536,
+      signal: new AbortController().signal,
+      dispatch,
+      stage: localStage(source),
+    }),
+    (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
+  )
+  assert.equal(send.mock.callCount(), 0)
+})
+
+test('rejects malformed, unsafe, oversized, excessive and unordered remote artifacts', async (t) => {
+  const source = await pngFixture()
+  const valid = await sharp(source)
+    .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 75 })
+    .toBuffer()
+  let current = makeFile(source)
+  stubFileLookup(t, () => current)
+  const cases: Array<{
+    file?: Partial<FileWithAccount>
+    result: Record<string, unknown>
+    write?: (outputDir: string) => Promise<void>
+  }> = [
+    {
+      result: { frames: [{ file: 'bad.webp', timestampMs: 0 }] },
+      write: async (outputDir) => { await writeFile(path.join(outputDir, 'bad.webp'), Buffer.from('not-webp')) },
+    },
+    {
+      result: { frames: [{ file: '../escape.webp', timestampMs: 0 }] },
+    },
+    {
+      result: { frames: [{ file: 'large.webp', timestampMs: 0 }] },
+      write: async (outputDir) => {
+        const large = Buffer.alloc(MAX_PREVIEW_BYTES + 1)
+        await writeFile(path.join(outputDir, 'large.webp'), large)
+      },
+    },
+    {
+      result: {
+        frames: [
+          { file: 'frame-0.webp', timestampMs: 0 },
+          { file: 'frame-1.webp', timestampMs: 1 },
+        ],
+      },
+    },
+    {
+      result: {
+        frames: [
+          { file: 'first.webp', timestampMs: 100 },
+          { file: 'second.webp', timestampMs: 50 },
+        ],
+      },
+      file: { mimeType: 'image/webp' },
+      write: async (outputDir) => {
+        await writeFile(path.join(outputDir, 'first.webp'), valid)
+        await writeFile(path.join(outputDir, 'second.webp'), valid)
+      },
+    },
+  ]
+  for (const entry of cases) {
+    current = makeFile(source, entry.file ?? {})
+    await assert.rejects(
+      createVisualFrames({
+        file: current,
+        task: 'image.ocr',
+        edge: 1536,
+        signal: new AbortController().signal,
+        dispatch: async (options) => {
+          if (entry.write !== undefined) await entry.write(options.outputDir)
+          return entry.result
+        },
+        stage: localStage(source),
+      }),
+      (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
+    )
+  }
+})

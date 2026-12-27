@@ -1,0 +1,407 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { CompressionJob } from '../src/modules/compressor/client.js'
+import {
+  processCompressionJob,
+  type CompressionEngine,
+  type CompressionWorkerClientLike,
+} from '../src/modules/compressor/runner.js'
+import { acquireHostSlot } from '../src/modules/workers/host-budget.js'
+
+const BUDGET_ENV_KEYS = [
+  'WORKER_BUDGET_DIR',
+  'WORKER_BUDGET_CPU',
+  'WORKER_BUDGET_RAM_MB',
+  'WORKER_BUDGET_GPU_MEMORY_MB',
+  'WORKER_BUDGET_HEAVY_JOBS',
+  'WORKER_BUDGET_STALE_MS',
+  'WORKER_BUDGET_POLL_MS',
+  'WORKER_BUDGET_TASKS',
+] as const
+
+type BudgetEnvKey = (typeof BUDGET_ENV_KEYS)[number]
+type BudgetEnv = Partial<Record<BudgetEnvKey, string>>
+
+function saveBudgetEnv(t: TestContext): void {
+  const previous = new Map<string, string | undefined>()
+  for (const key of BUDGET_ENV_KEYS) previous.set(key, process.env[key])
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+}
+
+function applyBudgetEnv(values: BudgetEnv): void {
+  for (const key of BUDGET_ENV_KEYS) {
+    const value = values[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+}
+
+async function temporary(t: TestContext, prefix = '9drive-host-budget-test-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function budgetDirectory(t: TestContext, settings: BudgetEnv): Promise<string> {
+  const dir = await temporary(t)
+  saveBudgetEnv(t)
+  applyBudgetEnv({
+    WORKER_BUDGET_DIR: dir,
+    WORKER_BUDGET_POLL_MS: '5',
+    ...settings,
+  })
+  return dir
+}
+
+function within<T>(promise: Promise<T>, timeout = 2_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), timeout)
+    promise.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+function compressionJob(id: string): CompressionJob {
+  return {
+    id,
+    task: 'image.compress',
+    mimeType: 'image/png',
+    sizeBytes: '1000',
+    leaseToken: `lease-${id}`,
+  }
+}
+
+test('missing budget settings is a no-op and does not create files', async t => {
+  saveBudgetEnv(t)
+  const base = await temporary(t)
+  const missing = join(base, 'nested')
+  applyBudgetEnv({ WORKER_BUDGET_DIR: missing })
+  const signal = new AbortController().signal
+  const release = await acquireHostSlot({ task: 'video.compress', signal })
+  await release()
+  await release()
+  await assert.rejects(stat(missing), { code: 'ENOENT' })
+
+  applyBudgetEnv({ WORKER_BUDGET_CPU: 'invalid' })
+  const preAborted = new AbortController()
+  preAborted.abort()
+  const noopRelease = await acquireHostSlot({ task: 'image.compress', signal: preAborted.signal })
+  await noopRelease()
+  await assert.rejects(stat(missing), { code: 'ENOENT' })
+})
+
+test('budget settings reject invalid or unbounded values', async t => {
+  const dir = await temporary(t)
+  saveBudgetEnv(t)
+  const invalid: BudgetEnv[] = [
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '0' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1025' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1.2345' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: 'many' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_RAM_MB: '0' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_RAM_MB: '1048577' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_RAM_MB: '1.5' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_GPU_MEMORY_MB: '0' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_GPU_MEMORY_MB: '-1' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_HEAVY_JOBS: '0' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_HEAVY_JOBS: '1025' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '49' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '3600001' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1', WORKER_BUDGET_POLL_MS: '0' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1', WORKER_BUDGET_POLL_MS: '10001' },
+    { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1', WORKER_BUDGET_TASKS: 'not-json' },
+    {
+      WORKER_BUDGET_DIR: dir,
+      WORKER_BUDGET_CPU: '1',
+      WORKER_BUDGET_TASKS: '{"custom.job":{"cpu":1,"ramMb":10,"gpuMb":0}}',
+    },
+  ]
+  for (const settings of invalid) {
+    applyBudgetEnv(settings)
+    await assert.rejects(
+      acquireHostSlot({ task: 'image.compress', signal: new AbortController().signal }),
+      /WORKER_BUDGET/,
+    )
+  }
+})
+
+test('a task larger than a configured limit fails instead of waiting forever', async t => {
+  await budgetDirectory(t, { WORKER_BUDGET_CPU: '1' })
+  await assert.rejects(
+    acquireHostSlot({ task: 'video.compress', signal: new AbortController().signal }),
+    /cannot satisfy/,
+  )
+})
+
+test('reservations enforce shared limits and release wakes waiters', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '2',
+    WORKER_BUDGET_RAM_MB: '2048',
+    WORKER_BUDGET_GPU_MEMORY_MB: '1024',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+  })
+  const signal = new AbortController().signal
+  const first = await acquireHostSlot({ task: 'video.compress', signal })
+  const second = acquireHostSlot({ task: 'video.compress', signal })
+  const state = await Promise.race([
+    second.then(() => 'acquired'),
+    sleep(40).then(() => 'waiting'),
+  ])
+  assert.equal(state, 'waiting')
+  await first()
+  const releaseSecond = await within(second)
+  await releaseSecond()
+  assert.deepEqual(await readdir(dir), [])
+})
+
+test('concurrent reservations never exceed shared capacity', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '2',
+    WORKER_BUDGET_RAM_MB: '1024',
+    WORKER_BUDGET_HEAVY_JOBS: '10',
+  })
+  let active = 0
+  let maxActive = 0
+  let acquired = 0
+  const runs = Array.from({ length: 6 }, async () => {
+    const release = await acquireHostSlot({
+      task: 'image.compress',
+      signal: new AbortController().signal,
+    })
+    active++
+    acquired++
+    maxActive = Math.max(maxActive, active)
+    try {
+      await sleep(80)
+    } finally {
+      active--
+      await release()
+    }
+  })
+  await within(Promise.all(runs), 3_000)
+  assert.equal(acquired, 6)
+  assert.equal(maxActive, 2)
+  assert.deepEqual(await readdir(dir), [])
+})
+
+test('waiting acquisition aborts promptly without leaking a reservation', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '2',
+    WORKER_BUDGET_RAM_MB: '2048',
+    WORKER_BUDGET_GPU_MEMORY_MB: '1024',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+  })
+  const signal = new AbortController().signal
+  const first = await acquireHostSlot({ task: 'video.compress', signal })
+  const controller = new AbortController()
+  const waiting = acquireHostSlot({ task: 'video.compress', signal: controller.signal })
+  await sleep(30)
+  controller.abort()
+  await assert.rejects(within(waiting, 500), { name: 'AbortError' })
+  const entries = await readdir(dir)
+  assert.equal(entries.filter(name => name.startsWith('.slot-')).length, 1)
+
+  const preAborted = new AbortController()
+  preAborted.abort()
+  await assert.rejects(
+    acquireHostSlot({ task: 'image.compress', signal: preAborted.signal }),
+    { name: 'AbortError' },
+  )
+  await first()
+  assert.deepEqual(await readdir(dir), [])
+  const next = await acquireHostSlot({ task: 'image.compress', signal })
+  await next()
+})
+
+test('stale reservations and abandoned temporary files are cleaned up', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '2',
+    WORKER_BUDGET_RAM_MB: '2048',
+    WORKER_BUDGET_GPU_MEMORY_MB: '1024',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+    WORKER_BUDGET_STALE_MS: '500',
+  })
+  const staleTime = new Date(Date.now() - 5_000)
+  const staleSlot = join(dir, '.slot-stale.json')
+  await writeFile(staleSlot, JSON.stringify({
+    version: 1,
+    id: 'stale',
+    task: 'video.compress',
+    resources: { cpuMillis: 2000, ramMb: 2048, gpuMemoryMb: 1024, heavy: true },
+    createdAt: 1,
+    updatedAt: 1,
+    expiresAt: Date.now() - 1_000,
+    pid: 999,
+  }))
+  await utimes(staleSlot, staleTime, staleTime)
+  const corruptSlot = join(dir, '.slot-corrupt.json')
+  await writeFile(corruptSlot, 'not json')
+  const abandonedTemp = join(dir, '.tmp-abandoned')
+  await writeFile(abandonedTemp, 'partial')
+  await utimes(abandonedTemp, staleTime, staleTime)
+
+  const release = await acquireHostSlot({
+    task: 'video.compress',
+    signal: new AbortController().signal,
+  })
+  const names = await readdir(dir)
+  assert.ok(!names.includes('.slot-stale.json'))
+  assert.ok(!names.includes('.slot-corrupt.json'))
+  assert.ok(!names.includes('.tmp-abandoned'))
+  assert.equal(names.filter(name => name.startsWith('.slot-')).length, 1)
+  await release()
+  assert.deepEqual(await readdir(dir), [])
+})
+
+test('heartbeat keeps an active reservation fresh beyond the stale timeout', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '2',
+    WORKER_BUDGET_RAM_MB: '2048',
+    WORKER_BUDGET_GPU_MEMORY_MB: '1024',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+    WORKER_BUDGET_STALE_MS: '60',
+  })
+  const signal = new AbortController().signal
+  const first = await acquireHostSlot({ task: 'video.compress', signal })
+  await sleep(200)
+  const second = acquireHostSlot({ task: 'video.compress', signal })
+  const state = await Promise.race([
+    second.then(() => 'acquired'),
+    sleep(60).then(() => 'waiting'),
+  ])
+  assert.equal(state, 'waiting')
+  await first()
+  const releaseSecond = await within(second)
+  await releaseSecond()
+  assert.deepEqual(await readdir(dir), [])
+})
+
+test('explicit task costs override built-in estimates', async t => {
+  const dir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '4',
+    WORKER_BUDGET_RAM_MB: '4096',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+    WORKER_BUDGET_TASKS: JSON.stringify({
+      'custom.job': { cpu: 1, ramMb: 512, gpuMb: 0, heavy: false },
+    }),
+  })
+  const signal = new AbortController().signal
+  const custom = await acquireHostSlot({ task: 'custom.job', signal })
+  const image = await within(acquireHostSlot({ task: 'image.compress', signal }))
+  const waiting = acquireHostSlot({ task: 'image.compress', signal })
+  const state = await Promise.race([
+    waiting.then(() => 'acquired'),
+    sleep(40).then(() => 'waiting'),
+  ])
+  assert.equal(state, 'waiting')
+  await custom()
+  await image()
+  const releaseWaiting = await within(waiting)
+  await releaseWaiting()
+  assert.deepEqual(await readdir(dir), [])
+})
+
+test('compressor runner holds the host slot and renews the lease while waiting', async t => {
+  const budgetDir = await budgetDirectory(t, {
+    WORKER_BUDGET_CPU: '1',
+    WORKER_BUDGET_RAM_MB: '512',
+    WORKER_BUDGET_HEAVY_JOBS: '1',
+    WORKER_BUDGET_STALE_MS: '5000',
+  })
+  const workRoot = await temporary(t, '9drive-runner-budget-test-')
+  const startedA = Promise.withResolvers<void>()
+  const finishA = Promise.withResolvers<void>()
+  let startedB = false
+  const engine: CompressionEngine = async (input, { output }) => {
+    const id = await readFile(input, 'utf8')
+    if (id === 'job-a') {
+      startedA.resolve()
+      await finishA.promise
+    } else {
+      startedB = true
+    }
+    await writeFile(output, Buffer.alloc(100))
+    return 'encoded'
+  }
+  const calls = { renewed: [] as string[], failed: [] as string[], completed: [] as string[] }
+  const client: CompressionWorkerClientLike = {
+    heartbeat: async () => undefined,
+    claim: async () => null,
+    renew: async job => {
+      calls.renewed.push(job.id)
+    },
+    downloadInput: async ({ job, destination }) => {
+      await writeFile(destination, job.id)
+    },
+    skip: async () => undefined,
+    fail: async job => {
+      calls.failed.push(job.id)
+    },
+    openOutput: async () => ({ offset: 0, chunkSize: 1024 }),
+    putOutput: async () => 0,
+    uploadOutput: async () => undefined,
+    complete: async job => {
+      calls.completed.push(job.id)
+    },
+  }
+  const processingA = processCompressionJob(client, {
+    job: compressionJob('job-a'),
+    signal: new AbortController().signal,
+    options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
+  })
+  await within(startedA.promise)
+  const processingB = processCompressionJob(client, {
+    job: compressionJob('job-b'),
+    signal: new AbortController().signal,
+    options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
+  })
+  try {
+    let renewedWhileWaiting = false
+    for (let attempt = 0; attempt < 100 && !renewedWhileWaiting; attempt++) {
+      await sleep(5)
+      renewedWhileWaiting = calls.renewed.includes('job-b') && !startedB
+    }
+    assert.equal(renewedWhileWaiting, true)
+  } finally {
+    finishA.resolve()
+    await within(Promise.all([processingA, processingB]))
+  }
+  assert.equal(startedB, true)
+  assert.deepEqual([...calls.completed].sort(), ['job-a', 'job-b'])
+  assert.deepEqual(calls.failed, [])
+  assert.deepEqual(await readdir(workRoot), [])
+  assert.deepEqual(await readdir(budgetDir), [])
+})
+
+
+test('higher-priority waiter is admitted before an earlier low-priority waiter', async t => {
+  await budgetDirectory(t, { WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '1000' })
+  const signal = new AbortController().signal
+  const held = await acquireHostSlot({ task: 'image.thumbnail', signal })
+  const low = acquireHostSlot({ task: 'image.thumbnail', signal, priority: 0 })
+  await sleep(30)
+  const high = acquireHostSlot({ task: 'image.thumbnail', signal, priority: 4 })
+  await sleep(30)
+  await held()
+  const highRelease = await within(high)
+  await highRelease()
+  const lowRelease = await within(low)
+  await lowRelease()
+})

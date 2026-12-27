@@ -1,11 +1,18 @@
+import { imageFormats, renditionVideoFormats } from '../modules/media/profile.js'
 import { readFile } from 'node:fs/promises'
-import { CompressionWorkerClient, type CompressionTask } from '../modules/compressor/client.js'
+import { CompressionWorkerClient, isCompressionConcurrency, type CompressionTask } from '../modules/compressor/client.js'
+import { requireVideoEncoders, videoSettings } from '../modules/compressor/normalize-video.js'
+import { bestEffort } from '../modules/compressor/normalize.js'
 import { runCompressionWorker } from '../modules/compressor/runner.js'
+import { maxImageBytes, maxVideoBytes } from '../modules/compression/policy.js'
+
+const VIDEO_TASK = 'video.compress'
 
 export type CompressionWorkerConfiguration = {
   apiUrl: string
   token: string
   tasks: CompressionTask[]
+  concurrency?: number
 }
 
 function enabled(value: string | undefined, fallback: boolean): boolean {
@@ -14,6 +21,15 @@ function enabled(value: string | undefined, fallback: boolean): boolean {
   if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
   if (['0', 'false', 'no', 'off'].includes(normalized)) return false
   throw new Error('Invalid boolean configuration.')
+}
+
+function parseConcurrency(value: string | undefined): number | undefined {
+  if (value === undefined || value.trim() === '') return undefined
+  const normalized = value.trim()
+  if (!/^[1-9][0-9]*$/.test(normalized)) throw new Error('Invalid compression concurrency configuration.')
+  const concurrency = Number(normalized)
+  if (!isCompressionConcurrency(concurrency)) throw new Error('Invalid compression concurrency configuration.')
+  return concurrency
 }
 
 async function credential(env: NodeJS.ProcessEnv): Promise<string> {
@@ -29,24 +45,44 @@ async function credential(env: NodeJS.ProcessEnv): Promise<string> {
 export async function loadConfiguration(env: NodeJS.ProcessEnv = process.env): Promise<CompressionWorkerConfiguration> {
   const tasks: CompressionTask[] = []
   if (enabled(env.COMPRESSION_IMAGE_ENABLED, true)) tasks.push('image.compress')
-  if (enabled(env.COMPRESSION_VIDEO_ENABLED, false)) tasks.push('video.compress')
+  if (enabled(env.COMPRESSION_VIDEO_ENABLED, false)) tasks.push(VIDEO_TASK)
   if (tasks.length === 0) throw new Error('No compression task is enabled.')
+  const concurrency = parseConcurrency(env.COMPRESSION_CONCURRENCY)
   return {
-    apiUrl: env.COMPRESSION_API_URL ?? 'http://backend:4000/compression-worker/v1',
+    apiUrl: env.COMPRESSION_API_URL ?? 'http://backend:4000/worker/v2/compression',
     token: await credential(env),
     tasks,
+    ...(concurrency === undefined ? {} : { concurrency }),
   }
 }
 
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = await loadConfiguration(env)
+  const settings = videoSettings(env)
+  if (config.tasks.includes(VIDEO_TASK)) await requireVideoEncoders(settings.encoder)
+  const engines = { image: bestEffort('image'), video: bestEffort('video', settings) }
+  const capabilities = {
+    mimeTypes: [
+      ...(config.tasks.includes('image.compress') ? [...imageFormats, 'image/tiff', 'image/bmp', 'image/x-icon', 'image/jp2'] : []),
+      ...(config.tasks.includes(VIDEO_TASK) ? renditionVideoFormats : []),
+    ],
+    maxInputBytes: { 'image.compress': maxImageBytes.toString(), [VIDEO_TASK]: maxVideoBytes.toString() },
+    encoders: config.tasks.includes(VIDEO_TASK) ? [settings.encoder, 'libopus'] : [],
+    outputFormats: [
+      ...(config.tasks.includes('image.compress') ? ['image/webp', 'image/avif'] : []),
+      ...(config.tasks.includes(VIDEO_TASK) ? ['video/webm'] : []),
+    ],
+  }
   const client = new CompressionWorkerClient(config.apiUrl, config.token)
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
-    await runCompressionWorker(client, { signal: controller.signal, tasks: config.tasks })
+    await runCompressionWorker(client, {
+      signal: controller.signal, tasks: config.tasks, engines, capabilities,
+      ...(config.concurrency === undefined ? {} : { concurrency: config.concurrency }),
+    })
   } finally {
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)

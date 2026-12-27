@@ -74,7 +74,7 @@ infer.classify_frames = _classify_frames
 def serve(row):
     grant = row['grant']
     task = grant['task']
-    client = Client(Config('http://127.0.0.1:4000/worker/v1', (
+    client = Client(Config('http://127.0.0.1:4000/worker/v2/ai', (
         Grant(task, grant['modelId'], grant['modelRevision']),)), Credential(row['workerId'], row['secret']))
     heartbeat = 0
     while True:

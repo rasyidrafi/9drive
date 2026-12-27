@@ -1,6 +1,6 @@
 import type { ConnectedAccount, File } from '@prisma/client'
 import type { Job, Manifest, OutputNames } from './queue.js'
-import type { RenderOptions } from './render-options.js'
+import type { RemoteDispatcher } from './remote-types.js'
 import type { StageSourceOptions } from './source.js'
 
 export type SourceFile = File & { connectedAccount: ConnectedAccount }
@@ -8,10 +8,7 @@ export type Rendered = OutputNames & { state: 'ready' | 'original' }
 export type WorkerDependencies = {
   loadFile: (id: string) => Promise<SourceFile | null>
   stageSource: (file: SourceFile, options: StageSourceOptions) => Promise<void>
-  directFromPrefix?: typeof import('./video.js')['directFromPrefix']
-  renderImage: (input: string, options: RenderOptions) => Promise<Rendered>
-  renderVideo: (input: string, options: RenderOptions) => Promise<Rendered>
-  renderStoryboard?: (input: string, options: RenderOptions) => Promise<string | undefined>
+  dispatch?: RemoteDispatcher
   ownsLock?: () => Promise<boolean>
 }
 export type JobRun = {

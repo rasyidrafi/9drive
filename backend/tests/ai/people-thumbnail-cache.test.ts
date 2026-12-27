@@ -8,6 +8,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import express from 'express'
 import sharp from 'sharp'
 import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
+import { installPeopleEngineDispatch } from './people-engine-dispatch-fixture.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -16,7 +17,9 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
+installPeopleEngineDispatch()
 const { prisma } = require('../../src/config/prisma.js')
+Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { prepareThumbnails } = require('../../src/modules/ai/people-thumbnail-worker.js')
 const { encryptText } = require('../../src/utils/crypto.js')
 const { signAccessToken } = require('../../src/utils/jwt.js')
@@ -338,9 +341,8 @@ function stubS3(
     if (state.missing) throw notFoundError()
     if (options.fail) throw new Error('provider secret failure detail')
     return {
-      Body: {
-        transformToWebStream: () => new Response(Uint8Array.from(state.source)).body,
-      },
+      $metadata: { httpStatusCode: 200 },
+      Body: Uint8Array.from(state.source),
     }
   })
 }
@@ -400,10 +402,10 @@ test('provider overwrite with unchanged DB metadata or invisible delete never se
   const beforeDeleteReads = state.reads
   state.missing = true
   await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }))
-  assert.equal(state.reads, beforeDeleteReads + 1, 'deleted object not served from retained cache')
+  assert.equal(state.reads, beforeDeleteReads, 'failed staging metadata check prevents reading deleted content')
 })
 
-test('untrusted weak or missing S3 ETag retains nothing and stays single-flight only', async (t) => {
+test('untrusted weak or missing S3 ETag retains nothing', async (t) => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
@@ -418,14 +420,15 @@ test('untrusted weak or missing S3 ETag retains nothing and stays single-flight 
   assert.deepEqual(a, b)
   assert.equal(state.reads, 2, 'weak ETag path never retains completed crops')
 
-  // Concurrent same-crop callers still coalesce into one source reconstruction.
+  // Staging requires a provider ETag for its conditional read.
   state.etag = undefined
   state.reads = 0
-  await Promise.all([
+  const results = await Promise.allSettled([
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
   ])
-  assert.equal(state.reads, 1)
+  assert.ok(results.every(result => result.status === 'rejected'))
+  assert.equal(state.reads, 0)
 })
 
 test('Google Drive numeric version proof supports warm hits and rejects version changes with unchanged DB', async (t) => {
@@ -456,6 +459,12 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
         id: state.file!.providerFileId,
         version: state.driveVersion,
         size: String(state.file!.sizeBytes),
+        title: 'fixture.png',
+        fileSize: String(state.file!.sizeBytes),
+        md5Checksum: 'a'.repeat(32),
+        etag: `"${state.driveVersion}"`,
+        parents: [],
+        labels: { trashed: false },
         trashed: false,
         mimeType: state.file!.mimeType,
       }),
@@ -595,7 +604,7 @@ test('provider generation change or deletion during reconstruction fails closed 
   state.onRead = () => { state.etag = '"etag-changed-during-render"' }
   await assert.rejects(
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
-    (error: any) => error.status === 404,
+    (error: any) => error.status === 502,
     'ETag change after read must not return stale rendered bytes',
   )
   state.onRead = undefined
@@ -695,7 +704,7 @@ test('provider failures are not cached and do not wedge later requests', async (
     }
     state.reads += 1
     if (fail) throw new Error('temporary provider outage')
-    return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
+    return { $metadata: { httpStatusCode: 200 }, Body: Uint8Array.from(source) }
   })
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }

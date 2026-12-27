@@ -1,5 +1,5 @@
 import { mediaConfig } from '../../config/media.js'
-import { encodeHeif } from '../compression/heif.js'
+import { encodeHeif } from './heif.js'
 import { maxImageBytes, savesEnough } from '../compression/policy.js'
 import { fork } from 'node:child_process'
 import { access, mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'

@@ -6,7 +6,6 @@ export const audioEntries = new Map([['mp4a', 'esds'], ['alac', 'alac'], ['fLaC'
 export const videoCodecs = new Set(['h264', 'hevc', 'vp9', 'av1'])
 export const audioCodecs = new Set(['aac', 'mp3', 'flac', 'alac', 'opus'])
 export const decoderList = 'h264,hevc,vp9,av1,libdav1d,libaom-av1,aac,mp3,mp3float,flac,alac,opus,libopus'
-export const encodeAac = ['-c:a', 'aac', '-b:a', '192k', '-threads:a', '1']
 export const movieBrands = ['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'av01', 'hvc1', 'hev1']
 
 export const maxDurationSeconds = 10_800

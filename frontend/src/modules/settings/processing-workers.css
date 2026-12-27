@@ -1,0 +1,335 @@
+.settings-processing-workers {
+  min-width: 0;
+}
+.settings-processing-workers :where(h3, h4, p, dt, dd, li, summary, code) {
+  overflow-wrap: anywhere;
+}
+.settings-processing-workers .settings-processing-heading {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.settings-processing-workers .settings-processing-section {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.settings-processing-workers .settings-processing-section:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-processing-workers .settings-processing-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.settings-processing-workers .settings-processing-facts dt {
+  color: var(--dim);
+  font-size: 12px;
+}
+.settings-processing-workers .settings-processing-facts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+.settings-processing-workers .settings-processing-facts dd[data-tone='bad'] {
+  color: var(--danger);
+}
+.settings-processing-workers .settings-processing-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--focus) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--focus) 8%, var(--surface));
+  color: var(--ink);
+  font-size: 13px;
+}
+.settings-processing-workers .settings-processing-warning > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--focus);
+}
+.settings-processing-workers .settings-processing-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.settings-processing-workers .settings-processing-badge[data-status='active'],
+.settings-processing-workers .settings-processing-badge[data-status='completed'],
+.settings-processing-workers .settings-processing-badge[data-status='succeeded'] {
+  border-color: var(--edge);
+  background: var(--selected);
+  color: var(--accent);
+}
+.settings-processing-workers .settings-processing-badge[data-status='queued'],
+.settings-processing-workers .settings-processing-badge[data-status='paused'],
+.settings-processing-workers .settings-processing-badge[data-status='review'],
+.settings-processing-workers .settings-processing-badge[data-status='waiting'] {
+  color: var(--focus);
+}
+.settings-processing-workers .settings-processing-badge[data-status='leased'],
+.settings-processing-workers .settings-processing-badge[data-status='processing'],
+.settings-processing-workers .settings-processing-badge[data-status='running'],
+.settings-processing-workers .settings-processing-badge[data-status='claimed'] {
+  border-color: var(--edge);
+  color: var(--accent);
+}
+.settings-processing-workers .settings-processing-badge[data-status='failed'],
+.settings-processing-workers .settings-processing-badge[data-status='cancelled'],
+.settings-processing-workers .settings-processing-badge[data-status='expired'],
+.settings-processing-workers .settings-processing-badge[data-status='revoked'] {
+  color: var(--danger);
+}
+.settings-processing-workers .settings-processing-task-choices {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settings-processing-workers .settings-processing-task-choices legend {
+  margin-bottom: 4px;
+}
+.settings-processing-workers .settings-processing-access {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+.settings-processing-workers .settings-processing-access[data-kind='face'] {
+  color: var(--focus);
+}
+.settings-processing-workers .settings-processing-workers {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-processing-workers .settings-processing-worker {
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.settings-processing-workers .settings-processing-worker:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-processing-workers .settings-processing-worker:last-child {
+  padding-bottom: 0;
+}
+.settings-processing-workers .settings-processing-worker-main {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.settings-processing-workers .settings-processing-worker-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  min-width: 0;
+}
+.settings-processing-workers .settings-processing-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-processing-workers .settings-processing-status[data-online='true'] {
+  color: var(--accent);
+}
+.settings-processing-workers .settings-processing-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.settings-processing-workers .settings-processing-dot[data-online='true'] {
+  background: var(--accent);
+}
+.settings-processing-workers .settings-processing-workers .storage-row {
+  align-items: flex-start;
+}
+.settings-processing-workers .settings-processing-workers .storage-actions {
+  flex: none;
+  justify-content: flex-end;
+}
+.settings-processing-workers .settings-processing-worker-details > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+.settings-processing-workers .settings-processing-fact-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  margin-top: 10px;
+}
+.settings-processing-workers .settings-processing-fact-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.settings-processing-workers .settings-processing-fact-group .settings-processing-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.settings-processing-workers .settings-processing-stats,
+.settings-processing-workers .settings-processing-jobs {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-processing-workers .settings-processing-stat {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  align-items: baseline;
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.settings-processing-workers .settings-processing-stat:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-processing-workers .settings-processing-stat:last-child {
+  padding-bottom: 0;
+}
+.settings-processing-workers .settings-processing-stat [data-tone='bad'] {
+  color: var(--danger);
+}
+.settings-processing-workers .settings-processing-job {
+  display: grid;
+  gap: 8px;
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.settings-processing-workers .settings-processing-job:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-processing-workers .settings-processing-job:last-child {
+  padding-bottom: 0;
+}
+.settings-processing-workers .settings-processing-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+.settings-processing-workers .settings-processing-job-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+.settings-processing-workers .settings-processing-job-meta dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+}
+.settings-processing-workers .settings-processing-job-progress {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-processing-workers .settings-processing-progress {
+  display: grid;
+  gap: 5px;
+}
+.settings-processing-workers .settings-processing-progress-labels {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--dim);
+}
+.settings-processing-workers .settings-processing-progress-labels span:last-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+.settings-processing-workers .settings-processing-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--line);
+}
+.settings-processing-workers .settings-processing-progress-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.settings-processing-workers .settings-processing-job-eta {
+  margin: 0;
+  color: var(--dim);
+}
+.settings-processing-workers .settings-processing-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.settings-processing-workers .settings-processing-external-header {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .settings-processing-workers .settings-processing-facts,
+  .settings-processing-workers .settings-processing-job-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-processing-workers .settings-processing-fact-groups,
+  .settings-processing-workers .settings-processing-stat {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-processing-workers .settings-processing-workers .storage-row {
+    align-items: stretch;
+  }
+  .settings-processing-workers .settings-processing-workers .storage-actions {
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 420px) {
+  .settings-processing-workers .settings-processing-facts,
+  .settings-processing-workers .settings-processing-job-meta,
+  .settings-processing-workers .settings-processing-fact-groups,
+  .settings-processing-workers .settings-processing-stat,
+  .settings-processing-workers .settings-processing-fact-group .settings-processing-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

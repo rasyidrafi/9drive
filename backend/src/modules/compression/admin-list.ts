@@ -3,6 +3,8 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { compressionTasks } from './policy.js'
+import { currentProgress } from '../workers/progress.js'
+import { builtinRoutingId, parseRouting, permitsWorker, resolveRouting } from './routing.js'
 
 const PAGE_SIZE = 50
 const NO_SAVINGS_BYTES = 0n
@@ -21,6 +23,13 @@ const jobSelect = {
   expiresAt: true,
   errorCode: true,
   createdAt: true,
+  queuedAt: true,
+  startedAt: true,
+  processingFinishedAt: true,
+  completedAt: true,
+  progressPercent: true,
+  etaAt: true,
+  leaseExpiresAt: true,
   file: { select: { name: true } },
 } satisfies Prisma.CompressionJobSelect
 
@@ -46,6 +55,16 @@ export function publicPolicy(row: Policy | null): Policy & { mode: 'review' | 'r
   }
 }
 
+function jobTiming(job: JobRow) {
+  return {
+    queuedAt: job.queuedAt.toISOString(),
+    startedAt: job.startedAt?.toISOString() ?? null,
+    processingFinishedAt: job.processingFinishedAt?.toISOString() ?? null,
+    completedAt: job.completedAt?.toISOString() ?? null,
+    ...currentProgress(job),
+  }
+}
+
 function publicJob(job: JobRow, available: Set<string>) {
   return {
     id: job.id,
@@ -61,6 +80,7 @@ function publicJob(job: JobRow, available: Set<string>) {
     expiresAt: job.expiresAt ? job.expiresAt.toISOString() : null,
     errorCode: job.errorCode ?? null,
     createdAt: job.createdAt.toISOString(),
+    ...jobTiming(job),
   }
 }
 
@@ -122,10 +142,6 @@ function statusFilter(
 
 function readList({ userId, where }: { userId: string; where: Prisma.CompressionJobWhereInput }) {
   return Promise.all([
-    prisma.compressionPolicy.findUnique({
-      where: { userId },
-      select: { automatic: true, imageMiB: true, videoMiB: true, mode: true },
-    }),
     prisma.compressionJob.findMany({
       where,
       select: jobSelect,
@@ -148,11 +164,14 @@ export async function listCompression({
   query: ListQuery
   workers: WorkerView[]
 }) {
-  const available = new Set(
-    workers.filter((worker) => worker.online && !worker.paused).flatMap((worker) => worker.tasks),
-  )
   const pagination = cursorFilter(query.cursor)
-  const [policyRow, rows, savings] = await readList({
+  const policyRow = await prisma.compressionPolicy.findUnique({ where: { userId } })
+  const routing = resolveRouting(parseRouting(policyRow?.routing))
+  const available = new Set<string>(Object.entries(routing).filter(([task, rule]) => workers.some(worker =>
+    worker.online && !worker.paused && worker.tasks.includes(task) &&
+    permitsWorker(rule, { id: worker.id, builtin: worker.id === builtinRoutingId }),
+  )).map(([task]) => task))
+  const [rows, savings] = await readList({
     userId,
     where: { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination },
   })

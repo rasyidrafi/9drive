@@ -12,6 +12,14 @@ docker compose --env-file .env -f docker-compose.yml -f compose.ai-qdrant.yml up
 
 From the deployment root use `-f 9drive/compose.ai-qdrant.yml` for the overlay. The release script does not apply it. Keep Qdrant private; outside isolated networks require HTTPS. Do not share the key with browsers or workers. Redis is independent.
 
+By default the backend runs the Qdrant sync loop inline (`AI_VECTOR_INDEXING_MODE=embedded`). To isolate sync in a trusted internal process, add `compose.indexing.yml` too:
+
+```sh
+docker compose --env-file .env -f docker-compose.yml -f compose.ai-qdrant.yml -f compose.indexing.yml up -d --build
+```
+
+From the deployment root add `-f 9drive/compose.indexing.yml` after the Qdrant overlay. The overlay sets the backend to `AI_VECTOR_INDEXING_MODE=dedicated` and starts `vector-indexer` from the same AI-enabled backend image. The indexer only synchronizes MySQL-derived vectors into Qdrant: it exposes no HTTP or worker API, publishes no ports, and attaches only to private internal networks for MySQL and Qdrant. It needs database and Qdrant credentials; never distribute it to external worker hosts or expose it outside the project. Keep `AI_ENABLED=true`, the vector profile variables and `VIDEO_FACE_ANALYSIS_ENABLED` consistent between backend and indexer. If the indexer stops, pending writes remain in MySQL; restore it or remove the overlay and restart the backend to resume inline sync. Keep the backend in `dedicated` mode while the indexer runs so only one process performs sync.
+
 `AI_VECTOR_SPACES` is a JSON array of 1–32 profiles, e.g.:
 
 ```json
@@ -21,7 +29,7 @@ From the deployment root use `-f 9drive/compose.ai-qdrant.yml` for the overlay. 
 ]
 ```
 
-Each exact, case-sensitive task/model/revision has one allowed dimension (1–2048 for images, exactly 512 for the face grant above). Different tuples including dimension use separate cosine collections. Never reuse a revision for a different pipeline. Unconfigured image profiles remain in MySQL only. Invalid face grants and malformed face results are rejected, not partially indexed. A missing key or invalid vector configuration disables this optional module and logs `ai_vector_invalid_configuration` without configuration values.
+Each exact, case-sensitive task/model/revision has one allowed dimension (1–2048 for images, exactly 512 for the face grant above). Different tuples including dimension use separate cosine collections. Never reuse a revision for a different pipeline. Unconfigured image profiles remain in MySQL only. Invalid face grants and malformed face results are rejected, not partially indexed. `AI_VECTOR_INDEXING_MODE` accepts `embedded` (default, inline in the backend) or `dedicated` (backend routes only; run the indexer overlay). A missing key, unknown mode or invalid vector configuration disables this optional backend module and logs `ai_vector_invalid_configuration` without configuration values; the dedicated indexer fails to start until configuration is valid.
 
 Each owner-admin separately opts into image and face indexing. This covers existing and future results, not inference. Revocation blocks search immediately. To erase derived copies, withdraw both permissions for all owners, wait for healthy status and zero pending jobs, then stop the overlay. Stopping alone does not erase the volume.
 

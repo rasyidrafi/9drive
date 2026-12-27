@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import Job
 from .faces import MODEL_ID as FACE_MODEL_ID, MODEL_REVISION as FACE_MODEL_REVISION
+from .resources import ResourceReporter
 
 TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
 RENDITIONS = ("preview-384", "preview-1536")
@@ -266,13 +267,14 @@ class Client:
         self._taxonomy_lock = Lock()
         self._taxonomy_current = None
         self._taxonomies = {}
+        self._resources = ResourceReporter()
 
     def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10, image=False):
         headers = {"Accept": "image/webp, application/json" if image else "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         if lease is not None:
-            headers["X-Lease-Token"] = lease.token
+            headers["X-Worker-Lease"] = lease.token
         body = None
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii")
@@ -304,7 +306,7 @@ class Client:
         if not matches(TOKEN, enrollment_token):
             raise WorkerError("Invalid enrollment token on stdin.")
         response = self._request("POST", "/register", payload={
-            "enrollmentToken": enrollment_token, "protocolVersion": 1, "grants": self.config.grant_payload,
+            "enrollmentToken": enrollment_token, "protocolVersion": 2, "grants": self.config.grant_payload,
         })
         worker_id, credential = response.get("workerId"), response.get("credential")
         if not matches(ID, worker_id) or not matches(TOKEN, credential):
@@ -335,7 +337,9 @@ class Client:
         return self._request(method, path, bearer=session.token, **kwargs)
 
     def heartbeat(self):
-        if self._authorized("POST", "/heartbeat").get("status") != "active":
+        resources = self._resources.sample()
+        capabilities = {"resources": resources} if resources else {}
+        if self._authorized("POST", "/heartbeat", payload={"protocolVersion": 2, "capabilities": capabilities}).get("status") != "active":
             raise ProtocolError
 
     def taxonomy(self, refresh=False):
@@ -367,7 +371,7 @@ class Client:
         return current if current["version"] == version else None
 
     def claim(self, wait_seconds):
-        response = self._authorized("POST", "/jobs/claim", payload={"waitSeconds": wait_seconds},
+        response = self._authorized("POST", "/claim", payload={"waitSeconds": wait_seconds},
                                     timeout=wait_seconds + 10)
         if "job" not in response:
             raise ProtocolError
@@ -389,13 +393,13 @@ class Client:
             raise ProtocolError
         if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
                 or not grant.has_supported_pipeline()
-                or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
+                or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 2
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
                 or input_info.get("type") != "image" or input_info.get("rendition") not in RENDITIONS
                 or grant.task == "face.analysis" and input_info.get("rendition") != "preview-1536"
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
-        job = Job(job_id, grant.task, 1, grant.model_id, grant.model_revision, attempt,
+        job = Job(job_id, grant.task, 2, grant.model_id, grant.model_revision, attempt,
                   input_info["rendition"], "image/webp", taxonomy_version)
         return Lease(job, token, deadline(raw.get("leaseExpiresAt")))
 
@@ -409,7 +413,7 @@ class Client:
         return deadline(self._job_request("renew", lease).get("leaseExpiresAt"))
 
     def complete(self, lease, result):
-        if self._job_request("complete", lease, payload={"schemaVersion": 1, "result": result}).get("status") != "completed":
+        if self._job_request("complete", lease, payload={"schemaVersion": 2, "result": result}).get("status") != "completed":
             raise ProtocolError
 
     def fail(self, lease, code, retryable):
@@ -417,5 +421,9 @@ class Client:
             raise ProtocolError
 
     def release(self, lease):
-        if self._job_request("release", lease).get("status") not in ("queued", "failed", "cancelled"):
+        if self._job_request("cancel", lease, payload={}).get("status") not in ("queued", "failed", "cancelled"):
+            raise ProtocolError
+
+    def retry(self, lease):
+        if self._job_request("retry", lease, payload={}).get("status") not in ("queued", "failed", "cancelled"):
             raise ProtocolError

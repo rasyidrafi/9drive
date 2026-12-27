@@ -6,8 +6,10 @@ import { workerTransaction } from '../workers/runtime.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { leaseDigest, mediaGrants, type MediaTask, type WorkerIdentity } from './types.js'
+import type { ProcessingResources } from '../workers/host-resources.js'
+import { Prisma as PrismaValues } from '@prisma/client'
 
-const active = { status: 'active', managedKey: null, user: { status: 'active', role: 'admin' } }
+const active = { status: 'active', managedKey: null, user: { status: 'active' } }
 const MIN_BUILTIN_TOKEN_LENGTH = 32
 const MAX_TOKEN_LENGTH = 512
 export const MEDIA_HEARTBEAT_FRESH_MS = 45_000
@@ -18,14 +20,15 @@ function denied(): never {
 
 export async function authenticate(token: string): Promise<WorkerIdentity> {
   const secret = mediaConfig.workerToken
-  if (secret === undefined || secret.length < MIN_BUILTIN_TOKEN_LENGTH || token === '' || token.length > MAX_TOKEN_LENGTH) denied()
+  if (token === '' || token.length > MAX_TOKEN_LENGTH) denied()
   const credentialHash = leaseDigest(token)
-  if (timingSafeEqual(Buffer.from(credentialHash), Buffer.from(leaseDigest(secret)))) {
+  if (secret !== undefined && secret.length >= MIN_BUILTIN_TOKEN_LENGTH &&
+    timingSafeEqual(Buffer.from(credentialHash), Buffer.from(leaseDigest(secret)))) {
     return { id: 'builtin', userId: null }
   }
   const row = await prisma.registeredWorker.findFirst({ where: { ...active, credentialHash },
-    select: { id: true, userId: true, grants: true } })
-  if (!row || mediaGrants(row.grants).length === 0 || row.id === 'builtin') denied()
+    select: { id: true, userId: true, grants: true, credentialHash: true } })
+  if (!row || row.credentialHash !== credentialHash || mediaGrants(row.grants).length === 0 || row.id === 'builtin') denied()
   return { id: row.id, userId: row.userId }
 }
 
@@ -37,20 +40,21 @@ export async function assertWorker(tx: Prisma.TransactionClient, { worker, task 
   if (row?.credentialHash == null || row.credentialHash === '' || !mediaGrants(row.grants).includes(task)) denied()
 }
 
-let builtin = { since: 0, timestamp: 0, capacity: 0, formats: [] as string[] }
+let builtin = { since: 0, timestamp: 0, capacity: 0, formats: [] as string[], resources: null as ProcessingResources | null }
 export function builtinStatus() {
   return {
     onlineSince: builtin.since !== 0 ? new Date(builtin.since).toISOString() : null,
     online: Date.now() - builtin.timestamp < MEDIA_HEARTBEAT_FRESH_MS,
     capacity: builtin.capacity,
     formats: [...builtin.formats],
+    resources: builtin.resources,
     lastSeenAt: builtin.timestamp !== 0 ? new Date(builtin.timestamp).toISOString() : null,
   }
 }
-export async function heartbeat({ worker, capacity, formats }: { worker: WorkerIdentity; capacity: number; formats: string[] }) {
+export async function heartbeat({ worker, capacity, formats, resources }: { worker: WorkerIdentity; capacity: number; formats: string[]; resources?: ProcessingResources }) {
   if (worker.id === 'builtin' && worker.userId === null) {
     const now = Date.now()
-    builtin = { since: now - builtin.timestamp >= MEDIA_HEARTBEAT_FRESH_MS ? now : builtin.since, timestamp: now, capacity, formats: [...formats] }
+    builtin = { since: now - builtin.timestamp >= MEDIA_HEARTBEAT_FRESH_MS ? now : builtin.since, timestamp: now, capacity, formats: [...formats], resources: resources ?? null }
     return
   }
   if (worker.userId === null || worker.userId === '') denied()
@@ -65,6 +69,7 @@ export async function heartbeat({ worker, capacity, formats }: { worker: WorkerI
     await tx.registeredWorker.update({ where: { id: worker.id }, data: {
       lastSeenAt: now, mediaHeartbeatAt: now, mediaOnlineSince: fresh ? row.mediaOnlineSince ?? now : now,
       mediaCapacity: capacity, mediaFormats: formats,
+      mediaResources: resources ?? PrismaValues.DbNull,
     } })
   })
 }

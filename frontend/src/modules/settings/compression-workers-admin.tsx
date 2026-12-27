@@ -1,6 +1,6 @@
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
-import { Button } from '@/components/ui/button'
+import { RegisterWorkerButton } from './register-worker-button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -12,6 +12,8 @@ import {
   compressionTasks,
   compressionWorkersForTask,
 } from './compression'
+import { CompressionRoutingSection } from './compression-routing-panel'
+import { useCompressionRouting } from './compression-routing-state'
 import { CompressionReadError } from './compression-settings-loading'
 import { useCompressionOverview } from './compression-settings-overview'
 import { useCompressionWorkerLifecycle } from './compression-workers-lifecycle'
@@ -22,12 +24,28 @@ import { CompressionRevokeDialog } from './compression-workers-revoke'
 import { SettingsRefresh } from './detail'
 import { filteredHash } from './navigation'
 
-export function CompressionWorkersAdmin() {
+function CompressionJobsLink({ personal }: { personal: boolean }) {
+  if (personal) return null
+  return <p>
+    <Link className="settings-link" to={filteredHash('jobs', 'compression')}>
+      View compression jobs <ArrowRight size={15} />
+    </Link>
+  </p>
+}
+
+export function CompressionWorkersAdmin({ personal = false }: { personal?: boolean }) {
   const overview = useCompressionOverview({ failureMessage: 'Could not load compression workers.' })
   const { data, loading, error, reload, readBlocked } = overview
   const lifecycle = useCompressionWorkerLifecycle(overview)
   const { changingWorker, setWorkerFeedback } = lifecycle
+  const routing = useCompressionRouting()
   const disabled = readBlocked || changingWorker !== null
+  const routingLoaded = routing.data !== null
+  const refreshing = loading || (routingLoaded && routing.loading)
+  function refreshWorkers() {
+    reload()
+    if (routingLoaded) routing.reload()
+  }
   const registration = useCompressionRegistration({
     reload,
     readBlocked: disabled,
@@ -37,11 +55,11 @@ export function CompressionWorkersAdmin() {
     <div className="storage-stack settings-compression">
       <SettingsRefresh
         scope="workers-compression"
-        onClick={reload}
-        disabled={loading}
-        busy={loading}
+        onClick={refreshWorkers}
+        disabled={refreshing}
+        busy={refreshing}
       />
-      <CompressionReadError error={error} hasData={Boolean(data)} reload={reload} />
+      <CompressionReadError error={error} hasData={Boolean(data)} reload={refreshWorkers} />
       {loading && !data && <CompressionWorkersLoading />}
       {data && (
         <CompressionWorkerOverview
@@ -49,6 +67,13 @@ export function CompressionWorkersAdmin() {
           loading={loading}
           lifecycle={lifecycle}
           readBlocked={readBlocked}
+        />
+      )}
+      {data && (
+        <CompressionRoutingSection
+          routing={routing}
+          workers={data.workers}
+          readBlocked={disabled}
         />
       )}
       <RegisterWorkerButton disabled={disabled} openRegister={registration.openRegister} />
@@ -59,11 +84,7 @@ export function CompressionWorkersAdmin() {
           readBlocked={readBlocked}
         />
       )}
-      <p>
-        <Link className="settings-link" to={filteredHash('jobs', 'compression')}>
-          View compression jobs <ArrowRight size={15} />
-        </Link>
-      </p>
+      <CompressionJobsLink personal={personal} />
       <CompressionRegistrationDialogs registration={registration} />
       <CompressionRevokeDialog lifecycle={lifecycle} readBlocked={readBlocked} />
     </div>
@@ -134,27 +155,6 @@ function CompressionWorkerHealth({ workers }: { workers: CompressionWorker[] }) 
         </p>
       </details>
     </>
-  )
-}
-
-function RegisterWorkerButton({
-  disabled,
-  openRegister,
-}: {
-  disabled: boolean
-  openRegister: () => void
-}) {
-  return (
-    <div className="storage-row">
-      <div>
-        <h4 className="font-semibold">External workers</h4>
-        <p className="storage-meta">Your account only.</p>
-      </div>
-      <Button type="button" size="sm" disabled={disabled} onClick={openRegister}>
-        <Plus size={16} aria-hidden="true" />
-        Register worker
-      </Button>
-    </div>
   )
 }
 

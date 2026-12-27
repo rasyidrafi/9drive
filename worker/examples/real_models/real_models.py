@@ -7,7 +7,7 @@ loaded by the unmodified SDK via:
 
 It dispatches on the exact (task, model_id, model_revision) triple from
 grants.json next to this file and returns the inner result object defined by
-contracts/worker/v1/PROTOCOL.md section 7. It never logs, persists, or sends
+contracts/worker/v2/PROTOCOL.md section 7. It never logs, persists, or sends
 preview bytes or results anywhere; previews/results live only in memory.
 
 Models (all public, weights only, no untrusted code execution):

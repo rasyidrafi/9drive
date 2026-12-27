@@ -11,6 +11,7 @@ import type { AiPolicy, Builtins, ImageWorker } from './machine-learning'
 import type { Snapshot } from './settings-ml-snapshot'
 import type { useWorkerChanges } from './settings-ml-worker-state'
 import { WorkerList } from './settings-ml-worker-list'
+import { AiRoutingSection } from './settings-ml-routing-panel'
 
 type WorkersSnapshot = Snapshot<{ workers: ImageWorker[] }>
 
@@ -127,19 +128,40 @@ function ExternalWorkersSection({ externalWorkers, changes, onRegister }: {
   </div>
 }
 
-export function WorkersAiPanel({ workers, externalWorkers, builtins, changes, onReload, onRegister }: {
+function routingWorkersFor({ workers, externalWorkers, builtinWorkerIds }: {
+  workers: WorkersSnapshot
+  externalWorkers: WorkersSnapshot
+  builtinWorkerIds: string[]
+}) {
+  const external = externalWorkers.data?.workers ?? []
+  if (external.length > 0) return external
+  const builtinIds = new Set(builtinWorkerIds)
+  return (workers.data?.workers ?? []).filter((worker) => !builtinIds.has(worker.id))
+}
+
+export function WorkersAiPanel({ workers, externalWorkers, builtins, changes, active = true, onReload, onRegister }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
   builtins: Snapshot<Builtins>
   changes: WorkerChanges
+  active?: boolean
   onReload: () => void
   onRegister: () => void
 }) {
   const loading = workers.loading || externalWorkers.loading || builtins.loading
+  const builtinWorkerIds = (builtins.data?.local ?? []).map((worker) => worker.workerId)
+  const routingWorkers = routingWorkersFor({ workers, externalWorkers, builtinWorkerIds })
   return <>
     <StorageNotice feedback={changes.feedback} />
     <SettingsRefresh scope="workers-ai" disabled={loading || changes.changing !== null} busy={loading} onClick={onReload} />
     <BuiltinWorkersSection onChanged={onReload} snapshot={builtins} />
+    {active && (
+      <AiRoutingSection
+        workers={routingWorkers}
+        builtinWorkerIds={builtinWorkerIds}
+        readBlocked={changes.changing !== null}
+      />
+    )}
     <ExternalWorkersSection externalWorkers={externalWorkers} changes={changes} onRegister={onRegister} />
   </>
 }

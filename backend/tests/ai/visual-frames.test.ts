@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
@@ -10,15 +11,33 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 const { prisma } = require('../../src/config/prisma.js')
+Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { encryptText } = require('../../src/utils/crypto.js')
-const { createVisualFrames } = require('../../src/modules/ai/still-preview.js') as typeof import('../../src/modules/ai/still-preview.js')
+const { createVisualFrames: createRemoteFrames } = require('../../src/modules/ai/still-preview.js') as typeof import('../../src/modules/ai/still-preview.js')
+const { execute } = require('../../src/modules/ai/preview-remote-engine.js') as typeof import('../../src/modules/ai/preview-remote-engine.js')
+const { sourceReader } = require('../../src/modules/ai/still-preview-source.js') as typeof import('../../src/modules/ai/still-preview-source.js')
 const encrypted = encryptText('fixture')
 Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
   accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
 }))
 const signal = new AbortController().signal
+const sources = new WeakMap<object, Buffer>()
+let currentFile: Parameters<typeof createRemoteFrames>[0]['file']
+Reflect.set(prisma.file, 'findFirst', async () => currentFile)
 function file(source: Buffer, mimeType: string) {
-  return { provider: 's3', sizeBytes: BigInt(source.length), mimeType } as Parameters<typeof createVisualFrames>[0]['file']
+  const account = { id: 'account', userId: 'owner', status: 'connected' }
+  const result = { id: 'file', userId: 'owner', connectedAccountId: account.id, connectedAccount: account,
+    provider: 's3', providerFileId: 'fixture', status: 'active', deletedAt: null,
+    updatedAt: new Date(0), sizeBytes: BigInt(source.length), mimeType } as Parameters<typeof createRemoteFrames>[0]['file']
+  sources.set(result, source)
+  return result
+}
+async function createVisualFrames(options: Parameters<typeof createRemoteFrames>[0]) {
+  currentFile = options.file
+  return await createRemoteFrames({ ...options,
+    stage: async (_file, { destination }) => { await writeFile(destination, sources.get(options.file) ?? Buffer.alloc(0)) },
+    dispatch: async ({ task, input, outputDir, params, signal }) => await execute({ task, input, outputDir, params, signal }),
+  })
 }
 const body = (source: Buffer) => ({ transformToWebStream: () => new Response(Uint8Array.from(source)).body })
 
@@ -64,11 +83,26 @@ test('static WebP stays single; reject incorrect metadata, cancellation and non-
   await assert.rejects(createVisualFrames({ file: file(source, 'video/mp4'), task: 'image.embedding', edge: 384, signal }))
   assert.equal(send.mock.callCount(), 0)
   await assert.rejects(createVisualFrames({ file: file(source, 'image/png'), task: 'image.ocr', edge: 1536, signal }))
-  await assert.rejects(createVisualFrames({ file: { ...input, sizeBytes: 1n }, task: 'image.ocr', edge: 1536, signal }))
+  const wrongSize = { ...input, sizeBytes: 1n }
+  sources.set(wrongSize, source)
+  await assert.rejects(createVisualFrames({ file: wrongSize, task: 'image.ocr', edge: 1536, signal }))
   const output = await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal })
   assert.equal(output.length, 1)
   assert.deepEqual(output.map(frame => frame.timestampMs), [0])
   assert.equal((await sharp(output[0].encoded).metadata()).width, 10)
+})
+
+test('processing failure does not fall back to a local decoder', async () => {
+  const source = await sharp({ create: { width: 10, height: 8, channels: 3, background: 'red' } }).webp().toBuffer()
+  const input = file(source, 'image/webp')
+  currentFile = input
+  let dispatched = 0
+  await assert.rejects(createRemoteFrames({
+    file: input, task: 'image.ocr', edge: 1536, signal,
+    stage: async (_file, { destination }) => { await writeFile(destination, source) },
+    dispatch: async () => { dispatched++; throw new Error('worker unavailable') },
+  }), { status: 502 })
+  assert.equal(dispatched, 1)
 })
 
 test('video: bounded inclusive ranges, no ignored range fallback, reproducible face slots', async t => {
@@ -80,7 +114,8 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
     return { Body: body(source), $metadata: { httpStatusCode: status }, ContentRange: `bytes 0-${source.length - 1}/${source.length}` }
   })
   const render = () => createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal })
-  await assert.rejects(render())
+  const read = sourceReader({ file: file(source, 'video/mp4'), video: true })
+  await assert.rejects(read({ start: 0, end: source.length - 1, total: source.length, signal }))
   assert.equal(send.mock.callCount(), 1)
   status = 206
   const frames = await render()
@@ -118,6 +153,8 @@ test('video rejects a source revision change across seeks', async t => {
     return { Body: body(source.subarray(Number(start), Number(end) + 1)), $metadata: { httpStatusCode: 206 },
       ContentRange: `bytes ${start}-${end}/${source.length}`, ETag: `"version-${++reads}"` }
   })
-  await assert.rejects(createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal }), { status: 502 })
+  const read = sourceReader({ file: file(source, 'video/mp4'), video: true })
+  await read({ start: 0, end: 1023, total: source.length, signal })
+  await assert.rejects(read({ start: 1024, end: 2047, total: source.length, signal }), { status: 502 })
   assert.equal(reads, 2)
 })

@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { apiBlob, apiFetch } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
 import { errorMessage, type Feedback } from '@/modules/storage/storage-feedback'
-import { Download, Upload } from 'lucide-react'
+import { Download, FileUp, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { SettingsDetailHeader } from './detail'
@@ -152,6 +152,42 @@ function RestoreDialog({
   )
 }
 
+function BackupFilePicker({
+  file,
+  disabled,
+  onSelect,
+}: {
+  file: File | null
+  disabled: boolean
+  onSelect: (file: File | null) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <input
+        ref={inputRef}
+        className="hidden"
+        type="file"
+        accept=".db"
+        disabled={disabled}
+        onChange={(event) => {
+          onSelect(event.target.files?.[0] ?? null)
+          event.target.value = ''
+        }}
+      />
+      <Button
+        type="button"
+        variant="outline"
+        disabled={disabled}
+        onClick={() => inputRef.current?.click()}
+      >
+        <FileUp size={16} aria-hidden="true" />
+        {file === null ? 'Choose file' : 'Change file'}
+      </Button>
+    </>
+  )
+}
+
 export function DatabaseSettings() {
   const backup = useDatabaseBackup()
   const restore = useDatabaseRestore()
@@ -163,12 +199,26 @@ export function DatabaseSettings() {
         title="Database backup and restore"
         description="SQLite only. Excludes MySQL and stored files."
       />
-      <div className="storage-columns">
-        <div className="storage-stack content-start">
-          <div className="storage-actions">
+      <div className="border-y border-line">
+        <section
+          aria-label="Download a backup"
+          className="flex flex-wrap items-center gap-x-4 gap-y-3 py-4"
+        >
+          <span className="grid size-10 shrink-0 place-items-center rounded-[10px] border border-line bg-selected text-accent">
+            <Download size={18} aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 basis-[230px]">
+            <h4 className="text-[15px] font-semibold">Download a backup</h4>
+            <p className="mt-0.5 text-[13px] leading-5 text-dim">
+              Save accounts, storage configurations, and file records as a .db file.
+            </p>
+            <StorageNotice feedback={backup.feedback} />
+          </div>
+          <div className="max-sm:w-full">
             <Button
               type="button"
-              variant="outline"
+              className="w-full sm:w-auto"
+              loading={backup.backingUp}
               onClick={() => void backup.download()}
               disabled={busy}
             >
@@ -176,23 +226,38 @@ export function DatabaseSettings() {
               {backup.backingUp ? 'Downloading…' : 'Download backup'}
             </Button>
           </div>
-          <StorageNotice feedback={backup.feedback} />
-        </div>
-        <div className="storage-stack content-start">
-          <label className="storage-field">
-            Backup file
-            <input
-              className="storage-file"
-              type="file"
-              accept=".db"
+        </section>
+
+        <section
+          aria-label="Restore a backup"
+          className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-line py-4"
+        >
+          <span className="grid size-10 shrink-0 place-items-center rounded-[10px] border border-danger/20 bg-danger/10 text-danger">
+            <Upload size={18} aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 basis-[230px]">
+            <h4 className="text-[15px] font-semibold">Restore a backup</h4>
+            <p className="mt-0.5 text-[13px] leading-5 text-dim [overflow-wrap:anywhere]">
+              {restore.file !== null ? (
+                <>
+                  Backup file: <span className="font-medium text-ink">{restore.file.name}</span>
+                </>
+              ) : (
+                'Choose a .db file. It replaces the active database, then the server restarts.'
+              )}
+            </p>
+            {!restore.confirmed && <StorageNotice feedback={restore.feedback} />}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+            <BackupFilePicker
+              file={restore.file}
               disabled={restoreBusy}
-              onChange={(event) => restore.selectFile(event.target.files?.[0] ?? null)}
+              onSelect={restore.selectFile}
             />
-          </label>
-          <div className="storage-actions">
             <Button
               type="button"
               variant="danger"
+              className="border border-danger/30 bg-surface"
               onClick={restore.openConfirm}
               disabled={restore.file === null || busy}
             >
@@ -200,8 +265,7 @@ export function DatabaseSettings() {
               Restore backup
             </Button>
           </div>
-          {!restore.confirmed && <StorageNotice feedback={restore.feedback} />}
-        </div>
+        </section>
       </div>
       <RestoreDialog {...restore} />
     </div>

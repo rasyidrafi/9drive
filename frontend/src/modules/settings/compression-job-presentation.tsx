@@ -1,7 +1,20 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { formatBytes } from '@/lib/api'
 import { SettingsJobRow } from './detail'
-import { compressionJobLabel, compressionJobSavingsText, compressionSkipExplanation } from './compression-job-model'
+import {
+  COMPRESSION_PROGRESS_MAX,
+  COMPRESSION_PROGRESS_MIN,
+  compressionJobElapsedSeconds,
+  compressionJobEtaSeconds,
+  compressionJobLabel,
+  compressionJobProgressPercent,
+  compressionJobProgressSummary,
+  compressionJobSavingsText,
+  compressionSkipExplanation,
+  formatCompressionDuration,
+  formatCompressionEta,
+  formatCompressionPercent,
+} from './compression-job-model'
 import {
   compressionStatuses,
   compressionStatusLabel,
@@ -11,21 +24,83 @@ import {
   type CompressionJobStatus,
 } from './compression'
 
+export const COMPRESSION_ELAPSED_TICK_MS = 1_000
+
 export function CompressionJobTime({ value, fallback }: { value: string | null | undefined; fallback: string }) {
   if (value === null || value === undefined || value === '') return <>{fallback}</>
   if (!Number.isFinite(Date.parse(value))) return <>{fallback}</>
   return <time dateTime={value}>{formatCompressionDate(value)}</time>
 }
 
+function useCompressionClock(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return undefined
+    const timer = window.setInterval(() => setNow(Date.now()), COMPRESSION_ELAPSED_TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function CompressionJobProgress({ job }: { job: CompressionJob }) {
+  const percent = compressionJobProgressPercent(job)
+  const etaSeconds = compressionJobEtaSeconds(job)
+  if (percent === null && etaSeconds === null) return null
+  return (
+    <div className="settings-compression-job-progress">
+      {percent !== null && (
+        <div className="settings-compression-progress">
+          <div className="settings-compression-progress-labels">
+            <span>Progress</span>
+            <span>{formatCompressionPercent(percent)}</span>
+          </div>
+          <div
+            className="settings-compression-progress-track"
+            role="progressbar"
+            aria-label="Compression progress"
+            aria-valuemin={COMPRESSION_PROGRESS_MIN}
+            aria-valuemax={COMPRESSION_PROGRESS_MAX}
+            aria-valuenow={percent}
+            aria-valuetext={formatCompressionPercent(percent)}
+          >
+            <span style={{ width: `${percent}%` }} />
+          </div>
+        </div>
+      )}
+      {etaSeconds !== null && (
+        <p className="settings-compression-job-eta">ETA {formatCompressionEta(etaSeconds)}</p>
+      )}
+    </div>
+  )
+}
+
+function CompressionJobElapsed({ job }: { job: CompressionJob }) {
+  const now = useCompressionClock(job.status === 'leased')
+  const elapsedSeconds = compressionJobElapsedSeconds(job, now)
+  if (elapsedSeconds === null) return null
+  return (
+    <div>
+      <dt>Elapsed</dt>
+      <dd>{formatCompressionDuration(elapsedSeconds)}</dd>
+    </div>
+  )
+}
+
 export function CompressionJobDetails({ job }: { job: CompressionJob }) {
   const savingsText = compressionJobSavingsText(job)
   return <>
+    <CompressionJobProgress job={job} />
     <dl className="settings-compression-job-meta">
       <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime === null ? '' : ` → ${job.outputMime}`}</dd></div>
       <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div>
       <div><dt>Output</dt><dd>{job.outputBytes === null ? '—' : formatBytes(job.outputBytes)}</dd></div>
       <div><dt>Savings</dt><dd>{savingsText}</dd></div>
       <div><dt>Created</dt><dd><CompressionJobTime value={job.createdAt} fallback="—" /></dd></div>
+      <div><dt>Queued</dt><dd><CompressionJobTime value={job.queuedAt} fallback="—" /></dd></div>
+      <div><dt>Started</dt><dd><CompressionJobTime value={job.startedAt} fallback="—" /></dd></div>
+      <div><dt>Processing finished</dt><dd><CompressionJobTime value={job.processingFinishedAt} fallback="—" /></dd></div>
+      <div><dt>Completed</dt><dd><CompressionJobTime value={job.completedAt} fallback="—" /></dd></div>
+      <CompressionJobElapsed job={job} />
       <div><dt>Expires</dt><dd><CompressionJobTime value={job.expiresAt} fallback="—" /></dd></div>
     </dl>
     {job.errorCode !== null && job.errorCode !== '' && <p className="settings-compression-job-error">
@@ -37,7 +112,8 @@ export function CompressionJobDetails({ job }: { job: CompressionJob }) {
 
 export function CompressionJobRow({ job, children }: { job: CompressionJob; children?: ReactNode }) {
   const label = compressionJobLabel(job)
-  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={compressionStatusLabel(job.status)} tone={job.status}>
+  const note = compressionJobProgressSummary(job)
+  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={compressionStatusLabel(job.status)} tone={job.status} note={note === '' ? undefined : note}>
     <CompressionJobDetails job={job} />
     {children}
   </SettingsJobRow>

@@ -4,17 +4,19 @@ import path from 'node:path'
 import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
 import { sourceVersion } from '../media/version.js'
 import { manualFrameKind, maxInputBytes, setting } from './queue.js'
+import { renderRemoteFrame } from './remote-render.js'
+import type { RemoteDispatcher } from './remote-types.js'
 import type { StageSourceOptions } from './source.js'
 import { guardWork } from './worker-guard.js'
 
 type SourceFile = File & { connectedAccount: ConnectedAccount }
 export type ManualFrameDependencies = {
   stageSource: (file: SourceFile, options: StageSourceOptions) => Promise<void>
-  renderManualFrame: typeof import('./manual-frame.js').renderManualFrame
+  dispatch?: RemoteDispatcher
   ownsLock?: () => Promise<boolean>
 }
 type Claim = { fileId: string; requestId: string; source: string; timestampMs: number; token: string; attempts: number }
-type FrameOutput = Awaited<ReturnType<ManualFrameDependencies['renderManualFrame']>>
+type FrameOutput = { thumbnail: Buffer; poster: Buffer }
 type Publication = { claim: Claim; output: FrameOutput; signal: AbortSignal }
 
 const TOKEN_BYTES = 32
@@ -205,15 +207,46 @@ function isBoundedFrame(value: unknown): value is Buffer {
   return Buffer.isBuffer(value) && value.length > 0 && value.length <= MAX_FRAME_BYTES
 }
 
-async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: SourceFile; scratch: string }): Promise<FrameOutput> {
+async function renderRemoteClaim(
+  attempt: FrameAttempt,
+  { file, input, scratch }: { file: SourceFile; input: string; scratch: string },
+): Promise<FrameOutput> {
   const { claim, deps, run } = attempt
+  const dispatch = deps.dispatch
+  if (dispatch === undefined) throw new Error('Processing dispatcher unavailable')
+  return await renderRemoteFrame({
+    dispatch,
+    userId: file.userId,
+    task: 'video.frame',
+    input,
+    scratch,
+    outputDir: scratch,
+    params: {
+      mimeType: file.mimeType,
+      sizeBytes: file.sizeBytes.toString(),
+      timestampMs: claim.timestampMs,
+    },
+    signal: run.signal,
+    maxBytes: MAX_FRAME_BYTES,
+    priority: 3,
+    check: async () => {
+      if (run.signal.aborted) return false
+      try {
+        return deps.ownsLock === undefined || await deps.ownsLock()
+      } catch {
+        return false
+      }
+    },
+  })
+}
+
+async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: SourceFile; scratch: string }): Promise<FrameOutput> {
+  const { deps, run } = attempt
   const input = path.join(scratch, 'source')
   await run.guarded(deps.stageSource(file, { destination: input, signal: run.signal }))
   const staged = await lstat(input)
   if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
-  const result = await run.guarded(deps.renderManualFrame(input, {
-    timestampMs: claim.timestampMs, signal: run.signal, mimeType: file.mimeType,
-  }))
+  const result = await run.guarded(renderRemoteClaim(attempt, { file, input, scratch }))
   if (!isBoundedFrame(result.thumbnail) || !isBoundedFrame(result.poster)) throw new Error('invalid frame output')
   return result
 }

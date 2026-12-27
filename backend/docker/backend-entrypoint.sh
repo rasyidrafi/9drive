@@ -17,6 +17,12 @@ if [ -n "${COMPRESSION_WORKER_TOKEN_FILE:-}" ]; then
   export COMPRESSION_WORKER_TOKEN
 fi
 
+if [ -n "${PROCESSING_WORKER_TOKEN_FILE:-}" ]; then
+  node "$token_helper" ensure "$PROCESSING_WORKER_TOKEN_FILE"
+  PROCESSING_WORKER_TOKEN="$(cat -- "$PROCESSING_WORKER_TOKEN_FILE")"
+  export PROCESSING_WORKER_TOKEN
+fi
+
 # Extra arguments support `docker compose run backend <command>` while keeping
 # the same environment preparation and never bypassing the credential.
 if [ "$#" -gt 0 ]; then

@@ -1,0 +1,195 @@
+# Worker protocol v2
+
+The OpenAPI contract is [`openapi.json`](./openapi.json). The AI enrollment, task result and consent contract is in [`AI.md`](./AI.md).
+
+## Namespaces and discovery
+
+| Namespace | Internal mount | Authentication | Lease header |
+|---|---|---|---|
+| Media | `/worker/v2/media` | Media worker bearer | `X-Worker-Lease` |
+| Compression | `/worker/v2/compression` | Compression worker bearer | `X-Worker-Lease` |
+| Processing | `/worker/v2/processing` | Processing worker bearer | `X-Worker-Lease` |
+| AI | `/worker/v2/ai` | AI worker session | `X-Worker-Lease` |
+
+Externally prefix these paths with `/api`. Credential planes are separate: worker credentials cannot access another namespace or human admin routes, and human admin credentials cannot access worker routes. AI is optional and unavailable when disabled.
+
+`GET /worker/v2` and `GET /worker/v2/tasks` provide unauthenticated static discovery: `protocolVersion: 2`, namespace entries (`mount`, `auth`, `leaseHeader`, `optional`, `available`), and currently available `{task, namespace}` entries. No credentials, owner data or queue state are included. Responses are private and non-cacheable.
+
+All namespaces use `POST /claim` and the lease token returned as `leaseToken` in the `X-Worker-Lease` header on job requests. Do not place proofs in URLs, bodies or logs. Never reuse a lease across attempts.
+
+All heartbeats use the strict envelope `{"protocolVersion":2,"capabilities":{...}}`. Capabilities are namespace-specific: media uses `formats` and `concurrency`; compression uses `tasks` and `concurrency`; processing uses the fields below; AI accepts optional `resources` (see [AI.md](AI.md)); enrollment binds its grants. Capabilities cannot add grants. Legacy worker mounts and legacy heartbeat shapes are not supported.
+
+`POST /jobs/{id}/cancel` and `POST /jobs/{id}/retry` require a current lease and `{}`. Both surrender the current attempt, not the owner's job; the backend determines requeue or terminal state. Stop work and discard unpublished outputs when the lease is stale or revoked.
+
+## Processing worker protocol (`/worker/v2/processing`)
+
+Processing workers are native v2 workers. They receive only task-specific parameters and lease-scoped input, and upload raw individual output files into a private per-job workspace. The backend remains the authority for routing, grants, leases, output limits and completion.
+
+### Transport and security
+
+- Base path: `/worker/v2/processing` internally or `/api/worker/v2/processing` through the frontend/nginx. Never configure credentials or leases in a URL, query string, fragment, JSON body or log.
+- Production traffic must use HTTPS with certificate/hostname verification. Never follow redirects with a bearer credential; treat a redirect as an error. Disable environment proxies for worker traffic.
+- Every request sends `Authorization: Bearer <token>`. Every `/jobs/:id/*` request also sends `X-Worker-Lease: <leaseToken>` from `/claim`. Credentials and leases belong only in these headers. Never log tokens, leases, input bytes, params, results or provider diagnostics.
+- JSON requests use `Content-Type: application/json` and are strict, bounded JSON objects (the backend applies a 1 MiB JSON body limit). Successful mutation responses are exactly `{}` with status `200`; errors use stable `{ "code": "...", "message": "..." }` and clients should branch on status/code, never on `message` or raw server diagnostics.
+- The processing worker token is a separate credential plane (`processing-worker-bearer`). It is issued by the authenticated owner during trusted registration; it is not a media, compression or AI credential. Revoke a leaked token immediately.
+- Processing namespace responses are private and non-cacheable. Output files are raw streams, never multipart, JSON envelopes, archives, local paths or symlinks.
+
+### Owner self service
+
+These are human-authenticated endpoints, not worker-token endpoints. Externally prefix them with `/api`. `GET /me/workers` returns the caller's registry; `?activity=recent` includes recent activity. `GET /me/workers/processing` returns the caller's processing overview and available tasks. `POST /me/workers/processing` accepts `{"name":"trusted renderer","tasks":["image.rendition"],"trusted":true}` and returns `201 {"token":"..."}`; the token is shown once. Names are trimmed and limited to 80 characters; tasks must be unique, available, and nonempty. Store the token securely. `PATCH /me/workers/processing/routing` accepts `{"routing":{"image.rendition":{"mode":"external-only"}}}` and returns the merged routing map. A `specific` rule requires an owned external `workerId`; other modes must omit it. `POST /me/workers/processing/{id}/revoke` accepts `{}` and returns 204; it revokes the credential and cancels affected active processing jobs. `/system/workers` exposes the same owner-scoped registry to administrators. Neither route grants access to another owner's workers.
+
+### Tasks
+
+The processing namespace supports six tasks:
+
+| Task | Notes |
+|---|---|
+| `image.rendition` | Render image rendition files from the leased input. |
+| `video.rendition` | Render video rendition files from the leased input. |
+| `video.frame` | Extract the requested frame(s) from the leased video input. |
+| `ai.preview` | Generate bounded AI preview files; available only when AI is enabled. |
+| `people.thumbnail` | Generate people thumbnail files; available only when AI is enabled. |
+| `people.grouping` | Compute people grouping data; available only when AI is enabled. |
+
+Task-specific parameters live in the claimed job's `params` object. Do not put credentials, owner identifiers, raw URLs or unbounded diagnostics in `params`, `resources`, `capabilities` or `result`.
+
+### `POST /heartbeat`
+
+Advertises the worker's available tasks and concurrency and refreshes its freshness window.
+
+Request body:
+
+```json
+{
+  "protocolVersion": 2,
+  "capabilities": {
+    "tasks": ["image.rendition"],
+    "concurrency": 2,
+    "resources": { "cpuPercent": 12.5, "memoryBytes": 536870912, "activeJobs": 1, "hostId": "worker-host" },
+    "capabilities": { "tasks": [{ "task": "image.rendition", "inputFormats": ["image/jpeg"], "outputFormats": ["webp"], "maxInputBytes": "67108864" }] }
+  }
+}
+```
+
+- `tasks`: non-empty array of 1–6 unique task names from the list above. Every advertised task must be granted to the worker and currently available (the three AI/people tasks require `AI_ENABLED=true`).
+- `concurrency`: integer from `1` through `8`. The worker must not run more than this many leased jobs simultaneously.
+- `resources` (optional): JSON object with only these optional fields: `cpuPercent` (finite number 0–100), `memoryBytes`, `memoryLimitBytes`, `gpuMemoryBytes`, `activeJobs` (non-negative integers), and `hostId` (non-empty, at most 128 characters, no whitespace/control characters).
+- `capabilities` (optional): Object with a `tasks` array of task descriptors. A descriptor names `task` and can constrain `inputFormats`, `outputFormats`, `encoders`, `maxInputBytes`, `maxStillBytes`, and `maxResolution` (`width`, `height`). Only advertise supported tasks; missing descriptors in a supplied report do not match.
+
+Response: `200 {}`. Heartbeats are fresh for **45 seconds**; send at startup and at least every 15 seconds (the SDK sends every 15 seconds). A worker without a fresh heartbeat is ineligible to claim. Heartbeat does not extend an existing lease. Rejected or revoked credentials return `401 PROCESSING_AUTH` with `WWW-Authenticate: Bearer`; tasks outside the worker's grants/availability are also rejected.
+
+### `POST /claim`
+
+Request body: `{}` (empty JSON object; no long-poll fields).
+
+Response `200`:
+
+```json
+{
+  "job": {
+    "id": "fb885c72-c2a9-4634-b26c-28606181e8ee",
+    "task": "image.rendition",
+    "leaseToken": "<opaque-lease>",
+    "params": { "width": 1280, "height": 720 },
+    "inputBytes": "12345",
+    "priority": 3
+  }
+}
+```
+
+No claimable work returns `{"job": null}`. Claim is atomic per worker and enforces both advertised `concurrency` and grants. Each successful claim returns a **120-second lease**; leases never preempt another live lease. `id` is a safe server job identifier (canonical UUID in the current backend), `params` is a task-specific JSON object, and `inputBytes` is a positive decimal string of the exact input byte length (up to JavaScript's safe integer range). Optional `priority` ranges from 0 (background) to 4 (critical); apply aging when waiting for shared host slots. Poll with backoff while idle; never tight-loop.
+
+### `GET /jobs/:id/input`
+
+Requires `X-Worker-Lease`. Streams the job's exact input bytes as `application/octet-stream` with `Content-Length` equal to `inputBytes` and no non-identity `Content-Encoding`. Send `Accept-Encoding: identity` and stream to disk with bounded chunks; never buffer an unbounded input in memory. The backend rechecks the lease, worker status and task availability before and during the stream and aborts a stale stream.
+
+- Success: `200` raw input stream.
+- `401 PROCESSING_AUTH`: credential/worker revoked or task unavailable; stop the worker and check status.
+- `404 NOT_FOUND`: missing/invalid job id or missing input; treat as lease lost.
+- `409 LEASE_STALE` (or `409 WORKSPACE_BUSY`): lease/job no longer valid or workspace busy; abort, discard partial input and never upload/complete with that lease.
+
+Verify the received byte count equals `inputBytes`; if the response is truncated, oversized or has a mismatched `Content-Length`/encoding, discard the partial file and report failure only if the lease is still live.
+
+### `PUT /jobs/:id/output/:name`
+
+Requires `X-Worker-Lease`. Uploads one **individual flat file** as a raw streaming request body. `name` must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,190}`; path separators, traversals, hidden names and directories are rejected (`400 VALIDATION_ERROR`).
+
+- `Content-Length` is required and must equal the exact raw byte length of the single file. Do not use `Transfer-Encoding: chunked`, multipart, base64 or a JSON/archive envelope. `Content-Type` is optional metadata (for example `application/octet-stream` or an appropriate media type).
+- The server writes to a private temporary file, rechecks the lease, and atomically renames the file into the job workspace. Upload every output before `complete`; output names are independent flat files.
+- Server limits: at most 64 output files per job, 1 GiB per file and 4 GiB total output bytes. Larger uploads return `413 PROCESSING_OUTPUT_LIMIT`; known oversized `Content-Length`/overflow is bounded and the connection may close.
+- Responses: `200 {}` on success; `400 VALIDATION_ERROR` for invalid name/Content-Length; `401 PROCESSING_AUTH`; `409 LEASE_STALE` or `409 WORKSPACE_BUSY`; `413 PROCESSING_OUTPUT_LIMIT`.
+
+Stream from the output source with backpressure and do not retry a partial upload under a stale lease. A `401/403/404/409/410` response means the lease is lost: abort, discard remaining work and do not call `complete`/`fail` with that lease.
+
+### `POST /jobs/:id/renew`
+
+Requires `X-Worker-Lease`. Request body is a JSON object with optional measured progress:
+
+```json
+{ "progressPercent": 68, "etaSeconds": 39 }
+```
+
+- `progressPercent`: optional integer `0..100`.
+- `etaSeconds`: optional integer `1..604800`.
+- Omit unknown values; both fields may be omitted (`{}`). Values are informational and never authorize a transition.
+
+Success: `200 {}`, extending the lease by up to **120 seconds** from the renewal (never beyond the job's producer lifetime). Renew well before expiry (the SDK renews every 40 seconds and before/after long phases). A stale, expired, revoked or mismatched lease returns `409 LEASE_STALE` (or `401` if the credential/task is revoked); stop work immediately, discard outputs and do not complete or fail with that lease.
+
+### `POST /jobs/:id/complete`
+
+Requires `X-Worker-Lease`. Request body:
+
+```json
+{ "result": { "artifacts": ["rendition.bin"] } }
+```
+
+- `result` is required and must be a JSON object (task-specific result metadata; never secrets, tokens, local paths or raw media). Requests are bounded to the backend JSON limit.
+- All output files must already have been uploaded under this lease. The backend records the result and marks the job completed atomically after rechecking the lease and workspace.
+- Success: `200 {}`. Completion is terminal for this lease; stop renewing and do not reuse the lease. A stale or already-finalized lease returns `409 LEASE_STALE`; do not retry with that lease.
+
+### `POST /jobs/:id/fail`
+
+Requires `X-Worker-Lease`. Request body: `{}`. Reports that this lease attempt could not produce a valid result; the scheduler owns retry/attempt limits and may assign a fresh workspace later. Never send raw exception text, paths, URLs, media or diagnostics.
+
+Success: `200 {}`; the job records `WORKER_FAILED`. Stale/expired leases return `409 LEASE_STALE`; if the lease is already lost, do not call `fail` (abort and let the scheduler recover the lease).
+
+### Processing timing and shutdown
+
+- **Heartbeat freshness:** 45 seconds. Send at startup and every 15 seconds; a worker with an older heartbeat is not claimable.
+- **Lease TTL:** 120 seconds from claim/renew. Never publish or complete after local lease expiry or a lease-lost response.
+- **Safe shutdown:** stop claiming new work and stop heartbeat first; allow active jobs a bounded drain, otherwise cancel their handlers, stop renewal, discard partial outputs/input workspaces and let leases expire/recover server-side. Never upload a partial file or complete with a cancelled job's lease. Remove private temporary files.
+
+### Processing errors and SDK behavior
+
+| Status | Typical code | Client action |
+|---|---|---|
+| `400` | `VALIDATION_ERROR` | Fix request/JSON/name/length; do not repeat malformed request. |
+| `401` | `PROCESSING_AUTH` | Stop and check worker token/grants/availability; response includes `WWW-Authenticate: Bearer`. Never log token. |
+| `403` | — | Treat as lease/auth loss. |
+| `404` | `NOT_FOUND` | Treat as lease lost for a job request; do not retry with old lease. |
+| `409` | `LEASE_STALE`, `WORKSPACE_BUSY` | Lease/workspace lost for this attempt; abort and discard output. |
+| `410` | — | Lease lost/gone; abort. |
+| `413` | `PROCESSING_OUTPUT_LIMIT` | Output exceeds server limits; report failure if lease is still live. |
+| `429`/`408`/`5xx` | — | Transient; bounded backoff while respecting lease expiry. |
+
+An independent standard-library Python SDK and worker loop live at [`../../../sdk/python/README.md`](../../../sdk/python/README.md). The SDK requires HTTPS by default, rejects redirects, never logs secrets, streams input/output with exact `Content-Length`, sends heartbeat every 15 seconds, renews every 40 seconds, handles safe shutdown and exposes a simple task-handler example.
+
+## Media namespace
+
+`POST /heartbeat` requires `{"protocolVersion":2,"capabilities":{"formats":["image/jpeg"],"concurrency":1}}`. Concurrency is 1–64; formats are unique and drawn from `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`, `image/heic`, `image/heif`, `video/mp4`, `video/quicktime`, `video/webm`. Success is 204. `POST /claim` accepts `{}` and returns `{"job":null}` or a job containing `id`, `task` (`image.thumbnail` or `video.thumbnail`), `leaseToken`, `leaseExpiresAt`, `mimeType`, decimal-string `sizeBytes`, and integer `profileVersion`.
+
+With the lease header, `GET /jobs/{id}/input` streams the original; `POST /jobs/{id}/renew` accepts `{}` or measured progress and returns `{"expiresAt":"<ISO timestamp>"}`. `PUT /jobs/{id}/result` sends a raw `image/webp` body, no compression encoding, at most 2,097,152 bytes; successful publication returns 204. `POST /jobs/{id}/fail` requires `{"code":"TEMPORARY"}` where code matches `[A-Z][A-Z0-9_]{0,47}` and returns 204. `cancel` and `retry` accept `{}` and return 204. The server validates the result before publication; never send paths or diagnostics as failure codes.
+
+## Compression namespace
+
+`POST /heartbeat` requires `{"protocolVersion":2,"capabilities":{"tasks":["image.compress"],"concurrency":1}}`; tasks are `image.compress` and/or `video.compress`, concurrency is 1–4. Success is `200 {}`. `POST /claim` accepts `{}` and returns `{"job":null}` or a job with `id`, `task`, `mimeType`, decimal-string `sizeBytes`, and `leaseToken`. The lease lasts 120 seconds; renew before expiry.
+
+All job operations require the lease header. `GET /jobs/{id}/input` streams the source and supports HTTP Range. `POST /jobs/{id}/renew` accepts `{}` or `progressPercent` (integer 0–100) and `etaSeconds` (integer 1–604800), and returns `{}`. To upload, first `POST /jobs/{id}/output` with `{"sizeBytes":"12345","mimeType":"image/webp","sha256":"<64 lowercase hex digits>"}`; allowed output types are `image/webp`, `image/avif`, `video/webm`, and `video/mp4` as appropriate to the task. The response gives a decimal-string `offset` and numeric `chunkSize`. Send raw chunks to `PUT /jobs/{id}/output` with `Content-Range: bytes start-end/total`; every chunk must be 16 MiB except the final remainder. Each response gives the acknowledged decimal-string `offset`. Resume from that offset, not from an assumed write. `POST /jobs/{id}/complete` accepts `{"normalized":false}` (field defaults false) and hands off the uploaded output. `POST /jobs/{id}/skip` accepts `{"reason":"unsupported"}` or `{"reason":"insufficient"}`, with an optional stable `detail` code; `POST /jobs/{id}/fail`, `/cancel`, and `/retry` accept `{}`. These mutations return `{}`.
+
+## Operations note
+
+In the compression namespace, successful `POST /jobs/:id/complete` means the uploaded result was durably queued for trusted validation, not that it passed validation. Stop renewing the encoder lease after handoff. A retry with the same lease proof is idempotent while the job is validating, in review or completed. Clients need not keep the request open for the decode. Do not put worker credentials in URLs or logs.
+
+Compression heartbeats advertise tasks and concurrency (integer 1–4). Each lease renew request can include measured `progressPercent` (integer 0–100) and `etaSeconds` (integer 1–604800). Omit unknown values. These fields are informational only and never authorize a transition.
+
+For processing, successful `complete` is final for the lease; output artifacts are collected after completion from the job's private workspace. Stop renewing and discard local state after `complete`, and never reuse a processing lease across attempts.

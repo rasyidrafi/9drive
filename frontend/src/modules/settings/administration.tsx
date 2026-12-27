@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useLocation } from 'react-router'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './media-settings'
 import { CompressionJobsAdmin, CompressionWorkersAdmin } from './compression-settings'
+import { ProcessingWorkersDashboard } from './processing-workers-dashboard'
 import { adminFiltersFor, parseSettingsHash, processingHash, processingTabsFor, filteredHash, type AdminFilter, type ProcessingTab } from './navigation'
 import { AdminExtension, adminSection } from '@admin-extension'
 import type { AdminExtensionProps } from '@/admin-extension'
@@ -37,6 +38,10 @@ function useVisitedExtension(extensionOpen: boolean) {
   return visited || extensionOpen
 }
 
+function isExtensionOpen(active: string, aiAvailable: boolean) {
+  return aiAvailable && (active === 'processing' || active === 'workers' || active === 'jobs')
+}
+
 function useAdministrationView(active: string) {
   // WHY: Keep an active backfill running when switching sections, but don't fetch workers before first use.
   const hash = useLocation().hash.slice(1)
@@ -45,10 +50,12 @@ function useAdministrationView(active: string) {
   const tab: ProcessingTab = aiAvailable ? parsed?.tab ?? 'thumbnails' : 'thumbnails'
   const filter: AdminFilter = parsed?.filter ?? 'all'
   const processingTabs = processingTabsFor(aiAvailable)
-  const filters = adminFiltersFor(aiAvailable)
+  const filters = active === 'workers'
+    ? adminFiltersFor(aiAvailable, { includeAll: true })
+    : adminFiltersFor(aiAvailable)
   // WHY: Old unfiltered hashes remain valid, but resolve to one concrete type.
   const effectiveFilter: AdminFilter = filters.includes(filter) ? filter : 'thumbnails'
-  const extensionOpen = aiAvailable && (active === 'processing' || active === 'workers' || active === 'jobs')
+  const extensionOpen = isExtensionOpen(active, aiAvailable)
   const visitedAi = useVisitedExtension(extensionOpen)
   const extensionPanel = resolveExtensionPanel({ active, tab, effectiveFilter })
   const refreshScope = resolveRefreshScope({ active, tab, effectiveFilter })
@@ -72,6 +79,7 @@ function WorkersPanel({ filter, filters }: { filter: AdminFilter; filters: reado
   return <section className="storage-stack processing-view">
     <SettingsDetailHeader title="Workers" description="Manage where processing runs." />
     <FilterTabs section="workers" value={filter} available={filters} />
+    <div hidden={filter !== 'all'}><ProcessingWorkersDashboard /></div>
     <div hidden={filter !== 'thumbnails'}><MediaWorkers /></div>
     <div hidden={filter !== 'compression'}><CompressionWorkersAdmin /></div>
   </section>

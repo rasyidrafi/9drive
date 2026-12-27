@@ -13,7 +13,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../src/utils/jwt.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 const { requireAdmin, requireAuth } = require('../src/middleware/auth.middleware.js') as typeof import('../src/middleware/auth.middleware.js')
-const { adminRouter } = require('../src/modules/media/admin.routes.js') as typeof import('../src/modules/media/admin.routes.js')
+const { adminRouter, ownerMediaRouter } = require('../src/modules/media/admin.routes.js') as typeof import('../src/modules/media/admin.routes.js')
 const { heartbeat } = require('../src/modules/media/auth.js') as typeof import('../src/modules/media/auth.js')
 
 const owner = randomUUID()
@@ -216,6 +216,7 @@ before(async () => {
   const app = express()
   app.use(express.json())
   app.use('/system/media', requireAuth, requireAdmin, adminRouter)
+  app.use('/me/media', requireAuth, ownerMediaRouter)
   app.use(errorMiddleware)
   server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -251,6 +252,31 @@ test('admin routes are protected by the mounted auth and admin middleware', asyn
   const ok = await call('GET', '/overview')
   assert.equal(ok.status, 200)
   assert.equal(ok.cache, 'private, no-store')
+})
+
+test('owner media routes isolate member settings and workers and exclude admin actions', async () => {
+  const ownerBase = base.replace('/system/media', '/me/media')
+  async function request(method: string, path: string, data?: unknown, token: string | null = memberToken) {
+    return fetch(`${ownerBase}${path}`, {
+      method,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    })
+  }
+  const foreign = addWorker({ userId: owner })
+  const own = addWorker({ userId: member })
+  assert.equal((await request('GET', '/overview', undefined, null)).status, 401)
+  const overview = await request('GET', '/overview')
+  assert.equal(overview.status, 200)
+  const body = await overview.json() as Row
+  assert.deepEqual(body.workers.map((worker: Row) => worker.id), [own.id])
+  assert.equal((await request('PATCH', `/workers/${foreign.id}`, { status: 'paused' })).status, 404)
+  assert.equal((await request('PATCH', `/workers/${own.id}`, { status: 'paused' })).status, 204)
+  assert.equal((await request('PATCH', '/policy', { imageRouting: 'external-only' })).status, 204)
+  assert.equal(policies.get(member)?.imageRouting, 'external-only')
+  assert.equal((await request('POST', '/workers', { trusted: true, name: 'Member worker', tasks: ['image.thumbnail'], maxConcurrency: 1 })).status, 201)
+  assert.equal((await request('POST', '/backfill', {})).status, 404)
+  assert.equal((await request('POST', '/retry', {})).status, 404)
 })
 
 test('overview returns policy defaults and managed metadata with scoped workers and jobs', async () => {
@@ -422,7 +448,7 @@ test('POST retry requeues only failed jobs for the owner and validates an empty 
 })
 
 test('POST workers creates an active external worker with a one-time credential and all granted formats', async () => {
-  const created = await call('POST', '/workers', { name: '  Desk worker  ', tasks: ['image.thumbnail'], maxConcurrency: 2 })
+  const created = await call('POST', '/workers', { trusted: true, name: '  Desk worker  ', tasks: ['image.thumbnail'], maxConcurrency: 2 })
   assert.equal(created.status, 201)
   assert.equal(created.cache, 'private, no-store')
   assert.deepEqual(Object.keys(created.body).sort(), ['token', 'worker'])
@@ -442,12 +468,12 @@ test('POST workers creates an active external worker with a one-time credential 
   assert.equal(row.credentialHash, createHash('sha256').update(token).digest('hex'))
   assert.ok(!JSON.stringify(row).includes(token))
 
-  const video = await call('POST', '/workers', { name: 'Video desk', tasks: ['video.thumbnail'], maxConcurrency: 1 })
+  const video = await call('POST', '/workers', { trusted: true, name: 'Video desk', tasks: ['video.thumbnail'], maxConcurrency: 1 })
   assert.equal(video.status, 201)
   assert.deepEqual(workers.get(video.body.worker.id)!.mediaFormats, videoFormats)
   assert.deepEqual(workers.get(video.body.worker.id)!.grants, [{ task: 'video.thumbnail' }])
 
-  const both = await call('POST', '/workers', {
+  const both = await call('POST', '/workers', { trusted: true,
     name: 'Both desk', tasks: ['video.thumbnail', 'image.thumbnail'], maxConcurrency: 8,
   })
   assert.equal(both.status, 201)
@@ -458,18 +484,19 @@ test('POST workers creates an active external worker with a one-time credential 
 
   const count = workers.size
   for (const body of [
-    { name: ' ', tasks: ['image.thumbnail'], maxConcurrency: 1 },
-    { name: 'x'.repeat(81), tasks: ['image.thumbnail'], maxConcurrency: 1 },
-    { name: 'Bad', tasks: [], maxConcurrency: 1 },
-    { name: 'Bad', tasks: ['image.classification'], maxConcurrency: 1 },
-    { name: 'Bad', tasks: ['future.unknown'], maxConcurrency: 1 },
-    { name: 'Bad', tasks: ['image.thumbnail', 'image.thumbnail'], maxConcurrency: 1 },
-    { name: 'Bad', tasks: 'image.thumbnail', maxConcurrency: 1 },
-    { name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 0 },
-    { name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 9 },
-    { name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 1.5 },
-    { name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: '2' },
-    { name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 1, approved: true },
+    { name: 'Missing trust', tasks: ['image.thumbnail'], maxConcurrency: 1 },
+    { trusted: true, name: ' ', tasks: ['image.thumbnail'], maxConcurrency: 1 },
+    { trusted: true, name: 'x'.repeat(81), tasks: ['image.thumbnail'], maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: [], maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: ['image.classification'], maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: ['future.unknown'], maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail', 'image.thumbnail'], maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: 'image.thumbnail', maxConcurrency: 1 },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 0 },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 9 },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 1.5 },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: '2' },
+    { trusted: true, name: 'Bad', tasks: ['image.thumbnail'], maxConcurrency: 1, approved: true },
   ]) {
     const response = await call('POST', '/workers', body)
     assert.equal(response.status, 400, JSON.stringify(body))

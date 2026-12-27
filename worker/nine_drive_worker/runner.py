@@ -403,6 +403,8 @@ def _infer_frames(frames, job, plugin):
 
 
 def process_job(client, lease, plugin):
+    from .host_budget import LeaseLost, host_slot
+
     keeper = LeaseKeeper(client, lease)
     keeper.start()
     try:
@@ -422,7 +424,10 @@ def process_job(client, lease, plugin):
             return "lease lost"
         try:
             job = _with_taxonomy(client, lease.job)
-            result = _infer_frames(frames, job, plugin)
+            with host_slot(job.task, lost=lambda: keeper.lost):
+                result = _infer_frames(frames, job, plugin)
+        except LeaseLost:
+            return "lease lost"
         except PluginError as error:
             code = getattr(error, "code", None)
             if type(code) is not str or code not in (

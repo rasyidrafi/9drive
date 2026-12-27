@@ -33,6 +33,7 @@ services:
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
+      PROCESSING_WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
       # Private derived previews shared with the two single-flight workers.
       RENDITION_ROOT: /var/lib/9drive/renditions
       RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
@@ -63,11 +64,12 @@ services:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
       - compression_secrets:/var/lib/9drive/compression-secrets
+      - processing_secrets:/var/lib/9drive/processing-secrets
       - rendition_outputs:/var/lib/9drive/renditions
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
 
-  # One project-local build for all four core workers. Entrypoints, secrets
+  # One project-local build for trusted workers. Entrypoints, secrets
   # and limits remain per service. Never pull a worker image from a registry.
   media-worker:
     build:
@@ -97,7 +99,7 @@ services:
           memory: 2G
           pids: 128
     environment:
-      MEDIA_API_URL: http://backend:4000/media-worker/v1
+      MEDIA_API_URL: http://backend:4000/worker/v2/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       HOME: /tmp
       TMPDIR: /tmp
@@ -119,14 +121,57 @@ services:
           memory: 4G
           pids: 128
     environment:
-      COMPRESSION_API_URL: http://backend:4000/compression-worker/v1
+      COMPRESSION_API_URL: http://backend:4000/worker/v2/compression
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
       COMPRESSION_IMAGE_ENABLED: "${COMPRESSION_IMAGE_ENABLED:-true}"
+      VIDEO_ENCODER: libsvtav1
+      VIDEO_PRESET: "7"
+      VIDEO_CRF: "37"
+      VIDEO_THREADS: "2"
       COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
       HOME: /tmp
       TMPDIR: /tmp
     volumes:
       - compression_secrets:/var/lib/9drive/compression-secrets:ro
+
+  processing-worker:
+    build:
+      context: ./backend
+      dockerfile: ../workers/Dockerfile
+      target: processing
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
+    cpus: 2.0
+    mem_limit: 4g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+          pids: 128
+    environment:
+      AI_ENABLED: ${AI_ENABLED:-false}
+      WORKER_URL: http://backend:4000/worker/v2/processing
+      WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        WORKER_TASKS=image.rendition,video.rendition,video.frame
+        if [ "$$AI_ENABLED" = true ]; then
+          WORKER_TASKS="$$WORKER_TASKS,ai.preview,people.thumbnail,people.grouping"
+        fi
+        export WORKER_TASKS
+        exec node dist/scripts/processing-worker.js
+    volumes:
+      - processing_secrets:/var/lib/9drive/processing-secrets:ro
 
   rendition-image-worker:
     <<: *core-worker
@@ -200,6 +245,8 @@ services:
         condition: service_started
       compression-worker:
         condition: service_started
+      processing-worker:
+        condition: service_started
       rendition-image-worker:
         condition: service_started
       rendition-video-worker:
@@ -218,5 +265,6 @@ volumes:
   media_outputs:
   media_secrets:
   compression_secrets:
+  processing_secrets:
   rendition_outputs:
   mysql_data:

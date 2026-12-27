@@ -1,4 +1,5 @@
 import { videoTimeoutMs } from '../compression/video-policy.js'
+import type { EncodeProgress } from './video-progress.js'
 import {
   CompressionWorkerError,
   assertSkipReason,
@@ -51,6 +52,9 @@ const MAX_STALLED_UPLOAD_ATTEMPTS = 5
 const RETRY_DELAY_MS = 100
 const CONFIGURATION_ERROR = 'Invalid compression worker configuration.'
 const LOCAL_HOSTS = new Set(['backend', 'localhost', '127.0.0.1', '[::1]'])
+const MAX_WORKER_CONCURRENCY = 4
+
+export type CompressionHeartbeatOptions = { signal: AbortSignal; concurrency?: number; resources?: import('../workers/host-resources.js').ProcessingResources; capabilities?: Record<string, unknown> }
 
 export type CompressionClientOptions = {
   apiTimeoutMs?: number
@@ -88,6 +92,19 @@ function parseBaseUrl(base: string, token: string): string {
   return url.toString().replace(/\/+$/, '')
 }
 
+export function isCompressionConcurrency(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) &&
+    value >= 1 && value <= MAX_WORKER_CONCURRENCY
+}
+
+function heartbeatOptions(request: AbortSignal | CompressionHeartbeatOptions): CompressionHeartbeatOptions {
+  if (!('signal' in request)) return { signal: request }
+  if (request.concurrency !== undefined && !isCompressionConcurrency(request.concurrency)) {
+    throw new CompressionWorkerError('INVALID_JOB')
+  }
+  return request
+}
+
 export class CompressionWorkerClient {
   private readonly base: string
   private readonly apiTimeoutMs: number
@@ -119,13 +136,15 @@ export class CompressionWorkerClient {
     }
   }
 
-  async heartbeat(tasks: CompressionTask[], signal: AbortSignal): Promise<void> {
+  async heartbeat(tasks: CompressionTask[], request: AbortSignal | CompressionHeartbeatOptions): Promise<void> {
     if (!Array.isArray(tasks) || tasks.length === 0 || tasks.length > 2 || tasks.some(task => !isTask(task))) {
       throw new CompressionWorkerError('INVALID_JOB')
     }
+    const { signal, concurrency, resources, capabilities } = heartbeatOptions(request)
+    const body = { protocolVersion: 2, capabilities: { tasks, concurrency: concurrency ?? 1, resources, capabilities } }
     const response = await this.request({
       path: '/heartbeat',
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks, capacity: 1 }) },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await discard(response)
@@ -145,10 +164,10 @@ export class CompressionWorkerClient {
     return claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
   }
 
-  async renew(job: CompressionJob, signal: AbortSignal): Promise<void> {
+  async renew(job: CompressionJob & { progress?: EncodeProgress }, signal: AbortSignal): Promise<void> {
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/renew`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken }, body: '{}' },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify(job.progress ?? {}) },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await discard(response)
@@ -160,7 +179,7 @@ export class CompressionWorkerClient {
     const expected = expectedInputBytes(job)
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/input`,
-      init: { method: 'GET', headers: { 'X-Compression-Lease': job.leaseToken, 'Accept-Encoding': 'identity' } },
+      init: { method: 'GET', headers: { 'X-Worker-Lease': job.leaseToken, 'Accept-Encoding': 'identity' } },
       signal, timeoutMs: this.transferTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await receiveInput(response, { expected, destination })
@@ -172,7 +191,7 @@ export class CompressionWorkerClient {
       path: `/jobs/${encodeURIComponent(job.id)}/skip`,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken },
+        headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken },
         body: JSON.stringify({ reason, detail }),
       },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
@@ -184,7 +203,7 @@ export class CompressionWorkerClient {
   async fail(job: CompressionJob, signal: AbortSignal): Promise<void> {
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/fail`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken }, body: '{}' },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: '{}' },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await discard(response)
@@ -197,7 +216,7 @@ export class CompressionWorkerClient {
       path: `/jobs/${encodeURIComponent(job.id)}/output`,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken },
+        headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken },
         body: JSON.stringify({ sizeBytes: declaration.sizeBytes, mimeType: declaration.mimeType, sha256: declaration.sha256 }),
       },
       signal, timeoutMs: this.apiTimeoutMs, code: 'OUTPUT_FAILED',
@@ -216,7 +235,7 @@ export class CompressionWorkerClient {
       path: `/jobs/${encodeURIComponent(job.id)}/output`,
       init: {
         method: 'PUT',
-        headers: { 'Content-Type': mimeType, 'Content-Range': range, 'X-Compression-Lease': job.leaseToken },
+        headers: { 'Content-Type': mimeType, 'Content-Range': range, 'X-Worker-Lease': job.leaseToken },
         body: new Uint8Array(chunk),
       },
       signal, timeoutMs: this.transferTimeoutMs, code: 'OUTPUT_FAILED',
@@ -232,7 +251,7 @@ export class CompressionWorkerClient {
   async complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void> {
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/complete`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken }, body: JSON.stringify({ normalized: job.normalized }) },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify({ normalized: job.normalized }) },
       signal, timeoutMs: this.completeTimeoutMs, code: 'OUTPUT_FAILED',
     })
     await discard(response)

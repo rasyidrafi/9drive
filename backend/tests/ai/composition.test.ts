@@ -21,7 +21,7 @@ test('explicit v1 opt-in serves private routes without loading the Redis client'
   assert.equal(admin.status, 401)
   assert.match(admin.headers.get('cache-control') ?? '', /no-store/)
   assert.equal((await fetch(`${base}/system/ai/policy`)).status, 401)
-  const worker = await fetch(`${base}/worker/v1/register`, { method: 'POST' })
+  const worker = await fetch(`${base}/worker/v2/ai/register`, { method: 'POST' })
   assert.equal(worker.status, 400)
   assert.match(worker.headers.get('cache-control') ?? '', /no-store/)
   assert.ok(scans >= 1, 'upload recovery starts even without a Redis client')

@@ -29,7 +29,7 @@ await request('/system/media/overview', other, 'GET', null, 403)
 const ai = process.env.AI_ENABLED === 'true'
 if (ai) await request('/system/ai/workers', other, 'GET', null, 403)
 else {
-  for (const path of ['/system/ai/workers', '/worker/v1/register']) {
+  for (const path of ['/system/ai/workers', '/worker/v2/ai/register']) {
     const response = await fetch(`${origin}/api${path}`, {
       method: path.includes('register') ? 'POST' : 'GET', headers: { Authorization: `Bearer ${owner}` },
     })
@@ -64,7 +64,7 @@ try {
   const page = await browser.newPage({ serviceWorkers: 'block' })
   let workerRequests = 0
   page.on('request', req => {
-    if (/\/api\/(system\/ai|worker\/v1)(\/|$)/.test(new URL(req.url()).pathname)) workerRequests++
+    if (/\/api\/(system\/ai|worker\/v2\/ai)(\/|$)/.test(new URL(req.url()).pathname)) workerRequests++
   })
   page.setDefaultTimeout(15000)
   const errors = []
@@ -74,6 +74,9 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Login', exact: true }).click()
   await page.waitForURL('**/all-files')
+  const { checkProcessingWorkers } = await import('./processing-workers.mjs')
+  await checkProcessingWorkers(page, request, owner, other, ai)
+  await page.goto(origin + '/all-files')
   async function upload(name, mimeType, buffer) {
     await page.getByRole('button', { name: 'Upload', exact: true }).click()
     const form = page.getByRole('dialog', { name: 'Upload files' })

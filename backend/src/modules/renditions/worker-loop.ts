@@ -3,6 +3,8 @@ import { runImageBackfillBatch } from './backfill.js'
 import { cleanupRenditions } from './cleanup.js'
 import { claimManualFrame, processManualFrame } from './manual-frame-queue.js'
 import { ensureRoot, renditionRoot, type RenditionKind } from './queue.js'
+import { loadRemoteDispatcher } from './remote-dispatch.js'
+import type { RemoteDispatcher } from './remote-types.js'
 import { processRenditionJob } from './worker-job.js'
 import { acquireWorkerLock, nextRenditionJob, recoverRunningJobs } from './worker-schedule.js'
 import { backfillIntervalMs, cleanupIntervalMs, pollMs } from './worker-settings.js'
@@ -13,15 +15,10 @@ const HEARTBEAT_INTERVAL_MS = 5_000
 const ITERATION_RETRY_MS = 5_000
 
 type Database = typeof import('../../config/prisma.js')['prisma']
-type ManualModule = typeof import('./manual-frame.js')
 type WorkerModules = {
   database: Database
   stageSource: typeof import('./source.js')['stageSource']
-  renderImage: typeof import('./image.js')['renderImage']
-  renderVideo: typeof import('./video.js')['renderVideo']
-  directFromPrefix: typeof import('./video.js')['directFromPrefix']
-  renderStoryboard: typeof import('./storyboard.js')['renderStoryboard']
-  manual: ManualModule | undefined
+  dispatch: RemoteDispatcher
 }
 type WorkerLoopContext = {
   root: string
@@ -30,7 +27,6 @@ type WorkerLoopContext = {
   deps: WorkerDependencies
   lock: WorkerLock
   signal: AbortSignal
-  manual: ManualModule | undefined
   lastCleanup: number
   lastBackfill: number
 }
@@ -73,23 +69,16 @@ function startWorkerHeartbeat(lock: WorkerLock, stop: () => void): NodeJS.Timeou
   }, HEARTBEAT_INTERVAL_MS)
 }
 
-async function loadWorkerModules(kind: RenditionKind): Promise<WorkerModules> {
-  const [db, source, image, video, storyboard] = await Promise.all([
+async function loadWorkerModules(): Promise<WorkerModules> {
+  const [db, source, dispatch] = await Promise.all([
     import('../../config/prisma.js'),
     import('./source.js'),
-    import('./image.js'),
-    import('./video.js'),
-    import('./storyboard.js'),
+    loadRemoteDispatcher(),
   ])
-  const manual = kind === 'video' ? await import('./manual-frame.js') : undefined
   return {
     database: db.prisma,
     stageSource: source.stageSource,
-    renderImage: image.renderImage,
-    renderVideo: video.renderVideo,
-    directFromPrefix: video.directFromPrefix,
-    renderStoryboard: storyboard.renderStoryboard,
-    manual,
+    dispatch,
   }
 }
 
@@ -97,10 +86,7 @@ function createDependencies(modules: WorkerModules, ownsLock: () => Promise<bool
   return {
     loadFile: id => modules.database.file.findUnique({ where: { id }, include: { connectedAccount: true } }),
     stageSource: modules.stageSource,
-    renderImage: modules.renderImage,
-    renderVideo: modules.renderVideo,
-    directFromPrefix: modules.directFromPrefix,
-    renderStoryboard: modules.renderStoryboard,
+    dispatch: modules.dispatch,
     ownsLock,
   }
 }
@@ -117,7 +103,6 @@ async function runWorkerIterations(options: WorkerSessionOptions): Promise<void>
     deps,
     lock: options.lock,
     signal: options.signal,
-    manual: options.modules.manual,
     lastCleanup: 0,
     lastBackfill: 0,
   }
@@ -131,13 +116,12 @@ async function maybeCleanup(context: WorkerLoopContext, now: number): Promise<vo
 }
 
 async function processManualClaim(context: WorkerLoopContext): Promise<boolean> {
-  const manual = context.manual
-  if (manual === undefined) return false
+  if (context.kind !== 'video') return false
   const claim = await claimManualFrame(context.database)
   if (claim === undefined) return false
   const deps = {
     stageSource: context.deps.stageSource,
-    renderManualFrame: manual.renderManualFrame,
+    dispatch: context.deps.dispatch,
     ownsLock: context.lock.owns,
   }
   const completed = await processManualFrame(context.root, { db: context.database, claim, deps, shutdown: context.signal })
@@ -202,7 +186,7 @@ export async function runRenditionWorker(kind: RenditionKind, shutdown: AbortSig
   let prisma: Database | undefined
   try {
     // WHY: Defer optional imports until enabled and keep the lock alive while loading.
-    const modules = await loadWorkerModules(kind)
+    const modules = await loadWorkerModules()
     prisma = modules.database
     await runWorkerIterations({ root, kind, modules, lock, signal: localStop.signal })
   } finally {

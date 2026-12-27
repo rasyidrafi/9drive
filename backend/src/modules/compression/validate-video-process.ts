@@ -26,6 +26,7 @@ export const RESTRICTED_MOV_INPUT_ARGS = [
 
 export type ProcessOptions = {
   program: 'ffmpeg' | 'ffprobe'
+  logSettings?: Record<`${string}_LOG`, string>
   args: string[]
   assets: Asset[]
   signal: AbortSignal
@@ -68,7 +69,7 @@ function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
   try {
     child = spawn(options.program, options.args, {
       stdio: options.assets.length === 2 ? [PIPE, PIPE, PIPE, PIPE] : [PIPE, PIPE, PIPE],
-      env: { PATH: mediaConfig.executablePath ?? PROCESS_PATH_FALLBACK, LANG: 'C', LC_ALL: 'C' },
+      env: { ...options.logSettings, PATH: mediaConfig.executablePath ?? PROCESS_PATH_FALLBACK, LANG: 'C', LC_ALL: 'C' },
     })
   } catch { unsafe() }
   const { stdin, stdout, stderr } = child

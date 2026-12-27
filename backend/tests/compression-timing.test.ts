@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { attemptTiming } from '../src/modules/compression/attempt.js'
+import { renewalProgress } from '../src/modules/workers/progress.js'
+import { videoProgress, type EncodeProgress } from '../src/modules/compressor/video-progress.js'
+
+test('video progress uses measured ffmpeg timestamps and speed, never reusing a previous estimate', () => {
+  const reports: (EncodeProgress | undefined)[] = []
+  const consume = videoProgress(120, report => reports.push(report))
+  consume(Buffer.from('out_time_us=3000'))
+  consume(Buffer.from('0000\nspeed= 1.5x\nprogress=continue\nout_time_us=60000000\nspeed=N/A\n'))
+  consume(Buffer.from('progress=continue\nprogress=end\n'))
+  assert.deepEqual(reports, [{ progressPercent: 25, etaSeconds: 60 }, { progressPercent: 50 }, undefined])
+  videoProgress(0, report => reports.push(report))(Buffer.from('out_time_us=1\nspeed=1x\nprogress=continue\n'))
+  assert.equal(reports.at(-1), undefined)
+})
+
+test('renewals preserve zero progress, anchor ETA to the report and clear missing measurements', () => {
+  const now = new Date(10_000)
+  assert.deepEqual(renewalProgress({ progressPercent: 0, etaSeconds: 42 }, now), {
+    progressPercent: 0, etaAt: new Date(52_000),
+  })
+  assert.deepEqual(renewalProgress(undefined), { progressPercent: null, etaAt: null })
+  for (const progressPercent of [-1, 101, 2.5, '1']) assert.throws(() => renewalProgress({ progressPercent }))
+  for (const etaSeconds of [-1, 0, 1e12, '2']) assert.throws(() => renewalProgress({ etaSeconds }))
+})
+
+test('requeue resets processing timestamps, terminal transitions retain them', () => {
+  const requeued = attemptTiming(true)
+  assert.ok(requeued.queuedAt instanceof Date)
+  assert.equal(requeued.startedAt, null)
+  assert.equal(requeued.processingFinishedAt, null)
+  assert.equal(requeued.completedAt, null)
+  const terminal = attemptTiming(false)
+  assert.ok(terminal.completedAt instanceof Date)
+  assert.ok(!('startedAt' in terminal))
+})

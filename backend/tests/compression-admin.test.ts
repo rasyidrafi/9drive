@@ -88,6 +88,7 @@ function addPolicy(userId: string, over: Row = {}) {
 function matchesJob(row: JobRow, where: Row = {}): boolean {
   if (where.userId !== undefined && row.userId !== where.userId) return false
   if (where.status !== undefined && row.status !== where.status) return false
+  if (where.task?.in && !where.task.in.includes(row.task)) return false
   if (where.file?.userId !== undefined && row.fileUserId !== where.file.userId) return false
   if (where.outputBytes?.not === null && row.outputBytes === null) return false
   if (where.OR) {
@@ -123,6 +124,7 @@ Reflect.set(prisma.user, 'findUnique', async ({ where }: Row) => {
 Reflect.set(prisma.compressionPolicy, 'findUnique', async ({ where, select }: Row) => {
   const row = policies.get(where.userId)
   if (!row) return null
+  if (select?.routing) return { routing: row.routing }
   return select ? { automatic: row.automatic, imageMiB: row.imageMiB, videoMiB: row.videoMiB, mode: row.mode } : { ...row }
 })
 Reflect.set(prisma.compressionPolicy, 'upsert', async ({ where, create, update }: Row) => {
@@ -140,7 +142,7 @@ Reflect.set(prisma.compressionJob, 'findMany', async ({ where, take }: Row) => {
     id: row.id, fileId: row.fileId, task: row.task, status: row.status,
     mimeType: row.mimeType, outputMime: row.outputMime,
     originalBytes: row.originalBytes, outputBytes: row.outputBytes,
-    expiresAt: row.expiresAt, errorCode: row.errorCode, createdAt: row.createdAt,
+    expiresAt: row.expiresAt, errorCode: row.errorCode, createdAt: row.createdAt, queuedAt: row.createdAt,
     file: { name: row.fileName },
   }))
 })
@@ -257,6 +259,20 @@ test('router export exists and owner routes require an active authenticated acco
   assert.deepEqual(calls.listWorkers, [ownerId])
 })
 
+test('external-only waits despite an online built-in worker and routing stays owner-scoped', async () => {
+  workerRows = [{ id: 'builtin', name: 'Built-in', tasks: ['image.compress'], online: true, paused: false }]
+  const job = addJob()
+  const routing = { 'image.compress': { mode: 'external-only' }, 'video.compress': { mode: 'automatic' } }
+  assert.equal((await call('PATCH', '/routing', { routing }, inactiveToken)).status, 403)
+  assert.equal((await call('PATCH', '/routing', { routing }, ownerToken)).status, 200)
+  assert.deepEqual((await call('GET', '/routing', undefined, ownerToken)).body, { routing })
+  assert.equal((await call('GET', '/routing', undefined, otherToken)).body.routing['image.compress'].mode, 'prefer-external')
+  assert.equal((await call('GET', '?status=waiting', undefined, ownerToken)).body.jobs[0].id, job.id)
+  assert.equal((await call('GET', '?status=queued', undefined, ownerToken)).body.jobs.length, 0)
+  const invalid = { ...routing, 'image.compress': { mode: 'specific' } }
+  assert.equal((await call('PATCH', '/routing', { routing: invalid }, ownerToken)).status, 400)
+})
+
 test('GET lists only owned jobs with documented fields, status filtering and completed savings', async () => {
   addPolicy(ownerId, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace' })
   addPolicy(otherId, { automatic: true, imageMiB: 1, videoMiB: 1, mode: 'replace' })
@@ -282,24 +298,28 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   assert.equal(response.status, 200)
   assert.deepEqual(response.body.policy, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace' })
   assert.deepEqual(calls.listWorkers, [ownerId])
+  const unknownTiming = { startedAt: null, processingFinishedAt: null, completedAt: null, progressPercent: null, etaSeconds: null }
   assert.deepEqual(response.body.jobs, [
     {
       id: review.id, fileId: review.fileId, name: 'clip.png', task: 'image.compress',
       status: 'review', mimeType: 'image/png', outputMime: 'image/webp',
       originalBytes: '2000000', outputBytes: '1500000',
       expiresAt: '2026-01-08T10:00:00.000Z', errorCode: null, createdAt: '2026-01-03T10:00:00.000Z',
+      ...unknownTiming, queuedAt: '2026-01-03T10:00:00.000Z',
     },
     {
       id: failed.id, fileId: failed.fileId, name: 'broken.mp4', task: 'video.compress',
       status: 'failed', mimeType: 'video/mp4', outputMime: null,
       originalBytes: '5000000', outputBytes: null, expiresAt: null, errorCode: 'WORKER_FAILED',
       createdAt: '2026-01-02T10:00:00.000Z',
+      ...unknownTiming, queuedAt: '2026-01-02T10:00:00.000Z',
     },
     {
       id: older.id, fileId: older.fileId, name: 'photo.jpg', task: 'image.compress',
       status: 'completed', mimeType: 'image/jpeg', outputMime: 'image/webp',
       originalBytes: '10000', outputBytes: '8500', expiresAt: null, errorCode: null,
       createdAt: '2026-01-01T10:00:00.000Z',
+      ...unknownTiming, queuedAt: '2026-01-01T10:00:00.000Z',
     },
   ])
   assert.equal(response.body.nextCursor, null)
@@ -451,25 +471,25 @@ test('job replace, discard and retry actions call decide with owner scope and pr
   assert.equal(conflict.body.code, 'COMPRESSION_STALE')
 })
 
-test('worker registration and lifecycle are system-admin only and validate input', async () => {
+test('worker registration requires explicit trust and active owner scope', async () => {
   const workerId = randomUUID()
-  const body = { name: '  Desk worker  ', tasks: ['image.compress'] }
+  const body = { name: '  Desk worker  ', tasks: ['image.compress'], trusted: true }
 
   assert.equal((await call('POST', '/workers', body, null)).status, 401)
-  const forbidden = await call('POST', '/workers', body, ownerToken)
-  assert.equal(forbidden.status, 403)
-  assert.equal(forbidden.body.code, 'ADMIN_REQUIRED')
+  assert.equal((await call('POST', '/workers', body, inactiveToken)).status, 403)
+  assert.equal((await call('POST', '/workers', { ...body, trusted: false }, ownerToken)).status, 400)
+  assert.equal((await call('POST', '/workers', { name: body.name, tasks: body.tasks }, ownerToken)).status, 400)
   assert.equal(calls.register.length, 0)
-  assert.equal((await call('POST', `/workers/${workerId}/pause`, {}, ownerToken)).status, 403)
+  assert.equal((await call('POST', `/workers/${workerId}/pause`, {}, inactiveToken)).status, 403)
   assert.equal(calls.manage.length, 0)
 
-  const created = await call('POST', '/workers', body, adminToken)
+  const created = await call('POST', '/workers', body, ownerToken)
   assert.equal(created.status, 201)
   assert.deepEqual(created.body, { token: 'issued-worker-token' })
   assert.deepEqual(Object.keys(created.body), ['token'])
-  assert.deepEqual(calls.register, [{ userId: adminId, name: 'Desk worker', tasks: ['image.compress'] }])
+  assert.deepEqual(calls.register, [{ userId: ownerId, name: 'Desk worker', tasks: ['image.compress'] }])
 
-  const both = await call('POST', '/workers', { name: 'Video desk', tasks: ['video.compress', 'image.compress'] }, adminToken)
+  const both = await call('POST', '/workers', { name: 'Video desk', tasks: ['video.compress', 'image.compress'], trusted: true }, adminToken)
   assert.equal(both.status, 201)
   assert.deepEqual(calls.register.at(-1), { userId: adminId, name: 'Video desk', tasks: ['video.compress', 'image.compress'] })
 
@@ -483,16 +503,16 @@ test('worker registration and lifecycle are system-admin only and validate input
     { name: 'Worker', tasks: ['image.compress'], maxConcurrency: 2 },
     { tasks: ['image.compress'] },
   ]) {
-    const response = await call('POST', '/workers', invalid, adminToken)
+    const response = await call('POST', '/workers', { ...invalid, trusted: true }, adminToken)
     assert.equal(response.status, 400, JSON.stringify(invalid))
     assert.equal(response.body.code, 'VALIDATION_ERROR')
   }
   assert.equal(calls.register.length, 2)
 
   for (const action of ['pause', 'resume', 'revoke'] as const) {
-    const response = await call('POST', `/workers/${workerId}/${action}`, {}, adminToken)
+    const response = await call('POST', `/workers/${workerId}/${action}`, {}, ownerToken)
     assert.equal(response.status, 204, action)
-    assert.deepEqual(calls.manage.at(-1), { userId: adminId, id: workerId, action })
+    assert.deepEqual(calls.manage.at(-1), { userId: ownerId, id: workerId, action })
   }
   const noBody = await call('POST', `/workers/${workerId}/pause`, undefined, adminToken)
   assert.equal(noBody.status, 204)

@@ -22,27 +22,30 @@ import type { useRoutingEditor } from './media-settings-routing'
 
 type RoutingEditor = ReturnType<typeof useRoutingEditor>
 
-function RoutingField({ id, label, mode, helpId, disabled, warning, onChange }: {
-  id: string; label: string; mode: RoutingMode; helpId: string; disabled: boolean; warning?: string
+function RoutingField({ workers, id, label, mode, helpId, disabled, warning, onChange }: {
+  workers: MediaWorker[]; id: string; label: string; mode: RoutingMode; helpId: string; disabled: boolean; warning?: string
   onChange: (mode: RoutingMode) => void
 }) {
   return <label className="storage-field" htmlFor={id}>{label}
     <select id={id} value={mode} disabled={disabled} aria-describedby={helpId} onChange={(event) => onChange(event.target.value as RoutingMode)}>
       {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+      {mode.startsWith('worker:') && !workers.some(worker => mode === `worker:${worker.id}`) && <option disabled value={mode}>Unavailable worker</option>}
+      {workers.map(worker => <option key={worker.id} value={`worker:${worker.id}`}>Only {worker.name}</option>)}
     </select>
     <span className="storage-meta" id={helpId}>{routingDescription(mode)}</span>
     {warning !== undefined && <span className="storage-meta">{warning}</span>}
   </label>
 }
 
-export function MediaRoutingSection({ editor, policy, title }: { editor: RoutingEditor; policy: MediaPolicy; title: string }) {
+export function MediaRoutingSection({ editor, policy, title, workers }: { workers: MediaWorker[]; editor: RoutingEditor; policy: MediaPolicy; title: string }) {
   const routing = editor.routing
+  const eligible = (task: string) => workers.filter(worker => worker.status !== 'revoked' && worker.grants.some(grant => grant.task === task))
   return <details className="settings-media-section">
     <summary id="media-routing-title" className="font-semibold cursor-pointer">{title}{editor.routingDirty ? ' · Unsaved changes' : ''}</summary>
     <form className="storage-stack mt-3" onSubmit={(event) => void editor.save(event)} aria-labelledby="media-routing-title">
       {routing !== null && <div className="storage-columns">
-        <RoutingField id="media-image-routing" label="Image thumbnail routing" mode={routing.imageRouting} helpId="media-image-routing-help" disabled={editor.disabled} warning={policy.imageEnabled ? undefined : 'Automatic image thumbnails are off in Processing.'} onChange={(value) => editor.change('imageRouting', value)} />
-        <RoutingField id="media-video-routing" label="Video thumbnail routing" mode={routing.videoRouting} helpId="media-video-routing-help" disabled={editor.disabled} warning={policy.videoEnabled ? undefined : 'Automatic video thumbnails are off in Processing.'} onChange={(value) => editor.change('videoRouting', value)} />
+        <RoutingField workers={eligible('image.thumbnail')} id="media-image-routing" label="Image thumbnail routing" mode={routing.imageRouting} helpId="media-image-routing-help" disabled={editor.disabled} warning={policy.imageEnabled ? undefined : 'Automatic image thumbnails are off in Processing.'} onChange={(value) => editor.change('imageRouting', value)} />
+        <RoutingField workers={eligible('video.thumbnail')} id="media-video-routing" label="Video thumbnail routing" mode={routing.videoRouting} helpId="media-video-routing-help" disabled={editor.disabled} warning={policy.videoEnabled ? undefined : 'Automatic video thumbnails are off in Processing.'} onChange={(value) => editor.change('videoRouting', value)} />
       </div>}
       <StorageNotice feedback={editor.feedback} />
       {editor.routingDirty && <div className="storage-actions storage-actions--end">

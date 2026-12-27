@@ -38,22 +38,28 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   const { encryptText } = await import('../src/utils/crypto.js')
   const { signAccessToken } = await import('../src/utils/jwt.js')
   const { maintainCompression } = await import('../src/modules/compression/maintenance.js')
+  const { drainValidations } = await import('../src/modules/compression/validation-queue.js')
+  const validatePending = () => drainValidations({ signal: AbortSignal.timeout(60_000) })
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const userId = randomUUID()
+  const otherId = randomUUID()
   t.after(async () => {
     server.close()
     await prisma.compressionObject.deleteMany({ where: { userId } })
-    await prisma.user.deleteMany({ where: { id: userId } })
+    await prisma.user.deleteMany({ where: { id: { in: [userId, otherId] } } })
     await prisma.$disconnect()
   })
   assert.equal(await prisma.user.count(), 0)
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const base = `http://127.0.0.1:${address.port}`
-  const user = await prisma.user.create({ data: { id: userId, name: 'Fixture', role: 'admin', email: 'compression@example.invalid', passwordHash: 'unused' } })
+  const user = await prisma.user.create({ data: { id: userId, name: 'Fixture', role: 'user', email: 'compression@example.invalid', passwordHash: 'unused' } })
   const session = await prisma.userSession.create({ data: { userId, refreshTokenHash: 'unused', expiresAt: new Date(Date.now() + 180_000) } })
   const owner = signAccessToken({ sub: userId, sid: session.id })
+  await prisma.user.create({ data: { id: otherId, name: 'Other', role: 'user', email: 'compression-other@example.invalid', passwordHash: 'unused' } })
+  const otherSession = await prisma.userSession.create({ data: { userId: otherId, refreshTokenHash: 'other', expiresAt: new Date(Date.now() + 180_000) } })
+  const otherOwner = signAccessToken({ sub: otherId, sid: otherSession.id })
   const account = await prisma.connectedAccount.create({ data: { userId, provider: 's3', providerAccountId: 'fixture', email: user.email, scopes: [] } })
   const connectedAccountId = account.id
   await prisma.storageAccount.create({ data: { connectedAccountId } })
@@ -88,7 +94,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
     switch (command.constructor.name) {
       case 'HeadObjectCommand':
         if (!body) throw Object.assign(new Error('Not found'), { $metadata: { httpStatusCode: 404 } })
-        return { ...meta, ETag: etag, ContentType: key.endsWith('webp') ? 'image/webp' : key.endsWith('mp4') ? 'video/mp4' : 'image/png', ContentLength: body.length }
+        return { ...meta, ETag: etag, ContentType: key.endsWith('webm') ? 'video/webm' : key.endsWith('webp') ? 'image/webp' : key.endsWith('mp4') ? 'video/mp4' : 'image/png', ContentLength: body.length }
       case 'GetObjectCommand': {
         assert.equal(input.IfMatch, etag)
         assert.ok(body)
@@ -122,7 +128,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   await prisma.file.create({ data: { ...saved, name: 'sample.webp', providerFileId: 'other' } })
   const call = async (path: string, token: string, body?: unknown, lease?: string, method = body ? 'POST' : 'GET') => {
     const resp = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`,
-      ...(lease ? { 'X-Compression-Lease': lease } : {}), ...(Buffer.isBuffer(body) ? {
+      ...(lease ? { 'X-Worker-Lease': lease } : {}), ...(Buffer.isBuffer(body) ? {
         'Content-Type': 'application/octet-stream', 'Content-Range': `bytes 0-${body.length-1}/${body.length}`,
       } : { 'Content-Type': 'application/json' }) }, body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) })
     return resp
@@ -134,16 +140,32 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
     return JSON.parse(text)
   }
   const admin = '/compression'
-  const worker = '/compression-worker/v1'
+  const worker = '/worker/v2/compression'
   const tasks = ['image.compress']
-  const { token } = await json(call(admin + '/workers', owner, { name: 'Fixture', tasks }))
+  const { token } = await json(call(admin + '/workers', owner, { name: 'Fixture', tasks, trusted: true }))
   assert.ok(token)
-  assert.equal((await call('/media-worker/v1/claim', token, {})).status, 401)
-  await json(call(worker + '/heartbeat', token, { tasks, capacity: 1 }))
+  const { token: otherToken } = await json(call(admin + '/workers', otherOwner, { name: 'Other worker', tasks, trusted: true }))
+  const otherWorker = await prisma.registeredWorker.findFirstOrThrow({ where: { userId: otherId } })
+  assert.equal((await call(`${admin}/workers/${otherWorker.id}/pause`, owner, {})).status, 404)
+  assert.equal((await call(admin + '/routing', owner, { routing: {
+    'image.compress': { mode: 'specific', workerId: otherWorker.id }, 'video.compress': { mode: 'automatic' },
+  } }, undefined, 'PATCH')).status, 400)
+  await json(call(worker + '/heartbeat', otherToken, { protocolVersion: 2, capabilities: { tasks, concurrency: 1 } }))
+  assert.equal((await call('/worker/v2/media/claim', token, {})).status, 401)
+  await json(call('/worker/v2/compression/heartbeat', token, { protocolVersion: 2, capabilities: { tasks, concurrency: 2 } }))
   const queue = (id: string, expectedMode = 'review') => json(call(admin + '/jobs', owner, { fileIds: [id], folderIds: [], expectedMode }))
   assert.equal((await queue(file.id)).queued, 1)
+  assert.equal((await json(call(worker + '/claim', otherToken, {}))).job, null)
   assert.equal((await queue(file.id)).queued, 0)
-  await json(call(worker + '/heartbeat', builtin, { tasks, capacity: 1 }))
+  await json(call(worker + '/heartbeat', builtin, { protocolVersion: 2, capabilities: { tasks, concurrency: 1 } }))
+  const setRoute = (mode: string) => json(call(admin + '/routing', owner, { routing: {
+    'image.compress': { mode }, 'video.compress': { mode: 'automatic' },
+  } }, undefined, 'PATCH'))
+  await setRoute('builtin-only')
+  assert.equal((await json(call(worker + '/claim', token, {}))).job, null)
+  await setRoute('external-only')
+  assert.equal((await json(call(worker + '/claim', builtin, {}))).job, null)
+  await setRoute('prefer-external')
   assert.equal((await json(call(worker + '/claim', builtin, {}))).job, null, 'external preferred')
   await json(call(admin + '/policy', owner, { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'replace' }, undefined, 'PATCH'))
   const upload = async () => {
@@ -152,15 +174,29 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
     const jobPath = worker + '/jobs/' + job.id
     const send = (suffix: string, body?: unknown, method?: string) => call(jobPath + suffix, token, body, job.leaseToken, method)
     assert.ok(!(await call(jobPath + '/input', token, undefined, randomUUID())).ok)
+    await json(send('/renew', { progressPercent: 20, etaSeconds: 600 }))
+    const progress = (await json(call(admin + '?status=leased', owner))).jobs.find((row: { id: string }) => row.id === job.id)
+    assert.equal(progress.progressPercent, 20)
+    assert.ok(progress.etaSeconds > 0 && progress.etaSeconds <= 600)
+    assert.ok(progress.startedAt && !progress.processingFinishedAt)
     assert.deepEqual(Buffer.from(await (await send('/input')).arrayBuffer()), original)
     const declaration = { sizeBytes: String(output.length), mimeType: 'image/webp', sha256: hash(output) }
     assert.equal((await json(send('/output', declaration))).offset, '0')
     assert.equal((await json(send('/output', output, 'PUT'))).offset, String(output.length))
     assert.equal((await json(send('/output', declaration))).offset, String(output.length))
+    await Promise.all([json(send('/complete', {})), json(send('/complete', {}))])
+    const pending = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id } })
+    assert.equal(pending.status, 'validating')
+    assert.ok(pending.processingFinishedAt && pending.startedAt && pending.processingFinishedAt >= pending.startedAt)
+    assert.equal(pending.completedAt, null)
+    assert.equal((await send('/renew', {})).status, 409)
+    assert.equal((await call(jobPath + '/complete', token, {}, randomUUID())).status, 409)
+    assert.equal((await send('/complete', { normalized: true })).status, 409)
     await json(send('/complete', {}))
     return job.id as string
   }
   const id = await upload()
+  await validatePending()
   const path = `${admin}/jobs/${id}`
   await maintainCompression()
   assert.ok(objects.has('src'))
@@ -198,6 +234,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   objects.set('second', original)
   assert.equal((await queue(next.id, 'replace')).queued, 1)
   const auto = await upload()
+  await validatePending()
   await maintainCompression()
   assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: auto } })).status, 'completed')
   const recompressed = await prisma.file.findUniqueOrThrow({ where: { id: next.id } })
@@ -224,15 +261,17 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.equal(waiting.status, 'waiting')
   assert.equal((await json(call(worker + '/claim', token, {}))).job, null)
   assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: waiting.id } })).attempt, 0)
-  const videoAuth = await json(call(admin + '/workers', owner, { name: 'External video', tasks: ['video.compress'] }))
+  const videoAuth = await json(call(admin + '/workers', owner, { name: 'External video', tasks: ['video.compress'], trusted: true }))
   const client = new CompressionWorkerClient(base + worker, videoAuth.token)
   const signal = AbortSignal.timeout(60_000)
   await client.heartbeat(['video.compress'], signal)
   const videoJob = await client.claim(signal)
   assert.ok(videoJob && videoJob.id === waiting.id)
   await processCompressionJob(client, { job: videoJob, signal, options: { workRoot: temp, tasks: ['video.compress'] } })
+  await validatePending()
   const ready = await prisma.compressionJob.findUniqueOrThrow({ where: { id: waiting.id } })
   assert.equal(ready.status, 'review', ready.errorCode ?? '')
+  assert.equal(ready.outputMime, 'video/webm')
   assert.ok(ready.outputBytes && savesEnough(ready.originalBytes, ready.outputBytes))
   assert.ok(ready.expiresAt && Math.abs(ready.expiresAt.getTime() - Date.now() - 7*86400_000) < 10_000)
   await prisma.compressionJob.update({ where: { id: ready.id }, data: { expiresAt: new Date(0) } })
@@ -242,6 +281,24 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.deepEqual(objects.get('movie.mp4'), video)
   assert.ok(!objects.has(ready.objectId!))
 
+  // Both encoder slots can hand off before either trusted validation starts.
+  await json(call(worker + '/heartbeat', token, { protocolVersion: 2, capabilities: { tasks, concurrency: 2 } }))
+  for (const key of ['parallel-a', 'parallel-b']) {
+    const source = await prisma.file.create({ data: { ...saved, providerFileId: key } })
+    objects.set(key, original)
+    assert.equal((await queue(source.id)).queued, 1)
+  }
+  const submitted = await Promise.all([upload(), upload()])
+  assert.notEqual(submitted[0], submitted[1])
+  await Promise.all([validatePending(), validatePending()])
+  for (const jobId of submitted) {
+    const checked = await prisma.compressionJob.findUniqueOrThrow({ where: { id: jobId } })
+    assert.equal(checked.status, 'review')
+    assert.equal(checked.attempt, 1)
+    assert.equal(checked.validationAttempts, 1)
+    assert.equal((await call(`${admin}/jobs/${jobId}/discard`, owner, {})).status, 204)
+  }
+
   const { workers } = await json(call(admin, owner))
   const external = workers.find((w: { name: string }) => w.name === 'Fixture')
   const last = await prisma.file.create({ data: { ...saved, providerFileId: 'last' } })
@@ -250,7 +307,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   const lost = (await json(call(worker + '/claim', token, {}))).job
   assert.equal((await call(`${admin}/workers/${external.id}/pause`,owner,{})).status, 204)
   assert.equal((await call(`${worker}/jobs/${lost.id}/input`, token, undefined, lost.leaseToken)).status, 401)
-  await json(call(worker + '/heartbeat', builtin, { tasks, capacity: 1 }))
+  await json(call(worker + '/heartbeat', builtin, { protocolVersion: 2, capabilities: { tasks, concurrency: 1 } }))
   const claims = await Promise.all([0,1].map(() => json(call(worker + '/claim', builtin, {}))))
   const claimed = claims.map(r => r.job).filter(Boolean)
   assert.equal(claimed.length, 1)

@@ -10,7 +10,7 @@ In **Settings → Workers → AI → Register worker**, approve the tasks this h
 cd worker
 export NINE_DRIVE_GRANTS='[{"task":"image.embedding","modelId":"sample/encoder","modelRevision":"v1"},{"task":"image.ocr","modelId":"sample/reader","modelRevision":"v2"}]'
 # Replace the example host with your trusted HTTPS origin.
-export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v1
+export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v2/ai
 # Optional credential location:
 export NINE_DRIVE_CREDENTIAL_FILE="$HOME/.config/9drive-worker/credential.json"
 ```
@@ -32,9 +32,11 @@ PYTHONPATH="$PWD:$PWD/examples" python -m nine_drive_worker run --plugin local_t
 
 Use `--once` for one immediate claim (empty queue also exits 0). The runner renews leases and discards results on lease loss. Select **Try one image** to verify enrollment. Automatic processing and biometric storage require separate consent.
 
+The native AI v2 protocol registers with `protocolVersion: 2` and sends heartbeat `{ "protocolVersion": 2, "capabilities": {} }`. Claim via `POST /claim`; claims and completion envelopes use `schemaVersion: 2`. Use the returned `leaseToken` only in the `X-Worker-Lease` header. `POST /jobs/:id/cancel` and `/retry` accept `{}`; cancel releases the lease and retry reports a temporary retryable failure. Legacy v1 paths and lease headers are not accepted.
+
 ## Plugin contract
 
-Implement a trusted synchronous `process(preview: bytes, job)` as in [local_tasks.py](examples/local_tasks.py). Dispatch on task, model ID and revision. Return the inner [v1 result](../contracts/worker/v1/PROTOCOL.md#7-results--failures); classification must use the pinned taxonomy. Use `job.rendition` for the maximum edge: 1536 px for OCR and faces, 384 otherwise.
+Implement a trusted synchronous `process(preview: bytes, job)` as in [local_tasks.py](examples/local_tasks.py). Dispatch on task, model ID and revision. Return the inner [result format](../contracts/worker/v2/PROTOCOL.md#7-results--failures); classification must use the pinned taxonomy. Use `job.rendition` for the maximum edge: 1536 px for OCR and faces, 384 otherwise.
 
 The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
 
@@ -52,7 +54,7 @@ The `palette` Docker target includes a small Pillow plugin that measures color p
 set +x
 docker build --target palette -t 9drive-palette .
 export NINE_DRIVE_GRANTS='[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'
-export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v1
+export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v2/ai
 args=(-e NINE_DRIVE_GRANTS -e NINE_DRIVE_WORKER_URL
       -v nine-palette:/home/worker/.config/9drive-worker)
 read -rs -p 'One-time enrollment token: ' token; echo

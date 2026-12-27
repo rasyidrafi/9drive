@@ -20,7 +20,7 @@ const RECOVERY_BATCH = 32
 type Tx = Prisma.TransactionClient
 type FailureCode = 'UNSUPPORTED' | 'INVALID_INPUT' | 'TEMPORARY' | 'INFERENCE_FAILED'
 export type LeaseAction =
-  | { kind: 'renew' }
+  | { kind: 'renew'; progress?: { progressPercent: number | null; etaAt: Date | null } }
   | { kind: 'release' }
   | { kind: 'fail'; code: FailureCode; retryable: boolean }
   | { kind: 'complete'; result: Completion }
@@ -215,7 +215,7 @@ export function actOnLease(
     if (!hasLiveLease(job, now)) throw invalidLease()
     if (action.kind === 'renew') {
       const leaseExpiresAt = plusMs(now, LEASE_MS)
-      await tx.aiJob.update({ where: { id }, data: { leaseExpiresAt } })
+      await tx.aiJob.update({ where: { id }, data: { leaseExpiresAt, ...action.progress } })
       return { leaseExpiresAt: leaseExpiresAt.toISOString() }
     }
     const data = retryData(job, {

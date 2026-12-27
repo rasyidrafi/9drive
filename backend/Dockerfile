@@ -28,6 +28,9 @@ RUN addgroup -S -g 10001 media \
   && adduser -S -D -H -u 10001 -G media media \
   && mkdir -p /var/lib/9drive /var/lib/9drive/renditions \
   && chmod 0755 /var/lib/9drive \
+  && mkdir -p /var/lib/9drive/worker-budget \
+  && chown media:media /var/lib/9drive/worker-budget \
+  && chmod 0700 /var/lib/9drive/worker-budget \
   && chmod 0750 /var/lib/9drive/renditions
 
 # Bounded media decoding for thumbnail workers and optional AI previews (see
@@ -43,8 +46,6 @@ RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 ' \
-  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libaom-av1 ' \
-  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libopus ' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac '
 
 COPY --chmod=0644 package.json package-lock.json ./

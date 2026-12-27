@@ -1,6 +1,6 @@
 import type { File, Prisma } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
-import { resetAttempt } from './attempt.js'
+import { attemptTiming, resetAttempt } from './attempt.js'
 import { sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
@@ -161,7 +161,7 @@ async function retrySkipped(tx: Prisma.TransactionClient, data: Prisma.Compressi
   const { fileId, sourceVersion, userId, mode, mimeType } = data
   const result = await tx.compressionJob.updateMany({
     where: { userId, fileId, sourceVersion, status: 'skipped', leaseHash: null, objectId: null },
-    data: { ...resetAttempt, mode, mimeType, status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
+    data: { ...resetAttempt, ...attemptTiming(true), mode, mimeType, status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
   })
   return result.count === 1
 }
@@ -176,7 +176,12 @@ async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selecti
   if (!task) return false
   const data = jobData(file, { task, mode: selection.expectedMode })
   const { count } = await tx.compressionJob.createMany({ data: [data], skipDuplicates: true })
-  if (!count && !await retrySkipped(tx, data)) return false
+  const reopened = !count && await retrySkipped(tx, data)
+  // WHY: An explicit request also promotes an already queued automatic job.
+  await tx.$executeRaw`UPDATE compression_jobs SET priority = 4
+    WHERE userId = ${file.userId} AND fileId = ${file.id}
+      AND sourceVersion = ${data.sourceVersion} AND status = 'queued' AND priority < 4`
+  if (!count && !reopened) return false
   await delayAi({ tx, userId: file.userId, fileId: file.id })
   return true
 }

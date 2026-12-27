@@ -1,3 +1,4 @@
+import { renewalProgress } from '../workers/progress.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { errorCallback, requestCallback } from '../../middleware/express-callback.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -8,6 +9,7 @@ import express, {
 import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { authenticate, heartbeat } from './auth.js'
+import { resourceSchema } from './heartbeat-schema.js'
 import { serveInput } from './input.js'
 import { claim, fail, renew } from './scheduler.js'
 import { publish } from './storage.js'
@@ -64,11 +66,12 @@ const webpHeaderBytes = 12
 const jobIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 
 const heartbeatSchema = z.strictObject({
-  capacity: z.number().int().min(1).max(MAX_CAPACITY),
+  protocolVersion: z.literal(2),
+  capabilities: z.strictObject({ concurrency: z.number().int().min(1).max(MAX_CAPACITY),
   formats: z.array(z.enum(SUPPORTED_FORMATS)).min(1).max(MAX_FORMATS).refine(
     values => new Set(values).size === values.length,
     { message: 'Duplicate format.' },
-  ),
+  ), resources: resourceSchema.optional() }),
 })
 const emptySchema = z.strictObject({})
 const failSchema = z.strictObject({
@@ -93,7 +96,7 @@ function parseJobId(req: Request): string {
 }
 
 function parseLease(req: Request): string {
-  const lease = singleHeader(req.headersDistinct['x-media-lease'])
+  const lease = singleHeader(req.headersDistinct['x-worker-lease'])
   if (lease === undefined || !leasePattern.test(lease)) throw staleLease()
   return lease
 }
@@ -190,23 +193,25 @@ function registerPollingRoutes(router: Router, deps: WorkerRouterDeps): void {
   const requireWorker = workerAuthentication(deps.authenticate)
   router.post('/heartbeat', requireWorker, async (req, res) => {
     const input = parseBody(heartbeatSchema, req.body)
-    await deps.heartbeat({ worker: workerOf(req), capacity: input.capacity, formats: input.formats })
+    await deps.heartbeat({ worker: workerOf(req), capacity: input.capabilities.concurrency, formats: input.capabilities.formats, resources: input.capabilities.resources })
     res.status(HTTP.NO_CONTENT).end()
   })
 
   router.post('/claim', requireWorker, async (req, res) => {
     parseEmptyBody(req.body)
     const job = await deps.claim(workerOf(req))
-    res.json({ job: job ?? null })
+    if (!job) return void res.json({ job: null })
+    const { lease, expiresAt, ...details } = job
+    res.json({ job: { ...details, leaseToken: lease, leaseExpiresAt: expiresAt } })
   })
 }
 
 function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
   const requireWorker = workerAuthentication(deps.authenticate)
   router.post('/jobs/:id/renew', requireWorker, parseJobRequest, async (req, res) => {
-    parseEmptyBody(req.body)
+    const progress = renewalProgress(req.body)
     const { id, lease } = jobOf(res)
-    const expiresAt = await deps.renew({ worker: workerOf(req), id, lease })
+    const expiresAt = await deps.renew({ worker: workerOf(req), id, lease, progress })
     if (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
       throw new Error('Invalid lease expiry')
     }
@@ -235,11 +240,17 @@ function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
     await deps.fail({ worker: workerOf(req), id, lease, code: input.code })
     res.status(HTTP.NO_CONTENT).end()
   })
+  router.post(['/jobs/:id/cancel', '/jobs/:id/retry'], requireWorker, parseJobRequest, async (req, res) => {
+    parseEmptyBody(req.body)
+    const { id, lease } = jobOf(res)
+    await deps.fail({ worker: workerOf(req), id, lease, code: req.path.endsWith('/cancel') ? 'WORKER_CANCELLED' : 'TEMPORARY' })
+    res.status(HTTP.NO_CONTENT).end()
+  })
 }
 
 export function createWorkerRouter(deps: WorkerRouterDeps = defaultDeps): Router {
   const router = Router()
-  router.use(privateResponse({ vary: ['Authorization', 'X-Media-Lease'], nosniff: true }))
+  router.use(privateResponse({ vary: ['Authorization', 'X-Worker-Lease'], nosniff: true }))
   registerPollingRoutes(router, deps)
   registerJobRoutes(router, deps)
   router.use(() => {

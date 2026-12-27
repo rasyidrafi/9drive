@@ -47,7 +47,7 @@ async function retryFailedMediaJobs() {
 }
 
 async function registerMediaWorker(config: MediaWorkerConfig) {
-  const registration = await apiFetch<MediaWorkerRegistration>('/system/media/workers', { method: 'POST', cache: 'no-store', body: JSON.stringify(config) })
+  const registration = await apiFetch<MediaWorkerRegistration>('/system/media/workers', { method: 'POST', cache: 'no-store', body: JSON.stringify({ ...config, trusted: true }) })
   if (!hasIssuedWorkerToken(registration)) throw new Error('Registration returned no one-time token')
   return registration
 }
@@ -56,10 +56,35 @@ async function updateMediaWorker(worker: MediaWorker, status: MediaWorkerStatus)
   return await apiFetch<void>(`/system/media/workers/${encodeURIComponent(worker.id)}`, { method: 'PATCH', body: JSON.stringify({ status }) })
 }
 
-export function MediaWorkers() {
-  const overview = useMediaOverview(loadMediaOverview)
-  const route = useRoutingEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
-  const lifecycle = useWorkerLifecycle({ setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, updateWorker: updateMediaWorker })
+async function loadPersonalMediaOverview(signal: AbortSignal) {
+  return await apiFetch<MediaOverview>('/me/media/overview', { signal, cache: 'no-store' })
+}
+
+async function savePersonalMediaPolicy(patch: PolicyPatch) {
+  return await apiFetch<void>('/me/media/policy', { method: 'PATCH', body: JSON.stringify(patch) })
+}
+
+async function registerPersonalMediaWorker(config: MediaWorkerConfig) {
+  const registration = await apiFetch<MediaWorkerRegistration>('/me/media/workers', { method: 'POST', cache: 'no-store', body: JSON.stringify({ ...config, trusted: true }) })
+  if (!hasIssuedWorkerToken(registration)) throw new Error('Registration returned no one-time token')
+  return registration
+}
+
+async function updatePersonalMediaWorker(worker: MediaWorker, status: MediaWorkerStatus) {
+  return await apiFetch<void>(`/me/media/workers/${encodeURIComponent(worker.id)}`, { method: 'PATCH', body: JSON.stringify({ status }) })
+}
+
+function mediaWorkerApi(personal: boolean) {
+  return personal
+    ? { load: loadPersonalMediaOverview, savePolicy: savePersonalMediaPolicy, update: updatePersonalMediaWorker, register: registerPersonalMediaWorker }
+    : { load: loadMediaOverview, savePolicy: saveMediaPolicy, update: updateMediaWorker, register: registerMediaWorker }
+}
+
+export function MediaWorkers({ personal = false }: { personal?: boolean }) {
+  const api = mediaWorkerApi(personal)
+  const overview = useMediaOverview(api.load)
+  const route = useRoutingEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: api.savePolicy })
+  const lifecycle = useWorkerLifecycle({ setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, updateWorker: api.update })
   const token = useIssuedWorkerToken()
   const [registerOpen, setRegisterOpen] = useState(false)
   const readBlocked = overview.loading || overview.error !== ''
@@ -78,12 +103,12 @@ export function MediaWorkers() {
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
       <MediaBuiltinSection builtin={overview.data.builtin} />
-      <MediaRoutingSection editor={route} policy={overview.data.policy} title="Thumbnail routing" />
+      <MediaRoutingSection workers={overview.data.workers} editor={route} policy={overview.data.policy} title="Thumbnail routing" />
       <MediaExternalWorkersSection workers={overview.data.workers} disabled={actionsDisabled} changingWorker={lifecycle.changingWorker} feedback={lifecycle.feedback}
         onRegister={() => setRegisterOpen(true)} onStatus={(worker, status) => void lifecycle.changeStatus(worker, status)} onRevoke={lifecycle.requestRevoke} />
     </div>}
-    <p><Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link></p>
-    {registerOpen && <RegisterWorkerDialog validateDraft={validateMediaWorkerDraft} onSubmit={registerMediaWorker}
+    {!personal && <p><Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link></p>}
+    {registerOpen && <RegisterWorkerDialog validateDraft={validateMediaWorkerDraft} onSubmit={api.register}
       onRegistered={handleRegistered} onFailed={notifyMediaChanged} onClose={() => setRegisterOpen(false)} submitLabel="Approve and register" />}
     {lifecycle.toast}
     <RevokeWorkerDialog target={lifecycle.revokeTarget} changingWorker={lifecycle.changingWorker} readBlocked={readBlocked}

@@ -85,6 +85,13 @@ function memoryDb() {
     compressionPolicy: {
       findUnique: async ({ where }: any) => policies.get(where.userId) ?? null,
     },
+    $executeRaw: async (sql: TemplateStringsArray, owner: string, id: string, version: string) => {
+      assert.match(sql.join('?'), /UPDATE compression_jobs SET priority = 4/)
+      const job = jobs.get(`${id}:${version}`)
+      if (!job || job.userId !== owner || job.status !== 'queued' || job.priority >= 4) return 0
+      job.priority = 4
+      return 1
+    },
     mediaPolicy: { findUnique: async () => null },
     folder: {
       findMany: async ({ where }: any) => [...folders.values()]
@@ -333,6 +340,7 @@ test('manual queue walks owned recursive folders without a size threshold and sn
     const job = [...fixture.jobs.values()].find(item => item.fileId === file.id)
     assert.ok(job)
     assert.equal(job.sourceVersion, sourceVersion(file))
+    assert.equal(job.priority, 4)
     assert.equal(job.mode, 'review')
     assert.equal(job.status, 'queued')
     assert.equal(job.originalBytes, file.sizeBytes)

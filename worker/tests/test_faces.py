@@ -38,10 +38,10 @@ class FaceTests(unittest.TestCase):
 
     def test_claim_checks_face_rendition(self):
         grant, = [row['grant'] for row in manifest() if row['grant']['task'] == TASK]
-        client = Client(Config('https://example.invalid/api/worker/v1', parse_grants(json.dumps([grant]))),
+        client = Client(Config('https://example.invalid/api/worker/v2/ai', parse_grants(json.dumps([grant]))),
                         Credential('test-worker', 'test-credential'))
         job = {**grant, 'id': 'fb885c72-c2a9-4634-b26c-28606181e8ee', 'leaseToken': 'fixture',
-               'schemaVersion': 1, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
+               'schemaVersion': 2, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
                'input': {'type': 'image', 'mimeType': 'image/webp', 'rendition': 'preview-384'}}
         with patch.object(client, '_authorized', return_value={'job': job}):
             with self.assertRaises(ProtocolError):

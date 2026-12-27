@@ -1,4 +1,4 @@
-# Worker protocol v1
+# AI worker protocol v2
 
 Companion machine-readable contract: [`openapi.json`](./openapi.json) (OpenAPI 3.1, JSON).
 This guide is normative where the schema cannot express server-side rules (uniqueness, state machines, timing).
@@ -8,11 +8,11 @@ This guide is normative where the schema cannot express server-side rules (uniqu
 
 ```
 admin ──create worker──► enrollment token (15m, shown once)
-worker ──register──────► credential (shown once)          [POST /worker/v1/register]
-worker ──session───────► access token (15m, 1 live/worker) [POST /worker/v1/session]
-worker ──claim─────────► {job: {…, leaseToken, leaseExpiresAt}} [POST /worker/v1/jobs/claim]
-worker ──input─────────► 1–4 task-specific WebPs (private) [GET  /worker/v1/jobs/{id}/input]
-worker ──complete/fail─► {status}                          [POST /worker/v1/jobs/{id}/{complete,fail,release,renew}]
+worker ──register──────► credential (shown once)          [POST /worker/v2/ai/register]
+worker ──session───────► access token (15m, 1 live/worker) [POST /worker/v2/ai/session]
+worker ──claim─────────► {job: {…, leaseToken, leaseExpiresAt}} [POST /worker/v2/ai/claim]
+worker ──input─────────► 1–4 task-specific WebPs (private) [GET  /worker/v2/ai/jobs/{id}/input]
+worker ──complete/fail─► {status}                          [POST /worker/v2/ai/jobs/{id}/{complete,fail,cancel,retry,renew}]
 ```
 
 ## 2. Surfaces & mounts
@@ -20,10 +20,10 @@ worker ──complete/fail─► {status}                          [POST /worker
 | Surface | Internal (Express mount) | External (this contract) | Auth |
 |---|---|---|---|
 | Admin | `/system/ai` | `/api/system/ai` | Human JWT + `requireAdmin` |
-| Worker | `/worker/v1` | `/api/worker/v1` | Worker session bearer (see §3) |
+| Worker | `/worker/v2/ai` | `/api/worker/v2/ai` | Worker session bearer (see §3) |
 
-Set `NINE_DRIVE_WORKER_URL` explicitly to your own HTTPS URL, e.g. `https://drive.example.com/api/worker/v1`.
-Internal test override `http://frontend/api/worker/v1` is allowed **only** via explicit unsafe opt-in in the SDK.
+Set `NINE_DRIVE_WORKER_URL` explicitly to your own HTTPS URL, e.g. `https://drive.example.com/api/worker/v2/ai`.
+Internal test override `http://frontend/api/worker/v2/ai` is allowed **only** via explicit unsafe opt-in in the SDK.
 The server never supplies base URLs; clients must not follow redirects to arbitrary hosts.
 
 Conventions: all JSON is camelCase; errors are `{code, message}` (§8); `task`/`modelId`/`modelRevision` match **exactly, case-sensitive**.
@@ -39,7 +39,7 @@ Foreign, other-owner, and nonexistent resources are indistinguishable → `404 N
 | Enrollment token | `POST /system/ai/workers` | 15m, single-use | hash only | One-time `POST /register` |
 | Worker credential | `POST /register` | Long-lived until revoked | hash only | Only `POST /session` |
 | Worker session | `POST /session` | 15m; **one live session per worker** (new supersedes old) | hash only | All `/jobs/*` + `/heartbeat` |
-| Lease token | `POST /jobs/claim` | 120s lease | hash only | `X-Lease-Token` header on every per-job call |
+| Lease token | `POST /claim` | 120s lease | hash only | `X-Worker-Lease` header on every per-job call |
 
 Rules:
 
@@ -89,34 +89,35 @@ Only `face.analysis` accepts videos on the server's code allowlist, and only wit
 `Worker = {id, name, grants, status, lastSeenAt, createdAt, maxConcurrency, enrollmentExpiresAt}` with `status ∈ pending|active|paused|revoked`.
 `AdminJob = {id, fileId, isVideo:boolean, task, status, attempt, modelId, modelRevision, taxonomyVersion, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {taxonomyVersion, labels:[…]} | null` (only classification results are returned; `taxonomyVersion` is provenance, and non-classification results stay `null`).
 
-## 5. Worker API (`/api/worker/v1`)
+## 5. Worker API (`/api/worker/v2/ai`)
 
 ### 5.1 Enrollment & session (no lease token)
 
 | Method & path | Auth | Body | Returns |
 |---|---|---|---|
-| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:1, grants}` | `201 {workerId, credential}` |
+| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:2, grants}` | `201 {workerId, credential}` |
 | `POST /session` | `Bearer <credential>` | — | `200 {accessToken, expiresAt, workerId}` |
-| `POST /heartbeat` | `Bearer <session>` | — | `200 {status:"active"}` |
+| `POST /heartbeat` | `Bearer <session>` | `{protocolVersion:2, capabilities:{}}` | `200 {status:"active"}` |
 | `GET /taxonomy` | `Bearer <session>` | — | `200 {taxonomy}` (current/highest version) |
 
 Supply one concrete grant per enrollment entry, ignoring order. For task-only approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Malformed registration, incorrect protocol version, or grants → `400`. A used/expired token → `401`.
 Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open a new session before 15m elapse; a superseded/expired session fails every call with `401`.
 
-### 5.2 Job loop (session bearer **and** `X-Lease-Token`)
+### 5.2 Job loop (session bearer **and** `X-Worker-Lease`)
 
 | Method & path | Returns | Notes |
 |---|---|---|
-| `POST /jobs/claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
+| `POST /claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
 | `GET /jobs/{id}/input` | `200 image/webp` or `application/json` | Private, `Cache-Control: private, no-store`; §6 |
 | `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | +120s from now |
-| `POST /jobs/{id}/release` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
+| `POST /jobs/{id}/cancel` `{}` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
+| `POST /jobs/{id}/retry` `{}` | `200 {status: queued\|failed\|cancelled}` | Retryable temporary failure |
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
-| `POST /jobs/{id}/complete` `{schemaVersion:1, result}` | `200 {status:"completed"}` | §7 |
+| `POST /jobs/{id}/complete` `{schemaVersion:2, result}` | `200 {status:"completed"}` | §7 |
 
-`ClaimedJob = {id, task, schemaVersion:1, modelId, modelRevision, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
+`ClaimedJob = {id, task, schemaVersion:2, modelId, modelRevision, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
 The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition.
-`{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Lease-Token`.
+`{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Worker-Lease`.
 
 ### 5.3 Worker client requirements (SDK)
 
@@ -138,7 +139,7 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 
 ## 7. Results & failures
 
-Send `{"schemaVersion":1,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
+Send `{"schemaVersion":2,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
 
 Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
 
@@ -159,11 +160,11 @@ MySQL `ai_jobs.result` stores the full validated inner object for every task. Em
 
 Malformed or wrong-task results return 400 without closing a valid lease. Replaying the same validated result on the same lease succeeds. A changed valid result returns 409 without overwriting the original.
 
-Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":1,"result":{…}}`.
+Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":2,"result":{…}}`.
 
 ### 7.1 Classification taxonomy (pinned per job)
 
-Classification uses a server-owned, versioned catalogue (`GET /api/worker/v1/taxonomy` for workers, `GET /api/system/ai/taxonomy[?version=]` for admins). The document is depth-2 only: up to 12 roots, each with catalogue children. Every job pins the current version at creation (`taxonomyVersion` on the job and in `ClaimedJob`); claim never re-pins. The completion is validated against **that snapshot** — versions are immutable once stored, so a later catalogue change never reinterprets queued, in-flight, or stored results. There is no flat/legacy classification shape: the hierarchical form above is the only contract.
+Classification uses a server-owned, versioned catalogue (`GET /api/worker/v2/ai/taxonomy` for workers, `GET /api/system/ai/taxonomy[?version=]` for admins). The document is depth-2 only: up to 12 roots, each with catalogue children. Every job pins the current version at creation (`taxonomyVersion` on the job and in `ClaimedJob`); claim never re-pins. The completion is validated against **that snapshot** — versions are immutable once stored, so a later catalogue change never reinterprets queued, in-flight, or stored results. There is no flat/legacy classification shape: the hierarchical form above is the only contract.
 
 - `label` values must equal the master labels for the pinned version exactly (case-sensitive). Root/child unknowns, wrong-version payloads, duplicates (case-folded per level), >4 emitted children per root, >12 roots, or >64 total nodes (roots + emitted children) → `400` without closing the lease.
 - A root with `requiresChild: true` must emit ≥1 child; every such root lists an `other_<id>` escape child for “present but nothing specific fits”. The single terminal root (`other`) is exclusive: reported alone, with no children.
@@ -193,5 +194,3 @@ All errors: `{"code": "<STABLE>", "message": "<safe human text>"}` — branch on
 | 409 | `LEASE_STALE`, `AI_JOB_NOT_FAILED`, `AI_WORKER_STATUS_CONFLICT` | Stale lease / wrong state |
 | 413 | `INVALID_REQUEST` | JSON body exceeds the limit |
 | 500 | `INTERNAL_SERVER_ERROR` | Unexpected; no details leaked |
-
-[SDK setup and examples](../../../worker/README.md)

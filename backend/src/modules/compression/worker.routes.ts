@@ -1,4 +1,3 @@
-import { videoTimeoutMs } from './video-policy.js'
 import { skipDetails } from './skip.js'
 import express, { Router, type NextFunction, type Request, type Response } from 'express'
 import { requestCallback } from '../../middleware/express-callback.js'
@@ -6,13 +5,16 @@ import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { prisma } from '../../config/prisma.js'
-import { authenticate, heartbeat, type Worker } from './auth.js'
+import { authenticate, heartbeat, MAX_COMPRESSION_CONCURRENCY, type Worker } from './auth.js'
+import { renewalProgress } from '../workers/progress.js'
 import { claim, checkLease, renew } from './scheduler.js'
 import { conflict, inspectSource } from './provider.js'
 import { stream } from './streams.js'
 import { endAttempt } from './publication.js'
-import { appendChunk, finish, leaseWhere, openUpload } from './transfer.js'
+import { appendChunk, handoff, leaseWhere, openUpload } from './transfer.js'
+import { tokenHash } from '../workers/runtime.js'
 import { chunkSize, compressionTasks, outputFormats, savesEnough } from './policy.js'
+import { capabilitiesSchema, resourceSchema } from '../media/heartbeat-schema.js'
 
 export const compressionWorker = Router()
 type WorkerLocals = { worker: Worker }
@@ -20,8 +22,6 @@ type WorkerResponse = Response<unknown, WorkerLocals>
 type WorkerRequestArgs = [Request, WorkerResponse, NextFunction]
 const MAX_HEADER_LENGTH = 1024
 const BEARER_PREFIX = 'Bearer '
-const VALIDATION_RECHECK_MS = 15_000
-const VALIDATION_TIMEOUT_MS = videoTimeoutMs
 const tasks = z.array(z.enum(compressionTasks)).min(1).max(2)
 const declaration = z.object({ sizeBytes: z.string().regex(/^[1-9]\d{0,17}$/),
   mimeType: z.enum(outputFormats), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
@@ -37,22 +37,26 @@ compressionWorker.use(requestCallback(async ([req, res, next]: WorkerRequestArgs
   next()
 }))
 compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
-  const body = z.object({ tasks, capacity: z.literal(1) }).parse(req.body)
-  await heartbeat(res.locals.worker, body.tasks)
+  const { capabilities } = z.strictObject({ protocolVersion: z.literal(2), capabilities: z.strictObject({
+    tasks, concurrency: z.number().int().min(1).max(MAX_COMPRESSION_CONCURRENCY),
+    capabilities: capabilitiesSchema.optional(), resources: resourceSchema.optional(),
+  }) }).parse(req.body)
+  await heartbeat(res.locals.worker, capabilities)
   res.json({})
 })
-compressionWorker.post('/claim', async (_req, res: WorkerResponse) => {
+compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
+  z.strictObject({}).parse(req.body ?? {})
   res.json({ job: await claim(res.locals.worker) })
 })
 function scope(req: Request, res: WorkerResponse) {
   const { worker } = res.locals
   const id = z.string().uuid().parse(req.params.id)
-  const proof = { id, lease: header(req.headersDistinct['x-compression-lease']) }
+  const proof = { id, lease: header(req.headersDistinct['x-worker-lease']) }
   return { worker, proof, check: () => checkLease(worker, proof) }
 }
 compressionWorker.post('/jobs/:id/renew', async (req, res: WorkerResponse) => {
   const { worker, proof } = scope(req, res)
-  await renew(worker, proof)
+  await renew(worker, { ...proof, progress: renewalProgress(req.body) })
   res.json({})
 })
 compressionWorker.get('/jobs/:id/input', async (req, res: WorkerResponse) => {
@@ -74,6 +78,12 @@ compressionWorker.post('/jobs/:id/skip', async (req, res: WorkerResponse) => {
   res.json({})
 })
 compressionWorker.post('/jobs/:id/fail', async (req, res: WorkerResponse) => {
+  z.strictObject({}).parse(req.body ?? {})
+  await endAttempt(await scope(req, res).check(), { code: 'WORKER_FAILED', outcome: 'retry' })
+  res.json({})
+})
+compressionWorker.post(['/jobs/:id/cancel', '/jobs/:id/retry'], async (req, res: WorkerResponse) => {
+  z.strictObject({}).parse(req.body ?? {})
   await endAttempt(await scope(req, res).check(), { code: 'WORKER_FAILED', outcome: 'retry' })
   res.json({})
 })
@@ -100,15 +110,24 @@ compressionWorker.put('/jobs/:id/output', requestCallback(async ([req, res, next
   const chunk: unknown = req.body
   res.json({ offset: await appendChunk(job, { range: header(req.headersDistinct['content-range']), chunk }) })
 })
+async function handedOff(worker: Worker, proof: { id: string; lease: string; normalized: boolean }): Promise<boolean> {
+  // WHY: Handoff releases the lease expiry, so replay only the original worker's proof.
+  const job = await prisma.compressionJob.findFirst({ where: {
+    id: proof.id, workerId: worker.id, leaseHash: tokenHash(proof.lease), normalized: proof.normalized,
+    status: { in: ['validating', 'review', 'completed'] },
+    ...(worker.userId === null ? {} : { userId: worker.userId, task: { in: worker.tasks } }),
+  }, select: { id: true } })
+  return job !== null
+}
 compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) => {
-  const { check } = scope(req, res)
-  const job = await check()
-  const controller = new AbortController()
-  const timer = setInterval(() => { void check().catch(() => controller.abort()) }, VALIDATION_RECHECK_MS)
+  const { worker, proof } = scope(req, res)
+  const { normalized } = z.object({ normalized: z.boolean().default(false) }).parse(req.body ?? {})
   try {
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)])
-    const { normalized } = z.object({ normalized: z.boolean().optional() }).parse(req.body ?? {})
-    await finish(job, { signal, recheck: check, normalized })
-    res.json({})
-  } finally { clearInterval(timer) }
+    await handoff(await checkLease(worker, proof), { normalized })
+  } catch (error) {
+    // WHY: Two identical completions can race during the atomic handoff.
+    if (!(error instanceof HttpError) || error.status !== HTTP.CONFLICT ||
+        !await handedOff(worker, { ...proof, normalized })) throw error
+  }
+  res.json({})
 })

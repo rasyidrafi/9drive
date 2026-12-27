@@ -25,7 +25,7 @@ export async function inWorkerTransaction<T>(
   return await workerTransaction(async (tx) => {
     // WHY: Serialize claims and lease actions with session rotation, pause and revocation without holding the lock while polling.
     const locks = await tx.$queryRaw<Array<{ id: string } | null>>`
-      SELECT id FROM workers WHERE id = ${authenticated.id} AND compressionGrants IS NULL FOR UPDATE
+      SELECT id FROM workers WHERE id = ${authenticated.id} AND compressionGrants IS NULL AND processingGrants IS NULL FOR UPDATE
     `
     if (locks.at(0) == null) throw invalidWorkerSession()
     const worker = await tx.registeredWorker.findUniqueOrThrow({ where: { id: authenticated.id } })
@@ -49,7 +49,7 @@ export async function inWorkerTransaction<T>(
 function hasMatchingSession(worker: RegisteredWorker, authenticated: RegisteredWorker) {
   return (
     worker.status === 'active' &&
-    worker.compressionGrants == null &&
+    worker.processingGrants == null && worker.compressionGrants == null &&
     worker.userId === authenticated.userId &&
     typeof worker.sessionHash === 'string' &&
     worker.sessionHash !== '' &&

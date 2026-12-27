@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react'
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -42,6 +43,7 @@ export function RegisterWorkerDialog({ validateDraft, onSubmit, onRegistered, on
   submitLabel: string
 }) {
   const form = useRegisterWorkerForm({ validateDraft, onSubmit, onRegistered, onFailed })
+  const [trusted, setTrusted] = useState(false)
   function close() {
     if (form.registering) return
     onClose()
@@ -49,7 +51,7 @@ export function RegisterWorkerDialog({ validateDraft, onSubmit, onRegistered, on
   return <Dialog open busy={form.registering} title="Register external worker"
     description="External workers run thumbnail jobs outside this server and need explicit approval for source access."
     className="storage-dialog" onClose={close}>
-    <form className="storage-stack" autoComplete="off" onSubmit={(event) => void form.submit(event)}>
+    <form className="storage-stack" autoComplete="off" onSubmit={(event) => { if (!trusted) { event.preventDefault(); return } void form.submit(event) }}>
       <fieldset className="storage-stack" disabled={form.registering || form.failed}>
         <label className="storage-field">Worker name<Input required maxLength={80} value={form.draft.name}
           onChange={(event) => form.changeName(event.target.value)} /></label>
@@ -60,6 +62,7 @@ export function RegisterWorkerDialog({ validateDraft, onSubmit, onRegistered, on
           <AlertTriangle size={17} aria-hidden="true" />
           <p>External workers receive lease-scoped access to the original image or video content for the tasks you approve. They never receive your storage credentials. Only register software you trust.</p>
         </div>
+        <label className="storage-check"><input type="checkbox" required checked={trusted} onChange={event => setTrusted(event.target.checked)} /> I trust this worker with the approved source content.</label>
       </fieldset>
       <StorageNotice feedback={form.error !== '' ? { text: form.error, error: true } : null} />
       <div className="storage-actions storage-actions--end">

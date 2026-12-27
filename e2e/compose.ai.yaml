@@ -15,6 +15,9 @@ services:
     environment:
       AI_ENABLED: 'true'
       AI_REDIS_HOST: ai-redis
+  processing-worker:
+    environment:
+      AI_ENABLED: 'true'
   frontend:
     networks: [default, worker-edge]
     volumes: [test-trust:/test-trust]
@@ -27,7 +30,7 @@ services:
     networks: [worker-edge]
     build: {context: ../worker, target: palette}
     environment:
-      NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v1
+      NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v2/ai
       SSL_CERT_FILE: /test-trust/frontend.crt
       NINE_DRIVE_GRANTS: '[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'
     volumes: [test-trust:/test-trust:ro]

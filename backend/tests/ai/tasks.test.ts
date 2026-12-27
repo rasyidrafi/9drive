@@ -28,8 +28,8 @@ test('video is closed by default and enabling it admits only faces, never a new 
   }
 })
 
-test('v1 contract and task grants are explicit, closed and exact', () => {
-  const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../contracts/worker/v1/openapi.json'), 'utf8'))
+test('v2 contract and task grants are explicit, closed and exact', () => {
+  const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../contracts/worker/v2/openapi.json'), 'utf8'))
   assert.deepEqual(contract.components.schemas.Task.enum, tasks)
   assert.equal(contract.components.schemas.CompleteJobRequest.properties.result.oneOf.length, tasks.length)
   const profile = { modelId: 'fixture', modelRevision: 'V1' }

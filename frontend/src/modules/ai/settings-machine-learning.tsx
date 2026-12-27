@@ -145,6 +145,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
           externalWorkers={externalWorkers}
           builtins={builtins}
           changes={changes}
+          active={panel === 'workers-ai'}
           onReload={changes.reloadWorkers}
           onRegister={() => changes.setRegister(true)}
         />

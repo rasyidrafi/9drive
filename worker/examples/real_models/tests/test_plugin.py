@@ -229,7 +229,7 @@ class DispatchTests(unittest.TestCase):
         # SDK Config.from_env must accept the exact grants.json payload.
         import os as _os
         from nine_drive_worker.client import Config
-        _os.environ["NINE_DRIVE_WORKER_URL"] = "https://example.com/api/worker/v1"
+        _os.environ["NINE_DRIVE_WORKER_URL"] = "https://example.com/api/worker/v2/ai"
         _os.environ["NINE_DRIVE_GRANTS"] = (HERE / "grants.json").read_text(encoding="utf-8")
         _os.environ.pop("NINE_DRIVE_ALLOW_HTTP", None)
         cfg = Config.from_env()

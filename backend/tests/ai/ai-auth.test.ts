@@ -24,6 +24,7 @@ const { authenticatedWorker, issueToken, requireWorker, tokenHash, workerAuthRou
 type Owner = { status: string; role: string }
 type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
   user?: Owner
+  processingGrants?: unknown
   compressionGrants?: unknown
   enrollmentExpiresAt?: { gt: Date }
   sessionExpiresAt?: { gt: Date }
@@ -37,7 +38,7 @@ let enrollmentToken: string
 let readCount: number
 let afterRead: (() => void | Promise<void>) | undefined
 
-function matches({ user, enrollmentExpiresAt, sessionExpiresAt, compressionGrants, ...scalars }: Where) {
+function matches({ user, enrollmentExpiresAt, sessionExpiresAt, processingGrants, compressionGrants, ...scalars }: Where) {
   // Match MySQL's usual case-insensitive collation so the model casing check
   // cannot accidentally be delegated to Prisma string equality.
   const same = (a: string | null, b: string | null) => a?.toLowerCase() === b?.toLowerCase()
@@ -45,6 +46,7 @@ function matches({ user, enrollmentExpiresAt, sessionExpiresAt, compressionGrant
     if (!same(worker[key], scalars[key]!)) return false
   }
   return (!user || (same(user.status, owner.status) && same(user.role, owner.role)))
+    && (!processingGrants || worker.processingGrants == null)
     && (!compressionGrants || worker.compressionGrants == null)
     && (!enrollmentExpiresAt || (worker.enrollmentExpiresAt !== null && worker.enrollmentExpiresAt > enrollmentExpiresAt.gt))
     && (!sessionExpiresAt || (worker.sessionExpiresAt !== null && worker.sessionExpiresAt > sessionExpiresAt.gt))
@@ -65,12 +67,12 @@ before(async () => {
 
   const app = express()
   app.use(express.json())
-  app.use('/worker/v1', workerAuthRouter)
-  app.post('/worker/v1/jobs/probe', requireWorker, (req, res) => {
+  app.use('/worker/v2/ai', workerAuthRouter)
+  app.post('/worker/v2/ai/jobs/probe', requireWorker, (req, res) => {
     const current = authenticatedWorker(req)
     res.json({ workerId: current.id, userId: current.userId })
   })
-  app.post('/worker/v1/jobs/no-middleware', (req, res) => {
+  app.post('/worker/v2/ai/jobs/no-middleware', (req, res) => {
     res.json({ workerId: authenticatedWorker(req).id })
   })
   app.use(errorMiddleware)
@@ -95,7 +97,10 @@ beforeEach(() => {
   worker = {
     id: 'worker', userId: 'owner', name: 'Classification worker', status: 'pending',
     grants: [grant], maxConcurrency: 1,
-    compressionGrants: null, compressionTasks: null, compressionHeartbeatAt: null, compressionCooldownUntil: null,
+    mediaResources: null, aiResources: null, compressionResources: null, compressionCapabilities: null,
+    processingGrants: null, processingTasks: null, processingHeartbeatAt: null, processingConcurrency: 1,
+    processingResources: null, processingCapabilities: null,
+    compressionGrants: null, compressionTasks: null, compressionConcurrency: 1, compressionHeartbeatAt: null, compressionCooldownUntil: null,
     mediaCapacity: 1, mediaCooldownUntil: null, mediaFailures: 0, mediaFormats: null, mediaHeartbeatAt: null, mediaOnlineSince: null,
     managedKey: null, cloudConfig: null, cloudLastRun: null, cloudError: null,
     enrollmentHash: tokenHash(enrollmentToken), enrollmentExpiresAt: new Date(now.getTime() + 60_000),
@@ -107,9 +112,10 @@ beforeEach(() => {
 })
 
 function call(path: string, options: { json?: object; authorization?: string | string[] } = {}) {
+  if (path === '/heartbeat' && options.json === undefined) options = { ...options, json: { protocolVersion: 2, capabilities: {} } }
   return new Promise<{ status: number; body: Record<string, string>; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
     const req = request({
-      hostname: '127.0.0.1', port, path: `/worker/v1${path}`, method: 'POST', agent: false,
+      hostname: '127.0.0.1', port, path: `/worker/v2/ai${path}`, method: 'POST', agent: false,
       headers: {
         ...(options.json && { 'Content-Type': 'application/json' }),
         ...(options.authorization && { Authorization: options.authorization }),
@@ -131,7 +137,7 @@ function call(path: string, options: { json?: object; authorization?: string | s
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const register = (overrides = {}) => call('/register', { json: {
-  enrollmentToken, protocolVersion: 1, grants: [grant], ...overrides,
+  enrollmentToken, protocolVersion: 2, grants: [grant], ...overrides,
 } })
 
 async function enroll() {
@@ -181,6 +187,22 @@ test('case-insensitive database matches do not authenticate a nonmatching stored
   assert.equal((await call('/jobs/probe', bearer(session))).status, 401)
 })
 
+test('processing credentials never enroll, exchange, or authorize an AI session', async () => {
+  worker.processingGrants = ['ai.preview']
+  assert.equal((await register()).status, 401)
+  worker.processingGrants = null
+  const credential = await enroll()
+  worker.processingGrants = ['ai.preview']
+  assert.equal((await call('/session', bearer(credential))).status, 401)
+  worker.processingGrants = null
+  const session = (await call('/session', bearer(credential))).body.accessToken
+  worker.processingGrants = ['ai.preview']
+  assert.equal((await call('/jobs/probe', bearer(session))).status, 401)
+  worker.processingGrants = null
+  afterRead = () => { worker.processingGrants = ['ai.preview']; afterRead = undefined }
+  assert.equal((await call('/session', bearer(credential))).status, 401)
+})
+
 test('compression credentials never enroll, exchange, or authorize an AI session', async () => {
   worker.compressionGrants = ['image.compress']
   assert.equal((await register()).status, 401)
@@ -226,7 +248,7 @@ test('task-only enrollment binds concrete worker models atomically without openi
 
 test('registration strictly validates the protocol, exact profile, and owner before consuming enrollment', async () => {
   for (const body of [
-    { protocolVersion: 2 }, { protocolVersion: '1' }, { grants: [] },
+    { protocolVersion: 1 }, { protocolVersion: '1' }, { grants: [] },
     { grants: [grant, grant] }, { grants: [{ ...grant, task: 'image.CLASSIFICATION' }] },
     { enrollmentToken: `${enrollmentToken}\n` }, { enrollmentToken: `${enrollmentToken}=` },
     { grants: [{ ...grant, modelId: `${grant.modelId}\n` }] }, { grants: [{ ...grant, modelRevision: '' }] }, { extra: enrollmentToken },
@@ -306,6 +328,9 @@ test('session exchange rotates the only live session and heartbeat does not exte
   const heartbeat = await call('/heartbeat', bearer(first.body.accessToken))
   assert.equal(heartbeat.status, 200)
   assert.deepEqual(heartbeat.body, { status: 'active' })
+  for (const json of [{}, { protocolVersion: 1, capabilities: {} }, { protocolVersion: 2, capabilities: { extra: true } }]) {
+    assert.equal((await call('/heartbeat', { ...bearer(first.body.accessToken), json })).status, 400)
+  }
   assert(worker.lastSeenAt.getTime() >= issuedAfter)
   assert.equal(worker.sessionExpiresAt?.getTime(), expiresAt)
 

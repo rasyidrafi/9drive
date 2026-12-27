@@ -1,0 +1,18 @@
+# Combine with docker-compose.yml and compose.validation.yml on a single trusted host.
+x-host-budget: &host-budget
+  environment:
+    WORKER_BUDGET_DIR: /var/lib/9drive/worker-budget
+    WORKER_BUDGET_CPU: ${WORKER_BUDGET_CPU:-4}
+    WORKER_BUDGET_RAM_MB: ${WORKER_BUDGET_RAM_MB:-8192}
+    WORKER_BUDGET_GPU_MEMORY_MB: ${WORKER_BUDGET_GPU_MEMORY_MB:-}
+    WORKER_BUDGET_HEAVY_JOBS: ${WORKER_BUDGET_HEAVY_JOBS:-1}
+    WORKER_BUDGET_TASKS: ${WORKER_BUDGET_TASKS:-}
+  volumes:
+    - host-budget:/var/lib/9drive/worker-budget
+services:
+  media-worker: *host-budget
+  compression-worker: *host-budget
+  compression-validator: *host-budget
+  processing-worker: *host-budget
+volumes:
+  host-budget:

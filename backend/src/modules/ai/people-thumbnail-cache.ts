@@ -8,6 +8,7 @@ import { normalizeHeaders } from '../files/stream-google-file.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { mediaAllowsTask } from './media-task-policy.js'
+import { externalThumbnail } from './people-remote.js'
 import {
   type FaceBox,
   type FileKey,
@@ -15,7 +16,6 @@ import {
   loadOwnedActiveFile,
   loadPeopleSourceFrames,
   parseBox,
-  renderCrop,
   selectFrameByDigest,
   sourceFrameTimeout,
 } from './people-thumbnail.js'
@@ -306,11 +306,23 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
       key: sourceKey,
       limit: maxFlights,
       callerSignal: signal,
-      produce: (sourceSignal) => loadPeopleSourceFrames(file, sourceFrameTimeout(sourceSignal)),
+      produce: async (sourceSignal) => {
+        try {
+          return await loadPeopleSourceFrames(file, sourceFrameTimeout(sourceSignal))
+        } catch (error) {
+          // WHY: A changed source can interrupt dispatch before the final cache check.
+          if (!sourceSignal.aborted) await assertFileUnchanged(key, file)
+          throw error
+        }
+      },
     })
     if (isSignalAborted(signal)) throw unavailable()
     const preview = selectFrameByDigest(frames, digest)
-    const rendered = await renderCrop(preview, region)
+    // WHY: The worker computes the crop; the backend keeps eligibility and persistence.
+    const rendered = await externalThumbnail({
+      userId: key.userId, preview, box: region, signal,
+      check: async () => { await assertFileUnchanged(key, identity.file); return !signal.aborted },
+    })
     if (isSignalAborted(signal)) throw unavailable()
     if (proofBefore !== null) {
       await persistCrop(identity, { rendered, cropKey, proofBefore, signal })

@@ -2,6 +2,13 @@ import { formatBytes } from '@/lib/api'
 import { compressionSavings, type CompressionJob } from './compression'
 
 const ZERO_BYTES = 0n
+const MILLISECONDS_PER_SECOND = 1_000
+const SECONDS_PER_MINUTE = 60
+const MINUTES_PER_HOUR = 60
+const SECONDS_PER_HOUR = SECONDS_PER_MINUTE * MINUTES_PER_HOUR
+const PERCENT_DECIMAL_FACTOR = 10
+export const COMPRESSION_PROGRESS_MIN = 0
+export const COMPRESSION_PROGRESS_MAX = 100
 
 export function compressionJobLabel(job: Pick<CompressionJob, 'name'>) {
   return job.name === '' ? 'Untitled file' : job.name
@@ -14,6 +21,79 @@ export function compressionJobSavingsText(
   if (savings === null) return '—'
   if (savings.bytes > ZERO_BYTES) return `${formatBytes(savings.bytes)} (${savings.percent})`
   return `No savings (${savings.percent})`
+}
+
+function parseCompressionTimestamp(value: string | null | undefined): number | null {
+  if (typeof value !== 'string' || value === '') return null
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? timestamp : null
+}
+
+export function compressionJobProgressPercent(
+  job: Pick<CompressionJob, 'progressPercent'>,
+): number | null {
+  const value = job.progressPercent
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  if (value < COMPRESSION_PROGRESS_MIN || value > COMPRESSION_PROGRESS_MAX) return null
+  return value
+}
+
+export function compressionJobEtaSeconds(job: Pick<CompressionJob, 'etaSeconds'>): number | null {
+  const value = job.etaSeconds
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return value
+}
+
+// WHY: Processing time starts at startedAt and ends before validation or review waiting.
+export function compressionJobElapsedSeconds(
+  job: Pick<CompressionJob, 'status' | 'startedAt' | 'processingFinishedAt'>,
+  now = Date.now(),
+): number | null {
+  const startedAt = parseCompressionTimestamp(job.startedAt)
+  if (startedAt === null) return null
+  const finishedAt = parseCompressionTimestamp(job.processingFinishedAt)
+  if (finishedAt !== null) {
+    if (finishedAt < startedAt) return null
+    return Math.floor((finishedAt - startedAt) / MILLISECONDS_PER_SECOND)
+  }
+  if (job.status !== 'leased' || !Number.isFinite(now) || now < startedAt) return null
+  return Math.floor((now - startedAt) / MILLISECONDS_PER_SECOND)
+}
+
+export function formatCompressionDuration(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '—'
+  const totalSeconds = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(totalSeconds / SECONDS_PER_HOUR)
+  const minutes = Math.floor((totalSeconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE)
+  const remainder = totalSeconds % SECONDS_PER_MINUTE
+  const parts: string[] = []
+  if (hours > 0) parts.push(`${hours}h`)
+  if (minutes > 0) parts.push(`${minutes}m`)
+  if (remainder > 0 || parts.length === 0) parts.push(`${remainder}s`)
+  return parts.join(' ')
+}
+
+export function formatCompressionPercent(percent: number): string {
+  if (!Number.isFinite(percent)) return '—'
+  const rounded = Number.isInteger(percent)
+    ? percent
+    : Math.round(percent * PERCENT_DECIMAL_FACTOR) / PERCENT_DECIMAL_FACTOR
+  return `${rounded}%`
+}
+
+export function formatCompressionEta(seconds: number): string {
+  return `~${formatCompressionDuration(seconds)} left`
+}
+
+export function compressionJobProgressSummary(
+  job: Pick<CompressionJob, 'progressPercent' | 'etaSeconds'>,
+): string {
+  const progress = compressionJobProgressPercent(job)
+  const etaSeconds = compressionJobEtaSeconds(job)
+  const parts: string[] = []
+  if (progress !== null) parts.push(formatCompressionPercent(progress))
+  if (etaSeconds !== null) parts.push(`ETA ${formatCompressionEta(etaSeconds)}`)
+  return parts.join(' · ')
 }
 
 const skipExplanations = new Map([

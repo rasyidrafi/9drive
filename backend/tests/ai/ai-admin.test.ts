@@ -69,7 +69,7 @@ function select(row: Row, fields: Row) {
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
-    if (key === 'compressionGrants') return row.compressionGrants == null
+    if (key === 'processingGrants' || key === 'compressionGrants') return row[key] == null
     if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
     if (value?.in) return value.in.includes(row[key])
     if (value?.startsWith && typeof value === 'object') return row[key].startsWith(value.startsWith)

@@ -60,7 +60,7 @@ async function commitPublication(
     // WHY: A slow flush can outlast the lease; repeat the checks and fence the update with the database clock.
     await checkLease(tx, { worker, id, lease })
     const updated = await tx.$executeRaw`
-      UPDATE media_jobs SET status = 'completed', outputKey = ${key}, outputBytes = ${data.length},
+      UPDATE media_jobs SET status = 'completed', completedAt = UTC_TIMESTAMP(3), outputKey = ${key}, outputBytes = ${data.length},
         leaseHash = NULL, leaseExpiresAt = NULL, errorCode = NULL, updatedAt = UTC_TIMESTAMP(3)
       WHERE id = ${id} AND fileId = ${job.fileId} AND userId = ${job.userId}
         AND sourceVersion = ${job.sourceVersion} AND profileVersion = ${profileVersion} AND status = 'leased'

@@ -20,6 +20,7 @@ const blankWorkerDraft = (): CompressionWorkerDraft => ({ name: '', tasks: [] })
 export function useCompressionRegistration(options: RegistrationOptions) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(blankWorkerDraft)
+  const [trusted, setTrusted] = useState(false)
   const [error, setError] = useState('')
   const token = useIssuedCompressionToken()
   const attempt = useRegistrationAttempt({ ...options, onToken: acceptToken })
@@ -28,6 +29,7 @@ export function useCompressionRegistration(options: RegistrationOptions) {
     setOpen(isOpen)
     setError('')
     setDraft(blankWorkerDraft())
+    setTrusted(false)
     attempt.clearFailure()
   }
   function acceptToken(value: { name: string; token: string }) {
@@ -48,12 +50,14 @@ export function useCompressionRegistration(options: RegistrationOptions) {
   return {
     open,
     draft,
+    trusted,
+    setTrusted,
     error: attempt.failure || error,
     token,
     attempt,
     updateDraft,
     toggleTask,
-    submit: createRegistrationSubmit({ draft, setError, register: attempt.register }),
+    submit: createRegistrationSubmit({ draft, trusted, setError, register: attempt.register }),
     openRegister: () => {
       if (!options.readBlocked) reset(true)
     },
@@ -65,15 +69,21 @@ export function useCompressionRegistration(options: RegistrationOptions) {
 
 function createRegistrationSubmit({
   draft,
+  trusted,
   setError,
   register,
 }: {
   draft: CompressionWorkerDraft
+  trusted: boolean
   setError: (error: string) => void
   register: (config: WorkerConfig) => Promise<void>
 }) {
   return (event: FormEvent) => {
     event.preventDefault()
+    if (!trusted) {
+      setError('Confirm that you trust this worker before registering it.')
+      return
+    }
     const config = validateCompressionWorkerDraft(draft)
     if (typeof config === 'string') {
       setError(config)
@@ -98,7 +108,7 @@ function useRegistrationAttempt({
       const registration = await apiFetch<{ token: string }>('/compression/workers', {
         method: 'POST',
         cache: 'no-store',
-        body: JSON.stringify(config),
+        body: JSON.stringify({ ...config, trusted: true }),
       })
       if (!hasIssuedWorkerToken(registration)) throw new Error('Registration returned no token')
       onToken({ name: config.name, token: registration.token })

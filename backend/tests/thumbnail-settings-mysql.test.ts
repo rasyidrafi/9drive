@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import sharp from 'sharp'
 
 // Only opt in with an explicitly named, disposable local database.
 const database = process.env.THUMBNAIL_SETTINGS_TEST_DATABASE_URL
@@ -53,18 +54,27 @@ test('manual frame queue publishes atomically, fences stale jobs and recovers le
   const put = (x: number, y: number, timestampMs?: number | null) =>
     putThumbnailSettings({ id: file.id, userId: user.id, input: { x, y, ...(timestampMs === undefined ? {} : { timestampMs }) } })
   const signal = new AbortController().signal
-  const output = (label: string) => ({ thumbnail: Buffer.from(`thumbnail-${label}`), poster: Buffer.from(`poster-${label}`) })
+  const outputs = new Map<string, { thumbnail: Buffer; poster: Buffer }>()
+  for (const [index, label] of ['first', 'stale', 'second', 'restored-away', 'old-source', 'new-source', 'expired', 'reclaimed'].entries()) {
+    const image = await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: index * 20, g: 10, b: 20 } } }).webp().toBuffer()
+    outputs.set(label, { thumbnail: image, poster: image })
+  }
+  const output = (label: string) => outputs.get(label)!
   const deps: import('../src/modules/renditions/manual-frame-queue.js').ManualFrameDependencies = {
     stageSource: async (_source, { destination }) => { await writeFile(destination, '12345678') },
-    renderManualFrame: async () => output('first'),
   }
   const claim = async () => {
     const job = await queue.claimManualFrame(prisma)
     assert.ok(job)
     return job
   }
-  const processJob = (job: Awaited<ReturnType<typeof claim>>, render = deps.renderManualFrame) =>
-    queue.processManualFrame(root, { db: prisma, claim: job, deps: { ...deps, renderManualFrame: render }, shutdown: signal })
+  const processJob = (job: Awaited<ReturnType<typeof claim>>, render = async () => output('first')) =>
+    queue.processManualFrame(root, { db: prisma, claim: job, deps: { ...deps, dispatch: async options => {
+      const result = await render()
+      await writeFile(path.join(options.outputDir, 'thumbnail.webp'), result.thumbnail)
+      await writeFile(path.join(options.outputDir, 'poster.webp'), result.poster)
+      return { thumbnail: 'thumbnail.webp', poster: 'poster.webp' }
+    } }, shutdown: signal })
 
   const automaticVersion = (await get()).thumbnailVersion
   assert.equal((await put(0.1, 0.9)).thumbnailVersion, automaticVersion)

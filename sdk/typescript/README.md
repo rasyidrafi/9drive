@@ -1,0 +1,189 @@
+# 9Drive worker SDK for Node TypeScript
+
+Independent, zero-dependency Node 22.18+ TypeScript client and worker runtime for the authenticated `/worker/v2/processing` protocol. It imports only Node built-ins and protocol types. It does not import Prisma, backend application code, storage providers, or encoders.
+
+The SDK also exports `NativeWorkerClient`, a **low-level** client for the separate
+media, compression and optional AI namespaces. Together with the processing
+client these cover all 16 native v2 tasks. `MEDIA_TASKS`, `COMPRESSION_TASKS`,
+`PROCESSING_TASKS` and `AI_TASKS` list the task names; discovery may omit AI
+tasks when AI is disabled. Each namespace has a separate credential plane.
+
+```ts
+import { NativeWorkerClient } from '@9drive/processing-worker-sdk'
+
+const signal = new AbortController().signal
+const client = new NativeWorkerClient('https://drive.example.com/api', 'compression', token)
+await client.heartbeat({ tasks: ['image.compress'], concurrency: 1 }, signal)
+const job = await client.claim(signal)
+if (job) {
+  // Download and encode the leased input, renewing while work is in progress.
+  // Declare output with openOutput, upload bounded chunks with putOutput,
+  // reconcile the acknowledged offset, then complete or fail.
+}
+```
+
+For media, advertise `{formats, concurrency}`, request byte ranges with
+`input(job, signal, {start, end})`, and publish the WebP with `mediaResult`.
+For compression, advertise `{tasks, concurrency}` and use `openOutput` and
+`putOutput` with the server's acknowledged offset; `complete` queues trusted
+validation, not final acceptance. For AI, register with concrete grants, open
+a session with the long-lived credential, then call `setToken` with the session
+access token; heartbeat capabilities are `{}`. Renew sessions before expiry.
+AI completion is `{schemaVersion: 1, result}`; fail uses an allowlisted code
+and `retryable`. `cancel` voluntarily releases an AI lease, while `retry`
+reports a retryable failure. Consult the actual v2 routes and
+`contracts/worker/v2/AI.md` for task-specific result and input contracts.
+
+This low-level API does **not** run handlers, renew leases, reconcile uploads,
+or validate downloaded data. `input` and `taxonomy` return raw responses: callers
+must consume or cancel them, bound their sizes, validate status and media type,
+and for media ranges verify `206`, `Content-Range`, encoding and exact byte
+count; for compression verify the exact claimed length. AI input is either a
+bounded WebP or a bounded JSON frame envelope. Never log tokens, leases, inputs,
+results or raw errors. Abort and discard work on lease loss; use timeouts and
+backoff. Credentials are header-only, redirects are rejected, and HTTPS is
+required except for loopback and the internal `backend` host. AI requires HTTPS
+unless `allowInsecureAi: true` is explicitly supplied for these local hosts or
+the internal `frontend` host. Use the processing
+runner below only for processing tasks; it is not a media, compression or AI
+runtime.
+
+The package covers both sides of integration:
+
+- `src/client.ts` — HTTP client for heartbeat, claim, input streaming, output streaming, lease renewal, completion and failure.
+- `src/runner.ts` — concurrent worker loop with lease renewal, abort propagation, safe scratch directories, host resource reporting and optional host budget hook.
+- `src/resources.ts` — truthful OS/cgroup CPU and memory measurements.
+- `src/protocol.ts` — task names, bounds, payload validators and stable error codes.
+- The backend executable lives at `backend/src/scripts/processing-worker.ts` and uses `backend/src/modules/processing-worker/*` with the backend rendition engines and shared local host budget.
+
+## Protocol summary
+
+Base URL: the deployment origin and optional prefix followed by `/worker/v2/processing`. Pass either the origin/prefix or the full namespace URL to the client; the namespace path is normalized.
+
+Every request authenticates with `Authorization: Bearer <token>`. Job requests also send `X-Worker-Lease: <leaseToken>`.
+
+| Operation | Request | Body / response |
+|---|---|---|
+| Heartbeat | `POST /heartbeat` | `{ protocolVersion: 2, capabilities: { tasks: string[], concurrency: 1..8, resources?: object, capabilities?: object } }` → `{}` |
+| Claim | `POST /claim` | `{}` → `{ job: null \| { id, task, leaseToken, params, inputBytes: string } }` |
+| Input | `GET /jobs/:id/input` | raw streaming body with exact `inputBytes` |
+| Output | `PUT /jobs/:id/output/:name` | raw streaming flat file with exact `Content-Length` → `{}` |
+| Renew | `POST /jobs/:id/renew` | `{ progressPercent?: 0..100, etaSeconds?: 1..604800 }` → `{}` |
+| Complete | `POST /jobs/:id/complete` | `{ result: object }` → `{}` |
+| Fail | `POST /jobs/:id/fail` | `{}` → `{}` |
+
+Lease TTL is 120 seconds. Heartbeats run every 15 seconds by default; running jobs renew their own leases every 40 seconds by default. A lost or uncertain renewal aborts only that job's engine signal and never reports completion or failure.
+
+Resource keys are all optional: `cpuPercent`, `memoryBytes`, `memoryLimitBytes`, `gpuMemoryBytes`, `activeJobs`, `hostId`. Values must be measured, never fabricated. The bundled reporter measures CPU from OS counters and memory from cgroup v2/v1 limits with OS fallbacks; it omits GPU memory unless a caller supplies a truthful measurement. Capabilities default to `{ tasks: [{ task, concurrency }] }` for actually resolved engines.
+
+### Error codes
+
+`ProcessingWorkerError.code` is one of `INVALID_JOB`, `INVALID_OUTPUT`, `LEASE_LOST`, `INPUT_UNAVAILABLE`, `OUTPUT_FAILED`. HTTP 401, 403, 404, 409 and 410 on job routes map to `LEASE_LOST`. Redirects are rejected, credentials are never included in error messages, and response JSON is bounded to 64 KiB.
+
+### Safe files
+
+- Each job gets a private `0700` scratch directory from `mkdtemp` under the configured work root (system temporary directory by default).
+- Inputs are written once with exclusive create (`wx`) and mode `0600`, checking declared length and actual bytes. Partial files and scratch directories are removed on abort or failure.
+- Engines receive `{ task, input, outputDir, params, signal }`. They write flat regular files directly into `outputDir` and return a plain result object.
+- Output names must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,190}$`. Directories, symlinks and path escapes are rejected. Files upload in deterministic order with their real byte length and raw stream body; zero-byte or unreadable files fail the job.
+- The backend route accepts at most 64 files, 1 GiB per file and 4 GiB total per job.
+
+## Backend executable integration
+
+Build and run inside the backend service:
+
+```sh
+# source checkout
+node --import tsx src/scripts/processing-worker.ts
+# built output
+node dist/scripts/processing-worker.js
+```
+
+Configuration:
+
+| Environment | Meaning |
+|---|---|
+| `WORKER_URL` | Processing base URL, default `http://backend:4000/worker/v2/processing`. Use HTTPS or loopback/`backend` HTTP. |
+| `WORKER_TOKEN_FILE` | Path to the private one-time worker bearer token (`0600`). `WORKER_TOKEN` is also accepted for local tests. |
+| `WORKER_TASKS` | Required CSV of tasks this process advertises, e.g. `image.rendition,video.rendition,video.frame`. Duplicates, blanks and unknown tasks are rejected. |
+| `WORKER_CONCURRENCY` | Integer 1–8, default `1`. Independent jobs run with separate leases and scratch directories up to this limit. |
+
+Core rendition tasks always come from `modules/renditions/remote-engine.ts` and are integrated statically:
+
+- `image.rendition`
+- `video.rendition`
+- `video.frame`
+
+Optional AI tasks are loaded lazily only when listed in `WORKER_TASKS`:
+
+- `modules/ai/preview-remote-engine.ts` — `ai.preview`
+- `modules/ai/people-remote-engine.ts` — `people.thumbnail`, `people.grouping`
+
+Core and AI builds remain separate: core TypeScript never statically imports `modules/ai`. If an optional task is configured but its module is unavailable, startup fails instead of advertising a capability that cannot run.
+
+Each claimed job acquires a shared local host budget slot (`backend/src/modules/workers/host-budget.ts`, `acquireHostSlot({ task, signal })`) before creating scratch files or downloading input. Host budget settings (`WORKER_BUDGET_DIR`, `WORKER_BUDGET_CPU`, `WORKER_BUDGET_RAM_MB`, `WORKER_BUDGET_GPU_MEMORY_MB`, `WORKER_BUDGET_HEAVY_JOBS`, and optional stale/poll/task-cost settings) are owned by that shared module and apply across all local workers on the host. The slot is released after cleanup, including abort and error paths.
+
+Shutdown (`SIGINT`/`SIGTERM`) aborts in-flight engines and input/output transfers, skips failure reporting for interrupted leases, waits for settled work, and removes scratch files. Never log tokens, input bytes, results or provider errors.
+
+## SDK usage
+
+Import directly from source with Node TS stripping or a TypeScript bundler:
+
+```ts
+import {
+  ProcessingWorkerClient,
+  runProcessingWorker,
+  type ProcessingEngineOverrides,
+} from '@9drive/processing-worker-sdk'
+
+const client = new ProcessingWorkerClient(process.env.WORKER_URL!, token)
+
+const engines: ProcessingEngineOverrides = {
+  'image.rendition': {
+    execute: async ({ task, input, outputDir, params, signal }) => {
+      signal.throwIfAborted()
+      // Produce flat files inside outputDir and return the job result object.
+      return { state: 'ready', image: 'image.webp' }
+    },
+  },
+}
+
+const controller = new AbortController()
+process.once('SIGTERM', () => controller.abort())
+process.once('SIGINT', () => controller.abort())
+
+await runProcessingWorker(client, {
+  signal: controller.signal,
+  tasks: ['image.rendition'],
+  concurrency: 2,
+  engines,
+  // Optional shared host budget for external workers:
+  acquireSlot: async ({ task, signal }) => {
+    signal.throwIfAborted()
+    return async () => undefined
+  },
+  // Optional measured resource provider; omit to use OS/cgroup measurements.
+  resources: async ({ activeJobs }) => ({
+    cpuPercent: 12,
+    memoryBytes: 268_435_456,
+    memoryLimitBytes: 2_147_483_648,
+    activeJobs,
+    hostId: 'worker-host-1',
+  }),
+})
+```
+
+Direct HTTP usage:
+
+```ts
+const job = await client.claim(signal)
+if (job) {
+  await client.downloadInput({ job, destination, signal })
+  // run engine, write flat outputs, then:
+  await client.uploadOutput({ job, name: 'image.webp', filePath, signal })
+  await client.renew(job, { signal, progressPercent: 80, etaSeconds: 5 })
+  await client.complete(job, { result: { state: 'ready', image: 'image.webp' }, signal })
+}
+```
+
+`ProcessingWorkerClient` validates jobs, tasks, output names, progress and resource payloads before sending them. The runner validates engines and concurrency before the first heartbeat, reports active job counts dynamically, renews each job independently, and isolates lease loss to its own job. It does not ship backend engines; external workers must register only engines for their own tasks and permissions.

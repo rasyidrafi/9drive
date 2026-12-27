@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { acquireHostSlot, type HostSlotRelease } from '../modules/workers/host-budget.js'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { builtinCapacity, supportedFormats } from '../modules/media/profile.js'
 import { BUILTIN_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
@@ -5,6 +7,7 @@ import { MediaWorkerClient } from '../modules/media-renderer/client.js'
 import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
 import type { renderThumbnail } from '../modules/media-renderer/renderer.js'
 import { MediaWorkerError, type MediaClaim, type WorkerFailureCode } from '../modules/media-renderer/types.js'
+import { createHostResourceReporter } from '../modules/workers/host-resources.js'
 
 type WorkerClient = Pick<MediaWorkerClient, 'heartbeat' | 'claim' | 'renew' | 'readRange' | 'result' | 'fail'>
 type Renderer = typeof renderThumbnail
@@ -97,22 +100,29 @@ export async function processMediaJob(
     expiresAt: job.expiresAt, shutdown, renewMaxMs: timing.renewMaxMs ?? DEFAULT_RENEW_MAX_MS,
   })
   const signal = lease.workSignal
+  let release: HostSlotRelease | undefined
   try {
     if (isStopped(signal)) return
     const renderer = timing.render ?? (await import('../modules/media-renderer/renderer.js')).renderThumbnail
     if (isStopped(signal)) return
+    release = await acquireHostSlot({ task: job.task, signal })
     const output = await renderer(job, { read: (range) => client.readRange(job, range), signal })
     if (!isStopped(signal)) await client.result(job, { output, signal })
   } catch (error) {
     await reportFailure(error, { client, job, signal })
   } finally {
     await lease.stop()
+    await release?.()
   }
 }
 
-async function sendHeartbeats(client: WorkerClient, { signal, intervalMs }: { signal: AbortSignal; intervalMs: number }) {
+async function sendHeartbeats(client: WorkerClient, { signal, intervalMs, active }: { signal: AbortSignal; intervalMs: number; active: Set<Promise<void>> }) {
+  const reportResources = createHostResourceReporter()
   while (!isStopped(signal)) {
-    try { await client.heartbeat({ formats: [...supportedFormats], signal, capacity: builtinCapacity }) } catch {
+    try {
+      const resources = await reportResources({ activeJobs: active.size })
+      await client.heartbeat({ formats: [...supportedFormats], signal, capacity: builtinCapacity, resources })
+    } catch {
       // WHY: Keep heartbeating after transient failures without leaking response details.
     }
     await delay(intervalMs, signal)
@@ -120,8 +130,8 @@ async function sendHeartbeats(client: WorkerClient, { signal, intervalMs }: { si
 }
 
 export async function runMediaWorker(client: WorkerClient, { signal, timing = {} }: WorkerOptions) {
-  const heartbeat = sendHeartbeats(client, { signal, intervalMs: timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS })
   const active = new Set<Promise<void>>()
+  const heartbeat = sendHeartbeats(client, { signal, intervalMs: timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, active })
   try {
     while (!isStopped(signal)) {
       try {
@@ -142,9 +152,18 @@ export async function runMediaWorker(client: WorkerClient, { signal, timing = {}
   }
 }
 
+async function credential(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const direct = env.MEDIA_WORKER_TOKEN?.trim()
+  if (direct !== undefined && direct !== '') return direct
+  const file = env.MEDIA_WORKER_TOKEN_FILE
+  if (file === undefined || file === '') throw new Error('Missing media worker credential')
+  const token = (await readFile(file, 'utf8')).trim()
+  if (token === '') throw new Error('Missing media worker credential')
+  return token
+}
+
 async function main() {
-  const token = process.env.MEDIA_WORKER_TOKEN
-  if (token === undefined || token.length === 0) throw new Error('Missing media worker credential')
+  const token = await credential()
   const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? BUILTIN_MEDIA_API, token)
   const { renderThumbnail: render } = await import('../modules/media-renderer/renderer.js')
   const controller = new AbortController()

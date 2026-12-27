@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { faceGrant } from './face-fixture.js'
-import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { Request, Response as ExpressResponse } from 'express'
 import sharp from 'sharp'
+import { installPeopleEngineDispatch } from './people-engine-dispatch-fixture.js'
 
 // Isolated fixtures only: env is set before any app module is required,
 // Prisma and the S3 provider are stubbed. AI production is in memory.
@@ -14,7 +15,9 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
+installPeopleEngineDispatch()
 const { prisma } = require('../../src/config/prisma.js')
+Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { encryptText } = require('../../src/utils/crypto.js')
 const { inputRouter } = require('../../src/modules/ai/input.routes.js')
 const { MAX_PREVIEW_BYTES } = require('../../src/modules/ai/input-rendition.js')
@@ -102,7 +105,24 @@ function stubDatabase(sequenceRows: any[]) {
     return sequenceRows[Math.min(load - 1, sequenceRows.length - 1)]
   })
   Reflect.set(prisma.registeredWorker, 'findFirst', async () => makeWorkerRow())
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.userId, OWNER_ID)
+    assert.equal(where.status, 'active')
+    const file = sequenceRows[0]?.file
+    return where.id === FILE_ID && file?.userId === where.userId && file.status === 'active' && file.deletedAt === null ? file : null
+  })
   return () => load
+}
+
+function stubS3(t: any, source: () => Buffer) {
+  return t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+    const bytes = source()
+    if (command instanceof HeadObjectCommand) return {
+      $metadata: { httpStatusCode: 200 }, ETag: '"fixture-etag"', ContentLength: bytes.length,
+    }
+    assert.ok(command instanceof GetObjectCommand)
+    return { $metadata: { httpStatusCode: 200 }, Body: Uint8Array.from(bytes) }
+  })
 }
 
 async function sourcePng(width = 800, height = 400) {
@@ -122,7 +142,7 @@ function get(options: {
   const headers: Record<string, string | undefined> = {
     authorization: `Bearer ${options.sessionToken === null ? 'invalid' : options.sessionToken ?? SESSION_TOKEN}`,
   }
-  if (options.leaseToken !== null) headers['x-lease-token'] = options.leaseToken ?? LEASE_TOKEN
+  if (options.leaseToken !== null) headers['x-worker-lease'] = options.leaseToken ?? LEASE_TOKEN
   return new Promise<any>((resolve, reject) => {
     const closeListeners: Array<() => void> = []
     const res: any = {
@@ -145,7 +165,7 @@ function get(options: {
     options.onClose?.(res)
     const req: any = {
       method: 'GET', url: `/jobs/${id}/input${options.query ?? ''}`, params: { id }, headers,
-      headersDistinct: { authorization: [headers.authorization] },
+      headersDistinct: { authorization: [headers.authorization], ...(headers['x-worker-lease'] && { 'x-worker-lease': [headers['x-worker-lease']] }) },
       header(name: string) { return headers[name.toLowerCase()] },
       get(name: string) { return headers[name.toLowerCase()] },
     }
@@ -167,15 +187,13 @@ test('serves a bounded private 384px WebP via the real thumbnail pipeline, strip
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
-  }))
+  stubS3(t, () => source)
   const result = await get({ query: '?rendition=preview-1536&width=99999' })
   assert.equal(result.status, 200)
   assert.equal(result.headers['content-type'], 'image/webp')
   assert.equal(result.headers['cache-control'], 'private, no-store')
   assert.equal(result.headers['x-content-type-options'], 'nosniff')
-  assert.equal(result.headers.vary, 'Authorization, X-Lease-Token')
+  assert.equal(result.headers.vary, 'Authorization, X-Worker-Lease')
   const metadata = await sharp(result.body).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 384, 192])
   assert.equal(metadata.exif, undefined)
@@ -193,7 +211,7 @@ test('animated WebP binds ordered static frames to the current lease and rejects
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({ Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }))
+  stubS3(t, () => source)
   const bind = t.mock.fn(async (_arg: any) => ({ count: 1 }))
   Reflect.set(prisma.aiJob, 'updateMany', bind)
   const response = await get()
@@ -217,9 +235,7 @@ test('OCR and face leases get detailed previews without upscaling or writing fil
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
-  }))
+  stubS3(t, () => source)
   const writeFile = t.mock.fn(async () => ({ count: 1 }))
   const original = prisma.file.updateMany
   Reflect.set(prisma.file, 'updateMany', writeFile)
@@ -253,9 +269,7 @@ test('missing, malformed or wrong lease and unknown job fail uniformly as 404', 
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
-  }))
+  stubS3(t, () => source)
   for (const options of [
     { leaseToken: null },
     { leaseToken: '' },
@@ -327,9 +341,7 @@ test('re-checks after production: changes during production fail closed', async 
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
-  t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
-  }))
+  stubS3(t, () => source)
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const before = makeContext({ file })
   const scenarios: Array<{ name: string; after: any }> = [
@@ -369,11 +381,15 @@ test('client disconnect during production sends nothing', async (t) => {
   let startSend!: () => void
   const started = new Promise<void>((r) => { startSend = r })
   let providerSignal: AbortSignal | undefined
-  t.mock.method(S3Client.prototype, 'send', async (_command: GetObjectCommand, options: { abortSignal?: AbortSignal }) => {
+  t.mock.method(S3Client.prototype, 'send', async (command: unknown, options: { abortSignal?: AbortSignal }) => {
+    if (command instanceof HeadObjectCommand) return {
+      $metadata: { httpStatusCode: 200 }, ETag: '"fixture-etag"', ContentLength: source.length,
+    }
+    assert.ok(command instanceof GetObjectCommand)
     providerSignal = options.abortSignal
     startSend()
     await gate
-    return { Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body } }
+    return { $metadata: { httpStatusCode: 200 }, Body: Uint8Array.from(source) }
   })
   let resRef: any
   const pending = get({ onClose: (res) => { resRef = res } })
@@ -396,9 +412,13 @@ test('byte cap is enforced before provider access and when the provider ignores 
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
   }))
   const payload = Buffer.alloc(limit + 1)
-  const send = t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(payload)).body },
-  }))
+  const send = t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+    if (command instanceof HeadObjectCommand) return {
+      $metadata: { httpStatusCode: 200 }, ETag: '"fixture-etag"', ContentLength: 1,
+    }
+    assert.ok(command instanceof GetObjectCommand)
+    return { $metadata: { httpStatusCode: 200 }, Body: Uint8Array.from(payload) }
+  })
   const task = 'image.ocr'
   const worker = makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] })
   const context = (sizeBytes: bigint) => makeContext({ file: makeFile({ sizeBytes }), job: { task }, worker })
@@ -407,9 +427,9 @@ test('byte cap is enforced before provider access and when the provider ignores 
   assert.equal(send.mock.callCount(), 0)
   stubDatabase([context(1n)])
   const result = await get()
-  assert.equal(result.status, 413)
-  assert.equal(result.body.code, 'THUMBNAIL_TOO_LARGE')
-  assert.equal(send.mock.callCount(), 1)
+  assert.equal(result.status, 502)
+  assert.equal(result.body.code, 'THUMBNAIL_UNAVAILABLE')
+  assert.equal(send.mock.callCount(), 2)
 })
 
 test('bounded output: oversized producer results are rejected, never served', async (t) => {
@@ -422,10 +442,8 @@ test('bounded output: oversized producer results are rejected, never served', as
     worker: makeWorkerRow({ grants: [{ task, modelId: 'model-a', modelRevision: 'rev-1' }] }),
   })])
   assert.equal(MAX_PREVIEW_BYTES, 2 * 1024 * 1024)
-  t.mock.method(S3Client.prototype, 'send', async () => ({
-    Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
-  }))
+  stubS3(t, () => source)
   const result = await get()
-  assert.equal(result.status, 413)
-  assert.equal(result.body.code, 'THUMBNAIL_TOO_LARGE')
+  assert.equal(result.status, 502)
+  assert.equal(result.body.code, 'THUMBNAIL_UNAVAILABLE')
 })

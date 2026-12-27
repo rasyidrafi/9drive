@@ -1,3 +1,5 @@
+import { readWorkerLease } from '../workers/lease-header.js'
+import { renewalProgress } from '../workers/progress.js'
 import { HTTP } from '../../utils/http-status.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Router, type Request } from 'express'
@@ -22,7 +24,8 @@ const failSchema = z.strictObject({
   code: z.enum(['UNSUPPORTED', 'INVALID_INPUT', 'TEMPORARY', 'INFERENCE_FAILED']),
   retryable: z.boolean(),
 })
-const completeSchema = z.strictObject({ schemaVersion: z.literal(1), result: resultSchema })
+const completeSchema = z.strictObject({ schemaVersion: z.literal(2), result: resultSchema })
+const emptySchema = z.strictObject({})
 const jobId = z.uuid()
 
 function parseBody<T>(schema: z.ZodType<T>, value: unknown) {
@@ -47,7 +50,7 @@ async function waitForWork(ms: number, signal: AbortSignal) {
   }
 }
 
-jobRouter.post('/jobs/claim', requireWorker, async (req, res) => {
+jobRouter.post('/claim', requireWorker, async (req, res) => {
   const { waitSeconds = 0 } = parseBody(claimSchema, req.body === undefined ? {} : req.body)
   const abort = new AbortController()
   const onClose = () => abort.abort()
@@ -74,19 +77,26 @@ jobRouter.post('/jobs/claim', requireWorker, async (req, res) => {
 
 function leaseAction(req: Request, action: LeaseAction) {
   const id = jobId.safeParse(req.params.id)
-  const tokens = req.headersDistinct['x-lease-token']
+  const token = readWorkerLease(req)
   if (!id.success) throw jobNotFound()
-  if (tokens?.length !== 1 || !tokens[0] || tokens[0].length > MAX_LEASE_TOKEN_LENGTH)
+  if (token == null || token === '' || token.length > MAX_LEASE_TOKEN_LENGTH)
     throw invalidLease()
-  return actOnLease(authenticatedWorker(req), { id: id.data, rawToken: tokens[0], action })
+  return actOnLease(authenticatedWorker(req), { id: id.data, rawToken: token, action })
 }
 
 jobRouter.post('/jobs/:id/renew', requireWorker, async (req, res) => {
-  res.json(await leaseAction(req, { kind: 'renew' }))
+  const progress = renewalProgress(req.body)
+  res.json(await leaseAction(req, { kind: 'renew', progress }))
 })
 
-jobRouter.post('/jobs/:id/release', requireWorker, async (req, res) => {
+jobRouter.post('/jobs/:id/cancel', requireWorker, async (req, res) => {
+  parseBody(emptySchema, req.body)
   res.json(await leaseAction(req, { kind: 'release' }))
+})
+
+jobRouter.post('/jobs/:id/retry', requireWorker, async (req, res) => {
+  parseBody(emptySchema, req.body)
+  res.json(await leaseAction(req, { kind: 'fail', code: 'TEMPORARY', retryable: true }))
 })
 
 jobRouter.post('/jobs/:id/fail', requireWorker, async (req, res) => {

@@ -32,13 +32,16 @@ const jobSelect = {
 } satisfies Prisma.MediaJobSelect
 
 const emptySchema = z.strictObject({})
+const routeSchema = z.union([z.enum(routingModes), z.string().startsWith('worker:').refine(value =>
+  z.string().uuid().safeParse(value.slice('worker:'.length)).success)])
 const policySchema = z.strictObject({
   imageEnabled: z.boolean().optional(),
   videoEnabled: z.boolean().optional(),
-  imageRouting: z.enum(routingModes).optional(),
-  videoRouting: z.enum(routingModes).optional(),
+  imageRouting: routeSchema.optional(),
+  videoRouting: routeSchema.optional(),
 })
 const createWorkerSchema = z.strictObject({
+  trusted: z.literal(true),
   name: z.string().trim().min(1).max(MAX_WORKER_NAME_LENGTH),
   tasks: z.array(z.enum(mediaTasks)).min(1).max(mediaTasks.length)
     .refine(tasks => new Set(tasks).size === tasks.length, { message: 'Duplicate task.' }),
@@ -105,10 +108,12 @@ function workerConflict() {
 }
 
 export const adminRouter = Router()
+export const ownerMediaRouter = Router()
 
 adminRouter.use(privateResponse({ vary: ['Authorization'], nosniff: true }))
+ownerMediaRouter.use(privateResponse({ vary: ['Authorization'], nosniff: true }))
 
-adminRouter.get('/overview', async (req: AuthRequest, res) => {
+ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
   const userId = authenticatedUser(req).id
   const [policyRow, workers, grouped, jobs] = await Promise.all([
     prisma.mediaPolicy.findUnique({ where: { userId } }),
@@ -152,9 +157,21 @@ adminRouter.get('/overview', async (req: AuthRequest, res) => {
   })
 })
 
-adminRouter.patch('/policy', async (req: AuthRequest, res) => {
+async function verifyTarget(userId: string, { task, route }: { task: MediaTask; route?: string }) {
+  if (!route?.startsWith('worker:')) return
+  const id = route.slice('worker:'.length)
+  const row = await prisma.registeredWorker.findFirst({
+    where: { userId, id, managedKey: null, status: { in: ['active', 'paused'] } },
+    select: { grants: true, mediaFormats: true },
+  })
+  if (!row || row.mediaFormats === null || !mediaGrants(row.grants).includes(task)) throw workerNotFound()
+}
+
+ownerMediaRouter.patch('/policy', async (req: AuthRequest, res) => {
   const input = parse(policySchema, req.body)
   const userId = authenticatedUser(req).id
+  await verifyTarget(userId, { task: 'image.thumbnail', route: input.imageRouting })
+  await verifyTarget(userId, { task: 'video.thumbnail', route: input.videoRouting })
   await prisma.mediaPolicy.upsert({
     where: { userId },
     create: { userId, ...input },
@@ -188,7 +205,7 @@ adminRouter.post('/retry', async (req: AuthRequest, res) => {
   res.status(HTTP.NO_CONTENT).end()
 })
 
-adminRouter.post('/workers', async (req: AuthRequest, res) => {
+ownerMediaRouter.post('/workers', async (req: AuthRequest, res) => {
   const input = parse(createWorkerSchema, req.body)
   const userId = authenticatedUser(req).id
   const token = randomBytes(WORKER_TOKEN_BYTES).toString('base64url')
@@ -246,7 +263,7 @@ async function releaseWorkerLeases(
   })
 }
 
-adminRouter.patch('/workers/:id', async (req: AuthRequest, res) => {
+ownerMediaRouter.patch('/workers/:id', async (req: AuthRequest, res) => {
   const id = parse(workerIdSchema, req.params.id)
   const { status } = parse(workerStatusSchema, req.body)
   const userId = authenticatedUser(req).id
@@ -267,6 +284,8 @@ adminRouter.patch('/workers/:id', async (req: AuthRequest, res) => {
   res.status(HTTP.NO_CONTENT).end()
 })
 
-adminRouter.use(() => {
+ownerMediaRouter.use(() => {
   throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
 })
+
+adminRouter.use(ownerMediaRouter)

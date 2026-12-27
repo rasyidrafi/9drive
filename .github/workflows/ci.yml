@@ -47,6 +47,21 @@ jobs:
       - name: Build and test optional AI modules and SDK
         if: inputs.include_ai
         run: scripts/verify-ci.sh ai
+  worker-images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Standalone v2 image builds and isolated runtime checks
+        run: |
+          for target in thumbnail compression processing; do
+            docker build --target "$target" -t "worker-check:$target" -f workers/Dockerfile backend
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,size=128m --memory 1g --cpus 2 \
+              --mount "type=bind,src=$PWD/workers/smoke.mjs,dst=/app/smoke.mjs,readonly" \
+              --entrypoint node "worker-check:$target" smoke.mjs "$target"
+          done
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

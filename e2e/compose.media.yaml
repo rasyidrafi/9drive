@@ -6,12 +6,6 @@ services:
         # The browser mocks only the AI results route; no AI backend or workers are needed.
         AI_ENABLED: 'true'
 
-  backend:
-    environment:
-      RENDITION_ROOT: /var/lib/9drive/renditions
-    volumes:
-      - rendition_outputs:/var/lib/9drive/renditions
-
   rendition-image:
     build: ../backend
     depends_on:
@@ -59,6 +53,3 @@ services:
     depends_on:
       frontend: {condition: service_healthy}
     shm_size: 256mb
-
-volumes:
-  rendition_outputs:

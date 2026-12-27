@@ -169,6 +169,43 @@
   flex: 0 1 220px;
   min-width: min(100%, 160px);
 }
+.settings-compression .settings-compression-job-progress {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-compression .settings-compression-progress {
+  display: grid;
+  gap: 5px;
+}
+.settings-compression .settings-compression-progress-labels {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--dim);
+}
+.settings-compression .settings-compression-progress-labels span:last-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+.settings-compression .settings-compression-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--line);
+}
+.settings-compression .settings-compression-progress-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.settings-compression .settings-compression-job-eta {
+  margin: 0;
+  color: var(--dim);
+}
 .settings-compression .settings-compression-job-meta {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

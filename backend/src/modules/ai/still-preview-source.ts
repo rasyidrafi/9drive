@@ -1,36 +1,75 @@
 import { createHash } from 'node:crypto'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import type { ConnectedAccount, File } from '@prisma/client'
-import { HttpError } from '../../utils/http-error.js'
+import { prisma } from '../../config/prisma.js'
 import { HTTP } from '../../utils/http-status.js'
 import { normalizeHeaders } from '../files/stream-google-file.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { abortable } from '../media-frames/abortable.js'
 import type { ReadRange } from '../media-frames/sample.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import {
+  MAX_STILL_BYTES,
+  tooLarge,
+  unavailable,
+  unsupported,
+} from './still-preview-render.js'
 
 export type FileWithAccount = File & { connectedAccount: ConnectedAccount }
-export const MAX_STILL_BYTES = 16_777_216
+export { MAX_STILL_BYTES, tooLarge, unavailable, unsupported }
 const INITIAL_BUFFER_BYTES = 65_536
 
-export function tooLarge() {
-  return new HttpError(
-    HTTP.CONTENT_TOO_LARGE,
-    'THUMBNAIL_TOO_LARGE',
-    'Image exceeds the thumbnail size limit.',
+type PreviewFileRow = File & { connectedAccount: ConnectedAccount | null | undefined }
+type PreviewFileSnapshot = Pick<
+  File,
+  | 'id'
+  | 'userId'
+  | 'connectedAccountId'
+  | 'provider'
+  | 'providerFileId'
+  | 'checksum'
+  | 'compressedVersion'
+  | 'updatedAt'
+  | 'mimeType'
+  | 'sizeBytes'
+>
+
+function hasConnectedAccount(row: PreviewFileRow): boolean {
+  return (
+    row.connectedAccount != null &&
+    row.connectedAccount.id === row.connectedAccountId &&
+    row.connectedAccount.userId === row.userId &&
+    row.connectedAccount.status === 'connected'
   )
 }
 
-export function unavailable() {
-  return new HttpError(HTTP.BAD_GATEWAY, 'THUMBNAIL_UNAVAILABLE', 'Could not retrieve image.')
+function isActivePreviewFile(row: PreviewFileRow): boolean {
+  return row.status === 'active' && row.deletedAt === null && hasConnectedAccount(row)
 }
 
-export function unsupported() {
-  return new HttpError(
-    HTTP.UNSUPPORTED_MEDIA_TYPE,
-    'THUMBNAIL_UNSUPPORTED',
-    'Cannot generate a thumbnail for this media.',
+function samePreviewSource(first: PreviewFileSnapshot, second: PreviewFileSnapshot): boolean {
+  return (
+    first.id === second.id &&
+    first.userId === second.userId &&
+    first.connectedAccountId === second.connectedAccountId &&
+    first.provider === second.provider &&
+    first.providerFileId === second.providerFileId &&
+    first.checksum === second.checksum &&
+    first.compressedVersion === second.compressedVersion &&
+    first.updatedAt.getTime() === second.updatedAt.getTime() &&
+    first.mimeType.toLowerCase() === second.mimeType.toLowerCase() &&
+    String(first.sizeBytes) === String(second.sizeBytes)
   )
+}
+
+// WHY: Remote processing can take longer than a lease or file lifetime; recheck the live row.
+export async function previewSourceUnchanged(file: FileWithAccount): Promise<boolean> {
+  if (!isActivePreviewFile(file)) return false
+  const current = await prisma.file.findFirst({
+    where: { id: file.id, userId: file.userId, status: 'active', deletedAt: null },
+    include: { connectedAccount: true },
+  })
+  return current != null && isActivePreviewFile(current) && samePreviewSource(file, current)
 }
 
 async function collectBounded(body: AsyncIterable<Uint8Array>, cap: number): Promise<Buffer> {

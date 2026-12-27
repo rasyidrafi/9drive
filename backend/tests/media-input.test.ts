@@ -133,7 +133,7 @@ function mockFetch() {
 
 async function request(range?: string, lease = 'valid-lease') {
   return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>((resolve, reject) => {
-    get({ host: '127.0.0.1', port, path: '/input', headers: { ...(range !== undefined ? { Range: range } : {}), 'X-Media-Lease': lease } }, response => {
+    get({ host: '127.0.0.1', port, path: '/input', headers: { ...(range !== undefined ? { Range: range } : {}), 'X-Worker-Lease': lease } }, response => {
       const parts: Buffer[] = []
       response.on('data', chunk => parts.push(Buffer.from(chunk)))
       response.on('aborted', () => reject(new Error('response aborted')))
@@ -145,8 +145,8 @@ async function request(range?: string, lease = 'valid-lease') {
 
 before(async () => {
   const app = express()
-  app.get('/input', async (req, res) => serveInput({ req, res }, { worker, id: 'job', lease: req.get('X-Media-Lease') ?? '' }))
-  app.get('/jobs/:id/input', async (req, res) => serveInput({ req, res }, { worker, id: req.params.id, lease: req.get('X-Media-Lease') ?? '' }))
+  app.get('/input', async (req, res) => serveInput({ req, res }, { worker, id: 'job', lease: req.get('X-Worker-Lease') ?? '' }))
+  app.get('/jobs/:id/input', async (req, res) => serveInput({ req, res }, { worker, id: req.params.id, lease: req.get('X-Worker-Lease') ?? '' }))
   app.use((error: any, _req: any, res: any, _next: any) => {
     if (res.headersSent) return res.destroy()
     res.status(error.status ?? 500).json({ code: error.code ?? 'INTERNAL_SERVER_ERROR' })
@@ -259,7 +259,7 @@ test('client disconnect destroys a stalled upstream stream', async () => {
   state.provider = 's3'
   state.stalled = true
   const closed = new Promise<void>(resolve => { state.streamClosed = resolve })
-  const client = get({ host: '127.0.0.1', port, path: '/input', headers: { Range: 'bytes=0-9', 'X-Media-Lease': 'valid-lease' } }, response => {
+  const client = get({ host: '127.0.0.1', port, path: '/input', headers: { Range: 'bytes=0-9', 'X-Worker-Lease': 'valid-lease' } }, response => {
     response.once('data', () => client.destroy())
     response.on('error', () => {})
   })

@@ -2,7 +2,7 @@ import { isIPv4 } from 'node:net'
 import { HTTP } from '../../utils/http-status.js'
 import { MediaWorkerError, type MediaClaim } from './types.js'
 
-export const BUILTIN_MEDIA_API = 'http://backend:4000/media-worker/v1'
+export const BUILTIN_MEDIA_API = 'http://backend:4000/worker/v2/media'
 const BUILTIN_MEDIA_ENDPOINT = new URL(BUILTIN_MEDIA_API)
 const LEASE_REJECTION_STATUSES = new Set<number>([
   HTTP.UNAUTHORIZED,
@@ -62,8 +62,8 @@ function isClaimIdentity(job: Record<string, unknown>) {
   return (
     typeof job.id === 'string' &&
     /^[a-zA-Z0-9_-]{1,128}$/.test(job.id) &&
-    typeof job.lease === 'string' &&
-    HEADER_CREDENTIAL.test(job.lease)
+    typeof job.leaseToken === 'string' &&
+    HEADER_CREDENTIAL.test(job.leaseToken)
   )
 }
 
@@ -89,11 +89,12 @@ export function claimFrom(value: unknown): MediaClaim | null {
     !isRecord(job) ||
     !isClaimIdentity(job) ||
     !isClaimSource(job) ||
-    !isLeaseExpiry(job.expiresAt)
+    !isLeaseExpiry(job.leaseExpiresAt)
   ) {
     throw new MediaWorkerError('INVALID_JOB')
   }
-  return job as unknown as MediaClaim
+  const { leaseToken, leaseExpiresAt, ...details } = job
+  return { ...details, lease: leaseToken, expiresAt: leaseExpiresAt } as MediaClaim
 }
 
 export function renewedExpiry(value: unknown): string {

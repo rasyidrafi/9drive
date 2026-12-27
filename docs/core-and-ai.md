@@ -7,14 +7,14 @@ Core storage, thumbnails, compression and Gallery do not require AI, Redis or Py
 | Mode | Compose `.env` | Start or rebuild |
 | --- | --- | --- |
 | Core | `AI_ENABLED=false` or unset | `docker compose up -d --build` |
-| Image workers v1, MySQL only | `AI_ENABLED=true`, leave `AI_REDIS_HOST` blank | `docker compose up -d --build` |
-| Image workers v1 with private Redis | `AI_ENABLED=true` | `docker compose -f docker-compose.yml -f compose.ai-redis.yml up -d --build` |
+| Image workers, MySQL only | `AI_ENABLED=true`, leave `AI_REDIS_HOST` blank | `docker compose up -d --build` |
+| Image workers with private Redis | `AI_ENABLED=true` | `docker compose -f docker-compose.yml -f compose.ai-redis.yml up -d --build` |
 
 Changing `AI_ENABLED` requires rebuilding both services. MySQL owns jobs and results. Redis only coordinates work. Keep the same Compose files for subsequent commands; automated deployment uses the base file only.
 
 To disable, revoke unwanted workers and consent first. Stop external workers and optional Redis, clear `AI_REDIS_HOST`, set `AI_ENABLED=false`, rebuild and refresh clients. **Disabling does not erase credentials, policies, jobs or results.** Never drop tables or rewind migrations.
 
-[Enroll a worker](../worker/README.md) · [Protocol](../contracts/worker/v1/PROTOCOL.md) · [Similarity index](vector-index.md) · [People](people.md)
+[Enroll a worker](../worker/README.md) · [Protocol](../contracts/worker/v2/AI.md) · [Similarity index](vector-index.md) · [People](people.md)
 
 ## Upload processing and consent
 
@@ -30,7 +30,7 @@ Only owner-admins can opt in for their own future uploads. Manual jobs, backfill
 
 ## Local development and builds
 
-Use the [standard setup](../README.md) for core. For v1, additionally run from the application root:
+Use the [standard setup](../README.md) for core. For AI, additionally run from the application root:
 
 ```sh
 (cd backend && npm ci --prefix src/modules/ai && npm run build:ai)

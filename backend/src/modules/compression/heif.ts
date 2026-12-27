@@ -1,6 +1,5 @@
 import { mediaConfig } from '../../config/media.js'
 import { spawn } from 'node:child_process'
-import { open, readFile } from 'node:fs/promises'
 import sharp from 'sharp'
 
 /* WHY: HEIF is an item graph, not necessarily a single picture. Support only an
@@ -202,25 +201,6 @@ export async function decodeHeif({ bytes, mime, signal }: HeifSource) {
   signal.throwIfAborted()
   if (output.failed || output.written !== expected) unsupported()
   return { pixels, width, height }
-}
-
-const FILE_TYPE_PREFIX_BYTES = 12
-const WEBP_ENCODE_TIMEOUT_SECONDS = 30
-
-export async function encodeHeif(input: string, { dest, signal }: { dest: string; signal: AbortSignal }): Promise<'encoded'|'unsupported'|null> {
-  const handle = await open(input, 'r')
-  const prefix = Buffer.alloc(FILE_TYPE_PREFIX_BYTES)
-  try { await handle.read(prefix, 0, FILE_TYPE_PREFIX_BYTES, 0) } finally { await handle.close() }
-  if (prefix.toString('latin1', BOX_TYPE_OFFSET, BOX_HEADER_BYTES) !== FILE_TYPE_BOX) return null
-  const mime = prefix.toString('latin1', BOX_HEADER_BYTES, FILE_TYPE_PREFIX_BYTES) === AVIF_BRAND ? AVIF_MIME : 'image/heic'
-  const bytes = await readFile(input, { signal })
-  const image = await decodeHeif({ bytes, mime, signal }).catch(() => null)
-  signal.throwIfAborted()
-  if (!image) return 'unsupported'
-  const { pixels, width, height } = image
-  await sharp(pixels, { raw: { width, height, channels: RGB_CHANNELS } }).webp({ quality: 82, effort: 4, smartSubsample: true })
-    .timeout({ seconds: WEBP_ENCODE_TIMEOUT_SECONDS }).toFile(dest)
-  return 'encoded'
 }
 
 const WEBP_VP8 = { minBytes: 30, riffSize: 4, riffHeader: 8, chunkSize: 16, chunkData: 20 }

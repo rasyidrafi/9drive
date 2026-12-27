@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
+import type { ProcessingResources } from '../workers/host-resources.js'
 import { mediaConfig } from '../../config/media.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -19,6 +20,7 @@ const MIN_TOKEN_LENGTH = 32
 const MAX_TOKEN_LENGTH = 512
 const WORKER_TOKEN_BYTES = 32
 const MAX_WORKER_NAME_LENGTH = 80
+export const MAX_COMPRESSION_CONCURRENCY = 4
 
 export function validationError(): never {
   throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid request.')
@@ -67,9 +69,23 @@ function fresh(timestamp: Date | null | undefined, now = Date.now()): boolean {
   )
 }
 
+export function normalizeConcurrency(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > MAX_COMPRESSION_CONCURRENCY
+  )
+    validationError()
+  return value
+}
+
 let builtinState = {
   timestamp: 0,
   tasks: ['image.compress'] as string[],
+  capacity: 1,
+  capabilities: null as Prisma.InputJsonObject | null,
+  resources: null as ProcessingResources | null,
 }
 
 export function builtinStatus() {
@@ -78,6 +94,9 @@ export function builtinStatus() {
   return {
     online,
     tasks: [...builtinState.tasks],
+    capacity: builtinState.capacity,
+    capabilities: builtinState.capabilities,
+    resources: builtinState.resources,
     lastSeenAt: builtinState.timestamp ? new Date(builtinState.timestamp).toISOString() : null,
   }
 }
@@ -107,7 +126,7 @@ export async function authenticate(token: string): Promise<Worker> {
       credentialHash,
       status: 'active',
       managedKey: null,
-      user: { status: 'active', role: 'admin' },
+      user: { status: 'active' },
     },
     select: {
       id: true,
@@ -116,7 +135,7 @@ export async function authenticate(token: string): Promise<Worker> {
     },
   })
   if (
-    !hasActiveAdminCredential(row) ||
+    !hasActiveOwnerCredential(row) ||
     row.id === builtinId ||
     row.credentialHash !== credentialHash
   )
@@ -131,22 +150,22 @@ const externalWorkerSelect = {
   managedKey: true,
   credentialHash: true,
   compressionGrants: true,
-  user: { select: { status: true, role: true } },
+  user: { select: { status: true } },
 } satisfies Prisma.RegisteredWorkerSelect
 
 type ExternalWorker = Prisma.RegisteredWorkerGetPayload<{ select: typeof externalWorkerSelect }>
 
-function isActiveAdmin(user: ExternalWorker['user'] | null | undefined): boolean {
-  return user?.status === 'active' && user.role === 'admin'
+function isActiveOwner(user: ExternalWorker['user'] | null | undefined): boolean {
+  return user?.status === 'active'
 }
 
-function hasActiveAdminCredential<T extends ExternalWorker>(row: T | null): row is T {
+function hasActiveOwnerCredential<T extends ExternalWorker>(row: T | null): row is T {
   return (
     row !== null &&
     Boolean(row.credentialHash) &&
     row.status === 'active' &&
     row.managedKey === null &&
-    isActiveAdmin(row.user)
+    isActiveOwner(row.user)
   )
 }
 
@@ -160,10 +179,14 @@ export async function lockWorker(
   return Boolean(rows.at(0))
 }
 
-export async function heartbeat(worker: Worker, tasks: string[]): Promise<void> {
+export async function heartbeat(
+  worker: Worker,
+  { tasks, concurrency = 1, capabilities, resources }: { tasks: string[]; concurrency?: number; capabilities?: Record<string, unknown>; resources?: ProcessingResources },
+): Promise<void> {
   const reported = inputTasks(tasks)
+  const capacity = normalizeConcurrency(concurrency)
   if (isBuiltinWorker(worker)) {
-    builtinState = { timestamp: Date.now(), tasks: reported }
+    builtinState = { timestamp: Date.now(), tasks: reported, capacity, capabilities: (capabilities ?? null) as Prisma.InputJsonObject | null, resources: resources ?? null }
     return
   }
   if (worker.userId == null || worker.userId === '' || worker.id === builtinId) denied()
@@ -178,17 +201,24 @@ export async function heartbeat(worker: Worker, tasks: string[]): Promise<void> 
         userId,
         status: 'active',
         managedKey: null,
-        user: { status: 'active', role: 'admin' },
+        user: { status: 'active' },
       },
       select: { id: true, ...externalWorkerSelect },
     })
-    if (!hasActiveAdminCredential(row)) denied()
+    if (!hasActiveOwnerCredential(row)) denied()
     const granted = parseStoredTasks(row.compressionGrants)
     if (granted.length === 0 || !reported.every((task) => granted.includes(task))) denied()
     const now = new Date()
     const { count } = await tx.registeredWorker.updateMany({
       where: { id: row.id, userId, status: 'active', managedKey: null },
-      data: { lastSeenAt: now, compressionHeartbeatAt: now, compressionTasks: reported },
+      data: {
+        lastSeenAt: now,
+        compressionHeartbeatAt: now,
+        compressionTasks: reported,
+        compressionConcurrency: capacity,
+        compressionCapabilities: capabilities === undefined ? Prisma.DbNull : capabilities as Prisma.InputJsonObject,
+        compressionResources: resources ?? Prisma.DbNull,
+      },
     })
     if (count !== 1) denied()
   })
@@ -234,7 +264,12 @@ export async function listWorkers(userId: string): Promise<WorkerView[]> {
 }
 
 export async function register(
-  { userId, name, tasks }: { userId: string; name: string; tasks: string[] },
+  { userId, name, tasks, concurrency = 1 }: {
+    userId: string
+    name: string
+    tasks: string[]
+    concurrency?: number
+  },
 ): Promise<{ token: string }> {
   if (typeof userId !== 'string' || !userId) validationError()
   if (typeof name !== 'string') validationError()
@@ -242,6 +277,7 @@ export async function register(
   if (!normalizedName || Array.from(normalizedName).length > MAX_WORKER_NAME_LENGTH)
     validationError()
   const normalizedTasks = inputTasks(tasks)
+  const capacity = normalizeConcurrency(concurrency)
   const token = randomBytes(WORKER_TOKEN_BYTES).toString('base64url')
   await prisma.registeredWorker.create({
     data: {
@@ -254,6 +290,7 @@ export async function register(
       credentialHash: tokenHash(token),
       compressionGrants: normalizedTasks,
       compressionTasks: normalizedTasks,
+      compressionConcurrency: capacity,
     },
   })
   return { token }

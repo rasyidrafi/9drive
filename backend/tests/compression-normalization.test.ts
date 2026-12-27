@@ -9,17 +9,18 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { validate } from '../src/modules/compression/validate.js'
+import { videoSettings } from '../src/modules/compressor/normalize-video.js'
 import { bestEffort } from '../src/modules/compressor/normalize.js'
 const exec = promisify(execFile)
 async function asset(path: string, mimeType: string) {
   return { size: (await stat(path, { bigint: true })).size, mimeType,
     open: async (start: bigint, end: bigint) => createReadStream(path, { start: Number(start), end: Number(end) }) }
 }
-async function checkConversion(input: string, mime: string, target = 'video/webm') {
+async function checkConversion(input: string, mime: string, target = 'video/webm', encoder = 'libaom-av1') {
   const output = `${input}.candidate`
   const signal = AbortSignal.timeout(60_000)
   const image = mime.startsWith('image/')
-  const convert = bestEffort(image ? 'image' : 'video')
+  const convert = bestEffort(image ? 'image' : 'video', videoSettings({ VIDEO_ENCODER: encoder }))
   const details: string[] = []
   const original = await readFile(input)
   assert.deepEqual(await convert(input, { output, signal, onSkip: detail => details.push(detail) }), { normalized: target }, details.join(','))
@@ -34,6 +35,25 @@ async function checkConversion(input: string, mime: string, target = 'video/webm
   await writeFile(output, bytes)
   await assert.rejects(verify())
 }
+
+test('an external encoder can submit WebP for an opaque still; the server checks content, not its preset', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'external-image-'))
+  try {
+    const input = join(dir, 'input')
+    const output = join(dir, 'output')
+    await sharp({ create: { width: 320, height: 200, channels: 3, background: 'teal' } }).png({ compressionLevel: 0 }).toFile(input)
+    const source = await asset(input, 'image/png')
+    const verify = async (bytes: Buffer, mime = 'image/webp') => {
+      await writeFile(output, bytes)
+      await validate({ source, output: await asset(output, mime), normalized: true,
+        expectedHash: createHash('sha256').update(bytes).digest('hex'), signal: AbortSignal.timeout(5000) })
+    }
+    const webp = await sharp(input).webp({ lossless: true }).toBuffer()
+    await verify(webp)
+    await assert.rejects(verify(webp, 'image/avif'))
+    await assert.rejects(verify(await sharp(input).negate().webp({ lossless: true }).toBuffer()))
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 test('normalizes a TIFF and rejects a changed AVIF even with the matching new digest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'normalize-photo-'))
@@ -93,7 +113,8 @@ for (const [name, mime, options] of cases) {
       if (!encoders?.stdout.includes(options[1]) || !encoders.stdout.includes('libx264')) return t.skip('optional encoder unavailable')
       await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=192x144:r=${name.startsWith('standard') ? 24 : 60}:d=2`, '-f', 'lavfi', '-i', 'sine=duration=2',
         '-threads:v', '1', ...options, input])
-      await checkConversion(input, mime)
+      const encoder = name.includes('MP4') ? 'libsvtav1' : 'libaom-av1'
+      await checkConversion(input, mime, 'video/webm', encoder)
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
 }

@@ -1,0 +1,17 @@
+# Requires Docker Compose 2.24.4+. Keep trusted staging and publication; no local rendering fallback.
+services:
+  frontend:
+    depends_on: !override
+      backend:
+        condition: service_healthy
+  media-worker:
+    profiles: [local-renderers]
+  compression-worker:
+    profiles: [local-renderers]
+  processing-worker:
+    profiles: [local-renderers]
+  rendition-image-worker:
+    build:
+      context: ./backend
+      args:
+        AI_ENABLED: "false"

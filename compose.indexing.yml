@@ -1,0 +1,46 @@
+# Optional overlay for 9drive/docker-compose.yml with compose.ai-qdrant.yml.
+# Trusted internal service: Qdrant sync only, private networks and no published ports.
+services:
+  backend:
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    environment:
+      AI_VECTOR_INDEXING_MODE: dedicated
+
+  mysql:
+    networks: [default, indexing-internal]
+
+  vector-indexer:
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    pull_policy: never
+    entrypoint: ["node", "dist/modules/ai/vector/indexer.js"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 1g
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=128m,uid=10001,gid=10001,mode=0700
+    networks: [indexing-internal, vector-internal]
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+      AI_VECTOR_ENABLED: 'true'
+      AI_VECTOR_INDEXING_MODE: dedicated
+      AI_QDRANT_URL: http://qdrant:6333
+      AI_QDRANT_API_KEY: ${AI_QDRANT_API_KEY:?Set AI_QDRANT_API_KEY to enable Qdrant}
+      AI_VECTOR_SPACES: ${AI_VECTOR_SPACES:?Set AI_VECTOR_SPACES to a JSON array of embedding spaces}
+      AI_VECTOR_INTERVAL_MS: ${AI_VECTOR_INTERVAL_MS:-5000}
+      VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
+      HOME: /tmp
+      TMPDIR: /tmp
+
+networks:
+  indexing-internal:
+    internal: true
+  vector-internal:
+    internal: true

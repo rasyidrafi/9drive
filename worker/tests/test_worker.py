@@ -22,7 +22,7 @@ from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
 
 WORKER = "9245ccdf-af3c-4d53-900a-84d3244b03f0"
 JOB = "fb885c72-c2a9-4634-b26c-28606181e8ee"
-PREFIX = "/api/worker/v1"
+PREFIX = "/api/worker/v2/ai"
 WEBP = b"RIFF\x04\x00\x00\x00WEBP"
 ROOT = Path(__file__).resolve().parents[1]
 TEST_TAXONOMY = {
@@ -159,7 +159,7 @@ class MockApi(BaseHTTPRequestHandler):
         path = self.path.removeprefix(PREFIX)
         length = int(self.headers.get("Content-Length", 0))
         payload = json.loads(self.rfile.read(length)) if length else None
-        self.server.calls.append((path, self.headers.get("Authorization"), self.headers.get("X-Lease-Token"), payload))
+        self.server.calls.append((path, self.headers.get("Authorization"), self.headers.get("X-Worker-Lease"), payload))
         if self.server.redirect and path == "/register":
             self.send_response(307)
             self.send_header("Location", "/must-not-follow")
@@ -173,9 +173,9 @@ class MockApi(BaseHTTPRequestHandler):
             self.reply(200, {"status": "active"})
         elif path == "/taxonomy":
             self.reply(200, {"taxonomy": self.server.taxonomy})
-        elif path == "/jobs/claim":
+        elif path == "/claim":
             job = {
-                "id": JOB, "task": self.server.task, "schemaVersion": 1,
+                "id": JOB, "task": self.server.task, "schemaVersion": 2,
                 "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
                 "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
                 "input": {"type": "image", "rendition": self.server.rendition, "mimeType": "image/webp",
@@ -192,7 +192,7 @@ class MockApi(BaseHTTPRequestHandler):
                 self.reply(200, getattr(self.server, 'frames', WEBP))
         elif path == f"/jobs/{JOB}/complete":
             self.reply(200, {"status": "completed"})
-        elif path in (f"/jobs/{JOB}/release", f"/jobs/{JOB}/fail"):
+        elif path in (f"/jobs/{JOB}/cancel", f"/jobs/{JOB}/retry", f"/jobs/{JOB}/fail"):
             self.reply(200, {"status": "cancelled"})
         else:
             self.reply(404, {"error": "unexpected request"})
@@ -235,12 +235,17 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("sensitive upstream diagnostic", result.stdout + result.stderr)
         self.assertEqual(self.server.sessions, 2)
         self.assertEqual(self.server.calls[0], ("/register", None, None, {
-            "enrollmentToken": "one-time-token", "protocolVersion": 1,
+            "enrollmentToken": "one-time-token", "protocolVersion": 2,
             "grants": self.config.grant_payload,
         }))
-        self.assertIn(("/jobs/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
+        self.assertIn(("/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
+        heartbeats = [call for call in self.server.calls if call[0] == "/heartbeat"]
+        self.assertTrue(heartbeats)
+        self.assertEqual(heartbeats[0][1:3], ("Bearer session-1", None))
+        self.assertEqual(heartbeats[0][3]["protocolVersion"], 2)
+        self.assertIsInstance(heartbeats[0][3]["capabilities"].get("resources", {}), dict)
         self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
-            "schemaVersion": 1, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
+            "schemaVersion": 2, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
         }))
         self.assertIn(("/taxonomy", "Bearer session-2", None, None), self.server.calls)
 

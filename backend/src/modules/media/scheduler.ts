@@ -97,7 +97,7 @@ async function claimLockedCandidate(tx: Tx, { candidate, search }: { candidate: 
   const { worker, builtin, tasks, available } = search
   if (!isClaimableJob(job, { candidate, tasks, time })) return null
   const current = routing(policy, job.task)
-  if (!current.enabled || !permitted(current.route, builtin) || !supports(available, job.file.mimeType)) return null
+  if (!current.enabled || !permitted(current.route, { builtin, id: worker.id }) || !supports(available, job.file.mimeType)) return null
   if (!isCurrentJobSource(job)) return null
   const profile = { userId: job.userId, task: job.task, mimeType: job.file.mimeType, route: current.route, availableAt: job.availableAt }
   /* WHY: Re-read preference after locking the candidate, before granting the lease. */

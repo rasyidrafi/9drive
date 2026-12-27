@@ -12,7 +12,7 @@ async function call(path, token, data, expected = 200, lease, method) {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: {
       ...(token && { Authorization: `Bearer ${token}` }),
-      ...(lease && { 'X-Lease-Token': lease }),
+      ...(lease && { 'X-Worker-Lease': lease }),
       ...(data && { 'Content-Type': 'application/json' }),
     },
     body: data && JSON.stringify(data),
@@ -57,7 +57,7 @@ if (stage === 'visual') {
 }
 const { accessToken: admin } = await call('/auth/login', null, { email: 'owner@example.invalid', password: process.env.FIXTURE_PASSWORD })
 const manage = (path, ...args) => call(`/system/ai${path}`, admin, ...args)
-const work = (path, ...args) => call(`/worker/v1${path}`, ...args)
+const work = (path, ...args) => call(`/worker/v2/ai${path}`, ...args)
 const profile = { task: 'image.classification', modelId: 'example/palette', modelRevision: 'v1' }
 const create = (name, grants) => manage('/workers', {
   name, grants, maxConcurrency: 1, ...(grants.some(g => g.task === 'face.analysis') && { faceConsent: true }),
@@ -65,15 +65,15 @@ const create = (name, grants) => manage('/workers', {
 async function onboard(name, grantOrGrants) {
   const grants = [grantOrGrants].flat()
   const { worker, enrollmentToken } = await create(name, grants)
-  const payload = { enrollmentToken, protocolVersion: 1, grants }
+  const payload = { enrollmentToken, protocolVersion: 2, grants }
   const { credential } = await work('/register', null, payload, 201)
   await work('/register', null, payload, 401)
   const { accessToken } = await work('/session', credential, {})
-  await work('/heartbeat', accessToken, {})
+  await work('/heartbeat', accessToken, { protocolVersion: 2, capabilities: {} })
   await call('/system/ai/jobs', accessToken, undefined, 401)
   return { worker, credential, token: accessToken }
 }
-const claim = async token => (await work('/jobs/claim', token, { waitSeconds: 0 })).job
+const claim = async token => (await work('/claim', token, { waitSeconds: 0 })).job
 // Model-agnostic tasks queue by owner+task with ''/''; the claiming
 // worker's concrete grant is bound as the execution profile on claim.
 // Embedding and face analysis stay exact (never blanked, never shared).
@@ -272,7 +272,7 @@ async function uploadAutomation() {
   assert.equal((await action('reprocess', { consent: true })).queued, 1)
   assertQueued(await readLifecycle('queued'), classification)
   const complete = (job, access = token) => work(`/jobs/${job.id}/complete`, access,
-    { schemaVersion: 1, result: synthetic[job.task] }, 200, job.leaseToken)
+    { schemaVersion: 2, result: synthetic[job.task] }, 200, job.leaseToken)
   const first = await claim(token)
   assert.ok(first?.id === lifecycleId)
   assertExecuted(first, autoGrants[0])
@@ -354,7 +354,7 @@ async function uploadAutomation() {
     await work(`${path}/input`, wrong.token, undefined, [404, 409], job.leaseToken)
     const spatial = synthetic[job.task]
     const regions = spatial.faces ?? spatial.objects ?? spatial.lines
-    const reject = result => work(`${path}/complete`, accessToken, { schemaVersion: 1, result }, 400, job.leaseToken)
+    const reject = result => work(`${path}/complete`, accessToken, { schemaVersion: 2, result }, 400, job.leaseToken)
     if (regions) await reject(spatial) // No input bound on this lease yet.
     const bytes = await work(`${path}/input`, accessToken, undefined, 200, job.leaseToken)
     assert.deepEqual(webpDimensions(bytes), [edge, edge * originalHeight / originalWidth], job.task)
@@ -431,17 +431,17 @@ if (stage === 'visual') {
       const region = (result.faces ?? result.objects ?? result.lines)?.[0]
       if (region) {
         region.frameIndex = frames.length
-        await work(`${path}/complete`, token, { schemaVersion: 1, result }, 400, job.leaseToken)
+        await work(`${path}/complete`, token, { schemaVersion: 2, result }, 400, job.leaseToken)
         region.frameIndex = frames.length - 1
         if (face) {
           const { frameIndex, box, score } = region
           region.observations = [{ frameIndex: 0, box, score }, { frameIndex, box, score }]
           const invalid = structuredClone(result)
           invalid.faces[0].observations[0].quality = region.quality
-          await work(`${path}/complete`, token, { schemaVersion: 1, result: invalid }, 400, job.leaseToken)
+          await work(`${path}/complete`, token, { schemaVersion: 2, result: invalid }, 400, job.leaseToken)
         }
       }
-      await work(`${path}/complete`, token, { schemaVersion: 1, result }, 200, job.leaseToken)
+      await work(`${path}/complete`, token, { schemaVersion: 2, result }, 200, job.leaseToken)
       const detail = (await manage(path)).job
       assert.equal(detail.isVideo, isVideo)
       assert.equal(detail.status, 'completed')
@@ -457,7 +457,7 @@ if (stage === 'visual') {
   await manage('/workers', config, 400)
   await manage('/workers', { name: 'Missing grants', maxConcurrency: 1, modelId: 'fixture', modelRevision: 'v1' }, 400)
   const { worker, enrollmentToken } = await create(config.name, grants)
-  const registration = { enrollmentToken, protocolVersion: 1 }
+  const registration = { enrollmentToken, protocolVersion: 2 }
   await work('/register', null, { ...registration, grants: grants.slice(1) }, 400)
   await work('/register', null, { ...registration, grants: [...grants.slice(1), { ...grants[0], modelRevision: 'V0' }] }, 400)
   // Each stage needs a distinct file, not a different classifier, to get
@@ -547,15 +547,19 @@ if (stage === 'visual') {
   await work(`${path}/input`, winner.token, undefined, [404, 409], 'wrong')
   await work(`${path}/input`, winner.token, undefined, 200, first.leaseToken)
   await work(`${path}/renew`, winner.token, {}, 200, first.leaseToken)
+  for (const action of ['cancel', 'retry']) {
+    await work(`${path}/${action}`, winner.token, {}, [404, 409], 'wrong')
+    await work(`${path}/${action}`, other.token, {}, [404, 409], first.leaseToken)
+  }
   await manage(`/workers/${winner.worker.id}`, { status: 'paused' }, 200, undefined, 'PATCH')
-  await work('/heartbeat', winner.token, {}, 401)
+  await work('/heartbeat', winner.token, { protocolVersion: 2, capabilities: {} }, 401)
   const second = await claim(other.token)
   assert.equal(second.id, first.id)
   assert.equal(second.attempt, 2)
-  const completed = { schemaVersion: 1, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.9 }] } }
+  const completed = { schemaVersion: 2, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.9 }] } }
   await work(`${path}/complete`, other.token, completed, [404, 409], first.leaseToken)
   await work(`${path}/complete`, other.token, { ...completed, raw: 'no' }, 400, second.leaseToken)
-  await work(`${path}/complete`, other.token, { schemaVersion: 1, result: { caption: 'wrong task' } }, 400, second.leaseToken)
+  await work(`${path}/complete`, other.token, { schemaVersion: 2, result: { caption: 'wrong task' } }, 400, second.leaseToken)
   await work(`${path}/complete`, other.token, completed, 200, second.leaseToken)
   await work(`${path}/complete`, other.token, completed, 200, second.leaseToken)
   await work(`${path}/input`, other.token, undefined, [404, 409], second.leaseToken)
@@ -569,7 +573,7 @@ if (stage === 'visual') {
   assert.equal(lease.task, 'image.ocr')
   assertExecuted(lease, ocr.worker.grants[0])
   const complete = (text, status) => work(`/jobs/${lease.id}/complete`, ocr.token,
-    { schemaVersion: 1, result: { text } }, status, lease.leaseToken)
+    { schemaVersion: 2, result: { text } }, status, lease.leaseToken)
   await complete('fixture', 200)
   await complete('fixture', 200)
   await complete('fixture ', 409)
@@ -584,7 +588,7 @@ if (stage === 'visual') {
   vector[1] = -0.25
   vector[1535] = 0.75
   const submitVector = (values, status) => work(`${vectorPath}/complete`, embedding.token,
-    { schemaVersion: 1, result: { vector: values } }, status, vectorLease.leaseToken)
+    { schemaVersion: 2, result: { vector: values } }, status, vectorLease.leaseToken)
   for (let i = 0; i < 2; i++) {
     const response = await submitVector(vector, 200)
     assert.ok(response.status === 'completed' && Object.keys(response).length === 1)
@@ -596,7 +600,7 @@ if (stage === 'visual') {
   assert.ok(!JSON.stringify([detail, listing]).includes('"vector"'))
   console.log('OK: embedding completion replayed, conflict rejected, admin list and detail private')
   const crash = await onboard('Lost worker', profile)
-  const waiting = work('/jobs/claim', crash.token, { waitSeconds: 5 })
+  const waiting = work('/claim', crash.token, { waitSeconds: 5 })
   // Legacy explicit backfill (workerId+concrete grant) still works and
   // queues blank for classification; task-only dedupes onto the same row.
   const batch = await manage('/backfill', { workerId: crash.worker.id, grant: profile }, 202)

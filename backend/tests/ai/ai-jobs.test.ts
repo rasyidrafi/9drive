@@ -7,8 +7,13 @@ import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
 
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 const testDatabase = process.env.AI_JOB_TEST_DATABASE_URL
 if (testDatabase) {
+  Object.assign(process.env, { AI_ENABLED: 'true', FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: randomUUID(), TOKEN_ENCRYPTION_KEY: randomUUID() })
   const url = new URL(testDatabase)
   assert.equal(url.protocol, 'mysql:')
   assert(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
@@ -27,8 +32,8 @@ async function serveJobs(t: TestContext) {
   const [, { errorMiddleware }, { jobRouter }] = await modules
   const app = express()
   app.use(express.json())
-  app.use('/worker/v1', jobRouter)
-  app.post('/worker/v1/register', (_req, res) => { res.sendStatus(204) })
+  app.use('/worker/v2/ai', jobRouter)
+  app.post('/worker/v2/ai/register', (_req, res) => { res.sendStatus(204) })
   app.use(errorMiddleware)
 
   const server = app.listen(0, '127.0.0.1')
@@ -43,8 +48,8 @@ async function serveJobs(t: TestContext) {
     const headers = new Headers()
     if (session) headers.set('Authorization', `Bearer ${session}`)
     if (body !== undefined) headers.set('Content-Type', 'application/json')
-    if (lease) headers.set('X-Lease-Token', lease)
-    const res = await fetch(`http://127.0.0.1:${port}/worker/v1${path}`, {
+    if (lease) headers.set('X-Worker-Lease', lease)
+    const res = await fetch(`http://127.0.0.1:${port}/worker/v2/ai${path}`, {
       method: 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     })
@@ -54,7 +59,7 @@ async function serveJobs(t: TestContext) {
 
 test('job routes require a session without intercepting unrelated worker routes', async (t) => {
   const post = await serveJobs(t)
-  assert.equal((await post('/jobs/claim')).status, 401)
+  assert.equal((await post('/claim')).status, 401)
   assert.equal((await post('/register')).status, 204)
 })
 
@@ -74,19 +79,22 @@ test('claims and completions reject malformed requests before accessing the queu
   const post = await serveJobs(t)
   const tx = t.mock.fn(async () => { throw new Error('Unexpected transaction') })
   prisma.$transaction = tx
-  const claim = '/jobs/claim'
+  const claim = '/claim'
   const job = `/jobs/${randomUUID()}`
   const result = { taxonomyVersion: 1, labels: [{ label: 'person', score: 0.5 }] }
   assert.equal((await post(claim, session, { waitSeconds: 21 })).status, 400)
   assert.equal((await post(claim, session, { waitSeconds: 0.5 })).status, 400)
   assert.equal((await post(claim, session, { waitSeconds: 1, userId: randomUUID() })).status, 400)
-  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 2, result }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/cancel`, session, { extra: true }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/retry`, session, { extra: true }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 999, result }, issueToken())).status, 400)
   // Flat pre-taxonomy shape is rejected at parse time, before any transaction.
-  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result: { labels: [{ label: 'Test', score: 0.5 }] } }, issueToken())).status, 400)
-  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result: {
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 2, result: { labels: [{ label: 'Test', score: 0.5 }] } }, issueToken())).status, 400)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 2, result: {
     taxonomyVersion: 1, labels: [{ label: 'person', score: 1 }, { label: 'Person', score: 0 }],
   } }, issueToken())).status, 400)
-  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 1, result })).status, 409)
+  assert.equal((await post(`${job}/complete`, session, { schemaVersion: 2, result })).status, 409)
   assert.equal(tx.mock.callCount(), 0)
 })
 
@@ -125,6 +133,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         throw new Error('Unexpected query')
       },
       registeredWorker: { findUniqueOrThrow: async () => worker },
+      workerPolicy: { findUnique: async () => null },
       compressionJob: { findMany: async () => [] },
       aiJob: { count: async () => 0, update: async ({ data }: any) => ({ ...grant, id: 'job', attempt: 1, taxonomyVersion: 1,
         executionModelId: data.executionModelId, executionModelRevision: data.executionModelRevision }) },
@@ -302,6 +311,30 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
 
   await t.test('People: concurrent scans, stale decisions, reordered slots, empty results and withdrawal', async ctx => {
     const { userId, accountId } = await owner(ctx)
+    const root = await mkdtemp(join(tmpdir(), 'people-grouping-'))
+    process.env.RENDITION_ROOT = root
+    process.env.PROCESSING_WORKER_TOKEN = randomUUID() + randomUUID()
+    const { processingRouter } = await import('../../src/modules/workers/processing.routes.js')
+    const { ProcessingWorkerClient } = await import('../../src/modules/processing-worker/client.js')
+    const { runProcessingWorker } = await import('../../src/modules/processing-worker/runner.js')
+    const api = express()
+    api.use(express.json())
+    api.use('/worker/v2/processing', processingRouter)
+    const renderer = api.listen(0, '127.0.0.1')
+    await once(renderer, 'listening')
+    const endpoint = `http://127.0.0.1:${(renderer.address() as AddressInfo).port}/worker/v2/processing`
+    const client = new ProcessingWorkerClient(endpoint, process.env.PROCESSING_WORKER_TOKEN)
+    const stop = new AbortController()
+    const loop = runProcessingWorker(client, { tasks: ['people.grouping'], signal: stop.signal, idlePollMs: 30 })
+    ctx.after(async () => {
+      stop.abort()
+      await loop
+      renderer.closeAllConnections()
+      renderer.close()
+      await rm(root, { recursive: true, force: true })
+      delete process.env.RENDITION_ROOT
+      delete process.env.PROCESSING_WORKER_TOKEN
+    })
     const { syncOwner } = await import('../../src/modules/ai/people-sync.js')
     const { inventory, writer } = await import('../../src/modules/ai/people-repository.js')
     const { parseSpaces, derivePoints } = await import('../../src/modules/ai/vector/points.js')
@@ -398,7 +431,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     await job(u, a.row, { priority: 0, mimeType: 'text/plain' })
     await job(otherOwner, a.row, { priority: 0 })
 
-    const attempts = await Promise.all(Array.from({ length: 6 }, () => post('/jobs/claim', a.session)))
+    const attempts = await Promise.all(Array.from({ length: 6 }, () => post('/claim', a.session)))
     assert(attempts.every(({ status }) => status === 200))
     const claimed = attempts.flatMap(({ json }) => json.job ? [json.job] : [])
     assert.deepEqual(claimed.map(({ id }) => id), [caseVariant.id],
@@ -416,18 +449,18 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     // next claimed row (best) with its own lease.
     const completeVariant = `/jobs/${caseVariant.id}/complete`
     const variantResult = { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.5 }] }
-    assert.equal((await post(completeVariant, a.session, { schemaVersion: 1, result: variantResult }, lease.leaseToken)).status, 200)
-    const bestLease = (await post('/jobs/claim', a.session)).json.job
+    assert.equal((await post(completeVariant, a.session, { schemaVersion: 2, result: variantResult }, lease.leaseToken)).status, 200)
+    const bestLease = (await post('/claim', a.session)).json.job
     assert.equal(bestLease.id, best.id)
     assert.equal(bestLease.modelId, 'SpecModel')
     const sessions = [b.session, c.session]
-    const competitors = await Promise.all(sessions.map(session => post('/jobs/claim', session)))
+    const competitors = await Promise.all(sessions.map(session => post('/claim', session)))
     assert(competitors.every(({ status }) => status === 200))
     // SKIP LOCKED can skip both rows while the other transaction is sorting
     // candidates. Only a worker that received no lease may try again.
     assert(competitors.some(({ json }) => json.job))
     for (const [i, response] of competitors.entries()) {
-      if (!response.json.job) competitors[i] = await post('/jobs/claim', sessions[i])
+      if (!response.json.job) competitors[i] = await post('/claim', sessions[i])
     }
     assert.deepEqual(new Set(competitors.map(({ json }) => json.job?.id)), new Set([second.id, third.id]))
     assert.equal((await post(`/jobs/${best.id}/renew`, b.session, undefined, bestLease.leaseToken)).status, 404)
@@ -437,7 +470,7 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
 
     const complete = `/jobs/${best.id}/complete`
     const result = { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.8 }] }
-    const body = { result, schemaVersion: 1 }
+    const body = { result, schemaVersion: 2 }
     const responses = await Promise.all([post(complete, a.session, body, bestLease.leaseToken),
       post(complete, a.session, body, bestLease.leaseToken)])
     assert.deepEqual(responses, Array.from({ length: 2 }, () => ({ status: 200, json: { status: 'completed' } })))
@@ -458,12 +491,12 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const where = { id: pending.id }
     await prisma.aiJob.update({ where, data: grant })
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [grant] } })
-    const lease = (await post('/jobs/claim', a.session)).json.job
+    const lease = (await post('/claim', a.session)).json.job
     const path = `/jobs/${pending.id}`
     await prisma.aiJob.update({ where, data: { frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }] } })
     const best = { frameIndex: 0, box: [0.1, 0.2, 0.5, 0.6], score: 0.95 }
     const face = { ...best, vector: faceVector(0.6, -0.8), quality: faceQuality, observations: [best, { ...best, frameIndex: 1, score: 0.8 }] }
-    const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 1, result: { faces } }, lease.leaseToken)
+    const complete = (faces: unknown[]) => post(`${path}/complete`, a.session, { schemaVersion: 2, result: { faces } }, lease.leaseToken)
     await prisma.registeredWorker.update({ where: { id: a.row.id }, data: { grants: [
       { ...grant, modelId: 'Other' }, { ...grant, modelRevision: 'Other' },
     ] } })
@@ -488,18 +521,18 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     const pending = await job(u, a.row)
     const where = { id: pending.id }
     await prisma.aiJob.update({ where, data: { modelId: '', modelRevision: '' } })
-    const first = (await post('/jobs/claim', a.session)).json.job
+    const first = (await post('/claim', a.session)).json.job
     assert.equal(first.id, pending.id)
     assert.equal(first.modelId, 'SpecModel')
     await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date(Date.now() - 2_000) } })
     // Recovery starts the delay at lease expiry, even when a different worker notices it.
-    assert.deepEqual((await post('/jobs/claim', b.session)).json, { job: null })
+    assert.deepEqual((await post('/claim', b.session)).json, { job: null })
     const recovered = await prisma.aiJob.findUniqueOrThrow({ where })
     assert.equal(recovered.status, 'queued')
     assert.equal(recovered.errorCode, 'LEASE_EXPIRED')
     assert.equal(recovered.leaseHash, null)
     await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
-    const second = (await post('/jobs/claim', b.session)).json.job
+    const second = (await post('/claim', b.session)).json.job
     assert.equal(second.attempt, 2)
     assert.equal(second.modelId, 'AlternateModel')
     const rebound = await prisma.aiJob.findUniqueOrThrow({ where })
@@ -507,20 +540,20 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal(rebound.executionModelId, 'AlternateModel')
     assert.notEqual(second.leaseToken, first.leaseToken)
     assert.equal((await post(`/jobs/${pending.id}/complete`, a.session,
-      { schemaVersion: 1, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] } }, first.leaseToken)).status, 404)
+      { schemaVersion: 2, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] } }, first.leaseToken)).status, 404)
 
     const beforeFailure = Date.now()
     assert.deepEqual((await post(`/jobs/${pending.id}/fail`, b.session,
       { code: 'TEMPORARY', retryable: true }, second.leaseToken)).json, { status: 'queued' })
     const deferred = await prisma.aiJob.findUniqueOrThrow({ where })
     assert(deferred.availableAt.getTime() >= beforeFailure + 9_000)
-    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    assert.deepEqual((await post('/claim', a.session)).json, { job: null })
     await prisma.aiJob.update({ where, data: { availableAt: new Date('2000-01-01') } })
-    const third = (await post('/jobs/claim', a.session)).json.job
+    const third = (await post('/claim', a.session)).json.job
     assert.equal(third.attempt, 3)
     assert.equal(third.modelId, 'SpecModel')
     await prisma.aiJob.update({ where, data: { leaseExpiresAt: new Date('2000-01-01') } })
-    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    assert.deepEqual((await post('/claim', a.session)).json, { job: null })
     const failed = await prisma.aiJob.findUniqueOrThrow({ where })
     assert.equal(failed.status, 'failed')
     assert.equal(failed.attempt, 3)
@@ -531,18 +564,18 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
   await t.test('long-polls MySQL without a wakeup and releases leases without reporting a failure', async (ctx) => {
     const u = await owner(ctx)
     const a = await worker(u.userId)
-    const waiting = post('/jobs/claim', a.session, { waitSeconds: 3 })
+    const waiting = post('/claim', a.session, { waitSeconds: 3 })
     const pending = await job(u, a.row)
     const lease = (await waiting).json.job
     assert.equal(lease.id, pending.id)
     const where = { id: pending.id }
-    assert.deepEqual((await post(`/jobs/${pending.id}/release`, a.session, undefined, lease.leaseToken)).json,
+    assert.deepEqual((await post(`/jobs/${pending.id}/cancel`, a.session, {}, lease.leaseToken)).json,
       { status: 'queued' })
     const released = await prisma.aiJob.findUniqueOrThrow({ where })
     assert.equal(released.errorCode, null)
     assert.equal(released.attempt, 1)
     assert.equal(released.leaseHash, null)
-    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    assert.deepEqual((await post('/claim', a.session)).json, { job: null })
   })
 
   await t.test('compression delays without attempts, releases on skip, and fences an already leased job', async ctx => {
@@ -560,12 +593,12 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
       await delayAi({ tx, userId: owned.userId, fileId: file.id })
       return row
     })
-    assert.deepEqual((await post('/jobs/claim', a.session)).json, { job: null })
+    assert.deepEqual((await post('/claim', a.session)).json, { job: null })
     const delayed = await prisma.aiJob.findUniqueOrThrow({ where: { id: pending.id } })
     assert.equal(delayed.attempt, 0)
     assert.ok(delayed.compressionDeadline && delayed.compressionDeadline > new Date())
     await prisma.compressionJob.update({ where: { id: comp.id }, data: { status: 'skipped' } })
-    const first = (await post('/jobs/claim', a.session)).json.job
+    const first = (await post('/claim', a.session)).json.job
     assert.equal(first.id, pending.id)
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
@@ -577,9 +610,9 @@ test('MySQL leases: concurrent claims, ownership, expiry, retries and completion
     assert.equal(fenced.attempt, 0)
     assert.equal(fenced.compressionDeadline?.getTime(), delayed.compressionDeadline?.getTime())
     assert.notEqual((await post(`/jobs/${pending.id}/complete`, a.session,
-      { schemaVersion: 1, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] } }, first.leaseToken)).status, 200)
+      { schemaVersion: 2, result: { taxonomyVersion: 1, labels: [{ label: 'other', score: 1 }] } }, first.leaseToken)).status, 200)
     await prisma.compressionJob.update({ where: { id: comp.id }, data: { status: 'failed' } })
-    assert.equal((await post('/jobs/claim', a.session)).json.job?.id, pending.id)
+    assert.equal((await post('/claim', a.session)).json.job?.id, pending.id)
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
       await retireAi({ tx, userId: owned.userId, fileId: file.id })

@@ -185,6 +185,12 @@ export type CompressionJob = {
   expiresAt: string | null
   errorCode: string | null
   createdAt: string
+  queuedAt?: string | null
+  startedAt?: string | null
+  processingFinishedAt?: string | null
+  completedAt?: string | null
+  progressPercent?: number | null
+  etaSeconds?: number | null
 }
 
 export type CompressionOverview = {

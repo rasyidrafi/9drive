@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { HardDrive, Minimize2, UserRound } from 'lucide-react'
+import { HardDrive, Minimize2, UserRound, Cpu } from 'lucide-react'
 import { Link, useLocation } from 'react-router'
 import { Bone } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { SettingsDetailHeader } from '@/modules/settings/detail'
 import { CompressionSettings } from '@/modules/settings/compression-settings'
 import { StorageManagement } from '@/modules/settings/administration-settings-storage'
 import { useHashScroll, useSettingsProfile } from '@/modules/settings/administration-settings-profile-state'
+import { PersonalWorkers } from '@/modules/settings/personal-workers'
 
 const baseSections = [
   { id: 'profile', label: 'Profile', icon: UserRound },
@@ -50,7 +51,7 @@ function AdminSectionPlaceholder({ profile }: { profile: SettingsProfile }) {
 }
 
 function SidebarNav({ profile, active }: { profile: SettingsProfile; active: string }) {
-  const sections = profile.isAdmin ? [...baseSections, ...adminSections] : baseSections
+  const sections = profile.isAdmin ? [...baseSections, ...adminSections] : [...baseSections, ...(profile.roleConfirmed ? [{ id: 'workers', label: 'Workers', icon: Cpu }] : [])]
   return <nav className="settings-nav" aria-label="Settings sections">
     <SidebarIdentity profile={profile} />
     <AdminSectionPlaceholder profile={profile} />
@@ -112,6 +113,7 @@ export function SettingsPage() {
       <div className="settings-content">
         {active === 'profile' && <ProfileSection profile={profile} />}
         {active === 'compression' && <CompressionSection isAdmin={profile.isAdmin} />}
+        {active === 'workers' && profile.roleConfirmed && !profile.isAdmin && <PersonalWorkers />}
         <StorageManagement active={active} admin={admin} isAdmin={profile.isAdmin} roleConfirmed={profile.roleConfirmed}
           profileError={profile.profileError} googleAvailable={googleAvailable} checkingGoogle={checkingGoogle} LinkComponent={PageLink} />
         {profile.isAdmin && <SettingsAdministration active={active} onGoogleAvailability={setGoogleAvailable} />}

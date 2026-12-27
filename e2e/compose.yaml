@@ -37,11 +37,15 @@ services:
       MEDIA_OUTPUT_DIR: /var/lib/9drive/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
+      PROCESSING_WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
+      RENDITION_ROOT: /var/lib/9drive/renditions
       THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
     volumes:
       - media_outputs:/var/lib/9drive/media
       - media_secrets:/var/lib/9drive/media-secrets
       - compression_secrets:/var/lib/9drive/compression-secrets
+      - processing_secrets:/var/lib/9drive/processing-secrets
+      - rendition_outputs:/var/lib/9drive/renditions
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 2s
@@ -70,7 +74,7 @@ services:
           memory: 2G
           pids: 128
     environment:
-      MEDIA_API_URL: http://backend:4000/media-worker/v1
+      MEDIA_API_URL: http://backend:4000/worker/v2/media
       MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       HOME: /tmp
       TMPDIR: /tmp
@@ -97,7 +101,7 @@ services:
           memory: 4G
           pids: 128
     environment:
-      COMPRESSION_API_URL: http://backend:4000/compression-worker/v1
+      COMPRESSION_API_URL: http://backend:4000/worker/v2/compression
       COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
       COMPRESSION_IMAGE_ENABLED: "${COMPRESSION_IMAGE_ENABLED:-true}"
       COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
@@ -105,6 +109,42 @@ services:
       TMPDIR: /tmp
     volumes:
       - compression_secrets:/var/lib/9drive/compression-secrets:ro
+  processing-worker:
+    build:
+      context: ../backend
+      dockerfile: ../workers/Dockerfile
+      target: processing
+    depends_on:
+      backend: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
+    cpus: 2.0
+    mem_limit: 4g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+          pids: 128
+    environment:
+      AI_ENABLED: 'false'
+      WORKER_URL: http://backend:4000/worker/v2/processing
+      WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        WORKER_TASKS=image.rendition,video.rendition,video.frame
+        if [ "$$AI_ENABLED" = true ]; then
+          WORKER_TASKS="$$WORKER_TASKS,ai.preview,people.thumbnail,people.grouping"
+        fi
+        export WORKER_TASKS
+        exec node dist/scripts/processing-worker.js
+    volumes:
+      - processing_secrets:/var/lib/9drive/processing-secrets:ro
   frontend:
     build:
       context: ../frontend
@@ -115,6 +155,7 @@ services:
       backend: {condition: service_healthy}
       media-worker: {condition: service_started}
       compression-worker: {condition: service_started}
+      processing-worker: {condition: service_started}
     healthcheck:
       test: [CMD, wget, -q, --spider, 'http://127.0.0.1/api/ready']
       interval: 2s
@@ -134,3 +175,5 @@ volumes:
   media_outputs:
   media_secrets:
   compression_secrets:
+  processing_secrets:
+  rendition_outputs:

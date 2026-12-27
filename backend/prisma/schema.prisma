@@ -34,6 +34,8 @@ model User {
   apiKeys       ApiKey[]
   albums           Album[]
   workers          RegisteredWorker[]
+  workerPolicy WorkerPolicy?
+  processingJobs ProcessingJob[]
   aiAutomationPolicy AiAutomationPolicy?
   aiVectorPolicy AiVectorPolicy?
   aiPeopleState  AiPeopleState?
@@ -456,6 +458,12 @@ model AlbumFile {
 }
 
 model MediaJob {
+  queuedAt DateTime @default(now())
+  processingFinishedAt DateTime?
+  startedAt DateTime?
+  completedAt DateTime?
+  progressPercent Int?
+  etaAt DateTime?
   id             String    @id @default(uuid()) @db.Char(36)
   fileId         String    @db.Char(36)
   userId         String    @db.Char(36)
@@ -496,8 +504,8 @@ model MediaRuntime {
 model MediaPolicy {
   user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId         String  @id @db.Char(36)
-  imageRouting   String  @default("prefer-external") @db.VarChar(24)
-  videoRouting   String  @default("prefer-external") @db.VarChar(24)
+  imageRouting   String  @default("prefer-external") @db.VarChar(48)
+  videoRouting   String  @default("prefer-external") @db.VarChar(48)
   imageEnabled   Boolean @default(true)
   videoEnabled   Boolean @default(true)
   backfillCursor String? @db.Char(36)
@@ -506,9 +514,71 @@ model MediaPolicy {
   @@map("media_policies")
 }
 
+model WorkerPolicy {
+  userId String @id @db.Char(36)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  routing String @db.Text
+  @@map("worker_policies")
+}
+
+model ProcessingBuiltin {
+  id Int @id
+  heartbeatAt DateTime?
+  concurrency Int @default(1)
+  tasks Json?
+  resources Json?
+  capabilities Json?
+
+  @@map("processing_builtin")
+}
+
+model ProcessingJob {
+  id String @id @default(uuid()) @db.Char(36)
+  userId String @db.Char(36)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task String @db.VarChar(40)
+  status String @default("queued") @db.VarChar(20)
+  executionMode String @default("external-only") @db.VarChar(24)
+  fallbackAt DateTime @default(now())
+  params Json
+  result Json?
+  inputBytes BigInt
+  priority Int @default(2)
+  workerId String? @db.Char(36)
+  targetWorkerId String? @db.Char(36)
+  leaseHash String? @db.Char(64)
+  leaseExpiresAt DateTime?
+  attempt Int @default(0)
+  progressPercent Int?
+  etaAt DateTime?
+  errorCode String? @db.VarChar(64)
+  createdAt DateTime @default(now())
+  queuedAt DateTime @default(now())
+  startedAt DateTime?
+  processingFinishedAt DateTime?
+  completedAt DateTime?
+  updatedAt DateTime @updatedAt
+  expiresAt DateTime
+  @@index([userId,status,createdAt])
+  @@index([workerId,status])
+  @@index([expiresAt])
+  @@map("processing_jobs")
+}
+
 model RegisteredWorker {
+  compressionCapabilities Json?
+  compressionResources Json?
+  mediaResources Json?
+  aiResources Json?
+  processingGrants Json?
+  processingTasks Json?
+  processingHeartbeatAt DateTime?
+  processingConcurrency Int @default(1)
+  processingResources Json?
+  processingCapabilities Json?
   compressionGrants Json?
   compressionTasks Json?
+  compressionConcurrency Int @default(1)
   compressionHeartbeatAt DateTime?
   compressionCooldownUntil DateTime?
   mediaCapacity       Int       @default(1)
@@ -573,6 +643,11 @@ model AiAutomationGrant {
 }
 
 model AiJob {
+  queuedAt DateTime @default(now())
+  processingFinishedAt DateTime?
+  startedAt DateTime?
+  progressPercent Int?
+  etaAt DateTime?
   compressionDeadline DateTime?
   id             String    @id @default(uuid()) @db.Char(36)
   userId         String    @map("user_id") @db.Char(36)
@@ -803,6 +878,7 @@ model AiPeopleWork {
 }
 
 model CompressionPolicy {
+  routing String? @db.Text
   userId String @id @db.Char(36)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   automatic Boolean @default(false)
@@ -813,6 +889,17 @@ model CompressionPolicy {
 }
 
 model CompressionJob {
+  priority Int @default(0)
+  queuedAt DateTime @default(now())
+  startedAt DateTime?
+  processingFinishedAt DateTime?
+  completedAt DateTime?
+  progressPercent Int?
+  etaAt DateTime?
+  normalized Boolean @default(false)
+  validationLeaseHash String? @db.Char(64)
+  validationLeaseExpiresAt DateTime?
+  validationAttempts Int @default(0)
   id String @id @default(uuid()) @db.Char(36)
   fileId String @db.Char(36)
   file File @relation(fields: [fileId], references: [id], onDelete: Cascade)
@@ -845,6 +932,7 @@ model CompressionJob {
   @@index([userId,status,createdAt])
   @@index([status,availableAt])
   @@index([workerId,status])
+  @@index([status,processingFinishedAt], map: "compression_job_validation_idx")
   @@index([objectId])
   @@map("compression_jobs")
 }

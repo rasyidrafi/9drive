@@ -16,6 +16,9 @@ import type { JobCandidate, WorkerLock } from './worker-types.js'
 
 type RecoveryOptions = { kind: RenditionKind; owns?: () => Promise<boolean> }
 
+const MAX_CANDIDATE_SCORE = 4
+const CANDIDATE_AGING_INTERVAL_MS = 60_000
+
 async function recoverRunningEntry(
   root: string,
   options: RecoveryOptions & { version: string },
@@ -46,7 +49,7 @@ export async function recoverRunningJobs(root: string, options: RecoveryOptions)
   }
 }
 
-async function hasForegroundMarker(dir: string): Promise<boolean> {
+export async function hasForegroundMarker(dir: string): Promise<boolean> {
   try {
     await stat(path.join(dir, 'foreground'))
     return true
@@ -74,7 +77,12 @@ async function loadCandidate(options: {
 }
 
 function compareCandidates(first: JobCandidate, second: JobCandidate): number {
-  if (first.foreground !== second.foreground) return first.foreground ? -1 : 1
+  const now = Date.now()
+  const score = (candidate: JobCandidate) => candidate.foreground
+    ? MAX_CANDIDATE_SCORE
+    : Math.min(MAX_CANDIDATE_SCORE, Math.floor(Math.max(0, now - candidate.job.createdAt) / CANDIDATE_AGING_INTERVAL_MS))
+  const difference = score(second) - score(first)
+  if (difference !== 0) return difference
   return first.job.createdAt - second.job.createdAt
 }
 

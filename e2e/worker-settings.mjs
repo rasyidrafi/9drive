@@ -29,15 +29,15 @@ export async function checkWorkerSettings(page, request, owner, fileIds) {
   await page.getByText('Browser fixture', { exact: false }).first().waitFor()
   assert.equal(await page.getByLabel('Enrollment token').count(), 0)
   assert.equal((await request('/system/ai/jobs', owner)).jobs.length, 0)
-  const { workerId } = await request('/worker/v1/register', null, 'POST', {
-    enrollmentToken, protocolVersion: 1, grants: [
+  const { workerId } = await request('/worker/v2/ai/register', null, 'POST', {
+    enrollmentToken, protocolVersion: 2, grants: [
       { task: 'image.ocr', modelId: 'fixture/ui', modelRevision: 'test-1' },
       faceGrant,
     ],
   }, 201)
   // Task-only enrollment is consumed exactly once, like exact enrollment.
-  await request('/worker/v1/register', null, 'POST', {
-    enrollmentToken, protocolVersion: 1, grants: [
+  await request('/worker/v2/ai/register', null, 'POST', {
+    enrollmentToken, protocolVersion: 2, grants: [
       { task: 'image.ocr', modelId: 'fixture/ui', modelRevision: 'test-1' },
       faceGrant,
     ],

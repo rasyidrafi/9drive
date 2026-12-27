@@ -166,6 +166,7 @@ export function resolveSettingsSection(
 ): SettingsSectionId {
   const parsed = parseSettingsHash(rawHash)
   if (!parsed) return 'storage'
+  if (parsed.section === 'workers' && options.adminReady) return 'workers'
   if (!isAdminSection(parsed.section)) return parsed.section
   if (options.isAdmin) return parsed.section
   return options.adminReady ? 'storage' : parsed.section
@@ -187,8 +188,14 @@ export function processingTabsFor(aiAvailable: boolean): readonly ProcessingTab[
   return aiAvailable ? processingTabs : processingTabs.filter((tab) => tab === 'thumbnails')
 }
 
-export function adminFiltersFor(aiAvailable: boolean): readonly AdminFilter[] {
-  return adminFilters.filter((filter) => filter !== 'all' && (aiAvailable || filter !== 'ai'))
+export function adminFiltersFor(
+  aiAvailable: boolean,
+  options: { includeAll?: boolean } = {},
+): readonly AdminFilter[] {
+  return adminFilters.filter(
+    (filter) =>
+      (aiAvailable || filter !== 'ai') && (options.includeAll === true || filter !== 'all'),
+  )
 }
 
 export function isAdminHash(rawHash: string): boolean {

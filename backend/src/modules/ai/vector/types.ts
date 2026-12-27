@@ -42,3 +42,5 @@ export type Store = {
   drop(collection: string): Promise<void>
 }
 export type VectorConfig = { spaces: Space[]; store: Store; intervalMs: number }
+export type VectorIndexingMode = 'embedded' | 'dedicated'
+export type VectorSettings = VectorConfig & { indexingMode: VectorIndexingMode }

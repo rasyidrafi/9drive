@@ -24,7 +24,7 @@ async function call(path, token, data, expected = 200, lease, method) {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: {
       ...(token && { Authorization: `Bearer ${token}` }),
-      ...(lease && { 'X-Lease-Token': lease }),
+      ...(lease && { 'X-Worker-Lease': lease }),
       ...(data && { 'Content-Type': 'application/json' }),
     },
     body: data && JSON.stringify(data),
@@ -54,7 +54,7 @@ async function raw(path, data, expected) {
 }
 
 const manage = (path, ...args) => call(`/system/ai${path}`, ...args)
-const work = (path, ...args) => call(`/worker/v1${path}`, ...args)
+const work = (path, ...args) => call(`/worker/v2/ai${path}`, ...args)
 const vec = (path, ...args) => call(`/system/ai/vector${path}`, ...args)
 
 async function login(email) {
@@ -184,7 +184,7 @@ async function makeWorker(token, task, revision) {
     ...(task === 'face.analysis' && { faceConsent: true }),
   }, 201)
   const { credential } = await work('/register', null,
-    { enrollmentToken, protocolVersion: 1, grants: [grant(task, revision)] }, 201)
+    { enrollmentToken, protocolVersion: 2, grants: [grant(task, revision)] }, 201)
   const { accessToken } = await work('/session', credential, {})
   return { workerId: worker.id, token: accessToken, grant: grant(task, revision) }
 }
@@ -196,12 +196,12 @@ async function enqueue(token, worker, fileId) {
 }
 
 async function claimOnly(workerToken) {
-  return (await work('/jobs/claim', workerToken, { waitSeconds: 0 })).job
+  return (await work('/claim', workerToken, { waitSeconds: 0 })).job
 }
 
 async function completeJob(workerToken, job, result, expected = 200, lease = job.leaseToken) {
   if (result.faces?.length) await work(`/jobs/${job.id}/input`, workerToken, undefined, 200, lease)
-  return work(`/jobs/${job.id}/complete`, workerToken, { schemaVersion: 1, result }, expected, lease)
+  return work(`/jobs/${job.id}/complete`, workerToken, { schemaVersion: 2, result }, expected, lease)
 }
 
 async function runJob(ownerToken, worker, fileName, result) {

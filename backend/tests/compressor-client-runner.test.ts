@@ -371,7 +371,7 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('runCompressionWorker skips an unexpected unadvertised task and rejects invalid task configuration', async t => {
+test('runCompressionWorker fails an unexpected unadvertised task and rejects invalid task configuration', async t => {
   const workRoot = await temporary(t)
   let claimed = false
   const { calls, client } = stubClient({
@@ -392,10 +392,11 @@ test('runCompressionWorker skips an unexpected unadvertised task and rejects inv
     },
     heartbeatMs: 1_000, idlePollMs: 1_000, errorPollMs: 1_000, renewIntervalMs: 1_000,
   })
-  for (let i = 0; i < 100 && calls.skipped.length === 0; i++) await sleep(5)
+  for (let i = 0; i < 100 && calls.failed.length === 0; i++) await sleep(5)
   controller.abort()
   await within(worker, 500)
-  assert.deepEqual(calls.skipped, [['video-job', 'unsupported']])
+  assert.deepEqual(calls.failed.map(item => item.id), ['video-job'])
+  assert.deepEqual(calls.skipped, [])
   assert.equal(imageRuns, 0)
   assert.equal(videoRuns, 0)
   assert.equal(calls.completed.length, 0)
@@ -410,7 +411,7 @@ test('runCompressionWorker skips an unexpected unadvertised task and rejects inv
   }), { code: 'INVALID_JOB' })
 })
 
-test('runCompressionWorker with real HTTP transport processes a full job including checksum and partial upload', async t => {
+for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upload and ${normalized ? 'normalized' : 'strict'} completion`, async t => {
   const workRoot = await temporary(t)
   const source = Buffer.from('source-data-'.repeat(100))
   const output = Buffer.from('compressed-'.repeat(20))
@@ -421,14 +422,20 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
   let uploads = 0
   let completed = 0
   let claims = 0
-  const server = createServer(async (req, res) => {
+  const serverErrors: unknown[] = []
+  const server = createServer((req, res) => { void (async () => {
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
     const body = Buffer.concat(chunks)
-    const path = (req.url ?? '').replace('/compression-worker/v1', '')
+    const path = (req.url ?? '').replace('/worker/v2/compression', '')
     assert.equal(req.headers.authorization, 'Bearer test-token')
     if (path === '/heartbeat') {
-      assert.deepEqual(JSON.parse(body.toString()), { tasks: ['image.compress'], capacity: 1 })
+      const heartbeat = JSON.parse(body.toString())
+      assert.equal(heartbeat.protocolVersion, 2)
+      assert.deepEqual(heartbeat.capabilities.tasks, ['image.compress'])
+      assert.equal(heartbeat.capabilities.concurrency, 1)
+      assert.equal(typeof heartbeat.capabilities.resources.activeJobs, 'number')
+      assert.ok(heartbeat.capabilities.resources.hostId)
       res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
     } else if (path === '/claim') {
       claims++
@@ -437,14 +444,14 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
           sizeBytes: String(source.length), leaseToken: 'wire-lease' } : null,
       }))
     } else {
-      assert.equal(req.headers['x-compression-lease'], 'wire-lease')
+      assert.equal(req.headers['x-worker-lease'], 'wire-lease')
       if (path === '/jobs/wire-job/renew') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
       } else if (path === '/jobs/wire-job/input') {
         res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': String(source.length) }).end(source)
       } else if (path === '/jobs/wire-job/output' && req.method === 'POST') {
         const decl = JSON.parse(body.toString())
-        assert.deepEqual(decl, { sizeBytes: String(output.length), mimeType: 'image/webp', sha256: outputHash })
+        assert.deepEqual(decl, { sizeBytes: String(output.length), mimeType: normalized ? 'image/avif' : 'image/webp', sha256: outputHash })
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           offset: String(received), chunkSize: sessionChunk,
         }))
@@ -463,11 +470,16 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(received) }))
       } else if (path === '/jobs/wire-job/complete') {
         assert.equal(received, output.length)
+        assert.deepEqual(JSON.parse(body.toString()), normalized ? { normalized: true } : {})
         completed++
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
       } else throw new Error(`unexpected ${req.method} ${path}`)
     }
-  })
+  })().catch(error => {
+    serverErrors.push(error)
+    if (!res.headersSent) res.statusCode = 500
+    res.end()
+  }) })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(async () => {
@@ -476,14 +488,14 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
   })
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
-  const client = new CompressionWorkerClient(`http://127.0.0.1:${address.port}/compression-worker/v1`, 'test-token', {
+  const client = new CompressionWorkerClient(`http://127.0.0.1:${address.port}/worker/v2/compression`, 'test-token', {
     retryDelayMs: 1,
   })
   const controller = new AbortController()
   const engine: CompressionEngine = async (input, { output: target }) => {
     assert.deepEqual(await readFile(input), source)
     await writeFile(target, output)
-    return 'encoded'
+    return normalized ? { normalized: 'image/avif' } : 'encoded'
   }
   const worker = runCompressionWorker(client, {
     signal: controller.signal,
@@ -493,6 +505,7 @@ test('runCompressionWorker with real HTTP transport processes a full job includi
   for (let i = 0; i < 400 && completed === 0; i++) await sleep(5)
   controller.abort()
   await within(worker, 1_000)
+  assert.deepEqual(serverErrors, [])
   assert.equal(completed, 1)
   assert.equal(received, output.length)
   assert.ok(uploads > 1)

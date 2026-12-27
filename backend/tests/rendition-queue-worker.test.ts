@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, test } from 'node:test'
 import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
+import sharp from 'sharp'
 import { runImageBackfillBatch } from '../src/modules/renditions/backfill.js'
 import { cleanupRenditions, refreshPlaybackPin, retainRendition } from '../src/modules/renditions/cleanup.js'
 import { artifactDirectory, enqueueRendition, ensureRoot, jobDirectory, loadJob, readManifest, renditionVersion, requestRendition, writeJsonAtomic } from '../src/modules/renditions/queue.js'
@@ -42,8 +43,11 @@ function dependencies(source: File, overrides: Partial<WorkerDependencies> = {})
   return {
     loadFile: async () => ({ ...source, connectedAccount: account() }),
     stageSource: async (_file, { destination }) => { await writeFile(destination, 'abc') },
-    renderImage: async (_input, { outputDir }) => { await writeFile(path.join(outputDir, 'preview.webp'), 'image'); return { state: 'ready', image: 'preview.webp' } },
-    renderVideo: async (_input, { outputDir }) => { await writeFile(path.join(outputDir, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
+    dispatch: async ({ task, outputDir }) => {
+      const name = task === 'image.rendition' ? 'preview.webp' : 'poster.webp'
+      await writeFile(path.join(outputDir, name), await sharp({ create: { width: 32, height: 32, channels: 3, background: '#336699' } }).webp().toBuffer())
+      return task === 'image.rendition' ? { state: 'ready', image: name } : { state: 'original', poster: name }
+    },
     ...overrides,
   }
 }
@@ -117,13 +121,28 @@ test('concurrent misses deduplicate across a durable bounded queue; interactive 
   assert.equal((await nextRenditionJob(root, 'image'))?.fileId, '1')
 })
 
+test('old background renditions eventually get a turn ahead of foreground work', async () => {
+  const root = await tempRoot()
+  process.env.RENDITION_MAX_JOBS = '4'
+  const background = file('background')
+  await enqueueRendition(background, true)
+  await requestRendition(file('foreground'))
+  assert.equal((await nextRenditionJob(root, 'image'))?.fileId, 'foreground')
+  const dir = jobDirectory(root, { kind: 'image', version: renditionVersion(background) })
+  const oldJob = await loadJob(dir)
+  assert.ok(oldJob)
+  oldJob.createdAt -= 5 * 60_000
+  await writeJsonAtomic(path.join(dir, 'job.json'), oldJob)
+  assert.equal((await nextRenditionJob(root, 'image'))?.fileId, 'background')
+})
+
 test('worker publishes relative paths atomically and keeps poster when video uses the original', async () => {
   const root = await tempRoot()
   const image = file()
   assert.equal((await requestRendition(image)).state, 'pending')
   await processNext(root, image)
   assert.deepEqual(await requestRendition(image), { state: 'ready', image: 'preview.webp', poster: undefined, storyboard: undefined, hls: undefined, remux: undefined })
-  assert.equal(await readFile(path.join(artifactDirectory(image), 'preview.webp'), 'utf8'), 'image')
+  assert.equal((await sharp(path.join(artifactDirectory(image), 'preview.webp')).metadata()).format, 'webp')
   assert.equal((await readdir(path.join(root, 'slots'))).length, 0)
   const video = file('video', { mimeType: 'video/mp4' })
   await requestRendition(video)
@@ -133,26 +152,20 @@ test('worker publishes relative paths atomically and keeps poster when video use
   assert.equal(result.poster, 'poster.webp')
 })
 
-test('direct-compatible video stages only a bounded prefix; other video stages the full source', async () => {
+test('video stages the full source before dispatch', async () => {
   const root = await tempRoot()
-  for (const [id, direct] of [['direct', true], ['transcode', false]] as const) {
-    const source = file(id, { mimeType: 'video/mp4', sizeBytes: 2_097_153n })
-    const staged: Array<bigint | undefined> = []
-    let renders = 0
-    const deps = dependencies(source, {
-      stageSource: async (_file, { destination, prefixBytes: prefix }) => {
-        staged.push(prefix)
-        await writeFile(destination, Buffer.alloc(Number(prefix ?? source.sizeBytes)))
-      },
-      directFromPrefix: async (_prefix, { total }) => { assert.equal(total, source.sizeBytes); return direct },
-      renderVideo: async (_input, { outputDir }) => { renders++; await writeFile(path.join(outputDir, 'poster.webp'), 'poster'); return { state: 'original', poster: 'poster.webp' } },
-    })
-    await requestRendition(source)
-    await processNext(root, source, deps)
-    assert.deepEqual(staged, direct ? [2_097_152n] : [2_097_152n, undefined])
-    assert.equal(renders, direct ? 0 : 1)
-    assert.equal((await requestRendition(source)).state, direct ? 'original' : 'ready')
-  }
+  const source = file('video-full', { mimeType: 'video/mp4', sizeBytes: 2_097_153n })
+  const staged: Array<bigint | undefined> = []
+  const deps = dependencies(source, {
+    stageSource: async (_file, { destination, prefixBytes }) => {
+      staged.push(prefixBytes)
+      await writeFile(destination, Buffer.alloc(Number(source.sizeBytes)))
+    },
+  })
+  await requestRendition(source)
+  await processNext(root, source, deps)
+  assert.deepEqual(staged, [undefined])
+  assert.equal((await requestRendition(source)).state, 'ready')
 })
 
 test('replacement and deletion during work cannot publish stale outputs', async () => {

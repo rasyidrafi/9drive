@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { formatBytes } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -17,6 +17,21 @@ import {
 } from './compression-settings-overview'
 import { SettingsRefresh } from './detail'
 
+const REPORT_REFRESH_MS = 15_000
+const changingStatuses = new Set(['waiting', 'queued', 'leased', 'validating'])
+
+function useJobRefresh(overview: ReturnType<typeof useCompressionOverview>, retrying: boolean) {
+  const { reload, readBlocked, paginating, data } = overview
+  const active = data?.jobs.some(job => changingStatuses.has(job.status))
+  useEffect(() => {
+    if (!active || readBlocked || paginating || retrying) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) reload()
+    }, REPORT_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [active, readBlocked, paginating, retrying, reload])
+}
+
 export function CompressionJobsAdmin() {
   const [status, setStatus] = useState<CompressionStatusFilter>('')
   const overview = useCompressionOverview({
@@ -25,6 +40,7 @@ export function CompressionJobsAdmin() {
   })
   const { data, loading, error, reload, readBlocked, loadingMore } = overview
   const retry = useCompressionRetry(overview)
+  useJobRefresh(overview, retry.retryingJob !== null)
   function changeStatus(next: CompressionStatusFilter) {
     if (next === status) return
     retry.setJobFeedback(null)

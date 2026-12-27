@@ -40,7 +40,7 @@ function isToken(raw: string): boolean {
 
 const registerSchema = z.strictObject({
   enrollmentToken: z.string().refine(isToken),
-  protocolVersion: z.literal(1),
+  protocolVersion: z.literal(2),
   grants: grantsSchema,
 })
 
@@ -82,11 +82,11 @@ function matchesToken(row: RegisteredWorker, token: WorkerToken) {
 
 async function findWorker(where: Prisma.RegisteredWorkerWhereInput & { status: string } & WorkerToken): Promise<RegisteredWorker | null> {
   const row = await prisma.registeredWorker.findFirst({
-    where: { ...where, compressionGrants: { equals: Prisma.DbNull } },
+    where: { ...where, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     include: { user: { select: { status: true, role: true } } },
   })
   // WHY: MySQL string comparisons can be case-insensitive.
-  if (!row || row.compressionGrants != null || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
+  if (!row || row.processingGrants != null || row.compressionGrants != null || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
   if (!matchesToken(row, where)) return null
   const { user: _owner, ...worker } = row
   return worker
@@ -127,7 +127,7 @@ workerAuthRouter.post('/register', async (req, res) => {
   const { count } = await prisma.registeredWorker.updateMany({
     where: {
       ...pending, id: worker.id, userId: worker.userId, enrollmentHash,
-      compressionGrants: { equals: Prisma.DbNull },
+      processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull },
       enrollmentExpiresAt: { gt: now },
     },
     data: {
@@ -151,20 +151,33 @@ workerAuthRouter.post('/session', async (req, res) => {
   // WHY: Comparing the previous session hash prevents concurrent exchanges from both winning.
   const { count } = await prisma.registeredWorker.updateMany({
     where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash,
-      compressionGrants: { equals: Prisma.DbNull } },
+      processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt, lastSeenAt: now },
   })
   if (count !== 1) rejectAuthentication(res)
   res.json({ accessToken, expiresAt: expiresAt.toISOString(), workerId: worker.id })
 })
 
+const MAX_CPU_PERCENT = 100
+const MAX_HOST_ID_LENGTH = 128
+const resourcesSchema = z.strictObject({
+  cpuPercent: z.number().min(0).max(MAX_CPU_PERCENT).optional(),
+  memoryBytes: z.number().int().nonnegative().optional(),
+  memoryLimitBytes: z.number().int().nonnegative().optional(),
+  gpuMemoryBytes: z.number().int().nonnegative().optional(),
+  activeJobs: z.number().int().nonnegative().optional(),
+  hostId: z.string().min(1).max(MAX_HOST_ID_LENGTH).optional(),
+})
+
 workerAuthRouter.post('/heartbeat', requireWorker, async (req, res) => {
+  const heartbeat = z.strictObject({ protocolVersion: z.literal(2), capabilities: z.strictObject({ resources: resourcesSchema.optional() }) }).safeParse(req.body)
+  if (!heartbeat.success) throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid worker heartbeat.')
   const { id, userId, sessionHash } = authenticatedWorker(req)
   if (sessionHash === null || sessionHash === '') rejectAuthentication(res)
   const now = new Date()
   const { count } = await prisma.registeredWorker.updateMany({
-    where: { ...liveSession(sessionHash, now), id, userId, compressionGrants: { equals: Prisma.DbNull } },
-    data: { lastSeenAt: now },
+    where: { ...liveSession(sessionHash, now), id, userId, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
+    data: { lastSeenAt: now, aiResources: heartbeat.data.capabilities.resources ?? Prisma.DbNull },
   })
   if (count !== 1) rejectAuthentication(res)
   res.json({ status: 'active' })

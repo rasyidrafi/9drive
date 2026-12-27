@@ -46,6 +46,8 @@ export function CompressionRegistrationDialogs({ registration }: { registration:
 function CompressionRegistrationForm({ registration }: { registration: Registration }) {
   const {
     draft,
+    trusted,
+    setTrusted,
     error,
     attempt: { pending, failure },
     updateDraft,
@@ -75,6 +77,7 @@ function CompressionRegistrationForm({ registration }: { registration: Registrat
             trust.
           </p>
         </div>
+        <label className="storage-check"><input type="checkbox" required checked={trusted} onChange={event => setTrusted(event.target.checked)} /> I trust this worker with the approved source content.</label>
       </fieldset>
       <StorageNotice feedback={error ? { text: error, error: true } : null} />
       <div className="storage-actions storage-actions--end">
@@ -116,8 +119,8 @@ function CompressionTaskChoices({
               <strong className="block font-semibold">{compressionTaskLabel(task)}</strong>
               <span className="storage-meta block">
                 {isImage
-                  ? 'Encode opaque stills as AVIF and transparent or animated images as WebP. Keep only results that save at least 5%.'
-                  : 'Encode videos as WebM (AV1/Opus). Keep only results that save at least 5%.'}
+                  ? 'Allow this worker to read and compress images. Results must save at least 5%.'
+                  : 'Allow this worker to read and compress videos. Results must save at least 5%.'}
               </span>
             </span>
           </label>

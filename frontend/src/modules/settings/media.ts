@@ -13,7 +13,7 @@ export const routingModes = [
   'built-in-only',
   'any',
 ] as const
-export type RoutingMode = (typeof routingModes)[number]
+export type RoutingMode = (typeof routingModes)[number] | `worker:${string}`
 
 export const routingChoices: readonly { value: RoutingMode; label: string; description: string }[] =
   [
@@ -49,6 +49,7 @@ export const routingChoices: readonly { value: RoutingMode; label: string; descr
   ]
 
 export function routingDescription(mode: RoutingMode): string {
+  if (mode.startsWith('worker:')) return 'Wait for this worker only. No fallback to other workers.'
   return routingChoices.find((choice) => choice.value === mode)?.description ?? ''
 }
 

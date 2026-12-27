@@ -66,15 +66,21 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
       ContentRange: `bytes ${start}-${end}/${bytes.length}` }
   })
   const create = await fetch(`${base}/system/media/workers`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'External image', tasks: ['image.thumbnail'], maxConcurrency: 1 }) })
+    body: JSON.stringify({ trusted: true, name: 'External image', tasks: ['image.thumbnail'], maxConcurrency: 1 }) })
   assert.ok(create.ok, `registration ${create.status}`)
   const { token, worker } = await create.json()
-  const workerUrl = `${base}/media-worker/v1`
+  const workerUrl = `${base}/worker/v2/media`
   const builtin = new MediaWorkerClient(workerUrl, secret)
   const external = new MediaWorkerClient(workerUrl, token)
   const signal = AbortSignal.timeout(60_000)
   await builtin.heartbeat({ formats: MEDIA_FORMATS, signal })
-  await external.heartbeat({ formats: ['image/png'], signal })
+  delete process.env.MEDIA_WORKER_TOKEN
+  try {
+    await external.heartbeat({ formats: ['image/png'], signal })
+    await assert.rejects(builtin.heartbeat({ formats: MEDIA_FORMATS, signal }))
+  } finally {
+    process.env.MEDIA_WORKER_TOKEN = secret
+  }
   const { thumbnailVersion } = await import('../src/modules/media/version.js')
   let firstETag = ''
   for (const [mimeType, bytes] of sources) {
@@ -180,7 +186,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const base = `http://127.0.0.1:${address.port}`
-  const workerUrl = `${base}/media-worker/v1`
+  const workerUrl = `${base}/worker/v2/media`
   const userId = randomUUID()
   t.after(async () => {
     server.closeAllConnections()
@@ -222,7 +228,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
   async function registerWorker(name: string, tasks: string[], maxConcurrency = 1) {
     const response = await fetch(`${base}/system/media/workers`, { method: 'POST',
       headers: { ...auth, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, tasks, maxConcurrency }) })
+      body: JSON.stringify({ trusted: true, name, tasks, maxConcurrency }) })
     assert.ok(response.ok, `worker registration ${response.status}`)
     const created = await response.json() as { token: string; worker: { id: string } }
     return { worker: created.worker, token: created.token,
@@ -370,9 +376,9 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   await external.client.heartbeat({ formats: ['video/mp4', 'image/png'], signal, capacity: 2 })
   await otherWorker.client.heartbeat({ formats: ['image/png'], signal, capacity: 1 })
   const rawSubmit = (jobId: string, body: Buffer, options: { token?: string; lease?: string; contentType?: string }) =>
-    fetch(`${h.base}/media-worker/v1/jobs/${jobId}/result`, { method: 'PUT', headers: {
+    fetch(`${h.base}/worker/v2/media/jobs/${jobId}/result`, { method: 'PUT', headers: {
       ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
-      ...(options.lease !== undefined ? { 'X-Media-Lease': options.lease } : {}),
+      ...(options.lease !== undefined ? { 'X-Worker-Lease': options.lease } : {}),
       'Content-Type': options.contentType ?? 'image/webp',
     }, body: new Uint8Array(body) })
   async function queuedJob(file: any) {

@@ -4,6 +4,9 @@ export const mediaConfig = {
   get driveConditionalWrites() {
     return process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES === 'true'
   },
+  get processingToken() {
+    return process.env.PROCESSING_WORKER_TOKEN
+  },
   get compressionToken() {
     return process.env.COMPRESSION_WORKER_TOKEN
   },

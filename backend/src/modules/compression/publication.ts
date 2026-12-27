@@ -10,7 +10,7 @@ import { sourceVersion } from '../media/version.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
 import { outputName, savesEnough } from './policy.js'
-import { resetAttempt } from './attempt.js'
+import { attemptTiming, resetAttempt } from './attempt.js'
 import { hasValue, leaseWhere } from './transfer.js'
 import { transfer } from './validate-io.js'
 
@@ -34,7 +34,7 @@ export async function endAttempt(job: CompressionJob, { code, outcome, expired =
   await workerTransaction(async tx => {
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job),
       ...(expired ? { leaseExpiresAt: { lte: new Date() } } : {}) }, data: {
-      ...resetAttempt, status: retry ? 'queued' : outcome === 'skip' ? 'skipped' : 'failed', errorCode: code,
+      ...resetAttempt, ...attemptTiming(retry), status: retry ? 'queued' : outcome === 'skip' ? 'skipped' : 'failed', errorCode: code,
       availableAt: new Date(Date.now() + retryDelay(job.attempt)) } })
     if (!changed.count) conflict()
     await detach(tx, job)
@@ -98,7 +98,7 @@ async function replace(job: Job) {
     const file = live.file
     const name = await nameFor(tx, live)
     const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
-      data: { status: 'completed', errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
+      data: { status: 'completed', completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
     if (!changed.count) conflict()
     const accountId = file.connectedAccountId
     const stage = await tx.compressionObject.updateMany({ where: { accountId, jobId: job.id, objectId: output.id,
@@ -129,12 +129,12 @@ export async function decide({ userId, id, action }: Decision) {
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
       current(job)
       const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'failed' }, data: {
-        ...resetAttempt, status: 'queued', attempt: 0, errorCode: null, availableAt: new Date() } })
+        ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, errorCode: null, availableAt: new Date() } })
       if (!changed.count) conflict()
       await delayAi({ tx, userId, fileId: job.fileId })
     } else {
       const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'review', objectId: job.objectId },
-        data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', previewHash: null } })
+        data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', completedAt: new Date(), previewHash: null } })
       if (!changed.count) conflict()
       await detach(tx, job)
     }

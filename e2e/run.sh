@@ -77,7 +77,7 @@ server {
   server_name frontend;
   ssl_certificate /test-trust/frontend.crt;
   ssl_certificate_key /tmp/frontend.key;
-  location /api/worker/v1/ { proxy_pass http://127.0.0.1:80; }
+  location /api/worker/v2/ { proxy_pass http://127.0.0.1:80; }
   location / { return 404; }
 }
 NGINX

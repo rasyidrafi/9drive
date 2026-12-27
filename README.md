@@ -75,11 +75,25 @@ Form uploads verify the incoming stream. Resumable uploads publish a pending cla
 
 ## Workers
 
-Thumbnails and compression run independently of [optional AI](docs/core-and-ai.md). Only enroll trusted workers: media and compression leases grant access to originals. AI workers receive bounded previews. See [SDK setup](worker/README.md) and the [worker contract](contracts/worker/v1/PROTOCOL.md).
+Thumbnails and compression run independently of [optional AI](docs/core-and-ai.md). Only enroll trusted workers: media and compression leases grant access to originals. AI workers receive bounded previews. See [SDK setup](worker/README.md) and the [worker contract](contracts/worker/v2/PROTOCOL.md).
+
+### Worker platform and off-host execution
+
+Start with [installation and container targets](workers/README.md), [v2 transport](contracts/worker/v2/PROTOCOL.md), the [Python SDK](sdk/python/README.md) or [TypeScript SDK](sdk/typescript/README.md). **Workers → All** lists the owner’s workers, recent activity, measurements, failures and processing settings. Use the family tabs for thumbnail, compression and inference grants. Worker transport uses strict v2 only.
+
+The six additional tasks are `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail` and `people.grouping`. The last three are hidden when AI is off. They default to built-in only. Register only trusted processing workers, grant the minimum task set, then choose routing for each task. Renditions, manual frames and preview generation may receive original media. People workers receive bounded previews or grouping evidence. Inference credentials cannot claim processing jobs. The backend rechecks consent, leases and source eligibility, validates outputs and retains the final People merge.
+
+For external rendering, configure external-only or specific routes **before** adding `compose.external.yml` to `docker-compose.yml` (Compose 2.24.4+). This disables local thumbnail, compression and processing workers by default. These coordinators still stage sources and publish validated artifacts; they need the shared private `RENDITION_ROOT` and must not be distributed. Built-in-only work is blocked, never sent to a worker without permission. Disable managed AI inference separately and configure approved external inference profiles. All rendering goes through worker leases. Strict jobs can time out or retry when external capacity is missing; they never silently render locally.
+
+Use [host admission budgets](docs/worker-budgets.md) alongside container resource limits. For internal services, use `compose.validation.yml` for trusted validation and `compose.indexing.yml` with `compose.ai-qdrant.yml` for [vector synchronization](docs/vector-index.md). Neither service is an external worker. Queue history is operational metadata, not proof of publication. Worker progress and ETA appear only when reported.
 
 ### File compression workers
 
-Automatic compression is opt-in. Replacement permanently retires the original and changes existing links. Back up first. The built-in compressor handles images by default. For external video jobs, grant video only and store the one-time token in a private file readable by UID 10001. Use HTTPS and size scratch space for input, output and encoding overhead.
+See [v2 discovery and transport](contracts/worker/v2/PROTOCOL.md). Owners can read their worker inventory at `GET /me/workers`; administrators may also use `GET /system/workers`. Compression workers can run 1–4 independent jobs (`COMPRESSION_CONCURRENCY`, default 1). Size CPU, memory and scratch space for **each** slot. Image and video routing are independent. The default prefers eligible external workers and permits built-in fallback. Use external-only to wait instead.
+
+Completion hands the output to a durable validation queue. It does not approve replacement. By default the backend runs the trusted validator separately from maintenance. To isolate it, include `compose.validation.yml` alongside this repository's `docker-compose.yml`. This switches the backend to `COMPRESSION_VALIDATION_MODE=dedicated` and runs a restricted internal service using the same project-local core worker build. It needs database and provider decryption access; never distribute it to external worker hosts. If it stops, finished encodes wait in `validating`. Restore the service or switch back to `embedded` to resume.
+
+Automatic compression is opt-in. Replacement permanently retires the original and changes existing links. Back up first. Built-in and external compressors use the same `/worker/v2/compression` API. The built-in compressor handles images by default. Its Compose service selects SVT-AV1 for enabled video tasks; standalone workers also default to SVT and can select libaom or NVENC. Presets and encoder availability are local to each worker, not part of the job grant. For external video jobs, grant video only and store the one-time token in a private file readable by UID 10001. Use HTTPS and size scratch space for input, output and encoding overhead.
 
 ```sh
 docker build --build-arg AI_ENABLED=false -t nine-compressor ./backend
@@ -88,7 +102,7 @@ docker run --rm --read-only --user 10001:10001 --cap-drop ALL \
   --tmpfs /tmp:size=4g,uid=10001,gid=10001,mode=0700 \
   --mount type=bind,src="$PWD/compressor.token",dst=/run/secrets/compressor,readonly \
   -e COMPRESSION_WORKER_TOKEN_FILE=/run/secrets/compressor \
-  -e COMPRESSION_API_URL=https://drive.example.com/api/compression-worker/v1 \
+  -e COMPRESSION_API_URL=https://drive.example.com/api/worker/v2/compression \
   -e COMPRESSION_IMAGE_ENABLED=false -e COMPRESSION_VIDEO_ENABLED=true \
   --entrypoint node nine-compressor dist/scripts/compression-worker.js
 ```

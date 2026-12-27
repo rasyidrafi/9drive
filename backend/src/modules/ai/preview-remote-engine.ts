@@ -1,0 +1,297 @@
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, unlink, writeFile, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
+import { MAX_VIDEO_RANGE_BYTES } from '../media-frames/budget.js'
+import type { ReadRange } from '../media-frames/types.js'
+import { videoFormats } from '../media/profile.js'
+import { inputRendition, MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import type { SelectedFrame } from './frame-selection.js'
+import { taskSchema } from './tasks.js'
+import {
+  COMPACT_EDGE,
+  DETAILED_EDGE,
+  heicMimeTypes,
+  MAX_STILL_BYTES,
+  renderStillPreview,
+  renderVideoPreview,
+  sharpMimeTypes,
+  type PreviewEdge,
+} from './still-preview-render.js'
+
+export const PREVIEW_TASK = 'ai.preview'
+const MAX_VIDEO_STAGED_BYTES = 1_099_511_627_776
+const PRIVATE_DIRECTORY = 0o700
+const PRIVATE_FILE = 0o600
+const FRAME_PREFIX = 'frame-'
+const FRAME_SUFFIX = '.webp'
+const RIFF_FORM_START = 8
+const RIFF_FORM_END = 12
+const RIFF_HEADER_BYTES = 12
+const VIDEO_MIME_TYPES = new Set<string>(videoFormats)
+
+export type ExecuteOptions = {
+  task: string
+  input: string
+  outputDir: string
+  params: Record<string, unknown>
+  signal: AbortSignal
+}
+
+type PreviewRequest = {
+  mediaTask: string
+  mimeType: string
+  edge: PreviewEdge
+  singleFrame: boolean
+  video: boolean
+}
+
+type ParsedMime = { mimeType: string; video: boolean }
+type OpenInputOptions = { input: string; video: boolean; signal: AbortSignal }
+type OpenedInput = { handle: FileHandle; size: number }
+type WriteFramesOptions = { outputDir: string; frames: SelectedFrame[]; signal: AbortSignal }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function assertAbsolutePath(value: string, name: string): void {
+  if (typeof value !== 'string' || value === '' || value.includes('\0') || !path.isAbsolute(value)) {
+    throw new Error(`Invalid ${name} path.`)
+  }
+}
+
+function parseMediaTask(params: Record<string, unknown>): string {
+  const { mediaTask, task, aiTask, sourceTask } = params
+  const value = mediaTask ?? task ?? aiTask ?? sourceTask
+  if (typeof value !== 'string' || !taskSchema.safeParse(value).success) {
+    throw new Error('Invalid preview media task.')
+  }
+  return value
+}
+
+function parseMime(value: unknown): ParsedMime {
+  if (typeof value !== 'string' || value === '') throw new Error('Invalid preview MIME type.')
+  const mimeType = value.toLowerCase()
+  if (sharpMimeTypes.has(mimeType) || heicMimeTypes.has(mimeType)) {
+    return { mimeType, video: false }
+  }
+  if (VIDEO_MIME_TYPES.has(mimeType)) return { mimeType, video: true }
+  throw new Error('Unsupported preview MIME type.')
+}
+
+function parseEdge(value: unknown, mediaTask: string): PreviewEdge {
+  if (value === undefined) {
+    return inputRendition(mediaTask).edge === COMPACT_EDGE ? COMPACT_EDGE : DETAILED_EDGE
+  }
+  if (value === COMPACT_EDGE || value === DETAILED_EDGE) return value
+  throw new Error('Invalid preview edge.')
+}
+
+function parseSingleFrame(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') throw new Error('Invalid preview frame mode.')
+  return value
+}
+
+function parseRequest(params: unknown): PreviewRequest {
+  if (!isRecord(params)) throw new Error('Invalid preview parameters.')
+  const mediaTask = parseMediaTask(params)
+  const { mimeType, video } = parseMime(params.mimeType)
+  if (video && mediaTask !== 'face.analysis') throw new Error('Unsupported video preview task.')
+  return {
+    mediaTask,
+    mimeType,
+    edge: parseEdge(params.edge, mediaTask),
+    singleFrame: parseSingleFrame(params.singleFrame),
+    video,
+  }
+}
+
+function validateInputSize(size: number, video: boolean) {
+  const limit = video ? MAX_VIDEO_STAGED_BYTES : MAX_STILL_BYTES
+  if (!Number.isSafeInteger(size) || size > limit) throw new Error('Preview input too large.')
+}
+
+async function openInput({ input, video, signal }: OpenInputOptions): Promise<OpenedInput> {
+  signal.throwIfAborted()
+  const info = await lstat(input)
+  if (!info.isFile() || info.size <= 0) throw new Error('Invalid preview input.')
+  validateInputSize(info.size, video)
+  const handle = await open(input, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const after = await handle.stat()
+    if (
+      !after.isFile() ||
+      after.dev !== info.dev ||
+      after.ino !== info.ino ||
+      after.size !== info.size
+    ) {
+      throw new Error('Preview input changed.')
+    }
+    return { handle, size: after.size }
+  } catch (error) {
+    await handle.close().catch(() => undefined)
+    throw error
+  }
+}
+
+async function readImageInput(options: OpenInputOptions): Promise<Buffer> {
+  const { handle, size } = await openInput(options)
+  try {
+    const buffer = Buffer.allocUnsafe(size)
+    let offset = 0
+    while (offset < size) {
+      options.signal.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset)
+      if (bytesRead <= 0) throw new Error('Incomplete preview input.')
+      offset += bytesRead
+    }
+    const after = await handle.stat()
+    if (after.size !== size) throw new Error('Preview input changed.')
+    return buffer
+  } finally {
+    await handle.close()
+  }
+}
+
+function validRange({
+  start,
+  end,
+  requestedTotal,
+  total,
+  length,
+}: {
+  start: number
+  end: number
+  requestedTotal: number
+  total: number
+  length: number
+}): boolean {
+  return (
+    requestedTotal === total &&
+    Number.isSafeInteger(start) &&
+    Number.isSafeInteger(end) &&
+    start >= 0 &&
+    end >= start &&
+    end < total &&
+    Number.isSafeInteger(length) &&
+    length > 0 &&
+    length <= MAX_VIDEO_RANGE_BYTES
+  )
+}
+
+function createRangeReader({ handle, total }: { handle: FileHandle; total: number }): ReadRange {
+  return async ({ start, end, total: requestedTotal, signal }) => {
+    signal.throwIfAborted()
+    const length = end - start + 1
+    if (!validRange({ start, end, requestedTotal, total, length })) {
+      throw new RangeError('Invalid preview input range.')
+    }
+    const buffer = Buffer.allocUnsafe(length)
+    let offset = 0
+    while (offset < length) {
+      signal.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset)
+      if (bytesRead <= 0) throw new Error('Incomplete preview input range.')
+      offset += bytesRead
+    }
+    return buffer
+  }
+}
+
+function isWebp(bytes: Buffer): boolean {
+  return (
+    bytes.length >= RIFF_HEADER_BYTES &&
+    bytes.toString('latin1', 0, 'RIFF'.length) === 'RIFF' &&
+    bytes.toString('latin1', RIFF_FORM_START, RIFF_FORM_END) === 'WEBP'
+  )
+}
+
+function validFrame(frame: SelectedFrame): boolean {
+  return (
+    Buffer.isBuffer(frame.encoded) &&
+    frame.encoded.length >= 1 &&
+    frame.encoded.length <= MAX_PREVIEW_BYTES &&
+    isWebp(frame.encoded) &&
+    Number.isSafeInteger(frame.timestampMs) &&
+    frame.timestampMs >= 0
+  )
+}
+
+function validateFrames(frames: SelectedFrame[]): void {
+  if (frames.length < 1 || frames.length > MAX_INPUT_FRAMES) {
+    throw new Error('Invalid preview frame count.')
+  }
+  for (const frame of frames) {
+    if (!validFrame(frame)) throw new Error('Invalid preview frame output.')
+  }
+}
+
+async function writeFrames({
+  outputDir,
+  frames,
+  signal,
+}: WriteFramesOptions): Promise<Record<string, unknown>> {
+  validateFrames(frames)
+  await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIRECTORY })
+  const written: string[] = []
+  try {
+    const resultFrames: { file: string; timestampMs: number }[] = []
+    for (const [index, frame] of frames.entries()) {
+      signal.throwIfAborted()
+      const name = `${FRAME_PREFIX}${index}${FRAME_SUFFIX}`
+      await writeFile(path.join(outputDir, name), frame.encoded, {
+        flag: 'wx',
+        mode: PRIVATE_FILE,
+        signal,
+      })
+      written.push(name)
+      resultFrames.push({ file: name, timestampMs: frame.timestampMs })
+    }
+    return { frames: resultFrames }
+  } catch (error) {
+    for (const name of written) await unlink(path.join(outputDir, name)).catch(() => undefined)
+    throw error
+  }
+}
+
+async function executeImage(options: ExecuteOptions & { request: PreviewRequest; signal: AbortSignal }): Promise<Record<string, unknown>> {
+  const input = await readImageInput({ input: options.input, video: false, signal: options.signal })
+  const frames = await renderStillPreview({
+    input,
+    mimeType: options.request.mimeType,
+    task: options.request.mediaTask,
+    edge: options.request.edge,
+    singleFrame: options.request.singleFrame,
+    signal: options.signal,
+  })
+  return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+}
+
+async function executeVideo(options: ExecuteOptions & { request: PreviewRequest; signal: AbortSignal }): Promise<Record<string, unknown>> {
+  const opened = await openInput({ input: options.input, video: true, signal: options.signal })
+  try {
+    const read = createRangeReader({ handle: opened.handle, total: opened.size })
+    const frames = await renderVideoPreview({
+      total: opened.size,
+      read,
+      task: options.request.mediaTask,
+      edge: options.request.edge,
+      singleFrame: options.request.singleFrame,
+      signal: options.signal,
+    })
+    return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+  } finally {
+    await opened.handle.close()
+  }
+}
+
+export async function execute(options: ExecuteOptions): Promise<Record<string, unknown>> {
+  if (options.task !== PREVIEW_TASK) throw new Error('Unsupported preview task.')
+  options.signal.throwIfAborted()
+  assertAbsolutePath(options.input, 'input')
+  assertAbsolutePath(options.outputDir, 'output')
+  const request = parseRequest(options.params)
+  if (request.video) return await executeVideo({ ...options, request })
+  return await executeImage({ ...options, request })
+}

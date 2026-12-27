@@ -1,10 +1,9 @@
 import { HTTP } from '../../utils/http-status.js'
-import { release } from './attempt.js'
-import type { CompressionJob, CompressionObject } from '@prisma/client'
+import type { CompressionJob, CompressionObject, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { decryptText, encryptText } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
-import { workerTransaction } from '../workers/runtime.js'
+import { tokenHash, workerTransaction } from '../workers/runtime.js'
 import { s3SpaceHolds } from '../uploads/s3-multipart.js'
 import { current, conflict, inspectSource, inspectOutput, type Session, type Job } from './provider.js'
 import { acceptsOutput, chunkSize, reviewPeriod, savesEnough } from './policy.js'
@@ -30,8 +29,8 @@ export function session(row: CompressionObject): Session {
       !Array.isArray(parts) || !parts.every((part: unknown): part is string => typeof part === 'string')) conflict()
   return { id, upload, offset, parts }
 }
-async function staged(job: Job) {
-  if (!hasValue(job.objectId) || job.status !== 'leased') conflict()
+export async function staged(job: Job) {
+  if (!hasValue(job.objectId) || (job.status !== 'leased' && job.status !== 'validating')) conflict()
   const row = await prisma.compressionObject.findFirst({ where: { accountId: job.file.connectedAccountId,
     objectId: job.objectId, jobId: job.id, state: 'uploading' } })
   if (!row) conflict()
@@ -108,35 +107,58 @@ export async function appendChunk(job: Job, { range, chunk }: { range: string; c
   return next.offset
 }
 
-function completedDigest(job: Job, row: CompressionObject): string {
+export function completedDigest(job: Job, row: CompressionObject): string {
   if (!hasValue(job.sha256) || !hasValue(job.sourceEtag) || job.outputBytes === null || !savesEnough(job.originalBytes, job.outputBytes) ||
     BigInt(session(row).offset) !== job.outputBytes) conflict()
   return job.sha256
 }
 
-export async function finish(job: Job, { signal, recheck, normalized = false }: { normalized?: boolean; signal: AbortSignal; recheck: () => Promise<Job> }) {
+// WHY: Release the encoder lease only once the uploaded output is durably queued.
+export async function handoff(job: Job, { normalized }: { normalized: boolean }) {
+  const row = await staged(job)
+  completedDigest(job, row)
+  const result = await prisma.compressionJob.updateMany({ where: leaseWhere(job), data: {
+    status: 'validating', processingFinishedAt: new Date(), normalized,
+    ...(normalized ? { mode: 'review' } : {}),
+    leaseExpiresAt: null,
+  } })
+  if (!result.count) conflict()
+}
+
+export function validationWhere(job: Job, lease: string): Prisma.CompressionJobWhereInput {
+  if (!hasValue(job.objectId)) conflict()
+  return { id: job.id, status: job.status, validationLeaseHash: tokenHash(lease),
+    validationLeaseExpiresAt: { gt: new Date() }, objectId: job.objectId }
+}
+
+// DESIGN: The validation lease fences the trusted worker; the compression worker is already gone.
+export async function validateAndStage(job: Job, { lease, signal }: { lease: string; signal: AbortSignal }) {
   const row = await staged(job)
   const sha256 = completedDigest(job, row)
-  const result = await prisma.compressionJob.updateMany({ where: leaseWhere(job), data: { status: 'validating' } })
-  if (!result.count) conflict()
   const store = current(job)
   const original = await inspectSource(job)
   const output = await inspectOutput(job)
   if (row.etag !== output.etag) conflict()
   const asset = (info: typeof output, mimeType: string): Asset => ({ size: info.size, mimeType,
     open: (start, end) => store.read(job.file, { id: info.id, start, end, etag: info.etag }) })
-  await validate({ source: asset(original, job.mimeType), output: asset(output, output.mimeType), expectedHash: sha256, signal, normalized })
+  await validate({ source: asset(original, job.mimeType), output: asset(output, output.mimeType),
+    expectedHash: sha256, signal, normalized: job.normalized })
   signal.throwIfAborted()
-  const live = await recheck()
+  const live = await prisma.compressionJob.findUnique({ where: { id: job.id }, include: { file: { include: { connectedAccount: true } } } })
+  if (!live) conflict()
   if ((await inspectSource(live)).etag !== original.etag || (await inspectOutput(live)).etag !== output.etag) conflict()
   if (live.status !== 'validating' || live.objectId !== row.objectId) conflict()
-  await stageForReview(live, { row, etag: output.etag, normalized })
+  await stageForReview(live, { row, etag: output.etag, where: validationWhere(live, lease) })
 }
 
-async function stageForReview(live: Job, { row, etag, normalized }: { normalized: boolean; row: CompressionObject; etag: string }) {
+async function stageForReview(live: Job, { row, etag, where }: {
+  row: CompressionObject; etag: string; where: Prisma.CompressionJobWhereInput
+}) {
   await workerTransaction(async tx => {
-    const changed = await tx.compressionJob.updateMany({ where: leaseWhere(live), data: { status: 'review', ...release,
-      ...(normalized ? { mode: 'review' } : {}),
+    const changed = await tx.compressionJob.updateMany({ where: { ...where,
+      file: { userId: live.userId, status: 'active', deletedAt: null, user: { status: 'active' } },
+    }, data: { status: 'review',
+      leaseExpiresAt: null, validationLeaseHash: null, validationLeaseExpiresAt: null,
       outputEtag: etag, expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()
     const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session },

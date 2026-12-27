@@ -58,3 +58,16 @@ export const requireAdmin = requestCallback(async ([req, res, next]: AuthArgs) =
     return next(error)
   }
 })
+
+export const requireActiveOwner = requestCallback(async ([req, res, next]: AuthArgs) => {
+  const userId = req.user?.id
+  const user =
+    userId != null && userId !== ''
+      ? await prisma.user.findUnique({ where: { id: userId }, select: { status: true } })
+      : null
+  if (user?.status !== 'active') {
+    res.status(HTTP.FORBIDDEN).json({ code: 'OWNER_INACTIVE', message: 'Active account required.' })
+    return
+  }
+  next()
+})

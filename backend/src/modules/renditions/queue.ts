@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { mkdir, open, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { File } from '@prisma/client'
-import { imageFormats, videoFormats } from '../media/profile.js'
+import { imageFormats, renditionVideoFormats } from '../media/profile.js'
 import { sourceVersion } from '../media/version.js'
 import { loadJob, readJson, readManifest, renditionVersionPattern } from './queue-records.js'
 
@@ -27,9 +27,7 @@ export type Job = {
 }
 
 const imageTypes = new Set<string>(imageFormats)
-// WHY: FFmpeg can remux or transcode more containers than the thumbnail worker.
-const videoTypes = new Set<string>([...videoFormats, 'video/x-matroska', 'video/x-msvideo',
-  'video/avi', 'video/mpeg', 'video/mp2t', 'video/ogg', 'video/x-flv', 'video/x-ms-wmv', 'video/x-m4v'])
+const videoTypes = new Set<string>(renditionVideoFormats)
 const DEFAULT_VIDEO_TIERS = '480,720'
 const BACKFILL_CAPACITY_DIVISOR = 4
 const DEFAULT_JOB_CAPACITY = 256

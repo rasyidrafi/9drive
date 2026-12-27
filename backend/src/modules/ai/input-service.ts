@@ -50,7 +50,7 @@ function isAuthorizedWorker(current: LeaseWorker, worker: RegisteredWorker): boo
     current.id === worker.id &&
     current.userId === worker.userId &&
     current.status === 'active' &&
-    current.compressionGrants == null &&
+    current.processingGrants == null && current.compressionGrants == null &&
     current.user.status === 'active' &&
     current.user.role === 'admin'
   )

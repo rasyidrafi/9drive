@@ -1,6 +1,8 @@
 import { bestEffort } from './normalize.js'
+import { supportsCompression } from '../compression/capabilities.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, type OutputMime, maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { acquireHostSlot, type HostSlotRelease } from '../workers/host-budget.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdtemp, rm } from 'node:fs/promises'
@@ -9,7 +11,9 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   CompressionWorkerError,
+  isCompressionConcurrency,
   outputMimeForTask,
+  type CompressionHeartbeatOptions,
   type CompressionJob,
   type CompressionOutputDeclaration,
   type CompressionOutputSession,
@@ -18,13 +22,15 @@ import {
 } from './client.js'
 import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
 import type { CompressionEngine } from './engine.js'
+import type { EncodeProgress } from './video-progress.js'
+import { createHostResourceReporter } from '../workers/host-resources.js'
 
 export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 
 export type CompressionWorkerClientLike = {
-  heartbeat(tasks: CompressionTask[], signal: AbortSignal): Promise<void>
+  heartbeat(tasks: CompressionTask[], request: AbortSignal | CompressionHeartbeatOptions): Promise<void>
   claim(signal: AbortSignal): Promise<CompressionJob | null>
-  renew(job: CompressionJob, signal: AbortSignal): Promise<void>
+  renew(job: CompressionJob & { progress?: EncodeProgress }, signal: AbortSignal): Promise<void>
   downloadInput(options: DownloadInputOptions): Promise<void>
   skip(options: SkipOptions): Promise<void>
   fail(job: CompressionJob, signal: AbortSignal): Promise<void>
@@ -51,9 +57,12 @@ export type CompressionRunnerOptions = CompressionWorkerTiming & {
   tasks?: CompressionTask[]
   engines?: CompressionEngines
   workRoot?: string
+  concurrency?: number
+  capabilities?: Record<string, unknown>
 }
 
 const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_CONCURRENCY = 1
 const DEFAULT_IDLE_POLL_MS = 2_000
 const DEFAULT_ERROR_POLL_MS = 5_000
 const DEFAULT_RENEW_INTERVAL_MS = 15_000
@@ -127,16 +136,19 @@ async function hashFile(path: string, { expectedSize, signal }: { expectedSize: 
 }
 
 type JobRun = { job: CompressionJob; signal: AbortSignal }
-type EncodeJob = JobRun & { task: CompressionTask; engine: CompressionEngine; directory: string }
+type Report = { latest?: EncodeProgress }
+type EncodeJob = JobRun & { task: CompressionTask; engine: CompressionEngine; directory: string; report: Report }
 
-async function renewLease(client: CompressionWorkerClientLike, { job, signal, intervalMs, leaseLost }: JobRun & {
-  intervalMs: number; leaseLost: AbortController
+async function renewLease(client: CompressionWorkerClientLike, { job, signal, intervalMs, leaseLost, report }: JobRun & {
+  intervalMs: number; leaseLost: AbortController; report: Report
 }): Promise<void> {
   try {
     for (;;) {
       await delay(intervalMs, signal)
       assertLease(signal)
-      await raceAbort(client.renew(job, signal), signal)
+      const progress = report.latest
+      report.latest = undefined
+      await raceAbort(client.renew(progress ? { ...job, progress } : job, signal), signal)
     }
   } catch {
     // WHY: An uncertain or revoked renewal cannot authorize publication.
@@ -165,7 +177,7 @@ function engineOutput(task: CompressionTask, result: unknown): OutputMime {
   throw new CompressionWorkerError('INVALID_OUTPUT')
 }
 
-async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal }: EncodeJob): Promise<void> {
+async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal, report }: EncodeJob): Promise<void> {
   const input = join(directory, 'input')
   const output = join(directory, 'output')
   await client.downloadInput({ job, destination: input, signal })
@@ -173,7 +185,9 @@ async function encodeJob(client: CompressionWorkerClientLike, { job, task, engin
 
   // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
   let detail: SkipDetail | undefined
-  const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code } })
+  const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code },
+    onProgress: value => { report.latest = value } })
+  report.latest = undefined
   assertLease(signal)
   if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result, detail })
   const mimeType = engineOutput(task, result)
@@ -197,35 +211,58 @@ function exceedsInputBudget({ task, sizeBytes }: CompressionJob): boolean {
   return BigInt(sizeBytes) > (task === IMAGE_TASK ? maxImageBytes : maxVideoBytes)
 }
 
+function invalidJob(job: CompressionJob, { task, options }: { task: CompressionTask; options: CompressionRunnerOptions }): boolean {
+  return Boolean(options.tasks && !options.tasks.includes(task)) || !supportsCompression(options.capabilities, {
+    task, mimeType: job.mimeType, originalBytes: BigInt(job.sizeBytes),
+  })
+}
+
+async function cleanupJob({ directory, hostSlot }: { directory: string | undefined; hostSlot: HostSlotRelease | undefined }): Promise<void> {
+  if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+  if (hostSlot !== undefined) await hostSlot().catch(() => undefined)
+}
+
+function startJobRenewal(client: CompressionWorkerClientLike, { job, shutdown, options }: {
+  job: CompressionJob; shutdown: AbortSignal; options: CompressionRunnerOptions
+}) {
+  const leaseLost = new AbortController()
+  const stopRenewal = new AbortController()
+  const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
+  const report: Report = {}
+  const renewal = renewLease(client, {
+    job, signal: AbortSignal.any([workSignal, stopRenewal.signal]), leaseLost, report,
+    intervalMs: options.renewIntervalMs ?? DEFAULT_RENEW_INTERVAL_MS,
+  })
+  return { workSignal, report, renewal, stopRenewal }
+}
+
 export async function processCompressionJob(
   client: CompressionWorkerClientLike,
   { job, signal: shutdown, options = {} }: JobRun & { options?: CompressionRunnerOptions },
 ): Promise<void> {
   const task = parseTask(job.task)
   const engine = engineFor(task, options.engines ?? defaultEngines)
-  const leaseLost = new AbortController()
-  const stopRenewal = new AbortController()
-  const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
-  const renewal = renewLease(client, {
-    job, signal: AbortSignal.any([workSignal, stopRenewal.signal]), leaseLost,
-    intervalMs: options.renewIntervalMs ?? DEFAULT_RENEW_INTERVAL_MS,
-  })
+  const { workSignal, report, renewal, stopRenewal } = startJobRenewal(client, { job, shutdown, options })
 
   let directory: string | undefined
+  let hostSlot: HostSlotRelease | undefined
   try {
     assertLease(workSignal)
+    if (invalidJob(job, { task, options })) throw new CompressionWorkerError('INVALID_JOB')
     if (!engine || exceedsInputBudget(job)) {
       return await skipJob(client, { job, signal: workSignal, reason: 'unsupported', detail: 'INPUT_SIZE' })
     }
 
+    hostSlot = await acquireHostSlot({ task, signal: workSignal })
+    assertLease(workSignal)
     directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))
-    await encodeJob(client, { job, task, signal: workSignal, engine, directory })
+    await encodeJob(client, { job, task, signal: workSignal, engine, directory, report })
   } catch (error) {
     await reportFailure(client, { job, signal: workSignal, error, timeoutMs: options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS })
   } finally {
     stopRenewal.abort()
     await renewal
-    if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+    await cleanupJob({ directory, hostSlot })
   }
 }
 
@@ -240,30 +277,51 @@ function selectEngines(tasks: CompressionTask[], requested: CompressionEngines):
   return engines
 }
 
-async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs }: {
-  tasks: CompressionTask[]; signal: AbortSignal; intervalMs: number
+function resolveConcurrency(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_CONCURRENCY
+  if (!isCompressionConcurrency(value)) throw new CompressionWorkerError('INVALID_JOB')
+  return value
+}
+
+async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs, concurrency, active, capabilities }: {
+  tasks: CompressionTask[]; signal: AbortSignal; intervalMs: number; concurrency?: number; active: Set<Promise<void>>; capabilities?: Record<string, unknown>
 }): Promise<void> {
+  const report = createHostResourceReporter()
   while (!signal.aborted) {
-    await raceAbort(Promise.resolve().then(() => client.heartbeat(tasks, signal)), signal).catch(() => undefined)
+    await raceAbort(Promise.resolve().then(async () => {
+      const resources = await report({ activeJobs: active.size })
+      await client.heartbeat(tasks, { signal, concurrency, resources, capabilities })
+    }), signal).catch(() => undefined)
     await delay(intervalMs, signal)
   }
 }
 
-async function pollJobs(client: CompressionWorkerClientLike, { signal, options }: { signal: AbortSignal; options: CompressionRunnerOptions }): Promise<void> {
-  while (!signal.aborted) {
-    let job: CompressionJob | null
-    try {
-      job = await raceAbort(client.claim(signal), signal)
-      assertLease(signal)
-    } catch {
-      await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
-      continue
+async function pollJobs(client: CompressionWorkerClientLike, { signal, options, concurrency, active }: {
+  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>
+}): Promise<void> {
+  try {
+    while (!signal.aborted) {
+      try {
+        if (active.size >= concurrency) {
+          await Promise.race(active)
+          continue
+        }
+        const job = await raceAbort(client.claim(signal), signal)
+        assertLease(signal)
+        if (job === null) {
+          await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+          continue
+        }
+        const work = processCompressionJob(client, { job, signal, options })
+          .catch(() => undefined)
+          .finally(() => { active.delete(work) })
+        active.add(work)
+      } catch {
+        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+      }
     }
-    if (job === null) {
-      await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
-      continue
-    }
-    await processCompressionJob(client, { job, signal, options })
+  } finally {
+    await Promise.allSettled(active)
   }
 }
 
@@ -273,10 +331,14 @@ export async function runCompressionWorker(
 ): Promise<void> {
   const tasks = [...new Set((options.tasks ?? [IMAGE_TASK]).map(parseTask))]
   if (tasks.length === 0) throw new CompressionWorkerError('INVALID_JOB')
+  const concurrency = resolveConcurrency(options.concurrency)
   const engines = selectEngines(tasks, options.engines ?? defaultEngines)
-  const heartbeat = sendHeartbeats(client, { tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS })
+  const active = new Set<Promise<void>>()
+  const heartbeat = sendHeartbeats(client, {
+    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities: options.capabilities,
+  })
   try {
-    await pollJobs(client, { signal, options: { ...options, engines } })
+    await pollJobs(client, { signal, options: { ...options, tasks, engines }, concurrency, active })
   } finally {
     await Promise.allSettled([heartbeat])
   }

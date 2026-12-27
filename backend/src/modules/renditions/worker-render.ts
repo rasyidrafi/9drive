@@ -1,12 +1,14 @@
-import { lstat, rm } from 'node:fs/promises'
-import path from 'node:path'
+import { lstat } from 'node:fs/promises'
 import { mediaConfig } from '../../config/media.js'
 import { maxInputBytes } from './queue.js'
+import { renderRemoteImage, renderRemoteVideo } from './remote-render.js'
 import { current, removeJob, treeBytes } from './worker-fs.js'
-import { DIRECT_PREFIX_BYTES, DIRECT_PREFIX_SIZE, jobLimit } from './worker-settings.js'
+import { jobLimit } from './worker-settings.js'
+import { hasForegroundMarker } from './worker-schedule.js'
 import type { JobExecutionContext, Rendered, SourceFile } from './worker-types.js'
 
-const DIRECT_MIME = 'video/mp4'
+const FOREGROUND_VIDEO_PRIORITY = 4
+const FOREGROUND_IMAGE_PRIORITY = 3
 
 export async function loadCurrentSource(ctx: JobExecutionContext): Promise<SourceFile | undefined> {
   const source = await ctx.run.guarded(ctx.deps.loadFile(ctx.job.fileId))
@@ -17,35 +19,42 @@ export async function loadCurrentSource(ctx: JobExecutionContext): Promise<Sourc
   return source
 }
 
-async function tryDirect(ctx: JobExecutionContext, source: SourceFile): Promise<boolean> {
-  const directFromPrefix = ctx.deps.directFromPrefix
-  if (directFromPrefix === undefined) return false
-  if (
-    source.mimeType.toLowerCase() !== DIRECT_MIME ||
-    source.sizeBytes <= DIRECT_PREFIX_BYTES ||
-    mediaConfig.storyboard
-  )
-    return false
-  const prefix = path.join(ctx.scratch, 'prefix')
-  await ctx.run.guarded(
-    ctx.deps.stageSource(source, {
-      destination: prefix,
-      signal: ctx.run.signal,
-      prefixBytes: DIRECT_PREFIX_BYTES,
-    }),
-  )
-  const staged = await lstat(prefix)
-  if (!staged.isFile() || staged.size !== DIRECT_PREFIX_SIZE)
-    throw new Error('staged prefix size mismatch')
-  await treeBytes(ctx.scratch, jobLimit(ctx.job.kind))
-  const direct = await ctx.run.guarded(
-    directFromPrefix(prefix, { total: source.sizeBytes, signal: ctx.run.signal }),
-  )
-  await rm(prefix)
-  return direct
+function remoteParams(ctx: JobExecutionContext, source: SourceFile): Record<string, unknown> {
+  const params: Record<string, unknown> = {
+    mimeType: source.mimeType,
+    sizeBytes: source.sizeBytes.toString(),
+    renditionVersion: ctx.job.version,
+  }
+  if (ctx.job.kind === 'video') {
+    params.storyboard = mediaConfig.storyboard
+    if (mediaConfig.tiers !== undefined) params.tiers = mediaConfig.tiers
+  }
+  return params
 }
 
-async function renderFull(ctx: JobExecutionContext, source: SourceFile): Promise<Rendered> {
+async function renderRemote(ctx: JobExecutionContext, source: SourceFile): Promise<Rendered> {
+  const dispatch = ctx.deps.dispatch
+  if (dispatch === undefined) throw new Error('Processing dispatcher unavailable')
+  const options = {
+    dispatch,
+    userId: ctx.job.userId,
+    task: ctx.job.kind === 'image' ? 'image.rendition' as const : 'video.rendition' as const,
+    input: ctx.input,
+    scratch: ctx.scratch,
+    outputDir: ctx.output,
+    params: remoteParams(ctx, source),
+    signal: ctx.run.signal,
+    maxBytes: jobLimit(ctx.job.kind),
+    priority: await hasForegroundMarker(ctx.dir)
+      ? (ctx.job.kind === 'video' ? FOREGROUND_VIDEO_PRIORITY : FOREGROUND_IMAGE_PRIORITY) : 0,
+    check: ctx.owns,
+  }
+  return ctx.job.kind === 'image'
+    ? await renderRemoteImage(options)
+    : await renderRemoteVideo(options)
+}
+
+async function stageFull(ctx: JobExecutionContext, source: SourceFile): Promise<void> {
   await ctx.run.guarded(
     ctx.deps.stageSource(source, { destination: ctx.input, signal: ctx.run.signal }),
   )
@@ -58,10 +67,6 @@ async function renderFull(ctx: JobExecutionContext, source: SourceFile): Promise
     throw new Error('staged source size mismatch')
   }
   await treeBytes(ctx.scratch, jobLimit(ctx.job.kind))
-  const renderer = ctx.job.kind === 'image' ? ctx.deps.renderImage : ctx.deps.renderVideo
-  return await ctx.run.guarded(
-    renderer(ctx.input, { outputDir: ctx.output, signal: ctx.run.signal }),
-  )
 }
 
 function assertRendered(rendered: Rendered): void {
@@ -69,30 +74,12 @@ function assertRendered(rendered: Rendered): void {
   if (state !== 'ready' && state !== 'original') throw new Error('invalid renderer result')
 }
 
-async function renderOptionalStoryboard(
-  ctx: JobExecutionContext,
-  rendered: Rendered,
-): Promise<void> {
-  const renderer = ctx.deps.renderStoryboard
-  if (ctx.job.kind !== 'video' || renderer === undefined || !mediaConfig.storyboard) return
-  try {
-    const storyboard = await ctx.run.guarded(
-      renderer(ctx.input, { outputDir: ctx.output, signal: ctx.run.signal }),
-    )
-    if (storyboard !== undefined && storyboard !== '') rendered.storyboard = storyboard
-  } catch (error) {
-    // WHY: Storyboards are optional; other validated outputs remain usable.
-    if (ctx.run.signal.aborted) throw error
-  }
-}
-
 export async function renderPrepared(
   ctx: JobExecutionContext,
   source: SourceFile,
 ): Promise<{ rendered: Rendered; direct: boolean }> {
-  const direct = await tryDirect(ctx, source)
-  const rendered: Rendered = direct ? { state: 'original' } : await renderFull(ctx, source)
+  await stageFull(ctx, source)
+  const rendered = await ctx.run.guarded(renderRemote(ctx, source))
   assertRendered(rendered)
-  await renderOptionalStoryboard(ctx, rendered)
-  return { rendered, direct }
+  return { rendered, direct: false }
 }

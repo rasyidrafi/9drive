@@ -57,6 +57,7 @@ export function useCompressionOverview({
     reload,
     revision,
     loadingMore: page.loadingMore,
+    paginating: page.paginating,
     moreError: page.moreError,
     loadMore: () => void page.loadMore(loading ? null : (visible?.nextCursor ?? null)),
   }
@@ -102,5 +103,5 @@ function useCompressionPagination({
       })
     }
   }
-  return { loadMore, loadingMore: Boolean(current?.loading), moreError: current?.error ?? '' }
+  return { loadMore, paginating: current !== null, loadingMore: Boolean(current?.loading), moreError: current?.error ?? '' }
 }

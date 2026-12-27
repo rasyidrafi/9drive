@@ -1,7 +1,8 @@
 import { createReadStream } from 'node:fs'
 import { stat, writeFile } from 'node:fs/promises'
-import { normalizeImage } from '../compression/normalize-image.js'
-import { MovieLimit, normalizeVideo } from '../compression/normalize-video.js'
+import { normalizeImage } from './normalize-image.js'
+import { MovieLimit } from '../compression/movie-source.js'
+import { defaultVideoSettings, normalizeVideo, type VideoSettings } from './normalize-video.js'
 import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
@@ -12,9 +13,9 @@ async function localAsset(path: string, mimeType: string): Promise<Asset> {
   return { size, mimeType, open: (start, end) => Promise.resolve(createReadStream(path, { start: Number(start), end: Number(end) })) }
 }
 
-async function convertMovie(source: Asset, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {
-  await normalizeVideo(source, { signal, output })
-  const candidate = await localAsset(output, 'video/webm')
+async function convertMovie(source: Asset, options: CompressionEngineOptions & { settings: VideoSettings }): Promise<CompressionEngineResult> {
+  await normalizeVideo(source, options)
+  const candidate = await localAsset(options.output, 'video/webm')
   if (!savesEnough(source.size, candidate.size)) return 'insufficient'
   return { normalized: 'video/webm' }
 }
@@ -27,7 +28,7 @@ async function convertImage(source: Asset, { output, signal }: CompressionEngine
 }
 
 // WHY: Choose one encoder before producing bytes. The savings check never triggers another encode.
-export function bestEffort(kind: 'image' | 'video'): CompressionEngine {
+export function bestEffort(kind: 'image' | 'video', settings: VideoSettings = defaultVideoSettings): CompressionEngine {
   const limit = kind === 'image' ? maxImageBytes : maxVideoBytes
   const convert = kind === 'image' ? convertImage : convertMovie
   return async (input, options) => {
@@ -36,7 +37,7 @@ export function bestEffort(kind: 'image' | 'video'): CompressionEngine {
     if (source.size > limit) return 'unsupported'
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(videoTimeoutMs)])
     try {
-      return await convert(source, { ...options, signal })
+      return await convert(source, { ...options, signal, settings })
     } catch (error) {
       signal.throwIfAborted()
       options.onSkip?.(error instanceof MovieLimit ? 'VIDEO_DURATION' : 'NORMALIZATION_FAILED')

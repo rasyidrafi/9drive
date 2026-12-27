@@ -90,7 +90,7 @@ function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
         </div>
         <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
       </div>
-      <p className="text-xs text-dim">Each file is encoded once: AVIF for opaque stills, WebP for transparency or animation, or WebM (AV1/Opus) for video. If it saves less than 5%, the original stays unchanged. Conversions that may omit metadata or extra tracks require review.</p>
+      <p className="text-xs text-dim">The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions that may omit metadata or extra tracks require review.</p>
       <p className="text-xs text-dim">Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
       <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
     </>

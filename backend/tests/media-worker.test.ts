@@ -37,13 +37,21 @@ async function server(handler: (req: IncomingMessage, res: ServerResponse) => vo
   await once(instance, 'listening')
   const address = instance.address()
   assert.ok(address && typeof address !== 'string')
-  return { instance, errors, url: `http://127.0.0.1:${address.port}/media-worker/v1` }
+  return { instance, errors, url: `http://127.0.0.1:${address.port}/worker/v2/media` }
 }
 
 async function close(instance: Server) {
   instance.closeAllConnections()
   await new Promise<void>(resolve => instance.close(() => resolve()))
 }
+
+test('claim rejects a legacy lease field', async t => {
+  const fixture = await server((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ job: job() }))
+  })
+  t.after(() => close(fixture.instance))
+  await assert.rejects(new MediaWorkerClient(fixture.url, credential).claim(new AbortController().signal), { code: 'INVALID_JOB' })
+})
 
 async function within<T>(promise: Promise<T>, timeout = 4_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -74,19 +82,20 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
   const completed = new Promise<Buffer>(resolve => { finish = resolve })
   const fixture = await server(async (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${credential}`)
-    const path = req.url?.replace('/media-worker/v1', '')
+    const path = req.url?.replace('/worker/v2/media', '')
     if (path === '/heartbeat') {
       const value = JSON.parse((await body(req)).toString())
-      assert.equal(value.capacity, 4)
-      assert.ok(value.formats.includes('image/heic') && value.formats.includes('video/webm'))
+      assert.equal(value.protocolVersion, 2)
+      assert.equal(value.capabilities.concurrency, 4)
+      assert.ok(value.capabilities.formats.includes('image/heic') && value.capabilities.formats.includes('video/webm'))
       heartbeats++
       res.writeHead(204).end()
     } else if (path === '/claim') {
       assert.deepEqual(JSON.parse((await body(req)).toString()), {})
       claims++
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ job: claims === 1 ? claimed : null }))
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ job: claims === 1 ? { ...claimed, lease: undefined, expiresAt: undefined, leaseToken: claimed.lease, leaseExpiresAt: claimed.expiresAt } : null }))
     } else {
-      assert.equal(req.headers['x-media-lease'], lease)
+      assert.equal(req.headers['x-worker-lease'], lease)
       if (path === '/jobs/job-1/input') {
         assert.equal(req.headers.range, `bytes=0-${image.length - 1}`)
         assert.equal(req.headers['accept-encoding'], 'identity')
@@ -131,7 +140,7 @@ test('input requires the exact requested range and stops on malformed or oversiz
   let mode = 'valid'
   const fixture = await server((req, res) => {
     assert.equal(req.headers.range, 'bytes=0-3')
-    assert.equal(req.headers['x-media-lease'], lease)
+    assert.equal(req.headers['x-worker-lease'], lease)
     if (mode === 'ignored') { res.writeHead(200).end(Buffer.alloc(64 * 1024)); return }
     if (mode === 'revoked') { res.writeHead(403).end(); return }
     const headers: Record<string, string> = { 'Content-Range': mode === 'wrong-range' ? 'bytes 1-3/4' : 'bytes 0-3/4' }
@@ -258,7 +267,7 @@ test('job access rejected by server is not followed by a fail or result', async 
   const fixture = await server((req, res) => { paths.push(req.url ?? ''); res.writeHead(403).end() })
   t.after(() => close(fixture.instance))
   await processMediaJob(new MediaWorkerClient(fixture.url, credential), { job: job(), shutdown: new AbortController().signal })
-  assert.deepEqual(paths, ['/media-worker/v1/jobs/job-1/input'])
+  assert.deepEqual(paths, ['/worker/v2/media/jobs/job-1/input'])
 })
 
 test('worker never follows redirects with bearer credentials', async t => {

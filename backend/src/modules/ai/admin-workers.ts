@@ -44,7 +44,7 @@ function workerNotFound() {
 type OwnedWorkerKey = { userId: string; id: string }
 export async function ownedWorker(db: Prisma.TransactionClient, { userId, id }: OwnedWorkerKey) {
   const worker = await db.registeredWorker.findFirst({
-    where: { id, userId, compressionGrants: { equals: Prisma.DbNull } },
+    where: { id, userId, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     select: workerSelect,
   })
   if (!worker || worker.compressionGrants != null || mediaGrants(worker.grants).length)
@@ -65,7 +65,7 @@ export async function listWorkers(userId: string, externalOnly = false) {
   const rows = await prisma.registeredWorker.findMany({
     where: {
       userId,
-      compressionGrants: { equals: Prisma.DbNull },
+      processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull },
       ...(externalOnly ? { managedKey: null } : {}),
     },
     select: workerSelect,

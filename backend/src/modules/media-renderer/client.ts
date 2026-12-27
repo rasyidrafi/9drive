@@ -1,5 +1,6 @@
 import { HTTP } from '../../utils/http-status.js'
 import type { RangeReadOptions } from '../media-frames/types.js'
+import type { ProcessingResources } from '../workers/host-resources.js'
 import { claimFrom, renewedExpiry, responseFailure, workerBase } from './client-protocol.js'
 import { MediaWorkerError, type MediaClaim } from './types.js'
 
@@ -10,7 +11,7 @@ const TRANSFER_TIMEOUT_MS = 45_000
 
 type RequestOptions = RequestInit & { signal: AbortSignal; timeoutMs?: number }
 type JsonOptions = { payload: unknown; signal: AbortSignal; lease?: string }
-type HeartbeatOptions = { formats: string[]; signal: AbortSignal; capacity?: number }
+type HeartbeatOptions = { formats: string[]; signal: AbortSignal; capacity?: number; resources?: ProcessingResources }
 type ResultOptions = { output: Buffer; signal: AbortSignal }
 type FailureOptions = { code: string; signal: AbortSignal }
 
@@ -85,7 +86,7 @@ export class MediaWorkerClient {
   private async json(path: string, { payload, signal, lease }: JsonOptions): Promise<unknown> {
     const response = await this.request(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(lease === undefined ? {} : { 'X-Media-Lease': lease }) },
+      headers: { 'Content-Type': 'application/json', ...(lease === undefined ? {} : { 'X-Worker-Lease': lease }) },
       body: JSON.stringify(payload), signal,
     })
     if (!response.ok) {
@@ -100,10 +101,10 @@ export class MediaWorkerClient {
     }
   }
 
-  async heartbeat({ formats, signal, capacity = 1 }: HeartbeatOptions): Promise<void> {
+  async heartbeat({ formats, signal, capacity = 1, resources }: HeartbeatOptions): Promise<void> {
     const response = await this.request('/heartbeat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ capacity, formats }), signal,
+      body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: capacity, formats, resources } }), signal,
     })
     await discard(response)
     if (!response.ok) throw new MediaWorkerError('INPUT_UNAVAILABLE')
@@ -125,7 +126,7 @@ export class MediaWorkerClient {
     const length = end - start + 1
     if (length > MAX_RANGE_BYTES) throw new MediaWorkerError('INPUT_TOO_LARGE')
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/input`, {
-      method: 'GET', headers: { 'X-Media-Lease': job.lease, Range: `bytes=${start}-${end}` },
+      method: 'GET', headers: { 'X-Worker-Lease': job.lease, Range: `bytes=${start}-${end}` },
       signal, timeoutMs: TRANSFER_TIMEOUT_MS,
     })
     if (response.status !== HTTP.PARTIAL_CONTENT) {
@@ -141,7 +142,7 @@ export class MediaWorkerClient {
 
   async result(job: MediaClaim, { output, signal }: ResultOptions): Promise<void> {
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/result`, {
-      method: 'PUT', headers: { 'X-Media-Lease': job.lease, 'Content-Type': 'image/webp' },
+      method: 'PUT', headers: { 'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp' },
       body: new Uint8Array(output), signal, timeoutMs: TRANSFER_TIMEOUT_MS,
     })
     await discard(response)
@@ -150,7 +151,7 @@ export class MediaWorkerClient {
 
   async fail(job: MediaClaim, { code, signal }: FailureOptions): Promise<void> {
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/fail`, {
-      method: 'POST', headers: { 'X-Media-Lease': job.lease, 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'X-Worker-Lease': job.lease, 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }), signal,
     })
     await discard(response)

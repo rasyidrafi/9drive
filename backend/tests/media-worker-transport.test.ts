@@ -13,12 +13,12 @@ const job: MediaClaim = {
 
 test('worker transport limits cleartext to loopback and the private Compose default', () => {
   for (const base of [
-    'https://media.example/api/media-worker/v1', 'http://localhost:4000/', 'http://127.1:4000/',
-    'http://[::1]:4000/', 'http://backend:4000/media-worker/v1',
+    'https://media.example/api/worker/v2/media', 'http://localhost:4000/', 'http://127.1:4000/',
+    'http://[::1]:4000/', 'http://backend:4000/worker/v2/media',
   ]) assert.doesNotThrow(() => new MediaWorkerClient(base, credential), base)
 
   for (const base of [
-    'http://media.example/', 'http://127.evil.example/', 'http://backend:5000/media-worker/v1',
+    'http://media.example/', 'http://127.evil.example/', 'http://backend:5000/worker/v2/media',
     'http://backend:4000/unrelated', 'https://media.example/?', 'https://media.example/#',
     'https://user:private@media.example/', 'invalid url with private details',
   ]) assert.throws(() => new MediaWorkerClient(base, credential), { message: 'Invalid media worker configuration' })
@@ -32,7 +32,7 @@ test('overlong streamed ranges are cancelled without requesting the rest', async
     assert.equal(init.redirect, 'error')
     const headers = new Headers(init.headers)
     assert.equal(headers.get('authorization'), `Bearer ${credential}`)
-    assert.equal(headers.get('x-media-lease'), job.lease)
+    assert.equal(headers.get('x-worker-lease'), job.lease)
     assert.equal(headers.get('range'), 'bytes=0-3')
     const stream = new ReadableStream<Uint8Array>({
       start(controller) { controller.enqueue(new Uint8Array(5)) },

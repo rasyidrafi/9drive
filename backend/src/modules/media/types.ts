@@ -1,4 +1,9 @@
-export { tokenHash as leaseDigest } from '../workers/runtime.js'
+import { createHash } from 'node:crypto'
+
+// WHY: Worker execution must not load backend DB modules; keep the lease digest local.
+export function leaseDigest(raw: string): string {
+  return createHash('sha256').update(raw).digest('hex')
+}
 
 export const mediaTasks = ['image.thumbnail', 'video.thumbnail'] as const
 export type MediaTask = typeof mediaTasks[number]

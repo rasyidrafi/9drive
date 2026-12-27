@@ -1,0 +1,114 @@
+# Standalone external worker example. Run from this directory after creating
+# the three private token files under ./secrets (or point the *_TOKEN_FILE
+# variables in a copied .env at read-only secret files).
+#
+# Each image is built from the pinned application checkout through the shared
+# multi-target Dockerfile. Keep only the services this host should run.
+
+services:
+  worker-compression:
+    image: 9drive-worker-compression:local
+    build:
+      context: ../backend
+      dockerfile: ../workers/Dockerfile
+      target: compression
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    tmpfs:
+      # Size for every concurrent slot: input, output and encoder scratch.
+      - /tmp:size=4g,uid=10001,gid=10001,mode=0700
+    cpus: 2.0
+    mem_limit: 6g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 6G
+          pids: 128
+    environment:
+      COMPRESSION_API_URL: ${COMPRESSION_API_URL:-https://drive.example.com/api/worker/v2/compression}
+      COMPRESSION_WORKER_TOKEN_FILE: /run/secrets/compression-worker
+      COMPRESSION_CONCURRENCY: ${COMPRESSION_CONCURRENCY:-1}
+      COMPRESSION_IMAGE_ENABLED: ${COMPRESSION_IMAGE_ENABLED:-true}
+      COMPRESSION_VIDEO_ENABLED: ${COMPRESSION_VIDEO_ENABLED:-false}
+      VIDEO_ENCODER: ${VIDEO_ENCODER:-libsvtav1}
+      VIDEO_PRESET: ${VIDEO_PRESET:-7}
+      VIDEO_CRF: ${VIDEO_CRF:-37}
+      VIDEO_THREADS: ${VIDEO_THREADS:-2}
+      HOME: /tmp
+      TMPDIR: /tmp
+    secrets:
+      - compression-worker
+
+  worker-thumbnail:
+    image: 9drive-worker-thumbnail:local
+    build:
+      context: ../backend
+      dockerfile: ../workers/Dockerfile
+      target: thumbnail
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:size=512m,uid=10001,gid=10001,mode=0700
+    cpus: 1.0
+    mem_limit: 1g
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+          pids: 128
+    environment:
+      MEDIA_API_URL: ${MEDIA_API_URL:-https://drive.example.com/api/worker/v2/media}
+      MEDIA_WORKER_TOKEN_FILE: /run/secrets/media-worker
+      HOME: /tmp
+      TMPDIR: /tmp
+    secrets:
+      - media-worker
+
+  worker-processing:
+    image: 9drive-worker-processing:local
+    build:
+      context: ../backend
+      dockerfile: ../workers/Dockerfile
+      target: processing
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    tmpfs:
+      # Video renditions/frames may need a larger scratch volume per slot.
+      - /tmp:size=8g,uid=10001,gid=10001,mode=0700
+    cpus: 4.0
+    mem_limit: 8g
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 8G
+          pids: 128
+    environment:
+      WORKER_URL: ${WORKER_URL:-https://drive.example.com/api/worker/v2/processing}
+      WORKER_TOKEN_FILE: /run/secrets/processing-worker
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      WORKER_TASKS: ${WORKER_TASKS:-image.rendition,video.rendition,video.frame}
+      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
+      HOME: /tmp
+      TMPDIR: /tmp
+    secrets:
+      - processing-worker
+
+secrets:
+  compression-worker:
+    file: ${COMPRESSION_WORKER_SECRET_FILE:-./secrets/compression-worker}
+  media-worker:
+    file: ${MEDIA_WORKER_SECRET_FILE:-./secrets/media-worker}
+  processing-worker:
+    file: ${PROCESSING_WORKER_SECRET_FILE:-./secrets/processing-worker}

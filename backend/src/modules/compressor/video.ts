@@ -1,5 +1,5 @@
 import type { SkipDetail } from '../compression/skip.js'
-import { cappedRate, decoderList, encodeAac, fpsFilter, outputFps, videoTimeoutMs } from '../compression/video-policy.js'
+import { cappedRate, decoderList, fpsFilter, outputFps, videoTimeoutMs } from '../compression/video-policy.js'
 import { mediaConfig } from '../../config/media.js'
 import { maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { spawn } from 'node:child_process'
@@ -263,6 +263,8 @@ async function assertUnchanged(path: string, source: BigIntStats): Promise<void>
 }
 
 // WHY: FFmpeg's near-limit -fs and per-allocation -max_alloc still require worker quotas.
+const encodeAac = ['-c:a', 'aac', '-b:a', '192k', '-threads:a', '1']
+
 async function encodeVideo({ path, signal }: VideoSource, { partial, size, original }: { partial: string; size: number; original: Original }): Promise<void> {
   const result = await run(['-nostdin', '-y', '-xerror', '-filter_threads', '1', '-filter_complex_threads', '1',
     '-noautorotate', ...inputArgs(path), '-map', '0', '-map_metadata', '0', '-map_chapters', '0',

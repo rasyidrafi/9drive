@@ -276,11 +276,12 @@ test('worker registration sends exact approved grants and only shows the token o
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(name, '  Studio encoder  ')
     name.dispatchEvent(new window.Event('input', { bubbles: true }))
+    form.querySelector('input[type="checkbox"][required]').click()
     form.querySelector('input[value="video.compress"]').click()
     form.querySelector('input[value="image.compress"]').click()
   })
   await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
-  assert.deepEqual(requests, [{ path: '/compression/workers', method: 'POST', cache: 'no-store', body: { name: 'Studio encoder', tasks: ['image.compress', 'video.compress'] } }])
+  assert.deepEqual(requests, [{ path: '/compression/workers', method: 'POST', cache: 'no-store', body: { trusted: true, name: 'Studio encoder', tasks: ['image.compress', 'video.compress'] } }])
   assert.equal(container.querySelector('dialog[open] input[readonly]').value, token)
   await act(async () => button('Done').click())
   assert.ok(container.querySelector('input[readonly]') === null)

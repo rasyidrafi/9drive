@@ -11,6 +11,7 @@ const GIBIBYTE = 1_073_741_824
 const DEFAULT_UPLOAD_GIB = 5
 
 const envSchema = z.object({
+  COMPRESSION_VALIDATION_MODE: z.enum(['embedded', 'dedicated']).default('embedded'),
   AI_ENABLED: z
     .string()
     .optional()

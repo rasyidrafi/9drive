@@ -1,18 +1,30 @@
 import { privateResponse } from '../../middleware/private-response.middleware.js'
-import { requestCallback } from '../../middleware/express-callback.js'
-import { type RequestHandler, Router } from 'express'
+import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import {
-  type AuthRequest,
+  requireActiveOwner,
   authenticatedUser,
-  requireAdmin,
   requireAuth,
 } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { listCompression, publicPolicy, type WorkerView } from './admin-list.js'
-import { listWorkers, register } from './auth.js'
+import {
+  listWorkers,
+  MAX_COMPRESSION_CONCURRENCY,
+  parseStoredTasks,
+  register,
+  validationError,
+} from './auth.js'
+import {
+  type ResolvedRouting,
+  builtinRoutingId,
+  MAX_ROUTING_WORKER_ID_LENGTH,
+  parseRouting,
+  resolveRouting,
+  routingModes,
+} from './routing.js'
 import { manage } from './worker-lifecycle.js'
 import { compressionTasks } from './policy.js'
 import { decide } from './publication.js'
@@ -56,13 +68,35 @@ const queueSchema = z.strictObject({
   expectedMode: z.enum(['review', 'replace']),
 })
 
+const routingRuleSchema = z
+  .strictObject({
+    mode: z.enum(routingModes),
+    workerId: z.string().min(1).max(MAX_ROUTING_WORKER_ID_LENGTH).optional(),
+  })
+  .superRefine((rule, context) => {
+    if (rule.mode === 'specific' && rule.workerId === undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Worker required.' })
+    } else if (rule.mode !== 'specific' && rule.workerId !== undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Worker not allowed.' })
+    }
+  })
+
+const routingBodySchema = z.strictObject({
+  routing: z.strictObject({
+    'image.compress': routingRuleSchema,
+    'video.compress': routingRuleSchema,
+  }),
+})
+
 const createWorkerSchema = z.strictObject({
+  trusted: z.literal(true),
   name: z.string().trim().min(1).max(MAX_WORKER_NAME_LENGTH),
   tasks: z
     .array(z.enum(compressionTasks))
     .min(1)
     .max(compressionTasks.length)
     .refine((tasks) => new Set(tasks).size === tasks.length, { message: 'Duplicate task.' }),
+  concurrency: z.number().int().min(1).max(MAX_COMPRESSION_CONCURRENCY).optional(),
 })
 
 const emptySchema = z.strictObject({})
@@ -87,19 +121,25 @@ function parseEmptyBody(value: unknown) {
   return parse(emptySchema, value === undefined ? {} : value)
 }
 
-const requireActiveOwner: RequestHandler = requestCallback(async ([req, res, next]) => {
-  const authRequest: AuthRequest = req
-  const userId = authRequest.user?.id
-  const user =
-    userId != null && userId !== ''
-      ? await prisma.user.findUnique({ where: { id: userId }, select: { status: true } })
-      : null
-  if (user?.status !== 'active') {
-    res.status(HTTP.FORBIDDEN).json({ code: 'OWNER_INACTIVE', message: 'Active account required.' })
-    return
+async function validateSpecificRouting(userId: string, routing: ResolvedRouting): Promise<void> {
+  const specific = Object.entries(routing)
+    .filter(([, rule]) => rule.mode === 'specific' && rule.workerId !== builtinRoutingId)
+  if (specific.length === 0) return
+  const ids = [...new Set(specific.map(([, rule]) => rule.workerId ?? ''))]
+  const rows = await prisma.registeredWorker.findMany({
+    where: {
+      userId,
+      id: { in: ids },
+      managedKey: null,
+      status: { in: ['active', 'paused'] },
+    },
+    select: { id: true, compressionGrants: true },
+  })
+  const grants = new Map(rows.map(row => [row.id, parseStoredTasks(row.compressionGrants)]))
+  for (const [task, rule] of specific) {
+    if (!grants.get(rule.workerId ?? '')?.includes(task)) validationError()
   }
-  next()
-})
+}
 
 function mountOwnerRoutes(router: Router, deps: AdminDeps): void {
   router.get('/', requireActiveOwner, async (req, res) => {
@@ -107,6 +147,29 @@ function mountOwnerRoutes(router: Router, deps: AdminDeps): void {
     const query = parse(listQuerySchema, req.query)
     const workers = await deps.listWorkers(userId)
     res.json(await listCompression({ userId, query, workers }))
+  })
+
+  router.get('/routing', requireActiveOwner, async (req, res) => {
+    const userId = authenticatedUser(req).id
+    const row = await prisma.compressionPolicy.findUnique({
+      where: { userId },
+      select: { routing: true },
+    })
+    res.json({ routing: resolveRouting(parseRouting(row?.routing)) })
+  })
+
+  router.patch('/routing', requireActiveOwner, async (req, res) => {
+    const userId = authenticatedUser(req).id
+    const input = parse(routingBodySchema, req.body)
+    const routing = resolveRouting(input.routing)
+    await validateSpecificRouting(userId, routing)
+    const stored = JSON.stringify(routing)
+    await prisma.compressionPolicy.upsert({
+      where: { userId },
+      create: { userId, routing: stored },
+      update: { routing: stored },
+    })
+    res.json({ routing })
   })
 }
 
@@ -147,15 +210,20 @@ function mountMutationRoutes(router: Router, deps: AdminDeps): void {
 }
 
 function mountWorkerRoutes(router: Router, deps: AdminDeps): void {
-  router.post('/workers', requireAdmin, async (req, res) => {
+  router.post('/workers', requireActiveOwner, async (req, res) => {
     const userId = authenticatedUser(req).id
     const input = parse(createWorkerSchema, req.body)
-    const result = await deps.register({ userId, name: input.name, tasks: input.tasks })
+    const result = await deps.register({
+      userId,
+      name: input.name,
+      tasks: input.tasks,
+      ...(input.concurrency === undefined ? {} : { concurrency: input.concurrency }),
+    })
     res.status(HTTP.CREATED).json({ token: result.token })
   })
 
   for (const action of ['pause', 'resume', 'revoke'] as const) {
-    router.post(`/workers/:id/${action}`, requireAdmin, async (req, res) => {
+    router.post(`/workers/:id/${action}`, requireActiveOwner, async (req, res) => {
       const userId = authenticatedUser(req).id
       const id = parse(idSchema, req.params.id)
       parseEmptyBody(req.body)

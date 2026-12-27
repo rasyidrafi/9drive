@@ -2,6 +2,8 @@ import { prisma } from '../../config/prisma.js'
 import { syncS3Quota } from '../s3/s3.service.js'
 import { reconcile } from './object-journal.js'
 import { decide, endAttempt } from './publication.js'
+import { env } from '../../config/env.js'
+import { runValidator } from './validation-loop.js'
 
 const JOURNAL_RETRY_MS = 120_000
 const PUBLICATION_RETRY_MS = 60_000
@@ -32,8 +34,9 @@ async function refreshS3Quotas() {
 
 export async function maintainCompression() {
   const now = new Date()
+  // WHY: Only compression leases expire here; validating jobs are drained by the trusted queue.
   const expired = await prisma.compressionJob.findMany({
-    where: { status: { in: ['leased', 'validating'] }, leaseExpiresAt: { lte: now } },
+    where: { status: 'leased', leaseExpiresAt: { lte: now } },
     take: 50,
   })
   for (const job of expired)
@@ -95,4 +98,6 @@ export function startCompression() {
     void tick()
   }, MAINTENANCE_INTERVAL_MS).unref()
   void tick()
+
+  if (env.COMPRESSION_VALIDATION_MODE === 'embedded') void runValidator({ standalone: false })
 }

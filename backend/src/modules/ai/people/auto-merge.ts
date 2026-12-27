@@ -151,13 +151,19 @@ export function proposeMerge(book: Book, input: Input) {
   return { personId, sourceId, needsReview }
 }
 
+export function applyMerge(
+  book: Book,
+  { active, merge }: { active: ReadonlySet<string>; merge: Merge },
+): Book {
+  const result = new ActionBook(book, active)
+  mergePeople(result, merge)
+  const canonical = result.mutablePerson(merge.personId)
+  if (canonical.provisional) canonical.provisional = false
+  return result.result()
+}
+
 export function autoMerge(book: Book, input: Input): ({ book: Book } & Merge) | undefined {
   const merge = proposeMerge(book, input)
   if (!merge || merge.needsReview) return
-  const { personId } = merge
-  const result = new ActionBook(book, input.active)
-  mergePeople(result, merge)
-  const canonical = result.mutablePerson(personId)
-  if (canonical.provisional) canonical.provisional = false
-  return { book: result.result(), personId, sourceId: merge.sourceId }
+  return { book: applyMerge(book, { active: input.active, merge }), personId: merge.personId, sourceId: merge.sourceId }
 }

@@ -1,0 +1,28 @@
+# Optional overlay for 9drive/docker-compose.yml. This is a trusted internal service.
+services:
+  backend:
+    environment:
+      COMPRESSION_VALIDATION_MODE: dedicated
+  compression-validator:
+    image: ${COMPOSE_PROJECT_NAME}-media-worker
+    pull_policy: never
+    entrypoint: ["node", "dist/scripts/compression-validator.js"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2.0
+    mem_limit: 3g
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=512m,uid=10001,gid=10001,mode=0700
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
+      HOME: /tmp
+      TMPDIR: /tmp

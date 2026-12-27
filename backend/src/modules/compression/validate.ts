@@ -16,8 +16,14 @@ export type Asset = {
 const EMPTY_BYTES = 0n
 const VALIDATION_TIMEOUT_MS = 120_000
 const VIDEO_VALIDATION_TIMEOUT_MS = videoTimeoutMs
-// WHY: Reject concurrent validation rather than enqueue unbounded work.
-let busy = false
+// WHY: Serialize decoded validation so concurrent completions queue instead of failing.
+let tail: Promise<void> = Promise.resolve()
+
+function enqueue<T>(run: () => Promise<T>): Promise<T> {
+  const result = tail.then(run, run)
+  tail = result.then(() => undefined, () => undefined)
+  return result
+}
 
 type ValidationOptions = { normalized?: boolean; source: Asset; output: Asset; expectedHash: string; signal: AbortSignal }
 
@@ -38,19 +44,20 @@ async function validateMedia(options: ValidationOptions): Promise<void> {
 // DESIGN: Callers fence ownership and provider versions before and after validation.
 export async function validate({ source, output, expectedHash, signal, normalized }: ValidationOptions): Promise<void> {
   check(signal)
-  if (busy || !isSupportedAsset(source) || !isSupportedAsset(output) ||
+  if (!isSupportedAsset(source) || !isSupportedAsset(output) ||
       !savesEnough(source.size, output.size) || !/^[0-9a-f]{64}$/.test(expectedHash)) unsafe()
-  busy = true
-  const timeout = new AbortController()
-  const timer = setTimeout(() => timeout.abort(), source.mimeType.startsWith('video/') ? VIDEO_VALIDATION_TIMEOUT_MS : VALIDATION_TIMEOUT_MS)
-  timer.unref()
-  const combined = AbortSignal.any([signal, timeout.signal])
-  try {
-    const verify = normalized === true ? validateNormalized : validateMedia
-    await verify({ source, output, expectedHash, signal: combined })
-    check(combined)
-  } finally {
-    clearTimeout(timer)
-    busy = false
-  }
+  await enqueue(async () => {
+    check(signal)
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), source.mimeType.startsWith('video/') ? VIDEO_VALIDATION_TIMEOUT_MS : VALIDATION_TIMEOUT_MS)
+    timer.unref()
+    const combined = AbortSignal.any([signal, timeout.signal])
+    try {
+      const verify = normalized === true ? validateNormalized : validateMedia
+      await verify({ source, output, expectedHash, signal: combined })
+      check(combined)
+    } finally {
+      clearTimeout(timer)
+    }
+  })
 }

@@ -138,6 +138,10 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
   return {
     workers: (signal: AbortSignal, external = false) => fetchJson<{ workers: ImageWorker[] }>(`${root}/workers${external ? '?external=true' : ''}`, { signal, cache: 'no-store' }),
     externalWorkers: (signal: AbortSignal) => fetchJson<{ workers: ImageWorker[] }>(`${root}/workers?external=true`, { signal, cache: 'no-store' }),
+    routing: (signal: AbortSignal) => fetchJson<unknown>(`${root}/routing`, { signal, cache: 'no-store' }),
+    saveRouting: (routing: unknown) => fetchJson<unknown>(`${root}/routing`, {
+      method: 'PATCH', cache: 'no-store', body: JSON.stringify({ routing }),
+    }),
     ...builtinRequests(root, fetchJson),
     register: (config: WorkerConfig, signal: AbortSignal) => fetchJson<{ worker: ImageWorker; enrollmentToken: string }>(`${root}/workers`, {
       method: 'POST', cache: 'no-store', body: JSON.stringify(config), signal,

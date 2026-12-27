@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { workerTransaction } from '../workers/runtime.js'
-import { resetAttempt } from './attempt.js'
+import { attemptTiming, resetAttempt } from './attempt.js'
 import { builtinId, lockWorker, parseStoredTasks, validationError } from './auth.js'
 
 const MAX_WORKER_ID_LENGTH = 64
@@ -26,15 +26,16 @@ async function releaseActive(
   tx: Prisma.TransactionClient,
   { userId, workerId, action }: { userId: string; workerId: string; action: 'pause' | 'revoke' },
 ) {
-  // WHY: Match completion's job-before-staging lock order; committed reviews are not discarded.
+  // WHY: Lock jobs before staging rows. Parked outputs belong to the trusted queue, not the encoder.
   const active = await tx.$queryRaw<{ id: string; attempt: number }[]>`
     SELECT id, attempt FROM compression_jobs WHERE userId = ${userId} AND workerId = ${workerId}
-      AND status IN ('leased','validating') FOR UPDATE`
+      AND status = 'leased' FOR UPDATE`
   for (const job of active) {
     await tx.compressionJob.update({
       where: { id: job.id },
       data: {
         ...resetAttempt,
+        ...attemptTiming(job.attempt < MAX_ATTEMPTS),
         status: job.attempt < MAX_ATTEMPTS ? 'queued' : 'failed',
         availableAt: new Date(),
         errorCode: action === 'pause' ? 'WORKER_PAUSED' : 'WORKER_REVOKED',

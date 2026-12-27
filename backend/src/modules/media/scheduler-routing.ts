@@ -45,7 +45,8 @@ export function routing(policy: MediaPolicy, task: MediaTask): { enabled: boolea
     : { enabled: policy.videoEnabled, route: policy.videoRouting }
 }
 
-export function permitted(route: string, builtin: boolean): boolean {
+export function permitted(route: string, { builtin, id }: { builtin: boolean; id: string }): boolean {
+  if (route.startsWith('worker:')) return !builtin && route === `worker:${id}`
   return routingModes.some(mode => mode === route) && (builtin ? route !== 'external-only' : route !== 'built-in-only')
 }
 
@@ -67,7 +68,7 @@ async function externalPreferences(tx: Prisma.TransactionClient, { page, now }: 
         < LEAST(w.mediaCapacity, w.max_concurrency) THEN ${since} ELSE NULL END) AS freeSince
     FROM (${Prisma.join(wanted, ' UNION ALL ')}) AS wanted
     JOIN workers w ON w.user_id = wanted.userId
-    JOIN users u ON u.id = w.user_id AND u.status = 'active' AND u.role = 'admin'
+    JOIN users u ON u.id = w.user_id AND u.status = 'active'
     WHERE w.status = 'active' AND w.managed_key IS NULL AND w.credential_hash IS NOT NULL
       AND w.mediaHeartbeatAt > ${new Date(now.getTime() - FRESH_MS)}
       AND (w.mediaCooldownUntil IS NULL OR w.mediaCooldownUntil <= ${now})
@@ -146,7 +147,7 @@ export async function nextCandidates(tx: Prisma.TransactionClient, { worker, bui
     (j.createdAt > ${after.createdAt} OR (j.createdAt = ${after.createdAt} AND j.id > ${after.id}))))` : Prisma.empty
   const routes = builtin
     ? ['prefer-external', 'prefer-built-in', 'built-in-only', 'any']
-    : ['prefer-external', 'prefer-built-in', 'external-only', 'any']
+    : ['prefer-external', 'prefer-built-in', 'external-only', 'any', `worker:${worker.id}`]
   return await tx.$queryRaw<Candidate[]>(Prisma.sql`
     SELECT j.id, j.fileId, j.userId, j.task, j.sourceVersion, f.mime_type AS mimeType,
       CASE WHEN j.task = 'image.thumbnail' THEN COALESCE(p.imageRouting, 'prefer-external')

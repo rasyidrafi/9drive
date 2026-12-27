@@ -1,6 +1,6 @@
 import { parseSpaces } from './points.js'
 import { createStore } from './qdrant.js'
-import type { VectorConfig } from './types.js'
+import type { VectorIndexingMode, VectorSettings } from './types.js'
 
 const MIN_INTERVAL_MS = 1_000
 const MAX_INTERVAL_MS = 300_000
@@ -13,15 +13,22 @@ function readInterval(value: string | undefined) {
   return intervalMs
 }
 
-export function vectorConfig(env = process.env): VectorConfig | undefined {
+function readIndexingMode(value: string | undefined): VectorIndexingMode {
+  if (value === undefined || value === 'embedded') return 'embedded'
+  if (value === 'dedicated') return 'dedicated'
+  throw new Error('Invalid vector indexing mode')
+}
+
+export function vectorConfig(env = process.env): VectorSettings | undefined {
   if (env.AI_VECTOR_ENABLED !== 'true') return
   try {
+    const indexingMode = readIndexingMode(env.AI_VECTOR_INDEXING_MODE)
     const intervalMs = readInterval(env.AI_VECTOR_INTERVAL_MS)
     const apiKey = env.AI_QDRANT_API_KEY
     if (apiKey === undefined || apiKey.trim() === '') throw new Error('Missing Qdrant API key')
     const spaces = parseSpaces(JSON.parse(env.AI_VECTOR_SPACES ?? ''))
     const store = createStore(env.AI_QDRANT_URL ?? '', apiKey)
-    return { spaces, store, intervalMs }
+    return { spaces, store, intervalMs, indexingMode }
   } catch {
     // WHY: A broken optional deployment must not disable storage or workers.
     console.warn('{"event":"ai_vector_invalid_configuration"}')

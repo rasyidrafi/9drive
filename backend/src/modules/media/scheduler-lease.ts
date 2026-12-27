@@ -139,9 +139,11 @@ export async function recoverExpired() {
 export async function grantLease(tx: Tx, { worker, job }: { worker: WorkerIdentity; job: JobWithFile & { task: MediaTask } }): Promise<MediaClaim> {
   await assertWorker(tx, { worker, task: job.task })
   const lease = randomBytes(LEASE_TOKEN_BYTES).toString('base64url')
-  const expiresAt = addMs(await databaseTime(tx), leaseMs(job.task))
+  const startedAt = await databaseTime(tx)
+  const expiresAt = addMs(startedAt, leaseMs(job.task))
   await tx.mediaJob.update({ where: { id: job.id }, data: {
     status: 'leased', attempt: { increment: 1 }, workerId: worker.id,
+    startedAt, completedAt: null, progressPercent: null, etaAt: null,
     leaseHash: leaseDigest(lease), leaseExpiresAt: expiresAt, errorCode: null,
   } })
   return { id: job.id, task: job.task, lease, expiresAt: expiresAt.toISOString(), mimeType: job.file.mimeType,
@@ -191,13 +193,13 @@ async function validateLease(tx: Tx, { worker, id, lease }: LeaseAccess): Promis
   return job
 }
 
-export async function renew({ worker, id, lease }: LeaseAccess): Promise<Date> {
+export async function renew({ worker, id, lease, progress }: LeaseAccess & { progress?: { progressPercent: number | null; etaAt: Date | null } }): Promise<Date> {
   return await workerTransaction(async tx => {
     const job = await validateLease(tx, { worker, id, lease })
     const now = await databaseTime(tx)
     if (!job.leaseExpiresAt || job.leaseExpiresAt <= now || !isMediaTask(job.task)) throw stale()
     const expiresAt = addMs(now, leaseMs(job.task))
-    await tx.mediaJob.update({ where: { id }, data: { leaseExpiresAt: expiresAt } })
+    await tx.mediaJob.update({ where: { id }, data: { leaseExpiresAt: expiresAt, ...progress } })
     return expiresAt
   })
 }
