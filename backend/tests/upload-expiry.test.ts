@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',

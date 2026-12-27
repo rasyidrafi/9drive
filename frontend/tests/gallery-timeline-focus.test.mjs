@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('removing a preview restores the opener, the timeline, or the surviving tab', async (t) => {
+test('removing a preview restores the opener, the timeline, or the surviving tab', async () => {
   process.env.NODE_ENV = 'development'
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document,
@@ -15,7 +15,7 @@ test('removing a preview restores the opener, the timeline, or the surviving tab
   const vite = await createServer({ configFile: false, envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
-  t.after(async () => { await act(async () => root.unmount()); await vite.close(); dom.window.close() })
+  onTestFinished(async () => { await act(async () => root.unmount()); await vite.close(); dom.window.close() })
   const { useGalleryTimelineFocus } = await vite.ssrLoadModule('/src/modules/gallery/gallery-timeline-focus.ts')
   const { indexTimeline, timelineLayout, timelineMetrics, timelineRowCounts } = await vite.ssrLoadModule('/src/lib/gallery-virtualization.ts')
 

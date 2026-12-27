@@ -1,26 +1,30 @@
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import childProcess from 'node:child_process'
-import { EventEmitter } from 'node:events'
-import { test } from 'node:test'
+import * as childProcess from 'node:child_process'
+import { ChildProcess, type SpawnOptions } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { run } from '../src/modules/renditions/storyboard-process.js'
+
+const decoderProcess: { spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess } = childProcess
 
 function mockDecoder() {
   const calls: string[] = []
-  const child = Object.assign(new EventEmitter(), {
-    stdout: new EventEmitter(),
-    stderr: new EventEmitter(),
-    kill(signal: string) {
-      calls.push(signal)
-      if (calls.length === 1) child.emit('error', new Error('kill failed'))
-    },
+  const child = new ChildProcess()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  Object.defineProperties(child, { stdout: { value: stdout }, stderr: { value: stderr } })
+  spyOn(child, 'kill').mockImplementation(signal => {
+    calls.push(String(signal))
+    if (calls.length === 1) child.emit('error', new Error('kill failed'))
+    return true
   })
-  return { calls, child }
+  return { calls, child, stdout, stderr }
 }
 
-test('a storyboard abort during spawn kills once and rejects only after close', async t => {
+test('a storyboard abort during spawn kills once and rejects only after close', async () => {
   const controller = new AbortController()
   const { child, calls } = mockDecoder()
-  t.mock.method(childProcess, 'spawn', () => {
+  spyOn(decoderProcess, 'spawn').mockImplementation(() => {
     controller.abort()
     return child
   })
@@ -33,15 +37,17 @@ test('a storyboard abort during spawn kills once and rejects only after close', 
   await rejected
 })
 
-test('a storyboard output overflow remains a failure if the child closes with status zero', async t => {
-  const { child, calls } = mockDecoder()
-  t.mock.method(childProcess, 'spawn', () => child)
+test('a storyboard output overflow remains a failure if the child closes with status zero', async () => {
+  const { child, calls, stdout, stderr } = mockDecoder()
+  spyOn(decoderProcess, 'spawn').mockImplementation(() => child)
   const result = run('ffprobe', { signal: new AbortController().signal, args: [], maxStdout: 4, timeoutMs: 10_000 })
-  child.stdout.emit('data', Buffer.alloc(4))
+  stdout.emit('data', Buffer.alloc(4))
   assert.deepEqual(calls, [])
-  child.stdout.emit('data', Buffer.alloc(1))
-  child.stderr.emit('error', new Error('stream closed'))
+  stdout.emit('data', Buffer.alloc(1))
+  stderr.emit('error', new Error('stream closed'))
   child.emit('close', 0)
   assert.equal(await result, undefined)
   assert.deepEqual(calls, ['SIGKILL'])
 })
+
+afterEach(() => { mock.restore() })

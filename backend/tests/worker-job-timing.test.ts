@@ -1,19 +1,17 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
 
 const url = process.env.COMPRESSION_TEST_DATABASE_URL
 
-test('processing job timing follows lease, completion and retry transitions', {
-  skip: !url && 'set COMPRESSION_TEST_DATABASE_URL to an isolated migrated compression_verify database',
-}, async t => {
+test.skipIf(!url)('processing job timing follows lease, completion and retry transitions', async () => {
   const db = new URL(url!)
   assert.equal(db.hostname, '127.0.0.1')
   assert.equal(db.pathname, '/compression_verify')
   process.env.DATABASE_URL = db.href
   const { prisma } = await import('../src/config/prisma.js')
   const userId = randomUUID()
-  t.after(async () => {
+  onTestFinished(async () => {
     await prisma.user.deleteMany({ where: { id: userId } })
     await prisma.$disconnect()
   })

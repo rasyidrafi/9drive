@@ -1,6 +1,6 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { test } from 'node:test'
 import type { Request, Response } from 'express'
 
 Object.assign(process.env, {

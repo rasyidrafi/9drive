@@ -71,7 +71,10 @@ console.log('OK: owner-only multipart progress and idempotent cancellation')
 
 const browser = await chromium.launch({
   executablePath: '/usr/bin/chromium', headless: true,
-  args: [`--unsafely-treat-insecure-origin-as-secure=${origin}`], // local fixture only: Web Locks for cross-tab resume
+  args: [
+    '--renderer-process-limit=1', '--num-raster-threads=1', '--disable-gpu',
+    `--unsafely-treat-insecure-origin-as-secure=${origin}`, // fixture only: Web Locks for cross-tab resume
+  ],
 })
 try {
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -137,6 +140,8 @@ try {
   await upload('renamed.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Finish without uploading' }).click()
   assert.equal(ranges.length, 7)
+  // Chromium disables the HTTP cache while request interception is active.
+  await page.unroute('**/uploads/resumable/chunk/*')
   console.log('OK: server-verified matching after rename, private to owner, no duplicate PUT')
 
   const { folder } = await request('/folders', owner, 'POST', { name: 'Archive' }, 201)

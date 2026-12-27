@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -9,7 +9,7 @@ let root, container
 const delay = () => new Promise(resolve => setTimeout(resolve, 10))
 const srcAlias = { find: '@', replacement: fileURLToPath(new URL('../src', import.meta.url)) }
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development' // React's production build does not provide act().
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   globalThis.window = dom.window
@@ -37,7 +37,7 @@ afterEach(async () => {
   container = undefined
   localStorage.clear()
 })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render(props, wrap = child => child) {
   container = document.createElement('div')
@@ -519,7 +519,9 @@ test('switches sources, isolates keyboard shortcuts, and offers manual Drive rec
   assert.equal(bubbled, 0)
   position(65)
   await select('Source', 'drive')
-  assert.equal(container.querySelector('iframe').src, 'https://drive.google.com/file/d/abc/preview')
+  const driveFrame = container.querySelector('iframe')
+  assert.equal(driveFrame.src, 'https://drive.google.com/file/d/abc/preview')
+  assert.equal(driveFrame.getAttribute('sandbox'), 'allow-scripts allow-same-origin')
   await act(async () => [...container.querySelectorAll('button')].find(node => node.textContent === 'Play with 9Drive').click())
   await ready()
   assert.equal(video().currentTime, 65)

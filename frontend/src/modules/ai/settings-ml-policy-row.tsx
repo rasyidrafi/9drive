@@ -34,7 +34,7 @@ type RowProps = TaskProps & { expanded: boolean; onToggle: () => void }
 type SwitchProps = Pick<TaskProps, 'editor' | 'row' | 'draft'>
 
 function TaskSwitch({ editor, row, draft }: SwitchProps) {
-  return <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} checked={row.enabled} disabled={!draft.consent} onChange={(event) => {
+  return <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} aria-checked={row.enabled} checked={row.enabled} disabled={!draft.consent} onChange={(event) => {
     editor.commands.setTaskEnabled(row.task, event.target.checked)
   }} />
 }

@@ -1,5 +1,5 @@
+import { beforeAll, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before } from 'node:test'
 import { getProfile, loadProfileCatalog, profileId } from '../../src/modules/ai/profile-catalog.js'
 import { faceProfileId, faceVector } from './face-fixture.js'
 import type { MatchInput } from '../../src/modules/ai/people/match-evidence.js'
@@ -9,7 +9,7 @@ import { peoplePolicy, withPeoplePolicy } from '../../src/modules/ai/people/poli
 import { representatives } from '../../src/modules/ai/people/representatives.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 function face(id: string, fields: Partial<Face> = {}): Face {
   return { id, fileId: id, resultId: id, slot: 0, space: faceProfileId, confirmed: false, personId: null,
@@ -181,7 +181,7 @@ test('identical vectors cannot bridge profiles and an unknown profile has no fal
   assert.throws(() => withPeoplePolicy('other', () => assert.fail()), /not approved/)
 })
 
-test('approved synthetic profiles use their own exact dimensions; analysis-only profiles cannot group', t => {
+test('approved synthetic profiles use their own exact dimensions; analysis-only profiles cannot group', () => {
   const base = getProfile(faceProfileId)
   assert.ok(base?.task === 'face.analysis')
   const { id: _id, ...contract } = base
@@ -190,7 +190,7 @@ test('approved synthetic profiles use their own exact dimensions; analysis-only 
   const analysisOnly = { ...synthetic, modelId: 'test/analysis-only', peoplePolicy: null }
   const sameDimension = { ...synthetic, modelId: 'test/another-face', dimension: 512 }
   const previous = process.env.AI_PROFILES
-  t.after(() => {
+  onTestFinished(() => {
     if (previous === undefined) delete process.env.AI_PROFILES
     else process.env.AI_PROFILES = previous
   })

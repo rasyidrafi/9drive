@@ -28,7 +28,7 @@ async function main() {
   }
 }
 
-if (require.main === module) {
+if (import.meta.main) {
   void main().catch(() => {
     console.error('[ai] Vector indexer stopped unexpectedly.')
     process.exitCode = 1

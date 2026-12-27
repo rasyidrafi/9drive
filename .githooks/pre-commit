@@ -1,5 +1,3 @@
 #!/bin/sh
 set -eu
-# Project-wide React Doctor advice runs separately in CI. Typed ESLint
-# still enforces the recommended React Doctor rules on staged lines.
-exec node scripts/lint-changes.mjs --staged
+exec bun scripts/lint-changes.mjs --staged

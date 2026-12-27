@@ -94,13 +94,14 @@ export function useStageInvalidation({ refs, state }: { refs: StageRefs; state: 
     setInvalidated(true)
   }, [ambient, controllers, image, setAccess, setInvalidated, setPreview, setThumb, stage, stopped])
   useEffect(() => {
+    const activeControllers = controllers.current
     stopped.current = false
     const unsubscribe = onSessionChange(invalidate)
     return () => {
       stopped.current = true
       unsubscribe()
-      for (const controller of controllers.current) controller.abort()
-      controllers.current.clear()
+      for (const controller of activeControllers) controller.abort()
+      activeControllers.clear()
     }
   }, [controllers, invalidate, stopped])
   return invalidate

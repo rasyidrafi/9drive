@@ -1,11 +1,12 @@
+import { afterAll, afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import childProcess, { execFile, execFileSync } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import * as childProcess from 'node:child_process'
+import { ChildProcess, execFile, execFileSync, type SpawnOptions } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { directFromPrefix, renderVideo, runVideoTool } from '../src/modules/renditions/video.js'
@@ -14,7 +15,7 @@ const exec = promisify(execFile)
 const signal = () => new AbortController().signal
 const originalGpu = process.env.RENDITION_GPU, originalTiers = process.env.RENDITION_TIERS
 let available = false, realFfmpeg = '', rotationSupported = false
-test.before(async () => {
+await (async () => {
   delete process.env.RENDITION_GPU; delete process.env.RENDITION_TIERS
   try {
     await exec('ffprobe', ['-version'])
@@ -23,8 +24,8 @@ test.before(async () => {
     realFfmpeg = execFileSync('which', ['ffmpeg'], { encoding: 'utf8' }).trim()
     rotationSupported = (await exec('ffmpeg', ['-h', 'full'], { maxBuffer: 4 * 1024 * 1024 })).stdout.includes('-display_rotation')
   } catch { /* The real binaries and encoders are optional on developer machines. */ }
-})
-test.after(() => {
+})()
+afterAll(() => {
   if (originalGpu === undefined) delete process.env.RENDITION_GPU; else process.env.RENDITION_GPU = originalGpu
   if (originalTiers === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = originalTiers
 })
@@ -45,8 +46,7 @@ async function fixture(path: string, options: { width?: number; height?: number;
     ...(options.audio ? ['-c:a', 'aac', '-threads:a', '1'] : []),
     ...(options.faststart ? ['-movflags', '+faststart'] : []), path])
 }
-test('MP4 preflight uses leading metadata and the full size, not the truncated probe bitrate', async t => {
-  if (!available) return t.skip('FFmpeg required')
+test.skipIf(!available)('MP4 preflight uses leading metadata and the full size, not the truncated probe bitrate', async () => {
   await temporary(async dir => {
     const input = join(dir, 'movie.mp4'), prefix = join(dir, 'prefix')
     await fixture(input, { compatible: true, faststart: true, duration: 35, audio: true })
@@ -58,7 +58,7 @@ test('MP4 preflight uses leading metadata and the full size, not the truncated p
     await writeFile(prefix, source.subarray(0, 128))
     assert.equal(await directFromPrefix(prefix, { total: BigInt(source.length), signal: signal() }), false)
   })
-})
+}, 120_000)
 
 async function inspect(path: string): Promise<any> {
   const { stdout } = await exec('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_streams', '-show_format', '-of', 'json', path])
@@ -93,8 +93,7 @@ function parts(text: string): { names: string[]; durations: number[] } {
     durations: lines.filter(line => line.startsWith('#EXTINF:')).map(line => Number(line.slice(8).split(',')[0])) }
 }
 
-test('compatible fast-start original gets a real poster without a transcode', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and libwebp required')
+test.skipIf(!available)('compatible fast-start original gets a real poster without a transcode', async () => {
   await temporary(async dir => {
     const input = join(dir, 'original ; safe.mp4'), out = join(dir, 'out')
     await fixture(input, { compatible: true, audio: true, faststart: true })
@@ -105,10 +104,9 @@ test('compatible fast-start original gets a real poster without a transcode', as
     assert.equal(image.format, 'webp'); assert.equal(image.width, 320); assert.equal(image.height, 180)
     assert.deepEqual(await readdir(out), ['poster.webp'])
   })
-})
+}, 120_000)
 
-test('tail-moov MP4 and compatible Matroska are copied to fast-start MP4, not re-encoded', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('tail-moov MP4 and compatible Matroska are copied to fast-start MP4, not re-encoded', async () => {
   await temporary(async dir => {
     const source = join(dir, 'tail.mp4'), mkv = join(dir, 'source.mkv')
     await fixture(source, { compatible: true, audio: true })
@@ -126,10 +124,9 @@ test('tail-moov MP4 and compatible Matroska are copied to fast-start MP4, not re
       await noWork(out)
     }
   })
-})
+}, 120_000)
 
-test('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and relative resources', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and relative resources', async () => {
   await temporary(async dir => {
     const input = join(dir, 'unsupported.mp4'), out = join(dir, 'out')
     await fixture(input, { width: 426, height: 720, duration: 9, audio: true })
@@ -160,10 +157,9 @@ test('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and r
     assert.ok(Math.abs(keys[0][1] - keys[0][0] - 4) < 0.11)
     await noWork(out)
   })
-})
+}, 120_000)
 
-test('modest-bitrate long MP4 stays original but a real high-bitrate long MP4 gets HLS', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('modest-bitrate long MP4 stays original but a real high-bitrate long MP4 gets HLS', async () => {
   await temporary(async dir => {
     const low = join(dir, 'low.mp4'), high = join(dir, 'high.mp4')
     await fixture(low, { width: 80, height: 60, duration: 31, compatible: true, faststart: true })
@@ -176,10 +172,9 @@ test('modest-bitrate long MP4 stays original but a real high-bitrate long MP4 ge
     assert.equal(result.state, 'ready'); assert.equal(result.hls, 'hls/master.m3u8'); assert.equal(result.remux, undefined)
     assert.deepEqual(parts(await readFile(join(dir, 'high-out/hls/master.m3u8'), 'utf8')).names, ['60p/playlist.m3u8'])
   })
-})
+}, 120_000)
 
-test('variable-frame-rate video retains frame timing, aligned variants, and audio sync', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('variable-frame-rate video retains frame timing, aligned variants, and audio sync', async () => {
   await temporary(async dir => {
     const input = join(dir, 'variable.mp4'), out = join(dir, 'out')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=426x720:rate=10:duration=9',
@@ -200,10 +195,9 @@ test('variable-frame-rate video retains frame timing, aligned variants, and audi
     }
     assert.ok(keys[0].length > 0)
   })
-})
+}, 120_000)
 
-test('optional tiers are filtered to source size; tiny silent sources get one non-upscaled variant', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('optional tiers are filtered to source size; tiny silent sources get one non-upscaled variant', async () => {
   const previous = process.env.RENDITION_TIERS
   process.env.RENDITION_TIERS = '1080,720,720'
   try {
@@ -222,10 +216,9 @@ test('optional tiers are filtered to source size; tiny silent sources get one no
       }
     })
   } finally { if (previous === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = previous }
-})
+}, 120_000)
 
-test('720p and 1080p tiers are produced when the source supports them', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('720p and 1080p tiers are produced when the source supports them', async () => {
   const previous = process.env.RENDITION_TIERS
   process.env.RENDITION_TIERS = '720,1080'
   try {
@@ -243,10 +236,9 @@ test('720p and 1080p tiers are produced when the source supports them', async t 
       }
     })
   } finally { if (previous === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = previous }
-})
+}, 120_000)
 
-test('one-frame sources get a poster, and anamorphic posters and HLS keep display aspect', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('one-frame sources get a poster, and anamorphic posters and HLS keep display aspect', async () => {
   await temporary(async dir => {
     const single = join(dir, 'one.mp4'), singleOut = join(dir, 'one-out')
     await fixture(single, { duration: 0.1 })
@@ -261,10 +253,9 @@ test('one-frame sources get a poster, and anamorphic posters and HLS keep displa
     const video = (await inspect(join(out, 'hls/300p/playlist.m3u8'))).streams[0]
     assert.equal(video.width, 400); assert.equal(video.height, 300); assert.equal(video.sample_aspect_ratio, '2:1')
   })
-})
+}, 120_000)
 
-test('unsupported audio is converted to AAC even when the H.264 video is compatible', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('unsupported audio is converted to AAC even when the H.264 video is compatible', async () => {
   await temporary(async dir => {
     const input = join(dir, 'audio.mkv'), out = join(dir, 'out')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10:duration=1',
@@ -277,10 +268,9 @@ test('unsupported audio is converted to AAC even when the H.264 video is compati
     const after = await inspect(join(out, 'hls/180p/playlist.m3u8'))
     assert.deepEqual(after.streams.map((stream: any) => stream.codec_name), ['h264', 'aac'])
   })
-})
+}, 120_000)
 
-test('rotated silent video is physically rotated, retains aspect and has no duplicate rung', async t => {
-  if (!available || !rotationSupported) return t.skip('FFmpeg with display rotation required')
+test.skipIf(!available || !rotationSupported)('rotated silent video is physically rotated, retains aspect and has no duplicate rung', async () => {
   await temporary(async dir => {
     const base = join(dir, 'base.mp4'), input = join(dir, 'rotated.mp4'), out = join(dir, 'out')
     await fixture(base, { width: 640, height: 360, duration: 2 })
@@ -295,10 +285,9 @@ test('rotated silent video is physically rotated, retains aspect and has no dupl
     const image = await sharp(join(out, 'poster.webp')).metadata()
     assert.equal(image.width, 360); assert.equal(image.height, 640)
   })
-})
+}, 120_000)
 
-test('failed NVENC is cleaned up and CPU encodes all tiers', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('failed NVENC is cleaned up and CPU encodes all tiers', async () => {
   await temporary(async dir => {
     const input = join(dir, 'source.mp4'), out = join(dir, 'out'), bin = join(dir, 'bin'), log = join(dir, 'calls')
     await fixture(input, { width: 426, height: 720, duration: 1 })
@@ -319,10 +308,9 @@ test('failed NVENC is cleaned up and CPU encodes all tiers', async t => {
       if (oldGpu === undefined) delete process.env.RENDITION_GPU; else process.env.RENDITION_GPU = oldGpu
     }
   })
-})
+}, 120_000)
 
-test('pre-abort, invalid tiers, output collisions and malformed inputs do not publish', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('pre-abort, invalid tiers, output collisions and malformed inputs do not publish', async () => {
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), out = join(dir, 'out'), invalid = join(dir, 'invalid.mp4')
     await fixture(input, { duration: 1 }); await writeFile(invalid, 'not a movie')
@@ -343,10 +331,9 @@ test('pre-abort, invalid tiers, output collisions and malformed inputs do not pu
     assert.equal(await readFile(join(hlsOut, 'hls', 'master.m3u8'), 'utf8'), 'existing master')
     assert.deepEqual(await readdir(hlsOut), ['hls'])
   })
-})
+}, 120_000)
 
-test('cancellation kills and reaps the encoder, removes staging and never changes the input', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('cancellation kills and reaps the encoder, removes staging and never changes the input', async () => {
   await temporary(async dir => {
     const input = join(dir, 'source.mp4'), out = join(dir, 'out'), bin = join(dir, 'bin'), pidFile = join(dir, 'pid')
     await fixture(input, { duration: 2 }); const before = await hash(input); await mkdir(bin)
@@ -373,10 +360,9 @@ test('cancellation kills and reaps the encoder, removes staging and never change
       if (oldGpu === undefined) delete process.env.RENDITION_GPU; else process.env.RENDITION_GPU = oldGpu
     }
   })
-})
+}, 120_000)
 
-test('source replacement during encode prevents publication', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('source replacement during encode prevents publication', async () => {
   await temporary(async dir => {
     const input = join(dir, 'source.mp4'), out = join(dir, 'out'), bin = join(dir, 'bin'), pidFile = join(dir, 'pid')
     await fixture(input, { duration: 1 }); await mkdir(bin)
@@ -402,23 +388,25 @@ test('source replacement during encode prevents publication', async t => {
       if (oldGpu === undefined) delete process.env.RENDITION_GPU; else process.env.RENDITION_GPU = oldGpu
     }
   })
-})
+}, 120_000)
 
-test('rendition abort during spawn waits for the tool to close, even if kill emits an error', async t => {
+test('rendition abort during spawn waits for the tool to close, even if kill emits an error', async () => {
   const controller = new AbortController()
-  const child = Object.assign(new EventEmitter(), {
-    stdout: new EventEmitter(), stderr: new EventEmitter(),
-    kill: t.mock.fn((signal: string): boolean => child.emit('error', new Error(`failed ${signal}`))),
-  })
-  t.mock.method(childProcess, 'spawn', () => {
+  const child = new ChildProcess()
+  Object.defineProperties(child, { stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() } })
+  const kill = spyOn(child, 'kill').mockImplementation(signal => child.emit('error', new Error(`failed ${signal}`)))
+  const decoderProcess: { spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess } = childProcess
+  spyOn(decoderProcess, 'spawn').mockImplementation(() => {
     controller.abort()
     return child
   })
   const result = runVideoTool('ffprobe', { args: [], signal: controller.signal, timeout: 5000 })
   const rejected = assert.rejects(result, /video rendition aborted/)
-  assert.deepEqual(child.kill.mock.calls.map(call => call.arguments), [['SIGKILL']])
+  assert.deepEqual(kill.mock.calls, [['SIGKILL']])
   const state = await Promise.race([result.then(() => 'done', () => 'failed'), new Promise(resolve => setImmediate(() => resolve('waiting')))])
   assert.equal(state, 'waiting')
   child.emit('close', null)
   await rejected
 })
+
+afterEach(() => { mock.restore() })

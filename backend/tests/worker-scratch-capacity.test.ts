@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import { strict as assert } from 'node:assert'
-import { test } from 'node:test'
 import { parseScratchBudget, scratchInputLimit } from '../src/modules/workers/scratch-capacity.js'
 
 const GiB = 1024n ** 3n

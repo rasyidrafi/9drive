@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { createLatestDriveRequest, driveDateFieldValue, driveFilesPath, driveLocation } from '../src/lib/drive-listing.ts'
 
 test('the file path changes for every filter, including filter-only searches and clearing', () => {
@@ -24,10 +24,10 @@ test('the file path changes for every filter, including filter-only searches and
   }
 })
 
-test('local date filters round-trip as calendar days and include the entire end day', (t) => {
+test('local date filters round-trip as calendar days and include the entire end day', () => {
   const originalTZ = process.env.TZ
   process.env.TZ = 'America/New_York'
-  t.after(() => {
+  onTestFinished(() => {
     if (originalTZ === undefined) delete process.env.TZ
     else process.env.TZ = originalTZ
   })

@@ -1,10 +1,10 @@
+import { describe, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import express from 'express'
 import sharp from 'sharp'
 
@@ -22,7 +22,7 @@ const { sourceVersion, thumbnailVersion } = require('../src/modules/media/versio
 
 // Use the real Express router, authentication, conditional response handling
 // and durable-output reader, with isolated DB/provider boundaries.
-test('authenticated thumbnail HTTP revalidation and version fencing', async t => {
+async function thumbnailFixture() {
   const dir = await mkdtemp(join(tmpdir(), 'thumbnail-http-'))
   const savedDir = process.env.MEDIA_OUTPUT_DIR
   const savedFlag = process.env.THUMBNAIL_REVALIDATION
@@ -124,7 +124,7 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
   const request = (url: string, headers: Record<string, string> = {}, method = 'GET') =>
     fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...headers } })
 
-  t.after(async () => {
+  onTestFinished(async () => {
     server.close()
     await once(server, 'close')
     Reflect.set(prisma.userSession, 'findUnique', original.session)
@@ -140,7 +140,40 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     await rm(dir, { recursive: true, force: true })
   })
 
-  await t.test('200 then authenticated strong 304, lists, weak tags, wildcard and HEAD', async () => {
+  return {
+    reset,
+    versionUrl,
+    request,
+    bodyA,
+    get current() { return current },
+    set current(value: typeof current) { current = value },
+    get jobReads() { return jobReads },
+    set jobReads(value: typeof jobReads) { jobReads = value },
+    get job() { return job },
+    set job(value: typeof job) { job = value },
+    outputB,
+    bodyB,
+    get revoked() { return revoked },
+    set revoked(value: typeof revoked) { revoked = value },
+    other,
+    initial,
+    corrupt,
+    get repairs() { return repairs },
+    set repairs(value: typeof repairs) { repairs = value },
+    base,
+    get onJobRead() { return onJobRead },
+    set onJobRead(value: typeof onJobRead) { onJobRead = value },
+    get override() { return override },
+    set override(value: typeof override) { override = value },
+    get onOverrideRead() { return onOverrideRead },
+    set onOverrideRead(value: typeof onOverrideRead) { onOverrideRead = value },
+  }
+}
+
+describe('authenticated thumbnail HTTP revalidation and version fencing', () => {
+  test('200 then authenticated strong 304, lists, weak tags, wildcard and HEAD', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request, bodyA } = fixture
     reset()
     const url = versionUrl()
     const first = await request(url)
@@ -174,53 +207,59 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     assert.equal((await request(url, { 'If-None-Match': etag }, 'HEAD')).status, 304)
   })
 
-  await t.test('replacement rejects the old version and a changed output changes its strong tag', async () => {
+  test('replacement rejects the old version and a changed output changes its strong tag', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request, outputB, bodyB } = fixture
     reset()
     const oldUrl = versionUrl()
     const oldETag = (await request(oldUrl)).headers.get('etag')!
-    current = { ...current, checksum: 'source-2' }
-    jobReads = 0
+    fixture.current = { ...fixture.current, checksum: 'source-2' }
+    fixture.jobReads = 0
     const stale = await request(oldUrl, { 'If-None-Match': oldETag })
     assert.equal(stale.status, 409)
     assert.equal((await stale.json() as any).code, 'THUMBNAIL_VERSION_STALE')
     assert.equal(stale.headers.get('cache-control'), 'private, no-store')
-    assert.equal(jobReads, 0)
+    assert.equal(fixture.jobReads, 0)
     const replacement = await request(versionUrl(), { 'If-None-Match': oldETag })
     assert.equal(replacement.status, 200)
     assert.notEqual(replacement.headers.get('etag'), oldETag)
     const priorETag = replacement.headers.get('etag')!
-    job.outputKey = outputB // a repair/worker can produce different bytes for the same source
+    fixture.job.outputKey = outputB // a repair/worker can produce different bytes for the same source
     const repaired = await request(versionUrl(), { 'If-None-Match': priorETag })
     assert.equal(repaired.status, 200)
     assert.notEqual(repaired.headers.get('etag'), priorETag)
     assert.deepEqual(Buffer.from(await repaired.arrayBuffer()), bodyB)
   })
 
-  await t.test('authentication, ownership and active status always precede conditional results', async () => {
+  test('authentication, ownership and active status always precede conditional results', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request, other, initial } = fixture
     reset()
     const url = versionUrl()
     const etag = (await request(url)).headers.get('etag')!
     const noToken = await fetch(url, { headers: { 'If-None-Match': etag } })
     assert.equal(noToken.status, 401)
     assert.equal(noToken.headers.get('cache-control'), 'private, no-store')
-    revoked = true
+    fixture.revoked = true
     const expired = await request(url, { 'If-None-Match': etag })
     assert.equal(expired.status, 401)
     assert.equal(expired.headers.get('cache-control'), 'private, no-store')
-    revoked = false
+    fixture.revoked = false
     assert.equal((await request(url, { Authorization: `Bearer ${other}`, 'If-None-Match': etag })).status, 404)
-    current.status = 'deleted'
+    fixture.current.status = 'deleted'
     assert.equal((await request(url, { 'If-None-Match': etag })).status, 404)
-    current = { ...initial, userId: 'other-owner' }
+    fixture.current = { ...initial, userId: 'other-owner' }
     const newOwner = await request(versionUrl(), { Authorization: `Bearer ${other}`, 'If-None-Match': etag })
     assert.equal(newOwner.status, 200)
     assert.notEqual(newOwner.headers.get('etag'), etag)
   })
 
-  await t.test('pending and corrupt outputs cannot be converted by Express into 304', async () => {
+  test('pending and corrupt outputs cannot be converted by Express into 304', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request, corrupt } = fixture
     reset()
     const url = versionUrl()
-    job.status = 'leased'
+    fixture.job.status = 'leased'
     for (const match of ['*', 'W/"arbitrary"']) {
       const pending = await request(url, { 'If-None-Match': match })
       assert.equal(pending.status, 202)
@@ -229,14 +268,16 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
       assert.equal(pending.headers.get('etag'), null)
       assert.deepEqual(await pending.json(), { status: 'pending' })
     }
-    job = { ...job, status: 'completed', outputKey: corrupt }
+    fixture.job = { ...fixture.job, status: 'completed', outputKey: corrupt }
     const pending = await request(url, { 'If-None-Match': '*' })
     assert.equal(pending.status, 202)
     assert.equal(pending.headers.get('etag'), null)
-    assert.equal(repairs, 1)
+    assert.equal(fixture.repairs, 1)
   })
 
-  await t.test('unversioned requests and the rollback switch are unconditional no-store', async () => {
+  test('unversioned requests and the rollback switch are unconditional no-store', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, request, versionUrl, base, bodyA } = fixture
     reset()
     const etag = (await request(versionUrl())).headers.get('etag')!
     for (const match of ['*', etag]) {
@@ -251,53 +292,59 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     assert.equal(disabled.status, 200)
     assert.equal(disabled.headers.get('cache-control'), 'private, no-store')
     assert.equal(disabled.headers.get('etag'), null)
-    current.checksum = 'new-source'
+    fixture.current.checksum = 'new-source'
     assert.equal((await request(`${base}?v=stale`, { 'If-None-Match': '*' })).status, 409)
   })
 
-  await t.test('fences replacement, trash and access loss while output is being read', async () => {
+  test('fences replacement, trash and access loss while output is being read', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request } = fixture
     reset()
     const url = versionUrl()
     const etag = (await request(url)).headers.get('etag')!
-    onJobRead = () => { current = { ...current, checksum: 'replaced' } }
+    fixture.onJobRead = () => { fixture.current = { ...fixture.current, checksum: 'replaced' } }
     const replaced = await request(url, { 'If-None-Match': etag })
     assert.equal(replaced.status, 409)
     assert.equal(replaced.headers.get('cache-control'), 'private, no-store')
     reset()
-    onJobRead = () => { current.status = 'deleted' }
+    fixture.onJobRead = () => { fixture.current.status = 'deleted' }
     assert.equal((await request(url, { 'If-None-Match': etag })).status, 404)
     reset()
-    onJobRead = () => { current.userId = 'other-owner' }
+    fixture.onJobRead = () => { fixture.current.userId = 'other-owner' }
     assert.equal((await request(url, { 'If-None-Match': etag })).status, 404)
     reset()
-    job.status = 'leased'
-    onJobRead = () => { current.checksum = 'replacement' }
+    fixture.job.status = 'leased'
+    fixture.onJobRead = () => { fixture.current.checksum = 'replacement' }
     assert.equal((await request(url, { 'If-None-Match': '*' })).status, 409)
     reset()
-    onJobRead = () => { current.name = 'renamed.png' }
+    fixture.onJobRead = () => { fixture.current.name = 'renamed.png' }
     assert.equal((await request(url, { 'If-None-Match': etag })).status, 304)
   })
 
-  await t.test('malformed version query is rejected without consulting media', async () => {
+  test('malformed version query is rejected without consulting media', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, request, base } = fixture
     reset()
     for (const suffix of ['?v=', '?v=a&v=b']) {
       const response = await request(`${base}${suffix}`, { 'If-None-Match': '*' })
       assert.equal(response.status, 400)
       assert.equal(response.headers.get('cache-control'), 'private, no-store')
     }
-    assert.equal(jobReads, 0)
+    assert.equal(fixture.jobReads, 0)
   })
 
-  await t.test('manual bytes supersede jobs, are source-bound and get their own cache identity', async () => {
+  test('manual bytes supersede jobs, are source-bound and get their own cache identity', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, request, bodyB, bodyA, initial } = fixture
     reset()
     const oldUrl = versionUrl()
     const old = await request(oldUrl)
     const oldTag = old.headers.get('etag')!
-    current.thumbnailOverrideSource = sourceVersion(current)
-    current.thumbnailOverrideVersion = 'a'.repeat(64)
-    override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
-    job.status = 'failed'
-    jobReads = 0
+    fixture.current.thumbnailOverrideSource = sourceVersion(fixture.current)
+    fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+    fixture.override = { fileId: fixture.current.id, version: fixture.current.thumbnailOverrideVersion, thumbnail: bodyB }
+    fixture.job.status = 'failed'
+    fixture.jobReads = 0
     const stale = await request(oldUrl, { 'If-None-Match': oldTag })
     assert.equal(stale.status, 409)
     assert.equal(stale.headers.get('cache-control'), 'private, no-store')
@@ -306,69 +353,73 @@ test('authenticated thumbnail HTTP revalidation and version fencing', async t =>
     assert.equal(result.status, 200)
     assert.notEqual(result.headers.get('etag'), oldTag)
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), bodyB)
-    assert.equal(jobReads, 0, 'manual output bypasses automatic job state')
+    assert.equal(fixture.jobReads, 0, 'manual output bypasses automatic job state')
     const tag = result.headers.get('etag')!
-    current.thumbnailPositionX = 0.8
+    fixture.current.thumbnailPositionX = 0.8
     assert.equal((await request(url, { 'If-None-Match': tag })).status, 304)
 
     // A stale/missing row never delivers bytes under the wrong identity and
     // cannot fall through to an automatic representation under that version.
-    override.version = 'b'.repeat(64)
+    fixture.override.version = 'b'.repeat(64)
     assert.equal((await request(url, { 'If-None-Match': tag })).status, 404)
-    override.version = current.thumbnailOverrideVersion
-    current.checksum = 'new-source'
-    job.status = 'completed'
+    fixture.override.version = fixture.current.thumbnailOverrideVersion
+    fixture.current.checksum = 'new-source'
+    fixture.job.status = 'completed'
     assert.equal((await request(url)).status, 409)
     assert.deepEqual(Buffer.from(await (await request(versionUrl())).arrayBuffer()), bodyA)
-    current.checksum = initial.checksum
-    current.thumbnailOverrideVersion = null
-    current.thumbnailOverrideSource = null
+    fixture.current.checksum = initial.checksum
+    fixture.current.thumbnailOverrideVersion = null
+    fixture.current.thumbnailOverrideSource = null
     assert.equal((await request(url)).status, 409)
     assert.deepEqual(Buffer.from(await (await request(versionUrl())).arrayBuffer()), bodyA)
   })
 
-  await t.test('publication, removal, source change and owner loss fence in-flight reads', async () => {
+  test('publication, removal, source change and owner loss fence in-flight reads', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, versionUrl, bodyB, request, initial } = fixture
     reset()
     const automatic = versionUrl()
-    onJobRead = () => {
-      current.thumbnailOverrideSource = sourceVersion(current)
-      current.thumbnailOverrideVersion = 'a'.repeat(64)
-      override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    fixture.onJobRead = () => {
+      fixture.current.thumbnailOverrideSource = sourceVersion(fixture.current)
+      fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+      fixture.override = { fileId: fixture.current.id, version: fixture.current.thumbnailOverrideVersion, thumbnail: bodyB }
     }
     assert.equal((await request(automatic)).status, 409)
     reset()
-    job.status = 'failed'
-    onJobRead = () => {
-      current.thumbnailOverrideSource = sourceVersion(current)
-      current.thumbnailOverrideVersion = 'a'.repeat(64)
-      override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    fixture.job.status = 'failed'
+    fixture.onJobRead = () => {
+      fixture.current.thumbnailOverrideSource = sourceVersion(fixture.current)
+      fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+      fixture.override = { fileId: fixture.current.id, version: fixture.current.thumbnailOverrideVersion, thumbnail: bodyB }
     }
     assert.equal((await request(automatic)).status, 409, 'an automatic failure cannot mask a concurrently published override')
-    onJobRead = undefined
+    fixture.onJobRead = undefined
     const manual = versionUrl()
-    onOverrideRead = () => { current.thumbnailOverrideVersion = 'b'.repeat(64) }
+    fixture.onOverrideRead = () => { fixture.current.thumbnailOverrideVersion = 'b'.repeat(64) }
     assert.equal((await request(manual)).status, 409)
-    current.thumbnailOverrideVersion = 'a'.repeat(64)
-    onOverrideRead = () => { current.thumbnailOverrideVersion = null }
+    fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+    fixture.onOverrideRead = () => { fixture.current.thumbnailOverrideVersion = null }
     assert.equal((await request(manual)).status, 409)
-    current.thumbnailOverrideVersion = 'a'.repeat(64)
-    onOverrideRead = () => { current.checksum = 'replacement' }
+    fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+    fixture.onOverrideRead = () => { fixture.current.checksum = 'replacement' }
     assert.equal((await request(manual)).status, 409)
-    current.checksum = initial.checksum
-    onOverrideRead = () => { current.userId = 'other-owner' }
+    fixture.current.checksum = initial.checksum
+    fixture.onOverrideRead = () => { fixture.current.userId = 'other-owner' }
     assert.equal((await request(manual)).status, 404)
-    current.userId = initial.userId
-    onOverrideRead = () => { current.status = 'deleted' }
+    fixture.current.userId = initial.userId
+    fixture.onOverrideRead = () => { fixture.current.status = 'deleted' }
     assert.equal((await request(manual)).status, 404)
   })
 
-  await t.test('manual frames work for rendition video formats without an automatic thumbnail task', async () => {
+  test('manual frames work for rendition video formats without an automatic thumbnail task', async () => {
+    const fixture = await thumbnailFixture()
+    const { reset, request, versionUrl, bodyB } = fixture
     reset()
-    current.mimeType = 'video/x-matroska'
+    fixture.current.mimeType = 'video/x-matroska'
     assert.equal((await request(versionUrl())).status, 415)
-    current.thumbnailOverrideSource = sourceVersion(current)
-    current.thumbnailOverrideVersion = 'a'.repeat(64)
-    override = { fileId: current.id, version: current.thumbnailOverrideVersion, thumbnail: bodyB }
+    fixture.current.thumbnailOverrideSource = sourceVersion(fixture.current)
+    fixture.current.thumbnailOverrideVersion = 'a'.repeat(64)
+    fixture.override = { fileId: fixture.current.id, version: fixture.current.thumbnailOverrideVersion, thumbnail: bodyB }
     const result = await request(versionUrl())
     assert.equal(result.status, 200)
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), bodyB)

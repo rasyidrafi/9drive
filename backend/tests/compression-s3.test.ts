@@ -1,7 +1,7 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -43,14 +43,14 @@ const source = {
   connectedAccount: { id: 'account', userId: 'owner', provider: 's3' },
 } as unknown as Parameters<typeof s3.begin>[0]
 
-function mockConfig(t: TestContext, config = CONFIG) {
+function mockConfig(config = CONFIG) {
   const calls: object[] = []
   const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: { where: object }) => {
     calls.push(where)
     return config
   })
-  t.after(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
+  onTestFinished(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
   return calls
 }
 
@@ -62,24 +62,24 @@ function session(overrides: Partial<{ id: string; upload: string; offset: string
   return { id: 'planned-key', upload: 'upload-1', offset: '0', parts: [], ...overrides }
 }
 
-test('planId creates unique S3 keys under the owner file prefix', async t => {
-  const lookups = mockConfig(t)
-  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('planning must not call S3'))
+test('planId creates unique S3 keys under the owner file prefix', async () => {
+  const lookups = mockConfig()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('planning must not call S3'))
   const first = await s3.planId(source, 'image/webp')
   const second = await s3.planId(source, 'video/mp4')
   assert.notEqual(first, second)
   assert.match(first, /^drive\/owner\/source-file\/\.compression-[0-9a-f-]+\.webp$/)
   assert.match(second, /^drive\/owner\/source-file\/\.compression-[0-9a-f-]+\.mp4$/)
   assert.ok(Array.from(first).length <= 191)
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   assert.deepEqual(lookups, [
     { connectedAccountId: 'account', userId: 'owner', status: 'active' },
     { connectedAccountId: 'account', userId: 'owner', status: 'active' },
   ])
 })
 
-test('begin and append upload 16 MiB parts and finalize on the last chunk', async t => {
-  mockConfig(t)
+test('begin and append upload 16 MiB parts and finalize on the last chunk', async () => {
+  mockConfig()
   const full = Buffer.alloc(CHUNK_BYTES, 7)
   const last = Buffer.from('tail-bytes')
   const total = BigInt(full.length + last.length)
@@ -87,7 +87,7 @@ test('begin and append upload 16 MiB parts and finalize on the last chunk', asyn
   const id = 'drive/owner/source-file/.compression-test.webp'
   const calls: string[] = []
 
-  t.mock.method(S3Client.prototype, 'send', async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
     if (command instanceof CreateMultipartUploadCommand) {
       calls.push('create')
       assert.deepEqual(command.input, { Bucket: 'test-bucket', Key: id, ContentType: mime })
@@ -133,8 +133,8 @@ test('begin and append upload 16 MiB parts and finalize on the last chunk', asyn
   assert.deepEqual(calls, ['create', 'part-1', 'part-2', 'complete'])
 })
 
-test('append retries the same part after a lost upload response without duplicating state', async t => {
-  mockConfig(t)
+test('append retries the same part after a lost upload response without duplicating state', async () => {
+  mockConfig()
   const firstChunk = Buffer.alloc(CHUNK_BYTES, 1)
   const lastChunk = Buffer.from('end')
   const total = BigInt(firstChunk.length + lastChunk.length)
@@ -142,7 +142,7 @@ test('append retries the same part after a lost upload response without duplicat
   const state = session()
   let partOneAttempts = 0
 
-  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: UploadPartCommand | CompleteMultipartUploadCommand) => {
     if (command instanceof UploadPartCommand) {
       if (command.input.PartNumber === 1) {
         partOneAttempts += 1
@@ -168,8 +168,8 @@ test('append retries the same part after a lost upload response without duplicat
   assert.equal(partOneAttempts, 2)
 })
 
-test('append reconciles a lost final complete response by checking the object', async t => {
-  mockConfig(t)
+test('append reconciles a lost final complete response by checking the object', async () => {
+  mockConfig()
   const firstChunk = Buffer.alloc(CHUNK_BYTES, 2)
   const lastChunk = Buffer.from('tail')
   const total = BigInt(firstChunk.length + lastChunk.length)
@@ -178,7 +178,7 @@ test('append reconciles a lost final complete response by checking the object', 
   const state = session({ id, parts: ['"etag-1"'], offset: String(CHUNK_BYTES) })
   const calls: string[] = []
 
-  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
     if (command instanceof UploadPartCommand) {
       calls.push('upload')
       assert.equal(command.input.PartNumber, 2)
@@ -199,8 +199,8 @@ test('append reconciles a lost final complete response by checking the object', 
   assert.deepEqual(calls, ['upload', 'complete', 'head'])
 })
 
-test('append retry after a lost complete response reconciles NoSuchUpload against the finished object', async t => {
-  mockConfig(t)
+test('append retry after a lost complete response reconciles NoSuchUpload against the finished object', async () => {
+  mockConfig()
   const lastChunk = Buffer.from('tail')
   const total = BigInt(CHUNK_BYTES + lastChunk.length)
   const mime = 'video/mp4'
@@ -209,7 +209,7 @@ test('append retry after a lost complete response reconciles NoSuchUpload agains
   const calls: string[] = []
   let retrying = false
 
-  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
     if (command instanceof UploadPartCommand) {
       calls.push(retrying ? 'retry-upload' : 'upload')
       if (retrying) throw failure('NoSuchUpload', 404)
@@ -236,13 +236,13 @@ test('append retry after a lost complete response reconciles NoSuchUpload agains
   assert.deepEqual(calls, ['upload', 'complete', 'head', 'retry-upload', 'retry-head'])
 })
 
-test('append does not reconcile a failed completion against a substituted object', async t => {
-  mockConfig(t)
+test('append does not reconcile a failed completion against a substituted object', async () => {
+  mockConfig()
   const chunk = Buffer.from('tiny')
   const total = BigInt(chunk.length)
   const mime = 'image/webp'
   let headMode: 'wrongSize' | 'wrongMime' = 'wrongSize'
-  t.mock.method(S3Client.prototype, 'send', async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
     if (command instanceof UploadPartCommand) return { ETag: '"etag-1"' }
     if (command instanceof CompleteMultipartUploadCommand) {
       throw Object.assign(new Error('completion reply lost'), { name: 'TimeoutError', $metadata: { httpStatusCode: 500 } })
@@ -259,9 +259,9 @@ test('append does not reconcile a failed completion against a substituted object
   await assert.rejects(s3.append(source, { state, chunk, total, mime }), /completion reply lost/)
 })
 
-test('append rejects chunk sizes other than 16 MiB or the final remainder before calling S3', async t => {
-  mockConfig(t)
-  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('invalid chunks must not reach S3'))
+test('append rejects chunk sizes other than 16 MiB or the final remainder before calling S3', async () => {
+  mockConfig()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('invalid chunks must not reach S3'))
   const total = BigInt(CHUNK_BYTES * 2)
   const state = session()
   await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(CHUNK_BYTES - 1), total, mime: 'image/webp' }), /16 MiB/)
@@ -269,13 +269,13 @@ test('append rejects chunk sizes other than 16 MiB or the final remainder before
   await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(10), total: 20n, mime: 'image/webp' }), /16 MiB/)
   await assert.rejects(s3.append(source, { state: { ...state, parts: ['"extra"'] }, chunk: Buffer.alloc(CHUNK_BYTES), total, mime: 'image/webp' }), /part list/)
   await assert.rejects(s3.append(source, { state, chunk: Buffer.alloc(1), total: BigInt(CHUNK_BYTES) * 10_001n, mime: 'image/webp' }), /part limit/)
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
 })
 
-test('inspect maps metadata and only reports null for missing objects', async t => {
-  const lookups = mockConfig(t)
+test('inspect maps metadata and only reports null for missing objects', async () => {
+  const lookups = mockConfig()
   let mode: 'found' | 'missingThrown' | 'missingResponse' | 'forbidden' | 'etagFallback' = 'found'
-  t.mock.method(S3Client.prototype, 'send', async (command: HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand) => {
     assert.ok(command instanceof HeadObjectCommand)
     assert.equal(command.input.Bucket, 'test-bucket')
     if (mode === 'missingThrown') throw failure('NotFound', 404)
@@ -306,11 +306,11 @@ test('inspect maps metadata and only reports null for missing objects', async t 
   assert.equal(lookups.length, 5)
 })
 
-test('read sends an inclusive conditional range and returns the body stream', async t => {
-  mockConfig(t)
+test('read sends an inclusive conditional range and returns the body stream', async () => {
+  mockConfig()
   let seenRange: string | undefined
   let seenIfMatch: string | undefined
-  t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: GetObjectCommand) => {
     assert.ok(command instanceof GetObjectCommand)
     seenRange = command.input.Range
     seenIfMatch = command.input.IfMatch
@@ -331,11 +331,11 @@ test('read sends an inclusive conditional range and returns the body stream', as
   assert.equal(seenIfMatch, '"etag-1"')
 })
 
-test('read rejects conditional or range failures and invalid bounds', async t => {
-  mockConfig(t)
+test('read rejects conditional or range failures and invalid bounds', async () => {
+  mockConfig()
   let mode: 'preconditionResponse' | 'badRange' | 'badLength' = 'preconditionResponse'
   const bodies: Readable[] = []
-  t.mock.method(S3Client.prototype, 'send', async () => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async () => {
     const Body = Readable.from([Buffer.from('abcdefghij')])
     bodies.push(Body)
     if (mode === 'preconditionResponse') return { $metadata: { httpStatusCode: 412 }, Body }
@@ -359,16 +359,16 @@ test('read rejects conditional or range failures and invalid bounds', async t =>
   assert.ok(bodies.every(body => body.destroyed))
 })
 
-test('read keeps the shared S3 client leased until cancellation and retires it on early close', async t => {
-  mockConfig(t)
+test('read keeps the shared S3 client leased until cancellation and retires it on early close', async () => {
+  mockConfig()
   const clients: S3Client[] = []
   const destroyed: S3Client[] = []
   const destroyClient = S3Client.prototype.destroy
-  t.mock.method(S3Client.prototype, 'destroy', function (this: S3Client) {
+  spyOn(S3Client.prototype, 'destroy').mockImplementation(function (this: S3Client) {
     destroyed.push(this)
     destroyClient.call(this)
   })
-  t.mock.method(S3Client.prototype, 'send', async function (this: S3Client, command: GetObjectCommand | HeadObjectCommand) {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async function (this: S3Client, command: GetObjectCommand | HeadObjectCommand) {
     clients.push(this)
     if (command instanceof GetObjectCommand) {
       return { ContentRange: 'bytes 0-0/1', ContentLength: 1, Body: new Readable({ read() {} }) }
@@ -390,11 +390,11 @@ test('read keeps the shared S3 client leased until cancellation and retires it o
   assert.notEqual(clients[2], clients[0])
 })
 
-test('remove is conditional and idempotent while preserving ETag mismatches', async t => {
-  mockConfig(t)
+test('remove is conditional and idempotent while preserving ETag mismatches', async () => {
+  mockConfig()
   let mode: 'deleted' | 'missingThrown' | 'missingResponse' | 'mismatch' = 'deleted'
   const inputs: unknown[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: DeleteObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: DeleteObjectCommand) => {
     assert.ok(command instanceof DeleteObjectCommand)
     inputs.push(command.input)
     if (mode === 'missingThrown') throw failure('NoSuchKey', 404)
@@ -421,11 +421,11 @@ test('remove is conditional and idempotent while preserving ETag mismatches', as
   assert.ok(inputs.every(input => (input as { IfMatch?: string }).IfMatch === '"etag-1"'))
 })
 
-test('abort cancels only the multipart upload and ignores an already completed upload', async t => {
-  mockConfig(t)
+test('abort cancels only the multipart upload and ignores an already completed upload', async () => {
+  mockConfig()
   let mode: 'aborted' | 'gone' | 'transient' = 'aborted'
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: AbortMultipartUploadCommand | DeleteObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: AbortMultipartUploadCommand | DeleteObjectCommand) => {
     if (command instanceof DeleteObjectCommand) assert.fail('abort must never delete an object')
     assert.ok(command instanceof AbortMultipartUploadCommand)
     commands.push('abort')
@@ -447,11 +447,13 @@ test('abort cancels only the multipart upload and ignores an already completed u
   assert.equal(commands.length, 3)
 })
 
-test('promote is a no-op for S3 and performs no provider or config calls', async t => {
-  const lookups = mockConfig(t)
-  const send = t.mock.method(S3Client.prototype, 'send', () => assert.fail('promote must not call S3'))
+test('promote is a no-op for S3 and performs no provider or config calls', async () => {
+  const lookups = mockConfig()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('promote must not call S3'))
   await s3.promote(source, { id: 'planned-key', name: 'renamed.webp', etag: '"etag"' })
   await s3.promote(source, { id: 'planned-key', name: 'another.webp', etag: '"etag"' })
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   assert.equal(lookups.length, 0)
 })
+
+afterEach(() => { mock.restore() })

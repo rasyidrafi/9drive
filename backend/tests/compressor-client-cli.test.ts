@@ -1,3 +1,4 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -5,7 +6,6 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
 import { encoderArgs, videoSettings } from '../src/modules/compressor/normalize-video.js'
 
@@ -26,14 +26,14 @@ test('video configuration validates encoder-specific limits and constructs encod
 
 const backendRoot = dirname(__dirname)
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-compressor-cli-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
-test('loadConfiguration defaults image on, video off, honors env booleans and token sources', async t => {
-  const dir = await temporary(t)
+test('loadConfiguration defaults image on, video off, honors env booleans and token sources', async () => {
+  const dir = await temporary()
   const tokenFile = join(dir, 'token')
   await writeFile(tokenFile, 'file-token\n', { mode: 0o600 })
 
@@ -92,8 +92,8 @@ test('loadConfiguration defaults image on, video off, honors env booleans and to
   } as NodeJS.ProcessEnv), (error: NodeJS.ErrnoException) => error.code === 'ENOENT')
 })
 
-test('standalone CLI process reads the token file, advertises configured tasks and shuts down on SIGTERM', async t => {
-  const dir = await temporary(t)
+test('standalone CLI process reads the token file, advertises configured tasks and shuts down on SIGTERM', async () => {
+  const dir = await temporary()
   const tokenFile = join(dir, 'token')
   await writeFile(tokenFile, 'cli-token\n', { mode: 0o600 })
   const heartbeats: unknown[] = []
@@ -116,14 +116,14 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
 
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/scripts/compression-worker.ts'], {
+  const child = spawn(process.execPath, ['src/scripts/compression-worker.ts'], {
     cwd: backendRoot,
     env: {
       PATH: process.env.PATH,
@@ -137,7 +137,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   })
   let stderr = ''
   child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
-  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL') })
+  onTestFinished(() => { if (child.exitCode === null) child.kill('SIGKILL') })
 
   const heartbeat = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`CLI heartbeat timed out: ${stderr}`)), 8_000)

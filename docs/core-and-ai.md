@@ -62,11 +62,12 @@ The detail endpoint also returns a read-only `diagnostics` object:
 Use the [standard setup](../README.md) for core. For AI, additionally run from the application root:
 
 ```sh
-(cd backend && npm ci --prefix src/modules/ai && npm run build:ai)
-(cd frontend && npm run build:ai)
+(cd backend/src/modules/ai && bun install --frozen-lockfile)
+(cd backend && ../scripts/safe-check.sh bun run typecheck:ai)
+(cd frontend && ../scripts/safe-check.sh bun run build:ai)
 ```
 
-Set `AI_ENABLED=true` for the backend process (`npm run dev` or `npm run start:deploy`). For the frontend dev server use `npm run dev -- --mode ai`. Return to regular `npm run build` in each service and unset the backend flag to switch back. Use a clean build directory when switching modes.
+Set `AI_ENABLED=true` for the backend process (`bun run dev` or `bun run start:deploy`). Bun runs the backend directly from `src/`. For the frontend dev server use `bun run dev -- --mode ai`. To switch back, unset the backend flag and restart the backend; run the frontend dev server without `--mode ai` or rebuild with `../scripts/safe-check.sh bun run build`. Use a clean frontend build directory when switching modes.
 
 ## Build boundary
 

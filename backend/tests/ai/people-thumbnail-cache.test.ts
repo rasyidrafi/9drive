@@ -1,7 +1,7 @@
+import { afterEach, beforeAll, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
-import { before, test } from 'node:test'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import type { ConnectedAccount } from '@prisma/client'
 import { S3Client } from '@aws-sdk/client-s3'
@@ -19,7 +19,7 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-installPeopleEngineDispatch()
+beforeEach(async () => { await installPeopleEngineDispatch() })
 const { prisma } = require('../../src/config/prisma.js')
 Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { prepareThumbnails } = require('../../src/modules/ai/people-thumbnail-worker.js')
@@ -36,7 +36,7 @@ const {
 } = require('../../src/modules/ai/people-thumbnail-cache.js')
 const { peopleRouter } = require('../../src/modules/ai/people.routes.js')
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
@@ -340,7 +340,6 @@ function notFoundError() {
 }
 
 function stubS3(
-  t: any,
   state: FixtureState,
   options: {
     delayMs?: number
@@ -348,7 +347,7 @@ function stubS3(
     headExtra?: Record<string, unknown>
   } = {},
 ) {
-  return t.mock.method(S3Client.prototype, 'send', async (command: unknown, opts?: { abortSignal?: AbortSignal }) => {
+  return spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown, opts?: unknown) => {
     if (command instanceof HeadObjectCommand) {
       state.heads += 1
       if (state.missing) throw notFoundError()
@@ -364,19 +363,21 @@ function stubS3(
     state.reads += 1
     state.onGet?.()
     state.onRead?.()
-    const signal = opts?.abortSignal
+    const signal = opts && typeof opts === 'object' && 'abortSignal' in opts && opts.abortSignal instanceof AbortSignal
+      ? opts.abortSignal : undefined
     if (signal) state.getSignals.push(signal)
     if (options.delayMs) {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, options.delayMs)
-        signal?.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer)
-            reject(new Error('provider read aborted'))
-          },
-          { once: true },
-        )
+        const abort = () => {
+          clearTimeout(timer)
+          reject(new Error('provider read aborted'))
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', abort)
+          resolve()
+        }, options.delayMs)
+        if (signal?.aborted) abort()
+        else signal?.addEventListener('abort', abort, { once: true })
       })
     }
     if (state.missing) throw notFoundError()
@@ -388,11 +389,11 @@ function stubS3(
   })
 }
 
-test('sequential same-crop hits avoid provider content reads while revalidating provider proof and DB', async (t) => {
+test('sequential same-crop hits avoid provider content reads while revalidating provider proof and DB', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   const loads = installStubs(state)
-  stubS3(t, state)
+  stubS3(state)
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
@@ -411,11 +412,11 @@ test('sequential same-crop hits avoid provider content reads while revalidating 
   assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
 })
 
-test('provider overwrite with unchanged DB metadata or invisible delete never serves retained crop', async (t) => {
+test('provider overwrite with unchanged DB metadata or invisible delete never serves retained crop', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state)
+  stubS3(state)
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const original = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
@@ -446,12 +447,12 @@ test('provider overwrite with unchanged DB metadata or invisible delete never se
   assert.equal(state.reads, beforeDeleteReads, 'failed staging metadata check prevents reading deleted content')
 })
 
-test('untrusted weak or missing S3 ETag retains nothing', async (t) => {
+test('untrusted weak or missing S3 ETag retains nothing', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
   state.etag = 'W/"weak-etag"'
-  stubS3(t, state)
+  stubS3(state)
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1, background: true }))
@@ -472,7 +473,7 @@ test('untrusted weak or missing S3 ETag retains nothing', async (t) => {
   assert.equal(state.reads, 0)
 })
 
-test('Google Drive numeric version proof supports warm hits and rejects version changes with unchanged DB', async (t) => {
+test('Google Drive numeric version proof supports warm hits and rejects version changes with unchanged DB', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   state.file = makeFile(source, {
@@ -483,8 +484,8 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
   installStubs(state)
   let mediaFetches = 0
   let metadataFetches = 0
-  t.mock.method(globalThis, 'fetch', async (input: any) => {
-    const url = String(input?.url ?? input)
+  const driveFetch = async (input: Parameters<typeof fetch>[0]) => {
+    const url = input instanceof Request ? input.url : String(input)
     if (url.includes('alt=media')) {
       mediaFetches += 1
       if (state.missing) return new Response('missing', { status: 404 })
@@ -511,7 +512,8 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     )
-  })
+  }
+  spyOn(globalThis, 'fetch').mockImplementation(Object.assign(driveFetch, { preconnect: fetch.preconnect }))
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
@@ -539,11 +541,11 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
   )
 })
 
-test('concurrent different boxes and same-crop bursts coalesce source reconstruction', async (t) => {
+test('concurrent different boxes and same-crop bursts coalesce source reconstruction', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 20 })
+  stubS3(state, { delayMs: 20 })
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
@@ -565,7 +567,7 @@ test('concurrent different boxes and same-crop bursts coalesce source reconstruc
   assert.equal(state.reads - greenReads, 1, 'same-crop concurrent burst coalesces to one render')
 })
 
-test('source flight shares complete frame set across callers selecting different digests', async (t) => {
+test('source flight shares complete frame set across callers selecting different digests', async () => {
   const raw = Buffer.concat(
     ['red', 'blue'].map((color) =>
       Buffer.alloc(64 * 64 * 3, color === 'red' ? Buffer.from([255, 0, 0]) : Buffer.from([0, 0, 255]))),
@@ -576,7 +578,7 @@ test('source flight shares complete frame set across callers selecting different
   const state = await makeState(source)
   state.file = makeFile(source, { mimeType: 'image/webp' })
   installStubs(state)
-  stubS3(t, state, { delayMs: 20 })
+  stubS3(state, { delayMs: 20 })
 
   const decoded = await createVisualFrames({
     file: state.file,
@@ -605,7 +607,7 @@ test('source flight shares complete frame set across callers selecting different
   assert.equal(state.reads, 1, 'multi-digest concurrent callers share one complete rendition decode')
 })
 
-test('post-render metadata updates preserve crops, but content replacement fails closed', async (t) => {
+test('post-render metadata updates preserve crops, but content replacement fails closed', async () => {
   const source = await quadrantPng()
   for (const field of ['updatedAt', 'compressedVersion'] as const) {
     const state = await makeState(source)
@@ -619,7 +621,7 @@ test('post-render metadata updates preserve crops, but content replacement fails
         ? { ...base, name: 'renamed.png', updatedAt: new Date(base.updatedAt.getTime() + 5_000) }
         : { ...base, compressedVersion: 'compressed-replacement' }
     }
-    stubS3(t, state, { delayMs: 10 })
+    stubS3(state, { delayMs: 10 })
     const cache = createPeopleThumbnailCache()
     const crop = cache.get({ userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }, {
       box: GREEN_BOX, digest: stateDigest, version: 1,
@@ -630,11 +632,11 @@ test('post-render metadata updates preserve crops, but content replacement fails
   }
 })
 
-test('provider generation change or deletion during reconstruction fails closed and retains nothing', async (t) => {
+test('provider generation change or deletion during reconstruction fails closed and retains nothing', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 10 })
+  stubS3(state, { delayMs: 10 })
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
@@ -661,11 +663,11 @@ test('provider generation change or deletion during reconstruction fails closed 
   state.missing = false
 })
 
-test('in-flight admission cap rejects excess work with busy instead of starting untracked renders', async (t) => {
+test('in-flight admission cap rejects excess work with busy instead of starting untracked renders', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 25 })
+  stubS3(state, { delayMs: 25 })
   const cache = createPeopleThumbnailCache({ maxFlights: 1 })
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
@@ -680,11 +682,11 @@ test('in-flight admission cap rejects excess work with busy instead of starting 
   assert.equal(await dominantColor(next), 'blue')
 })
 
-test('cache hits fail closed on revocation, account disconnect and unknown digest', async (t) => {
+test('cache hits fail closed on revocation, account disconnect and unknown digest', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state)
+  stubS3(state)
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
@@ -714,11 +716,11 @@ test('cache hits fail closed on revocation, account disconnect and unknown diges
   assert.equal(state.reads, baselineReads + 1, 'revoked hits never touch provider content')
 })
 
-test('persistent crops survive a renderer restart and stay scoped to their face', async (t) => {
+test('persistent crops survive a renderer restart and stay scoped to their face', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state)
+  stubS3(state)
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
   const input = { box: GREEN_BOX, digest: stateDigest, version: 1 }
   const first = await createPeopleThumbnailCache().get(key, input)
@@ -729,13 +731,13 @@ test('persistent crops survive a renderer restart and stay scoped to their face'
   assert.equal(state.reads, 2)
 })
 
-test('provider failures are not cached and do not wedge later requests', async (t) => {
+test('provider failures are not cached and do not wedge later requests', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
   let fail = true
-  stubS3(t, state)
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  stubS3(state)
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     if (command instanceof HeadObjectCommand) {
       return { $metadata: { httpStatusCode: 200 }, ETag: state.etag, ContentLength: source.length }
     }
@@ -763,11 +765,11 @@ test('provider failures are not cached and do not wedge later requests', async (
   assert.equal(state.reads, 2)
 })
 
-test('request disconnect without other consumers cancels provider work; other consumers keep going', async (t) => {
+test('request disconnect without other consumers cancels provider work; other consumers keep going', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 60 })
+  stubS3(state, { delayMs: 60 })
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
 
@@ -799,7 +801,7 @@ test('request disconnect without other consumers cancels provider work; other co
   assert.equal(state.reads, 2, 'remaining consumer reused shared source without a second read')
 })
 
-async function startPeopleServer(t: any, config: any, beforeRouter?: express.RequestHandler) {
+async function startPeopleServer(config: any, beforeRouter?: express.RequestHandler) {
   const app = express()
   if (beforeRouter) app.use(beforeRouter)
   app.use('/ai/people', peopleRouter(config))
@@ -811,12 +813,11 @@ async function startPeopleServer(t: any, config: any, beforeRouter?: express.Req
     socket.on('close', () => sockets.delete(socket))
   })
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     peopleThumbnailCache.clear()
     for (const socket of sockets) socket.destroy()
     server.closeAllConnections?.()
-    server.close()
-    await once(server, 'close')
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   })
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
@@ -844,12 +845,12 @@ function peopleConfig() {
   }
 }
 
-test('HTTP route reads archived results independently of an unavailable worker or queue state', async (t) => {
+test('HTTP route reads archived results independently of an unavailable worker or queue state', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 15 })
-  const { base } = await startPeopleServer(t, { ...peopleConfig(), spaces: [] })
+  stubS3(state, { delayMs: 15 })
+  const { base } = await startPeopleServer({ ...peopleConfig(), spaces: [] })
   const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
   const getFace = (id: string, headers: Record<string, string> = {}) =>
     fetch(`${base}/${id}/thumbnail`, {
@@ -920,15 +921,15 @@ test('HTTP route reads archived results independently of an unavailable worker o
   state.onRead = undefined
 })
 
-test('disconnect during initial auth or already-destroyed response aborts before provider work and cleans listener', async (t) => {
+test('disconnect during initial auth or already-destroyed response aborts before provider work and cleans listener', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state, { delayMs: 30 })
+  stubS3(state, { delayMs: 30 })
   const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
 
   // 1) Already-destroyed response before handler runs: no People tx and no provider reads.
-  const destroyedServer = await startPeopleServer(t, peopleConfig(), (_req, res, next) => {
+  const destroyedServer = await startPeopleServer(peopleConfig(), (_req, res, next) => {
     res.destroy()
     next()
   })
@@ -942,7 +943,7 @@ test('disconnect during initial auth or already-destroyed response aborts before
   assert.equal(state.reads, 0)
 
   // 2) Disconnect mid initial authorization: controller registered before first async auth catches it.
-  const midAuth = await startPeopleServer(t, peopleConfig())
+  const midAuth = await startPeopleServer(peopleConfig())
   let routeRes: express.Response | undefined
   midAuth.server.on('request', (_req: express.Request, res: express.Response) => {
     routeRes = res
@@ -965,11 +966,11 @@ test('disconnect during initial auth or already-destroyed response aborts before
 })
 
 
-test('cold crop uses the exact retained canvas even with a different WebP encoder', async t => {
+test('cold crop uses the exact retained canvas even with a different WebP encoder', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
-  stubS3(t, state)
+  stubS3(state)
   const bytes = await sharp(source).webp({ lossless: true }).toBuffer()
   const digest = frameDigest(bytes)
   assert.notEqual(digest, stateDigest)
@@ -989,3 +990,5 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   await assert.rejects(cache.get(key, options))
   assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
 })
+
+afterEach(() => { mock.restore() })

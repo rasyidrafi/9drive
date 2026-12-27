@@ -1,6 +1,6 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test, { before } from 'node:test'
 import { applyAction } from '../../src/modules/ai/people/actions.js'
 import { matchingSpace, peopleConfig } from '../../src/modules/ai/people/config.js'
 import { match } from '../../src/modules/ai/people/match.js'
@@ -15,7 +15,7 @@ import { findProfile, loadProfileCatalog, profileId, profiles } from '../../src/
 import { profileSpace } from '../../src/modules/ai/vector/points.js'
 import type { VectorConfig } from '../../src/modules/ai/vector/types.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 function faceSpace() {
   const profile = findProfile(faceGrant)

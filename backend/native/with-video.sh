@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify.sh already supplies a freshly built decoder. Standalone npm tests need one too.
+# verify.sh already supplies a freshly built decoder. Standalone tests need one too.
 set -eu
 if command -v 9drive-video >/dev/null; then
   exec "$@"

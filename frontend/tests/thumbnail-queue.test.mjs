@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { createThumbnailScheduler } from '../src/lib/thumbnail-scheduler.ts'
 
@@ -35,7 +35,7 @@ function clock() {
   }
 }
 
-function setup(t, options = {}) {
+function setup(options = {}) {
   const time = clock()
   const calls = []
   const tickets = []
@@ -59,12 +59,12 @@ function setup(t, options = {}) {
     tickets.push(ticket)
     return ticket
   }
-  t.after(() => tickets.forEach(ticket => ticket.cancel()))
+  onTestFinished(() => tickets.forEach(ticket => ticket.cancel()))
   return { calls, time, schedule, refreshBudget: scheduler.refreshBudget, stats: scheduler.stats }
 }
 
-test('visible requests are FIFO, outrank queued prefetch, and reserve capacity', async (t) => {
-  const h = setup(t)
+test('visible requests are FIFO, outrank queued prefetch, and reserve capacity', async () => {
+  const h = setup()
   const first = h.schedule('v1')
   h.schedule('v2')
   h.schedule('v3')
@@ -81,8 +81,8 @@ test('visible requests are FIFO, outrank queued prefetch, and reserve capacity',
   assert.deepEqual(h.calls.map(call => call.path), ['v1', 'v2', 'v3', 'v4', 'p1'])
 })
 
-test('only spare capacity is used for prefetch and queued promotion jumps speculative work', async (t) => {
-  const h = setup(t, { budget: () => ({ limit: 2, prefetch: true }) })
+test('only spare capacity is used for prefetch and queued promotion jumps speculative work', async () => {
+  const h = setup({ budget: () => ({ limit: 2, prefetch: true }) })
   h.schedule('v1')
   h.schedule('v2')
   h.schedule('older', 'prefetch')
@@ -97,8 +97,8 @@ test('only spare capacity is used for prefetch and queued promotion jumps specul
   assert.deepEqual(h.calls.map(call => call.path), ['v1', 'v2', 'promoted', 'older'])
 })
 
-test('a visible tile preempts speculative work at a one-slot budget and speculation resumes', async (t) => {
-  const h = setup(t, { budget: () => ({ limit: 1, prefetch: true }) })
+test('a visible tile preempts speculative work at a one-slot budget and speculation resumes', async () => {
+  const h = setup({ budget: () => ({ limit: 1, prefetch: true }) })
   const prefetch = h.schedule('prefetch', 'prefetch')
   const visible = h.schedule('visible')
   assert.equal(h.calls[0].signal.aborted, true)
@@ -112,9 +112,9 @@ test('a visible tile preempts speculative work at a one-slot budget and speculat
   assert.equal(await (await prefetch.ready).text(), 'prefetch')
 })
 
-test('promotion while an aborted prefetch is settling restarts it as visible', async (t) => {
+test('promotion while an aborted prefetch is settling restarts it as visible', async () => {
   let policy = { limit: 1, prefetch: true }
-  const h = setup(t, { budget: () => policy })
+  const h = setup({ budget: () => policy })
   const p = h.schedule('prefetch', 'prefetch')
   policy = { limit: 1, prefetch: false }
   h.refreshBudget()
@@ -126,9 +126,9 @@ test('promotion while an aborted prefetch is settling restarts it as visible', a
   assert.equal((await p.ready).type, 'image/webp')
 })
 
-test('a preempted first attempt does not expire while data saver defers speculation', async (t) => {
+test('a preempted first attempt does not expire while data saver defers speculation', async () => {
   let policy = { limit: 1, prefetch: true }
-  const h = setup(t, { budget: () => policy })
+  const h = setup({ budget: () => policy })
   const p = h.schedule('prefetch', 'prefetch')
   policy = { limit: 1, prefetch: false }
   h.refreshBudget()
@@ -140,9 +140,9 @@ test('a preempted first attempt does not expire while data saver defers speculat
   await p.ready
 })
 
-test('data-saver budget defers speculation until promotion or a network change', async (t) => {
+test('data-saver budget defers speculation until promotion or a network change', async () => {
   let policy = { limit: 1, prefetch: false }
-  const h = setup(t, { budget: () => policy })
+  const h = setup({ budget: () => policy })
   const promoted = h.schedule('promoted', 'prefetch')
   h.schedule('later', 'prefetch')
   assert.equal(h.calls.length, 0)
@@ -157,17 +157,17 @@ test('data-saver budget defers speculation until promotion or a network change',
   assert.equal(h.calls[1].path, 'later')
 })
 
-test('actual network hints disable prefetch on data saver and a change event resumes it', async (t) => {
+test('actual network hints disable prefetch on data saver and a change event resumes it', async () => {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   const connection = new EventTarget()
   connection.saveData = true
   connection.effectiveType = '4g'
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { connection, hardwareConcurrency: 8, deviceMemory: 8 } })
-  t.after(() => {
+  onTestFinished(() => {
     if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator)
     else delete globalThis.navigator
   })
-  const h = setup(t, { budget: undefined, observeNetwork: true })
+  const h = setup({ budget: undefined, observeNetwork: true })
   const p = h.schedule('p', 'prefetch')
   assert.equal(h.calls.length, 0)
   connection.saveData = false
@@ -177,9 +177,9 @@ test('actual network hints disable prefetch on data saver and a change event res
   await p.ready
 })
 
-test('3g and low-memory devices start at two requests rather than the normal three', async (t) => {
+test('3g and low-memory devices start at two requests rather than the normal three', async () => {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  t.after(() => {
+  onTestFinished(() => {
     if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator)
     else delete globalThis.navigator
   })
@@ -189,7 +189,7 @@ test('3g and low-memory devices start at two requests rather than the normal thr
     { connection: { effectiveType: '4g' }, hardwareConcurrency: 2, deviceMemory: 8 },
   ]) {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: device })
-    const h = setup(t, { budget: undefined })
+    const h = setup({ budget: undefined })
     h.schedule('one')
     h.schedule('two')
     h.schedule('three')
@@ -197,9 +197,9 @@ test('3g and low-memory devices start at two requests rather than the normal thr
   }
 })
 
-test('cancellation drops queued work, promptly releases an aborted slot, and ignores a late result', async (t) => {
+test('cancellation drops queued work, promptly releases an aborted slot, and ignores a late result', async () => {
   const calls = []
-  const h = setup(t, {
+  const h = setup({
     budget: () => ({ limit: 1, prefetch: true }),
     // Deliberately misbehaving transport: it sees abort but does not settle.
     request: (path, signal) => new Promise(resolve => calls.push({ path, signal, resolve })),
@@ -222,8 +222,8 @@ test('cancellation drops queued work, promptly releases an aborted slot, and ign
   assert.equal(await (await c.ready).text(), 'next')
 })
 
-test('202 and transient errors release slots and honor Retry-After plus jitter', async (t) => {
-  const h = setup(t, { budget: () => ({ limit: 1, prefetch: true }), random: () => 0.5 })
+test('202 and transient errors release slots and honor Retry-After plus jitter', async () => {
+  const h = setup({ budget: () => ({ limit: 1, prefetch: true }), random: () => 0.5 })
   const a = h.schedule('a')
   const b = h.schedule('b')
   h.calls[0].resolve(pending('7'))
@@ -249,8 +249,8 @@ test('202 and transient errors release slots and honor Retry-After plus jitter',
   await a.ready
 })
 
-test('promotion during backoff preserves Retry-After and cancellation clears the timer', async (t) => {
-  const h = setup(t)
+test('promotion during backoff preserves Retry-After and cancellation clears the timer', async () => {
+  const h = setup()
   const p = h.schedule('p', 'prefetch')
   h.calls[0].resolve(pending('15'))
   await nextTurn()
@@ -265,8 +265,8 @@ test('promotion during backoff preserves Retry-After and cancellation clears the
   assert.equal(h.calls.length, 1)
 })
 
-test('retry attempts and delay budget are bounded without violating Retry-After', async (t) => {
-  const h = setup(t, { maxAttempts: 3 })
+test('retry attempts and delay budget are bounded without violating Retry-After', async () => {
+  const h = setup({ maxAttempts: 3 })
   const a = h.schedule('a')
   h.calls[0].resolve(pending())
   await nextTurn()
@@ -280,23 +280,23 @@ test('retry attempts and delay budget are bounded without violating Retry-After'
   await assert.rejects(a.ready, /still pending/)
   assert.deepEqual(h.time.delays, [])
 
-  const capped = setup(t, { maxElapsedMs: 10_000 })
+  const capped = setup({ maxElapsedMs: 10_000 })
   const b = capped.schedule('b')
   capped.calls[0].reject(error(429, '60'))
   await assert.rejects(b.ready, { status: 429 })
   assert.deepEqual(capped.time.delays, [])
 })
 
-test('permanent errors fail once; network and selected HTTP errors retry', async (t) => {
+test('permanent errors fail once; network and selected HTTP errors retry', async () => {
   for (const status of [400, 401, 403, 404, 409, 410, 415, 422, 501]) {
-    const h = setup(t)
+    const h = setup()
     const ticket = h.schedule(String(status))
     h.calls[0].reject(error(status))
     await assert.rejects(ticket.ready, { status })
     assert.deepEqual(h.time.delays, [])
   }
   for (const transient of [new TypeError('network'), ...[408, 425, 429, 500, 502, 503, 504].map(status => error(status))]) {
-    const h = setup(t)
+    const h = setup()
     const ticket = h.schedule('retry')
     h.calls[0].reject(transient)
     await nextTurn()
@@ -308,8 +308,8 @@ test('permanent errors fail once; network and selected HTTP errors retry', async
   }
 })
 
-test('pressure reduces parallelism and six successes cautiously restore it', async (t) => {
-  const h = setup(t)
+test('pressure reduces parallelism and six successes cautiously restore it', async () => {
+  const h = setup()
   for (const path of 'abcdefghij') h.schedule(path)
   assert.deepEqual(h.calls.map(call => call.path), ['a', 'b', 'c'])
   h.calls[0].reject(error(429))
@@ -325,9 +325,9 @@ test('pressure reduces parallelism and six successes cautiously restore it', asy
   assert.deepEqual(h.calls.map(call => call.path), [...'abcdefghij']) // restored to three
 })
 
-test('stalled transports time out, release capacity and retry without accepting late results', async (t) => {
+test('stalled transports time out, release capacity and retry without accepting late results', async () => {
   const calls = []
-  const h = setup(t, {
+  const h = setup({
     budget: () => ({ limit: 1, prefetch: true }), requestTimeoutMs: 1000,
     request: (path, signal) => new Promise(resolve => calls.push({ path, signal, resolve })),
   })
@@ -350,8 +350,8 @@ test('stalled transports time out, release capacity and retry without accepting 
   assert.equal(await (await stuck.ready).text(), 'retry')
 })
 
-test('diagnostics are bounded aggregates of queue wait, retries and pressure, without paths', async (t) => {
-  const h = setup(t, { budget: () => ({ limit: 1, prefetch: true }) })
+test('diagnostics are bounded aggregates of queue wait, retries and pressure, without paths', async () => {
+  const h = setup({ budget: () => ({ limit: 1, prefetch: true }) })
   const a = h.schedule('/private/path/a')
   h.schedule('/private/path/b')
   const c = h.schedule('/private/path/c')
@@ -376,8 +376,8 @@ test('diagnostics are bounded aggregates of queue wait, retries and pressure, wi
   assert.equal(h.stats().requestsStarted, 3) // callers cannot mutate the counters
 })
 
-test('promotion retains time already spent queued for wait diagnostics', async (t) => {
-  const h = setup(t, { budget: () => ({ limit: 1, prefetch: true }) })
+test('promotion retains time already spent queued for wait diagnostics', async () => {
+  const h = setup({ budget: () => ({ limit: 1, prefetch: true }) })
   const first = h.schedule('first')
   const p = h.schedule('prefetch', 'prefetch')
   h.time.advance(100)
@@ -389,9 +389,9 @@ test('promotion retains time already spent queued for wait diagnostics', async (
   assert.equal(h.stats().queueWaitTotalMs, 200)
 })
 
-test('aggregate durations saturate rather than overflow', async (t) => {
+test('aggregate durations saturate rather than overflow', async () => {
   let now = 0
-  const h = setup(t, { budget: () => ({ limit: 1, prefetch: true }), now: () => now })
+  const h = setup({ budget: () => ({ limit: 1, prefetch: true }), now: () => now })
   const first = h.schedule('first')
   h.schedule('second')
   now = Number.MAX_SAFE_INTEGER

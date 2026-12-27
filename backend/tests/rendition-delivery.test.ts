@@ -1,8 +1,8 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import type { File } from '@prisma/client'
 import express from 'express'
 import { once } from 'node:events'
@@ -13,9 +13,9 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-test('all artifact routes check live access, scope, source version and byte ranges', async t => {
+test('all artifact routes check live access, scope, source version and byte ranges', async () => {
   const root = await mkdtemp(join(tmpdir(), 'media-delivery-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
   process.env.RENDITION_ROOT = root
   const { prisma } = await import('../src/config/prisma.js')
   const { issuePreview } = await import('../src/modules/renditions/session.js')
@@ -33,7 +33,7 @@ test('all artifact routes check live access, scope, source version and byte rang
   const replace = (obj: object, key: string, fn: Function) => {
     const old = Reflect.get(obj, key)
     Reflect.set(obj, key, fn)
-    t.after(() => { Reflect.set(obj, key, old) })
+    onTestFinished(() => { Reflect.set(obj, key, old) })
   }
   replace(prisma.file, 'findFirst', async ({ where }: any) => {
     assert.equal(where.user.sessions.some.id, 'session')
@@ -52,7 +52,7 @@ test('all artifact routes check live access, scope, source version and byte rang
   await writeFile(join(dir, 'private.json'), 'not an artifact')
   const app = express().use('/files', fileRouter).use('/public', publicRouter).use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
+  onTestFinished(() => { server.close() })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address === 'object')

@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import { deleteDetachedIdentity, searchDetachedIdentities } from '../../src/modules/ai/people/detached.js'
 import { detachedDelete, detachedQuery } from '../../src/modules/ai/people/identity-contract.js'

@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { ActionError, actionSchema, applyAction } from '../../src/modules/ai/people/actions.js'
 import type { Action, Book, Face, Person } from '../../src/modules/ai/people/types.js'
 

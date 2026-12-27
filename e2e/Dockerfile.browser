@@ -1,6 +1,10 @@
-FROM node:22-alpine
-RUN apk add --no-cache chromium font-dejavu
+# syntax=docker/dockerfile:1
+FROM oven/bun:1.5.0-alpine
 WORKDIR /suite
-RUN npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+COPY package.json bun.lock ./
+RUN --mount=type=cache,id=9drive-bun-1.5-browser,target=/root/.bun/install/cache,sharing=locked \
+    bun install --frozen-lockfile --ignore-scripts --cache-dir /root/.bun/install/cache
+RUN --mount=type=cache,id=9drive-e2e-apk,target=/var/cache/apk,sharing=locked \
+    apk --cache-dir /var/cache/apk add chromium font-dejavu
 COPY *.mjs ./
-CMD ["node", "smoke.mjs"]
+CMD ["bun", "smoke.mjs"]

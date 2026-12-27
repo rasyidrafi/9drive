@@ -1,5 +1,5 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 import { HeadObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
@@ -15,12 +15,12 @@ const { maintainCompression } = require('../src/modules/compression/maintenance.
 
 type Marker = { accountId: string; revision: string; nextCheck: Date }
 
-function fixture(t: TestContext, accounts: string[]) {
+function fixture(accounts: string[]) {
   // Prisma delegates are proxies; replace their methods through Reflect.
   const stub = (target: object, name: string, fn: (...args: any[]) => unknown) => {
     const original = Reflect.get(target, name)
     Reflect.set(target, name, fn)
-    t.after(() => { Reflect.set(target, name, original) })
+    onTestFinished(() => { Reflect.set(target, name, original) })
   }
   const key = encryptText('fixture')
   const rows = accounts.map((accountId, i) => ({ id: `file-${i}`, jobId: `file-${i}`, accountId,
@@ -72,7 +72,7 @@ function fixture(t: TestContext, accounts: string[]) {
     assert.equal(create.usedBytes, 3n)
     events.push(`quota:${where.connectedAccountId}`)
   })
-  t.mock.method(S3Client.prototype, 'send', async (command: HeadObjectCommand | ListObjectsV2Command) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand | ListObjectsV2Command) => {
     if (command instanceof HeadObjectCommand) {
       events.push(`head:${command.input.Key}`)
       return { ContentLength: 1, ETag: 'version' }
@@ -88,8 +88,8 @@ function fixture(t: TestContext, accounts: string[]) {
 
 const scan = (account: string) => [`list:${account}:first`, `list:${account}:second`, `quota:${account}`]
 
-test('compression checks each object but scans quota once per S3 account per pass', async t => {
-  const { rows, markers, events } = fixture(t, ['a', 'a', 'b'])
+test('compression checks each object but scans quota once per S3 account per pass', async () => {
+  const { rows, markers, events } = fixture(['a', 'a', 'b'])
   await maintainCompression()
   assert.deepEqual(events, ['head:file-0', 'head:file-1', 'head:file-2', ...scan('a'), ...scan('b')])
   assert.equal(rows.length, 0)
@@ -98,9 +98,9 @@ test('compression checks each object but scans quota once per S3 account per pas
   assert.equal(events.length, 9)
 })
 
-test('failed S3 pagination is retried from the durable marker without replaying promotions', async t => {
-  const { rows, markers, events, onList } = fixture(t, ['a', 'a', 'b'])
-  t.mock.method(console, 'warn', () => {})
+test('failed S3 pagination is retried from the durable marker without replaying promotions', async () => {
+  const { rows, markers, events, onList } = fixture(['a', 'a', 'b'])
+  spyOn(console, 'warn').mockImplementation(() => {})
   let fail = true
   onList(() => { if (fail) { fail = false; throw new Error('fixture LIST failure') } })
   await maintainCompression()
@@ -116,8 +116,8 @@ test('failed S3 pagination is retried from the durable marker without replaying 
   assert.equal(markers.size, 0)
 })
 
-test('a quota scan cannot clear a newer reconciliation marker for the same account', async t => {
-  const { rows, markers, events, onList } = fixture(t, ['a', 'a'])
+test('a quota scan cannot clear a newer reconciliation marker for the same account', async () => {
+  const { rows, markers, events, onList } = fixture(['a', 'a'])
   const later = rows.pop()!
   onList(async () => {
     onList()
@@ -136,3 +136,5 @@ test('a quota scan cannot clear a newer reconciliation marker for the same accou
   assert.deepEqual(events, scan('a'))
   assert.equal(markers.size, 0)
 })
+
+afterEach(() => { mock.restore() })

@@ -2,9 +2,10 @@ import { mediaConfig } from '../../config/media.js'
 import { encodeHeif } from './heif.js'
 import { maxImageBytes, savesEnough } from '../compression/policy.js'
 import { fork } from 'node:child_process'
-import { access, mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
-import { constants, type BigIntStats } from 'node:fs'
+import { mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { CompressionEngineOptions, CompressionEngineResult } from './engine.js'
 
 // WHY: A killable process lets cancellation stop native libvips work.
@@ -22,17 +23,6 @@ function assertActive(signal: AbortSignal): void {
 
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
-}
-
-async function processorPath(): Promise<string> {
-  const compiled = join(__dirname, 'image-processor.js')
-  try {
-    await access(compiled, constants.R_OK)
-    return compiled
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error
-    return join(__dirname, 'image-processor.ts')
-  }
 }
 
 type ProcessorResult = 'encoded' | 'IMAGE_STRUCTURE' | 'IMAGE_METADATA' | 'IMAGE_PIXELS' | 'IMAGE_ROUNDTRIP'
@@ -56,11 +46,10 @@ function parseProcessorError(message: object): Error | undefined {
 
 async function runProcessor(input: string, { dest: output, signal }: { dest: string; signal: AbortSignal }): Promise<ProcessorResult> {
   assertActive(signal)
-  const script = await processorPath()
-  assertActive(signal)
+  const script = fileURLToPath(new URL('./image-processor.ts', import.meta.url))
   return await new Promise((resolveResult, reject) => {
     const child = fork(script, [], {
-      execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: ['--no-env-file'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { PATH: mediaConfig.executablePath, UV_THREADPOOL_SIZE: '2', VIPS_CONCURRENCY: '1' },
     })
     let result: ProcessorResult | undefined

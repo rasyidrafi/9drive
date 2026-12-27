@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { containsDirectory, fileSelectionError, listenForFileDrops } from '../src/lib/file-drop.ts'
 import { hasFileFilters } from '../src/lib/drive-listing.ts'
 

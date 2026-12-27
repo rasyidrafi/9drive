@@ -11,12 +11,11 @@
     "allowImportingTsExtensions": true,
     "ignoreDeprecations": "6.0",
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
-      "@admin-extension": ["src/admin-extension.ts"],
-      "@file-image-tasks": ["src/file-image-tasks.ts"],
-      "@people-extension": ["src/people-extension.ts"],
-      "@/*": ["src/*"]
+      "@admin-extension": ["./src/admin-extension.ts"],
+      "@file-image-tasks": ["./src/file-image-tasks.ts"],
+      "@people-extension": ["./src/people-extension.ts"],
+      "@/*": ["./src/*"]
     },
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",

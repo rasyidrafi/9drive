@@ -1,7 +1,8 @@
+import { afterAll, beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { responseCode } from './response-code.js'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
-import { after, before, test } from 'node:test'
 import { catalogFixture } from './ai/profile-management-catalog-fixture.js'
 
 const MEDIA_TOKEN = `${'A'.repeat(42)}A`
@@ -30,7 +31,7 @@ let server: Server
 let base: string
 let heartbeatUpdate: { data: { aiResources: unknown } } | undefined
 
-before(async () => {
+beforeAll(async () => {
   const catalog = catalogFixture()
   const savedTransaction = prisma.$transaction
   Reflect.set(prisma, '$transaction', async (run: (db: typeof catalog) => Promise<unknown>) => run(catalog))
@@ -81,7 +82,7 @@ before(async () => {
   base = `http://127.0.0.1:${address.port}`
 })
 
-after(async () => {
+afterAll(async () => {
   server.closeAllConnections()
   await new Promise<void>((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve())
@@ -120,7 +121,7 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
     body: '{}',
   })
   assert.equal(registerV2.status, 400)
-  assert.equal((await registerV2.json()).code, 'INVALID_WORKER_REGISTRATION')
+  assert.equal(await responseCode(registerV2), 'INVALID_WORKER_REGISTRATION')
   assert.match(registerV2.headers.get('cache-control') ?? '', /no-store/)
 
   const registerV1 = await fetch(`${base}/worker/v1/register`, {
@@ -167,7 +168,7 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
     body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: 1, formats: ['image/png'] } }),
   })
   assert.equal(aiOnMedia.status, 401)
-  assert.equal((await aiOnMedia.json()).code, 'MEDIA_AUTH_INVALID')
+  assert.equal(await responseCode(aiOnMedia), 'MEDIA_AUTH_INVALID')
 
   const aiOnCompression = await fetch(`${base}/worker/v2/compression/heartbeat`, {
     method: 'POST',
@@ -175,19 +176,19 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
     body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: 1, tasks: ['image.compress'] } }),
   })
   assert.equal(aiOnCompression.status, 401)
-  assert.equal((await aiOnCompression.json()).code, 'COMPRESSION_AUTH')
+  assert.equal(await responseCode(aiOnCompression), 'COMPRESSION_AUTH')
 
   const mediaOnAi = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${MEDIA_TOKEN}` },
   })
   assert.equal(mediaOnAi.status, 401)
-  assert.equal((await mediaOnAi.json()).code, 'WORKER_AUTH_INVALID')
+  assert.equal(await responseCode(mediaOnAi), 'WORKER_AUTH_INVALID')
 
   const compressionOnAi = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${COMPRESSION_TOKEN}` },
   })
   assert.equal(compressionOnAi.status, 401)
-  assert.equal((await compressionOnAi.json()).code, 'WORKER_AUTH_INVALID')
+  assert.equal(await responseCode(compressionOnAi), 'WORKER_AUTH_INVALID')
 })

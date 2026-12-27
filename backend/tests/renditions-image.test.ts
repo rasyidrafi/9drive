@@ -1,9 +1,9 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import sharp from 'sharp'
@@ -16,9 +16,9 @@ const HEIC_FIXTURE = Buffer.from(
   'base64',
 )
 
-async function withDir(t: { after: (fn: () => Promise<void>) => void }) {
+async function withDir() {
   const dir = await mkdtemp(join(tmpdir(), 'rendition-image-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -59,8 +59,8 @@ async function hasFfmpeg() {
   try { await exec('ffmpeg', ['-version']); return true } catch { return false }
 }
 
-test('medium renderer writes preview.webp from an extensionless oriented JPEG and strips metadata', async (t) => {
-  const dir = await withDir(t)
+test('medium renderer writes preview.webp from an extensionless oriented JPEG and strips metadata', async () => {
+  const dir = await withDir()
   const source = await sharp({ create: { width: 3200, height: 2000, channels: 3, background: '#e33b20' } })
     .jpeg({ quality: 92 })
     .withMetadata({ orientation: 6, icc: 'p3', exif: { IFD0: { Make: 'Private Camera', Copyright: 'secret' } } })
@@ -82,8 +82,8 @@ test('medium renderer writes preview.webp from an extensionless oriented JPEG an
   assert.equal(meta.pages ?? 1, 1)
 })
 
-test('medium renderer preserves alpha and avoids enlarging under-target images', async (t) => {
-  const dir = await withDir(t)
+test('medium renderer preserves alpha and avoids enlarging under-target images', async () => {
+  const dir = await withDir()
   const width = 1800, height = 900
   const raw = Buffer.alloc(width * height * 4)
   for (let x = 0; x < width; x++) {
@@ -113,8 +113,8 @@ test('medium renderer preserves alpha and avoids enlarging under-target images',
   assert.deepEqual([smallMeta.width, smallMeta.height], [1200, 600])
 })
 
-test('medium renderer reuses a small clean browser-compatible original without writing output', async (t) => {
-  const dir = await withDir(t)
+test('medium renderer reuses a small clean browser-compatible original without writing output', async () => {
+  const dir = await withDir()
   const jpeg = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'blue' } }).jpeg().toBuffer()
   const input = await writeInput(dir, 'small', jpeg)
   const outputDir = join(dir, 'out')
@@ -122,8 +122,8 @@ test('medium renderer reuses a small clean browser-compatible original without w
   await assert.rejects(readdir(outputDir))
 })
 
-test('medium renderer leaves animated GIF, WebP and APNG as the original', async (t) => {
-  const dir = await withDir(t)
+test('medium renderer leaves animated GIF, WebP and APNG as the original', async () => {
+  const dir = await withDir()
   const raw = Buffer.alloc(20 * 10 * 2 * 4)
   for (let page = 0; page < 2; page++) {
     for (let pixel = 0; pixel < 20 * 10; pixel++) {
@@ -141,9 +141,8 @@ test('medium renderer leaves animated GIF, WebP and APNG as the original', async
   }
 })
 
-test('medium renderer decodes HEIC and applies HEIC-shaped display rotation through FFmpeg', async (t) => {
-  if (!(await hasFfmpeg())) return t.skip('ffmpeg unavailable')
-  const dir = await withDir(t)
+test.skipIf(!(await hasFfmpeg()))('medium renderer decodes HEIC and applies HEIC-shaped display rotation through FFmpeg', async () => {
+  const dir = await withDir()
   const heic = await writeInput(dir, 'staged-heic', HEIC_FIXTURE)
   const heicOut = join(dir, 'heic-out')
   assert.deepEqual(await renderImage(heic, { outputDir: heicOut, signal: signal() }), { state: 'ready', image: 'preview.webp' })
@@ -166,10 +165,10 @@ test('medium renderer decodes HEIC and applies HEIC-shaped display rotation thro
   const rotatedMeta = await sharp(join(rotatedOut, 'preview.webp')).metadata()
   assert.deepEqual([rotatedMeta.width, rotatedMeta.height], [400, 900])
   assert.equal(rotatedMeta.orientation, undefined)
-})
+}, 120_000)
 
-test('medium renderer bounds input size and rejects cancellation without publishing a preview', async (t) => {
-  const dir = await withDir(t)
+test('medium renderer bounds input size and rejects cancellation without publishing a preview', async () => {
+  const dir = await withDir()
   const valid = await sharp({ create: { width: 400, height: 200, channels: 3, background: 'green' } }).png().toBuffer()
   const oversized = await writeInput(dir, 'oversized', valid)
   await truncate(oversized, 65 * 1024 * 1024)

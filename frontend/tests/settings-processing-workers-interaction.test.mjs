@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -148,7 +148,7 @@ const baseOverview = () => ({
   ],
 })
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -192,7 +192,7 @@ afterEach(async () => {
   container?.remove()
 })
 
-after(async () => {
+afterAll(async () => {
   await vite?.close()
   dom?.window.close()
 })
@@ -354,6 +354,10 @@ test('processing registration confirms sensitive grants and shows the token once
   )
   const trusted = dialog.querySelector('input[name="trusted"]')
   assert.ok(trusted)
+  const trustLabel = dom.window.document.getElementById(trusted.getAttribute('aria-labelledby'))
+  const trustDescription = dom.window.document.getElementById(trusted.getAttribute('aria-describedby'))
+  assert.equal(trustLabel?.textContent.trim(), 'Trust this worker and confirm sensitive grants')
+  assert.match(trustDescription?.textContent ?? '', /for the selected tasks/)
   await act(async () => trusted.click())
   await act(async () => submit().click())
   const post = calls.find(

@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { supportsCompression } from '../src/modules/compression/capabilities.js'
 import { processCompressionJob, type CompressionWorkerClientLike } from '../src/modules/compressor/runner.js'
 

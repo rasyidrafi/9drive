@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { MAX_VIDEO_OUTPUT_FILES, preflightVideoOutput, videoOutputLimits } from '../src/modules/renditions/video-output-budget.js'
 
 test('video budget covers four hours and two four-second tiers', () => {

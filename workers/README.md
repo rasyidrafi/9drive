@@ -10,9 +10,9 @@ The managed renderer has a 2 CPU, 4 GiB memory, 128 PID and a configurable local
 
 | Image target | Entrypoint | Tasks | Base URL |
 | --- | --- | --- | --- |
-| `compression` | `dist/scripts/compression-worker.js` | `image.compress`, `video.compress` | `.../api/worker/v2/compression` |
-| `thumbnail` | `dist/scripts/media-worker.js` | `image.thumbnail`, `video.thumbnail` | `.../api/worker/v2/media` |
-| `processing` | `dist/scripts/processing-worker.js` | `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail`, `people.grouping` | `.../api/worker/v2/processing` |
+| `compression` | `src/scripts/compression-worker.ts` | `image.compress`, `video.compress` | `.../api/worker/v2/compression` |
+| `thumbnail` | `src/scripts/media-worker.ts` | `image.thumbnail`, `video.thumbnail` | `.../api/worker/v2/media` |
+| `processing` | `src/scripts/processing-worker.ts` | `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail`, `people.grouping` | `.../api/worker/v2/processing` |
 
 `processing` includes the rendition engine (`modules/renditions/remote-engine.ts`), the optional AI preview and People engines under `modules/ai/{preview,people}-remote-engine.ts`, and the isolated preview decoder. `thumbnail` includes `9drive-video` for bounded video frame sampling; `processing` includes it for video preview generation.
 
@@ -30,7 +30,7 @@ docker build -f workers/Dockerfile --target thumbnail   -t 9drive-worker-thumbna
 docker build -f workers/Dockerfile --build-context contracts=./contracts --target processing -t 9drive-worker-processing:local ./backend
 ```
 
-Build only the image you need. All targets use Node 24 Alpine and run as UID/GID `10001`. The processing and thumbnail images include `9drive-video`; all images include FFmpeg/ffprobe and Sharp.
+Build only the image you need. All targets run TypeScript directly with Bun 1.5.0 as UID/GID `10001`. The processing and thumbnail images include `9drive-video`; all images include FFmpeg/ffprobe and Sharp.
 
 People grouping uses the reviewed catalog bundled in the processing image. Set `AI_PROFILES` to the same additional descriptors as the backend if you use operator-defined profiles.
 

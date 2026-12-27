@@ -1,10 +1,10 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import {
   ProcessingWorkerClient,
   ProcessingWorkerError,
@@ -44,7 +44,6 @@ async function body(req: IncomingMessage): Promise<Buffer> {
 }
 
 async function fixture(
-  t: TestContext,
   handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
 ): Promise<{ url: string; errors: unknown[] }> {
   const errors: unknown[] = []
@@ -61,7 +60,7 @@ async function fixture(
   await once(instance, 'listening')
   const address = instance.address()
   assert.ok(address && typeof address !== 'string')
-  t.after(async () => {
+  onTestFinished(async () => {
     instance.closeAllConnections()
     await new Promise<void>((resolve, reject) => {
       instance.close(error => (error ? reject(error) : resolve()))
@@ -73,15 +72,15 @@ async function fixture(
   }
 }
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-processing-client-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
-test('range input requires exact partial response and bounded bytes', async t => {
+test('range input requires exact partial response and bounded bytes', async () => {
   let mode = 'valid'
-  const { url, errors } = await fixture(t, (req, res) => {
+  const { url, errors } = await fixture((req, res) => {
     assert.equal(req.headers.range, 'bytes=2-4')
     assert.equal(req.headers['x-worker-lease'], lease)
     assert.equal(req.headers['accept-encoding'], 'identity')
@@ -99,8 +98,8 @@ test('range input requires exact partial response and bounded bytes', async t =>
   assert.deepEqual(errors, [])
 })
 
-test('processing worker configuration parses CSV tasks, bounds concurrency and reads token files', async t => {
-  const directory = await temporary(t)
+test('processing worker configuration parses CSV tasks, bounds concurrency and reads token files', async () => {
+  const directory = await temporary()
   const tokenFile = join(directory, 'token')
   await writeFile(tokenFile, 'file-token\n', { mode: 0o600 })
 
@@ -167,8 +166,8 @@ test('processing worker configuration parses CSV tasks, bounds concurrency and r
   )
 })
 
-test('processing client uses bearer auth, lease headers and exact protocol payloads', async t => {
-  const directory = await temporary(t)
+test('processing client uses bearer auth, lease headers and exact protocol payloads', async () => {
+  const directory = await temporary()
   const input = Buffer.from('0123456789abcdef')
   const output = Buffer.from('remote-rendition-output')
   const inputPath = join(directory, 'input')
@@ -182,7 +181,7 @@ test('processing client uses bearer auth, lease headers and exact protocol paylo
     length?: string
     body?: string
   }> = []
-  const fixtureServer = await fixture(t, async (req, res) => {
+  const fixtureServer = await fixture(async (req, res) => {
     const path = (req.url ?? '').replace('/worker/v2/processing', '')
     const raw = await body(req)
     assert.equal(req.headers.authorization, `Bearer ${credential}`)
@@ -267,7 +266,7 @@ test('processing client uses bearer auth, lease headers and exact protocol paylo
   )
 })
 
-test('processing client rejects unsafe URLs, redirects and malformed claims', async t => {
+test('processing client rejects unsafe URLs, redirects and malformed claims', async () => {
   assert.throws(
     () => new ProcessingWorkerClient('not a url', credential),
     /Invalid processing worker configuration/,
@@ -289,7 +288,7 @@ test('processing client rejects unsafe URLs, redirects and malformed claims', as
     /Invalid processing worker configuration/,
   )
 
-  const target = await fixture(t, (_req, res) => {
+  const target = await fixture((_req, res) => {
     res.writeHead(302, { Location: 'http://127.0.0.1:1/' }).end()
   })
   const redirecting = new ProcessingWorkerClient(target.url, credential)
@@ -299,7 +298,7 @@ test('processing client rejects unsafe URLs, redirects and malformed claims', as
   )
 
   let reply: unknown = { job: null }
-  const malformed = await fixture(t, (_req, res) => {
+  const malformed = await fixture((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
   })
   const client = new ProcessingWorkerClient(malformed.url, credential)
@@ -325,11 +324,11 @@ test('processing client rejects unsafe URLs, redirects and malformed claims', as
   assert.deepEqual(malformed.errors, [])
 })
 
-test('processing client streams exact input bytes and removes partial files on failure', async t => {
-  const directory = await temporary(t)
+test('processing client streams exact input bytes and removes partial files on failure', async () => {
+  const directory = await temporary()
   const data = Buffer.from('0123456789abcdef')
   let mode: 'ok' | 'short' | 'long' | 'revoked' | 'encoded' | 'wrong-length' = 'ok'
-  const fixtureServer = await fixture(t, (req, res) => {
+  const fixtureServer = await fixture((req, res) => {
     assert.equal(req.headers['x-worker-lease'], lease)
     assert.equal(req.headers['accept-encoding'], 'identity')
     if (mode === 'revoked') {

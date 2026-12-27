@@ -1,9 +1,9 @@
+import { afterEach, describe, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
 import sharp from 'sharp'
 
 Object.assign(process.env, {
@@ -25,7 +25,7 @@ function deferred<T = void>() {
 // Serialize transactions like the worker/file/job row locks. The mock also
 // implements scheduler.checkLease, rather than replacing the authorization
 // function, so tests exercise its real source, worker and lease checks.
-async function setup(t: any) {
+async function setup() {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'media-storage-'))
   const dir = path.join(root, 'nested', 'outputs')
   const savedEnv = process.env.MEDIA_OUTPUT_DIR
@@ -106,7 +106,7 @@ async function setup(t: any) {
       return result
     } finally { done.resolve() }
   })
-  t.after(async () => {
+  onTestFinished(async () => {
     Reflect.set(prisma, '$transaction', savedTransaction)
     Reflect.set(prisma.mediaJob, 'findUnique', savedFind)
     if (savedEnv === undefined) delete process.env.MEDIA_OUTPUT_DIR
@@ -122,8 +122,8 @@ async function age(filePath: string) {
   await fs.utimes(filePath, old, old)
 }
 
-test('publishes privately and atomically, with bounded integrity-checked reads', async t => {
-  const { root, dir, job, worker, lease, image } = await setup(t)
+test('publishes privately and atomically, with bounded integrity-checked reads', async () => {
+  const { root, dir, job, worker, lease, image } = await setup()
   await publish({ worker, id: job.id, lease, data: image })
   assert.equal(job.status, 'completed')
   assert.equal(job.outputBytes, image.length)
@@ -151,8 +151,8 @@ test('publishes privately and atomically, with bounded integrity-checked reads',
   assert.equal(await readOutput(job.outputKey), null, 'must not load oversized files')
 })
 
-test('a configured directory under a symlink is synchronized and remains readable', async t => {
-  const { root, job, worker, lease, image } = await setup(t)
+test('a configured directory under a symlink is synchronized and remains readable', async () => {
+  const { root, job, worker, lease, image } = await setup()
   const physical = path.join(root, 'physical')
   const link = path.join(root, 'link')
   await fs.mkdir(physical)
@@ -163,8 +163,8 @@ test('a configured directory under a symlink is synchronized and remains readabl
   assert.deepEqual(await readOutput(job.outputKey), image)
 })
 
-test('rejects forged, truncated, animated, oversized and oversized-dimension WebP data', async t => {
-  const { dir, job, worker, lease, image } = await setup(t)
+test('rejects forged, truncated, animated, oversized and oversized-dimension WebP data', async () => {
+  const { dir, job, worker, lease, image } = await setup()
   const tooWide = await sharp({ create: { width: 385, height: 1, channels: 3, background: 'red' } }).webp().toBuffer()
   const trailing = Buffer.concat([image, Buffer.from('junk')])
   const short = Buffer.from(image.subarray(0, image.length - 8))
@@ -185,10 +185,10 @@ test('rejects forged, truncated, animated, oversized and oversized-dimension Web
   assert.deepEqual(await fs.readdir(dir).catch(() => []), [])
 })
 
-test('source, lease and worker authorization are checked again after decoding', async t => {
+describe('source, lease and worker authorization are checked again after decoding', () => {
   for (const change of ['source', 'trash', 'expiry', 'reassignment', 'revocation', 'grant'] as const) {
-    await t.test(change, async t => {
-      const { dir, db, job, file, worker, lease, image } = await setup(t)
+    test(change, async () => {
+      const { dir, db, job, file, worker, lease, image } = await setup()
       db.beforeTransaction = (number: number) => {
         if (number !== 2) return
         if (change === 'source') file.providerFileId = 'replaced'
@@ -205,10 +205,10 @@ test('source, lease and worker authorization are checked again after decoding', 
   }
 })
 
-test('expiry during the disk flush cannot complete; its orphan is reconciled', async t => {
-  const { dir, db, job, worker, lease, image } = await setup(t)
+test('expiry during the disk flush cannot complete; its orphan is reconciled', async () => {
+  const { dir, db, job, worker, lease, image } = await setup()
   const link = fs.link
-  t.mock.method(fs, 'link', async (...args: Parameters<typeof fs.link>) => {
+  spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
     await link(...args)
     db.now += 60_001
   })
@@ -221,10 +221,10 @@ test('expiry during the disk flush cannot complete; its orphan is reconciled', a
   assert.deepEqual(await fs.readdir(dir), [])
 })
 
-test('a directory fsync failure never commits a non-durable reference', async t => {
-  const { dir, job, worker, lease, image } = await setup(t)
+test('a directory fsync failure never commits a non-durable reference', async () => {
+  const { dir, job, worker, lease, image } = await setup()
   const open: any = fs.open
-  t.mock.method(fs, 'open', async (file: any, ...args: any[]) => {
+  spyOn(fs, 'open').mockImplementation(async (file: any, ...args: any[]) => {
     const handle = await open(file, ...args)
     if (String(file) === dir) handle.sync = async () => { throw new Error('fixture fsync failure') }
     return handle
@@ -239,8 +239,8 @@ test('a directory fsync failure never commits a non-durable reference', async t 
   assert.deepEqual(await fs.readdir(dir), [])
 })
 
-test('concurrent completions settle once; an old result cannot overwrite the winner', async t => {
-  const { dir, job, worker, lease, image } = await setup(t)
+test('concurrent completions settle once; an old result cannot overwrite the winner', async () => {
+  const { dir, job, worker, lease, image } = await setup()
   const other = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } }).webp().toBuffer()
   const results = await Promise.allSettled([
     publish({ worker, id: job.id, lease, data: image }), publish({ worker, id: job.id, lease, data: other }),
@@ -255,8 +255,8 @@ test('concurrent completions settle once; an old result cannot overwrite the win
   assert.deepEqual(await fs.readdir(dir), [firstKey])
 })
 
-test('lost commit acknowledgement never deletes a referenced durable output', async t => {
-  const { dir, db, job, worker, lease, image } = await setup(t)
+test('lost commit acknowledgement never deletes a referenced durable output', async () => {
+  const { dir, db, job, worker, lease, image } = await setup()
   db.loseAcknowledgement = 2
   await assert.rejects(publish({ worker, id: job.id, lease, data: image }), /connection lost after commit/)
   assert.equal(job.status, 'completed')
@@ -265,12 +265,12 @@ test('lost commit acknowledgement never deletes a referenced durable output', as
   assert.deepEqual(await readOutput(job.outputKey), image)
 })
 
-test('cleanup waits for an in-flight publisher, even when its file looks stale', async t => {
-  const { dir, job, worker, lease, image } = await setup(t)
+test('cleanup waits for an in-flight publisher, even when its file looks stale', async () => {
+  const { dir, job, worker, lease, image } = await setup()
   const reached = deferred()
   const release = deferred()
   const link = fs.link
-  t.mock.method(fs, 'link', async (...args: Parameters<typeof fs.link>) => {
+  spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
     await link(...args)
     await age(String(args[1]))
     reached.resolve()
@@ -287,8 +287,8 @@ test('cleanup waits for an in-flight publisher, even when its file looks stale',
   assert.deepEqual(await fs.readdir(dir), [job.outputKey])
 })
 
-test('cleanup retains current trash for restore, but clears old source versions and deleted-job orphans', async t => {
-  const { dir, db, job, file, worker, lease, image } = await setup(t)
+test('cleanup retains current trash for restore, but clears old source versions and deleted-job orphans', async () => {
+  const { dir, db, job, file, worker, lease, image } = await setup()
   await publish({ worker, id: job.id, lease, data: image })
   const key = job.outputKey
   await age(path.join(dir, key))
@@ -311,8 +311,8 @@ test('cleanup retains current trash for restore, but clears old source versions 
   assert.deepEqual(await fs.readdir(dir), [])
 })
 
-test('cleanup streams bounded batches and continues its directory scan on the next turn', async t => {
-  const { dir } = await setup(t)
+test('cleanup streams bounded batches and continues its directory scan on the next turn', async () => {
+  const { dir } = await setup()
   await fs.mkdir(dir, { recursive: true })
   const names = Array.from({ length: 205 }, (_, index) =>
     `${index === 0 ? '.tmp-' : ''}v1-${randomUUID()}-${index.toString(16).padStart(16, '0')}-${'a'.repeat(64)}.webp`)
@@ -327,3 +327,5 @@ test('cleanup streams bounded batches and continues its directory scan on the ne
   await cleanupOutputs()
   assert.deepEqual(await fs.readdir(dir), [])
 })
+
+afterEach(() => { mock.restore() })

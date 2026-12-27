@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -12,7 +12,7 @@ const session = {
 let dom, vite, createElement, StrictMode, act, createRoot, createBrowserRouter, RouterProvider
 let GoogleAuthPage, RegisterPage, LoginPage, ProtectedRoute, auth, root
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<main></main>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -51,7 +51,7 @@ afterEach(async () => {
   delete window.grecaptcha
 })
 
-after(async () => {
+afterAll(async () => {
   await vite?.close()
   dom?.window.close()
 })
@@ -69,8 +69,8 @@ async function render(path) {
   return router
 }
 
-test('Google handoff clears the URL before a single exchange, then protects the signed-in view', async (context) => {
-  const fetch = context.mock.method(globalThis, 'fetch', async (url, options) => {
+test('Google handoff clears the URL before a single exchange, then protects the signed-in view', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     assert.equal(window.location.search, '')
     assert.equal(url, '/api/auth/google/exchange')
     assert.equal(options.method, 'POST')
@@ -83,7 +83,7 @@ test('Google handoff clears the URL before a single exchange, then protects the 
     return Response.json(session)
   })
   const router = await render('/google-auth?token=mock-handoff')
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(router.state.historyAction, 'REPLACE')
   assert.equal(router.state.location.pathname, '/all-files')
   assert.deepEqual(auth.getStoredUser(), session.user)
@@ -95,11 +95,11 @@ test('Google handoff clears the URL before a single exchange, then protects the 
   router.dispose()
 })
 
-test('disabled Google registration clears a token without making an exchange', async (context) => {
-  const fetch = context.mock.method(globalThis, 'fetch', async () => Response.json(session))
+test('disabled Google registration clears a token without making an exchange', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(session))
   const router = await render('/google-auth?reason=registration_disabled&token=mock-handoff')
   assert.equal(window.location.search, '')
-  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(fetch.mock.calls.length, 0)
   assert.match(document.querySelector('[role="alert"]').textContent, /Registration is disabled/)
   assert.equal(document.querySelector('a').getAttribute('href'), '/login')
   router.dispose()
@@ -116,14 +116,16 @@ async function fillCredentials(fields) {
 }
 
 async function submit() {
-  await act(async () => document.querySelector('form').dispatchEvent(
+  const form = document.querySelector('form')
+  assert.equal(form.querySelector('button[type="submit"]')?.type, 'submit')
+  await act(async () => form.dispatchEvent(
     new window.Event('submit', { bubbles: true, cancelable: true }),
   ))
 }
 
-test('password login sends the expected credentials and opens the signed-in view', async (context) => {
+test('password login sends the expected credentials and opens the signed-in view', async () => {
   const credentials = { email: session.user.email, password: 'mock-password' }
-  const fetch = context.mock.method(globalThis, 'fetch', async (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     assert.equal(url, '/api/auth/login')
     assert.equal(options.credentials, 'include')
     assert.equal(new Headers(options.headers).get('X-9drive-Browser'), '1')
@@ -135,7 +137,7 @@ test('password login sends the expected credentials and opens the signed-in view
   const router = await render('/login')
   await fillCredentials(Object.values(credentials))
   await submit()
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(router.state.location.pathname, '/all-files')
   assert.deepEqual(auth.getStoredUser(), session.user)
   assert.deepEqual(Object.keys(localStorage).sort(), ['9drive.sessionId', '9drive.user'])
@@ -143,14 +145,14 @@ test('password login sends the expected credentials and opens the signed-in view
   router.dispose()
 })
 
-test('cold private navigation verifies the stored session before showing private files', async context => {
+test('cold private navigation verifies the stored session before showing private files', async () => {
   localStorage.setItem('9drive.sessionId', session.sessionId)
   localStorage.setItem('9drive.accessToken', 'obsolete')
   localStorage.setItem('9drive.refreshToken', 'obsolete')
   auth.removeLegacyCredentials()
   assert.deepEqual(Object.keys(localStorage), ['9drive.sessionId'])
   const pending = Promise.withResolvers()
-  const fetch = context.mock.method(globalThis, 'fetch', (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     assert.equal(url, '/api/auth/refresh')
     assert.equal(options.credentials, 'include')
     assert.deepEqual(JSON.parse(options.body), { sessionId: session.sessionId })
@@ -158,7 +160,7 @@ test('cold private navigation verifies the stored session before showing private
   })
   const router = await render('/all-files')
   assert.doesNotMatch(document.body.textContent, /Private files/)
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   await act(async () => pending.resolve(Response.json({ accessToken: 'restored' })))
   assert.match(document.body.textContent, /Private files/)
   assert.equal(auth.getAccessToken(), 'restored')
@@ -166,16 +168,16 @@ test('cold private navigation verifies the stored session before showing private
   router.dispose()
 })
 
-test('a stale session marker cannot open private routes', async context => {
+test('a stale session marker cannot open private routes', async () => {
   localStorage.setItem('9drive.sessionId', 'expired')
-  context.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }))
+  spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 401 }))
   const router = await render('/all-files')
   assert.equal(router.state.location.pathname, '/login')
   assert.equal(auth.getSessionId(), null)
   router.dispose()
 })
 
-test('registration requires CAPTCHA, resets after failure and accepts a fresh token', async (context) => {
+test('registration requires CAPTCHA, resets after failure and accepts a fresh token', async () => {
   let captcha
   const resets = []
   window.grecaptcha = {
@@ -187,7 +189,7 @@ test('registration requires CAPTCHA, resets after failure and accepts a fresh to
     reset: (widgetId) => resets.push(widgetId),
   }
   const payloads = []
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     if (url === '/api/auth/registration') return Response.json({ open: true })
     assert.equal(url, '/api/auth/register')
     assert.equal(options.credentials, 'include')
@@ -225,15 +227,15 @@ test('registration requires CAPTCHA, resets after failure and accepts a fresh to
 })
 
 
-test('leaving login cancels a pending Google redirect, even if the response arrives later', async (context) => {
+test('leaving login cancels a pending Google redirect, even if the response arrives later', async () => {
   const response = Promise.withResolvers()
-  const fetch = context.mock.method(globalThis, 'fetch', () => response.promise)
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => response.promise)
   const router = await render('/login')
   const google = [...document.querySelectorAll('button')].find(button => button.textContent.includes('Continue with Google'))
   await act(async () => google.click())
   assert.equal(google.disabled, true)
-  assert.equal(fetch.mock.callCount(), 1)
-  const [url, options] = fetch.mock.calls[0].arguments
+  assert.equal(fetch.mock.calls.length, 1)
+  const [url, options] = fetch.mock.calls[0]
   assert.equal(url, '/api/auth/google/url')
   assert.equal(new Headers(options.headers).has('Authorization'), false)
   await act(async () => root.unmount())
@@ -243,3 +245,5 @@ test('leaving login cancels a pending Google redirect, even if the response arri
   assert.equal(options.signal?.aborted, true)
   router.dispose()
 })
+
+afterEach(() => mock.restore())

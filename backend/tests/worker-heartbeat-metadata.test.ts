@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { capabilitiesSchema, resourceSchema } from '../src/modules/media/heartbeat-schema.js'
 
 test('worker resource reports are bounded and reject unknown fields', () => {

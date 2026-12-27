@@ -1,7 +1,7 @@
+import { afterAll, beforeAll, beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 
 Object.assign(process.env, {
@@ -185,7 +185,7 @@ const router = createCompressionRouter({
 
 let base: string
 let server: ReturnType<ReturnType<typeof express>['listen']>
-before(async () => {
+beforeAll(async () => {
   const app = express()
   app.use(express.json({ limit: '256kb' }))
   app.use('/compression', router)
@@ -207,7 +207,7 @@ beforeEach(() => {
   decideError = null
   for (const key of Object.keys(calls) as Array<keyof typeof calls>) calls[key].length = 0
 })
-after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
+afterAll(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = ownerToken) {
   const response = await fetch(`${base}${path}`, {

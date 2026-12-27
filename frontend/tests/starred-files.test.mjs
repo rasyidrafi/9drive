@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { createStarStore } from '../src/lib/starred-files.ts'
 
 const key = '9drive:stars:alice'

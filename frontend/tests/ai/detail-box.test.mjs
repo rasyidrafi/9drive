@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { boxColor, layoutBoxes } from '../../src/lib/detail-box.ts'
 
 const boxes = ['person', 'handbag'].map(label => ({ label, score: .7, box: [0, 0, .5, 1] }))

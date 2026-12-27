@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, before, after } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createElement } from 'react'
@@ -8,14 +8,14 @@ import { createServer } from 'vite'
 import { timelineMetrics } from '../src/lib/gallery-virtualization.ts'
 
 let vite
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
 })
-after(() => vite.close())
+afterAll(() => vite.close())
 const render = (component, props) => renderToStaticMarkup(createElement(component, props))
 
 test('drive loading and loaded grids use the same density, thumbnail and metadata slots', async () => {

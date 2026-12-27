@@ -1,7 +1,7 @@
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
-import { test } from 'node:test'
 import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 
@@ -28,7 +28,8 @@ function file(source: Buffer, mimeType: string) {
   const account = { id: 'account', userId: 'owner', status: 'connected' }
   const result = { id: 'file', userId: 'owner', connectedAccountId: account.id, connectedAccount: account,
     provider: 's3', providerFileId: 'fixture', status: 'active', deletedAt: null,
-    updatedAt: new Date(0), sizeBytes: BigInt(source.length), mimeType } as Parameters<typeof createRemoteFrames>[0]['file']
+    updatedAt: new Date(0), sizeBytes: BigInt(source.length), mimeType, checksum: null, compressedVersion: null,
+  } as Parameters<typeof createRemoteFrames>[0]['file']
   sources.set(result, source)
   return result
 }
@@ -42,13 +43,13 @@ async function createVisualFrames(options: Parameters<typeof createRemoteFrames>
 const body = (source: Buffer) => ({ transformToWebStream: () => new Response(Uint8Array.from(source)).body })
 
 for (const format of ['gif', 'webp'] as const) {
-  test(`${format}: deterministic chronological detailed frames, smart captions and cloud stills`, async t => {
+  test(`${format}: deterministic chronological detailed frames, smart captions and cloud stills`, async () => {
     const width = 600, pageHeight = 64
     const levels = [0, 50, 120, 200, 50]
     const raw = Buffer.concat(levels.map(value => Buffer.alloc(width * pageHeight * 3, value)))
     const source = await sharp(raw, { raw: { width, height: pageHeight * levels.length, pageHeight, channels: 3 } })
       .toFormat(format, { delay: levels.map(() => 100), lossless: true }).toBuffer()
-    t.mock.method(S3Client.prototype, 'send', async () => ({ Body: body(source) }))
+    spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({ Body: body(source) }))
     const input = file(source, `image/${format}`)
     const faces = await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal })
     assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal }))
@@ -75,13 +76,13 @@ for (const format of ['gif', 'webp'] as const) {
   })
 }
 
-test('static WebP stays single; reject incorrect metadata, cancellation and non-face video before decoding', async t => {
+test('static WebP stays single; reject incorrect metadata, cancellation and non-face video before decoding', async () => {
   const source = await sharp({ create: { width: 10, height: 8, channels: 3, background: 'red' } }).webp().toBuffer()
-  const send = t.mock.method(S3Client.prototype, 'send', async () => ({ Body: body(source) }))
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({ Body: body(source) }))
   const input = file(source, 'image/webp')
   await assert.rejects(createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal: AbortSignal.abort() }))
   await assert.rejects(createVisualFrames({ file: file(source, 'video/mp4'), task: 'image.embedding', edge: 384, signal }))
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   await assert.rejects(createVisualFrames({ file: file(source, 'image/png'), task: 'image.ocr', edge: 1536, signal }))
   const wrongSize = { ...input, sizeBytes: 1n }
   sources.set(wrongSize, source)
@@ -105,18 +106,18 @@ test('processing failure does not fall back to a local decoder', async () => {
   assert.equal(dispatched, 1)
 })
 
-test('video: bounded inclusive ranges, no ignored range fallback, reproducible face slots', async t => {
+test('video: bounded inclusive ranges, no ignored range fallback, reproducible face slots', async () => {
   const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=512x288:r=8:d=4',
     '-c:v', 'mpeg4', '-q:v', '10', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
   let status = 200
-  const send = t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: GetObjectCommand) => {
     assert.equal(command.input.Range, `bytes=0-${source.length - 1}`)
     return { Body: body(source), $metadata: { httpStatusCode: status }, ContentRange: `bytes 0-${source.length - 1}/${source.length}` }
   })
   const render = () => createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal })
   const read = sourceReader({ file: file(source, 'video/mp4'), video: true })
   await assert.rejects(read({ start: 0, end: source.length - 1, total: source.length, signal }))
-  assert.equal(send.mock.callCount(), 1)
+  assert.equal(send.mock.calls.length, 1)
   status = 206
   const frames = await render()
   assert.equal(frames.length, 4)
@@ -126,13 +127,13 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   assert.equal((await sharp(frames[0].encoded).metadata()).width, 512, 'face sampling must not use the 384px poster limit')
 })
 
-test('live WebM samples beyond the black opening without decoding the unbounded timeline', async t => {
+test('live WebM samples beyond the black opening without decoding the unbounded timeline', async () => {
   const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=192x128:r=24:d=8',
     '-vf', "drawbox=c=black:t=fill:enable='lt(t,1)'", '-c:v', 'libvpx-vp9', '-g', '24',
     '-live', '1', '-f', 'webm', 'pipe:1'])
   assert.equal(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_entries', 'format=duration',
     '-of', 'default=nw=1:nk=1', 'pipe:0'], { input: source }).toString().trim(), 'N/A')
-  t.mock.method(S3Client.prototype, 'send', async () => ({
+  spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({
     Body: body(source), $metadata: { httpStatusCode: 206 }, ContentRange: `bytes 0-${source.length - 1}/${source.length}`,
   }))
   const frames = await createVisualFrames({ file: file(source, 'video/webm'), task: 'face.analysis', edge: 1536, signal })
@@ -141,12 +142,12 @@ test('live WebM samples beyond the black opening without decoding the unbounded 
   assert.ok(frames.some(({ timestampMs }) => timestampMs >= 2100), 'reach past the former 49-frame scan')
 })
 
-test('video rejects a source revision change across seeks', async t => {
+test('video rejects a source revision change across seeks', async () => {
   const source = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x480:r=12:d=6',
     '-c:v', 'mpeg4', '-q:v', '2', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
   { maxBuffer: 8 * 1024 * 1024 })
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async (command: GetObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: GetObjectCommand) => {
     const range = /^bytes=(\d+)-(\d+)$/.exec(command.input.Range ?? '')
     assert.ok(range)
     const [, start, end] = range
@@ -158,3 +159,5 @@ test('video rejects a source revision change across seeks', async t => {
   await assert.rejects(read({ start: 1024, end: 2047, total: source.length, signal }), { status: 502 })
   assert.equal(reads, 2)
 })
+
+afterEach(() => { mock.restore() })

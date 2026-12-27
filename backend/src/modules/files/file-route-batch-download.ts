@@ -1,6 +1,5 @@
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
-import type { ReadableStream } from 'node:stream/web'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import type { Prisma } from '@prisma/client'
 import { ZipArchive } from 'archiver'
@@ -65,7 +64,7 @@ async function openGoogleBody(file: DownloadFile, signal: AbortSignal) {
     void response.body?.cancel().catch(() => undefined)
     throw new Error('Google Drive file body unavailable')
   }
-  return { stream: Readable.fromWeb(response.body as ReadableStream<Uint8Array>), name }
+  return { stream: Readable.fromWeb(response.body), name }
 }
 
 async function openProviderBody(file: DownloadFile, signal: AbortSignal) {

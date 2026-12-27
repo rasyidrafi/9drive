@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { z } from 'zod'
 import { aiConfig } from './config.js'
 import { MAX_ACTIVE_PROFILES, profileDescriptor, type ProfileDescriptor } from './profile-spec.js'
@@ -8,8 +7,7 @@ import { MAX_ACTIVE_PROFILES, profileDescriptor, type ProfileDescriptor } from '
 export type ProfileSpec = ProfileDescriptor & { readonly id: string }
 type Tuple = { task: string; modelId: string; modelRevision: string }
 
-// WHY: The checkout and container resolve the same contract from both src and dist.
-const manifestPath = resolve(__dirname, '../../../../contracts/ai/profiles.json')
+const manifestPath = new URL('../../../../contracts/ai/profiles.json', import.meta.url)
 const catalogSchema = z.array(profileDescriptor).max(MAX_ACTIVE_PROFILES)
 let builtins: ProfileDescriptor[] | undefined
 let configured: { additional: string; byId: Map<string, ProfileSpec> } | undefined

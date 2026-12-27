@@ -1,10 +1,10 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import test from 'node:test'
 import sharp from 'sharp'
 import { compressImage } from '../src/modules/compressor/image.js'
 import { validate } from '../src/modules/compression/validate.js'
@@ -17,9 +17,9 @@ const fixtures = {
 }
 const asset = (bytes: Buffer, mimeType: string) => ({ mimeType, size: BigInt(bytes.length),
   open: async (start: bigint, end: bigint) => Readable.from([bytes.subarray(Number(start), Number(end)+1)]) })
-for (const [type, base64] of Object.entries(fixtures)) test(`${type}: plain SDR converts, extra items and high depth fail closed`, async t => {
+for (const [type, base64] of Object.entries(fixtures)) test(`${type}: plain SDR converts, extra items and high depth fail closed`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'compression-heif-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const input = join(dir, 'input'), output = join(dir, 'compressed')
   const bytes = Buffer.from(base64, 'base64')
   await writeFile(input, bytes)

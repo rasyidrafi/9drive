@@ -1,5 +1,5 @@
 import { Minimize2 } from 'lucide-react'
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
 import { CompressionDialog } from './CompressionDialog'
@@ -15,12 +15,12 @@ const CompressionAction = createContext<(() => void) | null>(null)
 export function MediaCompression({ file, children }: { file: MediaFile; children: ReactNode }) {
   const [target, setTarget] = useState<CompressionTarget | null>(null)
   const { toast, notify } = useToast()
-  const { id, name, mimeType } = file
-  const open = id !== undefined && id !== '' && isCompressibleMime(mimeType)
-    ? () => setTarget({ kind: 'file', name, fileIds: [id] })
-    : null
+  const { id = '', name, mimeType } = file
+  const open = useCallback(() => {
+    if (id !== '') setTarget({ kind: 'file', name, fileIds: [id] })
+  }, [id, name])
   return (
-    <CompressionAction.Provider value={open}>
+    <CompressionAction.Provider value={id !== '' && isCompressibleMime(mimeType) ? open : null}>
       {children}
       {target && (
         <CompressionDialog

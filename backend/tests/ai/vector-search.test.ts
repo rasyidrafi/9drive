@@ -1,5 +1,5 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before, type TestContext } from 'node:test'
 import { prisma } from '../../src/config/prisma.js'
 import { derivePoints } from '../../src/modules/ai/vector/points.js'
 import { searchEvidence, searchSimilar } from '../../src/modules/ai/vector-search.js'
@@ -7,7 +7,7 @@ import type { CurrentSource } from '../../src/modules/ai/vector-source.js'
 import type { Hit, Space, Store } from '../../src/modules/ai/vector/types.js'
 import { faceSpace, fakeStore, imageSpace, loadVectorCatalog, secondFaceSpace, sourceFor, substitute } from './vector-fixture.js'
 
-before(loadVectorCatalog)
+beforeAll(loadVectorCatalog)
 
 const request = { userId: 'owner-1', input: { resultId: 'result-ref', slot: 0, limit: 10 } }
 const config = (store: Store) => ({ store, spaces: [secondFaceSpace, imageSpace, faceSpace], intervalMs: 1000 })
@@ -17,9 +17,9 @@ function hit(space: Space, row: CurrentSource, score = 1): Hit {
   return { id: point.id, payload: point.payload, score }
 }
 
-function installResults(t: TestContext, initial: CurrentSource[]) {
+function installResults(initial: CurrentSource[]) {
   const rows = new Map(initial.map(row => [row.id, row]))
-  substitute(t, prisma, {
+  substitute(prisma, {
     $queryRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
       assert.ok(sql.join('?').includes('r.user_id = ? AND r.id IN'))
       assert.equal(values.at(-2), 'owner-1')
@@ -35,12 +35,12 @@ const faceResult = { faces: [{
   quality: { size: 1, sharpness: 1, exposure: 1, pose: 1, visibility: 1 },
 }] }
 
-test('query-by-example resolves only its exact profile even for identical face vectors', async t => {
+test('query-by-example resolves only its exact profile even for identical face vectors', async () => {
   const ref = sourceFor(faceSpace, { result: faceResult })
   const same = sourceFor(faceSpace, { id: 'same', fileId: 'same-file', result: faceResult })
   const other = sourceFor(secondFaceSpace, { id: 'other', result: faceResult })
   const foreign = sourceFor(faceSpace, { id: 'foreign', userId: 'owner-2', result: faceResult })
-  installResults(t, [ref, same, other, foreign])
+  installResults([ref, same, other, foreign])
   const store = fakeStore({
     async search(options) {
       assert.equal(options.space.profileId, faceSpace.profileId)
@@ -54,11 +54,11 @@ test('query-by-example resolves only its exact profile even for identical face v
   })
 })
 
-test('paging walks stale hits and rechecks result ownership, fingerprint and published checkpoint', async t => {
+test('paging walks stale hits and rechecks result ownership, fingerprint and published checkpoint', async () => {
   const ref = sourceFor(imageSpace)
   const good = sourceFor(imageSpace, { id: 'current', fileId: 'good' })
   const pending = sourceFor(imageSpace, { id: 'pending', indexCollection: null })
-  installResults(t, [ref, good, pending])
+  installResults([ref, good, pending])
   const stale = Array.from({ length: 100 }, (_, index) => hit(imageSpace, sourceFor(imageSpace, { id: `removed-${index}` })))
   const valid = hit(imageSpace, good, 0.5)
   const spoofed = { ...valid, score: 0.99, payload: { ...valid.payload, fingerprint: 'wrong' } }
@@ -73,20 +73,20 @@ test('paging walks stale hits and rechecks result ownership, fingerprint and pub
   assert.deepEqual(offsets, [0, 100])
 })
 
-test('an unavailable checkpoint is not a successful empty search', async t => {
-  installResults(t, [sourceFor(imageSpace)])
+test('an unavailable checkpoint is not a successful empty search', async () => {
+  installResults([sourceFor(imageSpace)])
   const store = fakeStore({ async contains() { return false }, async search() { assert.fail('missing reference point') } })
   await assert.rejects(searchSimilar(config(store), request), { status: 503, message: 'Similarity search is unavailable.' })
 })
 
-test('revocation during a store query invalidates the reference even on an empty page', async t => {
-  const rows = installResults(t, [sourceFor(imageSpace)])
+test('revocation during a store query invalidates the reference even on an empty page', async () => {
+  const rows = installResults([sourceFor(imageSpace)])
   const store = fakeStore({ async search() { rows.clear(); return [] } })
   await assert.rejects(searchSimilar(config(store), request), { status: 404, message: 'Similarity reference not found.' })
 })
 
-test('missing media, foreign owner and invalid slots are indistinguishable before remote I/O', async t => {
-  installResults(t, [sourceFor(imageSpace), sourceFor(imageSpace, { id: 'foreign', userId: 'owner-2' })])
+test('missing media, foreign owner and invalid slots are indistinguishable before remote I/O', async () => {
+  installResults([sourceFor(imageSpace), sourceFor(imageSpace, { id: 'foreign', userId: 'owner-2' })])
   const store = fakeStore({ async contains() { assert.fail('ineligible reference reached remote I/O') } })
   for (const input of [
     { ...request.input, resultId: 'foreign' }, { ...request.input, resultId: 'missing' }, { ...request.input, slot: 1 },

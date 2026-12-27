@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -23,9 +23,7 @@ test('5% savings uses exact bytes even for large objects; names preserve basenam
 })
 
 const url = process.env.COMPRESSION_TEST_DATABASE_URL
-test('compression HTTP: isolated credentials, review snapshot, private preview, fenced publication and cleanup', {
-  skip: !url && 'set COMPRESSION_TEST_DATABASE_URL to isolated migrated compression_verify',
-}, async t => {
+test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, private preview, fenced publication and cleanup', async () => {
   const db = new URL(url!)
   assert.equal(db.hostname, '127.0.0.1')
   assert.equal(db.pathname, '/compression_verify')
@@ -44,7 +42,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   await once(server, 'listening')
   const userId = randomUUID()
   const otherId = randomUUID()
-  t.after(async () => {
+  onTestFinished(async () => {
     server.close()
     await prisma.mediaRuntime.deleteMany({ where: { id: 'compression' } })
     await prisma.compressionObject.deleteMany({ where: { userId } })
@@ -82,7 +80,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   type StorageCommand = {
     input: { Key?: string; Range?: string; Body?: Buffer; IfMatch?: string; IfNoneMatch?: string }
   }
-  t.mock.method(S3Client.prototype, 'send', async (command: StorageCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: StorageCommand) => {
     const input = command.input
     const meta = { $metadata: { httpStatusCode: 200 } }
     if (command.constructor.name === 'ListObjectsV2Command') {
@@ -264,7 +262,7 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   const { CompressionWorkerClient } = await import('../src/modules/compressor/client.js')
   const { processCompressionJob } = await import('../src/modules/compressor/runner.js')
   const temp = await mkdtemp(join(tmpdir(), 'compression-test-'))
-  t.after(() => rm(temp, { recursive: true, force: true }))
+  onTestFinished(() => rm(temp, { recursive: true, force: true }))
   const videoPath = join(temp, 'fixture.mp4')
   execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=3','-c:v','libx264',
     '-crf','10','-threads','2','-movflags','+faststart',videoPath])
@@ -339,3 +337,5 @@ test('compression HTTP: isolated credentials, review snapshot, private preview, 
   assert.equal(await prisma.compressionObject.count({ where: { jobId: lost.id } }), 0)
   assert.deepEqual(objects.get('last'), original)
 })
+
+afterEach(() => { mock.restore() })

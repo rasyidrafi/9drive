@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { compressionPriorityTime } from '../src/modules/compression/priority.js'
 
 test('manual work wins initially while older automatic work eventually ages ahead', () => {

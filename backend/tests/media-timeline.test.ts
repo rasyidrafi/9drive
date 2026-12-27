@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import { strict as assert } from 'node:assert'
-import { test } from 'node:test'
 import { planTimeline } from '../src/modules/media-frames/timeline.js'
 
 test('timeline samples displayed duration, collapses holds and keeps a second candidate', () => {

@@ -1,7 +1,7 @@
+import { afterAll, beforeAll, beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 
 Object.assign(process.env, {
@@ -120,7 +120,7 @@ Reflect.set(prisma.registeredWorker, 'findMany', async (args: Row) => {
 let base: string
 let server: ReturnType<ReturnType<typeof express>['listen']>
 
-before(async () => {
+beforeAll(async () => {
   const app = express()
   app.use(express.json())
   app.use('/system/workers', workerRegistryRouter)
@@ -137,7 +137,7 @@ beforeEach(() => {
   findManyCalls.length = 0
 })
 
-after(() => new Promise<void>((resolve, reject) => {
+afterAll(() => new Promise<void>((resolve, reject) => {
   server.close((error) => error ? reject(error) : resolve())
 }))
 

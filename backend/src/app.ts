@@ -55,8 +55,8 @@ function isExtension(value: unknown): value is Extension {
 
 function loadExtension() {
   if (!env.AI_ENABLED) return undefined
-  const loadOptionalModule = createRequire(__filename)
-  const extension: unknown = loadOptionalModule('./modules/ai/index.js')
+  const loadOptionalModule = createRequire(import.meta.url)
+  const extension: unknown = loadOptionalModule('./modules/ai/index.ts')
   if (!isExtension(extension)) throw new Error('Invalid AI extension')
   return extension
 }

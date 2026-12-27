@@ -1,5 +1,5 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -237,7 +237,7 @@ function memoryDb() {
   }
 }
 
-function install(t: TestContext, fixture = memoryDb()) {
+function install(fixture = memoryDb()) {
   const original = Reflect.get(prisma, '$transaction')
   Reflect.set(prisma, '$transaction', async (run: Function) => {
     fixture.locks.clear()
@@ -251,11 +251,11 @@ function install(t: TestContext, fixture = memoryDb()) {
       fixture.locks.clear()
     }
   })
-  t.after(() => { Reflect.set(prisma, '$transaction', original) })
+  onTestFinished(() => { Reflect.set(prisma, '$transaction', original) })
   return fixture
 }
 
-function installDelay(t: TestContext, fixture: ReturnType<typeof memoryDb>, throwOn?: string) {
+function installDelay(fixture: ReturnType<typeof memoryDb>, throwOn?: string) {
   const calls: Array<{ tx: unknown; userId: string; fileId: string }> = []
   installDependencies({
     delayAi: async ({ tx, userId, fileId }) => {
@@ -265,7 +265,7 @@ function installDelay(t: TestContext, fixture: ReturnType<typeof memoryDb>, thro
     },
     retireAi: async () => undefined,
   })
-  t.after(() => {
+  onTestFinished(() => {
     installDependencies({ delayAi: async () => undefined, retireAi: async () => undefined })
   })
   return calls
@@ -280,11 +280,11 @@ test('compression tasks accept supported image and video MIME types only', () =>
     assert.equal(compressionTaskFor(mime), null)
 })
 
-test('google_drive jobs stay gated until conditional writes are verifiable', async t => {
-  const fixture = install(t)
-  const calls = installDelay(t, fixture)
+test('google_drive jobs stay gated until conditional writes are verifiable', async () => {
+  const fixture = install()
+  const calls = installDelay(fixture)
   const previous = process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-  t.after(() => {
+  onTestFinished(() => {
     if (previous === undefined) delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
     else process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = previous
   })
@@ -305,10 +305,10 @@ test('google_drive jobs stay gated until conditional writes are verifiable', asy
   assert.equal(calls.length, 2)
 })
 
-test('manual queue walks owned recursive folders without a size threshold and snapshots expectedMode', async t => {
-  const fixture = install(t)
+test('manual queue walks owned recursive folders without a size threshold and snapshots expectedMode', async () => {
+  const fixture = install()
   fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'review', imageMiB: 5, videoMiB: 100 })
-  const calls = installDelay(t, fixture)
+  const calls = installDelay(fixture)
 
   fixture.putFolder({ id: 'root', userId: 'owner', parentId: null, deletedAt: null })
   fixture.putFolder({ id: 'child', userId: 'owner', parentId: 'root', deletedAt: null })
@@ -355,9 +355,9 @@ test('manual queue walks owned recursive folders without a size threshold and sn
   assert.ok(lockFirst >= 0)
 })
 
-test('manual compression reopens only a skipped version, even below threshold in replace mode', async t => {
-  const fixture = install(t)
-  installDelay(t, fixture)
+test('manual compression reopens only a skipped version, even below threshold in replace mode', async () => {
+  const fixture = install()
+  installDelay(fixture)
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace', imageMiB: 5, videoMiB: 100 })
   fixture.putFile(row('clip', { mimeType: 'video/x-matroska', sizeBytes: 1n * MiB }))
   const manual = () => queueManual({ userId: 'owner', fileIds: ['clip'], folderIds: [], expectedMode: 'replace' })
@@ -373,9 +373,9 @@ test('manual compression reopens only a skipped version, even below threshold in
   assert.equal(fixture.jobs.size, 1)
 })
 
-test('manual queue protects disabled users, stale policy modes, compressed versions, and existing job rows', async t => {
-  const fixture = install(t)
-  const calls = installDelay(t, fixture)
+test('manual queue protects disabled users, stale policy modes, compressed versions, and existing job rows', async () => {
+  const fixture = install()
+  const calls = installDelay(fixture)
   fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'replace', imageMiB: 5, videoMiB: 100 })
   const photo = fixture.putFile(row('photo', { sizeBytes: 100n }))
 
@@ -417,9 +417,9 @@ test('manual queue protects disabled users, stale policy modes, compressed versi
   assert.equal(calls.length, 3)
 })
 
-test('automatic queue is strict at thresholds, obeys policy snapshots, and skips existing versions and disabled users', async t => {
-  const fixture = install(t)
-  const calls = installDelay(t, fixture)
+test('automatic queue is strict at thresholds, obeys policy snapshots, and skips existing versions and disabled users', async () => {
+  const fixture = install()
+  const calls = installDelay(fixture)
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
   const auto = (file: FileRow) => prisma.$transaction(tx => enqueueAutomaticInTransaction(tx, file))
 
@@ -475,12 +475,12 @@ test('automatic queue is strict at thresholds, obeys policy snapshots, and skips
   assert.equal(await auto(noPolicy), 0)
 })
 
-test('upload publication queues automatic compression atomically but replays do not enqueue old files', async t => {
-  const fixture = install(t)
-  const calls = installDelay(t, fixture)
+test('upload publication queues automatic compression atomically but replays do not enqueue old files', async () => {
+  const fixture = install()
+  const calls = installDelay(fixture)
   const previousDriveFlag = process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
   process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = 'true'
-  t.after(() => {
+  onTestFinished(() => {
     if (previousDriveFlag === undefined) delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
     else process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = previousDriveFlag
   })
@@ -536,7 +536,7 @@ test('upload publication queues automatic compression atomically but replays do 
 
   // A failure in the dependency hook rolls the whole publication transaction
   // back, including the file row, upload session transition and job insert.
-  installDelay(t, fixture, 'atomic-provider')
+  installDelay(fixture, 'atomic-provider')
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
   const failedSession = {
     id: 'session-3', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,

@@ -1,5 +1,4 @@
-#!/usr/bin/env node
-// Executed on stdin in the actual backend image, with no host mounts.
+// Piped to `bun run -` from the backend image's /app, with no host mounts.
 // Seeds synthetic persisted thumbnails, then measures warm HTTP delivery.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -9,11 +8,12 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
-import { app } from './dist/app.js'
-import { prisma } from './dist/config/prisma.js'
-import { encryptText } from './dist/utils/crypto.js'
-import { signAccessToken } from './dist/utils/jwt.js'
-import { profileVersion } from './dist/modules/media/profile.js'
+import { app } from './src/app.ts'
+import { prisma } from './src/config/prisma.ts'
+import { encryptText } from './src/utils/crypto.ts'
+import { signAccessToken } from './src/utils/jwt.ts'
+import { profileVersion } from './src/modules/media/profile.ts'
+import { sourceVersion } from './src/modules/media/version.ts'
 
 const OWNERS = Number(process.env.BENCH_OWNERS ?? 4)
 const FILES_PER_OWNER = Number(process.env.BENCH_FILES_PER_OWNER ?? 16)
@@ -27,14 +27,6 @@ const commit = process.env.BENCH_COMMIT || null
 for (const [name, value] of Object.entries({ OWNERS, FILES_PER_OWNER, WARM_ROUNDS, REVALIDATE_ROUNDS, CONCURRENT_ROUNDS, CONCURRENT_PER_OWNER })) {
   if (!Number.isInteger(value) || value < 1) throw new Error(`Invalid benchmark size ${name}=${value}`)
 }
-
-let sourceVersion
-try {
-  ;({ sourceVersion } = await import('./dist/modules/media/version.js'))
-} catch {
-  // Phase 1 has no version.ts; queue.ts is the source of the identity there.
-}
-if (typeof sourceVersion !== 'function') ({ sourceVersion } = await import('./dist/modules/media/queue.js'))
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 
@@ -570,7 +562,7 @@ try {
     commit,
     generatedAt: new Date().toISOString(),
     environment: {
-      node: process.version,
+      bun: Bun.version,
       platform: `${process.platform}/${process.arch}`,
       cpuCount: os.cpus().length,
       cpuModel: os.cpus()[0]?.model ?? null,

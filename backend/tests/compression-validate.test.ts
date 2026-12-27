@@ -1,7 +1,7 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
 import sharp from 'sharp'
 import { validate, type Asset } from '../src/modules/compression/validate.js'
 

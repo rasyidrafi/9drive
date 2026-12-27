@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -9,7 +9,7 @@ let vite
 let CompressionJobDetails
 let model
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -21,7 +21,7 @@ before(async () => {
   ;({ CompressionJobDetails } = await vite.ssrLoadModule('/src/modules/settings/compression-job-presentation.tsx'))
 })
 
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 const job = {
   id: 'job-1',

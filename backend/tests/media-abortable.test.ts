@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { abortable } from '../src/modules/media-frames/abortable.js'
 
 test('an already aborted signal skips work and preserves its reason', async () => {

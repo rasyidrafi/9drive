@@ -1,10 +1,10 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { renderStoryboard } from '../src/modules/renditions/storyboard.js'
@@ -13,14 +13,14 @@ const execFileP = promisify(execFile)
 const signal = () => new AbortController().signal
 
 let ffmpeg = false
-test.before(async () => {
+await (async () => {
   try {
     await execFileP('ffmpeg', ['-version'])
     await execFileP('ffprobe', ['-version'])
     const { stdout } = await execFileP('ffmpeg', ['-hide_banner', '-encoders'])
     ffmpeg = stdout.includes('libwebp')
   } catch { /* optional on hosts without FFmpeg/libwebp */ }
-})
+})()
 
 async function makeVideo(dir: string, name: string, source: string, args: string[]): Promise<string> {
   const path = join(dir, name)
@@ -61,10 +61,9 @@ function parseVtt(vtt: string): Cue[] {
   })
 }
 
-test('renders a real FFmpeg WebP sprite and relative WebVTT cue map', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('renders a real FFmpeg WebP sprite and relative WebVTT cue map', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'sample.mp4', 'testsrc2=s=320x180:r=10:d=12', [
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
@@ -103,12 +102,11 @@ test('renders a real FFmpeg WebP sprite and relative WebVTT cue map', async t =>
     hashes.add(createHash('sha256').update(tile).digest('hex'))
   }
   assert.equal(hashes.size, cues.length)
-})
+}, 120_000)
 
-test('fits a portrait video into uniform tiles and clamps the final cue', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('fits a portrait video into uniform tiles and clamps the final cue', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-portrait-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'portrait.mp4', 'testsrc2=s=180x320:r=10:d=6', [
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
@@ -121,12 +119,11 @@ test('fits a portrait video into uniform tiles and clamps the final cue', async 
   ])
   const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 320, 90])
-})
+}, 120_000)
 
-test('supports WebM input and VP9 decoding', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('supports WebM input and VP9 decoding', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-webm-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'sample.webm', 'testsrc2=s=160x90:r=5:d=7', [
     '-c:v', 'libvpx-vp9', '-b:v', '100k', '-pix_fmt', 'yuv420p',
   ])
@@ -138,12 +135,11 @@ test('supports WebM input and VP9 decoding', async t => {
   ])
   const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 320, 90])
-})
+}, 120_000)
 
-test('caps long videos at 100 tiles in a 10x10 sprite and covers the full timeline', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('caps long videos at 100 tiles in a 10x10 sprite and covers the full timeline', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-long-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'long.mp4', 'color=c=blue:s=160x90:r=1:d=600', [
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
@@ -159,12 +155,11 @@ test('caps long videos at 100 tiles in a 10x10 sprite and covers the full timeli
   assert.equal(Math.max(...cues.map(cue => cue.y)), 810)
   const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 1600, 900])
-})
+}, 120_000)
 
-test('returns undefined and writes nothing for unsupported or missing video', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('returns undefined and writes nothing for unsupported or missing video', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-unsupported-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const out = join(dir, 'out')
   assert.equal(await renderStoryboard(join(dir, 'missing.mp4'), { outputDir: out, signal: signal() }), undefined)
   await writeFile(join(dir, 'garbage.mp4'), 'not a video')
@@ -175,12 +170,11 @@ test('returns undefined and writes nothing for unsupported or missing video', as
   ])
   assert.equal(await renderStoryboard(audio, { outputDir: out, signal: signal() }), undefined)
   await assert.rejects(readdir(out), /ENOENT/, 'output directory is not created for skipped videos')
-})
+}, 120_000)
 
-test('aborting rejects with AbortError and never publishes partial outputs', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg with libwebp not available')
+test.skipIf(!ffmpeg)('aborting rejects with AbortError and never publishes partial outputs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-abort-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'sample.mp4', 'testsrc2=s=320x180:r=10:d=12', [
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
@@ -196,4 +190,4 @@ test('aborting rejects with AbortError and never publishes partial outputs', asy
   controller.abort()
   await assert.rejects(pending, (error: Error) => error.name === 'AbortError')
   await assert.rejects(readdir(out), /ENOENT/)
-})
+}, 120_000)

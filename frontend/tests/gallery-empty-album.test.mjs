@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -10,7 +10,7 @@ function control(container, tag, label) {
   return element
 }
 
-async function mountGallery(t, files = []) {
+async function mountGallery(files = []) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://9drive.test/' })
   const globals = {
     window: dom.window,
@@ -28,7 +28,7 @@ async function mountGallery(t, files = []) {
   const originalGlobals = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
   const originalNodeEnv = process.env.NODE_ENV
   let vite, act, root
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       if (root) await act(async () => root.unmount())
       await vite?.close()
@@ -49,7 +49,7 @@ async function mountGallery(t, files = []) {
   const album = { id: 'empty-album', name: 'Empty album', count: 0, coverFileId: null, coverThumbnailVersion: null }
   const galleryRequests = []
   const unexpected = []
-  t.mock.method(globalThis, 'fetch', async (input, options = {}) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
     const url = new URL(String(input), dom.window.location.href)
     const method = options.method ?? 'GET'
     if (method === 'GET' && url.pathname === '/library/albums') return Response.json({ albums: [album] })
@@ -85,11 +85,11 @@ async function mountGallery(t, files = []) {
   return { container, act, album, galleryRequests, unexpected }
 }
 
-test('gallery modifier clicks and select-all include unmounted items up to the action limit', async t => {
+test('gallery modifier clicks and select-all include unmounted items up to the action limit', async () => {
   const files = Array.from({ length: 105 }, (_, index) => ({
     id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
   }))
-  const { container, act } = await mountGallery(t, files)
+  const { container, act } = await mountGallery(files)
   const tiles = container.querySelectorAll('.gallery-open')
   assert.ok(tiles.length >= 4 && tiles.length < files.length)
   async function click(index, keys) {
@@ -104,8 +104,8 @@ test('gallery modifier clicks and select-all include unmounted items up to the a
   assert.match(container.textContent, /100 selected \(limit 100\)/)
 })
 
-test('Show all albums clears the empty album filter and loads the whole gallery', async (t) => {
-  const { container, act, album, galleryRequests, unexpected } = await mountGallery(t)
+test('Show all albums clears the empty album filter and loads the whole gallery', async () => {
+  const { container, act, album, galleryRequests, unexpected } = await mountGallery()
   const allAlbums = control(container, 'button', 'All albums')
   const albumButton = container.querySelector('button[title="Empty album (0)"]')
   assert.ok(albumButton, 'Missing empty album button')
@@ -125,3 +125,5 @@ test('Show all albums clears the empty album filter and loads the whole gallery'
   assert.doesNotMatch(container.textContent, /No matching items in this album|Show all albums/)
   assert.deepEqual(unexpected, [])
 })
+
+afterEach(() => mock.restore())

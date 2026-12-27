@@ -10,7 +10,7 @@ services:
     build: ../backend
     depends_on:
       backend: {condition: service_healthy}
-    entrypoint: [node, dist/modules/renditions/worker.js, image]
+    entrypoint: [bun, src/modules/renditions/worker.ts, image]
     read_only: true
     tmpfs: ['/tmp:size=512m,mode=1777']
     cap_drop: [ALL]
@@ -34,7 +34,7 @@ services:
     build: ../backend
     depends_on:
       backend: {condition: service_healthy}
-    entrypoint: [node, dist/modules/renditions/worker.js, video]
+    entrypoint: [bun, src/modules/renditions/worker.ts, video]
     read_only: true
     tmpfs: ['/tmp:size=2g,mode=1777']
     cap_drop: [ALL]

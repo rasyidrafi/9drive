@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import test, { after } from 'node:test'
+import { afterAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
@@ -12,7 +12,7 @@ const entry = 'gallery-actions-test-entry'
 const bundleDir = fileURLToPath(new URL('.gallery-actions-test-bundle', import.meta.url))
 rmSync(bundleDir, { recursive: true, force: true })
 mkdirSync(bundleDir, { recursive: true })
-after(() => rmSync(bundleDir, { recursive: true, force: true }))
+afterAll(() => rmSync(bundleDir, { recursive: true, force: true }))
 
 const bundle = await build({
   configFile: false,

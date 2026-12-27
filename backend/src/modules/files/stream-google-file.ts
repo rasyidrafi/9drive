@@ -2,7 +2,6 @@ import { HTTP } from '../../utils/http-status.js'
 import type { Response } from 'express'
 import type { ConnectedAccount, File } from '@prisma/client'
 import { Readable } from 'node:stream'
-import type { ReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { contentDisposition } from '../../utils/content-disposition.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
@@ -171,7 +170,7 @@ async function sendProviderStream(session: StreamSession, input: {
     res.end()
     return
   }
-  const body = Readable.fromWeb(response.body as ReadableStream<Uint8Array>, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES, signal })
+  const body = Readable.fromWeb(response.body, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES, signal })
   await pipeline(body, res, { signal })
 }
 

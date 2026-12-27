@@ -1,5 +1,5 @@
+import { onTestFinished } from 'bun:test'
 import assert from 'node:assert/strict'
-import type { TestContext } from 'node:test'
 import { loadProfileCatalog, withProfileId } from '../../src/modules/ai/profile-catalog.js'
 import type { ProfileDescriptor } from '../../src/modules/ai/profile-spec.js'
 import { profileSpace } from '../../src/modules/ai/vector/points.js'
@@ -63,10 +63,10 @@ export function fakeStore(overrides: Partial<Store> = {}): Store {
   }
 }
 
-export function substitute(t: TestContext, target: object, patch: Record<string, unknown>) {
+export function substitute(target: object, patch: Record<string, unknown>) {
   for (const [key, value] of Object.entries(patch)) {
     const original: unknown = Reflect.get(target, key)
     Reflect.set(target, key, value)
-    t.after(() => { Reflect.set(target, key, original) })
+    onTestFinished(() => { Reflect.set(target, key, original) })
   }
 }

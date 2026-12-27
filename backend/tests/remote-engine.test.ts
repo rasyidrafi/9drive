@@ -1,9 +1,9 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { execute } from '../src/modules/renditions/remote-engine.js'
@@ -12,7 +12,7 @@ const exec = promisify(execFile)
 const signal = () => new AbortController().signal
 let available = false
 
-test.before(async () => {
+await (async () => {
   try {
     await exec('ffprobe', ['-version'])
     const { stdout } = await exec('ffmpeg', ['-hide_banner', '-encoders'])
@@ -20,7 +20,7 @@ test.before(async () => {
   } catch {
     available = false
   }
-})
+})()
 
 async function temporary(run: (directory: string) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), 'remote-engine-test-'))
@@ -69,8 +69,7 @@ test('remote video validates job tiers before rendering', async () => {
   })
 })
 
-test('remote video uses job tiers rather than executor tier settings', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('remote video uses job tiers rather than executor tier settings', async () => {
   await temporary(async directory => {
     const input = path.join(directory, 'source.mp4'), outputDir = path.join(directory, 'out')
     await exec('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', '-y',
@@ -89,7 +88,7 @@ test('remote video uses job tiers rather than executor tier settings', async t =
       else process.env.RENDITION_TIERS = previous
     }
   })
-})
+}, 120_000)
 
 test('remote engine renders an image preview into flat files', async () => {
   await temporary(async directory => {
@@ -106,8 +105,7 @@ test('remote engine renders an image preview into flat files', async () => {
   })
 })
 
-test('remote engine extracts a manual frame into flat thumbnail and poster files', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('remote engine extracts a manual frame into flat thumbnail and poster files', async () => {
   await temporary(async directory => {
     const input = await video(directory)
     const outputDir = path.join(directory, 'out')
@@ -119,10 +117,9 @@ test('remote engine extracts a manual frame into flat thumbnail and poster files
     assert.equal((await sharp(path.join(outputDir, 'thumbnail.webp')).metadata()).format, 'webp')
     assert.equal((await sharp(path.join(outputDir, 'poster.webp')).metadata()).format, 'webp')
   })
-})
+}, 120_000)
 
-test('remote engine flattens HLS so every artifact is a safe top-level file', async t => {
-  if (!available) return t.skip('FFmpeg and encoders required')
+test.skipIf(!available)('remote engine flattens HLS so every artifact is a safe top-level file', async () => {
   await temporary(async directory => {
     const input = await video(directory)
     const outputDir = path.join(directory, 'out')
@@ -146,4 +143,4 @@ test('remote engine flattens HLS so every artifact is a safe top-level file', as
     assert.match(playlist, /\d+p-segment-\d+\.m4s/)
     assert.ok((await stat(path.join(outputDir, 'poster.webp'))).size > 0)
   })
-})
+}, 120_000)

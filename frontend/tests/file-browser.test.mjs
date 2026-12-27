@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -8,7 +8,7 @@ const src = fileURLToPath(new URL('../src', import.meta.url))
 const date = '2025-01-01T00:00:00Z'
 let dom, vite, act, h, createRoot, MemoryRouter, Routes, Route, Outlet, useLocation, AllFilesPage
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test' })
   const { window } = dom
@@ -42,7 +42,7 @@ before(async () => {
   ;({ AllFilesPage } = await vite.ssrLoadModule('/src/pages/AllFilesPage.tsx'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 function file(id, name, folderId = null) {
   return { id, name, folderId, mimeType: 'application/pdf', sizeBytes: '100', createdAt: date, thumbnailVersion: '1' }
@@ -53,11 +53,11 @@ function Workspace() {
   return h('div', { 'data-route-search': search }, h(Outlet, { context: { accounts: [] } }))
 }
 
-async function mount(t, onMutation) {
+async function mount(onMutation) {
   const requests = []
   const folderFiles = [file('draft', 'Draft.pdf', 'reports')]
   const unexpected = []
-  t.mock.method(globalThis, 'fetch', async (input, { method = 'GET', body } = {}) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (input, { method = 'GET', body } = {}) => {
     const url = new URL(input)
     requests.push({ url, method })
     if (onMutation && (method === 'PATCH' || (method === 'POST' && url.pathname === '/folders'))) {
@@ -77,7 +77,7 @@ async function mount(t, onMutation) {
   })
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  t.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     container.remove()
     assert.deepEqual(unexpected, [])
@@ -98,8 +98,8 @@ async function click(container, selector) {
   await act(async () => control.click())
 }
 
-test('dropping a file into a folder reports the move once, in a dismissible toast', async t => {
-  const { container } = await mount(t, (path, body) => {
+test('dropping a file into a folder reports the move once, in a dismissible toast', async () => {
+  const { container } = await mount((path, body) => {
     assert.equal(path, '/files/batch')
     assert.deepEqual(body, { fileIds: ['guide'], folderId: 'reports' })
     return Response.json({ status: 'ok' })
@@ -114,11 +114,11 @@ test('dropping a file into a folder reports the move once, in a dismissible toas
   assert.doesNotMatch(container.textContent, /moved/i)
 })
 
-test('settings confirmations use a toast while errors stay inline', async t => {
+test('settings confirmations use a toast while errors stay inline', async () => {
   const { StorageNotice } = await vite.ssrLoadModule('/src/modules/storage/storage-ui.tsx')
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  t.after(async () => { await act(async () => root.unmount()); container.remove() })
+  onTestFinished(async () => { await act(async () => root.unmount()); container.remove() })
   const render = feedback => act(async () => root.render(h(StorageNotice, { feedback })))
   await render({ text: 'Routing saved.' })
   assert.equal(container.querySelector('[role="status"]').textContent, 'Routing saved.')
@@ -128,8 +128,8 @@ test('settings confirmations use a toast while errors stay inline', async t => {
   assert.equal(container.querySelector('.storage-notice[role="alert"]').textContent, 'Routing failed.')
 })
 
-test('folder navigation scopes listing requests and upload completion refreshes that folder', async t => {
-  const { container, folderFiles, search, listings } = await mount(t)
+test('folder navigation scopes listing requests and upload completion refreshes that folder', async () => {
+  const { container, folderFiles, search, listings } = await mount()
   assert.match(container.textContent, /Guide\.pdf/)
   assert.deepEqual(listings().map(({ url }) => url.searchParams.get('folderId')), [null])
   await click(container, 'button[title="Reports"]')
@@ -144,8 +144,8 @@ test('folder navigation scopes listing requests and upload completion refreshes 
   assert.deepEqual(listings().map(({ url }) => url.searchParams.get('folderId')), [null, 'reports', 'reports'])
 })
 
-test('modifier clicks extend selection in display order and select-all leaves editors alone', async t => {
-  const { container, folderFiles, search } = await mount(t)
+test('modifier clicks extend selection in display order and select-all leaves editors alone', async () => {
+  const { container, folderFiles, search } = await mount()
   for (const id of ['a', 'b', 'c', 'd']) folderFiles.push(file(id, `${id}.pdf`, 'reports'))
   await click(container, 'button[title="Reports"]')
   const cards = container.querySelectorAll('button.folio-open[title*=".pdf"]')
@@ -174,8 +174,8 @@ test('modifier clicks extend selection in display order and select-all leaves ed
   assert.deepEqual(checked(), [true, true, true, true, true])
 })
 
-test('clearing file selection permits opening and closing a URL-backed document preview', async t => {
-  const { container, search, requests } = await mount(t)
+test('clearing file selection permits opening and closing a URL-backed document preview', async () => {
+  const { container, search, requests } = await mount()
   const checkbox = '[aria-label="Select Guide.pdf"]'
   await click(container, checkbox)
   assert.equal(container.querySelector(checkbox).checked, true)
@@ -212,9 +212,9 @@ async function submitName(field, next) {
   await act(async () => submit.click())
 }
 
-test('new folder focuses the name and creates with the default submit button', async t => {
+test('new folder focuses the name and creates with the default submit button', async () => {
   const names = []
-  const { container } = await mount(t, (path, body) => {
+  const { container } = await mount((path, body) => {
     names.push(body.name)
     return Response.json({ status: 'ok' })
   })
@@ -227,10 +227,10 @@ test('new folder focuses the name and creates with the default submit button', a
   assert.match(container.textContent, /Folder created/)
 })
 
-test('pending folder creation locks dismissal, then allows retry with the original name', async t => {
+test('pending folder creation locks dismissal, then allows retry with the original name', async () => {
   const pending = Promise.withResolvers()
   let attempts = 0
-  const { container } = await mount(t, () => ++attempts === 1 ? pending.promise : Response.json({ status: 'ok' }))
+  const { container } = await mount(() => ++attempts === 1 ? pending.promise : Response.json({ status: 'ok' }))
   await click(container, '[aria-label="New folder"]')
   const dialog = container.querySelector('dialog[open]')
   const field = dialog.querySelector('input[required]')
@@ -258,13 +258,13 @@ test('pending folder creation locks dismissal, then allows retry with the origin
   assert.ok(!dialog.open)
 })
 
-test('permanent deletion shows progress on the button, keeps uncertain results open and toasts success', async t => {
+test('permanent deletion shows progress on the button, keeps uncertain results open and toasts success', async () => {
   const { TrashPage } = await vite.ssrLoadModule('/src/pages/TrashPage.tsx')
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const originalFrame = globalThis.requestAnimationFrame
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0)
-  t.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     container.remove()
     globalThis.requestAnimationFrame = originalFrame
@@ -272,7 +272,7 @@ test('permanent deletion shows progress on the button, keeps uncertain results o
   const pending = Promise.withResolvers()
   let attempts = 0
   const item = { ...file('old', 'Old.pdf'), provider: 'google_drive', connectedAccount: null, deletedAt: date }
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     if (options.method === 'DELETE') return ++attempts === 1 ? pending.promise : Response.json({ deleted: 1, failed: [] })
     return Response.json({ files: attempts === 2 ? [] : [item] })
   })
@@ -296,10 +296,10 @@ test('permanent deletion shows progress on the button, keeps uncertain results o
   assert.ok(container.querySelector('[aria-label="Dismiss notification"]'))
 })
 
-test('file and folder renames keep distinct selection, payload and pending behavior', async t => {
+test('file and folder renames keep distinct selection, payload and pending behavior', async () => {
   const changes = []
   const pending = Promise.withResolvers()
-  const { container } = await mount(t, (path, body) => {
+  const { container } = await mount((path, body) => {
     changes.push({ path, body })
     return changes.length === 1 ? pending.promise : Response.json({ status: 'ok' })
   })
@@ -325,3 +325,5 @@ test('file and folder renames keep distinct selection, payload and pending behav
   assert.deepEqual(Object.keys(changes[1].body).sort(), ['color', 'iconUrl', 'name'])
   assert.ok(container.querySelector('dialog[open]') === null)
 })
+
+afterEach(() => mock.restore())

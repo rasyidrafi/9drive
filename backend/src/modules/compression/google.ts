@@ -257,7 +257,7 @@ export async function promote(file: StorageContext, { id, name, etag }: PromoteO
   })
   const response = await request({
     file,
-    url: `${GOOGLE_API}/drive/v2/files/${id}?${params}`,
+    url: `${GOOGLE_API}/drive/v2/files/${id}?${params.toString()}`,
     init: {
       method: 'PATCH',
       headers: { 'If-Match': etag, 'Content-Type': 'application/json' },

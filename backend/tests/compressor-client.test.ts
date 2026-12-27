@@ -1,3 +1,4 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -5,7 +6,6 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import {
   CompressionWorkerClient,
   CompressionWorkerError,
@@ -42,7 +42,7 @@ async function body(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-async function server(t: TestContext, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) {
+async function server(handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) {
   const errors: unknown[] = []
   const instance = createServer((req, res) => {
     Promise.resolve().then(() => handler(req, res)).catch(error => {
@@ -55,16 +55,16 @@ async function server(t: TestContext, handler: (req: IncomingMessage, res: Serve
   await once(instance, 'listening')
   const address = instance.address()
   assert.ok(address && typeof address !== 'string')
-  t.after(async () => {
+  onTestFinished(async () => {
     instance.closeAllConnections()
     await new Promise<void>(resolve => instance.close(() => resolve()))
   })
   return { errors, instance, url: `http://127.0.0.1:${address.port}/worker/v2/compression` }
 }
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-compressor-client-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -78,10 +78,10 @@ test('configuration rejects unsafe URLs, credentials and missing tasks', () => {
   assert.equal(outputMimeForTask('video.compress'), 'video/mp4')
 })
 
-test('heartbeat, claim, renew, skip and fail use bearer auth, lease header and exact JSON payloads', async t => {
+test('heartbeat, claim, renew, skip and fail use bearer auth, lease header and exact JSON payloads', async () => {
   const seen: Array<{ method?: string; path: string; auth?: string; lease?: string; body: unknown }> = []
   let claims = 0
-  const fixture = await server(t, async (req, res) => {
+  const fixture = await server(async (req, res) => {
     const path = (req.url ?? '').replace('/worker/v2/compression', '')
     const raw = await body(req)
     const parsed = raw.length ? JSON.parse(raw.toString('utf8')) : undefined
@@ -132,9 +132,9 @@ test('heartbeat, claim, renew, skip and fail use bearer auth, lease header and e
   ])
 })
 
-test('heartbeat sends capability and resource metadata without modification', async t => {
+test('heartbeat sends capability and resource metadata without modification', async () => {
   let received: unknown
-  const fixture = await server(t, async (req, res) => {
+  const fixture = await server(async (req, res) => {
     received = JSON.parse((await body(req)).toString())
     res.writeHead(200).end('{}')
   })
@@ -146,9 +146,9 @@ test('heartbeat sends capability and resource metadata without modification', as
   assert.deepEqual(fixture.errors, [])
 })
 
-test('claim response shapes and invalid inputs are rejected without leaking server details', async t => {
+test('claim response shapes and invalid inputs are rejected without leaking server details', async () => {
   let reply: unknown = { job: null }
-  const fixture = await server(t, (_req, res) => {
+  const fixture = await server((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
   })
   const client = new CompressionWorkerClient(fixture.url, credential)
@@ -174,21 +174,21 @@ test('claim response shapes and invalid inputs are rejected without leaking serv
   assert.deepEqual(fixture.errors, [])
 })
 
-test('worker never follows redirects with bearer credentials', async t => {
+test('worker never follows redirects with bearer credentials', async () => {
   let redirected = 0
-  const target = await server(t, (_req, res) => { redirected++; res.writeHead(200).end('{}') })
-  const origin = await server(t, (_req, res) => { res.writeHead(302, { Location: target.url }).end() })
+  const target = await server((_req, res) => { redirected++; res.writeHead(200).end('{}') })
+  const origin = await server((_req, res) => { res.writeHead(302, { Location: target.url }).end() })
   const client = new CompressionWorkerClient(origin.url, credential)
   await assert.rejects(client.heartbeat(['image.compress'], new AbortController().signal), { code: 'INPUT_UNAVAILABLE' })
   assert.equal(redirected, 0)
   assert.deepEqual(target.errors, [])
 })
 
-test('downloadInput streams exact declared bytes and removes partial files on every failure', async t => {
-  const directory = await temporary(t)
+test('downloadInput streams exact declared bytes and removes partial files on every failure', async () => {
+  const directory = await temporary()
   const data = Buffer.from('0123456789abcdef')
   let mode: 'ok' | 'short' | 'long' | 'revoked' | 'encoded' | 'wrong-length' = 'ok'
-  const fixture = await server(t, (req, res) => {
+  const fixture = await server((req, res) => {
     assert.equal(req.headers['x-worker-lease'], lease)
     assert.equal(req.headers['accept-encoding'], 'identity')
     if (mode === 'revoked') { res.writeHead(403).end(); return }
@@ -216,14 +216,14 @@ test('downloadInput streams exact declared bytes and removes partial files on ev
   assert.deepEqual(fixture.errors, [])
 })
 
-test('output declaration and offset responses are validated before any transfer', async t => {
-  const directory = await temporary(t)
+test('output declaration and offset responses are validated before any transfer', async () => {
+  const directory = await temporary()
   const output = Buffer.from('encoded-output-bytes')
   const source = join(directory, 'out')
   await writeFile(source, output)
   let opens = 0
   const puts: Array<{ range?: string; type?: string }> = []
-  const fixture = await server(t, async (req, res) => {
+  const fixture = await server(async (req, res) => {
     const path = (req.url ?? '').replace('/worker/v2/compression', '')
     if (path === '/jobs/job-1/output' && req.method === 'POST') {
       const value = JSON.parse((await body(req)).toString())
@@ -268,8 +268,8 @@ test('output declaration and offset responses are validated before any transfer'
   assert.deepEqual(fixture.errors, [])
 })
 
-test('uploadOutput resumes from partial offsets, reconciles lost responses and bounds stalls', async t => {
-  const directory = await temporary(t)
+test('uploadOutput resumes from partial offsets, reconciles lost responses and bounds stalls', async () => {
+  const directory = await temporary()
   const data = Buffer.from('abcdefghijklmnopqrst') // 20 bytes, chunkSize 8
   const source = join(directory, 'output.mp4')
   await writeFile(source, data)
@@ -285,7 +285,7 @@ test('uploadOutput resumes from partial offsets, reconciles lost responses and b
   let opens = 0
   let puts = 0
   let bytesSent = 0
-  const fixture = await server(t, async (req, res) => {
+  const fixture = await server(async (req, res) => {
     const path = (req.url ?? '').replace('/worker/v2/compression', '')
     assert.equal(req.headers['x-worker-lease'], lease)
     if (req.method === 'POST' && path === '/jobs/job-1/output') {
@@ -366,10 +366,10 @@ test('uploadOutput resumes from partial offsets, reconciles lost responses and b
   assert.deepEqual(fixture.errors, [])
 })
 
-test('complete reports lease loss separately from transient output failures', async t => {
+test('complete reports lease loss separately from transient output failures', async () => {
   let status = 200
   let seen = 0
-  const fixture = await server(t, async (req, res) => {
+  const fixture = await server(async (req, res) => {
     assert.equal(req.url, '/worker/v2/compression/jobs/job-1/complete')
     assert.equal(req.method, 'POST')
     assert.equal(req.headers['x-worker-lease'], lease)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 let dom, vite, createElement, act, createRoot, MediaViewer, PublicFilePage, router, auth
 let root, container, harness
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://drive.test/' })
   for (const key of ['window', 'document', 'localStorage', 'HTMLElement', 'HTMLVideoElement']) globalThis[key] = dom.window[key]
@@ -85,7 +85,7 @@ afterEach(async () => {
   root = undefined; container?.remove(); container = undefined
   localStorage.clear()
 })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 const photo = id => ({ id, thumbnailVersion: 'v1', name: `${id}.jpg`, mimeType: 'image/jpeg' })
 const video = id => ({ id, thumbnailVersion: 'v1', name: `${id}.mp4`, mimeType: 'video/mp4' })

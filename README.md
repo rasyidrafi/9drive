@@ -17,9 +17,9 @@ docker compose up -d --build
 Use independent random secrets. Back up the encryption key with the database: losing it makes stored provider credentials unreadable. Open <http://localhost:5173> and create the first account (admin) before exposing the site. Set `ALLOW_REGISTRATION=false` to block additional sign-ups.
 
 - **Storage:** Add an S3 account in Settings or configure Google below. Virtual moves do not reorganize provider folders. Test upload, download and quota reporting before importing a library.
-- **Google Drive:** Enable the Drive API and configure a web OAuth client. Register `http://localhost:4000/connected-accounts/google/callback` or the exact public API equivalent. Save credentials in Settings or run `docker compose exec backend npm run seed:google-config` after configuring the Google variables. The app uses the encrypted database copy.
+- **Google Drive:** Enable the Drive API and configure a web OAuth client. Register `http://localhost:4000/connected-accounts/google/callback` or the exact public API equivalent. Save credentials in Settings or run `docker compose exec backend bun run seed:google-config` after configuring the Google variables. The app uses the encrypted database copy.
 - **HTTPS:** Keep services on loopback behind a reverse proxy. Set `FRONTEND_URL`, `VITE_API_URL` and the Google redirect URI to match public routes. Rebuild after changing Vite variables. Do not log credentials or query strings.
-- **Upgrades:** Back up MySQL, provider data and secrets. Backend startup applies migrations; investigate drift rather than resetting. Check `/health` (process), `/ready` (database) and admin-only `/system/health`. For legacy public Google permissions, inspect `docker compose exec backend npm run drive:revoke-public -- --dry-run` before removing access. Without `--dry-run`, the command revokes non-reader public permissions. `--all` includes reader links; preview that scope with `--dry-run --all` first.
+- **Upgrades:** Back up MySQL, provider data and secrets. Backend startup applies migrations; investigate drift rather than resetting. Check `/health` (process), `/ready` (database) and admin-only `/system/health`. For legacy public Google permissions, inspect `docker compose exec backend bun run drive:revoke-public -- --dry-run` before removing access. Without `--dry-run`, the command revokes non-reader public permissions. `--all` includes reader links; preview that scope with `--dry-run --all` first.
 
 ### Browser sessions
 
@@ -34,13 +34,15 @@ use the original JSON refresh-token API.
 
 ## Development
 
-Use Node 24, npm, MySQL 8 and recent FFmpeg/ffprobe with development headers, a C compiler and pkg-config. Run `bash setup.sh` or `./setup.ps1`, configure `backend/.env` and `frontend/.env`, then run `npm run prisma:migrate` in `backend/`. Start `npm run dev` in each service. For local media jobs build the native helper after installing dependencies:
+Use Bun 1.5.0, MySQL 8 and recent FFmpeg/ffprobe with development headers, a C compiler and pkg-config. Run `bash setup.sh` or `./setup.ps1`, configure `backend/.env` and `frontend/.env`, then run `bun run prisma:migrate` in `backend/`. The setup scripts install dependencies with `bun install --frozen-lockfile`; use the same command from each service directory for manual installs. Start `bun run dev` in each service. Bun runs the backend TypeScript directly from `backend/src/`; it does not need emitted JavaScript. For local media jobs build the native helper after installing dependencies:
 
 ```sh
 (cd backend && sh native/build.sh "$PWD/node_modules/.bin/9drive-video")
 ```
 
-`scripts/verify.sh` reinstalls packages, builds and tests both services. `e2e/run.sh` uses disposable Docker services. Append `ai` to either command for optional modules (Python 3.10+). See [coding rules](AGENTS.md), [UI conventions](DESIGN.md) and [media diagnostics](docs/media-metrics.md).
+From the affected service, run `../scripts/safe-check.sh bun run lint` and `../scripts/safe-check.sh bun run typecheck`. For a focused test, run `../scripts/safe-check.sh bun run test -- tests/<name>.test.ts` in the backend or use the `.test.mjs` path in the frontend.
+
+`scripts/verify.sh` reinstalls packages, verifies both services and builds the frontend. `e2e/run.sh` uses disposable Docker services. Append `ai` to either command for optional modules (Python 3.10+). See [coding rules](AGENTS.md), [UI conventions](DESIGN.md) and [media diagnostics](docs/media-metrics.md).
 
 ## Upload API
 
@@ -106,5 +108,5 @@ docker run --rm --read-only --user 10001:10001 --cap-drop ALL \
   -e COMPRESSION_WORKER_TOKEN_FILE=/run/secrets/compressor \
   -e COMPRESSION_API_URL=https://drive.example.com/api/worker/v2/compression \
   -e COMPRESSION_IMAGE_ENABLED=false -e COMPRESSION_VIDEO_ENABLED=true \
-  --entrypoint node nine-compressor dist/scripts/compression-worker.js
+  --entrypoint bun nine-compressor run src/scripts/compression-worker.ts
 ```

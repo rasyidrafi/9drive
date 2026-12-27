@@ -1,5 +1,5 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 import type { File, MediaJob } from '@prisma/client'
 import { Readable } from 'node:stream'
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
@@ -30,10 +30,10 @@ function file(id = 'file', fields: Partial<File> = {}): File {
   }
 }
 
-function replace(t: TestContext, target: object, name: string, implementation: Function) {
+function replace(target: object, name: string, implementation: Function) {
   const original = Reflect.get(target, name)
   Reflect.set(target, name, implementation)
-  t.after(() => { Reflect.set(target, name, original) })
+  onTestFinished(() => { Reflect.set(target, name, original) })
 }
 
 function memoryDb() {
@@ -144,7 +144,7 @@ test('enqueue is idempotent, promotes only queued work, respects policy, and rep
   assert.equal(jobs.size, 1)
 })
 
-test('backfill checkpoints bounded pages, resumes after failures, and does not let one owner starve another', async t => {
+test('backfill checkpoints bounded pages, resumes after failures, and does not let one owner starve another', async () => {
   const { db, jobs, policies, setFailure } = memoryDb()
   policies.set('a', { userId: 'a', backfillActive: true, backfillCursor: null })
   policies.set('b', { userId: 'b', backfillActive: true, backfillCursor: null })
@@ -152,20 +152,20 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
     ...Array.from({ length: 105 }, (_, n) => file(`a-${String(n).padStart(3, '0')}`, { userId: 'a' })),
     file('b-000', { userId: 'b' }),
   ]
-  replace(t, prisma, '$transaction', async (run: Function) => run(db))
-  replace(t, prisma.mediaPolicy, 'findMany', async ({ where, take }: any) => [...policies.values()]
+  replace(prisma, '$transaction', async (run: Function) => run(db))
+  replace(prisma.mediaPolicy, 'findMany', async ({ where, take }: any) => [...policies.values()]
     .filter(row => row.backfillActive && (!where.userId?.gt || row.userId > where.userId.gt))
     .sort((a, b) => a.userId.localeCompare(b.userId)).slice(0, take).map(({ userId, backfillCursor }) => ({ userId, backfillCursor })))
-  replace(t, prisma.mediaPolicy, 'updateMany', async ({ where, data }: any) => {
+  replace(prisma.mediaPolicy, 'updateMany', async ({ where, data }: any) => {
     const row = policies.get(where.userId)
     if (!row || !row.backfillActive || row.backfillCursor !== where.backfillCursor) return { count: 0 }
     Object.assign(row, data)
     return { count: 1 }
   })
-  replace(t, prisma.file, 'findMany', async ({ where, take }: any) => allFiles
+  replace(prisma.file, 'findMany', async ({ where, take }: any) => allFiles
     .filter(row => row.userId === where.userId && row.status === 'active' && (!where.id?.gt || row.id > where.id.gt))
     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, take))
-  replace(t, console, 'warn', () => undefined)
+  replace(console, 'warn', () => undefined)
   setFailure('a-020')
   await runMediaQueueBatch()
   assert.equal(policies.get('a').backfillCursor, null)
@@ -180,11 +180,11 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
   assert.ok([...jobs.values()].every(row => row.priority === 10))
 })
 
-test('Google upload publishes its automatic job in the same transaction and retries after failure', async t => {
+test('Google upload publishes its automatic job in the same transaction and retries after failure', async () => {
   const { db, jobs, setFailure } = memoryDb()
   let committed: File | null = null
   const session = { id: 'session', userId: 'owner', folderId: null, fileName: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, status: 'google_busy', s3UpdatedAt: new Date() }
-  replace(t, prisma, '$transaction', async (run: Function) => {
+  replace(prisma, '$transaction', async (run: Function) => {
     let pending: File | null = null
     const tx = {
       ...db,
@@ -210,7 +210,7 @@ test('Google upload publishes its automatic job in the same transaction and retr
   assert.equal([...jobs.values()][0].sourceVersion, sourceVersion(committed!))
 })
 
-test('S3 upload commits a video job atomically and can retry a failed queue write', async t => {
+test('S3 upload commits a video job atomically and can retry a failed queue write', async () => {
   const { db, jobs, setFailure } = memoryDb()
   const secret = encryptText('fixture')
   const session = { id: 's3-id', userId: 'owner', targetConnectedAccountId: 'account', sizeBytes: 6n,
@@ -218,16 +218,16 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   let row = { ...session }
   let committed: File | null = null
   let puts = 0
-  replace(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+  replace(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     connectedAccountId: 'account', bucket: 'bucket', prefix: 'drive', quotaBytes: null, region: 'us-east-1', accessKeyIdEncrypted: secret, secretAccessKeyEncrypted: secret,
   }))
-  replace(t, prisma.auditLog, 'create', async () => ({}))
-  replace(t, prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
+  replace(prisma.auditLog, 'create', async () => ({}))
+  replace(prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
     if (row.status !== where.status || row.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return { count: 0 }
     row = { ...row, ...data }
     return { count: 1 }
   })
-  replace(t, prisma, '$transaction', async (run: Function) => {
+  replace(prisma, '$transaction', async (run: Function) => {
     let pending: File | null = null
     let next = row
     const result = await run({
@@ -243,7 +243,7 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
     row = next
     return result
   })
-  t.mock.method(S3Client.prototype, 'send', async (command: PutObjectCommand | HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: PutObjectCommand | HeadObjectCommand) => {
     if (command instanceof HeadObjectCommand) return { ContentLength: 6, ContentType: 'video/mp4', Metadata: { '9drive-upload-session': 's3-id' } }
     assert.ok(command instanceof PutObjectCommand)
     puts++
@@ -265,7 +265,7 @@ test('S3 upload commits a video job atomically and can retry a failed queue writ
   assert.equal([...jobs.values()][0].priority, 50)
 })
 
-test('Google import reconciles provider content without undoing local moves or trash', async t => {
+test('Google import reconciles provider content without undoing local moves or trash', async () => {
   const { db, jobs } = memoryDb()
   const secret = encryptText('fixture')
   const captured = new Date('2020-01-01T00:00:00Z')
@@ -284,14 +284,14 @@ test('Google import reconciles provider content without undoing local moves or t
     accessTokenEncrypted: secret, refreshTokenEncrypted: secret, tokenExpiresAt: new Date(Date.now() + 3_600_000) }
   const virtual = { id: 'virtual', deletedAt: null as Date | null }
   const physical = { id: 'physical', providerFolderId: 'drive-folder' }
-  replace(t, prisma.compressionObject, 'findMany', async () => [])
-  replace(t, prisma.connectedAccount, 'findFirstOrThrow', async () => account)
-  replace(t, prisma.connectedAccount, 'findUniqueOrThrow', async () => { throw new Error('quota is independent') })
-  replace(t, prisma.providerConfig, 'findUniqueOrThrow', async () => ({ clientIdEncrypted: secret, clientSecretEncrypted: secret, redirectUri: 'http://localhost' }))
-  replace(t, prisma.folder, 'findMany', async () => [physical])
-  replace(t, prisma.folder, 'findFirstOrThrow', async () => virtual)
-  replace(t, prisma.auditLog, 'create', async () => ({}))
-  replace(t, prisma.file, 'findMany', async ({ where }: any) => [...records.values()]
+  replace(prisma.compressionObject, 'findMany', async () => [])
+  replace(prisma.connectedAccount, 'findFirstOrThrow', async () => account)
+  replace(prisma.connectedAccount, 'findUniqueOrThrow', async () => { throw new Error('quota is independent') })
+  replace(prisma.providerConfig, 'findUniqueOrThrow', async () => ({ clientIdEncrypted: secret, clientSecretEncrypted: secret, redirectUri: 'http://localhost' }))
+  replace(prisma.folder, 'findMany', async () => [physical])
+  replace(prisma.folder, 'findFirstOrThrow', async () => virtual)
+  replace(prisma.auditLog, 'create', async () => ({}))
+  replace(prisma.file, 'findMany', async ({ where }: any) => [...records.values()]
     .filter(row => (!where.id || where.id.in.includes(row.id)) && (!where.status || where.status === row.status))
     .map(row => ({ ...row, connectedAccount: account, folder: row.folderId === virtual.id ? virtual : null })))
   const update = async ({ where, data }: any) => {
@@ -300,14 +300,14 @@ test('Google import reconciles provider content without undoing local moves or t
     Object.assign(row, data)
     return { ...row }
   }
-  replace(t, prisma.file, 'update', update)
-  replace(t, prisma.file, 'updateMany', async ({ where, data }: any) => {
+  replace(prisma.file, 'update', update)
+  replace(prisma.file, 'updateMany', async ({ where, data }: any) => {
     const matching = [...records.values()].filter(row => row.userId === where.userId && row.status === where.status &&
       (where.id ? where.id.in.includes(row.id) : where.OR.some((key: File) => key.id === row.id && key.providerFileId === row.providerFileId && key.updatedAt === row.updatedAt)))
     for (const row of matching) Object.assign(row, data)
     return { count: matching.length }
   })
-  replace(t, google, 'drive', () => ({ files: {
+  replace(google, 'drive', () => ({ files: {
     list: async ({ fields }: any) => fields === 'files(id,name)'
       ? { data: { files: [{ id: 'root' }] } }
       : (assert.match(fields, /md5Checksum/), { data: { files: remote } }),
@@ -318,7 +318,7 @@ test('Google import reconciles provider content without undoing local moves or t
       remote.find(row => row.id === fileId)!.parents = [addParents]
     },
   } }))
-  replace(t, prisma, '$transaction', async (run: Function) => run({
+  replace(prisma, '$transaction', async (run: Function) => run({
     aiCanonicalPreview: { deleteMany: async ({ where }: any) => {
       assert.equal(where.userId, 'owner')
       const ids = typeof where.fileId === 'string' ? [where.fileId] : where.fileId.in
@@ -370,7 +370,7 @@ test('Google import reconciles provider content without undoing local moves or t
       return (error as { code?: string }).code
     }
   }
-  replace(t, prisma.fileShare, 'findFirst', async ({ where }: any) => {
+  replace(prisma.fileShare, 'findFirst', async ({ where }: any) => {
     assert.equal(where.enabled, true)
     return { file: row }
   })
@@ -426,3 +426,5 @@ test('Google import reconciles provider content without undoing local moves or t
   assert.equal(jobs.size, 3, 'same-size replacements retire the stale job')
   assert.ok([...jobs.values()].some(job => job.sourceVersion === sourceVersion(records.get('existing')!)))
 })
+
+afterEach(() => { mock.restore() })

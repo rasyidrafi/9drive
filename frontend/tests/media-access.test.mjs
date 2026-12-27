@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { createServer } from 'vite'
 
-test('private playback access uses an authenticated POST and the API-relative capability path', async t => {
+test('private playback access uses an authenticated POST and the API-relative capability path', async () => {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const originalFetch = globalThis.fetch
   const values = new Map()
@@ -16,7 +16,7 @@ test('private playback access uses an authenticated POST and the API-relative ca
   }
   const vite = await createServer({ configFile: false, envFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
-  t.after(async () => {
+  onTestFinished(async () => {
     await vite.close(); globalThis.fetch = originalFetch
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
     else delete globalThis.localStorage

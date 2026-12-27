@@ -1,28 +1,29 @@
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
-import { relative, resolve } from 'node:path'
-import { prepareLintCli } from './eslint.mjs'
+import { realpathSync, statSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
 
-const files = process.argv.slice(2).map(file => relative(process.cwd(), resolve(file)).replaceAll('\\', '/'))
-if (!files.length) throw new Error('Specify source files: npm run lint:fix -- src/example.ts')
-if (!files.every(file => /^src\/.+\.tsx?$/.test(file) && !file.includes('/node_modules/'))) {
+const root = realpathSync(resolve(import.meta.dirname, '..'))
+const cwd = realpathSync(process.cwd())
+if (![join(root, 'backend'), join(root, 'frontend')].includes(cwd)) {
+  throw new Error('Run lint-fix from the backend or frontend service.')
+}
+const files = process.argv.slice(2).map(file => resolve(file))
+if (!files.length) throw new Error('Specify source files: bun ../scripts/lint-fix.mjs src/example.ts')
+if (!files.every(file => {
+  const path = relative(cwd, file).split(sep)
+  return path[0] === 'src' && !path.includes('node_modules') && /\.tsx?$/.test(file) &&
+    realpathSync(file) === file && statSync(file).isFile()
+})) {
   throw new Error('Only TypeScript service source files can be fixed.')
 }
-prepareLintCli(process.cwd())
-const load = createRequire(resolve('package.json'))
-const { ESLint } = load('eslint')
-const safeFixes = new Set([
-  'import-x/newline-after-import',
-  '@typescript-eslint/return-await',
-  '@typescript-eslint/no-unnecessary-type-assertion',
-])
-const eslint = new ESLint({ fix: message => safeFixes.has(message.ruleId) })
-try {
-  execFileSync(process.execPath, [resolve('node_modules/@biomejs/biome/bin/biome'), 'check', '--write', '--assist-enabled=false', '--', ...files], { stdio: 'inherit' })
-} catch {
-  process.exitCode = 1
+
+const biome = join(cwd, 'node_modules/@biomejs/biome/bin/biome')
+for (const args of [
+  [biome, 'format', '--write'],
+  [biome, 'lint'],
+  ['lint', '--no-script', '--type-aware', '--tsconfig', 'tsconfig.ai.json', '--no-inline-config', '-c', 'lint.config.mjs'],
+]) {
+  const result = Bun.spawnSync([process.execPath, ...args, '--', ...files], {
+    cwd, stdout: 'inherit', stderr: 'inherit',
+  })
+  if (!result.success) process.exitCode = 1
 }
-const results = await eslint.lintFiles(files)
-await ESLint.outputFixes(results)
-console.log((await eslint.loadFormatter('stylish')).format(results))
-if (results.some(file => file.errorCount)) process.exitCode = 1

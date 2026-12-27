@@ -1,3 +1,4 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -6,7 +7,6 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   CompressionWorkerClient,
@@ -36,9 +36,9 @@ function job(overrides: Partial<CompressionJob> = {}): CompressionJob {
   }
 }
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-compressor-runner-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -76,8 +76,8 @@ function stubClient(overrides: Partial<CompressionWorkerClientLike> = {}, input 
   return { calls, client }
 }
 
-test('processCompressionJob encodes, hashes the exact output and completes with a clean private workspace', async t => {
-  const workRoot = await temporary(t)
+test('processCompressionJob encodes, hashes the exact output and completes with a clean private workspace', async () => {
+  const workRoot = await temporary()
   const seen: { input?: string; output?: string; inputBytes?: Buffer } = {}
   const engine: CompressionEngine = async (input, { output, signal }) => {
     assert.equal(signal.aborted, false)
@@ -109,8 +109,8 @@ test('processCompressionJob encodes, hashes the exact output and completes with 
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('one normalized output is uploaded with its selected MIME and validated as a conversion', async t => {
-  const workRoot = await temporary(t)
+test('one normalized output is uploaded with its selected MIME and validated as a conversion', async () => {
+  const workRoot = await temporary()
   const { calls, client } = stubClient()
   let runs = 0
   const engine: CompressionEngine = async (_input, { output }) => {
@@ -127,9 +127,9 @@ test('one normalized output is uploaded with its selected MIME and validated as 
   assert.deepEqual(calls.completed, [{ ...job(), normalized: true }])
 })
 
-test('unsupported and insufficient results are skipped with the exact reason and no retry', async t => {
+test('unsupported and insufficient results are skipped with the exact reason and no retry', async () => {
   for (const result of ['unsupported', 'insufficient'] as const) {
-    const workRoot = await temporary(t)
+    const workRoot = await temporary()
     const { calls, client } = stubClient()
     const engine: CompressionEngine = async () => result
     await processCompressionJob(client, {
@@ -143,13 +143,13 @@ test('unsupported and insufficient results are skipped with the exact reason and
   }
 })
 
-test('engine failures, invalid results and insufficient output report fail or skip exactly once', async t => {
+test('engine failures, invalid results and insufficient output report fail or skip exactly once', async () => {
   const cases: Array<{ result: CompressionEngineResult | Error; expectFail: boolean; expectSkip?: CompressionSkipReason }> = [
     { result: new Error('secret internal detail lease-for-test-only'), expectFail: true },
     { result: 'surprise' as CompressionEngineResult, expectFail: true },
   ]
   for (const item of cases) {
-    const workRoot = await temporary(t)
+    const workRoot = await temporary()
     const { calls, client } = stubClient()
     const engine: CompressionEngine = async () => {
       if (item.result instanceof Error) throw item.result
@@ -167,7 +167,7 @@ test('engine failures, invalid results and insufficient output report fail or sk
 
   // An engine claiming 'encoded' above the 5% threshold is skipped, not uploaded.
   {
-    const workRoot = await temporary(t)
+    const workRoot = await temporary()
     const { calls, client } = stubClient()
     const engine: CompressionEngine = async (_input, { output }) => {
       await writeFile(output, Buffer.alloc(951)) // 951 * 100 > 1000 * 95, still within output size cap
@@ -184,7 +184,7 @@ test('engine failures, invalid results and insufficient output report fail or sk
 
   // A missing output after 'encoded' is a failure, not a completion.
   {
-    const workRoot = await temporary(t)
+    const workRoot = await temporary()
     const { calls, client } = stubClient()
     const engine: CompressionEngine = async () => 'encoded'
     await processCompressionJob(client, {
@@ -197,8 +197,8 @@ test('engine failures, invalid results and insufficient output report fail or sk
   }
 })
 
-test('periodic lease renewal keeps the job alive during long work', async t => {
-  const workRoot = await temporary(t)
+test('periodic lease renewal keeps the job alive during long work', async () => {
+  const workRoot = await temporary()
   const { calls, client } = stubClient()
   const engine: CompressionEngine = async (_input, { output, signal }) => {
     await sleep(60)
@@ -214,8 +214,8 @@ test('periodic lease renewal keeps the job alive during long work', async t => {
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('lost renewal cancels the engine, suppresses upload and reports, and cleans up', async t => {
-  const workRoot = await temporary(t)
+test('lost renewal cancels the engine, suppresses upload and reports, and cleans up', async () => {
+  const workRoot = await temporary()
   let started!: () => void
   const running = new Promise<void>(resolve => { started = resolve })
   let renewals = 0
@@ -249,8 +249,8 @@ test('lost renewal cancels the engine, suppresses upload and reports, and cleans
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('shutdown aborts active work and reports nothing, and a hanging renewal cannot block return', async t => {
-  const workRoot = await temporary(t)
+test('shutdown aborts active work and reports nothing, and a hanging renewal cannot block return', async () => {
+  const workRoot = await temporary()
   const { calls, client } = stubClient({
     renew: async (_item, signal) => {
       await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
@@ -281,8 +281,8 @@ test('shutdown aborts active work and reports nothing, and a hanging renewal can
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('lease loss keeps the job directory until the aborted encoder has finished cleanup', async t => {
-  const workRoot = await temporary(t)
+test('lease loss keeps the job directory until the aborted encoder has finished cleanup', async () => {
+  const workRoot = await temporary()
   const started = Promise.withResolvers<void>()
   const stopped = Promise.withResolvers<void>()
   const close = Promise.withResolvers<void>()
@@ -316,8 +316,8 @@ test('lease loss keeps the job directory until the aborted encoder has finished 
   assert.deepEqual(calls.completed, [])
 })
 
-test('runCompressionWorker advertises only enabled tasks, retries failures, processes serially and stops cleanly', async t => {
-  const workRoot = await temporary(t)
+test('runCompressionWorker advertises only enabled tasks, retries failures, processes serially and stops cleanly', async () => {
+  const workRoot = await temporary()
   let heartbeats = 0
   let claims = 0
   let finishedA!: () => void
@@ -371,8 +371,8 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('runCompressionWorker fails an unexpected unadvertised task and rejects invalid task configuration', async t => {
-  const workRoot = await temporary(t)
+test('runCompressionWorker fails an unexpected unadvertised task and rejects invalid task configuration', async () => {
+  const workRoot = await temporary()
   let claimed = false
   const { calls, client } = stubClient({
     claim: async () => {
@@ -411,8 +411,8 @@ test('runCompressionWorker fails an unexpected unadvertised task and rejects inv
   }), { code: 'INVALID_JOB' })
 })
 
-for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upload and ${normalized ? 'normalized' : 'strict'} completion`, async t => {
-  const workRoot = await temporary(t)
+for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upload and ${normalized ? 'normalized' : 'strict'} completion`, async () => {
+  const workRoot = await temporary()
   const source = Buffer.from('source-data-'.repeat(100))
   const output = Buffer.from('compressed-'.repeat(20))
   const outputHash = createHash('sha256').update(output).digest('hex')
@@ -482,7 +482,7 @@ for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upl
   }) })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   })

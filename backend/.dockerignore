@@ -1,8 +1,7 @@
 # Only send inputs used by the backend image.
 *
 !package.json
-!package-lock.json
-!tsconfig*.json
+!bun.lock
 !docker/
 !native/
 !prisma/
@@ -11,5 +10,4 @@
 **/node_modules
 **/dist
 **/.env*
-**/npm-debug.log*
 **/*.tsbuildinfo

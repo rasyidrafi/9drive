@@ -1,15 +1,15 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { link, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { crc32 } from 'node:zlib'
 import sharp from 'sharp'
 import { compressImage } from '../src/modules/compressor/image.js'
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-image-test-'))
-  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
   return dir
 }
 
@@ -100,8 +100,8 @@ async function files(dir: string, name: string, input: Buffer): Promise<{ source
 
 
 
-test('full-resolution PNG uses lossless WebP with exact RGBA and physical density', async (t) => {
-  const dir = await temporary(t)
+test('full-resolution PNG uses lossless WebP with exact RGBA and physical density', async () => {
+  const dir = await temporary()
   const width = 800, height = 600
   const input = await sharp(pixels(width, height), { raw: { width, height, channels: 4 } }).png().toBuffer()
   const { source, output } = await files(dir, 'graphic', input)
@@ -116,8 +116,8 @@ test('full-resolution PNG uses lossless WebP with exact RGBA and physical densit
   assert.ok((await stat(output)).size * 100 <= input.length * 95)
 })
 
-test('JPEG photos retain full geometry, EXIF orientation/ICC and balanced visual quality', async (t) => {
-  const dir = await temporary(t)
+test('JPEG photos retain full geometry, EXIF orientation/ICC and balanced visual quality', async () => {
+  const dir = await temporary()
   const width = 1600, height = 1067
   const input = await sharp(pixels(width, height), { raw: { width, height, channels: 4 } })
     .removeAlpha().withMetadata({ orientation: 6 }).jpeg({ quality: 98, chromaSubsampling: '4:4:4' }).toBuffer()
@@ -139,8 +139,8 @@ test('JPEG photos retain full geometry, EXIF orientation/ICC and balanced visual
   assert.ok(psnr >= 32, `PSNR ${psnr.toFixed(2)} dB`)
 })
 
-test('GIF animation retains every composited frame, alpha, timing and loop count', async (t) => {
-  const dir = await temporary(t)
+test('GIF animation retains every composited frame, alpha, timing and loop count', async () => {
+  const dir = await temporary()
   const width = 400, height = 240, frames = 3
   const raw = pixels(width, height, frames)
   for (let i = 3; i < raw.length; i += 4) if (raw[i] === 128) raw[i] = 0
@@ -159,19 +159,19 @@ test('GIF animation retains every composited frame, alpha, timing and loop count
   assert.deepEqual(await rgba(output, true), await rgba(source, true))
 })
 
-test('already-compact WebP is skipped without replacing the supplied output', async (t) => {
-  const dir = await temporary(t)
+test('already-compact WebP is skipped without replacing the supplied output', async () => {
+  const dir = await temporary()
   const input = await sharp({ create: { width: 24, height: 24, channels: 3, background: '#5286ab' } })
     .webp({ lossless: true, effort: 6 }).toBuffer()
   const { source, output } = await files(dir, 'small', input)
   await writeFile(output, 'existing')
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'insufficient')
   assert.equal(await readFile(output, 'utf8'), 'existing')
-  assert.deepEqual(await readdir(dir), ['small.input', 'small.output'])
+  assert.deepEqual((await readdir(dir)).sort(), ['small.input', 'small.output'])
 })
 
-test('lossy animated WebP retains all frames, timing, loop and alpha', async (t) => {
-  const dir = await temporary(t)
+test('lossy animated WebP retains all frames, timing, loop and alpha', async () => {
+  const dir = await temporary()
   const width = 420, height = 260, frames = 3
   const input = await sharp(pixels(width, height, frames), { raw: { width, height: height * frames, channels: 4, pageHeight: height } })
     .webp({ lossless: false, quality: 100, effort: 0, delay: [70, 130, 210], loop: 4 }).toBuffer()
@@ -189,8 +189,8 @@ test('lossy animated WebP retains all frames, timing, loop and alpha', async (t)
   for (let i = 3; i < before.length; i += 4) assert.equal(after[i], before[i])
 })
 
-test('JPEG XMP is preserved byte-for-byte', async (t) => {
-  const dir = await temporary(t)
+test('JPEG XMP is preserved byte-for-byte', async () => {
+  const dir = await temporary()
   const width = 500, height = 340
   const xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:creator="A photographer"/></rdf:RDF></x:xmpmeta>'
   const input = await sharp(pixels(width, height), { raw: { width, height, channels: 4 } })
@@ -203,8 +203,8 @@ test('JPEG XMP is preserved byte-for-byte', async (t) => {
   assert.deepEqual(after.xmp, before.xmp)
 })
 
-test('unsupported image features never replace existing output', async (t) => {
-  const dir = await temporary(t)
+test('unsupported image features never replace existing output', async () => {
+  const dir = await temporary()
   const png = await sharp({ create: { width: 80, height: 60, channels: 3, background: 'orange' } }).png().toBuffer()
   const secondPng = await sharp({ create: { width: 80, height: 60, channels: 3, background: 'purple' } }).png().toBuffer()
   const jpg = await sharp({ create: { width: 80, height: 60, channels: 3, background: 'blue' } }).jpeg().toBuffer()
@@ -253,8 +253,8 @@ test('unsupported image features never replace existing output', async (t) => {
   assert.ok((await readdir(dir)).every((name) => !name.startsWith('.compression-image-')))
 })
 
-test('GIF zero-delay normalization and unrepresentable comment metadata are skipped', async (t) => {
-  const dir = await temporary(t)
+test('GIF zero-delay normalization and unrepresentable comment metadata are skipped', async () => {
+  const dir = await temporary()
   const width = 100, height = 60
   const input = await sharp(pixels(width, height, 2), { raw: { width, height: height * 2, channels: 4, pageHeight: height } })
     .gif({ delay: [40, 150], loop: 0, keepDuplicateFrames: true }).toBuffer()
@@ -270,8 +270,8 @@ test('GIF zero-delay normalization and unrepresentable comment metadata are skip
   }
 })
 
-test('lossless input is skipped if invisible RGB under transparency would change', async (t) => {
-  const dir = await temporary(t)
+test('lossless input is skipped if invisible RGB under transparency would change', async () => {
+  const dir = await temporary()
   const width = 600, height = 400
   const raw = pixels(width, height)
   for (let i = 3; i < raw.length; i += 4) if (raw[i] === 128) raw[i] = 0
@@ -281,8 +281,8 @@ test('lossless input is skipped if invisible RGB under transparency would change
   await assert.rejects(stat(output), { code: 'ENOENT' })
 })
 
-test('pixel and frame limits are enforced before encoding', async (t) => {
-  const dir = await temporary(t)
+test('pixel and frame limits are enforced before encoding', async () => {
+  const dir = await temporary()
   const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer()
   const big = Buffer.from(png)
   big.writeUInt32BE(10_000, 16)
@@ -299,8 +299,8 @@ test('pixel and frame limits are enforced before encoding', async (t) => {
   await assert.rejects(stat(animation.output), { code: 'ENOENT' })
 })
 
-test('a corrupt image is skipped rather than reported as a transient failure', async (t) => {
-  const dir = await temporary(t)
+test('a corrupt image is skipped rather than reported as a transient failure', async () => {
+  const dir = await temporary()
   const png = await sharp({ create: { width: 100, height: 100, channels: 4, background: 'green' } }).png().toBuffer()
   const offset = png.indexOf('IDAT')
   assert.ok(offset > 0)
@@ -310,8 +310,8 @@ test('a corrupt image is skipped rather than reported as a transient failure', a
   await assert.rejects(stat(output), { code: 'ENOENT' })
 })
 
-test('WebP animation background colour is not silently discarded', async (t) => {
-  const dir = await temporary(t)
+test('WebP animation background colour is not silently discarded', async () => {
+  const dir = await temporary()
   const width = 420, height = 260, frames = 3
   const input = await sharp(pixels(width, height, frames), { raw: { width, height: height * frames, channels: 4, pageHeight: height } })
     .webp({ quality: 100, effort: 0, delay: [70, 130, 210], loop: 4 }).toBuffer()
@@ -323,8 +323,8 @@ test('WebP animation background colour is not silently discarded', async (t) => 
   await assert.rejects(stat(output), { code: 'ENOENT' })
 })
 
-test('missing files and same-file destinations fail without touching source', async (t) => {
-  const dir = await temporary(t)
+test('missing files and same-file destinations fail without touching source', async () => {
+  const dir = await temporary()
   const data = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'purple' } }).png().toBuffer()
   const { source, output } = await files(dir, 'source', data)
   await assert.rejects(compressImage(join(dir, 'missing'), { output, signal: new AbortController().signal }), { code: 'ENOENT' })
@@ -334,8 +334,8 @@ test('missing files and same-file destinations fail without touching source', as
   assert.deepEqual(await readFile(source), data)
 })
 
-test('pre-abort and in-flight cancellation kill the processor and clean scratch files', async (t) => {
-  const dir = await temporary(t)
+test('pre-abort and in-flight cancellation kill the processor and clean scratch files', async () => {
+  const dir = await temporary()
   const width = 1800, height = 1200
   const data = await sharp(pixels(width, height), { raw: { width, height, channels: 4 } }).png().toBuffer()
   const { source, output } = await files(dir, 'cancel', data)
@@ -349,5 +349,5 @@ test('pre-abort and in-flight cancellation kill the processor and clean scratch 
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(await readFile(output, 'utf8'), 'keep')
   assert.deepEqual(await readFile(source), data)
-  assert.deepEqual(await readdir(dir), ['cancel.input', 'cancel.output'])
+  assert.deepEqual((await readdir(dir)).sort(), ['cancel.input', 'cancel.output'])
 })

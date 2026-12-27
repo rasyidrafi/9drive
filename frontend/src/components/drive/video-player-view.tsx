@@ -164,8 +164,9 @@ function VideoTools({ session, loop, onToggleLoop }: { session: VideoPlayerSessi
 }
 
 function DrivePanel({ embed, title, onPlayer }: { embed: string; title: string; onPlayer: () => void }) {
+  // WHY: Cross-origin Drive previews need their Google session, not popups or top-level navigation.
   return <div className="folio-video-drive">
-    <iframe src={embed} title={`Google Drive player: ${title}`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" />
+    <iframe src={embed} title={`Google Drive player: ${title}`} sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" />
     <p>Google Drive uses your browser’s Google account. Playback may be unavailable if it lacks access.</p>
     <button type="button" onClick={onPlayer}>Play with 9Drive</button>
   </div>

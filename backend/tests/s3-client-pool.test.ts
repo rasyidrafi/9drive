@@ -1,6 +1,6 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 import { PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
 
 // The AWS operations below are mocked; no services are used.
@@ -21,13 +21,13 @@ let configSequence = 0
 
 type SendMode = 'ok' | 'transport' | 'http'
 
-function fixture(t: TestContext) {
+function fixture() {
   const destroyed = new Set<S3Client>()
   const seen = new Set<S3Client>()
   const tracked = new Set<S3Client>()
   const state = { mode: 'ok' as SendMode }
-  t.mock.method(S3Client.prototype, 'destroy', function (this: S3Client) { destroyed.add(this) })
-  t.mock.method(S3Client.prototype, 'send', (async function (this: S3Client) {
+  spyOn(S3Client.prototype, 'destroy').mockImplementation(function (this: S3Client) { destroyed.add(this) })
+  spyOn(S3Client.prototype, 'send').mockImplementation((async function (this: S3Client) {
     seen.add(this)
     if (state.mode === 'transport') throw new Error('socket hang up')
     if (state.mode === 'http') {
@@ -36,7 +36,7 @@ function fixture(t: TestContext) {
     return {}
   }) as typeof S3Client.prototype.send)
   const track = (client: S3Client) => { tracked.add(client); return client }
-  t.after(() => { for (const client of tracked) { try { client.destroy() } catch { /* already gone */ } } })
+  onTestFinished(() => { for (const client of tracked) { try { client.destroy() } catch { /* already gone */ } } })
   return { destroyed, seen, state, track }
 }
 
@@ -49,9 +49,9 @@ async function poolConfig() {
   }
 }
 
-test('idle pool is bounded to the least-recently-used clients', async t => {
+test('idle pool is bounded to the least-recently-used clients', async () => {
   const { acquireS3Client, MAX_POOLED_S3_CLIENTS } = await loadServices()
-  const { destroyed, track } = fixture(t)
+  const { destroyed, track } = fixture()
   const configs = await Promise.all(Array.from({ length: MAX_POOLED_S3_CLIENTS + 5 }, poolConfig))
   const clients: S3Client[] = []
   for (const config of configs) {
@@ -71,10 +71,10 @@ test('idle pool is bounded to the least-recently-used clients', async t => {
   oldestAgain.release()
 })
 
-test('the same config shares one client; any credential or connection change gets its own', async t => {
+test('the same config shares one client; any credential or connection change gets its own', async () => {
   const { acquireS3Client, createS3Client } = await loadServices()
   const { encryptText } = await loadServices()
-  const { destroyed, track } = fixture(t)
+  const { destroyed, track } = fixture()
   const base = await poolConfig()
 
   const first = acquireS3Client(base)
@@ -123,9 +123,9 @@ test('the same config shares one client; any credential or connection change get
   assert.equal(destroyed.size, 1)
 })
 
-test('release is idempotent and retirement waits for the last lease', async t => {
+test('release is idempotent and retirement waits for the last lease', async () => {
   const { acquireS3Client } = await loadServices()
-  const { destroyed, track } = fixture(t)
+  const { destroyed, track } = fixture()
   const config = await poolConfig()
 
   const first = acquireS3Client(config)
@@ -148,9 +148,9 @@ test('release is idempotent and retirement waits for the last lease', async t =>
   assert.equal(destroyed.size, 2, 'explicit retirement destroys the replacement')
 })
 
-test('destroy() on a pooled client retires it for everyone exactly once', async t => {
+test('destroy() on a pooled client retires it for everyone exactly once', async () => {
   const { acquireS3Client } = await loadServices()
-  const { destroyed, track } = fixture(t)
+  const { destroyed, track } = fixture()
   const config = await poolConfig()
 
   const first = acquireS3Client(config)
@@ -168,9 +168,9 @@ test('destroy() on a pooled client retires it for everyone exactly once', async 
   assert.equal(destroyed.size, 1, 'releasing leases of a destroyed client does not destroy it again')
 })
 
-test('transport failures retire the client safely; provider HTTP errors do not', async t => {
+test('transport failures retire the client safely; provider HTTP errors do not', async () => {
   const { acquireS3Client } = await loadServices()
-  const { destroyed, state, track } = fixture(t)
+  const { destroyed, state, track } = fixture()
   const { HeadBucketCommand } = await import('@aws-sdk/client-s3')
 
   const httpConfig = await poolConfig()
@@ -203,9 +203,9 @@ test('transport failures retire the client safely; provider HTTP errors do not',
   assert.equal(destroyed.size, 1)
 })
 
-test('idle clients expire after the idle TTL', async t => {
+test('idle clients expire after the idle TTL', async () => {
   const { acquireS3Client, S3_CLIENT_IDLE_TTL_MS } = await loadServices()
-  const { destroyed, track } = fixture(t)
+  const { destroyed, track } = fixture()
   const config = await poolConfig()
   const lease = acquireS3Client(config)
   track(lease.client)
@@ -224,9 +224,9 @@ test('idle clients expire after the idle TTL', async t => {
   }
 })
 
-test('uploadS3Object and the other service operations reuse (and retire) pooled clients', async t => {
+test('uploadS3Object and the other service operations reuse (and retire) pooled clients', async () => {
   const { uploadS3Object, testS3Connection, measureS3Quota } = await loadServices()
-  const { destroyed, seen, state } = fixture(t)
+  const { destroyed, seen, state } = fixture()
   const connection = await poolConfig()
   const config = {
     ...connection, bucket: 'test-bucket', prefix: '9drive', quotaBytes: null,
@@ -255,3 +255,5 @@ test('uploadS3Object and the other service operations reuse (and retire) pooled 
   }))
   void PutObjectCommand
 })
+
+afterEach(() => { mock.restore() })

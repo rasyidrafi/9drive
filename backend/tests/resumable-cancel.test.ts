@@ -1,7 +1,8 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { spyOnFetch } from './fetch-spy.js'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { UploadSession } from '@prisma/client'
 
@@ -24,7 +25,7 @@ const initial = (): SessionSeed => ({
   googleSessionUri: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture', s3UpdatedAt: null, s3PartSize: null, s3Offset: 0n,
 })
 
-function fixture(t: TestContext, seed = initial(), onClaim?: () => void) {
+function fixture(seed = initial(), onClaim?: () => void) {
   let row: any = { ...seed }
   let file: any = null
   let deletes = 0
@@ -32,7 +33,7 @@ function fixture(t: TestContext, seed = initial(), onClaim?: () => void) {
   const mock = (target: object, name: string, value: Function) => {
     const original = Reflect.get(target, name)
     Reflect.set(target, name, value)
-    t.after(() => Reflect.set(target, name, original))
+    onTestFinished(() => Reflect.set(target, name, original))
   }
   const matches = (where: any) => row &&
     (where.id === undefined || where.id === row.id) && (where.userId === undefined || where.userId === row.userId) &&
@@ -101,8 +102,8 @@ function request(complete = true) {
   return req
 }
 
-test('resumable routes scope completed sessions to their owner before returning any status', async t => {
-  const db = fixture(t, { ...initial(), userId: 'another-owner', status: 'completed' })
+test('resumable routes scope completed sessions to their owner before returning any status', async () => {
+  const db = fixture({ ...initial(), userId: 'another-owner', status: 'completed' })
   await assert.rejects(route('/resumable/status/:id', 'get', request()), /not found/)
   await assert.rejects(route('/resumable/chunk/:id', 'put', request()), /not found/)
   assert.deepEqual((await route('/resumable/:id', 'delete', request())).body, { status: 'canceled' })
@@ -110,44 +111,44 @@ test('resumable routes scope completed sessions to their owner before returning 
   assert.equal(db.deletes, 0)
 })
 
-test('untrusted stored session locations receive no credentials, chunks, or cancellation requests', async t => {
-  const db = fixture(t, { ...initial(), googleSessionUri: 'https://other.example.test/upload?upload_id=private-fixture' })
-  const transport = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 308 }))
+test('untrusted stored session locations receive no credentials, chunks, or cancellation requests', async () => {
+  const db = fixture({ ...initial(), googleSessionUri: 'https://other.example.test/upload?upload_id=private-fixture' })
+  const transport = spyOnFetch(async () => new Response(null, { status: 308 }))
   await assert.rejects(route('/resumable/status/:id', 'get', request()), { code: 'INVALID_UPLOAD_SESSION' })
   const chunk = request()
   chunk.end('abcdef')
   await assert.rejects(route('/resumable/chunk/:id', 'put', chunk), { code: 'INVALID_UPLOAD_SESSION' })
   const cancellation = await route('/resumable/:id', 'delete', request())
   assert.equal(cancellation.body.code, 'UPLOAD_CANCEL_PENDING')
-  assert.equal(transport.mock.callCount(), 0)
+  assert.equal(transport.mock.calls.length, 0)
   assert.equal(db.file, null)
   assert.equal(db.deletes, 0)
 })
 
-test('a resumable status query never follows redirects and releases ignored response bodies', async t => {
-  fixture(t)
+test('a resumable status query never follows redirects and releases ignored response bodies', async () => {
+  fixture()
   let cancelled = false
-  const transport = t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+  const transport = spyOnFetch(async () => new Response(new ReadableStream({
     cancel() { cancelled = true },
   }), { status: 308, headers: { Range: 'bytes=0-3', Location: 'https://other.example.test/' } }))
   const response = await route('/resumable/status/:id', 'get', request())
   assert.deepEqual(response.body, { status: 'uploading', offset: '4' })
-  assert.equal(transport.mock.calls[0].arguments[1]?.redirect, 'manual')
+  assert.equal(transport.mock.calls[0][1]?.redirect, 'manual')
   assert.equal(cancelled, true)
 })
 
-test('Google cancellation rechecks completion after DELETE and publishes exactly once', async t => {
-  const db = fixture(t)
+test('Google cancellation rechecks completion after DELETE and publishes exactly once', async () => {
+  const db = fixture()
   const methods: string[] = []
   let queries = 0
-  const fetchMock: typeof fetch = async (_url, init) => {
+  const fetchMock: Parameters<typeof spyOnFetch>[0] = async (_url, init) => {
     assert.ok(init?.method)
     methods.push(init.method)
     if (init?.method === 'DELETE') return new Response(null, { status: 204 })
     if (++queries === 1) return new Response(null, { status: 308 })
     return Response.json({ id: 'google-object' })
   }
-  t.mock.method(globalThis, 'fetch', fetchMock)
+  spyOnFetch(fetchMock)
   assert.deepEqual((await route('/resumable/:id', 'delete', request())).body, { status: 'completed' })
   assert.deepEqual(methods, ['PUT', 'DELETE', 'PUT'])
   assert.equal(db.row.status, 'completed')
@@ -157,15 +158,15 @@ test('Google cancellation rechecks completion after DELETE and publishes exactly
   assert.equal(methods.length, 3)
 })
 
-test('Google unfinished cancellation is idempotent and abandoned sessions cannot be resumed', async t => {
-  const db = fixture(t)
+test('Google unfinished cancellation is idempotent and abandoned sessions cannot be resumed', async () => {
+  const db = fixture()
   const methods: string[] = []
-  const fetchMock: typeof fetch = async (_url, init) => {
+  const fetchMock: Parameters<typeof spyOnFetch>[0] = async (_url, init) => {
     assert.ok(init?.method)
     methods.push(init.method)
     return new Response(null, { status: init?.method === 'DELETE' ? 499 : 308 })
   }
-  t.mock.method(globalThis, 'fetch', fetchMock)
+  spyOnFetch(fetchMock)
   assert.deepEqual((await route('/resumable/:id', 'delete', request())).body, { status: 'canceled' })
   assert.equal(db.row, null)
   assert.equal(db.file, null)
@@ -174,9 +175,9 @@ test('Google unfinished cancellation is idempotent and abandoned sessions cannot
   await assert.rejects(route('/resumable/chunk/:id', 'put', request()), /not found/)
 })
 
-test('an expired Google session is ambiguous, not evidence that no file completed', async t => {
-  const db = fixture(t)
-  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+test('an expired Google session is ambiguous, not evidence that no file completed', async () => {
+  const db = fixture()
+  spyOnFetch(async () => new Response(null, { status: 404 }))
   const response = await route('/resumable/:id', 'delete', request())
   assert.equal(response.statusCode, 409)
   assert.equal(response.body.code, 'UPLOAD_CANCEL_PENDING')
@@ -184,11 +185,11 @@ test('an expired Google session is ambiguous, not evidence that no file complete
   assert.equal(db.deletes, 0)
 })
 
-test('a disconnected Google PUT stays fenced; a stale lease can recover provider completion', async t => {
-  const db = fixture(t)
+test('a disconnected Google PUT stays fenced; a stale lease can recover provider completion', async () => {
+  const db = fixture()
   let started!: () => void
   const inFlight = new Promise<void>(resolve => { started = resolve })
-  const fetchMock: typeof fetch = async (_url, init) => {
+  const fetchMock: Parameters<typeof spyOnFetch>[0] = async (_url, init) => {
     if (init?.body) {
       const { signal } = init
       assert.ok(signal)
@@ -199,7 +200,7 @@ test('a disconnected Google PUT stays fenced; a stale lease can recover provider
     }
     return Response.json({ id: 'google-object' })
   }
-  t.mock.method(globalThis, 'fetch', fetchMock)
+  spyOnFetch(fetchMock)
   const req = request(false)
   const put = route('/resumable/chunk/:id', 'put', req)
   await inFlight
@@ -222,21 +223,21 @@ test('a disconnected Google PUT stays fenced; a stale lease can recover provider
     assert.deepEqual(where.cancelRequestedAt, { not: null })
     return [db.row]
   })
-  t.after(() => Reflect.set(prisma.uploadSession, 'findMany', originalFindMany))
+  onTestFinished(() => Reflect.set(prisma.uploadSession, 'findMany', originalFindMany))
   await sweepPendingCancellations()
   assert.equal(db.row.status, 'completed')
   assert.equal(db.row.cancelRequestedAt, null)
   assert.equal(db.file.providerFileId, 'google-object')
 })
 
-test('a complete Google body keeps processing after disconnect; completion beats pending cancellation', async t => {
-  const db = fixture(t)
+test('a complete Google body keeps processing after disconnect; completion beats pending cancellation', async () => {
+  const db = fixture()
   let started!: () => void
   let finish!: () => void
   const inFlight = new Promise<void>(resolve => { started = resolve })
   const finishProvider = new Promise<void>(resolve => { finish = resolve })
   let providerSignal: AbortSignal | undefined
-  const fetchMock: typeof fetch = async (_url, init) => {
+  const fetchMock: Parameters<typeof spyOnFetch>[0] = async (_url, init) => {
     assert.ok(init?.signal)
     assert.ok(init.body instanceof Readable)
     providerSignal = init.signal
@@ -245,7 +246,7 @@ test('a complete Google body keeps processing after disconnect; completion beats
     await finishProvider
     return Response.json({ id: 'google-object' })
   }
-  t.mock.method(globalThis, 'fetch', fetchMock)
+  spyOnFetch(fetchMock)
   const req = request(true)
   let res: any
   const put = route('/resumable/chunk/:id', 'put', req, value => { res = value })
@@ -262,15 +263,16 @@ test('a complete Google body keeps processing after disconnect; completion beats
   assert.equal(db.file.providerFileId, 'google-object')
 })
 
-test('a complete single S3 PUT settles after browser disconnect and clears cancellation intent', async t => {
-  const db = fixture(t, { ...initial(), googleSessionUri: null, status: 's3_ready' })
+test('a complete single S3 PUT settles after browser disconnect and clears cancellation intent', async () => {
+  const db = fixture({ ...initial(), googleSessionUri: null, status: 's3_ready' })
   let started!: () => void
   let finish!: () => void
   const inFlight = new Promise<void>(resolve => { started = resolve })
   const finishProvider = new Promise<void>(resolve => { finish = resolve })
   let providerSignal: AbortSignal | undefined
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown, options: { abortSignal: AbortSignal }) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown, options?: unknown) => {
     assert.ok(command instanceof PutObjectCommand)
+    assert.ok(options && typeof options === 'object' && 'abortSignal' in options && options.abortSignal instanceof AbortSignal)
     providerSignal = options.abortSignal
     const { Body } = command.input
     assert.ok(Body instanceof Readable)
@@ -293,11 +295,11 @@ test('a complete single S3 PUT settles after browser disconnect and clears cance
   assert.equal(db.row.cancelRequestedAt, null)
 })
 
-test('a photo disconnected before its first bytes stops before the S3 PUT and releases its unused lease', async t => {
+test('a photo disconnected before its first bytes stops before the S3 PUT and releases its unused lease', async () => {
   let started!: () => void
   const claimed = new Promise<void>(resolve => { started = resolve })
-  const db = fixture(t, { ...initial(), googleSessionUri: null, status: 's3_ready', mimeType: 'image/jpeg' }, started)
-  const send = t.mock.method(S3Client.prototype, 'send', async () => { throw new Error('must not dispatch') })
+  const db = fixture({ ...initial(), googleSessionUri: null, status: 's3_ready', mimeType: 'image/jpeg' }, started)
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => { throw new Error('must not dispatch') })
   const req = request(false)
   const put = route('/resumable/chunk/:id', 'put', req)
   await claimed
@@ -306,15 +308,15 @@ test('a photo disconnected before its first bytes stops before the S3 PUT and re
   assert.equal(db.row.status, 's3_ready')
   assert.equal(db.row.s3UpdatedAt, null)
   assert.deepEqual((await route('/resumable/:id', 'delete', request())).body, { status: 'canceled' })
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
 })
 
-test('an old Google lease cannot publish after another process has reclaimed it', async t => {
-  const db = fixture(t)
+test('an old Google lease cannot publish after another process has reclaimed it', async () => {
+  const db = fixture()
   const old = await claimGoogleSession(db.row)
   assert.ok(old)
   const future = Date.now() + 16 * 60_000
-  t.mock.method(Date, 'now', () => future)
+  spyOn(Date, 'now').mockImplementation(() => future)
   const current = await claimGoogleSession(db.row)
   assert.ok(current)
   await assert.rejects(commitGoogleSession(old, { accountId: 'account', response: Response.json({ id: 'google-object' }) }), { code: 'UPLOAD_SESSION_CLOSED' })
@@ -322,10 +324,10 @@ test('an old Google lease cannot publish after another process has reclaimed it'
   assert.equal(db.row.s3UpdatedAt.getTime(), current.s3UpdatedAt!.getTime())
 })
 
-test('never-started S3 cancellation is a single fenced delete; lost PUT is recovered without object deletion', async t => {
-  const db = fixture(t, { ...initial(), googleSessionUri: null, status: 's3_ready' })
+test('never-started S3 cancellation is a single fenced delete; lost PUT is recovered without object deletion', async () => {
+  const db = fixture({ ...initial(), googleSessionUri: null, status: 's3_ready' })
   let heads = 0
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     assert.ok(command instanceof HeadObjectCommand)
     heads++
     return { ContentLength: 6, ContentType: 'text/plain', Metadata: { '9drive-upload-session': 'session' } }
@@ -340,10 +342,10 @@ test('never-started S3 cancellation is a single fenced delete; lost PUT is recov
   assert.equal(db.file.providerFileId, 'drive/owner/session/test.txt')
 })
 
-test('pending S3 cancellation is swept only after its lease and cleans up without browser retry', async t => {
-  const db = fixture(t, { ...initial(), googleSessionUri: null, status: 's3_sending', s3UpdatedAt: new Date() })
+test('pending S3 cancellation is swept only after its lease and cleans up without browser retry', async () => {
+  const db = fixture({ ...initial(), googleSessionUri: null, status: 's3_sending', s3UpdatedAt: new Date() })
   let heads = 0
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     assert.ok(command instanceof HeadObjectCommand)
     heads++
     throw Object.assign(new Error('missing'), { name: 'NotFound' })
@@ -355,7 +357,7 @@ test('pending S3 cancellation is swept only after its lease and cleans up withou
     assert.ok(Date.now() - busy.s3UpdatedAt.lt.getTime() >= 15 * 60_000)
     return db.row.s3UpdatedAt < busy.s3UpdatedAt.lt ? [db.row] : []
   })
-  t.after(() => Reflect.set(prisma.uploadSession, 'findMany', original))
+  onTestFinished(() => Reflect.set(prisma.uploadSession, 'findMany', original))
   await sweepPendingCancellations()
   assert.equal(heads, 0)
   assert.ok(db.row.cancelRequestedAt instanceof Date)
@@ -366,14 +368,14 @@ test('pending S3 cancellation is swept only after its lease and cleans up withou
 })
 
 
-test('S3 starts receiving a camera photo before the client sends the final bytes', { timeout: 3000 }, async t => {
-  const db = fixture(t, { ...initial(), googleSessionUri: null, status: 's3_ready', mimeType: 'application/octet-stream', sizeBytes: 24n })
+test('S3 starts receiving a camera photo before the client sends the final bytes', async () => {
+  const db = fixture({ ...initial(), googleSessionUri: null, status: 's3_ready', mimeType: 'application/octet-stream', sizeBytes: 24n })
   const prefix = Buffer.from('0000ftypavif0000')
   const tail = Buffer.from('12345678')
   let started!: () => void
   const firstBytes = new Promise<void>(resolve => { started = resolve })
   const received: Buffer[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     assert.ok(command instanceof PutObjectCommand)
     assert.equal(command.input.ContentType, 'image/avif')
     const { Body } = command.input
@@ -394,4 +396,6 @@ test('S3 starts receiving a camera photo before the client sends the final bytes
   assert.equal((await put).body.status, 'completed')
   assert.equal(db.file.mimeType, 'image/avif')
   assert.deepEqual(Buffer.concat(received), Buffer.concat([prefix, tail]))
-})
+}, 3000)
+
+afterEach(() => { mock.restore() })

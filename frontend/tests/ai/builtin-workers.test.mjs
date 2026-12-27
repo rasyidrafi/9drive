@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import {
   runChoices, registeredForTask, buildCloudConfig, cloudCronPresets, cloudFieldLabel, cloudModelFields, cloudModelKey,
   cloudModelNotice, cloudProviderLabel, createMachineLearningApi, findCloudModel, isRetiredCloudModel,

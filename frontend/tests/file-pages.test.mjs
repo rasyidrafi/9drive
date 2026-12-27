@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { registerHooks } from 'node:module'
+import { onTestFinished, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { appendFilePage, fileOrderChoices, filePagePath, galleryOrder, orderResources } from '../src/lib/file-pages.ts'
 
@@ -31,20 +30,15 @@ test('appending a page retains folder totals and server order without duplicatin
   assert.throws(() => appendFilePage(first, first), /did not advance/)
 })
 
-test('paging is demand-driven, retryable, and ignores a late response after navigation', async t => {
+test('paging is demand-driven, retryable, and ignores a late response after navigation', async () => {
   process.env.NODE_ENV = 'development'
   const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier.startsWith('@/lib/')) return next(new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url).href, context)
-    return next(specifier, context)
-  } })
-  t.after(() => hooks.deregister())
   const { useFilePages } = await import('../src/lib/use-file-pages.ts')
   const dom = new JSDOM('<main></main>')
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const root = createRoot(document.querySelector('main'))
-  t.after(async () => { await act(() => root.unmount()); dom.window.close() })
+  onTestFinished(async () => { await act(() => root.unmount()); dom.window.close() })
   const calls = []
   const late = Promise.withResolvers()
   const load = async (url, signal) => {

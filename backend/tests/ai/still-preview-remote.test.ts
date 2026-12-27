@@ -1,8 +1,8 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { S3Client } from '@aws-sdk/client-s3'
 import type { ConnectedAccount } from '@prisma/client'
 import sharp from 'sharp'
@@ -39,9 +39,9 @@ const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
 type FileOverrides = Partial<FileWithAccount>
 
-async function tempDir(t: TestContext) {
+async function tempDir() {
   const dir = await mkdtemp(path.join(tmpdir(), 'preview-remote-'))
-  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
   return dir
 }
 
@@ -111,7 +111,7 @@ function makeFile(source: Buffer, overrides: FileOverrides = {}): FileWithAccoun
   }
 }
 
-function stubFileLookup(t: TestContext, read: () => FileWithAccount | null) {
+function stubFileLookup(read: () => FileWithAccount | null) {
   const original = Reflect.get(prisma.file, 'findFirst')
   Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
     assert.equal(where.id, FILE_ID)
@@ -119,10 +119,10 @@ function stubFileLookup(t: TestContext, read: () => FileWithAccount | null) {
     assert.equal(where.status, 'active')
     return read()
   })
-  t.after(() => Reflect.set(prisma.file, 'findFirst', original))
+  onTestFinished(() => Reflect.set(prisma.file, 'findFirst', original))
 }
 
-function stubS3Config(t: TestContext) {
+function stubS3Config() {
   const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted,
@@ -130,11 +130,11 @@ function stubS3Config(t: TestContext) {
     region: 'us-east-1',
     bucket: 'fixture',
   }))
-  t.after(() => Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original))
+  onTestFinished(() => Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original))
 }
 
-function stubS3Body(t: TestContext, source: Buffer) {
-  return t.mock.method(S3Client.prototype, 'send', async () => ({
+function stubS3Body(source: Buffer) {
+  return spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({
     Body: { transformToWebStream: () => new Response(Uint8Array.from(source)).body },
   }))
 }
@@ -148,10 +148,10 @@ function localStage(source: Buffer) {
   }
 }
 
-test('remote ai.preview sends originals only to the dedicated processing task and verifies outputs', async (t) => {
+test('remote ai.preview sends originals only to the dedicated processing task and verifies outputs', async () => {
   const source = await pngFixture()
   const file = makeFile(source)
-  stubFileLookup(t, () => file)
+  stubFileLookup(() => file)
   const calls: PreviewDispatchOptions[] = []
   const dispatch: PreviewDispatch = async (options) => {
     calls.push(options)
@@ -198,11 +198,11 @@ test('remote ai.preview sends originals only to the dedicated processing task an
   await assert.rejects(lstat(call.input), { code: 'ENOENT' })
 })
 
-test('metadata changes during preview dispatch do not invalidate the authorized content', async t => {
+test('metadata changes during preview dispatch do not invalidate the authorized content', async () => {
   const source = await pngFixture()
   const file = makeFile(source)
   let current = file
-  stubFileLookup(t, () => current)
+  stubFileLookup(() => current)
   const frames = await createVisualFrames({
     file,
     task: 'image.ocr',
@@ -221,10 +221,10 @@ test('metadata changes during preview dispatch do not invalidate the authorized 
   assert.equal(frames.length, 1)
 })
 
-test('dispatch failure does not fall back to local preview generation', async (t) => {
+test('dispatch failure does not fall back to local preview generation', async () => {
   const source = await pngFixture()
   const file = makeFile(source)
-  stubFileLookup(t, () => file)
+  stubFileLookup(() => file)
   let dispatches = 0
   await assert.rejects(createVisualFrames({
     file,
@@ -267,11 +267,11 @@ test('range inputs reject oversized video before reading', async () => {
   assert.equal(reads, 0)
 })
 
-test('fails closed when access is stale before dispatch or revoked after output', async (t) => {
+test('fails closed when access is stale before dispatch or revoked after output', async () => {
   const source = await pngFixture()
   const file = makeFile(source)
   const state = { row: null as FileWithAccount | null }
-  stubFileLookup(t, () => state.row)
+  stubFileLookup(() => state.row)
   let dispatches = 0
   let stages = 0
   const dispatch: PreviewDispatch = async (options) => {
@@ -333,12 +333,12 @@ test('fails closed when access is stale before dispatch or revoked after output'
   assert.equal(stages, 1)
 })
 
-test('external-only failure does not fall back to built-in decoding', async (t) => {
+test('external-only failure does not fall back to built-in decoding', async () => {
   const source = await pngFixture()
   const file = makeFile(source)
-  stubFileLookup(t, () => file)
-  stubS3Config(t)
-  const send = stubS3Body(t, source)
+  stubFileLookup(() => file)
+  stubS3Config()
+  const send = stubS3Body(source)
   const dispatch: PreviewDispatch = async () => {
     throw new Error('External worker unavailable')
   }
@@ -353,17 +353,17 @@ test('external-only failure does not fall back to built-in decoding', async (t) 
     }),
     (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
   )
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
 })
 
-test('rejects malformed, unsafe, oversized, excessive and unordered remote artifacts', async (t) => {
+test('rejects malformed, unsafe, oversized, excessive and unordered remote artifacts', async () => {
   const source = await pngFixture()
   const valid = await sharp(source)
     .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 75 })
     .toBuffer()
   let current = makeFile(source)
-  stubFileLookup(t, () => current)
+  stubFileLookup(() => current)
   const cases: Array<{
     file?: Partial<FileWithAccount>
     result: Record<string, unknown>
@@ -425,13 +425,13 @@ test('rejects malformed, unsafe, oversized, excessive and unordered remote artif
 })
 
 
-test('large video dispatch proxies only requested provider bytes and removes scratch', async t => {
+test('large video dispatch proxies only requested provider bytes and removes scratch', async () => {
   const size = 10 * 1024 ** 3
   const file = makeFile(Buffer.from('video'), { mimeType: 'video/mp4', sizeBytes: BigInt(size) })
-  stubFileLookup(t, () => file)
-  stubS3Config(t)
+  stubFileLookup(() => file)
+  stubS3Config()
   let fetched = 0
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     assert.equal(command.input.Range, 'bytes=2-5')
     fetched++
     return {
@@ -459,3 +459,5 @@ test('large video dispatch proxies only requested provider bytes and removes scr
   assert.deepEqual(frames[0].encoded, output)
   await assert.rejects(lstat(scratch), { code: 'ENOENT' })
 })
+
+afterEach(() => { mock.restore() })

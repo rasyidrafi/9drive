@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -104,17 +104,16 @@ const cases = [
   ['WebM', 'video/webm', ['-c:v', 'libvpx-vp9', '-lossless', '1', '-speed', '6', '-c:a', 'libopus', '-f', 'webm']],
   ['AVI', 'video/x-msvideo', ['-c:v', 'mpeg4', '-q:v', '1', '-c:a', 'pcm_s16le', '-f', 'avi']],
 ] as const
+const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
 for (const [name, mime, options] of cases) {
-  test(`normalizes and independently verifies ${name}`, async t => {
+  test.skipIf(!encoders?.stdout.includes(options[1]) || !encoders.stdout.includes('libx264'))(`normalizes and independently verifies ${name}`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'normalize-movie-'))
     try {
       const input = join(dir, 'input')
-      const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
-      if (!encoders?.stdout.includes(options[1]) || !encoders.stdout.includes('libx264')) return t.skip('optional encoder unavailable')
       await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=192x144:r=${name.startsWith('standard') ? 24 : 60}:d=2`, '-f', 'lavfi', '-i', 'sine=duration=2',
         '-threads:v', '1', ...options, input])
       const encoder = name.includes('MP4') ? 'libsvtav1' : 'libaom-av1'
       await checkConversion(input, mime, 'video/webm', encoder)
     } finally { await rm(dir, { recursive: true, force: true }) }
-  })
+  }, 120_000)
 }

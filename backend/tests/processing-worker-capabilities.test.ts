@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { canProcess } from '../src/modules/workers/processing-capabilities.js'
 
 test('processing capabilities match task, formats, dimensions, size and encoder', () => {

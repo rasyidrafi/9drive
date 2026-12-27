@@ -1,7 +1,7 @@
+import { beforeAll, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import test, { before } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { parseFrameSamples } from '../../src/modules/ai/frame-samples.js'
 import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
@@ -9,11 +9,11 @@ import { findProfile, getProfile, loadProfileCatalog, profileDigest, profileId, 
 import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences, validateProfileResult } from '../../src/modules/ai/tasks.js'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
-test('video is closed by default and enabling it admits only faces, never a new image task', t => {
+test('video is closed by default and enabling it admits only faces, never a new image task', () => {
   const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
-  t.after(() => {
+  onTestFinished(() => {
     if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
     else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
   })
@@ -128,9 +128,9 @@ test('canonical face envelopes are generic but completion must match the leased 
   assert.throws(() => validateProfileResult(a, resultSchema.parse({ vector: [1] })), /leased AI profile/)
 })
 
-test('operator catalogue adds exact profiles without overriding presets', t => {
+test('operator catalogue adds exact profiles without overriding presets', () => {
   const original = process.env.AI_PROFILES
-  t.after(() => {
+  onTestFinished(() => {
     if (original === undefined) delete process.env.AI_PROFILES
     else process.env.AI_PROFILES = original
   })

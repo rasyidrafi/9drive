@@ -1,21 +1,17 @@
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { access } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import express from 'express'
-import type { Page } from '../../frontend/node_modules/playwright-core/types/types.js'
+import { chromium, type Page } from 'playwright-core'
 
 const databaseUrl = process.env.COMPRESSION_TEST_DATABASE_URL
 const frontend = resolve(process.cwd(), '../frontend')
 const dist = resolve(frontend, 'dist')
 
-test('owner and administrator manage processing workers through the browser', {
-  skip: !databaseUrl && 'set COMPRESSION_TEST_DATABASE_URL to isolated migrated compression_verify',
-  timeout: 120_000,
-}, async t => {
+test.skipIf(!databaseUrl)('owner and administrator manage processing workers through the browser', async () => {
   const db = new URL(databaseUrl!)
   assert.equal(db.hostname, '127.0.0.1')
   assert.equal(db.pathname, '/compression_verify')
@@ -23,7 +19,7 @@ test('owner and administrator manage processing workers through the browser', {
 
   const serverApp = express()
   const server = serverApp.listen(0, '127.0.0.1')
-  t.after(() => { server.closeAllConnections(); server.close() })
+  onTestFinished(() => { server.closeAllConnections(); server.close() })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
@@ -40,7 +36,7 @@ test('owner and administrator manage processing workers through the browser', {
   serverApp.use((_req, res) => { res.sendFile(resolve(dist, 'index.html')) })
 
   const ids = [randomUUID(), randomUUID()]
-  t.after(async () => {
+  onTestFinished(async () => {
     await prisma.user.deleteMany({ where: { id: { in: ids } } })
     await prisma.$disconnect()
   })
@@ -52,11 +48,9 @@ test('owner and administrator manage processing workers through the browser', {
   ]
   for (const user of users) await prisma.user.create({ data: { ...user, passwordHash } })
 
-  const requireFrontend = createRequire(resolve(frontend, 'package.json'))
-  const { chromium } = requireFrontend('playwright-core') as typeof import('../../frontend/node_modules/playwright-core')
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
     args: ['--single-process', '--no-zygote', '--disable-gpu', '--disable-software-rasterizer', '--disable-dev-shm-usage'] })
-  t.after(async () => { await browser.close() })
+  onTestFinished(async () => { await browser.close() })
 
   async function exercise(page: Page, user: typeof users[number]) {
     await page.goto(`${origin}/login`)
@@ -110,4 +104,4 @@ test('owner and administrator manage processing workers through the browser', {
       await context.close()
     }
   }
-})
+}, 120_000)

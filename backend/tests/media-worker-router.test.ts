@@ -1,8 +1,8 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { request, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { test, type TestContext } from 'node:test'
 import express from 'express'
 import sharp from 'sharp'
 import type { WorkerRouterDeps } from '../src/modules/media/worker.routes.js'
@@ -76,14 +76,14 @@ function call(
   })
 }
 
-async function serve(t: TestContext, deps: WorkerRouterDeps) {
+async function serve(deps: WorkerRouterDeps) {
   const app = express()
   app.use(express.json({ limit: '1mb' }))
   app.use('/worker/v2/media', createWorkerRouter(deps))
   app.use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
@@ -157,9 +157,9 @@ const jobHeaders = (extra: Record<string, string | string[]> = {}) => ({
   Authorization: `Bearer ${TOKEN}`, 'X-Worker-Lease': LEASE, ...extra,
 })
 
-test('worker credentials are single strict bearer tokens checked before any work', async t => {
+test('worker credentials are single strict bearer tokens checked before any work', async () => {
   const { deps, calls } = makeDeps()
-  const post = await serve(t, deps)
+  const post = await serve(deps)
 
   const missing = await post('POST', '/heartbeat', {
     headers: { 'Content-Type': 'application/json' },
@@ -217,7 +217,7 @@ test('worker credentials are single strict bearer tokens checked before any work
   assert.deepEqual(calls.claim, [[worker]])
 
   const denied = makeDeps({ authenticate: async () => { throw new HttpError(401, 'MEDIA_AUTH_INVALID', 'No.') } })
-  const withDenied = await serve(t, denied.deps)
+  const withDenied = await serve(denied.deps)
   const rejected = await withDenied('POST', '/claim', {
     headers: jsonHeaders(), body: '{}',
   })
@@ -225,9 +225,9 @@ test('worker credentials are single strict bearer tokens checked before any work
   assert.equal(rejected.headers['www-authenticate'], 'Bearer')
 })
 
-test('heartbeat accepts only explicit supported MIME formats and bounded capacity', async t => {
+test('heartbeat accepts only explicit supported MIME formats and bounded capacity', async () => {
   const { deps, calls } = makeDeps()
-  const post = await serve(t, deps)
+  const post = await serve(deps)
 
   assert.deepEqual([...SUPPORTED_FORMATS].sort(), [...new Set(MEDIA_FORMATS)].sort())
   assert.equal(MAX_FORMATS, SUPPORTED_FORMATS.length)
@@ -288,7 +288,7 @@ test('heartbeat accepts only explicit supported MIME formats and bounded capacit
   assert.equal(calls.heartbeat.length, 2)
 })
 
-test('claim and renew strictly validate payloads and serialize only protocol fields', async t => {
+test('claim and renew strictly validate payloads and serialize only protocol fields', async () => {
   const claim: MediaClaim = {
     id: JOB_ID, task: 'image.thumbnail', lease: LEASE, expiresAt: '2026-01-02T03:04:05.000Z',
     mimeType: 'image/png', sizeBytes: '12', profileVersion: 1,
@@ -300,7 +300,7 @@ test('claim and renew strictly validate payloads and serialize only protocol fie
     ...tracked.deps,
     claim: async (identity) => { calls.claim.push([identity]); return provided },
   }
-  const post = await serve(t, deps)
+  const post = await serve(deps)
 
   const claimed = await post('POST', '/claim', { headers: jsonHeaders(), body: '{}' })
   assert.equal(claimed.status, 200)
@@ -341,15 +341,15 @@ test('claim and renew strictly validate payloads and serialize only protocol fie
   const claimedError = makeDeps({
     claim: async () => { throw new HttpError(401, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.') },
   })
-  const failing = await serve(t, claimedError.deps)
+  const failing = await serve(claimedError.deps)
   const reply = await failing('POST', '/claim', { headers: jsonHeaders(), body: '{}' })
   assertError(reply, 401, 'MEDIA_AUTH_INVALID')
   assert.equal(reply.headers['www-authenticate'], 'Bearer')
 })
 
-test('job routes require canonical job ids and one lease header, never a URL lease', async t => {
+test('job routes require canonical job ids and one lease header, never a URL lease', async () => {
   const { deps, calls } = makeDeps()
-  const serveRoutes = await serve(t, deps)
+  const serveRoutes = await serve(deps)
   const routes = [
     ['POST', 'renew', { 'Content-Type': 'application/json' }, '{}'],
     ['POST', 'fail', { 'Content-Type': 'application/json' }, '{"code":"RENDER_FAILED"}'],
@@ -412,9 +412,9 @@ test('job routes require canonical job ids and one lease header, never a URL lea
   assert.deepEqual(calls.renew, [[worker, JOB_ID, longLease]])
 })
 
-test('native cancel and retry require an empty body and a worker lease', async t => {
+test('native cancel and retry require an empty body and a worker lease', async () => {
   const { deps, calls } = makeDeps()
-  const post = await serve(t, deps)
+  const post = await serve(deps)
   for (const action of ['cancel', 'retry']) {
     const invalid = await post('POST', `/jobs/${JOB_ID}/${action}`, {
       headers: jobHeaders({ 'Content-Type': 'application/json' }), body: '{"extra":true}',
@@ -428,9 +428,9 @@ test('native cancel and retry require an empty body and a worker lease', async t
   assert.deepEqual(calls.fail, [[worker, JOB_ID, LEASE, 'WORKER_CANCELLED'], [worker, JOB_ID, LEASE, 'TEMPORARY']])
 })
 
-test('input delegates authorized range reads and propagates safe errors', async t => {
+test('input delegates authorized range reads and propagates safe errors', async () => {
   const { deps, calls } = makeDeps()
-  const serveInput = await serve(t, deps)
+  const serveInput = await serve(deps)
   const reply = await serveInput('GET', `/jobs/${JOB_ID}/input`, {
     headers: jobHeaders({ Range: 'bytes=0-3' }),
   })
@@ -442,7 +442,7 @@ test('input delegates authorized range reads and propagates safe errors', async 
   const throwing = makeDeps({
     serveInput: async () => { throw new HttpError(416, 'MEDIA_INVALID_RANGE', 'The requested range is not satisfiable.') },
   })
-  const withThrow = await serve(t, throwing.deps)
+  const withThrow = await serve(throwing.deps)
   const rangeError = await withThrow('GET', `/jobs/${JOB_ID}/input`, {
     headers: jobHeaders({ Range: 'bytes=9-' }),
   })
@@ -451,15 +451,15 @@ test('input delegates authorized range reads and propagates safe errors', async 
   const unauthorized = makeDeps({
     serveInput: async () => { throw new HttpError(401, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.') },
   })
-  const withUnauthorized = await serve(t, unauthorized.deps)
+  const withUnauthorized = await serve(unauthorized.deps)
   const authError = await withUnauthorized('GET', `/jobs/${JOB_ID}/input`, { headers: jobHeaders() })
   assertError(authError, 401, 'MEDIA_AUTH_INVALID')
   assert.equal(authError.headers['www-authenticate'], 'Bearer')
 })
 
-test('fail validates bounded uppercase codes and reports nothing on invalid input', async t => {
+test('fail validates bounded uppercase codes and reports nothing on invalid input', async () => {
   const { deps, calls } = makeDeps()
-  const post = await serve(t, deps)
+  const post = await serve(deps)
   const valid = await post('POST', `/jobs/${JOB_ID}/fail`, {
     headers: jobHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ code: 'RENDER_FAILED' }),
   })
@@ -487,11 +487,11 @@ test('fail validates bounded uppercase codes and reports nothing on invalid inpu
   assert.equal(calls.fail.length, 2)
 })
 
-test('result upload uses bounded raw parsing and validates type, encoding, WebP and size', async t => {
+test('result upload uses bounded raw parsing and validates type, encoding, WebP and size', async () => {
   const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'green' } }).webp().toBuffer()
   const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'green' } }).png().toBuffer()
   const { deps, calls } = makeDeps()
-  const put = await serve(t, deps)
+  const put = await serve(deps)
   const resultPath = `/jobs/${JOB_ID}/result`
   const resultHeaders = (extra: Record<string, string | string[]> = {}) =>
     jobHeaders({ 'Content-Type': 'image/webp', ...extra })
@@ -558,7 +558,7 @@ test('result upload uses bounded raw parsing and validates type, encoding, WebP 
   assertError(badAuth, 401, 'MEDIA_AUTH_INVALID')
 })
 
-test('result publishing errors are safe and retain lease/auth semantics', async t => {
+test('result publishing errors are safe and retain lease/auth semantics', async () => {
   const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).webp().toBuffer()
   for (const error of [
     new HttpError(409, 'MEDIA_LEASE_STALE', 'Media lease is no longer valid.'),
@@ -566,7 +566,7 @@ test('result publishing errors are safe and retain lease/auth semantics', async 
     new HttpError(503, 'MEDIA_STORAGE_UNAVAILABLE', 'Media output storage is not configured.'),
   ]) {
     const { deps } = makeDeps({ publish: async () => { throw error } })
-    const put = await serve(t, deps)
+    const put = await serve(deps)
     const reply = await put('PUT', `/jobs/${JOB_ID}/result`, {
       headers: jobHeaders({ 'Content-Type': 'image/webp' }), body: webp,
     })
@@ -575,9 +575,9 @@ test('result publishing errors are safe and retain lease/auth semantics', async 
   }
 })
 
-test('unknown worker routes and wrong methods return safe JSON 404', async t => {
+test('unknown worker routes and wrong methods return safe JSON 404', async () => {
   const { deps } = makeDeps()
-  const requestRoute = await serve(t, deps)
+  const requestRoute = await serve(deps)
   for (const [method, path] of [
     ['GET', '/heartbeat'], ['POST', '/unknown'], ['DELETE', '/claim'], ['GET', `/jobs/${JOB_ID}/result`],
   ] as const) {

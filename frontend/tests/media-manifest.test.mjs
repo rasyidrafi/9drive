@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { createServer } from 'vite'
 
 let vite, pollMediaManifest, resolveMediaResource, mediaManifestUrl
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({ configFile: false, envFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ pollMediaManifest, resolveMediaResource, mediaManifestUrl } = await vite.ssrLoadModule('/src/lib/media-manifest.ts'))
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 test('resolves derivatives below the capability URL and permits an explicit CDN URL', () => {
   const base = 'https://drive.test/api/public/files/share/preview'

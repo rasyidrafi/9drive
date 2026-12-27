@@ -1,5 +1,5 @@
 import { useVisited } from './settings-panel'
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { apiFetch } from '@/lib/api'
 import { errorMessage } from '@/modules/storage/storage-feedback'
 
@@ -145,5 +145,7 @@ export function useSystemUpdate(active: boolean) {
     setAttempt((value) => value + 1)
   }
 
-  return { phase, canUpdate, checking, readError, log, retries, running, timedOut, startUpdate, refresh, followLog }
+  const shouldFollowLog = useCallback(() => followLog.current, [])
+  const setFollowLog = useCallback((follow: boolean) => { followLog.current = follow }, [])
+  return { phase, canUpdate, checking, readError, log, retries, running, timedOut, startUpdate, refresh, shouldFollowLog, setFollowLog }
 }

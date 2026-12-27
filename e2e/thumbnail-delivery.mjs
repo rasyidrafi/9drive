@@ -88,29 +88,28 @@ export async function checkThumbnailDelivery({ page, origin, owner, other, file 
   } finally {
     page.off('request', onRequest)
   }
-  // Playwright request routing used by the multipart smoke disables Chromium's
-  // HTTP cache. Use a separate, non-intercepted context with the same session.
+  // Multipart interception has ended. Start with a cold HTTP cache and the
+  // original authenticated session. Reload resets the app's resident cache.
   // CDP exposes the wire 304 even though fetch resolves with a merged 200.
-  const context = await page.context().browser().newContext({ storageState: await page.context().storageState() })
+  const cdp = await page.context().newCDPSession(page)
   try {
-    const fresh = await context.newPage()
-    const cdp = await context.newCDPSession(fresh)
     await cdp.send('Network.enable')
+    await cdp.send('Network.clearBrowserCache')
     const ids = new Set()
     const statuses = new Map()
     cdp.on('Network.requestWillBeSent', ({ requestId, request }) => {
       if (request.url === `${origin}/api${versioned}`) ids.add(requestId)
     })
     cdp.on('Network.responseReceivedExtraInfo', ({ requestId, statusCode }) => statuses.set(requestId, statusCode))
-    const img = fresh.locator(`article[data-gallery-item="${file.id}"] .private-thumbnail[data-ready="true"] img`)
-    await fresh.goto(`${origin}/gallery`)
+    const img = page.locator(`article[data-gallery-item="${file.id}"] .private-thumbnail[data-ready="true"] img`)
+    await page.reload()
     await img.waitFor()
-    await fresh.reload()
+    await page.reload()
     await img.waitFor()
     assert.deepEqual([...ids].map(id => statuses.get(id)), [200, 304], 'Chromium must privately revalidate on reload')
     assert.ok(await img.evaluate(node => node.complete && node.naturalWidth > 0))
   } finally {
-    await context.close()
+    await cdp.detach()
   }
   console.log('OK: proxied 200/304 auth, no-store fallback and resident thumbnail remount reuse')
 }

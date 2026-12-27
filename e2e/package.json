@@ -1,0 +1,8 @@
+{
+  "name": "9drive-e2e",
+  "private": true,
+  "dependencies": {
+    "mysql2": "3.16.0",
+    "playwright-core": "1.56.1"
+  }
+}

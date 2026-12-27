@@ -1,9 +1,9 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import express from 'express'
 import sharp from 'sharp'
 
@@ -12,7 +12,7 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-test('preview and public manifests deliver the source-bound manual poster and reject stale or unauthorized URLs', async t => {
+test('preview and public manifests deliver the source-bound manual poster and reject stale or unauthorized URLs', async () => {
   const { prisma } = await import('../src/config/prisma.js')
   const { issuePreview } = await import('../src/modules/renditions/session.js')
   const { artifactDirectory, renditionVersion } = await import('../src/modules/renditions/queue.js')
@@ -25,7 +25,7 @@ test('preview and public manifests deliver the source-bound manual poster and re
   const root = await mkdtemp(join(tmpdir(), 'manual-poster-'))
   const oldRoot = process.env.RENDITION_ROOT
   delete process.env.RENDITION_ROOT
-  t.after(async () => {
+  onTestFinished(async () => {
     if (oldRoot === undefined) delete process.env.RENDITION_ROOT
     else process.env.RENDITION_ROOT = oldRoot
     await rm(root, { recursive: true, force: true })
@@ -33,7 +33,7 @@ test('preview and public manifests deliver the source-bound manual poster and re
   const replace = (obj: object, key: string, fn: Function) => {
     const old = Reflect.get(obj, key)
     Reflect.set(obj, key, fn)
-    t.after(() => { Reflect.set(obj, key, old) })
+    onTestFinished(() => { Reflect.set(obj, key, old) })
   }
   const file: any = {
     id: 'video', userId: 'owner', provider: 's3', connectedAccountId: 'account',
@@ -69,7 +69,7 @@ test('preview and public manifests deliver the source-bound manual poster and re
   const app = express().use('/files', fileRouter).use('/public', publicRouter).use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => { server.close(); await once(server, 'close') })
+  onTestFinished(async () => { server.close(); await once(server, 'close') })
   const address = server.address()
   assert.ok(address && typeof address === 'object')
   const base = `http://127.0.0.1:${address.port}`

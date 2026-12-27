@@ -1,3 +1,4 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -5,7 +6,6 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { compressImage } from '../src/modules/compressor/image.js'
@@ -59,9 +59,13 @@ test('real compressor PNG and JPEG results survive independent validation', asyn
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('real video compressor output passes streamed independent validation', async t => {
-  try { await exec('ffmpeg', ['-version']); await exec('ffprobe', ['-version']) }
-  catch { return t.skip('ffmpeg and ffprobe are required') }
+const hasVideoTools = await (async () => {
+  try { await exec('ffmpeg', ['-version']); await exec('ffprobe', ['-version']); return true }
+  catch { return false }
+})()
+
+test.skipIf(!hasVideoTools)('real video compressor output passes streamed independent validation', async () => {
+
   const dir = await mkdtemp(join(tmpdir(), 'compression-video-roundtrip-'))
   try {
     const input = join(dir, 'original.mp4'), output = join(dir, 'candidate.mp4')
@@ -89,4 +93,4 @@ test('real video compressor output passes streamed independent validation', asyn
     unknown.write('zzzz', metadataAt, 4, 'ascii')
     await assert.rejects(validate({ source: asset(unknown, 'video/mp4'), output: asset(candidate, 'video/mp4'), expectedHash: hash(candidate), signal: AbortSignal.timeout(60_000) }))
   } finally { await rm(dir, { recursive: true, force: true }) }
-})
+}, 120_000)

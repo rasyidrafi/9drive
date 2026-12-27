@@ -6,7 +6,7 @@ services:
   compression-validator:
     image: ${COMPOSE_PROJECT_NAME}-media-worker
     pull_policy: never
-    entrypoint: ["node", "dist/scripts/compression-validator.js"]
+    entrypoint: ["bun", "src/scripts/compression-validator.ts"]
     depends_on:
       backend:
         condition: service_healthy

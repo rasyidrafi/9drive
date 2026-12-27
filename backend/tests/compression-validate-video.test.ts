@@ -1,3 +1,4 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -5,7 +6,6 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { validate, type Asset } from '../src/modules/compression/validate.js'
 
@@ -21,11 +21,15 @@ function asset(bytes: Buffer, onOpen?: () => void): Asset {
   } }
 }
 
-test('MP4 validates complete video frames, copied audio packets and version consistency', async t => {
+const hasVideoTools = await (async () => {
+  try { await exec('ffmpeg', ['-version']); await exec('ffprobe', ['-version']); return true }
+  catch { return false }
+})()
+
+test.skipIf(!hasVideoTools)('MP4 validates complete video frames, copied audio packets and version consistency', async () => {
   let dir = ''
   try {
-    try { await exec('ffmpeg', ['-version']); await exec('ffprobe', ['-version']) }
-    catch { return t.skip('ffmpeg and ffprobe are required') }
+
     dir = await mkdtemp(join(tmpdir(), 'compression-validation-test-'))
     const sourcePath = join(dir, 'original.mp4'), outputPath = join(dir, 'candidate.mp4')
     const differentPath = join(dir, 'different.mp4'), audioPath = join(dir, 'changed-audio.mp4')
@@ -65,4 +69,4 @@ test('MP4 validates complete video frames, copied audio packets and version cons
     await assert.rejects(validate({ source: asset(original), output: unstable, expectedHash: sha(output), signal: signal() }))
     assert.ok(passes >= 2)
   } finally { if (dir) await rm(dir, { recursive: true, force: true }) }
-})
+}, 120_000)

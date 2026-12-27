@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
 import { parseTaxonomyDocument } from '../../src/modules/ai/taxonomy/types.js'
 import {

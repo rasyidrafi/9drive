@@ -23,12 +23,6 @@ type UploadCounts = {
   cancellableCount: number
 }
 
-type UploadTransitions = {
-  signature: string
-  transitionFailedName: string | null
-  transitionCancelFailedName: string | null
-}
-
 type UploadTraffic = {
   totalBytesPerSecond: number
   remainingBytes: number
@@ -36,12 +30,9 @@ type UploadTraffic = {
 }
 
 type UploadRows = { rows: UploadRowItem[]; occurrences: Map<string, number> }
-type UploadFileHistory = UploadRows &
-  UploadTransitions & { previous: UploadProgressSnapshot | null }
-
 export type UploadMetrics = UploadCounts &
-  UploadTransitions &
   UploadTraffic & {
+    signature: string
     count: number
     failedCount: number
     speedText: string | null
@@ -49,7 +40,6 @@ export type UploadMetrics = UploadCounts &
     overallIndeterminate: boolean
     transferText: string
     metaText: string
-    announcementText: string | null
     title: string
     rows: UploadRowItem[]
   }
@@ -66,20 +56,6 @@ export function deriveUploadRows(files: UploadProgressFile[]) {
   const state: UploadRows = { rows: [], occurrences: new Map() }
   for (const file of files) addUploadRow(state, file)
   return state.rows
-}
-
-function trackFileTransition(state: UploadFileHistory, file: UploadProgressFile) {
-  const marker = statusMarker(file.status)
-  const changed =
-    state.previous !== null && state.previous.signature.charAt(state.rows.length) !== marker
-  state.signature += marker
-  if (!changed) return
-  if (state.transitionFailedName === null && file.status === 'error') {
-    state.transitionFailedName = file.name
-  }
-  if (state.transitionCancelFailedName === null && file.status === 'cancel_failed') {
-    state.transitionCancelFailedName = file.name
-  }
 }
 
 function countFile(counts: UploadCounts, file: UploadProgressFile) {
@@ -112,7 +88,7 @@ function addFileTraffic(traffic: UploadTraffic, file: UploadProgressFile) {
   if (file.queued === true && file.status !== 'preparing') traffic.remainingBytes += file.size
 }
 
-function collectFileMetrics(files: UploadProgressFile[], previous: UploadProgressSnapshot | null) {
+function collectFileMetrics(files: UploadProgressFile[]) {
   const counts: UploadCounts = {
     done: 0,
     errorCount: 0,
@@ -123,25 +99,33 @@ function collectFileMetrics(files: UploadProgressFile[], previous: UploadProgres
     queuedCount: 0,
     cancellableCount: 0,
   }
-  const history: UploadFileHistory = {
-    previous,
-    signature: '',
-    transitionFailedName: null,
-    transitionCancelFailedName: null,
-    rows: [],
-    occurrences: new Map(),
-  }
+  const rows: UploadRows = { rows: [], occurrences: new Map() }
+  let signature = ''
   const traffic: UploadTraffic = { totalBytesPerSecond: 0, remainingBytes: 0, anyPreparing: false }
   // WHY: Frequent progress ticks should only scan the upload list once.
   for (const file of files) {
     countFile(counts, file)
-    trackFileTransition(history, file)
+    signature += statusMarker(file.status)
     addFileTraffic(traffic, file)
-    addUploadRow(history, file)
+    addUploadRow(rows, file)
   }
-  const { rows, signature, transitionFailedName, transitionCancelFailedName } = history
-  const transitions = { signature, transitionFailedName, transitionCancelFailedName }
-  return { counts, transitions, traffic, rows }
+  return { counts, signature, traffic, rows: rows.rows }
+}
+
+export function describeUploadTransition({ metrics, status, previous }: {
+  metrics: UploadMetrics
+  status: UploadProgressStatus
+  previous: UploadProgressSnapshot | null
+}) {
+  if (!previous || (previous.overall === status && previous.signature === metrics.signature)) return null
+  let transitionFailedName: string | null = null
+  let transitionCancelFailedName: string | null = null
+  for (const { file, position } of metrics.rows) {
+    if (previous.signature.charAt(position) === metrics.signature.charAt(position)) continue
+    if (file.status === 'error') transitionFailedName ??= file.name
+    if (file.status === 'cancel_failed') transitionCancelFailedName ??= file.name
+  }
+  return getAnnouncementText({ ...metrics, status, previous, transitionFailedName, transitionCancelFailedName })
 }
 
 function buildMetaText(options: { counts: UploadCounts; count: number; active: boolean }) {
@@ -160,10 +144,9 @@ export function deriveUploadMetrics(options: {
   files: UploadProgressFile[]
   status: UploadProgressStatus
   percent: number
-  previous: UploadProgressSnapshot | null
 }): UploadMetrics {
-  const { files, status, percent, previous } = options
-  const { counts, transitions, traffic, rows } = collectFileMetrics(files, previous)
+  const { files, status, percent } = options
+  const { counts, signature, traffic, rows } = collectFileMetrics(files)
   const count = files.length
   const active = status === 'uploading'
   const failedCount = counts.errorCount + counts.cancelFailedCount - counts.conflictCount
@@ -174,19 +157,12 @@ export function deriveUploadMetrics(options: {
       : null
   const transferText = joinProgressText([speedText, overallEta])
   const metaText = buildMetaText({ counts, count, active })
-  const announcementText = getAnnouncementText({
-    previous,
-    status,
-    count,
-    ...counts,
-    ...transitions,
-  })
   const overallIndeterminate = active && percent === 0 && traffic.anyPreparing
   const title = uploadTitle({ status, count, done: counts.done })
   return {
     ...counts,
     ...traffic,
-    ...transitions,
+    signature,
     count,
     failedCount,
     speedText,
@@ -194,7 +170,6 @@ export function deriveUploadMetrics(options: {
     overallIndeterminate,
     transferText,
     metaText,
-    announcementText,
     title,
     rows,
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router'
 import { createServer } from 'vite'
 
 let vite, createRoot
-before(async () => {
+beforeAll(async () => {
   const { window } = new JSDOM()
   const previous = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window, document: window.document })
@@ -30,7 +30,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   })
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 const person = (id, name, provisional = false) => ({
   id, name, kind: 'cluster', identityId: null, profileIds: ['model-a'], clusterIds: [id],
@@ -50,7 +50,7 @@ test('review shows two named options with separate confirmation and rejection, p
   assert.match(html, /Dismiss suggestion/)
 })
 
-function reviewDom(t) {
+function reviewDom() {
   const { window } = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' })
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -59,7 +59,7 @@ function reviewDom(t) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: window.localStorage })
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const root = createRoot(window.document.getElementById('root'))
-  t.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     Object.assign(globalThis, original)
     if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
@@ -69,9 +69,9 @@ function reviewDom(t) {
   return { window, root }
 }
 
-test('confirming or rejecting the alternative sends its ID, not the primary suggestion', async (t) => {
+test('confirming or rejecting the alternative sends its ID, not the primary suggestion', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   const actions = []
   const run = async (action) => { actions.push(action); return true }
   await act(async () => root.render(createElement(FaceControls, { faces: [face], person: null, busy: false, run })))
@@ -84,9 +84,9 @@ test('confirming or rejecting the alternative sends its ID, not the primary sugg
   ])
 })
 
-test('named album review confirms either direction and saves using the status revision, not the face list revision', async (t) => {
+test('named album review confirms either direction and saves using the status revision, not the face list revision', async () => {
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   const questions = [{ first: main, second: alternative }]
   const actions = []
   let statusError = 0
@@ -180,14 +180,14 @@ test('worker, indexing and processing errors are separate, and history explains 
   assert.match(history, /Automatically combined duplicate albums.*Changed a name/)
 })
 
-test('switching face tabs or model scope fetches fresh rows and never reuses another scope', async t => {
-  const { root } = reviewDom(t)
+test('switching face tabs or model scope fetches fresh rows and never reuses another scope', async () => {
+  const { root } = reviewDom()
   const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const calls = []
   const paging = []
   let revision = 1
-  t.mock.method(peopleApi, 'listFaces', async ({ view, profileId, offset, revision: previous }) => {
+  spyOn(peopleApi, 'listFaces').mockImplementation(async ({ view, profileId, offset, revision: previous }) => {
     calls.push(`${view}:${profileId}`)
     paging.push({ offset, previous })
     return { items: [face], total: 80, revision, person: null }
@@ -222,16 +222,16 @@ test('face controls refuse edits spanning model scopes', async () => {
   assert.doesNotMatch(html, /<button/)
 })
 
-test('naming offers an explicit link only to a visible identity from another model', async t => {
+test('naming offers an explicit link only to a visible identity from another model', async () => {
   const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   const source = person('local', null)
   const identity = (id, profileId, hidden = false) => ({ ...person(id, 'Ada'), kind: 'identity', identityId: id,
     clusterIds: [`cluster-${id}`], profileIds: [profileId], hidden })
   const items = [identity('existing', 'model-s'), identity('same-scope', 'model-a'), identity('hidden', 'model-s', true)]
-  t.mock.method(peopleApi, 'listPeople', async () => ({ items, total: items.length, revision: 3 }))
-  t.mock.method(peopleApi, 'previewLink', async ({ revision }) => ({ revision, sourceFiles: 2, targetFiles: 3, overlap: 1, uniqueFiles: 4, conflict: false }))
+  spyOn(peopleApi, 'listPeople').mockImplementation(async () => ({ items, total: items.length, revision: 3 }))
+  spyOn(peopleApi, 'previewLink').mockImplementation(async ({ revision }) => ({ revision, sourceFiles: 2, targetFiles: 3, overlap: 1, uniqueFiles: 4, conflict: false }))
   const writes = []
   await act(async () => root.render(createElement(PersonControls, { person: source, revision: 3, busy: false, run: async action => { writes.push(action); return true } })))
   const click = async label => {
@@ -254,9 +254,9 @@ test('naming offers an explicit link only to a visible identity from another mod
   assert.deepEqual(writes, [{ type: 'link', clusterId: 'local', identityId: 'existing' }])
 })
 
-test('unlinking a hidden group sends explicit reveal confirmation', async t => {
+test('unlinking a hidden group sends explicit reveal confirmation', async () => {
   const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   const writes = []
   const linked = { ...main, identityId: 'identity', hidden: true }
   await act(async () => root.render(createElement(PersonControls, { person: linked, revision: 3, busy: false, run: async action => { writes.push(action); return true } })))
@@ -281,17 +281,17 @@ async function waitForSavedNames() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
 }
 
-test('linking a saved name requires a fresh nonconflicting preview, and hidden names cannot be chosen', async t => {
+test('linking a saved name requires a fresh nonconflicting preview, and hidden names cannot be chosen', async () => {
   const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   const calls = []
-  t.mock.method(peopleApi, 'searchDetached', async () => {
+  spyOn(peopleApi, 'searchDetached').mockImplementation(async () => {
     calls.push('read')
     return { total: 3, revision: 3, items: [{ id: 'saved', name: 'Ada Saved', hidden: false }, { id: 'other', name: 'Other Saved', hidden: false }, { id: 'private', name: 'Hidden Saved', hidden: true }] }
   })
   const previews = []
-  t.mock.method(peopleApi, 'previewLink', selection => new Promise(resolve => { previews.push({ selection, resolve }) }))
+  spyOn(peopleApi, 'previewLink').mockImplementation(selection => new Promise(resolve => { previews.push({ selection, resolve }) }))
   const writes = []
   const source = person('local', null)
   const render = revision => act(async () => root.render(createElement(PersonControls, { person: source, revision, busy: false, run: async action => { writes.push(action); return true } })))
@@ -324,18 +324,18 @@ test('linking a saved name requires a fresh nonconflicting preview, and hidden n
   assert.deepEqual(writes, [{ type: 'link', clusterId: 'local', identityId: 'saved' }])
 })
 
-test('saved-name management is on demand and deletion requires irreversible confirmation', async t => {
+test('saved-name management is on demand and deletion requires irreversible confirmation', async () => {
   const { DetachedPeopleManager } = await vite.ssrLoadModule('/src/modules/ai/people/detached-people-manager.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
-  const { window, root } = reviewDom(t)
+  const { window, root } = reviewDom()
   let reads = 0
   const writes = []
-  t.mock.method(peopleApi, 'searchDetached', async () => {
+  spyOn(peopleApi, 'searchDetached').mockImplementation(async () => {
     reads += 1
     const items = writes.length ? [] : [{ id: 'saved', name: 'Ada Saved', hidden: true }]
     return { total: items.length, items, revision: 3 + writes.length }
   })
-  t.mock.method(peopleApi, 'deleteDetached', async ({ identityId, revision }) => {
+  spyOn(peopleApi, 'deleteDetached').mockImplementation(async ({ identityId, revision }) => {
     writes.push({ identityId, revision })
     return { revision: 4 }
   })
@@ -356,3 +356,5 @@ test('saved-name management is on demand and deletion requires irreversible conf
   assert.equal(changes, 1)
   assert.match(window.document.querySelector('dialog').textContent, /No saved names without an album/)
 })
+
+afterEach(() => mock.restore())

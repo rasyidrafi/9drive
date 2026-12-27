@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import {
   indexTimeline, selectedTimelineFiles, timelineFileAt, timelineIndexOf, timelineRange,
 } from '../src/lib/gallery-virtualization.ts'

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -14,9 +14,11 @@ const src = fileURLToPath(new URL('../src', import.meta.url))
 let dom, vite, createElement, act, createRoot, CompressionReview, root, container
 let calls, events
 
-before(async (context) => {
+let blockedFetch
+
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
-  context.mock.method(globalThis, 'fetch', () => assert.fail('review requests must use mocked apiFetch'))
+  blockedFetch = spyOn(globalThis, 'fetch').mockImplementation(() => assert.fail('review requests must use mocked apiFetch'))
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document,
     HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })
@@ -63,7 +65,7 @@ async function unmount() {
   root = undefined
 }
 afterEach(async () => { await unmount(); container?.remove() })
-after(async () => { await vite?.close(); dom?.window.close(); delete globalThis.compressionReviewTestFetch })
+afterAll(async () => { await vite?.close(); dom?.window.close(); delete globalThis.compressionReviewTestFetch; blockedFetch?.mockRestore() })
 
 async function render(item = job) {
   if (!root) {

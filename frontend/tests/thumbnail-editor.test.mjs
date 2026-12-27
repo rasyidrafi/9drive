@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 let dom, vite, createElement, act, createRoot, ThumbnailEditor, ThumbnailWorkflow
 let root, container, props
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   globalThis.window = dom.window
@@ -32,7 +32,7 @@ afterEach(async () => {
   container?.remove()
   container = undefined
 })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render(overrides = {}) {
   props = { src: 'blob:original', initialX: 0.5, initialY: 0.5, onCancel() {}, async onSave() {}, ...overrides }
@@ -42,11 +42,11 @@ async function render(overrides = {}) {
   await act(async () => root.render(createElement('section', { id: 'fullscreen-parent' }, createElement(ThumbnailEditor, props))))
 }
 
-async function renderWorkflow(t, overrides) {
+async function renderWorkflow(overrides) {
   const settings = { x: 0.25, y: 0.75, timestampMs: 500, status: 'ready', thumbnailVersion: 'v1' }
   const writes = []
   const paths = []
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     const { pathname, search } = new URL(url)
     paths.push(pathname + search)
     if (pathname.endsWith('/thumbnail')) {
@@ -68,22 +68,22 @@ async function renderWorkflow(t, overrides) {
   return { writes, paths }
 }
 
-test('saves a selected animation frame using its still preview and timestamp', async (t) => {
-  const { writes } = await renderWorkflow(t, { action: 'frame', frame: { timestampMs: 0, src: 'blob:still' } })
+test('saves a selected animation frame using its still preview and timestamp', async () => {
+  const { writes } = await renderWorkflow({ action: 'frame', frame: { timestampMs: 0, src: 'blob:still' } })
   assert.equal(image().getAttribute('src'), 'blob:still')
   await load(100, 100)
   await act(async () => button('Save position').click())
   assert.deepEqual(writes, [{ x: 0.25, y: 0.75, timestampMs: 0 }])
 })
 
-test('repositions the saved still for an animation without submitting a new timestamp', async (t) => {
+test('repositions the saved still for an animation without submitting a new timestamp', async () => {
   globalThis.Image = class {
     naturalWidth = 10
     naturalHeight = 10
     async decode() {}
   }
-  t.after(() => { delete globalThis.Image })
-  const { paths, writes } = await renderWorkflow(t, { action: 'position' })
+  onTestFinished(() => { delete globalThis.Image })
+  const { paths, writes } = await renderWorkflow({ action: 'position' })
   assert.ok(paths.includes('/files/animated/thumbnail?v=v1'))
   assert.match(image().getAttribute('src'), /^blob:/)
   assert.notEqual(image().getAttribute('src'), 'blob:original')
@@ -93,15 +93,15 @@ test('repositions the saved still for an animation without submitting a new time
   assert.deepEqual(writes, [{ x: 0.5, y: 0.5 }])
 })
 
-test('restores automatic animation thumbnails without loading the original', async (t) => {
-  const { paths, writes } = await renderWorkflow(t, { action: 'restore' })
+test('restores automatic animation thumbnails without loading the original', async () => {
+  const { paths, writes } = await renderWorkflow({ action: 'restore' })
   await act(async () => button('Restore').click())
   assert.ok(paths.every(path => path.endsWith('/thumbnail-settings')))
   assert.deepEqual(writes, [{ x: 0.5, y: 0.5, timestampMs: null }])
 })
 
-test('static image repositioning still uses the original image', async (t) => {
-  const { paths } = await renderWorkflow(t, { action: 'position', isAnimatedImage: false })
+test('static image repositioning still uses the original image', async () => {
+  const { paths } = await renderWorkflow({ action: 'position', isAnimatedImage: false })
   assert.ok(paths.every(path => path.endsWith('/thumbnail-settings')))
   assert.equal(image().getAttribute('src'), 'blob:original')
 })
@@ -347,3 +347,5 @@ test('keeps one drawer while settings and preview images load', async () => {
   assert.ok(drawer.querySelector('.skeleton-bone') === null)
   assert.deepEqual(position(), [0.25, 0.8])
 })
+
+afterEach(() => mock.restore())

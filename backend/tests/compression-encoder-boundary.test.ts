@@ -1,3 +1,4 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -5,7 +6,6 @@ import { createServer, type Server } from 'node:http'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { test } from 'node:test'
 import ts from 'typescript'
 import { bestEffort } from '../src/modules/compressor/normalize.js'
 
@@ -116,7 +116,7 @@ test('compressor modules do not import backend-only services', async () => {
   }
 })
 
-test('SVT-AV1 encoding invokes libsvtav1 preset 7 and suppresses startup banners', async t => {
+test('SVT-AV1 encoding invokes libsvtav1 preset 7 and suppresses startup banners', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'compression-svt-'))
   const bin = join(dir, 'bin')
   const argsLog = join(dir, 'ffmpeg-args')
@@ -125,7 +125,7 @@ test('SVT-AV1 encoding invokes libsvtav1 preset 7 and suppresses startup banners
   const output = join(dir, 'output.webm')
   const originalPath = process.env.PATH
   await mkdir(bin, { recursive: true })
-  t.after(async () => {
+  onTestFinished(async () => {
     if (originalPath === undefined) delete process.env.PATH
     else process.env.PATH = originalPath
     await rm(dir, { recursive: true, force: true })
@@ -175,7 +175,7 @@ printf '%s' 'fake-webm' > "$last"
   assert.equal(await readFile(envLog, 'utf8'), '1')
 })
 
-test('built-in compression worker selects SVT-AV1 when configured', async t => {
+test('built-in compression worker selects SVT-AV1 when configured', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'compression-worker-svt-'))
   const bin = join(dir, 'bin')
   const encodersLog = join(dir, 'encoders-args')
@@ -215,7 +215,7 @@ printf '%s\\n' ' V..... libsvtav1 SVT-AV1 encoder' ' A..... libopus Opus encoder
   assert.ok(address && typeof address !== 'string')
 
   let child: ChildProcess | undefined
-  t.after(async () => {
+  onTestFinished(async () => {
     if (child !== undefined) {
       if (child.exitCode === null && child.signalCode === null) {
         const exited = once(child, 'exit')
@@ -228,7 +228,7 @@ printf '%s\\n' ' V..... libsvtav1 SVT-AV1 encoder' ' A..... libopus Opus encoder
     await rm(dir, { recursive: true, force: true })
   })
 
-  const worker = spawn(process.execPath, ['--import', 'tsx', 'src/scripts/compression-worker.ts'], {
+  const worker = spawn(process.execPath, ['src/scripts/compression-worker.ts'], {
     cwd: dirname(__dirname),
     env: {
       PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`,

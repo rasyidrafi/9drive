@@ -1,6 +1,6 @@
+import { afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import test, { before, type TestContext } from 'node:test'
 import { prisma } from '../../src/config/prisma.js'
 import { getProfile, loadHistoricalProfiles, profileDigest, profiles } from '../../src/modules/ai/profiles.js'
 import { vectorConfig } from '../../src/modules/ai/vector/config.js'
@@ -13,7 +13,7 @@ const spaces = [imageSpace]
 const WAIT_TURNS = 100
 const STOP_SETTLE_MS = 20
 
-before(loadVectorCatalog)
+beforeAll(loadVectorCatalog)
 
 async function waitFor(predicate: () => boolean) {
   for (let turn = 0; turn < WAIT_TURNS; turn++) {
@@ -23,7 +23,7 @@ async function waitFor(predicate: () => boolean) {
   assert.fail('condition did not settle')
 }
 
-function installSyncFixture(t: TestContext) {
+function installSyncFixture() {
   const state = { collectionScans: 0, ensured: 0, leaseDeletes: 0 }
   const store = fakeStore({
     async inspect() { state.collectionScans += 1; return { state: 'ready', points: 1 } },
@@ -34,7 +34,7 @@ function installSyncFixture(t: TestContext) {
     async remove() { throw new Error('unexpected removal') },
   })
   const config: VectorConfig = { spaces, store, intervalMs: 1000 }
-  substitute(t, prisma, {
+  substitute(prisma, {
     $executeRaw: async (sql: TemplateStringsArray) => {
       if (sql.join('?').includes('DELETE FROM ai_vector_leases')) state.leaseDeletes += 1
       return 1
@@ -45,7 +45,7 @@ function installSyncFixture(t: TestContext) {
   return { config, state }
 }
 
-test('indexing mode defaults to embedded and rejects unknown values without touching inline config', t => {
+test('indexing mode defaults to embedded and rejects unknown values without touching inline config', () => {
   const base = {
     AI_VECTOR_ENABLED: 'true',
     AI_QDRANT_URL: 'http://qdrant:6333',
@@ -56,12 +56,12 @@ test('indexing mode defaults to embedded and rejects unknown values without touc
   const dedicated = vectorConfig({ ...base, AI_VECTOR_INDEXING_MODE: 'dedicated' })
   assert.equal(dedicated?.indexingMode, 'dedicated')
   assert.deepEqual(dedicated?.spaces.find(space => space.profileId === imageSpace.profileId), imageSpace)
-  t.mock.method(console, 'warn', () => {})
+  spyOn(console, 'warn').mockImplementation(() => {})
   assert.equal(vectorConfig({ ...base, AI_VECTOR_INDEXING_MODE: 'unknown' }), undefined)
 })
 
-test('inline sync startup stops scheduling after shutdown', async t => {
-  const { config, state } = installSyncFixture(t)
+test('inline sync startup stops scheduling after shutdown', async () => {
+  const { config, state } = installSyncFixture()
   const running = startSync(config)
   await waitFor(() => state.leaseDeletes > 0)
   assert.equal(state.collectionScans, 1)
@@ -72,9 +72,9 @@ test('inline sync startup stops scheduling after shutdown', async t => {
   assert.equal(state.leaseDeletes, 1)
 })
 
-test('dedicated indexer syncs until aborted and refuses missing configuration', async t => {
+test('dedicated indexer syncs until aborted and refuses missing configuration', async () => {
   await assert.rejects(runVectorIndexer({ config: undefined }), /configuration is unavailable/)
-  const { config, state } = installSyncFixture(t)
+  const { config, state } = installSyncFixture()
   const stop = new AbortController()
   const running = runVectorIndexer({ config, signal: stop.signal })
   await waitFor(() => state.leaseDeletes > 0)
@@ -84,15 +84,15 @@ test('dedicated indexer syncs until aborted and refuses missing configuration', 
   assert.equal(state.leaseDeletes, 1)
 })
 
-test('the vector config getter retains persisted historical spaces after retirement', async t => {
+test('the vector config getter retains persisted historical spaces after retirement', async () => {
   const config = vectorConfig({ AI_VECTOR_ENABLED: 'true', AI_QDRANT_URL: 'http://qdrant:6333', AI_QDRANT_API_KEY: 'test' })
   assert.ok(config)
   const rows = profiles().map(({ id, ...spec }) => ({
     id, task: spec.task, modelId: spec.modelId, modelRevision: spec.modelRevision, spec, specDigest: profileDigest(spec),
   }))
-  substitute(t, prisma.aiProfile, { findMany: async () => rows })
+  substitute(prisma.aiProfile, { findMany: async () => rows })
   const original = process.env.AI_PROFILES
-  t.after(() => {
+  onTestFinished(() => {
     if (original === undefined) delete process.env.AI_PROFILES
     else process.env.AI_PROFILES = original
   })
@@ -101,3 +101,5 @@ test('the vector config getter retains persisted historical spaces after retirem
   assert.equal(getProfile(imageSpace.profileId), undefined)
   assert.deepEqual(config.spaces.find(space => space.profileId === imageSpace.profileId), imageSpace)
 })
+
+afterEach(() => { mock.restore() })

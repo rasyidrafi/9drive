@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import {
   createVectorIndexApi, createVectorIndexSettings, vectorPolicyChanged,
 } from '../../src/modules/ai/vector-index-settings.ts'

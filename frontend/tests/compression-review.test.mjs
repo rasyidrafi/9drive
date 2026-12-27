@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { readdir, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -13,7 +13,7 @@ const cssPath = fileURLToPath(new URL('../src/modules/settings/compression-revie
 let vite
 let exported
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -23,7 +23,7 @@ before(async () => {
   })
   exported = await vite.ssrLoadModule('/src/modules/settings/compression-review.tsx')
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 const job = {
   id: 'job-1',

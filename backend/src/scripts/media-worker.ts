@@ -182,7 +182,7 @@ async function main() {
   }
 }
 
-if (require.main === module) {
+if (import.meta.main) {
   main().catch(() => {
     console.error('Media worker could not start. Check its configuration.')
     process.exitCode = 1

@@ -1,8 +1,8 @@
+import { afterAll, mock, spyOn, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { request, type Server } from 'node:http'
-import { Module } from 'node:module'
-import { after, before, beforeEach, test } from 'node:test'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
 import type { AuthRequest } from '../../src/middleware/auth.middleware.js'
@@ -15,20 +15,18 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_PROFILES: '[]',
 })
 
-const prisma = { registeredWorker: {} }
-const prismaPath = require.resolve('../../src/config/prisma.js')
-const prismaModule = new Module(prismaPath)
-prismaModule.exports = { prisma }
-prismaModule.loaded = true
-require.cache[prismaPath] = prismaModule
+const { prisma } = await import('../../src/config/prisma.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 const { authenticatedWorker, issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
 const statusWrites: unknown[] = []
-const adminPath = require.resolve('../../src/modules/ai/admin-service.js')
-const adminModule = new Module(adminPath)
-adminModule.exports = { setWorkerStatus: async (input: unknown) => { statusWrites.push(input) } }
-adminModule.loaded = true
-require.cache[adminPath] = adminModule
+const admin = await import('../../src/modules/ai/admin-service.js')
+beforeAll(() => {
+  spyOn(admin, 'setWorkerStatus').mockImplementation(async input => {
+    statusWrites.push(input)
+    return undefined as unknown as Awaited<ReturnType<typeof admin.setWorkerStatus>>
+  })
+})
+afterAll(() => { mock.restore() })
 const { builtinRouter } = require('../../src/modules/ai/builtins.routes.js') as typeof import('../../src/modules/ai/builtins.routes.js')
 
 type Owner = { status: string; role: string }
@@ -48,7 +46,7 @@ let enrollmentToken: string
 let readCount: number
 let afterRead: (() => void | Promise<void>) | undefined
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 function matches({ user, enrollmentExpiresAt, sessionExpiresAt, processingGrants, compressionGrants, ...scalars }: Where) {
   // Match MySQL's usual case-insensitive collation so the model casing check
@@ -64,7 +62,7 @@ function matches({ user, enrollmentExpiresAt, sessionExpiresAt, processingGrants
     && (!sessionExpiresAt || (worker.sessionExpiresAt !== null && worker.sessionExpiresAt > sessionExpiresAt.gt))
 }
 
-before(async () => {
+beforeAll(async () => {
   Reflect.set(prisma.registeredWorker, 'findFirst', async ({ where }: { where: Where }) => {
     ++readCount
     const snapshot = matches(where) ? { ...worker, user: { ...owner } } : null
@@ -100,7 +98,7 @@ before(async () => {
   port = address.port
 })
 
-after(() => new Promise<void>((resolve, reject) => {
+afterAll(() => new Promise<void>((resolve, reject) => {
   server.close((error) => error ? reject(error) : resolve())
 }))
 
@@ -275,7 +273,7 @@ test('matching an exact enrollment cannot authorize a vector profile outside the
   assert.equal(worker.credentialHash, null)
 })
 
-test('one worker may enroll two approved Face revisions without conflating their grants', async (t) => {
+test('one worker may enroll two approved Face revisions without conflating their grants', async () => {
   const face = profiles().find(row => row.task === 'face.analysis')
   assert.ok(face)
   const { id: _id, task, modelId, modelRevision, ...spec } = face
@@ -285,7 +283,7 @@ test('one worker may enroll two approved Face revisions without conflating their
     ...spec, ...s, dimension: 256, adapter: 'external', releaseLock: null, peoplePolicy: null,
     video: false, maxFrames: 1, sampling: 'single-v1',
   }])
-  t.after(() => { process.env.AI_PROFILES = '[]' })
+  onTestFinished(() => { process.env.AI_PROFILES = '[]' })
   worker.grants = [a, s]
   assert.equal((await register({ grants: [a] })).status, 400)
   assert.equal((await register({ grants: [a, { ...s, modelRevision: s.modelRevision.toLowerCase() }] })).status, 400)
@@ -307,7 +305,8 @@ test('built-in controls target worker IDs, never every model of one task', async
   const url = `http://127.0.0.1:${port}/builtins-probe`
   const listing = await fetch(url)
   assert.equal(listing.status, 200)
-  assert.deepEqual((await listing.json()).local.map(({ workerId }: { workerId: string }) => workerId), ids)
+  const { local } = z.object({ local: z.array(z.object({ workerId: z.string() })) }).parse(await listing.json())
+  assert.deepEqual(local.map(({ workerId }) => workerId), ids)
   const toggle = async (json: object) => {
     const result = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(json) })
     await result.arrayBuffer()

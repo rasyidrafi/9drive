@@ -2,7 +2,6 @@ import { Button } from '@/components/ui/button'
 import { Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import {
-  taskNames,
   taskOrder,
   type ImageWorker,
   type Task,
@@ -17,6 +16,7 @@ import {
   type AiRoutingRule,
 } from './settings-ml-routing'
 import { useAiRouting, useAiRoutingEditor } from './settings-ml-routing-state'
+import { taskName } from './task-names'
 
 type RoutingController = ReturnType<typeof useAiRouting>
 
@@ -150,7 +150,7 @@ function AiRoutingTaskField({
   onWorkerChange: (task: Task, workerId: string) => void
 }) {
   const ids = routingFieldIds(task)
-  const label = taskNames[task]
+  const label = taskName(task)
   return (
     <fieldset className="storage-stack border-0 m-0 p-0 min-w-0">
       <legend className="font-semibold">{label}</legend>
@@ -217,7 +217,7 @@ function AiRoutingWorkerField({
   const availableCount = options.filter((option) => !option.unavailable).length
   return (
     <label className="storage-field" htmlFor={id}>
-      {taskNames[task]} worker
+      {taskName(task)} worker
       <select
         id={id}
         value={selectedWorkerId}

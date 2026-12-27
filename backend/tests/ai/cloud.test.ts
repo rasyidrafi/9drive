@@ -1,5 +1,5 @@
+import { describe, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 import {
   classifyCloud,
   cloudConfigSchema,
@@ -21,7 +21,7 @@ const KEY = 'fixture-secret-key'
 type Call = { url: string; method: string; init: RequestInit; body: any }
 type Handler = (call: Call) => Response | Promise<Response>
 
-function installFetch(t: TestContext, handler: Handler): Call[] {
+function installFetch(handler: Handler): Call[] {
   const original = globalThis.fetch
   const calls: Call[] = []
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
@@ -31,7 +31,7 @@ function installFetch(t: TestContext, handler: Handler): Call[] {
     calls.push(call)
     return handler(call)
   }) as typeof fetch
-  t.after(() => { globalThis.fetch = original })
+  onTestFinished(() => { globalThis.fetch = original })
   return calls
 }
 
@@ -58,8 +58,8 @@ function fixtureAnswers(questions: Record<string, any>, rootId = 'animal', child
   return answers
 }
 
-function dynamicHandler(t: TestContext, wrapCloudflare = false): Call[] {
-  return installFetch(t, call => {
+function dynamicHandler(wrapCloudflare = false): Call[] {
+  return installFetch(call => {
     const payload = {
       model: call.body.model,
       answers: fixtureAnswers(call.body.questions),
@@ -82,8 +82,8 @@ function configFor(model: typeof cloudModels[number]): CloudConfig {
   return { provider: model.provider as CloudConfig['provider'], modelId: model.modelId, apiKey: KEY }
 }
 
-test('an aborted scheduled lease does not send a preview to the cloud provider', async t => {
-  const calls = dynamicHandler(t)
+test('an aborted scheduled lease does not send a preview to the cloud provider', async () => {
+  const calls = dynamicHandler()
   await assert.rejects(classifyCloud(configFor(cloudModels[0]), { image: PNG, taxonomy, signal: AbortSignal.abort() }),
     /Cloud classification request failed/)
   assert.equal(calls.length, 0)
@@ -143,10 +143,10 @@ test('cloudConfigSchema enforces provider-specific required fields and rejects u
   assert.equal(cloudConfigSchema.safeParse({ ...base, baseUrl: 'https://custom.test' }).success, false)
 })
 
-test('every cloud model adapter sends the documented request and returns a verified taxonomy result', async (t) => {
+describe('every cloud model adapter sends the documented request and returns a verified taxonomy result', () => {
   for (const model of cloudModels) {
-    await t.test(`${model.provider} ${model.modelId}`, async (t) => {
-      const calls = dynamicHandler(t, true)
+    test(`${model.provider} ${model.modelId}`, async () => {
+      const calls = dynamicHandler(true)
       const result = await classifyCloud(configFor(model), { image: PNG, taxonomy })
       assert.deepEqual(result, {
         taxonomyVersion: 1,
@@ -210,8 +210,8 @@ test('every cloud model adapter sends the documented request and returns a verif
   }
 })
 
-test('custom base URL supports prefixes and an already-complete /v1/systemone path', async (t) => {
-  const calls = dynamicHandler(t)
+test('custom base URL supports prefixes and an already-complete /v1/systemone path', async () => {
+  const calls = dynamicHandler()
   const base = {
     provider: 'custom', modelId: 'm1', modelName: 'M1', apiKey: KEY,
   } as const
@@ -227,22 +227,25 @@ test('custom base URL supports prefixes and an already-complete /v1/systemone pa
   ])
 })
 
-test('provider errors, oversized responses and invalid answers fail without revealing secrets', async (t) => {
-  const config: CloudConfig = { provider: 'google', modelId: 'gemini-decision-2', apiKey: KEY }
-  installFetch(t, () => json(401, { error: `bad key ${KEY}` }))
-  await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), (error: Error) => {
-    assert.ok(error.message.includes('HTTP 401'))
-    assert.equal(error.message.includes(KEY), false)
-    return true
+const config: CloudConfig = { provider: 'google', modelId: 'gemini-decision-2', apiKey: KEY }
+
+describe('provider errors, oversized responses and invalid answers fail without revealing secrets', () => {
+  test('provider errors do not expose secrets', async () => {
+    installFetch(() => json(401, { error: `bad key ${KEY}` }))
+    await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), (error: Error) => {
+      assert.ok(error.message.includes('HTTP 401'))
+      assert.equal(error.message.includes(KEY), false)
+      return true
+    })
   })
 
-  await t.test('oversized response', async (t) => {
-    installFetch(t, () => json(200, { answers: {}, padding: 'x'.repeat(1_100_000) }))
+  test('oversized response', async () => {
+    installFetch(() => json(200, { answers: {}, padding: 'x'.repeat(1_100_000) }))
     await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), /response too large/)
   })
 
-  await t.test('malformed choice probability', async (t) => {
-    installFetch(t, call => json(200, {
+  test('malformed choice probability', async () => {
+    installFetch(call => json(200, {
       answers: { ...fixtureAnswers(call.body.questions), root: {
         type: 'choice', choice: 'animal', probabilities: { animal: 2 },
       } },
@@ -250,8 +253,8 @@ test('provider errors, oversized responses and invalid answers fail without reve
     await assert.rejects(classifyCloud(config, { image: PNG, taxonomy }), /response was invalid/)
   })
 
-  await t.test('rejects empty, unknown-format and oversize images before fetch', async (t) => {
-    const calls = installFetch(t, () => { throw new Error('must not fetch') })
+  test('rejects empty, unknown-format and oversize images before fetch', async () => {
+    const calls = installFetch(() => { throw new Error('must not fetch') })
     await assert.rejects(classifyCloud(config, { image: Buffer.alloc(0), taxonomy }))
     await assert.rejects(classifyCloud(config, { image: Buffer.from('not an image'), taxonomy }))
     const cloudflare: CloudConfig = {
@@ -262,8 +265,8 @@ test('provider errors, oversized responses and invalid answers fail without reve
   })
 })
 
-test('invalid configuration and taxonomy are rejected without requests', async (t) => {
-  const calls = installFetch(t, () => { throw new Error('must not fetch') })
+test('invalid configuration and taxonomy are rejected without requests', async () => {
+  const calls = installFetch(() => { throw new Error('must not fetch') })
   await assert.rejects(classifyCloud(
     { provider: 'cloudflare', modelId: '@cf/cloudflare/clef', apiKey: KEY } as CloudConfig,
     { image: PNG, taxonomy },

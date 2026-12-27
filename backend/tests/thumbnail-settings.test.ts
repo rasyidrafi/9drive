@@ -1,6 +1,6 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { test } from 'node:test'
 import express from 'express'
 import type { ThumbnailOverride } from '@prisma/client'
 
@@ -18,7 +18,7 @@ const { fileRouter } = require('../src/modules/files/file.routes.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
 const { sourceVersion, thumbnailVersion } = require('../src/modules/media/version.js')
 
-test('thumbnail settings HTTP: auth, validation, pending/failed state, position and restore', async t => {
+test('thumbnail settings HTTP: auth, validation, pending/failed state, position and restore', async () => {
   const original = { transaction: prisma.$transaction, session: prisma.userSession.findUnique }
   const file: any = {
     id: 'video', userId: 'owner', provider: 's3', connectedAccountId: 'account', providerFileId: 'original',
@@ -56,7 +56,7 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
   app.use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     server.close()
     await once(server, 'close')
     Reflect.set(prisma, '$transaction', original.transaction)

@@ -1,7 +1,7 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
 import { prepareFormUpload } from '../src/modules/uploads/form-upload-stream.js'
 
 const mib = 1024 * 1024

@@ -1,13 +1,13 @@
 #Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    throw "Node.js 20+ is required."
+if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
+    throw "Bun 1.5+ is required."
 }
 
-$nodeMajor = [int]((node --version).TrimStart("v").Split(".")[0])
-if ($nodeMajor -lt 20) {
-    throw "Node.js 20+ is required. Found $(node --version)."
+bun -e 'process.exit(Bun.semver.order(Bun.version, `1.5.0`) < 0 ? 1 : 0)'
+if ($LASTEXITCODE -ne 0) {
+    throw "Bun 1.5+ is required. Found $(bun --version)."
 }
 
 function New-RandomHexKey {
@@ -59,9 +59,9 @@ if (-not (Test-Path -LiteralPath $frontendEnv)) {
 
 Push-Location $backendDir
 try {
-    npm install
+    bun install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw "Backend dependency installation failed." }
-    npm run prisma:generate
+    bun run prisma:generate
     if ($LASTEXITCODE -ne 0) { throw "Prisma client generation failed." }
 } finally {
     Pop-Location
@@ -69,10 +69,10 @@ try {
 
 Push-Location $frontendDir
 try {
-    npm install
+    bun install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw "Frontend dependency installation failed." }
 } finally {
     Pop-Location
 }
 
-Write-Host "Setup complete. Run migrations with: cd backend; npm run prisma:migrate"
+Write-Host "Setup complete. Run migrations with: cd backend; bun run prisma:migrate"

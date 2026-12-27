@@ -1,32 +1,29 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { describe, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterAll, describe, test } from 'bun:test'
 
-import { architecture } from './architecture.mjs'
+import { lintMessages } from './lint-test-helpers.mjs'
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const load = createRequire(join(root, 'backend', 'package.json'))
-const { Linter } = load('eslint')
-const { parser } = load('typescript-eslint')
-const linter = new Linter()
+const root = mkdtempSync(join(tmpdir(), '9drive-architecture-'))
+const config = join(root, 'lint.config.mjs')
+const pluginUrl = pathToFileURL(resolve(import.meta.dirname, 'architecture.mjs'))
+writeFileSync(config, `
+  import { architecture } from ${JSON.stringify(pluginUrl.href)}
+  export default [{ files: ['src/**/*.ts'], plugins: { architecture } }]
+`)
+afterAll(() => rmSync(root, { recursive: true, force: true }))
 const featureFile = 'src/features/example.ts'
 
-function lint(ruleName, code, filename = featureFile) {
-  return linter.verify(code, {
-    files: ['src/**/*.ts'],
-    languageOptions: { ecmaVersion: 2024, sourceType: 'module', parser },
-    plugins: { architecture },
-    rules: { [`architecture/${ruleName}`]: 'error' },
-  }, { cwd: root, filename })
-}
-
 function assertViolationCount(ruleName, code, expected, filename = featureFile) {
-  const messages = lint(ruleName, code, filename)
+  const messages = lintMessages(root, [
+    '-c', config, '--rule', `architecture/${ruleName}: error`, '--stdin', '--stdin-filename', filename,
+  ], code)
   assert.deepEqual(
-    messages.map(({ ruleId }) => ruleId),
-    Array.from({ length: expected }, () => `architecture/${ruleName}`),
+    messages.map(({ ruleId, severity }) => [ruleId, severity]),
+    Array.from({ length: expected }, () => [`architecture/${ruleName}`, 2]),
     `${ruleName} in ${filename}: ${code}\nactual: ${JSON.stringify(messages)}`,
   )
 }

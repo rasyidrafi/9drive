@@ -1,9 +1,9 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
 import sharp from 'sharp'
 import { renderStillPreview } from '../../src/modules/ai/still-preview-render.js'
 
@@ -13,7 +13,7 @@ function decode(input: Buffer) {
   return renderStillPreview({ input, mimeType: 'image/png', task: 'image.ocr', edge: 1536, singleFrame: false, signal })
 }
 
-test('AI preview keeps its decoder allowlist process-local for compression and other Sharp users', async t => {
+test('AI preview keeps its decoder allowlist process-local for compression and other Sharp users', async () => {
   const cacheBefore = sharp.cache()
   const png = await sharp({
     create: { width: 32, height: 16, channels: 3, background: '#336699' },
@@ -29,7 +29,7 @@ test('AI preview keeps its decoder allowlist process-local for compression and o
     '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>',
   )
   const dir = await mkdtemp(join(tmpdir(), 'still-preview-decoder-'))
-  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
   const tiffPath = join(dir, 'source.tiff')
   await writeFile(tiffPath, tiff)
 

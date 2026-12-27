@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { builtinSlotConfig } from '../src/modules/media/profile.js'
 
 test('built-in media slots have bounded, configurable task limits', () => {

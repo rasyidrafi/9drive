@@ -1,6 +1,6 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { test } from 'node:test'
 import express from 'express'
 
 const origin = 'https://drive.example.test'
@@ -15,7 +15,7 @@ const { errorMiddleware }: typeof import('../src/middleware/error.middleware.js'
 const { hashToken }: typeof import('../src/utils/crypto.js') = require('../src/utils/crypto.js')
 const { hashPassword }: typeof import('../src/utils/password.js') = require('../src/utils/password.js')
 
-test('browser refresh requires trusted origin, matching session and cookie; legacy refresh still uses JSON', async (t) => {
+test('browser refresh requires trusted origin, matching session and cookie; legacy refresh still uses JSON', async () => {
   const password = 'test-password'
   const user = { id: 'user-1', email: 'user@example.test', name: 'Test', role: 'USER', passwordHash: await hashPassword(password) }
   const session = { id: 'session-1', userId: user.id }
@@ -25,7 +25,7 @@ test('browser refresh requires trusted origin, matching session and cookie; lega
     [prisma.user, 'findUnique'], [prisma.userSession, 'create'], [prisma.userSession, 'findFirst'],
   ] as const
   const originals = restore.map(([target, key]) => Reflect.get(target, key))
-  t.after(() => { restore.forEach(([target, key], index) => Reflect.set(target, key, originals[index])) })
+  onTestFinished(() => { restore.forEach(([target, key], index) => Reflect.set(target, key, originals[index])) })
   Reflect.set(prisma.user, 'findUnique', async () => user)
   Reflect.set(prisma.userSession, 'create', async ({ data }: { data: { refreshTokenHash: string } }) => {
     savedHash = data.refreshTokenHash
@@ -40,7 +40,7 @@ test('browser refresh requires trusted origin, matching session and cookie; lega
   const app = express()
   app.use(express.json(), authRouter, errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
+  onTestFinished(() => { server.close() })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')

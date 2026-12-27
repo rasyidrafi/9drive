@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
@@ -86,7 +86,7 @@ class FakeXHR {
   }
 }
 
-function installXhr(t) {
+function installXhr() {
   const previous = globalThis.XMLHttpRequest
   FakeXHR.instances = []
   Object.defineProperty(globalThis, 'XMLHttpRequest', {
@@ -94,7 +94,7 @@ function installXhr(t) {
     writable: true,
     value: FakeXHR,
   })
-  t.after(() => {
+  onTestFinished(() => {
     if (previous === undefined) delete globalThis.XMLHttpRequest
     else Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, writable: true, value: previous })
   })
@@ -114,9 +114,9 @@ beforeEach(() => {
   setAuthSession({ accessToken: 'access', sessionId: 'refresh', user })
 })
 
-test('upload uses XHR, sends auth and upload headers, and reports loaded bytes', async (t) => {
-  installXhr(t)
-  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('fetch must not be used for XHR uploads') })
+test('upload uses XHR, sends auth and upload headers, and reports loaded bytes', async () => {
+  installXhr()
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => { throw new Error('fetch must not be used for XHR uploads') })
   const progress = []
   const file = new File(['abc'], 'photo.bin', { type: 'application/octet-stream' })
   const promise = apiFetch('/uploads/resumable/chunk/session', {
@@ -141,13 +141,13 @@ test('upload uses XHR, sends auth and upload headers, and reports loaded bytes',
 
   assert.deepEqual(await promise, { status: 'completed' })
   assert.deepEqual(progress, [1, 3])
-  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(fetch.mock.calls.length, 0)
 })
 
-test('a 401 upload refreshes through fetch and replays the body with the renewed token', async (t) => {
-  installXhr(t)
+test('a 401 upload refreshes through fetch and replays the body with the renewed token', async () => {
+  installXhr()
   setAuthSession({ accessToken: 'expired', sessionId: 'refresh', user })
-  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     assert.match(String(url), /\/auth\/refresh$/)
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), { sessionId: 'refresh' })
@@ -176,11 +176,11 @@ test('a 401 upload refreshes through fetch and replays the body with the renewed
 
   assert.deepEqual(await promise, { ok: true })
   assert.deepEqual(progress, [2, 3])
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
 })
 
-test('XHR errors preserve status, JSON message and Retry-After headers', async (t) => {
-  installXhr(t)
+test('XHR errors preserve status, JSON message and Retry-After headers', async () => {
+  installXhr()
   const promise = apiFetch('/limited', {
     method: 'PUT',
     body: new File(['x'], 'x.txt'),
@@ -190,9 +190,9 @@ test('XHR errors preserve status, JSON message and Retry-After headers', async (
   await assert.rejects(promise, { message: 'Slow down', status: 429, retryAfter: '12' })
 })
 
-test('abort signal aborts an in-flight XHR and rejects with AbortError', async (t) => {
-  installXhr(t)
-  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('fetch must not be used') })
+test('abort signal aborts an in-flight XHR and rejects with AbortError', async () => {
+  installXhr()
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => { throw new Error('fetch must not be used') })
   const controller = new AbortController()
   const promise = apiFetch('/uploads/resumable/chunk/session', {
     method: 'PUT',
@@ -204,7 +204,7 @@ test('abort signal aborts an in-flight XHR and rejects with AbortError', async (
   controller.abort()
   await assert.rejects(promise, { name: 'AbortError' })
   assert.equal(xhr.aborted, true)
-  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(fetch.mock.calls.length, 0)
 
   const preAborted = new AbortController()
   preAborted.abort()
@@ -217,8 +217,8 @@ test('abort signal aborts an in-flight XHR and rejects with AbortError', async (
   assert.equal(FakeXHR.instances.length, 1)
 })
 
-test('upload inactivity timeout resets on progress and aborts when stalled', async (t) => {
-  installXhr(t)
+test('upload inactivity timeout resets on progress and aborts when stalled', async () => {
+  installXhr()
   const nativeSetTimeout = globalThis.setTimeout
   const nativeClearTimeout = globalThis.clearTimeout
   const scheduled = []
@@ -238,7 +238,7 @@ test('upload inactivity timeout resets on progress and aborts when stalled', asy
     writable: true,
     value: (timerId) => { cleared.push(timerId) },
   })
-  t.after(() => {
+  onTestFinished(() => {
     Object.defineProperty(globalThis, 'setTimeout', { configurable: true, writable: true, value: nativeSetTimeout })
     Object.defineProperty(globalThis, 'clearTimeout', { configurable: true, writable: true, value: nativeClearTimeout })
   })
@@ -261,10 +261,10 @@ test('upload inactivity timeout resets on progress and aborts when stalled', asy
   assert.equal(xhr.aborted, true)
 })
 
-test('missing XMLHttpRequest falls back to fetch and strips upload-only options', async (t) => {
+test('missing XMLHttpRequest falls back to fetch and strips upload-only options', async () => {
   const previous = globalThis.XMLHttpRequest
   assert.equal(previous, undefined)
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     assert.match(String(url), /\/fallback$/)
     assert.equal(options.method, 'POST')
     assert.equal(options.headers.get('Content-Type'), 'application/json')
@@ -282,3 +282,5 @@ test('missing XMLHttpRequest falls back to fetch and strips upload-only options'
   assert.deepEqual(result, { ok: true })
   assert.deepEqual(progress, [])
 })
+
+afterEach(() => mock.restore())

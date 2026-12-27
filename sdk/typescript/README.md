@@ -1,6 +1,6 @@
-# 9Drive worker SDK for Node TypeScript
+# 9Drive TypeScript worker SDK
 
-Independent, zero-dependency Node 22.18+ TypeScript client and worker runtime for the authenticated `/worker/v2/processing` protocol. It imports only Node built-ins and protocol types. It does not import Prisma, backend application code, storage providers, or encoders.
+Independent, zero-dependency TypeScript client and worker runtime for the authenticated `/worker/v2/processing` protocol. The SDK runs on Bun 1.5.0 and imports only built-ins and protocol types. It does not import Prisma, backend application code, storage providers, or encoders.
 
 The SDK also exports `NativeWorkerClient`, a **low-level** client for the separate
 media, compression and optional AI namespaces. Together with the processing
@@ -97,13 +97,10 @@ Resource keys are all optional: `cpuPercent`, `memoryBytes`, `memoryLimitBytes`,
 
 ## Backend executable integration
 
-Build and run inside the backend service:
+Run the TypeScript source directly inside the backend service:
 
 ```sh
-# source checkout
-node --import tsx src/scripts/processing-worker.ts
-# built output
-node dist/scripts/processing-worker.js
+bun run src/scripts/processing-worker.ts
 ```
 
 Configuration:
@@ -134,7 +131,7 @@ Shutdown (`SIGINT`/`SIGTERM`) aborts in-flight engines and input/output transfer
 
 ## SDK usage
 
-Import directly from source with Node TS stripping or a TypeScript bundler:
+Import directly from source with Bun or a TypeScript bundler:
 
 ```ts
 import {

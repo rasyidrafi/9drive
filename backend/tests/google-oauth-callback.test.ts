@@ -1,5 +1,5 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://fixture:fixture@127.0.0.1:1/unused', FRONTEND_URL: 'http://localhost',
@@ -26,10 +26,10 @@ for (const [scenario, state, endpoint] of [
   ['no connection owner', { ...login, flow: 'connect' }, 'connected-accounts'],
   ['unknown flow', { ...login, flow: 'other' }, 'connected-accounts'],
 ] as const) {
-  test(`OAuth rejects ${scenario} before requesting provider credentials`, async context => {
+  test(`OAuth rejects ${scenario} before requesting provider credentials`, async () => {
     const delegate = prisma.oauthState
     const previous = delegate.findUniqueOrThrow
-    context.after(() => { Reflect.set(delegate, 'findUniqueOrThrow', previous) })
+    onTestFinished(() => { Reflect.set(delegate, 'findUniqueOrThrow', previous) })
     Reflect.set(delegate, 'findUniqueOrThrow', async ({ where }: { where: { stateHash: string } }) => {
       assert.deepEqual(where, { stateHash: hashToken(query.state) })
       return {
@@ -44,16 +44,16 @@ for (const [scenario, state, endpoint] of [
 const { Prisma } = require('@prisma/client') as typeof import('@prisma/client')
 const { google } = require('../src/modules/google/google-sdk.js') as typeof import('../src/modules/google/google-sdk.js')
 
-function substitute(context: TestContext, target: object, method: string, mock: unknown) {
+function substitute(target: object, method: string, mock: unknown) {
   const original = Reflect.get(target, method)
   Reflect.set(target, method, mock)
-  context.after(() => { Reflect.set(target, method, original) })
+  onTestFinished(() => { Reflect.set(target, method, original) })
 }
 
-test('only one exchange can consume a fresh Google handoff', async context => {
+test('only one exchange can consume a fresh Google handoff', async () => {
   let claimed = false
   const session = { id: 'handoff', userId: 'owner', user: { id: 'owner' } }
-  substitute(context, prisma.authHandoff, 'update', async ({ where, data, include }: {
+  substitute(prisma.authHandoff, 'update', async ({ where, data, include }: {
     where: object; data: { usedAt: Date }; include: object
   }) => {
     assert.ok(data.usedAt instanceof Date)
@@ -67,31 +67,31 @@ test('only one exchange can consume a fresh Google handoff', async context => {
   assert.deepEqual(results, [session, null])
 })
 
-test('handoff database failures do not become invalid credentials', async context => {
+test('handoff database failures do not become invalid credentials', async () => {
   const failure = new Error('database unavailable')
-  substitute(context, prisma.authHandoff, 'update', async () => { throw failure })
+  substitute(prisma.authHandoff, 'update', async () => { throw failure })
   await assert.rejects(consumeGoogleHandoff('unavailable'), error => error === failure)
 })
 
-test('a callback losing the state claim cannot write a connected account', async context => {
+test('a callback losing the state claim cannot write a connected account', async () => {
   const state = {
     ...login, id: 'state', flow: 'connect', userId: 'owner', providerConfigId: 'config',
     providerConfig: { clientIdEncrypted: encryptText('client'), clientSecretEncrypted: encryptText('secret'), scopes: [] },
   }
-  substitute(context, prisma.oauthState, 'findUniqueOrThrow', async () => state)
-  substitute(context, google.auth, 'OAuth2', class {
+  substitute(prisma.oauthState, 'findUniqueOrThrow', async () => state)
+  substitute(google.auth, 'OAuth2', class {
     async getToken() { return { tokens: { access_token: 'access', refresh_token: 'refresh' } } }
     setCredentials() { return undefined }
   })
-  substitute(context, google, 'oauth2', () => ({ userinfo: { get: async () => ({ data: { id: 'account', email: 'test@example.invalid' } }) } }))
+  substitute(google, 'oauth2', () => ({ userinfo: { get: async () => ({ data: { id: 'account', email: 'test@example.invalid' } }) } }))
   let claims = 0
-  substitute(context, prisma.oauthState, 'updateMany', async ({ where, data }: { where: object; data: { usedAt: Date } }) => {
+  substitute(prisma.oauthState, 'updateMany', async ({ where, data }: { where: object; data: { usedAt: Date } }) => {
     assert.ok(data.usedAt instanceof Date)
     assert.deepEqual(where, { id: 'state', flow: 'connect', userId: 'owner', providerConfigId: 'config', usedAt: null, expiresAt: { gt: data.usedAt } })
     claims += 1
     return { count: 0 }
   })
-  substitute(context, prisma.connectedAccount, 'upsert', () => assert.fail('lost claim must not alter account'))
+  substitute(prisma.connectedAccount, 'upsert', () => assert.fail('lost claim must not alter account'))
   await assert.rejects(handleGoogleCallback(query, 'connected-accounts'), { status: 400, code: 'GOOGLE_OAUTH_STATE_INVALID' })
   assert.equal(claims, 1)
 })

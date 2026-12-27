@@ -52,7 +52,7 @@ function BuiltinWorkerRow({ worker, disabled, onToggle }: {
   return <label className="policy-row ai-task-row border-b border-line cursor-pointer">
     <Icon size={17} aria-hidden="true" className="text-accent shrink-0" />
     <span className="min-w-0 font-medium">{labelText}<span className="block text-xs mt-0.5 font-normal text-dim">{modelText}{!worker.online && ' · Offline'}</span></span>
-    <input type="checkbox" role="switch" className="policy-switch" aria-label={labelText} checked={worker.enabled} disabled={disabled} onChange={onToggle} />
+    <input type="checkbox" role="switch" className="policy-switch" aria-label={labelText} aria-checked={worker.enabled} checked={worker.enabled} disabled={disabled} onChange={onToggle} />
   </label>
 }
 

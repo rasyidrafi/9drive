@@ -1,7 +1,12 @@
+import { mock, spyOn, afterAll, afterEach, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import type { File, MediaJob } from '@prisma/client'
+import { google as sdk } from '../src/modules/google/google-sdk.js'
+import { spyOnFetch } from './fetch-spy.js'
+import { s3ConfigFixture } from './s3-config-fixture.js'
 import assert from 'node:assert/strict'
 import { createServer, get, type Server } from 'node:http'
 import { Readable } from 'node:stream'
-import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 import sharp from 'sharp'
 
@@ -11,18 +16,10 @@ Object.assign(process.env, {
 })
 
 const { prisma } = require('../src/config/prisma.js')
-// tsx's export getters are immutable; replace the cached namespace before
-// loading the module under test, while retaining the real capture parser.
-function mockable(path: string) {
-  const resolved = require.resolve(path)
-  const replacement = { ...require(resolved) }
-  require.cache[resolved]!.exports = replacement
-  return replacement
-}
-const scheduler = mockable('../src/modules/media/scheduler.js')
-const google = mockable('../src/modules/google/google.service.js')
-const s3 = mockable('../src/modules/s3/s3.service.js')
-const capture = mockable('../src/modules/files/capture-date.js')
+const scheduler = await import('../src/modules/media/scheduler.js')
+const google = await import('../src/modules/google/google.service.js')
+const s3 = await import('../src/modules/s3/s3.service.js')
+const capture = await import('../src/modules/files/capture-date.js')
 const realCapture = capture.recordCaptureDate
 const { HttpError } = require('../src/utils/http-error.js')
 const { serveInput } = require('../src/modules/media/input.js')
@@ -46,32 +43,54 @@ type State = {
 }
 let state: State
 
-function file() {
+function file(): File {
   return {
     id: 'file', userId: 'owner', connectedAccountId: 'account', provider: state.provider,
     providerFileId: 'key/with spaces', mimeType: state.mime, sizeBytes: BigInt(state.bytes.length),
     checksum: 'checksum', status: 'active', mediaIndexedAt: state.indexed ? createdAt : null,
     createdAt, updatedAt: state.fileUpdatedAt,
+    name: 'input', compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
+    thumbnailOverrideVersion: null, thumbnailOverrideSource: null, folderId: null,
+    localPlacement: false, providerMissing: false, originalSha256: null, originalSizeBytes: null,
+    contentSha256: null, pendingSha256: null, verifyAfter: null, starred: false, capturedAt: null,
+    galleryAt: createdAt, animationDelaysMs: null, uploadedAt: null, aiAutomationProcessedAt: null, deletedAt: null,
   }
 }
 
-Reflect.set(prisma, '$transaction', async (fn: (tx: unknown) => unknown) => fn(prisma))
-Reflect.set(prisma.connectedAccount, 'findFirst', async ({ where }: any) =>
-  where.id === 'account' && where.userId === 'owner' && where.provider === state.provider && where.status === 'connected'
-    ? { id: 'account', userId: 'owner', provider: state.provider, status: 'connected' } : null)
-Reflect.set(prisma.file, 'updateMany', async (args: any) => { state.updates.push(args); return { count: 1 } })
-Reflect.set(scheduler, 'checkLease', async (_tx: unknown, { worker: identity, id, lease }: Parameters<typeof import('../src/modules/media/scheduler.js').checkLease>[1]) => {
-  state.checks++
-  if (!state.valid || state.failOnCheck === state.checks || identity.id !== 'worker' || identity.userId !== 'owner' || id !== 'job' || lease !== 'valid-lease') {
-    throw new HttpError(403, 'LEASE_INVALID', 'Lease is not valid.')
-  }
-  return { id, task: state.mime.startsWith('image/') ? 'image.thumbnail' : 'video.thumbnail', sourceVersion: 'v1', file: file() }
-})
-Reflect.set(google, 'getAuthedGoogleClient', async () => ({ getRequestHeaders: async () => new Headers({ Authorization: 'Bearer provider-secret' }) }))
-Reflect.set(s3, 'getS3ConfigForAccount', async (id: string, userId: string) => {
-  assert.equal(id, 'account'); assert.equal(userId, 'owner')
-  return { bucket: 'bucket' }
-})
+function replace(target: object, key: string, value: unknown) {
+  const original = Reflect.get(target, key)
+  Reflect.set(target, key, value)
+  onTestFinished(() => { Reflect.set(target, key, original) })
+}
+
+function mockLeaseAndCredentials() {
+  replace(prisma, '$transaction', async (fn: (tx: unknown) => unknown) => fn(prisma))
+  replace(prisma.connectedAccount, 'findFirst', async ({ where }: any) =>
+    where.id === 'account' && where.userId === 'owner' && where.provider === state.provider && where.status === 'connected'
+      ? { id: 'account', userId: 'owner', provider: state.provider, status: 'connected' } : null)
+  replace(prisma.file, 'updateMany', async (args: any) => { state.updates.push(args); return { count: 1 } })
+  spyOn(scheduler, 'checkLease').mockImplementation(async (_tx, { worker: identity, id, lease }) => {
+    state.checks++
+    if (!state.valid || state.failOnCheck === state.checks || identity.id !== 'worker' || identity.userId !== 'owner' || id !== 'job' || lease !== 'valid-lease') {
+      throw new HttpError(403, 'LEASE_INVALID', 'Lease is not valid.')
+    }
+    const job: MediaJob = {
+      id, fileId: 'file', userId: 'owner', task: state.mime.startsWith('image/') ? 'image.thumbnail' : 'video.thumbnail',
+      sourceVersion: 'v1', profileVersion: 1, priority: 10, status: 'leased', attempt: 1, queuedAt: createdAt,
+      createdAt, updatedAt, availableAt: createdAt, startedAt: createdAt, processingFinishedAt: null,
+      completedAt: null, progressPercent: null, etaAt: null, workerId: identity.id, leaseHash: null,
+      leaseExpiresAt: null, errorCode: null, outputKey: null, outputBytes: null,
+    }
+    return { ...job, file: file() }
+  })
+  const oauth = new sdk.auth.OAuth2()
+  oauth.setCredentials({ access_token: 'provider-secret' })
+  spyOn(google, 'getAuthedGoogleClient').mockResolvedValue(oauth)
+  spyOn(s3, 'getS3ConfigForAccount').mockImplementation(async (id, userId) => {
+    assert.equal(id, 'account'); assert.equal(userId, 'owner')
+    return s3ConfigFixture()
+  })
+}
 
 function origin(range: string | undefined) {
   let start = 0
@@ -93,9 +112,14 @@ function origin(range: string | undefined) {
     status: range && !ignored && state.invalidOrigin !== 'status-200-range' ? 206 : 200 }
 }
 
-Reflect.set(s3, 'createS3Client', () => ({
-  send: async (command: any) => {
+function mockS3() {
+  const client = new S3Client({ region: 'us-east-1' })
+  onTestFinished(() => { client.destroy() })
+  spyOn(s3, 'createS3Client').mockReturnValue(client)
+  spyOn(client, 'send').mockImplementation(async (command: unknown) => {
+    assert.ok(command instanceof GetObjectCommand)
     const { Key, Range } = command.input
+    assert.ok(Key)
     state.requests.push({ provider: 's3', range: Range, key: Key })
     const result = origin(Range)
     let body: Readable = Readable.from([result.bytes])
@@ -108,12 +132,13 @@ Reflect.set(s3, 'createS3Client', () => ({
       Body: body, ContentLength: result.bytes.length, ContentEncoding: result.encoding,
       ContentRange: result.contentRange, $metadata: { httpStatusCode: result.status },
     }
-  },
-  destroy: () => { state.destroyed++; state.clientDestroyed?.() },
-}))
+  })
+  const destroy = client.destroy.bind(client)
+  spyOn(client, 'destroy').mockImplementation(() => { destroy(); state.destroyed++; state.clientDestroyed?.() })
+}
 
 function mockFetch() {
-  global.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  spyOnFetch(async (input, init) => {
     const url = String(input)
     if (url.startsWith(`http://127.0.0.1:${port}/`)) return rawFetch(input, init)
     assert.equal(url, 'https://www.googleapis.com/drive/v3/files/key%2Fwith%20spaces?alt=media')
@@ -128,7 +153,7 @@ function mockFetch() {
       headers: { 'Content-Length': String(result.bytes.length), ...(result.contentRange ? { 'Content-Range': result.contentRange } : {}),
         ...(result.encoding ? { 'Content-Encoding': result.encoding } : {}) },
     })
-  }) as typeof fetch
+  })
 }
 
 async function request(range?: string, lease = 'valid-lease') {
@@ -143,7 +168,7 @@ async function request(range?: string, lease = 'valid-lease') {
   })
 }
 
-before(async () => {
+beforeAll(async () => {
   const app = express()
   app.get('/input', async (req, res) => serveInput({ req, res }, { worker, id: 'job', lease: req.get('X-Worker-Lease') ?? '' }))
   app.get('/jobs/:id/input', async (req, res) => serveInput({ req, res }, { worker, id: req.params.id, lease: req.get('X-Worker-Lease') ?? '' }))
@@ -163,13 +188,14 @@ beforeEach(() => {
     requests: [], captureBytes: [], updates: [], destroyed: 0, stalled: false,
     fileUpdatedAt: updatedAt, changeMetadataOnOpen: false,
   }
-  Reflect.set(capture, 'recordCaptureDate', async (_file: unknown, bytes: Buffer) => { state.captureBytes.push(Buffer.from(bytes)) })
+  mockLeaseAndCredentials()
+  mockS3()
+  spyOn(capture, 'recordCaptureDate').mockImplementation(async (_file: unknown, bytes: Buffer) => { state.captureBytes.push(Buffer.from(bytes)) })
   mockFetch()
 })
 
-after(async () => {
-  global.fetch = rawFetch
-  Reflect.set(capture, 'recordCaptureDate', realCapture)
+afterEach(() => { mock.restore() })
+afterAll(async () => {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
 })
 
@@ -293,20 +319,16 @@ test('stalled streaming and capture reads time out and close their origins', asy
 
 test('provider credential and configuration lookups cannot hold a request past its deadline', async () => {
   const timeout = AbortSignal.timeout
-  const googleAuth = google.getAuthedGoogleClient
-  const s3Config = s3.getS3ConfigForAccount
   AbortSignal.timeout = ms => timeout(ms === 45_000 ? 20 : ms)
   try {
-    google.getAuthedGoogleClient = () => new Promise(() => {})
+    spyOn(google, 'getAuthedGoogleClient').mockImplementation(() => new Promise(() => {}))
     assert.equal((await request('bytes=0-9')).status, 502)
     state.provider = 's3'
-    s3.getS3ConfigForAccount = () => new Promise(() => {})
+    spyOn(s3, 'getS3ConfigForAccount').mockImplementation(() => new Promise(() => {}))
     assert.equal((await request('bytes=0-9')).status, 502)
     assert.equal(state.requests.length, 0)
   } finally {
     AbortSignal.timeout = timeout
-    google.getAuthedGoogleClient = googleAuth
-    s3.getS3ConfigForAccount = s3Config
   }
 })
 
@@ -345,7 +367,7 @@ test('uses the current file snapshot for capture indexing after a metadata-only 
   state.mime = 'image/jpeg'
   state.indexed = false
   state.changeMetadataOnOpen = true
-  Reflect.set(capture, 'recordCaptureDate', realCapture)
+  spyOn(capture, 'recordCaptureDate').mockImplementation(realCapture)
   const response = await request('bytes=0-9')
   assert.equal(response.status, 206)
   assert.equal(state.updates.length, 1)
@@ -365,7 +387,7 @@ test('image input preserves real EXIF capture-date enrichment', async () => {
   state.bytes = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xe1]), app1Length, Buffer.from('Exif\0\0'), tiff, jpeg.subarray(2)])
   state.mime = 'image/jpeg'
   state.indexed = false
-  Reflect.set(capture, 'recordCaptureDate', realCapture)
+  spyOn(capture, 'recordCaptureDate').mockImplementation(realCapture)
   const response = await request(`bytes=0-${state.bytes.length - 1}`)
   assert.equal(response.status, 206)
   assert.deepEqual(response.body, state.bytes)

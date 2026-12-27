@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { delayDescription, jobActions, jobStatusText } from '../../src/modules/ai/machine-learning.ts'
 
 test('delayed tasks describe the reason and a bounded countdown, and remain cancellable', () => {

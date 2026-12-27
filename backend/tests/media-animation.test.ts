@@ -1,6 +1,6 @@
+import { test } from 'bun:test'
 import { animationDelaysMs } from '../src/modules/media-frames/animation-timing.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import sharp from 'sharp'
 import { animationFrames } from '../src/modules/media-frames/animation.js'
 
@@ -392,7 +392,7 @@ test('rejects WebP animation markers and frame rectangles that contradict the co
   noFlag[0][8] &= ~2
   await assert.rejects(animationFrames(riff(noFlag), { mime: 'image/webp', signal: signal() }))
   const overflow = chunks.map(Buffer.from)
-  const last = overflow.findLast(c => c.toString('ascii', 0, 4) === 'ANMF')!
+  const last = [...overflow].reverse().find(c => c.toString('ascii', 0, 4) === 'ANMF')!
   u24(2).copy(last, 8) // x=4 after the mandated factor of two, outside the canvas
   await assert.rejects(animationFrames(riff(overflow), { mime: 'image/webp', signal: signal() }))
   await assert.rejects(animationFrames(input.subarray(0, input.length - 1), { mime: 'image/webp', signal: signal() }))

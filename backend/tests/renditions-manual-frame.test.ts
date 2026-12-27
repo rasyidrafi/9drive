@@ -1,10 +1,10 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { renderManualFrame } from '../src/modules/renditions/manual-frame.js'
@@ -12,7 +12,7 @@ import { renderManualFrame } from '../src/modules/renditions/manual-frame.js'
 const exec = promisify(execFile)
 const signal = () => new AbortController().signal
 let available = false, realFfmpeg = '', rotationSupported = false
-test.before(async () => {
+await (async () => {
   try {
     await exec('ffprobe', ['-version'])
     const { stdout } = await exec('ffmpeg', ['-hide_banner', '-encoders'])
@@ -20,7 +20,7 @@ test.before(async () => {
     realFfmpeg = execFileSync('which', ['ffmpeg'], { encoding: 'utf8' }).trim()
     rotationSupported = (await exec('ffmpeg', ['-h', 'full'], { maxBuffer: 4 * 1024 * 1024 })).stdout.includes('-display_rotation')
   } catch { /* The real binaries and encoders are optional on developer machines. */ }
-})
+})()
 
 async function ffmpeg(args: string[]): Promise<void> {
   await exec('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', '-y', ...args], { timeout: 90_000, maxBuffer: 2 * 1024 * 1024 })
@@ -69,8 +69,7 @@ async function dimensions(image: Buffer): Promise<[number, number]> {
   return [metadata.width!, metadata.height!]
 }
 
-test('extracts the displayed frame at the timestamp from both outputs', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('extracts the displayed frame at the timestamp from both outputs', async () => {
   await temporary(async dir => {
     const input = join(dir, 'segments.mp4')
     await segmentFixture(input)
@@ -96,10 +95,9 @@ test('extracts the displayed frame at the timestamp from both outputs', async t 
     assert.equal(await hash(input), before, 'input is not modified')
     assert.deepEqual(await readdir(dir), filesBefore, 'no temporary files are left behind')
   })
-})
+}, 120_000)
 
-test('bounds long edges at 384 and 1280 without enlarging, including odd sizes', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('bounds long edges at 384 and 1280 without enlarging, including odd sizes', async () => {
   await temporary(async dir => {
     const cases: [string, string[], [number, number], [number, number]][] = [
       ['fhd.mp4', ['testsrc2=size=1920x1080:rate=10:duration=1', '-pix_fmt', 'yuv420p'], [384, 216], [1280, 720]],
@@ -117,10 +115,9 @@ test('bounds long edges at 384 and 1280 without enlarging, including odd sizes',
       assert.ok(thumbnail.length > 0 && poster.length >= thumbnail.length)
     }
   })
-})
+}, 120_000)
 
-test('preserves displayed aspect for anamorphic (non-square pixel) sources', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('preserves displayed aspect for anamorphic (non-square pixel) sources', async () => {
   await temporary(async dir => {
     const input = join(dir, 'anamorphic.mp4')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=400x300:rate=10:duration=1', '-vf', 'setsar=2/1',
@@ -130,10 +127,9 @@ test('preserves displayed aspect for anamorphic (non-square pixel) sources', asy
     assert.deepEqual(await dimensions(thumbnail), [384, 144])
     assert.deepEqual(await dimensions(poster), [800, 300])
   })
-})
+}, 120_000)
 
-test('applies container display rotation', async t => {
-  if (!available || !rotationSupported) return t.skip('FFmpeg with display rotation required')
+test.skipIf(!available || !rotationSupported)('applies container display rotation', async () => {
   await temporary(async dir => {
     const base = join(dir, 'base.mp4'), input = join(dir, 'rotated.mp4')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=10:duration=2',
@@ -143,10 +139,9 @@ test('applies container display rotation', async t => {
     assert.deepEqual(await dimensions(thumbnail), [216, 384])
     assert.deepEqual(await dimensions(poster), [360, 640])
   })
-})
+}, 120_000)
 
-test('rejects invalid, beyond-duration, missing and unsupported inputs', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('rejects invalid, beyond-duration, missing and unsupported inputs', async () => {
   await temporary(async dir => {
     const input = join(dir, 'segments.mp4')
     await segmentFixture(input)
@@ -165,10 +160,9 @@ test('rejects invalid, beyond-duration, missing and unsupported inputs', async t
     await ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '4', '-c:a', 'aac', audio])
     await assert.rejects(renderManualFrame(audio, { mimeType: 'video/mp4', timestampMs: 0, signal: signal() }), /video stream missing/)
   })
-})
+}, 120_000)
 
-test('pre-abort and mid-flight abort reject without producing output', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('pre-abort and mid-flight abort reject without producing output', async () => {
   await temporary(async dir => {
     const input = join(dir, 'segments.mp4')
     await segmentFixture(input)
@@ -184,10 +178,9 @@ test('pre-abort and mid-flight abort reject without producing output', async t =
     const { poster } = await renderManualFrame(input, { mimeType: 'video/mp4', timestampMs: 1_000, signal: signal() })
     assertDominant(await centerColor(poster), 'red')
   })
-})
+}, 120_000)
 
-test('cancellation kills and reaps the extractor', async t => {
-  if (!available) return t.skip('FFmpeg, ffprobe, libx264 and PNG required')
+test.skipIf(!available)('cancellation kills and reaps the extractor', async () => {
   await temporary(async dir => {
     const input = join(dir, 'source.mp4'), bin = join(dir, 'bin'), pidFile = join(dir, 'pid')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10:duration=2',
@@ -215,4 +208,4 @@ test('cancellation kills and reaps the extractor', async t => {
       if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath
     }
   })
-})
+}, 120_000)

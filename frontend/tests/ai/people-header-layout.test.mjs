@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, act, createElement, createRoot, renderToStaticMarkup, MemoryRouter
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/people' })
   dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
@@ -33,7 +33,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   })
 })
-after(async () => {
+afterAll(async () => {
   await vite?.close()
   dom?.window.close()
 })
@@ -46,10 +46,10 @@ const baseStatus = {
   history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: [],
 }
 
-function mockPeopleFetch(t, status = baseStatus) {
+function mockPeopleFetch(status = baseStatus) {
   const searches = []
   const requests = []
-  t.mock.method(globalThis, 'fetch', async (input, options = {}) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
     const url = String(input)
     requests.push(url)
     if (url.includes('/status')) return Response.json(status)
@@ -69,12 +69,12 @@ function mockPeopleFetch(t, status = baseStatus) {
   return { searches, requests }
 }
 
-async function renderPage(t, path = '/people') {
+async function renderPage(path = '/people') {
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const host = dom.window.document.createElement('div')
   dom.window.document.body.append(host)
   const root = createRoot(host)
-  t.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     host.remove()
   })
@@ -96,9 +96,9 @@ async function waitFor(predicate, message) {
   assert.fail(message)
 }
 
-test('header search, refresh and tab bar keep one stable geometry across People, Review and Unassigned', async (t) => {
-  const { searches } = mockPeopleFetch(t)
-  const { window, document } = await renderPage(t)
+test('header search, refresh and tab bar keep one stable geometry across People, Review and Unassigned', async () => {
+  const { searches } = mockPeopleFetch()
+  const { window, document } = await renderPage()
 
   const header = document.querySelector('header.folio-hero')
   assert.ok(header)
@@ -166,9 +166,9 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   assert.ok(document.activeElement === restoredSearch, 'focus returns to search')
 })
 
-test('person detail keeps title and refresh aligned and hides search until back to people', async (t) => {
-  const { requests } = mockPeopleFetch(t)
-  const { document } = await renderPage(t)
+test('person detail keeps title and refresh aligned and hides search until back to people', async () => {
+  const { requests } = mockPeopleFetch()
+  const { document } = await renderPage()
   const card = document.querySelector('button[aria-label="View Ada: 3 files"]')
   assert.ok(card)
   await act(async () => card.click())
@@ -186,9 +186,9 @@ test('person detail keeps title and refresh aligned and hides search until back 
   assert.ok(document.querySelector('.people-tab-bar'))
 })
 
-test('an identity deep link opens by ID and can switch to archived local model groups', async (t) => {
-  const { requests } = mockPeopleFetch(t)
-  const { document } = await renderPage(t, '/people?identityId=person-1')
+test('an identity deep link opens by ID and can switch to archived local model groups', async () => {
+  const { requests } = mockPeopleFetch()
+  const { document } = await renderPage('/people?identityId=person-1')
   assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
   await clickButton(document, 'Browse groups: Face A · revision-1')
   assert.ok(requests.some(url => url.includes('mode=byProfile&profileId=model-a')))
@@ -205,3 +205,5 @@ test('people loading skeleton reserves matching header and tab bar geometry', as
   assert.match(html, /class="people-tab-options"/)
   assert.equal(html.match(/h-\[42px\]/g)?.length, 3)
 })
+
+afterEach(() => mock.restore())

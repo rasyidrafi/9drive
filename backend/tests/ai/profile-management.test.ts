@@ -1,5 +1,5 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
 import { faceProfileId } from './face-fixture.js'
 import { catalogFixture } from './profile-management-catalog-fixture.js'
 
@@ -10,17 +10,17 @@ Object.assign(process.env, {
 
 const key = { userId: 'owner-a', profileId: faceProfileId }
 
-test('erase confirmation is scoped to the owner, profile and expiry', t => {
+test('erase confirmation is scoped to the owner, profile and expiry', () => {
   const { issueEraseToken, readEraseToken } = require('../../src/modules/ai/profile-management-token.js') as typeof import('../../src/modules/ai/profile-management-token.js')
   const now = 1_000_000
-  const clock = t.mock.method(Date, 'now', () => now)
+  const clock = spyOn(Date, 'now').mockImplementation(() => now)
   const claims = { scopeEpoch: 3, snapshot: 'b'.repeat(64) }
   const token = issueEraseToken(key, claims)
   assert.deepEqual(readEraseToken(key, token), { ...claims, expiresAt: now + 300_000 })
   assert.throws(() => readEraseToken({ ...key, userId: 'owner-b' }, token), { code: 'AI_PROFILE_ERASE_PREVIEW_REQUIRED' })
   assert.throws(() => readEraseToken({ ...key, profileId: 'c'.repeat(64) }, token), { code: 'AI_PROFILE_ERASE_PREVIEW_REQUIRED' })
   assert.throws(() => readEraseToken(key, `${token}.extra`), { code: 'AI_PROFILE_ERASE_PREVIEW_REQUIRED' })
-  clock.mock.mockImplementation(() => now + 300_000)
+  clock.mockImplementation(() => now + 300_000)
   assert.throws(() => readEraseToken(key, token), { code: 'AI_PROFILE_ERASE_PREVIEW_REQUIRED' })
 })
 
@@ -110,30 +110,30 @@ function fixture() {
   return { changes, state, data, tx }
 }
 
-function stub(t: TestContext, target: object, key: string, replacement: unknown) {
+function stub(target: object, key: string, replacement: unknown) {
   const original: unknown = Reflect.get(target, key)
   Reflect.set(target, key, replacement)
-  t.after(() => { Reflect.set(target, key, original) })
+  onTestFinished(() => { Reflect.set(target, key, original) })
 }
 
 type ReadScope = { scopeEpoch: number; disposition: string; retainIndex: boolean }
 
-async function setupCatalog(t: TestContext, writeTx: object = {}) {
+async function setupCatalog(writeTx: object = {}) {
   const { prisma } = await import('../../src/config/prisma.js')
   const { syncProfiles } = await import('../../src/modules/ai/profiles.js')
   const db = { ...catalogFixture(), ...writeTx }
-  stub(t, prisma, '$transaction', async (run: (tx: typeof db) => Promise<unknown>) => run(db))
+  stub(prisma, '$transaction', async (run: (tx: typeof db) => Promise<unknown>) => run(db))
   await syncProfiles()
   return prisma
 }
 
-function stubReads(t: TestContext, prisma: typeof import('../../src/config/prisma.js').prisma, getScope: () => ReadScope) {
-  stub(t, prisma, '$executeRaw', async () => assert.fail('Read attempted a database write'))
-  stub(t, prisma, '$queryRaw', async () => [])
-  stub(t, prisma.aiOwnerProfile, 'findMany', async () => [{ profileId: key.profileId, ...getScope() }])
-  stub(t, prisma.aiResult, 'groupBy', async () => [])
-  stub(t, prisma.aiJob, 'groupBy', async () => [])
-  stub(t, prisma.aiCluster, 'groupBy', async ({ where }: { where: { profileId?: string } }) => {
+function stubReads(prisma: typeof import('../../src/config/prisma.js').prisma, getScope: () => ReadScope) {
+  stub(prisma, '$executeRaw', async () => assert.fail('Read attempted a database write'))
+  stub(prisma, '$queryRaw', async () => [])
+  stub(prisma.aiOwnerProfile, 'findMany', async () => [{ profileId: key.profileId, ...getScope() }])
+  stub(prisma.aiResult, 'groupBy', async () => [])
+  stub(prisma.aiJob, 'groupBy', async () => [])
+  stub(prisma.aiCluster, 'groupBy', async ({ where }: { where: { profileId?: string } }) => {
     assert.deepEqual(where, {
       userId: key.userId, ...(where.profileId ? { profileId: key.profileId } : {}),
       scope: { owner: { enabled: true, user: { aiVectorPolicy: { face: true } } } },
@@ -142,10 +142,10 @@ function stubReads(t: TestContext, prisma: typeof import('../../src/config/prism
   })
 }
 
-test('profile lifecycle rejects active defaults and stale confirms, tombstones jobs and preserves index cleanup', async t => {
+test('profile lifecycle rejects active defaults and stale confirms, tombstones jobs and preserves index cleanup', async () => {
   const { tx, changes, state, data } = fixture()
-  const prisma = await setupCatalog(t, tx)
-  stubReads(t, prisma, () => ({ ...state, retainIndex: Boolean(state.retainIndex) }))
+  const prisma = await setupCatalog(tx)
+  stubReads(prisma, () => ({ ...state, retainIndex: Boolean(state.retainIndex) }))
   const lifecycle = await import('../../src/modules/ai/profile-management-lifecycle.js')
 
   const { previewProfileErase, updateOwnerProfile, eraseOwnerProfile } = lifecycle
@@ -194,11 +194,11 @@ test('profile lifecycle rejects active defaults and stale confirms, tombstones j
   assert.equal(state.disposition, 'archived', 'DB-only erase finalizes in the purge transaction')
 })
 
-test('profile reads use approved metadata, filter cluster counts, and never finalize erases', async t => {
-  const prisma = await setupCatalog(t)
+test('profile reads use approved metadata, filter cluster counts, and never finalize erases', async () => {
+  const prisma = await setupCatalog()
   const { getProfile } = await import('../../src/modules/ai/profiles.js')
   const { ownerProfileStatus, listOwnerProfiles } = await import('../../src/modules/ai/profile-management.js')
-  stubReads(t, prisma, () => ({ disposition: 'erasing', scopeEpoch: 2, retainIndex: false }))
+  stubReads(prisma, () => ({ disposition: 'erasing', scopeEpoch: 2, retainIndex: false }))
   const status = await ownerProfileStatus(key)
   assert.equal(status.label, getProfile(key.profileId)?.label)
   assert.notEqual(status.label, 'Stored fixture label')
@@ -207,3 +207,5 @@ test('profile reads use approved metadata, filter cluster counts, and never fina
   const listed = (await listOwnerProfiles(key.userId)).profiles.find(profile => profile.id === key.profileId)
   assert.deepEqual(listed, status)
 })
+
+afterEach(() => { mock.restore() })

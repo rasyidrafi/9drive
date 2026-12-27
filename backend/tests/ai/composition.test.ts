@@ -1,9 +1,9 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import test from 'node:test'
 import { catalogFixture } from './profile-management-catalog-fixture.js'
 
-test('AI opt-in waits for the profile catalog and serves private routes without Redis', async t => {
+test('AI opt-in waits for the profile catalog and serves private routes without Redis', async () => {
   Object.assign(process.env, {
     DATABASE_URL: 'mysql://fixture:fixture@127.0.0.1:1/unused', FRONTEND_URL: 'http://localhost',
     JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
@@ -27,7 +27,7 @@ test('AI opt-in waits for the profile catalog and serves private routes without 
   }
   const savedTransaction = prisma.$transaction
   Reflect.set(prisma, '$transaction', async (run: (db: typeof tx) => Promise<unknown>) => run(tx))
-  t.after(() => { Reflect.set(prisma, '$transaction', savedTransaction) })
+  onTestFinished(() => { Reflect.set(prisma, '$transaction', savedTransaction) })
   const { app, startExtensions } = await import('../../src/app.js')
   let scans = 0
   Reflect.set(prisma.aiAutomationPolicy, 'findMany', async () => { scans++; return [] })
@@ -39,7 +39,7 @@ test('AI opt-in waits for the profile catalog and serves private routes without 
   gate.resolve()
   await starting
   const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
+  onTestFinished(() => { server.close() })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')

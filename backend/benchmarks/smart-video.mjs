@@ -1,11 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Self-contained smart-video benchmark/fixture tool.
 //
 // Generate (host, needs ffmpeg + ffprobe):
-//   node benchmarks/smart-video.mjs --generate DIR
+//   bun benchmarks/smart-video.mjs --generate DIR
 //
-// Verify (built backend image/container, after `npm run build`):
-//   node benchmarks/smart-video.mjs --check DIR
+// Verify (backend image/container with this script under /app/benchmarks):
+//   bun benchmarks/smart-video.mjs --check DIR
 //
 // Fixtures are synthetic 64 s, 320x180, 15 fps videos with an 8 s dark
 // opening that occupies more than the old 512 KiB byte window. Content after
@@ -116,7 +116,7 @@ const MANIFEST_NAME = 'manifest.json'
 const MANIFEST_SCHEMA = '9drive-smart-video-fixtures@1'
 
 function printUsage() {
-  console.error('Usage: node benchmarks/smart-video.mjs --generate DIR | --check DIR')
+  console.error('Usage: bun benchmarks/smart-video.mjs --generate DIR | --check DIR')
 }
 
 function sha256(bytes) {
@@ -722,8 +722,8 @@ async function check(targetDir) {
   }
   manifest._dir = dir
 
-  const { sampleVideo } = await import('../dist/modules/media-frames/sample.js')
-  const renderer = await import('../dist/modules/media-renderer/renderer.js')
+  const { sampleVideo } = await import('../src/modules/media-frames/sample.ts')
+  const renderer = await import('../src/modules/media-renderer/renderer.ts')
   const results = []
   for (const fixture of manifest.fixtures) {
     results.push(await checkFixture(fixture, manifest, { sampleVideo, renderer }))

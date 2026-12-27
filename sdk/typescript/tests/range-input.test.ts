@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'bun:test'
+import { spyOnFetch } from './fetch-spy.ts'
 import { ProcessingWorkerClient } from '../src/client.ts'
 import { processProcessingJob } from '../src/runner.ts'
 import type { ProcessingWorkerClientLike } from '../src/runner.ts'
@@ -8,10 +9,9 @@ const signal = new AbortController().signal
 const job = { id: 'job', task: 'ai.preview' as const, leaseToken: 'lease', params: { inputMode: 'range', sizeBytes: 10 }, inputBytes: '10' }
 
 test('claim is opt-in and range responses must match exactly', async () => {
-  const original = globalThis.fetch
   const calls: RequestInit[] = []
   let response = new Response('{"job":null}')
-  globalThis.fetch = async (_url, init) => { calls.push(init ?? {}); return response }
+  const fetchSpy = spyOnFetch(async (_url, init) => { calls.push(init ?? {}); return response })
   try {
     const client = new ProcessingWorkerClient('https://example.com', 'token')
     await client.claim(signal)
@@ -25,7 +25,7 @@ test('claim is opt-in and range responses must match exactly', async () => {
     response = new Response('abc', { status: 206, headers: { 'Content-Range': 'bytes 0-2/10' } })
     await assert.rejects(client.readRange(job, { start: 1, end: 3, total: 10, signal }))
     await assert.rejects(client.readRange(job, { start: 0, end: 1048576, total: 2000000, signal }))
-  } finally { globalThis.fetch = original }
+  } finally { fetchSpy.mockRestore() }
 })
 
 test('range engine requires capability and enforces request budget', async () => {

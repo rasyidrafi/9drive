@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -12,7 +12,7 @@ const fixture = {
 const fakeSecret = 'test-only-secret'
 let dom, vite, act, createElement, createRoot, ApiManagementPage, setAuthSession
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test' })
   const { window } = dom
@@ -29,22 +29,22 @@ before(async () => {
   ;({ setAuthSession } = await vite.ssrLoadModule('/src/lib/auth.ts'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 function signIn(id) {
   setAuthSession({ accessToken: `fixture-access-${id}`, sessionId: `fixture-session-${id}`, user: { id, name: 'Fixture', email: 'fixture@example.test' } })
 }
 
-async function mount(t, respond) {
+async function mount(respond) {
   signIn('one')
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     const path = new URL(url).pathname
     assert.match(path, /^\/api-keys(?:\/fixture-key)?$/)
     return respond(path, options)
   })
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  t.after(async () => { await act(async () => root.unmount()); container.remove() })
+  onTestFinished(async () => { await act(async () => root.unmount()); container.remove() })
   await act(async () => root.render(createElement(ApiManagementPage)))
   return container
 }
@@ -63,9 +63,9 @@ async function create(container) {
   await click(container, 'Create key')
 }
 
-test('a created key is revealed only on demand; closing removes it and revocation requires confirmation', async t => {
+test('a created key is revealed only on demand; closing removes it and revocation requires confirmation', async () => {
   const mutations = []
-  const container = await mount(t, (path, options) => {
+  const container = await mount((path, options) => {
     if (options.method === undefined) return Response.json({ apiKeys: [] })
     mutations.push([path, options.method, options.body])
     if (options.method === 'POST') return Response.json({ apiKey: fixture, secret: fakeSecret })
@@ -90,11 +90,11 @@ test('a created key is revealed only on demand; closing removes it and revocatio
   assert.equal(document.activeElement.id, 'api-key-list-title')
 })
 
-test('a session change closes the dialog, aborts a pending create and ignores its late response', async t => {
+test('a session change closes the dialog, aborts a pending create and ignores its late response', async () => {
   const pending = Promise.withResolvers()
   let signal
   let listRequests = 0
-  const container = await mount(t, (_path, options) => {
+  const container = await mount((_path, options) => {
     if (options.method === 'POST') { signal = options.signal; return pending.promise }
     listRequests += 1
     return Response.json({ apiKeys: listRequests === 1 ? [fixture] : [] })
@@ -110,9 +110,9 @@ test('a session change closes the dialog, aborts a pending create and ignores it
   assert.ok(!container.textContent.includes(fakeSecret))
 })
 
-test('a failed create announces the error and leaves the form ready to retry', async t => {
+test('a failed create announces the error and leaves the form ready to retry', async () => {
   let attempts = 0
-  const container = await mount(t, (_path, options) => {
+  const container = await mount((_path, options) => {
     if (options.method === undefined) return Response.json({ apiKeys: [] })
     attempts += 1
     if (attempts === 1) return Response.json({ code: 'TEST_ERROR', message: 'Fixture error' }, { status: 500 })
@@ -124,3 +124,5 @@ test('a failed create announces the error and leaves the form ready to retry', a
   await click(container, 'Create key')
   assert.equal(container.querySelector('dialog h2').textContent, 'Save your API key')
 })
+
+afterEach(() => mock.restore())

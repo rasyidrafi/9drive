@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import type { PrismaClient } from '@prisma/client'
 import { frameDigest } from '../../src/modules/ai/input-rendition.js'
 import {

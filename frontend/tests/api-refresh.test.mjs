@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
@@ -48,11 +48,11 @@ const unauthorized = (message = 'Unauthorized') => Response.json({ message }, { 
 const pathOf = (url) => new URL(url, 'https://example.test').pathname.replace(/^\/api\//, '/')
 
 for (const accessToken of ['renewed', 'expired']) {
-  test(`concurrent and late 401s share one refresh with a ${accessToken === 'renewed' ? 'new' : 'reissued'} token`, async (t) => {
+  test(`concurrent and late 401s share one refresh with a ${accessToken === 'renewed' ? 'new' : 'reissued'} token`, async () => {
     const refresh = deferred()
     const late = deferred()
     const calls = []
-    t.mock.method(globalThis, 'fetch', (url, options) => {
+    spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
       const path = pathOf(url)
       const auth = new Headers(options.headers).get('Authorization')
       const isRetry = calls.some(([calledPath]) => calledPath === path)
@@ -84,12 +84,12 @@ for (const accessToken of ['renewed', 'expired']) {
 }
 
 for (const status of [503, 429]) {
-  test(`concurrent callers receive refresh HTTP ${status} without losing the session and can retry later`, async (t) => {
+  test(`concurrent callers receive refresh HTTP ${status} without losing the session and can retry later`, async () => {
     const refresh = deferred()
     const calls = []
-    const onChange = t.mock.fn()
-    t.after(onSessionChange(onChange))
-    t.mock.method(globalThis, 'fetch', (url, options) => {
+    const onChange = mock()
+    onTestFinished(onSessionChange(onChange))
+    spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
       const path = pathOf(url)
       calls.push(path)
       if (path === '/auth/refresh') {
@@ -114,7 +114,7 @@ for (const status of [503, 429]) {
     assert.equal(getAccessToken(), 'expired')
     assert.equal(getSessionId(), 'refresh')
     assert.deepEqual(getStoredUser(), user)
-    assert.equal(onChange.mock.callCount(), 0)
+    assert.equal(onChange.mock.calls.length, 0)
 
     assert.deepEqual(await apiFetch('/auth/me'), { path: '/auth/me' })
     assert.deepEqual(calls.slice(3), ['/auth/me', '/auth/refresh', '/auth/me'])
@@ -122,10 +122,10 @@ for (const status of [503, 429]) {
   })
 }
 
-test('network and invalid refresh responses leave the session intact', async (t) => {
+test('network and invalid refresh responses leave the session intact', async () => {
   const networkFailure = new TypeError('Connection lost')
   let attempts = 0
-  t.mock.method(globalThis, 'fetch', async (url) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
     if (pathOf(url) !== '/auth/refresh') return unauthorized()
     if (++attempts === 1) throw networkFailure
     return Response.json({ accessToken: null })
@@ -138,11 +138,11 @@ test('network and invalid refresh responses leave the session intact', async (t)
   assert.deepEqual(getStoredUser(), user)
 })
 
-test('a rejected refresh clears only its own credentials and is not repeated by a late 401', async (t) => {
+test('a rejected refresh clears only its own credentials and is not repeated by a late 401', async () => {
   const refresh = deferred()
   const late = deferred()
   const refreshCalls = []
-  t.mock.method(globalThis, 'fetch', (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     const path = pathOf(url)
     if (path === '/auth/refresh') {
       refreshCalls.push(JSON.parse(options.body).sessionId)
@@ -165,9 +165,9 @@ test('a rejected refresh clears only its own credentials and is not repeated by 
   assert.deepEqual(refreshCalls, ['refresh'])
 })
 
-test('a refresh rejection for a previous login does not clear the replacement session', async (t) => {
+test('a refresh rejection for a previous login does not clear the replacement session', async () => {
   const refresh = deferred()
-  t.mock.method(globalThis, 'fetch', (url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
+  spyOn(globalThis, 'fetch').mockImplementation((url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
   const request = assert.rejects(apiFetch('/old'), { status: 401 })
   await nextTurn()
   setAuthSession({ accessToken: 'new-access', sessionId: 'new-refresh', user: replacementUser })
@@ -178,37 +178,37 @@ test('a refresh rejection for a previous login does not clear the replacement se
   assert.deepEqual(getStoredUser(), replacementUser)
 })
 
-test('logout during a refresh does not restore credentials or retry the old request', async (t) => {
+test('logout during a refresh does not restore credentials or retry the old request', async () => {
   const refresh = deferred()
-  const fetch = t.mock.method(globalThis, 'fetch', (url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url) => pathOf(url) === '/auth/refresh' ? refresh.promise : unauthorized())
   const request = assert.rejects(apiFetch('/old'), /Unauthorized/)
   await nextTurn()
-  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(fetch.mock.calls.length, 2)
   clearAuthSession()
   refresh.resolve(Response.json({ accessToken: 'old-renewed' }))
   await request
-  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(fetch.mock.calls.length, 2)
   assert.equal(getAccessToken(), null)
   assert.equal(getSessionId(), null)
 })
 
-test('an old request that first gets a 401 after login cannot refresh or replay as the new user', async (t) => {
+test('an old request that first gets a 401 after login cannot refresh or replay as the new user', async () => {
   const oldResponse = deferred()
-  const fetch = t.mock.method(globalThis, 'fetch', () => oldResponse.promise)
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => oldResponse.promise)
   const request = assert.rejects(apiFetch('/old'), /Unauthorized/)
   setAuthSession({ accessToken: 'new-access', sessionId: 'new-refresh', user: replacementUser })
   oldResponse.resolve(unauthorized())
   await request
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(getAccessToken(), 'new-access')
   assert.equal(getSessionId(), 'new-refresh')
 })
 
-test('an old refresh cannot overwrite a new login or interfere with its in-flight refresh', async (t) => {
+test('an old refresh cannot overwrite a new login or interfere with its in-flight refresh', async () => {
   const oldRefresh = deferred()
   const newRefresh = deferred()
   const refreshCalls = []
-  t.mock.method(globalThis, 'fetch', (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     const path = pathOf(url)
     if (path === '/auth/refresh') {
       const { sessionId } = JSON.parse(options.body)
@@ -236,43 +236,45 @@ test('an old refresh cannot overwrite a new login or interfere with its in-fligh
   assert.equal(getAccessToken(), 'new-renewed')
 })
 
-test('a stale retry 401 does not clear newer credentials or refresh a second time', async (t) => {
+test('a stale retry 401 does not clear newer credentials or refresh a second time', async () => {
   const retry = deferred()
-  const fetch = t.mock.method(globalThis, 'fetch', (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     if (pathOf(url) === '/auth/refresh') return Response.json({ accessToken: 'renewed' })
     return new Headers(options.headers).get('Authorization') === 'Bearer expired' ? unauthorized() : retry.promise
   })
 
   const request = assert.rejects(apiFetch('/protected'), /Unauthorized/)
   await nextTurn()
-  assert.equal(fetch.mock.callCount(), 3)
+  assert.equal(fetch.mock.calls.length, 3)
   setAccessToken('newer')
   retry.resolve(unauthorized())
   await request
-  assert.equal(fetch.mock.callCount(), 3)
+  assert.equal(fetch.mock.calls.length, 3)
   assert.equal(getAccessToken(), 'newer')
   assert.equal(getSessionId(), 'refresh')
 })
 
-test('a skipAuth 401 neither refreshes nor clears an existing session', async (t) => {
-  const fetch = t.mock.method(globalThis, 'fetch', (_url, options) => {
+test('a skipAuth 401 neither refreshes nor clears an existing session', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((_url, options) => {
     assert.equal(new Headers(options.headers).has('Authorization'), false)
     return unauthorized('Public request rejected')
   })
 
   await assert.rejects(apiFetch('/public', { skipAuth: true }), /Public request rejected/)
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(getAccessToken(), 'expired')
   assert.equal(getSessionId(), 'refresh')
 })
 
-test('apiFetch retains the HTTP status of a missing optional endpoint', async (t) => {
-  t.mock.method(globalThis, 'fetch', () => Response.json({ message: 'Not found' }, { status: 404 }))
+test('apiFetch retains the HTTP status of a missing optional endpoint', async () => {
+  spyOn(globalThis, 'fetch').mockImplementation(() => Response.json({ message: 'Not found' }, { status: 404 }))
   await assert.rejects(apiFetch('/optional'), { message: 'Not found', status: 404 })
 })
 
-test('apiFetch resolves 204 mutation responses without parsing an empty JSON body', async (t) => {
-  const fetch = t.mock.method(globalThis, 'fetch', () => new Response(null, { status: 204 }))
+test('apiFetch resolves 204 mutation responses without parsing an empty JSON body', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => new Response(null, { status: 204 }))
   assert.equal(await apiFetch('/system/ai/builtins', { method: 'PATCH', body: JSON.stringify({ enabled: true }) }), undefined)
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
 })
+
+afterEach(() => mock.restore())

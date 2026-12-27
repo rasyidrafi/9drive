@@ -8,21 +8,24 @@ case ${PWD##*/} in
 esac
 
 usage() {
-  echo 'ERROR: Full npm test is disabled. Run only tests affected by your changes.' >&2
-  echo "Example: ../scripts/safe-check.sh npm test -- $example" >&2
+  echo 'ERROR: Full bun run test is disabled. Run only tests affected by your changes.' >&2
+  echo "Example: ../scripts/safe-check.sh bun run test -- $example" >&2
   exit 2
 }
 
+if [[ ${1:-} == -- ]]; then shift; fi
 (( $# > 0 )) || usage
-# A shell may expand tests/*.test.* before npm receives it.
+# A shell may expand tests/*.test.* before Bun receives it.
 core=(tests/*.test."$extension")
 (( $# < ${#core[@]} )) || usage
+files=()
 for file in "$@"; do
   [[ $file =~ ^(\./)?tests/(ai/)?[a-zA-Z0-9_.-]+\.test\.$extension$ && -f $file ]] || usage
+  files+=("./${file#./}")
 done
 
-export NODE_COMPILE_CACHE=./node_modules/.cache/node-compile
+command=(bun test --isolate --timeout 30000 "${files[@]}")
 if [[ $extension == ts ]]; then
-  exec sh native/with-video.sh node --import tsx --test --test-concurrency=1 "$@"
+  exec sh native/with-video.sh "${command[@]}"
 fi
-exec node --test --test-concurrency=1 "$@"
+exec "${command[@]}"

@@ -1,10 +1,12 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { z } from 'zod'
+import { responseCode } from './response-code.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import { S3Client } from '@aws-sdk/client-s3'
 import { once } from 'node:events'
-import { test, type TestContext } from 'node:test'
 import type { Prisma } from '@prisma/client'
 import express from 'express'
 
@@ -29,21 +31,21 @@ const { uploadRouter }: typeof import('../src/modules/uploads/upload.routes.js')
 const { errorMiddleware }: typeof import('../src/middleware/error.middleware.js') = require('../src/middleware/error.middleware.js')
 const { signAccessToken }: typeof import('../src/utils/jwt.js') = require('../src/utils/jwt.js')
 
-async function serve(t: TestContext) {
+async function serve() {
   const app = express()
   app.use(express.json())
   app.use('/uploads', uploadRouter)
   app.use(errorMiddleware)
   const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
+  onTestFinished(() => { server.close() })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   return `http://127.0.0.1:${address.port}/uploads`
 }
 
-async function duplicateLookup(t: TestContext) {
-  const origin = await serve(t)
+async function duplicateLookup() {
+  const origin = await serve()
   return (body: unknown, token?: string) => fetch(`${origin}/duplicates`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -51,12 +53,12 @@ async function duplicateLookup(t: TestContext) {
   })
 }
 
-test('requires authentication and validates every hash and the batch size before lookup', async t => {
-  const post = await duplicateLookup(t)
+test('requires authentication and validates every hash and the batch size before lookup', async () => {
+  const post = await duplicateLookup()
   const token = signAccessToken({ sub: 'owner', sid: 'session' })
   const originalSession = prisma.userSession.findUnique
   const originalQuery = prisma.$queryRaw
-  t.after(() => {
+  onTestFinished(() => {
     Reflect.set(prisma.userSession, 'findUnique', originalSession)
     Reflect.set(prisma, '$queryRaw', originalQuery)
   })
@@ -85,21 +87,21 @@ test('requires authentication and validates every hash and the batch size before
   assert.equal(lookups, 1)
 })
 
-async function createOwner(t: TestContext) {
+async function createOwner() {
   const user = await prisma.user.create({ data: {
     name: 'Duplicate lookup test', email: `${randomUUID()}@test.invalid`, passwordHash: 'unused',
   } })
-  t.after(async () => { await prisma.user.delete({ where: { id: user.id } }) })
+  onTestFinished(async () => { await prisma.user.delete({ where: { id: user.id } }) })
   const account = await prisma.connectedAccount.create({ data: {
     userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
   } })
   return { userId: user.id, connectedAccountId: account.id }
 }
 
-test('ranks indexed matches and returns only the authenticated owner’s active nondeleted files', { skip: !testDatabase }, async t => {
-  const owner = await createOwner(t)
-  const other = await createOwner(t)
-  t.after(async () => { await prisma.$disconnect() })
+test.skipIf(!testDatabase)('ranks indexed matches and returns only the authenticated owner’s active nondeleted files', async () => {
+  const owner = await createOwner()
+  const other = await createOwner()
+  onTestFinished(async () => { await prisma.$disconnect() })
   const session = await prisma.userSession.create({ data: {
     userId: owner.userId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
   } })
@@ -122,7 +124,7 @@ test('ranks indexed matches and returns only the authenticated owner’s active 
   await seed({ originalSha256: excludedHash, status: 'trashed' })
   await seed({ originalSha256: excludedHash, deletedAt: uploadedAt })
 
-  const post = await duplicateLookup(t)
+  const post = await duplicateLookup()
   const response = await post({ files: [
     { sha256: originalSha256 }, { sha256: contentSha256 },
     { sha256: pendingSha256 }, { sha256: noExact },
@@ -144,10 +146,10 @@ test('ranks indexed matches and returns only the authenticated owner’s active 
 })
 
 
-test('simultaneous resumable uploads reserve one identity, then publish verified bytes across names', { skip: !testDatabase }, async t => {
+test.skipIf(!testDatabase)('simultaneous resumable uploads reserve one identity, then publish verified bytes across names', async () => {
   const { encryptText } = await import('../src/utils/crypto.js')
   const { verifyNextUpload } = await import('../src/modules/uploads/verification-queue.js')
-  const owner = await createOwner(t)
+  const owner = await createOwner()
   const { userId, connectedAccountId } = owner
   const session = await prisma.userSession.create({ data: {
     userId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
@@ -158,7 +160,7 @@ test('simultaneous resumable uploads reserve one identity, then publish verified
   const bytes = Buffer.from('upload identity test')
   const sha256 = createHash('sha256').update(bytes).digest('hex')
   let stored: Buffer | undefined
-  t.mock.method(S3Client.prototype, 'send', async (command: { input: { Body: Readable } }) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: { input: { Body: Readable } }) => {
     const meta = { $metadata: { httpStatusCode: 200 }, ETag: '"test"', ContentLength: bytes.length, ContentType: 'text/plain' }
     switch (command.constructor.name) {
       case 'PutObjectCommand': stored = await buffer(command.input.Body); return meta
@@ -168,7 +170,7 @@ test('simultaneous resumable uploads reserve one identity, then publish verified
       default: throw new Error(command.constructor.name)
     }
   })
-  const origin = await serve(t)
+  const origin = await serve()
   const token = signAccessToken({ sub: userId, sid: session.id })
   const headers = { Authorization: `Bearer ${token}` }
   const post = (path: string, body: unknown) => fetch(`${origin}/${path}`, {
@@ -179,17 +181,20 @@ test('simultaneous resumable uploads reserve one identity, then publish verified
   })
   const [accepted, rejected] = (await Promise.all([init('a.txt'), init('b.txt')])).sort((a,b) => a.status - b.status)
   assert.deepEqual([accepted.status, rejected.status], [201, 409])
-  assert.equal((await rejected.json()).code, 'UPLOAD_IN_PROGRESS')
-  const { sessionId } = await accepted.json()
+  assert.equal(await responseCode(rejected), 'UPLOAD_IN_PROGRESS')
+  const { sessionId } = z.object({ sessionId: z.string() }).parse(await accepted.json())
   const upload = await fetch(`${origin}/resumable/chunk/${sessionId}`, {
     method: 'PUT', headers: { ...headers, 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }, body: bytes,
   })
   assert.equal(upload.status, 201)
-  const lookup = async () => (await (await post('duplicates', { files: [{ sha256 }] })).json()).matches[0]
+  const lookup = async () => z.object({ matches: z.array(z.object({ kind: z.string() })).min(1) })
+    .parse(await (await post('duplicates', { files: [{ sha256 }] })).json()).matches[0]
   assert.equal((await lookup()).kind, 'pending')
   assert.ok(await verifyNextUpload(new AbortController().signal))
   assert.equal((await lookup()).kind, 'original')
   assert.equal(await verifyNextUpload(new AbortController().signal), false)
-  assert.equal((await (await init('renamed.txt')).json()).code, 'DUPLICATE_FILE')
+  assert.equal(await responseCode(await init('renamed.txt')), 'DUPLICATE_FILE')
   assert.equal((await init('intentional-copy.txt', true)).status, 201)
 })
+
+afterEach(() => { mock.restore() })

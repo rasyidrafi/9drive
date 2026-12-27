@@ -67,13 +67,13 @@ export function parseProcessingRoutingRecord({
   record,
   tasks,
 }: RoutingOptions): ProcessingRoutingMap {
-  const result: ProcessingRoutingMap = {}
+  const entries: [string, ProcessingRoutingRule][] = []
   for (const task of tasks) {
     const raw: unknown = Object.getOwnPropertyDescriptor(record, task)?.value
     const rule = parseRule(raw)
-    if (rule !== null) result[task] = rule
+    if (rule !== null) entries.push([task, rule])
   }
-  return result
+  return Object.fromEntries(entries)
 }
 
 export function resolveProcessingRouting({
@@ -83,11 +83,8 @@ export function resolveProcessingRouting({
   map: ProcessingRoutingMap
   tasks: readonly string[]
 }): ProcessingRoutingMap {
-  const result: ProcessingRoutingMap = {}
-  for (const task of tasks) {
-    result[task] = map[task] ?? { mode: DEFAULT_MODE }
-  }
-  return result
+  const rules = new Map(Object.entries(map))
+  return Object.fromEntries(tasks.map((task) => [task, rules.get(task) ?? { mode: DEFAULT_MODE }]))
 }
 
 export function mergeProcessingRoutingRecord({
@@ -99,10 +96,7 @@ export function mergeProcessingRoutingRecord({
     map: { ...parseProcessingRoutingRecord({ record: stored, tasks }), ...patch },
     tasks,
   })
-  const record: StoredRecord = { ...stored }
-  for (const [task, rule] of Object.entries(patch)) {
-    record[task] = rule
-  }
+  const record: StoredRecord = { ...stored, ...patch }
   return { routing, record }
 }
 

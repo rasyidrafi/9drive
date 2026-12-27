@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -15,7 +15,7 @@ const leasePath = fileURLToPath(
 )
 let vite
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -24,7 +24,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   })
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 test('thumbnail observation distinguishes visible, near prefetch and far tiles', async () => {
   const { thumbnailObservation } = await vite.ssrLoadModule(

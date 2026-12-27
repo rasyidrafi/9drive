@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { selectFrames } from '../../src/modules/ai/frame-selection.js'
 import { frameDigest } from '../../src/modules/ai/input-rendition.js'
 import type { Frame } from '../../src/modules/media-frames/sample.js'

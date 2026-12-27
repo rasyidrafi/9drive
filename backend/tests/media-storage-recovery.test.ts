@@ -1,9 +1,9 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
 import sharp from 'sharp'
 
 Object.assign(process.env, {
@@ -16,11 +16,11 @@ const { leaseDigest } = require('../src/modules/media/types.js') as typeof impor
 const { readOutput, publish, cleanupOutputs } = require('../src/modules/media/storage.js') as typeof import('../src/modules/media/storage.js')
 const { getThumbnail } = require('../src/modules/media/delivery.js') as typeof import('../src/modules/media/delivery.js')
 
-async function rootDirectory(t: any) {
+async function rootDirectory() {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-recovery-'))
   const saved = process.env.MEDIA_OUTPUT_DIR
   process.env.MEDIA_OUTPUT_DIR = dir
-  t.after(async () => {
+  onTestFinished(async () => {
     if (saved === undefined) delete process.env.MEDIA_OUTPUT_DIR
     else process.env.MEDIA_OUTPUT_DIR = saved
     await fs.rm(dir, { recursive: true, force: true })
@@ -32,15 +32,15 @@ function name(id: string, data: Buffer) {
   return `v1-${id}-0123456789abcdef-${createHash('sha256').update(data).digest('hex')}.webp`
 }
 
-test('warm reads bypass disk-space checks; misses fail closed during a volume or space outage', async t => {
-  const dir = await rootDirectory(t)
+test('warm reads bypass disk-space checks; misses fail closed during a volume or space outage', async () => {
+  const dir = await rootDirectory()
   const data = Buffer.from('synthetic derivative data at least twenty bytes long')
   const key = name(randomUUID(), data)
   await fs.writeFile(path.join(dir, key), data)
   let statfsCalls = 0
   let low = true
   const original = fs.statfs.bind(fs)
-  t.mock.method(fs, 'statfs', (async (...args: any[]) => {
+  spyOn(fs, 'statfs').mockImplementation((async (...args: any[]) => {
     statfsCalls++
     if (low) return { bsize: 4096n, bavail: 0n, files: 100n, ffree: 100n }
     return (original as any)(...args)
@@ -60,8 +60,8 @@ test('warm reads bypass disk-space checks; misses fail closed during a volume or
   await assert.rejects(readOutput(key), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
 })
 
-test('delivery preserves a completed pointer during a volume outage and serves healthy hits without queue work', async t => {
-  const dir = await rootDirectory(t)
+test('delivery preserves a completed pointer during a volume outage and serves healthy hits without queue work', async () => {
+  const dir = await rootDirectory()
   const file = { id: randomUUID(), userId: randomUUID(), connectedAccountId: randomUUID(), provider: 's3',
     providerFileId: 'fixture', checksum: null, sizeBytes: 123n, mimeType: 'image/png', status: 'active', deletedAt: null }
   const data = Buffer.from('synthetic derivative data at least twenty bytes long')
@@ -74,7 +74,7 @@ test('delivery preserves a completed pointer during a volume outage and serves h
   Reflect.set(prisma.mediaJob, 'findUnique', async () => ({ status: 'completed', outputKey: key, priority: 100, updatedAt: new Date() }))
   Reflect.set(prisma.file, 'findUnique', async () => file)
   Reflect.set(prisma, '$transaction', async () => { transactions++; throw new Error('unexpected queue work') })
-  t.after(() => {
+  onTestFinished(() => {
     Reflect.set(prisma.mediaJob, 'findUnique', savedJob)
     Reflect.set(prisma.file, 'findUnique', savedFile)
     Reflect.set(prisma, '$transaction', savedTransaction)
@@ -86,8 +86,8 @@ test('delivery preserves a completed pointer during a volume outage and serves h
   assert.equal(transactions, 0, 'do not discard the saved pointer or enqueue on missing storage')
 })
 
-test('low space, exhausted inodes and an ENOSPC race never commit an output pointer', async t => {
-  const dir = await rootDirectory(t)
+test('low space, exhausted inodes and an ENOSPC race never commit an output pointer', async () => {
+  const dir = await rootDirectory()
   const userId = randomUUID()
   const file = { id: randomUUID(), userId, connectedAccountId: randomUUID(), provider: 's3',
     providerFileId: 'fixture', checksum: null, sizeBytes: 123n, mimeType: 'image/png', status: 'active', deletedAt: null }
@@ -121,11 +121,11 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
   }
   const savedTransaction = Reflect.get(prisma, '$transaction')
   Reflect.set(prisma, '$transaction', async (run: Function) => run(tx))
-  t.after(() => Reflect.set(prisma, '$transaction', savedTransaction))
+  onTestFinished(() => Reflect.set(prisma, '$transaction', savedTransaction))
   const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).webp().toBuffer()
   const original = fs.statfs.bind(fs)
   let mode: 'bytes' | 'inodes' | 'normal' = 'bytes'
-  t.mock.method(fs, 'statfs', (async (...args: any[]) => {
+  spyOn(fs, 'statfs').mockImplementation((async (...args: any[]) => {
     if (mode === 'bytes') return { bsize: 4096n, bavail: 0n, files: 100n, ffree: 100n }
     if (mode === 'inodes') return { bsize: 4096n, bavail: 1_000_000n, files: 100n, ffree: 0n }
     return (original as any)(...args)
@@ -142,7 +142,7 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
       leaseHash: leaseDigest(lease), leaseExpiresAt: new Date(clock.getTime() + 60_000) })
   }
   mode = 'normal'
-  t.mock.method(fs, 'link', (async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }) as any)
+  spyOn(fs, 'link').mockImplementation((async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }) as any)
   await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
   assert.equal(commits, 0)
   assert.equal(job.outputKey, null)
@@ -161,8 +161,8 @@ test('low space, exhausted inodes and an ENOSPC race never commit an output poin
   assert.equal(job.attempt, 1)
 })
 
-test('cleanup preserves the current profile in trash and reclaims obsolete profile outputs', async t => {
-  const dir = await rootDirectory(t)
+test('cleanup preserves the current profile in trash and reclaims obsolete profile outputs', async () => {
+  const dir = await rootDirectory()
   const userId = randomUUID()
   const file = { id: randomUUID(), userId, connectedAccountId: randomUUID(), provider: 's3', providerFileId: 'fixture',
     checksum: null, sizeBytes: 123n, mimeType: 'image/png', status: 'deleted', deletedAt: new Date() }
@@ -189,7 +189,7 @@ test('cleanup preserves the current profile in trash and reclaims obsolete profi
   const savedFind = Reflect.get(prisma.mediaJob, 'findUnique')
   Reflect.set(prisma, '$transaction', async (run: Function) => run(tx))
   Reflect.set(prisma.mediaJob, 'findUnique', async () => ({ fileId: file.id }))
-  t.after(() => {
+  onTestFinished(() => {
     Reflect.set(prisma, '$transaction', savedTransaction)
     Reflect.set(prisma.mediaJob, 'findUnique', savedFind)
   })
@@ -202,3 +202,5 @@ test('cleanup preserves the current profile in trash and reclaims obsolete profi
   assert.equal(job.outputBytes, null)
   assert.equal(await readOutput(key), null)
 })
+
+afterEach(() => { mock.restore() })

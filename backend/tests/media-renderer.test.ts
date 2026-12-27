@@ -1,10 +1,10 @@
+import { onTestFinished, test } from 'bun:test'
 import { maxImageBytes } from '../src/modules/media-frames/timeline.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { renderThumbnail } from '../src/modules/media-renderer/renderer.js'
@@ -32,9 +32,9 @@ async function video(dir: string, name: string, args: string[], filter = 'testsr
 }
 
 let ffmpeg = false
-test.before(async () => {
+await (async () => {
   try { await run('ffmpeg', ['-version']); ffmpeg = true } catch { /* optional on local hosts */ }
-})
+})()
 
 test('profile 1 renders bounded raster stills and applies EXIF orientation', async () => {
   for (const format of ['jpeg', 'png', 'webp', 'gif', 'avif'] as const) {
@@ -72,10 +72,9 @@ test('image limits, invalid profiles and SVG disguised as PNG fail closed', asyn
   assert.ok(new MediaWorkerError('RENDER_FAILED').message === 'RENDER_FAILED')
 })
 
-test('video chooses a representative frame instead of a black opening frame', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('video chooses a representative frame instead of a black opening frame', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-representative-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const source = await video(dir, 'intro.mp4', [
     '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='eq(n,0)'",
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
@@ -84,28 +83,26 @@ test('video chooses a representative frame instead of a black opening frame', as
   const stats = await sharp(output).stats()
   assert.ok(stats.channels[0].mean > 180, 'selected frame should be red, not the black opener')
   assert.ok(stats.channels[1].mean < 25 && stats.channels[2].mean < 25)
-})
+}, 120_000)
 
-test('fragmented MP4 using the MPEG-4 Part 2 decoder is supported', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('fragmented MP4 using the MPEG-4 Part 2 decoder is supported', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-mpeg4-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const source = await video(dir, 'fragmented.mp4', [
     '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
   ], 'color=green:s=320x240:d=1:r=10')
   const output = await renderThumbnail(job('video/mp4', source, 'video.thumbnail'), { read: reader(source), signal: signal() })
   assert.equal((await sharp(output).metadata()).format, 'webp')
-})
+}, 120_000)
 
 for (const spec of [
   { ext: 'mp4', mime: 'video/mp4', args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-b:v', '8M'] },
   { ext: 'mov', mime: 'video/quicktime', args: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-b:v', '8M'] },
   { ext: 'webm', mime: 'video/webm', args: ['-c:v', 'libvpx', '-threads', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuv420p', '-b:v', '3M'] },
 ] as const) {
-  test(`renders ${spec.ext} from bounded windows`, async t => {
-    if (!ffmpeg) return t.skip('ffmpeg unavailable')
+  test.skipIf(!ffmpeg)(`renders ${spec.ext} from bounded windows`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'media-video-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
     const source = await video(dir, `sample.${spec.ext}`, [...spec.args])
     assert.ok(source.length > 512 * 1024, 'fixture must exceed one window')
     const ranges: Array<[number, number]> = []
@@ -122,13 +119,12 @@ for (const spec of [
     }
     assert.ok(bytes <= 8 * 1024 * 1024)
     if (spec.ext !== 'webm') assert.ok(ranges.some(([, end]) => end === source.length - 1))
-  })
+  }, 120_000)
 }
 
-test('video display rotation is applied before the thumbnail is sized', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('video display rotation is applied before the thumbnail is sized', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-video-rotation-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   await video(dir, 'original.mp4', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'color=red:s=640x360:d=2:r=10')
   const rotated = join(dir, 'rotated.mp4')
   try {
@@ -141,12 +137,11 @@ test('video display rotation is applied before the thumbnail is sized', async t 
   const output = await renderThumbnail(job('video/mp4', source, 'video.thumbnail'), { read: reader(source), signal: signal() })
   const meta = await sharp(output).metadata()
   assert.deepEqual([meta.width, meta.height], [216, 384])
-})
+}, 120_000)
 
-test('HEIC-shaped HEVC still uses the restricted ffmpeg decoder', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('HEIC-shaped HEVC still uses the restricted ffmpeg decoder', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-heic-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const source = await video(dir, 'still.heic', [
     '-frames:v', '1', '-c:v', 'libx265', '-x265-params', 'pools=1:frame-threads=1:log-level=error',
     '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-f', 'mp4',
@@ -154,7 +149,7 @@ test('HEIC-shaped HEVC still uses the restricted ffmpeg decoder', async t => {
   const output = await renderThumbnail(job('image/heic', source), { read: reader(source), signal: signal() })
   const meta = await sharp(output).metadata()
   assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 192])
-})
+}, 120_000)
 
 for (const format of ['gif', 'webp'] as const) {
   test(`built-in ${format} selects visible content after a transparent opening, once per source`, async () => {
@@ -182,15 +177,14 @@ for (const format of ['gif', 'webp'] as const) {
 }
 
 for (const transfer of ['smpte2084', 'arib-std-b67']) {
-  test(`built-in video makes an SDR poster from ${transfer} footage`, async t => {
-    if (!ffmpeg) return t.skip('ffmpeg unavailable')
+  test.skipIf(!ffmpeg)(`built-in video makes an SDR poster from ${transfer} footage`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'media-hdr-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
     const source = await video(dir, 'hdr.mp4', ['-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p'],
       `color=gray:s=96x64:d=1:r=5,setparams=color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc`)
     const result = await renderThumbnail(job('video/mp4', source, 'video.thumbnail'), { read: reader(source), signal: signal() })
     const { data, info } = await sharp(result).raw().toBuffer({ resolveWithObject: true })
     assert.deepEqual([info.width, info.height], [96, 64])
     assert.ok(data[0] > 150 && data[0] < 230, `expected tone-mapped grey, got ${data[0]}`)
-  })
+  }, 120_000)
 }

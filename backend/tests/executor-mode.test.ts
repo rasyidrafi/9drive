@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { allowsExecutor, workerMode } from '../src/modules/workers/executor-mode.js'
 Object.assign(process.env, {
@@ -16,7 +16,7 @@ const { claim: claimCompression } = require('../src/modules/compression/schedule
 const { runSchedules } = require('../src/modules/ai/cloud-scheduler.js') as typeof import('../src/modules/ai/cloud-scheduler.js')
 
 test('invalid worker mode fails when executor configuration loads', () => {
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', "require('./src/modules/workers/executor-mode.ts')"], {
+  const result = spawnSync(process.execPath, ['-e', "require('./src/modules/workers/executor-mode.ts')"], {
     env: { ...process.env, WORKER_MODE: 'invalid', MEDIA_BUILTIN_IMAGE_SLOTS: '3', MEDIA_BUILTIN_VIDEO_SLOTS: '1' },
     encoding: 'utf8',
   })

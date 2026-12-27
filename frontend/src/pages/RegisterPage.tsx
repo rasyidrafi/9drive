@@ -96,7 +96,7 @@ export function RegisterPage() {
           </p>
         ) : null}
         {error ? <p className="rounded-xl bg-red-50 p-3 text-sm text-red-600">{error}</p> : null}
-        <Button disabled={loading || !registrationOpen}>
+        <Button type="submit" disabled={loading || !registrationOpen}>
           {loading ? 'Creating...' : 'Create Account'}
         </Button>
       </form>

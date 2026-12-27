@@ -1,8 +1,8 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { CompressionJob } from '../src/modules/compressor/client.js'
 import {
@@ -26,10 +26,10 @@ const BUDGET_ENV_KEYS = [
 type BudgetEnvKey = (typeof BUDGET_ENV_KEYS)[number]
 type BudgetEnv = Partial<Record<BudgetEnvKey, string>>
 
-function saveBudgetEnv(t: TestContext): void {
+function saveBudgetEnv(): void {
   const previous = new Map<string, string | undefined>()
   for (const key of BUDGET_ENV_KEYS) previous.set(key, process.env[key])
-  t.after(() => {
+  onTestFinished(() => {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
@@ -45,15 +45,15 @@ function applyBudgetEnv(values: BudgetEnv): void {
   }
 }
 
-async function temporary(t: TestContext, prefix = '9drive-host-budget-test-'): Promise<string> {
+async function temporary(prefix = '9drive-host-budget-test-'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
-async function budgetDirectory(t: TestContext, settings: BudgetEnv): Promise<string> {
-  const dir = await temporary(t)
-  saveBudgetEnv(t)
+async function budgetDirectory(settings: BudgetEnv): Promise<string> {
+  const dir = await temporary()
+  saveBudgetEnv()
   applyBudgetEnv({
     WORKER_BUDGET_DIR: dir,
     WORKER_BUDGET_POLL_MS: '5',
@@ -88,9 +88,9 @@ function compressionJob(id: string): CompressionJob {
   }
 }
 
-test('missing budget settings is a no-op and does not create files', async t => {
-  saveBudgetEnv(t)
-  const base = await temporary(t)
+test('missing budget settings is a no-op and does not create files', async () => {
+  saveBudgetEnv()
+  const base = await temporary()
   const missing = join(base, 'nested')
   applyBudgetEnv({ WORKER_BUDGET_DIR: missing })
   const signal = new AbortController().signal
@@ -107,9 +107,9 @@ test('missing budget settings is a no-op and does not create files', async t => 
   await assert.rejects(stat(missing), { code: 'ENOENT' })
 })
 
-test('budget settings reject invalid or unbounded values', async t => {
-  const dir = await temporary(t)
-  saveBudgetEnv(t)
+test('budget settings reject invalid or unbounded values', async () => {
+  const dir = await temporary()
+  saveBudgetEnv()
   const invalid: BudgetEnv[] = [
     { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '0' },
     { WORKER_BUDGET_DIR: dir, WORKER_BUDGET_CPU: '1025' },
@@ -142,16 +142,16 @@ test('budget settings reject invalid or unbounded values', async t => {
   }
 })
 
-test('a task larger than a configured limit fails instead of waiting forever', async t => {
-  await budgetDirectory(t, { WORKER_BUDGET_CPU: '1' })
+test('a task larger than a configured limit fails instead of waiting forever', async () => {
+  await budgetDirectory({ WORKER_BUDGET_CPU: '1' })
   await assert.rejects(
     acquireHostSlot({ task: 'video.compress', signal: new AbortController().signal }),
     /cannot satisfy/,
   )
 })
 
-test('reservations enforce shared limits and release wakes waiters', async t => {
-  const dir = await budgetDirectory(t, {
+test('reservations enforce shared limits and release wakes waiters', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '2',
     WORKER_BUDGET_RAM_MB: '2048',
     WORKER_BUDGET_GPU_MEMORY_MB: '1024',
@@ -171,8 +171,8 @@ test('reservations enforce shared limits and release wakes waiters', async t => 
   assert.deepEqual(await readdir(dir), [])
 })
 
-test('concurrent reservations never exceed shared capacity', async t => {
-  const dir = await budgetDirectory(t, {
+test('concurrent reservations never exceed shared capacity', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '2',
     WORKER_BUDGET_RAM_MB: '1024',
     WORKER_BUDGET_HEAVY_JOBS: '10',
@@ -201,8 +201,8 @@ test('concurrent reservations never exceed shared capacity', async t => {
   assert.deepEqual(await readdir(dir), [])
 })
 
-test('waiting acquisition aborts promptly without leaking a reservation', async t => {
-  const dir = await budgetDirectory(t, {
+test('waiting acquisition aborts promptly without leaking a reservation', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '2',
     WORKER_BUDGET_RAM_MB: '2048',
     WORKER_BUDGET_GPU_MEMORY_MB: '1024',
@@ -230,8 +230,8 @@ test('waiting acquisition aborts promptly without leaking a reservation', async 
   await next()
 })
 
-test('stale reservations and abandoned temporary files are cleaned up', async t => {
-  const dir = await budgetDirectory(t, {
+test('stale reservations and abandoned temporary files are cleaned up', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '2',
     WORKER_BUDGET_RAM_MB: '2048',
     WORKER_BUDGET_GPU_MEMORY_MB: '1024',
@@ -270,8 +270,8 @@ test('stale reservations and abandoned temporary files are cleaned up', async t 
   assert.deepEqual(await readdir(dir), [])
 })
 
-test('heartbeat keeps an active reservation fresh beyond the stale timeout', async t => {
-  const dir = await budgetDirectory(t, {
+test('heartbeat keeps an active reservation fresh beyond the stale timeout', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '2',
     WORKER_BUDGET_RAM_MB: '2048',
     WORKER_BUDGET_GPU_MEMORY_MB: '1024',
@@ -294,8 +294,8 @@ test('heartbeat keeps an active reservation fresh beyond the stale timeout', asy
   assert.deepEqual(await readdir(dir), [])
 })
 
-test('explicit task costs override built-in estimates', async t => {
-  const dir = await budgetDirectory(t, {
+test('explicit task costs override built-in estimates', async () => {
+  const dir = await budgetDirectory({
     WORKER_BUDGET_CPU: '4',
     WORKER_BUDGET_RAM_MB: '4096',
     WORKER_BUDGET_HEAVY_JOBS: '1',
@@ -319,14 +319,14 @@ test('explicit task costs override built-in estimates', async t => {
   assert.deepEqual(await readdir(dir), [])
 })
 
-test('compressor runner holds the host slot and renews the lease while waiting', async t => {
-  const budgetDir = await budgetDirectory(t, {
+test('compressor runner holds the host slot and renews the lease while waiting', async () => {
+  const budgetDir = await budgetDirectory({
     WORKER_BUDGET_CPU: '1',
     WORKER_BUDGET_RAM_MB: '512',
     WORKER_BUDGET_HEAVY_JOBS: '1',
     WORKER_BUDGET_STALE_MS: '5000',
   })
-  const workRoot = await temporary(t, '9drive-runner-budget-test-')
+  const workRoot = await temporary('9drive-runner-budget-test-')
   const startedA = Promise.withResolvers<void>()
   const finishA = Promise.withResolvers<void>()
   let startedB = false
@@ -392,8 +392,8 @@ test('compressor runner holds the host slot and renews the lease while waiting',
 })
 
 
-test('higher-priority waiter is admitted before an earlier low-priority waiter', async t => {
-  const dir = await budgetDirectory(t, { WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '1000' })
+test('higher-priority waiter is admitted before an earlier low-priority waiter', async () => {
+  const dir = await budgetDirectory({ WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '1000' })
   async function waitForQueueSize(size: number) {
     const deadline = Date.now() + 2_000
     while ((await readdir(dir)).filter(name => name.startsWith('.wait-') && name.endsWith('.json')).length !== size) {

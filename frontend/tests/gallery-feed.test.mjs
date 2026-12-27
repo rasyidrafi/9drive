@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import {
   buildGalleryFeedPath,
   createGalleryFeedController,
@@ -115,11 +115,18 @@ test('returning to a gallery tab restores its pages and cursor until refresh', a
     { files: [file(5)], nextCursor: null },
   )
   const videos = { ...base, kind: 'video' }
+  const allKey = galleryFeedKey(normalizeGalleryFeedParams(base))
+  const videoKey = galleryFeedKey(normalizeGalleryFeedParams(videos))
+  assert.equal(feed.getState().paramsKey, allKey)
   await feed.start()
   await feed.loadMore()
-  await feed.setParams(videos)
+  const switching = feed.setParams(videos)
+  assert.equal(feed.getState().paramsKey, videoKey)
+  assert.deepEqual(feed.getState().files, [])
+  await switching
   await feed.setParams(base)
   assert.equal(requests.length, 3)
+  assert.equal(feed.getState().paramsKey, allKey)
   assert.deepEqual(feed.getState().files.map(item => item.id), ['1', '2'])
   assert.equal(feed.getState().nextCursor, 'third')
   await feed.reload()

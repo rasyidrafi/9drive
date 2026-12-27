@@ -1,5 +1,6 @@
+import { afterEach, mock, test } from 'bun:test'
+import { spyOnFetch } from './fetch-spy.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { MediaWorkerClient } from '../src/modules/media-renderer/client.js'
 import type { MediaClaim } from '../src/modules/media-renderer/types.js'
 import { processMediaJob } from '../src/scripts/media-worker.js'
@@ -25,9 +26,9 @@ test('worker transport limits cleartext to loopback and the private Compose defa
   assert.throws(() => new MediaWorkerClient('https://media.example/', 'x'.repeat(513)), { message: 'Invalid media worker configuration' })
 })
 
-test('overlong streamed ranges are cancelled without requesting the rest', async t => {
+test('overlong streamed ranges are cancelled without requesting the rest', async () => {
   let cancelled = false
-  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  const fetch = spyOnFetch(async (url, init = {}) => {
     assert.equal(url, 'https://media.example/jobs/job-1/input')
     assert.equal(init.redirect, 'error')
     const headers = new Headers(init.headers)
@@ -42,7 +43,7 @@ test('overlong streamed ranges are cancelled without requesting the rest', async
   })
   const client = new MediaWorkerClient('https://media.example/', credential)
   await assert.rejects(client.readRange(job, { start: 0, end: 3, total: 4, signal }), { code: 'INPUT_UNAVAILABLE' })
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(cancelled, true)
 })
 
@@ -64,3 +65,5 @@ test('renewal that finishes after shutdown cannot publish or report failure', as
   } })
   assert.deepEqual(writes, [])
 })
+
+afterEach(() => { mock.restore() })

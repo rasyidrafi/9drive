@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -15,7 +15,7 @@ const profile = (id, task, fields) => ({ id, task, label: id, dimension: 512, ap
 const catalog = [profile('embedding-a', 'image.embedding', { modelId: 'model/1', modelRevision: 'v1' }),
   profile('embedding-b', 'image.embedding', { modelId: 'model/1', modelRevision: 'v2' }), profile('face-a', 'face.analysis', faceModel)]
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
@@ -32,7 +32,7 @@ before(async () => {
   ;({ SettingsAdministration } = await vite.ssrLoadModule('/src/modules/settings/administration.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 test('AI results reserve a row per visible section and announce loading without visible text', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')

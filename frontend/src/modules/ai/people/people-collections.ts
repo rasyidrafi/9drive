@@ -195,12 +195,16 @@ export function usePeopleInteractions(data: PeopleCollections) {
     opener.current = `${person.kind}:${person.id}`
     nav.openPerson(person)
   }
+  const { refresh: refreshStatus } = status
+  const { refresh: refreshPeople } = people
+  const { refresh: refreshFaces, setOffset } = faces
+  const { clearSelection } = selection
   const refreshAll = useCallback(() => {
     clearPeopleThumbnails()
-    status.refresh()
-    people.refresh()
-    faces.refresh()
-  }, [status.refresh, people.refresh, faces.refresh])
+    refreshStatus()
+    refreshPeople()
+    refreshFaces()
+  }, [refreshStatus, refreshPeople, refreshFaces])
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const channel = new BroadcastChannel('9drive:thumbnail-invalidation')
@@ -210,9 +214,9 @@ export function usePeopleInteractions(data: PeopleCollections) {
   const switchView = (next: MainView) => { if (next !== nav.view || nav.detailPersonId !== null) nav.setView(next) }
   const backToPeople = () => nav.closePerson()
   const changeFacesOffset = useCallback((offset: number) => {
-    faces.setOffset(offset)
-    selection.clearSelection()
-  }, [faces.setOffset, selection.clearSelection])
+    setOffset(offset)
+    clearSelection()
+  }, [setOffset, clearSelection])
   const handleActionSuccess = (action: Action) => {
     discardPeopleThumbnails()
     selection.clearSelection()

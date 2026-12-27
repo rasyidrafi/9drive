@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, Panel, root, container, calls
-before(async () => {
+beforeAll(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true })
@@ -16,7 +16,7 @@ before(async () => {
   ;({ MediaProcessing: Panel } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render({ legacy = false, fail = false } = {}) {
   calls = []
@@ -46,11 +46,16 @@ test('switches save independently; read-only People contributes to cache and bac
   const switches = container.querySelectorAll('[role="switch"]')
   assert.equal(switches.length, 2)
   assert.equal(container.querySelector('.thumbnail-status').textContent, 'Enabled')
+  assert.match(container.textContent, /On when face indexing and People grouping are enabled\. Requires face analysis\./)
   assert.match(container.textContent, /videos, and detected faces/)
   assert.doesNotMatch(container.textContent, /Save changes|384 px/)
   assert.equal(container.querySelector('.processing-storage-summary strong').textContent, '6.00 KB')
   assert.deepEqual([...container.querySelectorAll('dd')].map(el => el.textContent), ['1.00 KB', '2.00 KB', '3.00 KB'])
-  for (const control of switches) await act(async () => control.click())
+  for (const control of switches) {
+    assert.equal(control.getAttribute('aria-checked'), 'true')
+    await act(async () => control.click())
+    assert.equal(control.getAttribute('aria-checked'), 'false')
+  }
   await act(async () => container.querySelector('.thumbnail-backfill button').click())
   assert.deepEqual(calls, [{ imageEnabled: false }, { videoEnabled: false }, '/system/media/backfill'])
 })
@@ -62,5 +67,6 @@ test('an older response retains media totals, and a failed write restores the sa
   const toggle = container.querySelector('[role="switch"]')
   await act(async () => toggle.click())
   assert.equal(toggle.checked, true)
+  assert.equal(toggle.getAttribute('aria-checked'), 'true')
   assert.match(container.textContent, /Could not save automatic generation/)
 })

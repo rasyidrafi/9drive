@@ -39,7 +39,7 @@ export function LoginPage() {
         <CredentialField label="Email" type="email" value={email} onChange={setEmail} />
         <CredentialField label="Password" type="password" value={password} onChange={setPassword} />
         {error ? <p className="rounded-xl bg-red-50 p-3 text-sm text-red-600">{error}</p> : null}
-        <Button disabled={loading}>{loading ? 'Logging in...' : 'Login'}</Button>
+        <Button type="submit" disabled={loading}>{loading ? 'Logging in...' : 'Login'}</Button>
       </form>
       <GoogleSignIn setError={setError} />
       <p className="mt-5 text-center text-sm text-slate-500">

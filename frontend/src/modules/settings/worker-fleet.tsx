@@ -23,7 +23,8 @@ function members(value: unknown, builtin = false): Member[] {
   const name = builtin ? 'Built-in' : row.name
   if (typeof name !== 'string' || typeof id !== 'string') return []
   return families.flatMap((family) => {
-    const state = readPlainRecord(row[family])
+    const raw: unknown = Object.getOwnPropertyDescriptor(row, family)?.value
+    const state = readPlainRecord(raw)
     if (!state) return []
     return [{ id: `${family}:${id}`, name, family: familyLabel[family], online: state.online === true,
       slots: typeof state.concurrency === 'number' ? state.concurrency : 0, capabilities: capabilities(state),

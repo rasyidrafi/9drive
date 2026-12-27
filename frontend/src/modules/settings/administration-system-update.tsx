@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
@@ -52,16 +52,16 @@ function SystemUpdateStatusRow({ update }: { update: UpdateController }) {
   </div>
 }
 
-function SystemUpdateLog({ active, log, followLog }: { active: boolean; log: string; followLog: RefObject<boolean> }) {
+function SystemUpdateLog({ active, log, shouldFollowLog, setFollowLog }: { active: boolean } & Pick<UpdateController, 'log' | 'shouldFollowLog' | 'setFollowLog'>) {
   const logRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const container = logRef.current
-    if (active && container !== null && followLog.current) container.scrollTop = container.scrollHeight
-  }, [active, log, followLog])
+    if (active && container !== null && shouldFollowLog()) container.scrollTop = container.scrollHeight
+  }, [active, log, shouldFollowLog])
   if (log === '') return null
   return <div className="storage-log storage-inset" ref={logRef} tabIndex={0} role="region" aria-label="Update output" onScroll={(event) => {
     const container = event.currentTarget
-    followLog.current = container.scrollHeight - container.scrollTop - container.clientHeight < LOG_FOLLOW_DISTANCE
+    setFollowLog(container.scrollHeight - container.scrollTop - container.clientHeight < LOG_FOLLOW_DISTANCE)
   }}><pre>{log}</pre></div>
 }
 
@@ -79,7 +79,7 @@ export function SystemUpdateSettings({ active }: { active: boolean }) {
     <SystemUpdateLoading checking={update.checking} canUpdate={update.canUpdate} />
     <SystemUpdateReadNotices readError={update.readError} canUpdate={update.canUpdate} running={update.running} phase={update.phase} />
     <SystemUpdateStatusRow update={update} />
-    <SystemUpdateLog active={active} log={update.log} followLog={update.followLog} />
+    <SystemUpdateLog active={active} log={update.log} shouldFollowLog={update.shouldFollowLog} setFollowLog={update.setFollowLog} />
     <SystemUpdatePollStatus running={update.running} retries={update.retries} phase={update.phase} />
   </div>
 }

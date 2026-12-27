@@ -1,9 +1,11 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { google } from '../src/modules/google/google-sdk.js'
+import { spyOnFetch } from './fetch-spy.js'
 import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
@@ -17,15 +19,7 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { maxInputBytes } = require('../src/modules/renditions/queue.js') as typeof import('../src/modules/renditions/queue.js')
 
-// tsx export getters are immutable; replace the cached namespace before the
-// module under test loads its provider adapters.
-function mockable(file: string) {
-  const resolved = require.resolve(file)
-  const replacement = { ...require(resolved) }
-  require.cache[resolved]!.exports = replacement
-  return replacement
-}
-const googleService = mockable('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
+const googleService = await import('../src/modules/google/google.service.js')
 const { stageSource } = require('../src/modules/renditions/source.js') as typeof import('../src/modules/renditions/source.js')
 
 const bytes = Buffer.from('0123456789')
@@ -114,9 +108,9 @@ function getObjectResponse(body: Readable | Buffer, overrides: Record<string, un
   }
 }
 
-async function destination(t: TestContext) {
+async function destination() {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'renditions-source-'))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }))
   return path.join(root, 'input.mp4')
 }
 
@@ -127,14 +121,14 @@ async function missing(file: string) {
   })
 }
 
-function mockS3Config(t: TestContext) {
+function mockS3Config() {
   const lookups: object[] = []
   const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: { where: object }) => {
     lookups.push(where)
     return S3_CONFIG
   })
-  t.after(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
+  onTestFinished(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
   return lookups
 }
 
@@ -143,10 +137,10 @@ type S3Handlers = {
   get?: (command: GetObjectCommand, options: unknown) => any
 }
 
-function mockS3(t: TestContext, handlers: S3Handlers = {}) {
+function mockS3(handlers: S3Handlers = {}) {
   const calls: Array<{ type: 'head' | 'get'; input: any; options: unknown }> = []
   let heads = 0
-  t.mock.method(S3Client.prototype, 'send', async (command: unknown, options?: unknown) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown, options?: unknown) => {
     if (command instanceof HeadObjectCommand) {
       heads++
       calls.push({ type: 'head', input: command.input, options })
@@ -166,12 +160,12 @@ type GoogleHandlers = {
   media?: (url: URL, init: RequestInit, headers: Headers) => Response | Promise<Response>
 }
 
-function mockGoogle(t: TestContext, handlers: GoogleHandlers = {}) {
+function mockGoogle(handlers: GoogleHandlers = {}) {
   const calls = { metadata: 0, media: 0, mediaRanges: [] as Array<string | null> }
-  t.mock.method(googleService, 'getAuthedGoogleClient', async () => ({
-    getRequestHeaders: async () => new Headers({ Authorization: 'Bearer fixture-google-token' }),
-  }))
-  t.mock.method(globalThis, 'fetch', async (input: unknown, init: RequestInit = {}) => {
+  const client = new google.auth.OAuth2()
+  client.setCredentials({ access_token: 'fixture-google-token' })
+  spyOn(googleService, 'getAuthedGoogleClient').mockResolvedValue(client)
+  spyOnFetch(async (input, init = {}) => {
     const url = new URL(String(input))
     assert.equal(url.protocol, 'https:')
     assert.ok(['www.googleapis.com', 'content.googleapis.com'].includes(url.hostname))
@@ -199,10 +193,10 @@ function mockGoogle(t: TestContext, handlers: GoogleHandlers = {}) {
   return calls
 }
 
-test('s3 stages exact bytes privately and validates metadata before and after', async t => {
-  mockS3Config(t)
-  const calls = mockS3(t)
-  const target = await destination(t)
+test('s3 stages exact bytes privately and validates metadata before and after', async () => {
+  mockS3Config()
+  const calls = mockS3()
+  const target = await destination()
   await stageSource(s3File(), { destination: target, signal: new AbortController().signal })
   assert.deepEqual(await fs.readFile(target), bytes)
   assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
@@ -213,9 +207,9 @@ test('s3 stages exact bytes privately and validates metadata before and after', 
   assert.equal(calls[1].input.IfMatch, '"etag-1"')
 })
 
-test('stages only the requested leading prefix with full-source version validation', async t => {
-  mockS3Config(t)
-  const s3Calls = mockS3(t, {
+test('stages only the requested leading prefix with full-source version validation', async () => {
+  mockS3Config()
+  const s3Calls = mockS3({
     get: (command) => {
       assert.equal(command.input.Range, 'bytes=0-3')
       assert.equal(command.input.IfMatch, '"etag-1"')
@@ -225,12 +219,12 @@ test('stages only the requested leading prefix with full-source version validati
       })
     },
   })
-  const s3Target = await destination(t)
+  const s3Target = await destination()
   await stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal, prefixBytes: 4n })
   assert.deepEqual(await fs.readFile(s3Target), bytes.subarray(0, 4))
   assert.deepEqual(s3Calls.map(call => call.type), ['head', 'get', 'head'])
 
-  const googleCalls = mockGoogle(t, {
+  const googleCalls = mockGoogle({
     media: (_url, _init, headers) => {
       assert.equal(headers.get('range'), 'bytes=0-3')
       return new Response(new Uint8Array(bytes.subarray(0, 4)), {
@@ -239,37 +233,37 @@ test('stages only the requested leading prefix with full-source version validati
       })
     },
   })
-  const googleTarget = await destination(t)
+  const googleTarget = await destination()
   await stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal, prefixBytes: 4n })
   assert.deepEqual(await fs.readFile(googleTarget), bytes.subarray(0, 4))
   assert.deepEqual(googleCalls.mediaRanges, ['bytes=0-3'])
   assert.ok(googleCalls.metadata >= 2)
 })
 
-test('rejects provider responses that ignore or exceed a requested prefix', async t => {
-  mockS3Config(t)
-  mockS3(t, { get: () => getObjectResponse(bytes) })
-  const s3Target = await destination(t)
+test('rejects provider responses that ignore or exceed a requested prefix', async () => {
+  mockS3Config()
+  mockS3({ get: () => getObjectResponse(bytes) })
+  const s3Target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal, prefixBytes: 4n }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
   await missing(s3Target)
 
-  mockGoogle(t, {
+  mockGoogle({
     media: () => new Response(new Uint8Array(bytes), {
       status: 200,
       headers: { 'Content-Length': String(bytes.length) },
     }),
   })
-  const googleTarget = await destination(t)
+  const googleTarget = await destination()
   await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal, prefixBytes: 4n }))
   await missing(googleTarget)
 })
 
-test('google_drive stages exact bytes privately and validates metadata before and after', async t => {
-  const calls = mockGoogle(t)
-  const target = await destination(t)
+test('google_drive stages exact bytes privately and validates metadata before and after', async () => {
+  const calls = mockGoogle()
+  const target = await destination()
   await stageSource(googleFile(), { destination: target, signal: new AbortController().signal })
   assert.deepEqual(await fs.readFile(target), bytes)
   assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
@@ -278,11 +272,11 @@ test('google_drive stages exact bytes privately and validates metadata before an
   assert.ok(calls.metadata >= 2, 'metadata is checked before and after the transfer')
 })
 
-test('rejects invalid ownership, state, dimensions and pre-aborted signals without provider calls', async t => {
-  mockS3Config(t)
-  t.mock.method(S3Client.prototype, 'send', () => assert.fail('provider must not be called'))
-  t.mock.method(googleService, 'getAuthedGoogleClient', () => assert.fail('provider must not be called'))
-  const target = await destination(t)
+test('rejects invalid ownership, state, dimensions and pre-aborted signals without provider calls', async () => {
+  mockS3Config()
+  spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('provider must not be called'))
+  spyOn(googleService, 'getAuthedGoogleClient').mockImplementation(() => assert.fail('provider must not be called'))
+  const target = await destination()
 
   const aborted = new AbortController()
   aborted.abort(new Error('pre-aborted'))
@@ -310,10 +304,10 @@ test('rejects invalid ownership, state, dimensions and pre-aborted signals witho
   }
 })
 
-test('does not overwrite an existing destination or remove a file it did not create', async t => {
-  mockS3Config(t)
-  t.mock.method(S3Client.prototype, 'send', () => assert.fail('provider must not be called'))
-  const target = await destination(t)
+test('does not overwrite an existing destination or remove a file it did not create', async () => {
+  mockS3Config()
+  spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('provider must not be called'))
+  const target = await destination()
   await fs.writeFile(target, 'keep-me', { mode: 0o600 })
   await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
@@ -322,14 +316,14 @@ test('does not overwrite an existing destination or remove a file it did not cre
   assert.equal(await fs.readFile(target, 'utf8'), 'keep-me')
 })
 
-test('rejects provider metadata that does not match the file snapshot', async t => {
-  mockS3Config(t)
+test('rejects provider metadata that does not match the file snapshot', async () => {
+  mockS3Config()
   let rejectGet = true
-  mockS3(t, {
+  mockS3({
     head: () => headObject({ ContentLength: bytes.length + 1 }),
     get: () => { rejectGet = false; return getObjectResponse(bytes) },
   })
-  const target = await destination(t)
+  const target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
@@ -337,8 +331,8 @@ test('rejects provider metadata that does not match the file snapshot', async t 
   assert.equal(rejectGet, true, 'must not download after metadata mismatch')
   await missing(target)
 
-  const googleTarget = await destination(t)
-  const calls = mockGoogle(t, {
+  const googleTarget = await destination()
+  const calls = mockGoogle({
     metadata: () => driveMetadata({ md5Checksum: 'b'.repeat(32) }),
     media: () => assert.fail('must not download after checksum mismatch'),
   })
@@ -350,10 +344,10 @@ test('rejects provider metadata that does not match the file snapshot', async t 
   await missing(googleTarget)
 })
 
-test('rejects mime mismatches and inconsistent provider metadata', async t => {
-  mockS3Config(t)
-  mockS3(t, { head: () => headObject({ ContentType: 'image/png' }) })
-  const target = await destination(t)
+test('rejects mime mismatches and inconsistent provider metadata', async () => {
+  mockS3Config()
+  mockS3({ head: () => headObject({ ContentType: 'image/png' }) })
+  const target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
@@ -361,15 +355,15 @@ test('rejects mime mismatches and inconsistent provider metadata', async t => {
   await missing(target)
 })
 
-test('enforces strict byte bounds for short and excess provider streams', async t => {
-  mockS3Config(t)
+test('enforces strict byte bounds for short and excess provider streams', async () => {
+  mockS3Config()
   let mode: 'short' | 'long' = 'short'
-  const calls = mockS3(t, {
+  const calls = mockS3({
     get: () => mode === 'short'
       ? getObjectResponse(bytes.subarray(0, bytes.length - 1), { ContentLength: bytes.length })
       : getObjectResponse(Buffer.concat([bytes, Buffer.from('!')]), { ContentLength: bytes.length }),
   })
-  const shortTarget = await destination(t)
+  const shortTarget = await destination()
   await assert.rejects(stageSource(s3File(), { destination: shortTarget, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
@@ -377,25 +371,25 @@ test('enforces strict byte bounds for short and excess provider streams', async 
   await missing(shortTarget)
 
   mode = 'long'
-  const longTarget = await destination(t)
+  const longTarget = await destination()
   await assert.rejects(stageSource(s3File(), { destination: longTarget, signal: new AbortController().signal }))
   await missing(longTarget)
   assert.equal(calls.filter(call => call.type === 'get').length, 2)
 })
 
-test('rejects wrong provider ranges, lengths and encodings without leaving partial files', async t => {
-  mockS3Config(t)
+test('rejects wrong provider ranges, lengths and encodings without leaving partial files', async () => {
+  mockS3Config()
   let response = getObjectResponse(bytes, { ContentRange: 'bytes 0-8/10' })
-  mockS3(t, { get: () => response })
-  const target = await destination(t)
+  mockS3({ get: () => response })
+  const target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_UNAVAILABLE')
     return true
   })
   await missing(target)
 
-  const googleTarget = await destination(t)
-  mockGoogle(t, {
+  const googleTarget = await destination()
+  mockGoogle({
     media: () => new Response(new Uint8Array(bytes), {
       status: 206,
       headers: { 'Content-Length': String(bytes.length), 'Content-Range': `bytes 1-${bytes.length - 1}/${bytes.length}` },
@@ -405,21 +399,21 @@ test('rejects wrong provider ranges, lengths and encodings without leaving parti
   await missing(googleTarget)
 })
 
-test('rejects s3 and google_drive version changes observed after the transfer', async t => {
-  mockS3Config(t)
-  mockS3(t, {
+test('rejects s3 and google_drive version changes observed after the transfer', async () => {
+  mockS3Config()
+  mockS3({
     head: call => call === 1 ? headObject() : headObject({ ETag: '"etag-2"' }),
   })
-  const s3Target = await destination(t)
+  const s3Target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: s3Target, signal: new AbortController().signal }), (error: any) => {
     assert.equal(error.code, 'RENDITION_SOURCE_CHANGED')
     return true
   })
   await missing(s3Target)
 
-  const googleTarget = await destination(t)
+  const googleTarget = await destination()
   // source inspect before and after the transfer
-  mockGoogle(t, {
+  mockGoogle({
     metadata: call => call === 2 ? driveMetadata({ etag: '"metadata-2"' }) : driveMetadata(),
   })
   await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }), (error: any) => {
@@ -429,17 +423,17 @@ test('rejects s3 and google_drive version changes observed after the transfer', 
   await missing(googleTarget)
 })
 
-test('aborts during metadata lookup, destroys late resources and removes the destination', async t => {
-  mockS3Config(t)
+test('aborts during metadata lookup, destroys late resources and removes the destination', async () => {
+  mockS3Config()
   let headStarted!: () => void
   const started = new Promise<void>(resolve => { headStarted = resolve })
-  mockS3(t, {
+  mockS3({
     head: () => {
       headStarted()
       return new Promise(() => {})
     },
   })
-  const target = await destination(t)
+  const target = await destination()
   const controller = new AbortController()
   const pending = stageSource(s3File(), { destination: target, signal: controller.signal })
   await started
@@ -448,8 +442,8 @@ test('aborts during metadata lookup, destroys late resources and removes the des
   await missing(target)
 })
 
-test('aborts an s3 body transfer, destroys the upstream stream and removes the partial file', async t => {
-  mockS3Config(t)
+test('aborts an s3 body transfer, destroys the upstream stream and removes the partial file', async () => {
+  mockS3Config()
   let started!: () => void
   const firstChunk = new Promise<void>(resolve => { started = resolve })
   let closed!: () => void
@@ -465,8 +459,8 @@ test('aborts an s3 body transfer, destroys the upstream stream and removes the p
     },
   })
   body.once('close', () => closed())
-  mockS3(t, { get: () => getObjectResponse(body) })
-  const target = await destination(t)
+  mockS3({ get: () => getObjectResponse(body) })
+  const target = await destination()
   const controller = new AbortController()
   const pending = stageSource(s3File(), { destination: target, signal: controller.signal })
   await firstChunk
@@ -477,16 +471,16 @@ test('aborts an s3 body transfer, destroys the upstream stream and removes the p
   await missing(target)
 })
 
-test('aborts while waiting for google_drive headers and cancels a stalled body', async t => {
+test('aborts while waiting for google_drive headers and cancels a stalled body', async () => {
   let mediaStarted!: () => void
   const waiting = new Promise<void>(resolve => { mediaStarted = resolve })
-  mockGoogle(t, {
+  mockGoogle({
     media: () => {
       mediaStarted()
       return new Promise<Response>(() => {})
     },
   })
-  const headerTarget = await destination(t)
+  const headerTarget = await destination()
   const headerController = new AbortController()
   const headerPending = stageSource(googleFile(), { destination: headerTarget, signal: headerController.signal })
   await waiting
@@ -508,13 +502,13 @@ test('aborts while waiting for google_drive headers and cancels a stalled body',
     },
     cancel() { cancelled() },
   })
-  mockGoogle(t, {
+  mockGoogle({
     media: () => new Response(stream, {
       status: 206,
       headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`, 'Content-Length': String(bytes.length) },
     }),
   })
-  const bodyTarget = await destination(t)
+  const bodyTarget = await destination()
   const bodyController = new AbortController()
   const bodyPending = stageSource(googleFile(), { destination: bodyTarget, signal: bodyController.signal })
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -524,21 +518,21 @@ test('aborts while waiting for google_drive headers and cancels a stalled body',
   await missing(bodyTarget)
 })
 
-test('never logs or exposes provider credentials in errors', async t => {
+test('never logs or exposes provider credentials in errors', async () => {
   const logs = [
-    t.mock.method(console, 'log', () => assert.fail('must not log')),
-    t.mock.method(console, 'warn', () => assert.fail('must not log')),
-    t.mock.method(console, 'error', () => assert.fail('must not log')),
+    spyOn(console, 'log').mockImplementation(() => assert.fail('must not log')),
+    spyOn(console, 'warn').mockImplementation(() => assert.fail('must not log')),
+    spyOn(console, 'error').mockImplementation(() => assert.fail('must not log')),
   ]
-  mockS3Config(t)
-  mockS3(t, {
+  mockS3Config()
+  mockS3({
     get: () => {
       throw Object.assign(new Error('https://fixture-access-key:fixture-secret-key@provider.test/?token=fixture-token'), {
         name: 'AccessDenied', $metadata: { httpStatusCode: 403 },
       })
     },
   })
-  const target = await destination(t)
+  const target = await destination()
   await assert.rejects(stageSource(s3File(), { destination: target, signal: new AbortController().signal }), (error: Error) => {
     assert.equal((error as any).code, 'RENDITION_SOURCE_UNAVAILABLE')
     assert.ok(!error.message.includes('fixture-access-key'))
@@ -549,8 +543,8 @@ test('never logs or exposes provider credentials in errors', async t => {
   })
   await missing(target)
 
-  const googleTarget = await destination(t)
-  mockGoogle(t, {
+  const googleTarget = await destination()
+  mockGoogle({
     media: () => { throw new Error('Bearer fixture-google-token https://www.googleapis.com/?key=fixture-secret') },
   })
   await assert.rejects(stageSource(googleFile(), { destination: googleTarget, signal: new AbortController().signal }), (error: Error) => {
@@ -561,5 +555,7 @@ test('never logs or exposes provider credentials in errors', async t => {
     return true
   })
   await missing(googleTarget)
-  for (const log of logs) assert.equal(log.mock.callCount(), 0)
+  for (const log of logs) assert.equal(log.mock.calls.length, 0)
 })
+
+afterEach(() => { mock.restore() })

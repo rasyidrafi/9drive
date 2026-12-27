@@ -11,19 +11,20 @@ type FocusOptions = { data: TimelineData; layout: ReturnType<typeof timelineLayo
 export function useGalleryTimelineFocus(canvasRef: RefObject<HTMLElement | null>, options: FocusOptions) {
   const controls = useTileControls()
   const lightbox = useLightboxFocus(canvasRef, { ...options, setFocused: controls.setFocused })
+  const committedOpener = useRef<string | null>(null)
   const pinnedId = lightbox.opener ?? controls.focused?.id
   const pinnedIndex = pinnedId === undefined ? undefined : timelineIndexOf(options.data, pinnedId)
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current
-    const opener = lightbox.committedOpener.current
-    lightbox.committedOpener.current = lightbox.opener
+    const opener = committedOpener.current
+    committedOpener.current = lightbox.opener
     const closing = opener !== null && lightbox.opener === null
-    const target = closing ? { id: opener, control: 'open' } as const : controls.pendingFocus.current
+    const target = closing ? { id: opener, control: 'open' } as const : controls.getPendingFocus()
     const restoring = target ?? focusToRestore(controls, lightbox.previewId)
     if (!canvas || !restoring) return
     const index = timelineIndexOf(options.data, restoring.id)
-    controls.pendingFocus.current = null
+    controls.clearPendingFocus()
     tileButton(canvas, { index, control: restoring.control }).focus({ preventScroll: true })
     if (index === undefined) {
       if (!closing) controls.clearFocus()
@@ -44,6 +45,8 @@ function useTileControls() {
   }, [])
 
   function clearFocus() { setFocused(null) }
+  function getPendingFocus() { return pendingFocus.current }
+  function clearPendingFocus() { pendingFocus.current = null }
 
   function onFocusCapture(event: FocusEvent<HTMLElement>) {
     const target = readTileFocus(event.target)
@@ -72,7 +75,7 @@ function useTileControls() {
     })
   }
 
-  return { focused, setFocused, focusedElementRef, pendingFocus, focusTile, clearFocus, onFocusCapture, onBlurCapture }
+  return { focused, setFocused, focusedElementRef, getPendingFocus, clearPendingFocus, focusTile, clearFocus, onFocusCapture, onBlurCapture }
 }
 
 function useLightboxFocus(canvasRef: RefObject<HTMLElement | null>, { data, fallbackFocus, setFocused }: Pick<FocusOptions, 'data' | 'fallbackFocus'> & { setFocused: (target: TileFocus | null) => void }) {
@@ -81,7 +84,6 @@ function useLightboxFocus(canvasRef: RefObject<HTMLElement | null>, { data, fall
   const opener = lightbox?.opener ?? null
   const previewIndex = previewId === null ? undefined : timelineIndexOf(data, previewId)
   const preview = previewIndex === undefined ? null : timelineFileAt(data, previewIndex)
-  const committedOpener = useRef<string | null>(null)
 
   function closePreview() {
     if (!lightbox) return
@@ -109,7 +111,7 @@ function useLightboxFocus(canvasRef: RefObject<HTMLElement | null>, { data, fall
     }
   }, [canvasRef, opener])
 
-  return { previewId, preview, previewIndex, opener, committedOpener, setPreviewId, openPreview, closePreview }
+  return { previewId, preview, previewIndex, opener, setPreviewId, openPreview, closePreview }
 }
 
 function focusToRestore({ focused, focusedElementRef }: ReturnType<typeof useTileControls>, previewId: string | null) {

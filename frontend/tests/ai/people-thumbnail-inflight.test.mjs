@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, beforeEach, test } from 'node:test'
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
@@ -11,7 +11,7 @@ let vite
 const jobs = () => globalThis.__peopleThumbnailJobs
 const virtualSchedulerId = '\0people-test-thumbnail-queue'
 
-before(async () => {
+beforeAll(async () => {
   globalThis.__peopleThumbnailJobs = []
   globalThis.__peopleSchedule = makeJob
   vite = await (await import('vite')).createServer({
@@ -36,7 +36,7 @@ before(async () => {
   })
 })
 
-after(async () => {
+afterAll(async () => {
   await vite?.close()
   delete globalThis.__peopleThumbnailJobs
   delete globalThis.__peopleSchedule
@@ -46,7 +46,7 @@ beforeEach(() => {
   jobs().length = 0
 })
 
-function installUrls(t) {
+function installUrls() {
   const created = []
   const revoked = []
   const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
@@ -57,7 +57,7 @@ function installUrls(t) {
     return url
   }
   URL.revokeObjectURL = (url) => { revoked.push(url) }
-  t.after(() => {
+  onTestFinished(() => {
     if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
     else delete URL.createObjectURL
     if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
@@ -123,10 +123,10 @@ test('in-flight joining predicate accepts only exact People face thumbnail paths
   }
 })
 
-test('unversioned requests coalesce only while in flight', async (t) => {
-  const { created, revoked } = installUrls(t)
+test('unversioned requests coalesce only while in flight', async () => {
+  const { created, revoked } = installUrls()
   const cache = await peopleCache(() => 'session-a')
-  t.after(() => cache.clear())
+  onTestFinished(() => cache.clear())
 
   const first = cache.acquire(facePath('cover-1'), 'visible')
   const joined = cache.acquire(facePath('cover-1'), 'visible')
@@ -166,10 +166,10 @@ test('unversioned requests coalesce only while in flight', async (t) => {
   assert.equal(created.length, 3)
 })
 
-test('lease release cancels only when last subscriber leaves and a failure clears the in-flight slot', async (t) => {
-  installUrls(t)
+test('lease release cancels only when last subscriber leaves and a failure clears the in-flight slot', async () => {
+  installUrls()
   const cache = await peopleCache(() => 'session-a')
-  t.after(() => cache.clear())
+  onTestFinished(() => cache.clear())
 
   const a = cache.acquire(facePath('same'), 'visible')
   const b = cache.acquire(facePath('same'), 'visible')
@@ -210,11 +210,11 @@ test('lease release cancels only when last subscriber leaves and a failure clear
   assert.equal(jobs()[3].cancelled, 1, 'last release aborts underlying job exactly once')
 })
 
-test('in-flight joining is isolated by session and clear invalidates active leases', async (t) => {
-  installUrls(t)
+test('in-flight joining is isolated by session and clear invalidates active leases', async () => {
+  installUrls()
   let sessionId = 'owner-a-session'
   const cache = await peopleCache(() => sessionId)
-  t.after(() => cache.clear())
+  onTestFinished(() => cache.clear())
 
   const leaseA = cache.acquire(facePath('shared-face'), 'visible')
   sessionId = 'owner-b-session'
@@ -237,11 +237,11 @@ test('in-flight joining is isolated by session and clear invalidates active leas
   anonymous2.release()
 })
 
-test('session change without clear or storage event before fetch settles blocks stale crop delivery and spares new-session entries', async (t) => {
-  const { created, revoked } = installUrls(t)
+test('session change without clear or storage event before fetch settles blocks stale crop delivery and spares new-session entries', async () => {
+  const { created, revoked } = installUrls()
   let sessionId = 'session-a'
   const cache = await peopleCache(() => sessionId)
-  t.after(() => cache.clear())
+  onTestFinished(() => cache.clear())
 
   const stale = cache.acquire(facePath('shared-face'), 'visible')
   sessionId = 'session-b'
@@ -272,7 +272,7 @@ test('session change without clear or storage event before fetch settles blocks 
   assert.equal(created.length, 1, 'session cleared to null before settle also blocks old fetch bytes')
 
   const other = await peopleCache(() => 'session-b')
-  t.after(() => other.clear())
+  onTestFinished(() => other.clear())
   const freshAfterMismatch = other.acquire(facePath('shared-face'), 'visible')
   assert.equal(jobs().length, 4)
   await deferredJob(jobs()[3])
@@ -280,8 +280,8 @@ test('session change without clear or storage event before fetch settles blocks 
   freshAfterMismatch.release()
 })
 
-test('default Gallery cache without joinInflight is not affected by session recheck on fetch completion', async (t) => {
-  installUrls(t)
+test('default Gallery cache without joinInflight is not affected by session recheck on fetch completion', async () => {
+  installUrls()
   let sessionId = 'gallery-a'
   const { createThumbnailCache } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
   const galleryCache = createThumbnailCache({
@@ -290,7 +290,7 @@ test('default Gallery cache without joinInflight is not affected by session rech
     canReuse: () => false,
     sessionId: () => sessionId,
   })
-  t.after(() => galleryCache.clear())
+  onTestFinished(() => galleryCache.clear())
   const lease = galleryCache.acquire('/files/photo/thumbnail', 'visible')
   sessionId = 'gallery-b'
   jobs()[0].resolve(new Blob(['file-thumb'], { type: 'image/webp' }))
@@ -299,7 +299,7 @@ test('default Gallery cache without joinInflight is not affected by session rech
   lease.release()
 })
 
-test('session watcher, library invalidation and People thumbnails wire joining with fresh display authorization', async (t) => {
+test('session watcher, library invalidation and People thumbnails wire joining with fresh display authorization', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://9drive.test/' })
   const { window } = dom
   const store = new Map([['9drive.sessionId', 'session-one']])
@@ -334,7 +334,7 @@ test('session watcher, library invalidation and People thumbnails wire joining w
   const { watchThumbnailSession, discardThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
   const stopSession = watchThumbnailSession()
 
-  t.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     stopSession()
     if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
@@ -387,7 +387,7 @@ test('session watcher, library invalidation and People thumbnails wire joining w
   Object.defineProperty(window.HTMLImageElement.prototype, 'naturalWidth', { value: 192 })
   Object.defineProperty(window.HTMLImageElement.prototype, 'naturalHeight', { value: 192 })
   Object.defineProperty(globalThis, 'Image', { configurable: true, value: window.Image })
-  t.after(() => {
+  onTestFinished(() => {
     if (priorImage) Object.defineProperty(globalThis, 'Image', priorImage)
     else delete globalThis.Image
   })

@@ -1,6 +1,6 @@
+import { afterEach, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { test } from 'node:test'
 import type { ConnectedAccount } from '@prisma/client'
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
@@ -15,7 +15,7 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-installPeopleEngineDispatch()
+beforeEach(async () => { await installPeopleEngineDispatch() })
 const { prisma } = require('../../src/config/prisma.js')
 Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { encryptText } = require('../../src/utils/crypto.js')
@@ -109,9 +109,9 @@ function stubFileSequence(rows: any[]) {
   return () => load
 }
 
-function stubS3(t: any, source: Buffer | (() => Buffer)) {
+function stubS3(source: Buffer | (() => Buffer)) {
   fixtureSource = typeof source === 'function' ? source() : source
-  return t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  return spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     const bytes = typeof source === 'function' ? source() : source
     if (command instanceof HeadObjectCommand) return {
       $metadata: { httpStatusCode: 200 }, ETag: '"fixture-etag"', ContentLength: bytes.length,
@@ -132,11 +132,11 @@ async function dominantColor(buffer: Buffer): Promise<string> {
 
 const BOX = [0.4, 0.4, 0.6, 0.6] as const
 
-test('crops the boxed face with headroom as a bounded metadata-free WebP, no disk cache', async (t) => {
+test('crops the boxed face with headroom as a bounded metadata-free WebP, no disk cache', async () => {
   const source = await solidPng(800, 400)
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const loads = stubFileSequence([file])
-  stubS3(t, source)
+  stubS3(source)
   const out = await faceThumbnail(OWNER_ID, FILE_ID, [...BOX])
   assert.ok(Buffer.isBuffer(out))
   const metadata = await sharp(out).metadata()
@@ -149,10 +149,10 @@ test('crops the boxed face with headroom as a bounded metadata-free WebP, no dis
   assert.ok(loads() >= 2, 'file re-validated after rendering')
 })
 
-test('selects the face region, not the whole frame', async (t) => {
+test('selects the face region, not the whole frame', async () => {
   const source = await quadrantPng()
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
-  stubS3(t, source)
+  stubS3(source)
   // A small face entirely inside the green (top-right) quadrant.
   const green = await faceThumbnail(OWNER_ID, FILE_ID, [0.6, 0.1, 0.8, 0.45])
   assert.equal(await dominantColor(green), 'green')
@@ -161,20 +161,20 @@ test('selects the face region, not the whole frame', async (t) => {
   assert.equal(await dominantColor(blue), 'blue')
 })
 
-test('faces at the frame edges are clamped inside the frame, never outside', async (t) => {
+test('faces at the frame edges are clamped inside the frame, never outside', async () => {
   const source = await quadrantPng()
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
-  stubS3(t, source)
+  stubS3(source)
   // Face near the top-left corner (red) and near the bottom-right corner
   // (yellow), each fully inside its quadrant so the headroom stays there.
   assert.equal(await dominantColor(await faceThumbnail(OWNER_ID, FILE_ID, [0.02, 0.02, 0.2, 0.4])), 'red')
   assert.equal(await dominantColor(await faceThumbnail(OWNER_ID, FILE_ID, [0.8, 0.6, 0.98, 0.98])), 'yellow')
 })
 
-test('a face larger than the frame short edge falls back to the expanded box, still clamped', async (t) => {
+test('a face larger than the frame short edge falls back to the expanded box, still clamped', async () => {
   const source = await quadrantPng(400, 800)
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
-  stubS3(t, source)
+  stubS3(source)
   // Full-width, tall face: square-with-headroom cannot fit the 400px width.
   const out = await faceThumbnail(OWNER_ID, FILE_ID, [0, 0.4, 1, 0.6])
   const metadata = await sharp(out).metadata()
@@ -183,11 +183,11 @@ test('a face larger than the frame short edge falls back to the expanded box, st
   assert.ok(!String(out).includes('fixture-secret-name'))
 })
 
-test('invalid boxes are rejected before any database or provider access', async (t) => {
+test('invalid boxes are rejected before any database or provider access', async () => {
   const source = await solidPng(800, 400)
   const file = makeFile({ sizeBytes: BigInt(source.length) })
   const loads = stubFileSequence([file])
-  const send = stubS3(t, source)
+  const send = stubS3(source)
   const invalid: unknown[] = [
     [0.6, 0.4, 0.4, 0.6], // left >= right
     [0.4, 0.6, 0.6, 0.4], // top >= bottom
@@ -211,12 +211,12 @@ test('invalid boxes are rejected before any database or provider access', async 
     )
   }
   assert.equal(loads(), 0, 'validation happens before the database')
-  assert.equal(send.mock.callCount(), 0, 'validation happens before the provider')
+  assert.equal(send.mock.calls.length, 0, 'validation happens before the provider')
 })
 
-test('another owner\'s, missing, inactive or disconnected-account file fails closed without provider access', async (t) => {
+test('another owner\'s, missing, inactive or disconnected-account file fails closed without provider access', async () => {
   const source = await solidPng(800, 400)
-  const send = stubS3(t, source)
+  const send = stubS3(source)
   const cases: any[] = [
     makeFile({ userId: '77777777-7777-4777-8777-777777777777', sizeBytes: BigInt(source.length) }),
     makeFile({ status: 'deleted', sizeBytes: BigInt(source.length) }),
@@ -233,13 +233,13 @@ test('another owner\'s, missing, inactive or disconnected-account file fails clo
   }
   stubFileSequence([null])
   await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
-  assert.equal(send.mock.callCount(), 0, 'provider must not be touched before ownership passes')
+  assert.equal(send.mock.calls.length, 0, 'provider must not be touched before ownership passes')
 })
 
-test('a file replaced or deleted during rendering fails closed and is never served', async (t) => {
+test('a file replaced or deleted during rendering fails closed and is never served', async () => {
   const source = await solidPng(800, 400)
   const file = makeFile({ sizeBytes: BigInt(source.length) })
-  stubS3(t, source)
+  stubS3(source)
   const replaced = [
     makeFile({ providerFileId: 'provider-file-2', sizeBytes: BigInt(source.length) }),
     makeFile({ checksum: 'replacement', sizeBytes: BigInt(source.length) }),
@@ -256,16 +256,16 @@ test('a file replaced or deleted during rendering fails closed and is never serv
   await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
 })
 
-test('unsupported media and undecodable bytes map to generic errors without leaking source details', async (t) => {
+test('unsupported media and undecodable bytes map to generic errors without leaking source details', async () => {
   const source = await solidPng(800, 400)
-  stubS3(t, source)
+  stubS3(source)
   stubFileSequence([makeFile({ mimeType: 'video/mp4', sizeBytes: BigInt(source.length) })])
   await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
   stubFileSequence([makeFile({ mimeType: 'application/pdf', sizeBytes: BigInt(source.length) })])
   await assert.rejects(faceThumbnail(OWNER_ID, FILE_ID, [...BOX]), (error: any) => error.status === 404)
 
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
-  stubS3(t, svg)
+  stubS3(svg)
   stubFileSequence([makeFile({ mimeType: 'image/png', sizeBytes: BigInt(svg.length) })])
   await assert.rejects(
     faceThumbnail(OWNER_ID, FILE_ID, [...BOX]),
@@ -273,14 +273,14 @@ test('unsupported media and undecodable bytes map to generic errors without leak
   )
 })
 
-test('a face cannot be cropped from an unrelated frame', async t => {
+test('a face cannot be cropped from an unrelated frame', async () => {
   const source = await solidPng(800, 400)
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length) })])
-  stubS3(t, source)
+  stubS3(source)
   await assert.rejects(renderFace({ userId: OWNER_ID, fileId: FILE_ID }, { box: BOX, digest: '0'.repeat(64) }), (error: any) => error.status === 404)
 })
 
-test('People reconstructs the exact non-opening WebP frame selected by the worker', async t => {
+test('People reconstructs the exact non-opening WebP frame selected by the worker', async () => {
   const { createVisualFrames } = await import('../../src/modules/ai/still-preview.js')
   const raw = Buffer.concat(['red', 'blue'].map(color => Buffer.alloc(64 * 64 * 3,
     color === 'red' ? Buffer.from([255, 0, 0]) : Buffer.from([0, 0, 255]))))
@@ -288,7 +288,7 @@ test('People reconstructs the exact non-opening WebP frame selected by the worke
     .webp({ lossless: true, delay: [100, 100] }).toBuffer()
   const file = makeFile({ sizeBytes: BigInt(source.length), mimeType: 'image/webp' })
   stubFileSequence([file])
-  stubS3(t, source)
+  stubS3(source)
   const frames = await createVisualFrames({
     file,
     task: 'face.analysis',
@@ -300,10 +300,10 @@ test('People reconstructs the exact non-opening WebP frame selected by the worke
   assert.equal(await dominantColor(crop), 'blue')
 })
 
-test('People renders a selected video canvas, not the black opening or a stale digest', async t => {
+test('People renders a selected video canvas, not the black opening or a stale digest', async () => {
   const previous = process.env.VIDEO_FACE_ANALYSIS_ENABLED
   process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
-  t.after(() => {
+  onTestFinished(() => {
     if (previous === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
     else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previous
   })
@@ -312,7 +312,7 @@ test('People renders a selected video canvas, not the black opening or a stale d
     '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
   const file = makeFile({ sizeBytes: BigInt(source.length), mimeType: 'video/mp4' })
   stubFileSequence([file])
-  stubS3(t, source)
+  stubS3(source)
   const { createVisualFrames } = await import('../../src/modules/ai/still-preview.js')
   const [frame] = await createVisualFrames({ file, task: 'face.analysis', edge: 1536, signal: new AbortController().signal })
   assert.ok(frame.timestampMs >= 500)
@@ -321,15 +321,17 @@ test('People renders a selected video canvas, not the black opening or a stale d
   await assert.rejects(renderFace(key, { box: BOX, digest: '0'.repeat(64) }), { status: 404 })
 })
 
-test('does not enrich capture dates or write file metadata', async (t) => {
+test('does not enrich capture dates or write file metadata', async () => {
   const source = await solidPng(800, 400)
   stubFileSequence([makeFile({ sizeBytes: BigInt(source.length), mediaIndexedAt: null })])
-  stubS3(t, source)
-  const writeFile = t.mock.fn(async () => ({ count: 1 }))
+  stubS3(source)
+  const writeFile = mock(async () => ({ count: 1 }))
   const original = prisma.file.updateMany
   Reflect.set(prisma.file, 'updateMany', writeFile)
-  t.after(() => Reflect.set(prisma.file, 'updateMany', original))
+  onTestFinished(() => Reflect.set(prisma.file, 'updateMany', original))
   const out = await faceThumbnail(OWNER_ID, FILE_ID, [...BOX])
   assert.equal((await sharp(out).metadata()).format, 'webp')
-  assert.equal(writeFile.mock.callCount(), 0)
+  assert.equal(writeFile.mock.calls.length, 0)
 })
+
+afterEach(() => { mock.restore() })

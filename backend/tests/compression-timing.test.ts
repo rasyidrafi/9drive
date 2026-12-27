@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { attemptTiming } from '../src/modules/compression/attempt.js'
 import { renewalProgress } from '../src/modules/workers/progress.js'
 import { videoProgress, type EncodeProgress } from '../src/modules/compressor/video-progress.js'

@@ -1,7 +1,7 @@
+import { afterAll, beforeAll, beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 
 Object.assign(process.env, {
@@ -115,7 +115,7 @@ let base: string
 let host: string
 let server: ReturnType<ReturnType<typeof express>['listen']>
 
-before(async () => {
+beforeAll(async () => {
   const app = express()
   app.use(express.json({ limit: '256kb' }))
   app.use('/system', systemRouter)
@@ -138,7 +138,7 @@ beforeEach(() => {
   txCalls.create.length = 0
 })
 
-after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
+afterAll(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = null) {
   const response = await fetch(`${base}${path}`, {

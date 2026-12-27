@@ -1,9 +1,9 @@
+import { spyOn } from 'bun:test'
 import type { dispatch } from '../../src/modules/workers/dispatch.js'
 
 // Exercise real engines while retaining the producer's source and abort checks.
-export function installPeopleEngineDispatch(): void {
-  const modulePath = require.resolve('../../src/modules/workers/dispatch.js')
-  const platform = require(modulePath)
+export async function installPeopleEngineDispatch() {
+  const platform = await import('../../src/modules/workers/dispatch.js')
   const run: typeof dispatch = async options => {
     const verify = async () => {
       options.signal.throwIfAborted()
@@ -20,7 +20,5 @@ export function installPeopleEngineDispatch(): void {
     await verify()
     return result
   }
-  // tsx exposes TypeScript exports as read-only getters; replace the cached
-  // exports instead of silently failing to assign to the dispatch getter.
-  require.cache[modulePath]!.exports = { ...platform, dispatch: run }
+  return spyOn(platform, 'dispatch').mockImplementation(run)
 }

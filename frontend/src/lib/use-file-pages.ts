@@ -33,24 +33,24 @@ function canObserveNextPage({ cursor, pending, error }: { cursor: string; pendin
 }
 
 export function useFilePages<T extends { id?: string }>({ path, counts, load }: FilePagesOptions<T>) {
-  const first = useDriveListing({
+  const { data: firstPage, reload, ...listing } = useDriveListing({
     path: firstPagePath(path, counts),
     load,
     fallbackError: 'Failed to load files',
   })
   const [request] = useState(createLatestDriveRequest)
   const [tail, setTail] = useState<{ first: FilePage<T>; page: FilePage<T>; pending?: boolean; error?: string }>()
-  const current = tail?.first === first.data ? tail : undefined
-  const { page = first.data, pending, error: moreError } = current ?? {}
+  const current = tail?.first === firstPage ? tail : undefined
+  const { page = firstPage, pending, error: moreError } = current ?? {}
   const cursor = page?.nextCursor ?? ''
 
   useLayoutEffect(() => {
     setTail(undefined)
     return request.cancel
-  }, [path, first.data, request])
+  }, [path, firstPage, request])
 
   const loadMore = useCallback(() => {
-    const start = first.data
+    const start = firstPage
     if (!start || path === null || path === '' || !page || cursor === '' || pending) return
     const url = `${path}&cursor=${encodeURIComponent(cursor)}`
     setTail({ first: start, page, pending: true })
@@ -60,14 +60,14 @@ export function useFilePages<T extends { id?: string }>({ path, counts, load }: 
       onError: error => {
         if (error instanceof Error && 'code' in error && error.code === 'INVALID_CURSOR') {
           setTail({ first: start, page, error: 'The listing changed. Refresh files to continue.' })
-          void first.reload()
+          void reload()
           return
         }
         setTail({ first: start, page, error: error instanceof Error ? error.message : 'Failed to load more files' })
       },
     })
-  }, [first.data, first.reload, path, page, cursor, pending, request, load])
+  }, [firstPage, reload, path, page, cursor, pending, request, load])
   const sentinel = usePageSentinel(canObserveNextPage({ cursor, pending, error: moreError }), loadMore)
 
-  return { ...first, page, sentinel, loadMore, loadingMore: pending, moreError }
+  return { ...listing, data: firstPage, reload, page, sentinel, loadMore, loadingMore: pending, moreError }
 }

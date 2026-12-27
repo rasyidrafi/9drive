@@ -27,7 +27,7 @@ if [[ $1 == visual ]]; then
   for fixture in ai-fixture.mjs face-fixture.mjs worker-smoke.mjs; do
     compose cp "$fixture" "backend:/app/$fixture"
   done
-  compose exec -T --workdir /app -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node worker-smoke.mjs visual
+  compose exec -T --workdir /app -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend bun worker-smoke.mjs visual
   exit 0
 fi
 if [[ $1 == vector || $1 == people ]]; then
@@ -37,11 +37,11 @@ if [[ $1 == vector || $1 == people ]]; then
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
 UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
 SQL
-  vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node vector-smoke.mjs "$1"; }
+  vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun vector-smoke.mjs "$1"; }
   if [[ $1 == people ]]; then
     vector_test people
     vector_test people-profiles
-    compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-browser.mjs
+    compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun people-browser.mjs
     compose stop qdrant
     vector_test people-offline
     compose start qdrant
@@ -64,18 +64,22 @@ fi
 # the test DB container's loopback, never a host port or inherited DB URL.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE ai_job_test"'
 # Keep the digest fixture in the test sidecar, never in the built image.
-contracts_dir="$(cd ../contracts/ai && pwd -P)"
-tar -C ../backend -cf - tests/ai/{ai-jobs.test,face-fixture,vector-fixture}.ts | docker run --rm -i --network "container:$(compose ps -q mysql)" \
-  --mount "type=bind,src=$contracts_dir/profiles.json,dst=/contracts/ai/profiles.json,readonly" \
-  --mount "type=bind,src=$contracts_dir/profile-digests.fixture.json,dst=/contracts/ai/profile-digests.fixture.json,readonly" \
+# Stream fixtures instead of bind-mounting checkout paths on the daemon host.
+mysql_container=$(compose ps -q mysql)
+fixture_profiles=$(compose exec -T backend printenv AI_PROFILES)
+test_image=$(compose images -q backend)
+tar -C .. -cf - contracts/ai/profile-digests.fixture.json -C backend tests/ai/{ai-jobs.test,face-fixture,vector-fixture}.ts | \
+  docker run --rm -i --network "container:$mysql_container" \
+  --memory 3g --memory-reservation 2g --memory-swap 3g --cpus 2 --pids-limit 128 \
   -e DATABASE_URL=mysql://root:disposable-test-only@127.0.0.1:3306/ai_job_test \
   -e FRONTEND_URL=http://frontend -e JWT_ACCESS_SECRET=disposable-fixture-only-no-real-data-allowed \
   -e TOKEN_ENCRYPTION_KEY=isolated-ephemeral-fixture-only-12345 \
-  -e AI_PROFILES="$(compose exec -T backend printenv AI_PROFILES)" \
-  --workdir /app --entrypoint sh "$(compose images -q backend)" -ec '
+  -e AI_PROFILES="$fixture_profiles" \
+  --workdir /app --entrypoint sh "$test_image" -ec '
     tar -xf -
-    npm run db:migrate:deploy >/dev/null
-    AI_JOB_TEST_DATABASE_URL="$DATABASE_URL" node --import tsx --test tests/ai/ai-jobs.test.ts
+    mv contracts/ai/profile-digests.fixture.json /contracts/ai/
+    bun run db:migrate:deploy >/dev/null
+    AI_JOB_TEST_DATABASE_URL="$DATABASE_URL" bun test --timeout 30000 ./tests/ai/ai-jobs.test.ts
   '
 # Test the normal HTTPS-only SDK path. The temporary key stays in the test
 # frontend, never in a build context or in the worker's trust volume.
@@ -96,7 +100,7 @@ server {
 NGINX
 export FIXTURE_PASSWORD="$(openssl rand -hex 24)"
 compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser
-worker_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node worker-smoke.mjs "$1"; }
+worker_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun worker-smoke.mjs "$1"; }
 grants=$(worker_test grants)
 worker_test multi | compose run --rm --no-deps -T --entrypoint sh -e NINE_DRIVE_GRANTS="$grants" classifier -ec '
   python -m nine_drive_worker register

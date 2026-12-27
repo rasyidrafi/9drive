@@ -36,7 +36,7 @@ class GalleryFeedSession {
   private readonly getTzOffset: () => number
   private readonly scheduler: GalleryFeedScheduler
   private state = initialGalleryFeedState()
-  private snapshot: GalleryFeedSnapshot = { ...this.state, hasMore: false }
+  private snapshot: GalleryFeedSnapshot
   private readonly listeners = new Set<(next: GalleryFeedSnapshot) => void>()
   private latestParams: Required<GalleryFeedParams>
   private appliedParams: Required<GalleryFeedParams>
@@ -57,10 +57,11 @@ class GalleryFeedSession {
     this.scheduler = options.scheduler ?? defaultScheduler
     this.latestParams = normalizeGalleryFeedParams(options.initialParams)
     this.appliedParams = this.latestParams
+    this.snapshot = { ...this.state, hasMore: false, paramsKey: galleryFeedKey(this.appliedParams) }
   }
 
   private emit() {
-    this.snapshot = { ...this.state, hasMore: this.state.nextCursor !== null }
+    this.snapshot = { ...this.state, hasMore: this.state.nextCursor !== null, paramsKey: galleryFeedKey(this.appliedParams) }
     this.listeners.forEach((listener) => listener(this.snapshot))
   }
 

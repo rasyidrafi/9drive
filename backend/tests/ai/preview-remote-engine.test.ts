@@ -1,18 +1,18 @@
+import { onTestFinished, test } from 'bun:test'
 import { renderStillPreview } from '../../src/modules/ai/still-preview-render.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { lstat, mkdtemp, open, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import sharp from 'sharp'
 import { execute } from '../../src/modules/ai/preview-remote-engine.js'
 
 const signal = new AbortController().signal
 
-async function tempDir(t: TestContext) {
+async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), 'preview-engine-'))
-  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
   return dir
 }
 
@@ -22,8 +22,8 @@ async function pngFixture(width = 64, height = 32) {
   }).png().toBuffer()
 }
 
-test('renders a bounded WebP preview frame into flat private output files', async (t) => {
-  const dir = await tempDir(t)
+test('renders a bounded WebP preview frame into flat private output files', async () => {
+  const dir = await tempDir()
   const source = await pngFixture()
   const input = join(dir, 'input')
   const outputDir = join(dir, 'out', 'nested')
@@ -51,8 +51,8 @@ test('renders a bounded WebP preview frame into flat private output files', asyn
   assert.ok(bytes.length > 0 && bytes.length <= 2 * 1024 * 1024)
 })
 
-test('renders deterministic animated preview frames in chronological order', async (t) => {
-  const dir = await tempDir(t)
+test('renders deterministic animated preview frames in chronological order', async () => {
+  const dir = await tempDir()
   const width = 64
   const pageHeight = 16
   const levels = [0, 60, 180]
@@ -82,8 +82,8 @@ test('renders deterministic animated preview frames in chronological order', asy
   }
 })
 
-test('renders a video preview through bounded file ranges', async (t) => {
-  const dir = await tempDir(t)
+test('renders a video preview through bounded file ranges', async () => {
+  const dir = await tempDir()
   const source = execFileSync('ffmpeg', [
     '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=8:d=1',
     '-c:v', 'mpeg4', '-q:v', '10', '-g', '4', '-movflags', 'frag_keyframe+empty_moov',
@@ -109,8 +109,8 @@ test('renders a video preview through bounded file ranges', async (t) => {
   }
 })
 
-test('rejects invalid tasks, parameters, paths, oversized stills and cancellation', async (t) => {
-  const dir = await tempDir(t)
+test('rejects invalid tasks, parameters, paths, oversized stills and cancellation', async () => {
+  const dir = await tempDir()
   const source = await pngFixture()
   const input = join(dir, 'input')
   await writeFile(input, source)

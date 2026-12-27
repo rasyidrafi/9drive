@@ -62,6 +62,9 @@ for repeatable commands. This is not a penetration test or a live deployment aud
 
 ## Follow-up verification
 
+These results predate the Bun migration. For current commands and tooling, see
+[Linting](linting.md).
+
 The staged update passes both services' Biome and ESLint checks, the staged
 gate, backend test typechecking, and core and AI builds. Full and changed-file
 React Doctor scans reported no findings with hosted scoring and supply-chain
@@ -84,7 +87,7 @@ no live accounts. Core: 581 backend and 384 frontend passes, 8 backend skips;
 core imports, dependencies and output isolation passed. AI: 226 backend and 83
 frontend passes, one backend skip. In total, 1,274 JavaScript/TypeScript tests
 passed and 9 were skipped. Python: 47 passed, 9 skipped. Both services passed
-AI-inclusive source type checks. Backend `npm run typecheck:tests` also checks
+AI-inclusive source type checks. The backend test typecheck also checks
 mocked and skipped test paths. It caught stale positional arguments in two
 compression engine doubles that the runtime tests never called. The archive
 exercises the wired form upload, file browser, gallery, quota and settings entry

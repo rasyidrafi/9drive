@@ -89,7 +89,7 @@ function containedRect(options: { stage: { width: number; height: number }; widt
 export function AnimationPlayer(props: AnimationPlayerProps) {
   const { src, mimeType, title, captureRef, onThumbnailAction, onAnimated } = props
   const player = useAnimationPlayer({ src, mimeType, onAnimated, delaysMs: props.delaysMs })
-  const { clip, rate, loop, frame, frameStartMs, waiting } = player
+  const { clip, rate, loop, frame, frameStartMs, waiting, durationMs, pause, seekToTime } = player
   const frameReady = clip !== undefined && !waiting
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const handledSeek = useRef<number | null>(null)
@@ -98,19 +98,19 @@ export function AnimationPlayer(props: AnimationPlayerProps) {
   useDrawAnimationFrame({ canvasRef, frame })
 
   useEffect(() => {
-    if (!seek || seek.id === handledSeek.current || !player.durationMs) return
+    if (!seek || seek.id === handledSeek.current || !durationMs) return
     handledSeek.current = seek.id
-    player.pause()
-    player.seekToTime(seek.timestampMs)
-  }, [player.durationMs, player.pause, player.seekToTime, seek])
+    pause()
+    seekToTime(seek.timestampMs)
+  }, [durationMs, pause, seekToTime, seek])
 
   const captureFrame = useCallback(() => {
     const canvas = canvasRef.current
     if (!frameReady || !canvas || !frame) return false
-    player.pause()
+    pause()
     onThumbnailAction('frame', { timestampMs: frame.startMs, src: framePreview(canvas) })
     return true
-  }, [frameReady, frame, onThumbnailAction, player.pause])
+  }, [frameReady, frame, onThumbnailAction, pause])
 
   useImperativeHandle(captureRef, () => captureFrame, [captureFrame])
 

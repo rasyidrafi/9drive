@@ -1,7 +1,5 @@
 import { type ChildProcess, fork } from 'node:child_process'
-import { constants } from 'node:fs'
-import { access } from 'node:fs/promises'
-import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { mediaConfig } from '../../config/media.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -28,7 +26,6 @@ const FORMAT_BOX_TYPE_START = 4
 const FORMAT_BOX_BRAND_START = 8
 const FORMAT_BOX_BRAND_END = 12
 const HEIC_BRANDS = new Set(['heic', 'heix', 'mif1'])
-const DECODER_SCRIPT = 'still-preview-decoder'
 const VIPS_CONCURRENCY = '1'
 const THREADPOOL_SIZE = '2'
 
@@ -60,24 +57,7 @@ type DecoderRequest = {
 
 type DecoderResult = { format: string; encoded: Buffer }
 type DecodeOptions = DecoderRequest & { signal: AbortSignal }
-type DecoderRunOptions = { script: string; request: DecoderRequest; signal: AbortSignal }
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error && typeof error.code === 'string'
-    ? error.code
-    : undefined
-}
-
-async function decoderPath(): Promise<string> {
-  const compiled = join(__dirname, `${DECODER_SCRIPT}.js`)
-  try {
-    await access(compiled, constants.R_OK)
-    return compiled
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error
-    return join(__dirname, `${DECODER_SCRIPT}.ts`)
-  }
-}
+type DecoderRunOptions = { request: DecoderRequest; signal: AbortSignal }
 
 function parseDecoderResult(message: unknown): DecoderResult | Error | undefined {
   if (typeof message !== 'object' || message === null) return undefined
@@ -98,10 +78,11 @@ function killDecoder(child: ChildProcess): void {
   }
 }
 
-async function runDecoder({ script, request, signal }: DecoderRunOptions): Promise<DecoderResult> {
+async function runDecoder({ request, signal }: DecoderRunOptions): Promise<DecoderResult> {
+  const script = fileURLToPath(new URL('./still-preview-decoder.ts', import.meta.url))
   return await new Promise((resolveResult, reject) => {
     const child = fork(script, [], {
-      execArgv: [],
+      execArgv: ['--no-env-file'],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: {
@@ -151,9 +132,7 @@ export async function decodePreview({
   signal,
 }: DecodeOptions): Promise<DecoderResult> {
   signal.throwIfAborted()
-  const script = await decoderPath()
-  signal.throwIfAborted()
-  return await runDecoder({ script, request: { input, edge, mimeType }, signal })
+  return await runDecoder({ request: { input, edge, mimeType }, signal })
 }
 
 function hasHeifContainer(input: Buffer): boolean {

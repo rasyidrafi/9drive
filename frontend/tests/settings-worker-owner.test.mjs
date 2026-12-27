@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { resolveSettingsSection } from '../src/modules/settings/navigation.ts'
 
 const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')

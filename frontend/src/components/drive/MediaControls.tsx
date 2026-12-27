@@ -41,27 +41,34 @@ function AudioTracks() {
   )
 }
 
-function SubtitleTracks({ video }: { video: HTMLVideoElement | null }) {
-  const [, refresh] = useState(0)
-  const tracks = video?.textTracks
+function SubtitleTracks({ nativeRef }: { nativeRef: MediaControlsProps['nativeRef'] }) {
+  const [captions, setCaptions] = useState<TextTrack[]>([])
+  const [selected, setSelected] = useState(-1)
   useEffect(() => {
+    const element = nativeRef.current
+    const tracks = element && 'textTracks' in element ? element.textTracks : undefined
+    const update = () => {
+      const next = Array.from(tracks ?? []).filter(
+        (track) => track.kind === 'captions' || track.kind === 'subtitles',
+      )
+      setCaptions(next)
+      setSelected(next.findIndex((track) => track.mode === 'showing'))
+    }
+    update()
     if (!tracks?.addEventListener) return
-    const update = () => refresh((count) => count + 1)
     const events = ['addtrack', 'removetrack', 'change']
     events.forEach((name) => tracks.addEventListener(name, update))
     return () => events.forEach((name) => tracks.removeEventListener(name, update))
-  }, [tracks])
-  const captions = Array.from(tracks ?? []).filter(
-    (track) => track.kind === 'captions' || track.kind === 'subtitles',
-  )
+  }, [nativeRef])
   if (!captions.length) return null
   return (
     <label>
       Track{' '}
       <select
-        value={captions.findIndex((track) => track.mode === 'showing')}
+        value={selected}
         onChange={(event) => {
           const selected = Number(event.currentTarget.value)
+          setSelected(selected)
           captions.forEach((track, index) => {
             track.mode = index === selected ? 'showing' : 'disabled'
           })
@@ -235,7 +242,7 @@ function ControlPopup({
         </a>}
       </div>
       <div hidden={panel !== 'Subtitles'}>
-        {panel === 'Subtitles' && <SubtitleTracks video={nativeRef.current && 'textTracks' in nativeRef.current ? nativeRef.current : null} />}
+        {panel === 'Subtitles' && <SubtitleTracks nativeRef={nativeRef} />}
         {subtitleTools}
       </div>
     </div>

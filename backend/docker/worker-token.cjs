@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 'use strict'
 
 // Creates or validates the shared worker credential without ever

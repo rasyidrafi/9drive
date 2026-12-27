@@ -1,5 +1,5 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import type { Prisma } from '@prisma/client'
 import { faceGrant, faceProfileId } from './face-fixture.js'
 
@@ -84,11 +84,11 @@ test('profile diagnostics separate worker, job, live result, index and People st
   })
 })
 
-test('routing rules, archive and revoked consent affect only the applicable diagnostics', async t => {
+test('routing rules, archive and revoked consent affect only the applicable diagnostics', async () => {
   const { profileDiagnostics } = await import('../../src/modules/ai/profile-management-diagnostics.js')
   const { db, info } = databaseFixture()
   process.env.WORKER_MODE = 'external-only'
-  t.after(() => { process.env.WORKER_MODE = 'hybrid' })
+  onTestFinished(() => { process.env.WORKER_MODE = 'hybrid' })
   info.consent = false
   const parameters = { key, status: profile, peopleConfigured: true }
   const blocked = await profileDiagnostics(db, parameters)

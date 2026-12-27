@@ -37,7 +37,7 @@ Exports the selected backend source into a temporary directory, builds a
 throwaway backend image, starts disposable MySQL 8.4 on an internal Docker
 network, seeds synthetic WebP outputs, and measures warm thumbnail delivery.
 
-  --ref <git-ref>  Export that commit with git archive (no checkout/reset).
+  --ref <git-ref>  Export a Bun-based backend commit (no checkout/reset).
   --worktree       Copy the current backend working tree to a temporary dir.
   --label <name>   Label recorded in the JSON result.
   --json <file>    Also write the JSON result to this path.
@@ -60,7 +60,7 @@ if [[ -n "$ref" && "$worktree" -eq 1 ]]; then
   exit 2
 fi
 if [[ -z "$ref" && "$worktree" -eq 0 ]]; then
-  echo "Choose --ref <git-ref> (for example --ref 60f614a) or --worktree." >&2
+  echo "Choose --ref <bun-based-git-ref> or --worktree." >&2
   exit 2
 fi
 
@@ -142,7 +142,7 @@ docker run --rm --name "$app_name-migrate" --network "$net" \
   -e "TOKEN_ENCRYPTION_KEY=$encryption_key" \
   -e AI_ENABLED=false \
   -e DOTENV_CONFIG_QUIET=true \
-  "$img" npm run db:migrate:deploy >/dev/null
+  "$img" bun run db:migrate:deploy >/dev/null
 
 harness_out="$tmp/result.json"
 docker run --rm -i --name "$app_name" --network "$net" \
@@ -162,7 +162,7 @@ docker run --rm -i --name "$app_name" --network "$net" \
   -e "BENCH_REVALIDATE_ROUNDS=${BENCH_REVALIDATE_ROUNDS:-8}" \
   -e "BENCH_CONCURRENT_ROUNDS=${BENCH_CONCURRENT_ROUNDS:-8}" \
   -e "BENCH_CONCURRENT_PER_OWNER=${BENCH_CONCURRENT_PER_OWNER:-4}" \
-  "$img" node --input-type=module < "$here/thumbnail-delivery-benchmark.mjs" | tee "$harness_out"
+  "$img" bun run - < "$here/thumbnail-delivery-benchmark.mjs" | tee "$harness_out"
 
 if [[ -n "$json_out" ]]; then
   mkdir -p "$(dirname "$json_out")"

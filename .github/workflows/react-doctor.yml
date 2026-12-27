@@ -24,9 +24,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
-          node-version: 24
-      - run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
-      - name: Report new findings without blocking the PR
-        run: npm run doctor -- --scope changed --base "${{ github.event.pull_request.base.sha }}" --verbose --no-score --no-supply-chain --blocking none
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Report findings in changed PR files without blocking the PR
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bun run doctor --changed="$BASE_SHA"

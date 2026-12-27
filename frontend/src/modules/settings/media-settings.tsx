@@ -151,19 +151,19 @@ export function MediaProcessing() {
           <label className="policy-row">
             <ImageIcon size={18} aria-hidden="true" />
             <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
-            <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.imageEnabled}
+            <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.imageEnabled} checked={automation.automation.imageEnabled}
               onChange={(event) => void automation.change('imageEnabled', event.target.checked)} />
           </label>
           <label className="policy-row">
             <Film size={18} aria-hidden="true" />
             <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
-            <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.videoEnabled}
+            <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.videoEnabled} checked={automation.automation.videoEnabled}
               onChange={(event) => void automation.change('videoEnabled', event.target.checked)} />
           </label>
         </fieldset>}
         <div className="policy-row">
           <ScanFace size={18} aria-hidden="true" />
-          <span>Face thumbnails<span className="storage-meta block">Show cropped faces in People when face analysis is enabled.</span></span>
+          <span>Face thumbnails<span className="storage-meta block">On when face indexing and People grouping are enabled. Requires face analysis.</span></span>
           <span className="thumbnail-status">{overview.data.faceThumbnailsEnabled ? 'Enabled' : 'Off'}</span>
         </div>
         <StorageNotice feedback={automation.feedback} />

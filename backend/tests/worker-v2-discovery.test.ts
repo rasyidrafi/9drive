@@ -1,7 +1,8 @@
+import { afterAll, beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { responseCode } from './response-code.js'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
-import { after, before, test } from 'node:test'
 
 const MEDIA_TOKEN = 'media-worker-token-'.repeat(2)
 const COMPRESSION_TOKEN = 'compression-worker-token-'.repeat(2)
@@ -22,7 +23,7 @@ const { app } = require('../src/app.js') as typeof import('../src/app.js')
 let server: Server
 let base: string
 
-before(async () => {
+beforeAll(async () => {
   Reflect.set(prisma.registeredWorker, 'findFirst', async () => null)
   server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -31,7 +32,7 @@ before(async () => {
   base = `http://127.0.0.1:${address.port}`
 })
 
-after(async () => {
+afterAll(async () => {
   server.closeAllConnections()
   await new Promise<void>((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve())
@@ -95,7 +96,7 @@ test('worker v2 discovery lists available tasks and keeps disabled AI isolated',
 
   const missing = await fetch(`${base}/worker/v2/missing`)
   assert.equal(missing.status, 404)
-  assert.equal((await missing.json()).code, 'NOT_FOUND')
+  assert.equal(await responseCode(missing), 'NOT_FOUND')
 
   const disabledAi = await fetch(`${base}/worker/v2/ai/register`, {
     method: 'POST',
@@ -141,12 +142,12 @@ test('v2 media and compression reject old mounts and do not cross credentials', 
 
   const mediaOnCompression = await compressionHeartbeat('/worker/v2/compression', MEDIA_TOKEN)
   assert.equal(mediaOnCompression.status, 401)
-  assert.equal((await mediaOnCompression.json()).code, 'COMPRESSION_AUTH')
+  assert.equal(await responseCode(mediaOnCompression), 'COMPRESSION_AUTH')
 
   const compressionOnMedia = await mediaHeartbeat('/worker/v2/media', COMPRESSION_TOKEN)
   assert.equal(compressionOnMedia.status, 401)
   assert.equal(compressionOnMedia.headers.get('www-authenticate'), 'Bearer')
-  assert.equal((await compressionOnMedia.json()).code, 'MEDIA_AUTH_INVALID')
+  assert.equal(await responseCode(compressionOnMedia), 'MEDIA_AUTH_INVALID')
 
   const missingAuth = await fetch(`${base}/worker/v2/media/claim`, {
     method: 'POST',
@@ -154,7 +155,7 @@ test('v2 media and compression reject old mounts and do not cross credentials', 
     body: '{}',
   })
   assert.equal(missingAuth.status, 401)
-  assert.equal((await missingAuth.json()).code, 'MEDIA_AUTH_INVALID')
+  assert.equal(await responseCode(missingAuth), 'MEDIA_AUTH_INVALID')
 })
 
 test('common v2 lifecycle accepts versioned capabilities and requires authentication', async () => {

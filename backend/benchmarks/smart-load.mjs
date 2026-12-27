@@ -1,10 +1,11 @@
-// Run from /app in an isolated worker image, never against a provider or DB.
+// From /app in an isolated worker image: bun benchmarks/smart-load.mjs
+// Never run against a provider or DB.
 // See the deployment report for reproducible commands and coverage limits.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { renderThumbnail } from '../dist/modules/media-renderer/renderer.js'
+import { renderThumbnail } from '../src/modules/media-renderer/renderer.ts'
 
 const attempts = Number(process.argv[2] ?? 100)
 const minimumSeconds = Number(process.argv[3] ?? 0)

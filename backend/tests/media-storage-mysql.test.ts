@@ -1,10 +1,10 @@
+import { afterEach, describe, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'node:test'
 import sharp from 'sharp'
 
 // Explicit, localhost-only disposable database, never a deployment URL.
@@ -24,7 +24,7 @@ function deferred<T = void>() {
   return { promise, resolve }
 }
 
-test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }, async t => {
+async function publicationFixture() {
   const [{ prisma }, { sourceVersion }, { leaseDigest }, { publish, readOutput, cleanupOutputs }] = await Promise.all([
     import('../src/config/prisma.js'), import('../src/modules/media/version.js'),
     import('../src/modules/media/types.js'), import('../src/modules/media/storage.js'),
@@ -38,7 +38,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
   const account = await prisma.connectedAccount.create({ data: {
     userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
   } })
-  t.after(async () => {
+  onTestFinished(async () => {
     await prisma.user.delete({ where: { id: user.id } })
     await prisma.$disconnect()
     if (previousDir === undefined) delete process.env.MEDIA_OUTPUT_DIR
@@ -64,12 +64,25 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     return { file, job, worker: { id: row.id, userId: user.id }, lease }
   }
 
-  await t.test('a result pins the worker and source until its commit', async t => {
+  return {
+    fixture,
+    publish,
+    image,
+    prisma,
+    readOutput,
+    cleanupOutputs,
+    root,
+  }
+}
+
+describe.skipIf(!testDatabase)('publication and cleanup use real MySQL row locks', () => {
+  test('a result pins the worker and source until its commit', async () => {
+    const { fixture, publish, image, prisma, readOutput } = await publicationFixture()
     const { file, job, worker, lease } = await fixture()
     const reached = deferred()
     const release = deferred()
     const link = fs.link
-    t.mock.method(fs, 'link', async (...args: Parameters<typeof fs.link>) => {
+    spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
       await link(...args)
       reached.resolve()
       await release.promise
@@ -96,14 +109,15 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     const savedWorker = await prisma.registeredWorker.findUniqueOrThrow({ where: { id: worker.id } })
     assert.equal(savedWorker.mediaFailures, 0)
     assert.equal(savedWorker.mediaCooldownUntil, null)
-  })
+  }, 30_000)
 
-  await t.test('orphan cleanup waits for the transaction that is publishing', async t => {
+  test('orphan cleanup waits for the transaction that is publishing', async () => {
+    const { fixture, publish, image, cleanupOutputs, prisma, readOutput } = await publicationFixture()
     const { job, worker, lease } = await fixture()
     const reached = deferred()
     const release = deferred()
     const link = fs.link
-    t.mock.method(fs, 'link', async (...args: Parameters<typeof fs.link>) => {
+    spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
       await link(...args)
       const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
       await fs.utimes(args[1], old, old)
@@ -123,9 +137,11 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.ok(saved.outputKey)
     assert.deepEqual(await readOutput(saved.outputKey), image)
-  })
+  }, 30_000)
 
-  await t.test('successful built-in publication resets its durable cooldown', async () => {
+  test('successful built-in publication resets its durable cooldown', async () => {
+    const publication = await publicationFixture()
+    const { fixture, prisma, publish, image } = publication
     const { job, lease } = await fixture()
     await prisma.mediaJob.update({ where: { id: job.id }, data: { workerId: 'builtin' } })
     await prisma.mediaRuntime.upsert({ where: { id: 'builtin' },
@@ -137,9 +153,11 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     assert.equal(saved.status, 'completed')
     assert.equal(runtime.failures, 0)
     assert.equal(runtime.cooldownUntil, null)
-  })
+  }, 30_000)
 
-  await t.test('old content references are cleared before their bytes are reclaimed', async () => {
+  test('old content references are cleared before their bytes are reclaimed', async () => {
+    const publication = await publicationFixture()
+    const { fixture, publish, image, prisma, root, cleanupOutputs, readOutput } = publication
     const { file, job, worker, lease } = await fixture()
     await publish({ worker, id: job.id, lease, data: image })
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
@@ -150,9 +168,11 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     await cleanupOutputs()
     assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).outputKey, null)
     assert.equal(await readOutput(saved.outputKey), null)
-  })
+  }, 30_000)
 
-  await t.test('a hard-deleted file leaves an orphan which is safely reclaimed', async () => {
+  test('a hard-deleted file leaves an orphan which is safely reclaimed', async () => {
+    const publication = await publicationFixture()
+    const { fixture, publish, image, prisma, root, cleanupOutputs, readOutput } = publication
     const { file, job, worker, lease } = await fixture()
     await publish({ worker, id: job.id, lease, data: image })
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
@@ -163,5 +183,7 @@ test('publication and cleanup use real MySQL row locks', { skip: !testDatabase }
     assert.equal(await prisma.mediaJob.findUnique({ where: { id: job.id } }), null)
     await cleanupOutputs()
     assert.equal(await readOutput(saved.outputKey), null)
-  })
+  }, 30_000)
 })
+
+afterEach(() => { mock.restore() })

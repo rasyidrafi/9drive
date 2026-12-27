@@ -1,9 +1,9 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before } from 'node:test'
 import { derivePoints, findSpace } from '../../src/modules/ai/vector/points.js'
 import { faceSpace, imageSpace, loadVectorCatalog, secondFaceSpace, shortFaceSpace, sourceFor } from './vector-fixture.js'
 
-before(loadVectorCatalog)
+beforeAll(loadVectorCatalog)
 
 const source = sourceFor(imageSpace)
 const unit = (dimension: number) => [1, ...Array<number>(dimension - 1).fill(0)]

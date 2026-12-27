@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
 // Bundle the page with its controls/thumbnail/api graph. The API layer is
 // replaced by an in-memory stub so bundling stays deterministic offline, then
-// the page source itself is checked for the contract it must keep. A full
-// render needs a DOM/React renderer, which this repo's node tests don't use.
+// the page source itself is checked for the contract it must keep without
+// mounting the component.
 const entry = 'people-page-test-entry'
 const stub = `
 export const PEOPLE_PAGE_SIZE = 40

@@ -5,23 +5,19 @@ description: Check 9Drive React changes before finishing a feature, bug fix, or 
 
 # React Doctor for 9Drive
 
-Run from the application’s `frontend/` directory. Use the CLI locked in
-`package-lock.json`, not a global install. If it is absent, install the dev
-dependencies with `npm ci --include=dev`.
+Run from `frontend/` using the project's native Bun lint configuration.
+Run one wrapped check at a time:
 
 ```sh
-npm run lint
-npm run doctor -- --scope changed --base HEAD --include-untracked --verbose --no-score --no-supply-chain
+# Working changes relative to HEAD (including after React edits)
+../scripts/safe-check.sh bun run doctor:local
+# Full frontend source scan for /doctor or a requested audit
+../scripts/safe-check.sh bun run doctor
 ```
 
-For branch review, replace `HEAD` with the PR base or `origin/main`. For an
-audit or `/doctor`, use `--scope full` without `--base` or `--include-untracked`.
-The local-only flags skip hosted scoring and dependency checks. Do not upload
-source, reports or credentials. The CLI covers project checks beyond the
-recommended ESLint preset.
-
-For report-only requests, list findings by severity and file and stop. For
-fixes, address security and correctness first, check behavior with focused
-tests, then repeat the same scan. Do not disable rules or alter thresholds.
-Follow the application’s `AGENTS.md` and `docs/linting.md` for builds, the
-backend checks, and when to stop and report a blocker.
+For report-only requests, list findings by severity and file without editing.
+When asked to fix findings, start with security and correctness, verify behavior
+with focused wrapped tests, then repeat the same scan. Do not disable rules or
+upload source or reports. AI-specific tests or builds are only needed when the
+change affects optional AI behavior. See `docs/linting.md` for the other checks
+and `AGENTS.md` for resource budgets and stopping criteria.

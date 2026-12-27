@@ -2,19 +2,21 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 
 const event = JSON.parse(readFileSync(0, 'utf8'))
 const root = resolve(import.meta.dirname, '..')
 const target = event.tool_input?.file_path
 if (!target) process.exit(0)
-const path = relative(root, resolve(event.cwd ?? root, target)).replaceAll('\\', '/')
+const path = relative(root, resolve(event.cwd ?? root, target)).split(sep).join('/')
 const protectedFiles = new Set([
   '.claude/settings.json', '.githooks/pre-commit', '.github/workflows/guardrails.yml',
   '.github/workflows/react-doctor.yml', 'scripts/guardrails.test.mjs', 'scripts/architecture.test.mjs',
-  'backend/eslint.config.mjs', 'frontend/eslint.config.js', 'biome.jsonc',
-  'scripts/eslint.mjs', 'scripts/architecture.mjs', 'scripts/agent-lint.mjs',
-  'scripts/lint-changes.mjs', 'scripts/lint-fix.mjs',
+  'backend/lint.config.mjs', 'frontend/lint.config.mjs', 'frontend/dom.config.mjs',
+  'frontend/doctor.config.json', 'frontend/doctor.policy.mjs', 'frontend/tests/react-diagnostics.test.mjs',
+  'biome.jsonc', 'scripts/policy.mjs', 'scripts/architecture.mjs',
+  'scripts/lint.config.mjs', 'scripts/native-rules.mjs', 'scripts/agent-lint.mjs',
+  'scripts/lint-changes.mjs', 'scripts/lint-changes.test.mjs', 'scripts/lint-fix.mjs',
 ])
 if (event.hook_event_name === 'PreToolUse') {
   if (protectedFiles.has(path)) {

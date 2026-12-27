@@ -3,7 +3,7 @@ import type { FolderItem } from '@/data/drive-data'
 import { defaultFolderIconUrl, resolveFolderIcon, resolveFolderPalette } from './folder-options'
 
 const papers = [
-  <path d="M29 32h41m-41 6h70m-70 6h56" stroke="#a2b7a4" strokeWidth="2" />,
+  <path key="lines" d="M29 32h41m-41 6h70m-70 6h56" stroke="#a2b7a4" strokeWidth="2" />,
   <><circle cx="52" cy="45" r="15" fill="#ef9978" /><path d="M70 37h50m-50 6h32" stroke="#e7be83" strokeWidth="3" /></>,
   <><path d="M26 29h99v39H26z" fill="#abcfd7" /><circle cx="46" cy="39" r="6" fill="#ffdf9f" /><path d="M26 50l31-10 11 3 21-9 36 8v25H26" fill="#537f76" /></>,
   <><path d="M26 30h35v25H26z" fill="#ffd4a2" /><path d="M66 30h35v25H66z" fill="#8ca991" /><circle cx="46" cy="42" r="9" fill="#e98e74" /></>,

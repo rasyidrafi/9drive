@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -9,24 +10,17 @@ import {
 import { useUpload, type UploadProgressState } from '@/context/UploadContext'
 import { focusSoon } from '@/layouts/upload-status-focus'
 import type { UploadProgressSnapshot } from '@/layouts/upload-status-format'
-import { deriveUploadMetrics } from '@/layouts/upload-status-metrics'
+import { deriveUploadMetrics, describeUploadTransition, type UploadMetrics } from '@/layouts/upload-status-metrics'
 
 type ButtonRef = RefObject<HTMLButtonElement | null>
 
-function useUploadProgressSnapshot(progress: UploadProgressState) {
-  const previousRef = useRef<UploadProgressSnapshot | null>(null)
-  const metrics = deriveUploadMetrics({
-    files: progress.files,
-    status: progress.status,
-    percent: progress.percent,
-    previous: previousRef.current,
-  })
+function useUploadProgressSnapshot({ files, status, percent }: UploadProgressState) {
+  const metrics = useMemo(() => deriveUploadMetrics({ files, status, percent }), [files, status, percent])
   return {
     metrics,
-    previousRef,
-    active: progress.status === 'uploading',
-    status: progress.status,
-    percent: progress.percent,
+    active: status === 'uploading',
+    status,
+    percent,
   }
 }
 
@@ -53,20 +47,16 @@ function usePanelElements() {
   }
 }
 
-function useUploadAnnouncement(options: {
-  status: UploadProgressState['status']
-  announcementText: string | null
-  signature: string
-  previousRef: RefObject<UploadProgressSnapshot | null>
-}) {
-  const { status, announcementText, signature, previousRef } = options
+function useUploadAnnouncement(status: UploadProgressState['status'], metrics: UploadMetrics) {
+  const previous = useRef<UploadProgressSnapshot | null>(null)
   const [announcement, setAnnouncement] = useState({ text: '', seq: 0 })
   useEffect(() => {
+    const announcementText = describeUploadTransition({ metrics, status, previous: previous.current })
     if (announcementText !== null && announcementText !== '') {
       setAnnouncement((current) => ({ text: announcementText, seq: current.seq + 1 }))
     }
-    previousRef.current = { overall: status, signature }
-  }, [announcementText, status, signature, previousRef])
+    previous.current = { overall: status, signature: metrics.signature }
+  }, [metrics, status])
   function announce(text: string) {
     setAnnouncement((current) => ({ text, seq: current.seq + 1 }))
   }
@@ -118,12 +108,7 @@ export function useUploadPanel(progress: UploadProgressState) {
     headerButtonRef: elements.headerButtonRef,
     cancelAllButtonRef: elements.cancelAllButtonRef,
   })
-  const { announcement, announce } = useUploadAnnouncement({
-    status: snapshot.status,
-    announcementText: snapshot.metrics.announcementText,
-    signature: snapshot.metrics.signature,
-    previousRef: snapshot.previousRef,
-  })
+  const { announcement, announce } = useUploadAnnouncement(snapshot.status, snapshot.metrics)
   async function confirmCancelAll() {
     if (confirm.cancelling) return
     confirm.setCancelling(true)

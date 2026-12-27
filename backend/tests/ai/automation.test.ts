@@ -1,6 +1,7 @@
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { z } from 'zod'
 import { once } from 'node:events'
-import { after, before, beforeEach, test } from 'node:test'
 import { faceGrant } from './face-fixture.js'
 import express from 'express'
 import { defaultPolicy, policySchema, type Policy } from '../../src/modules/ai/automation-policy.js'
@@ -204,7 +205,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
 
 let server: ReturnType<ReturnType<typeof express>['listen']>
 let origin: string
-before(async () => {
+beforeAll(async () => {
   await loadProfileCatalog()
   const app = express()
   app.use(express.json())
@@ -216,7 +217,7 @@ before(async () => {
   assert.ok(address && typeof address !== 'string')
   origin = `http://127.0.0.1:${address.port}/system/ai/policy`
 })
-after(() => server.close())
+afterAll(() => server.close())
 beforeEach(() => {
   policies.clear()
   files.clear()
@@ -239,9 +240,9 @@ function request(userId?: string, body?: unknown) {
   })
 }
 
-test('video opt-in starts at consent, admits only faces and revokes queued and leased work', async t => {
+test('video opt-in starts at consent, admits only faces and revokes queued and leased work', async () => {
   const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
-  t.after(() => {
+  onTestFinished(() => {
     if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
     else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
   })
@@ -320,7 +321,8 @@ test('policy snapshots include automatic outstanding work by profile without ope
   const input = { ...configured({ embedding: profileS }), policyVersion: 1 }
   const response = await request(owner, input)
   assert.equal(response.status, 200)
-  const changed = await response.json()
+  const policyJson = z.record(z.string(), z.unknown())
+  const changed = policyJson.parse(await response.json())
   assert.equal(changed.effectiveAt, new Date(clock).toISOString())
   const activeGrants = [
     { task: 'image.classification', profileId: null, effectiveAfter: new Date(1000).toISOString() },
@@ -333,7 +335,7 @@ test('policy snapshots include automatic outstanding work by profile without ope
   ])
   addFile('later', 2500)
   await reconcileUploads(owner)
-  const read = await (await request(owner)).json()
+  const read = policyJson.parse(await (await request(owner)).json())
   const pinnedBacklog = [
     { task: 'image.embedding', profileId: profileA, queued: 0, leased: 1 },
     { task: 'image.embedding', profileId: profileS, queued: 1, leased: 0 },

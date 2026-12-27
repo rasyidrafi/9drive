@@ -1,11 +1,11 @@
+import { afterEach, describe, jest, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before, type TestContext } from 'node:test'
 import { createStore } from '../../src/modules/ai/vector/qdrant.js'
 import { derivePoints } from '../../src/modules/ai/vector/points.js'
 import type { Point } from '../../src/modules/ai/vector/types.js'
 import { imageSpace, loadVectorCatalog, sourceFor } from './vector-fixture.js'
 
-before(loadVectorCatalog)
+await loadVectorCatalog()
 
 const base = 'http://index.example.test:6333'
 const path = `/collections/${imageSpace.collection}`
@@ -16,10 +16,11 @@ const profile = { key: 'profileId', match: { value: address.profileId } }
 const result = { key: 'resultId', match: { value: address.resultId } }
 const mutation = { result: { status: 'completed' } }
 
-type Call = { method: string; url: string; body: unknown; headers: Headers; signal: AbortSignal | null | undefined; redirect: RequestRedirect | undefined }
-function transport(t: TestContext, reply: (call: Call, i: number) => Response | Promise<Response>) {
+type Call = { method: string; url: string; body: unknown; headers: Headers; signal: AbortSignal | null | undefined; redirect: RequestInit['redirect'] }
+function transport(reply: (call: Call, i: number) => Response | Promise<Response>) {
   const calls: Call[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+  const request = async (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
+    assert.ok(typeof url === 'string' && options)
     const call = {
       method: options.method ?? 'GET', url: url.slice(base.length),
       body: typeof options.body === 'string' ? JSON.parse(options.body) as unknown : null,
@@ -27,7 +28,8 @@ function transport(t: TestContext, reply: (call: Call, i: number) => Response | 
     }
     calls.push(call)
     return await reply(call, calls.length)
-  })
+  }
+  spyOn(globalThis, 'fetch').mockImplementation(Object.assign(request, { preconnect: fetch.preconnect }))
   return calls
 }
 
@@ -35,8 +37,8 @@ function collection(payload_schema = {}, size = imageSpace.dimension) {
   return { result: { status: 'green', points_count: 1, config: { params: { vectors: { size, distance: 'Cosine' } } }, payload_schema } }
 }
 
-test('ensure provisions one exact collection and the scoped payload indexes', async t => {
-  const calls = transport(t, ({ method }) => method === 'GET' ? Response.json({}, { status: 404 }) : Response.json(mutation))
+test('ensure provisions one exact collection and the scoped payload indexes', async () => {
+  const calls = transport(({ method }) => method === 'GET' ? Response.json({}, { status: 404 }) : Response.json(mutation))
   await createStore(base, 'test-key').ensure(imageSpace)
   assert.deepEqual(calls.map(({ method, url }) => [method, url]), [
     ['GET', path], ['PUT', path], ...Array.from({ length: 3 }, () => ['PUT', `${path}/index?wait=true`]),
@@ -46,17 +48,17 @@ test('ensure provisions one exact collection and the scoped payload indexes', as
   assert.equal(calls[0].headers.get('api-key'), 'test-key')
 })
 
-test('schema mismatch leaves the collection untouched and visible as offline', async t => {
-  const calls = transport(t, () => Response.json(collection({}, 3)))
+test('schema mismatch leaves the collection untouched and visible as offline', async () => {
+  const calls = transport(() => Response.json(collection({}, 3)))
   const store = createStore(base)
   await assert.rejects(store.ensure(imageSpace), /configuration mismatch/)
   assert.deepEqual(await store.inspect(imageSpace), { state: 'offline', points: null })
   assert.ok(calls.every(call => call.method === 'GET'))
 })
 
-test('ensure handles another creator and refuses mismatched required payload index types', async t => {
+test('ensure handles another creator and refuses mismatched required payload index types', async () => {
   const index = { data_type: 'keyword' }
-  const calls = transport(t, (_call, indexOfCall) => {
+  const calls = transport((_call, indexOfCall) => {
     if (indexOfCall === 1) return Response.json({}, { status: 404 })
     if (indexOfCall === 2) return Response.json({}, { status: 409 })
     return Response.json(collection({ ownerId: index, profileId: index, resultId: { data_type: 'integer' } }))
@@ -65,8 +67,8 @@ test('ensure handles another creator and refuses mismatched required payload ind
   assert.deepEqual(calls.map(call => call.method), ['GET', 'PUT', 'GET'])
 })
 
-test('replacing a result writes before scoped stale-slot cleanup and never deletes a collection', async t => {
-  const calls = transport(t, () => Response.json(mutation))
+test('replacing a result writes before scoped stale-slot cleanup and never deletes a collection', async () => {
+  const calls = transport(() => Response.json(mutation))
   const store = createStore(base)
   const points = derivePoints(imageSpace, sourceFor(imageSpace))
   for (let i = 0; i < 2; i++) await store.replace({ ...address, space: imageSpace, points })
@@ -77,8 +79,8 @@ test('replacing a result writes before scoped stale-slot cleanup and never delet
   assert.deepEqual(calls.map(({ url, method, body }) => ({ url, method, body })), [write, deleteStale, write, deleteStale])
 })
 
-test('a mismatched owner, result, profile or invalid collection fails before I/O', async t => {
-  const calls = transport(t, () => Response.json(mutation))
+test('a mismatched owner, result, profile or invalid collection fails before I/O', async () => {
+  const calls = transport(() => Response.json(mutation))
   const store = createStore(base)
   const points = derivePoints(imageSpace, sourceFor(imageSpace))
   for (const patch of [{ ownerId: 'owner-2' }, { profileId: 'wrong' }, { resultId: 'wrong' }]) {
@@ -88,8 +90,8 @@ test('a mismatched owner, result, profile or invalid collection fails before I/O
   assert.equal(calls.length, 0)
 })
 
-test('cleanup uses only its durable scoped address and verifies 404 before acknowledging removal', async t => {
-  const calls = transport(t, () => Response.json({}, { status: 404 }))
+test('cleanup uses only its durable scoped address and verifies 404 before acknowledging removal', async () => {
+  const calls = transport(() => Response.json({}, { status: 404 }))
   await createStore(base).remove(address)
   assert.deepEqual(calls.map(({ method, url, body }) => ({ method, url, body })), [
     { method: 'POST', url: `${path}/points/delete?wait=true&ordering=strong`, body: { filter: { must: [owner, profile, result] } } },
@@ -97,15 +99,15 @@ test('cleanup uses only its durable scoped address and verifies 404 before ackno
   ])
 })
 
-test('HTTP success without a completed mutation cannot acknowledge cleanup', async t => {
-  transport(t, () => Response.json({ result: { status: 'acknowledged' } }))
+test('HTTP success without a completed mutation cannot acknowledge cleanup', async () => {
+  transport(() => Response.json({ result: { status: 'acknowledged' } }))
   await assert.rejects(createStore(base).remove(address), /Invalid Qdrant response/)
 })
 
-test('exact search uses owner and profile filters, bounded paging and a threshold', async t => {
+test('exact search uses owner and profile filters, bounded paging and a threshold', async () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
   const hit = { id: point.id, payload: point.payload, score: 0.75 }
-  const calls = transport(t, () => Response.json({ result: [hit] }))
+  const calls = transport(() => Response.json({ result: [hit] }))
   assert.deepEqual(await createStore(base).search({ ...search, offset: 2, scoreThreshold: 0.7 }), [hit])
   assert.deepEqual(calls[0].body, {
     vector: search.vector, filter: { must: [owner, profile] }, limit: search.limit,
@@ -113,9 +115,9 @@ test('exact search uses owner and profile filters, bounded paging and a threshol
   })
 })
 
-test('search rejects cross-scope responses and invalid arguments', async t => {
+test('search rejects cross-scope responses and invalid arguments', async () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
-  const calls = transport(t, () => Response.json({ result: [{ ...point, score: 1, payload: { ...point.payload, profileId: 'foreign' } }] }))
+  const calls = transport(() => Response.json({ result: [{ ...point, score: 1, payload: { ...point.payload, profileId: 'foreign' } }] }))
   const store = createStore(base)
   for (const patch of [
     { limit: 0 }, { limit: 1.5 }, { offset: -1 }, { scoreThreshold: Infinity },
@@ -127,9 +129,9 @@ test('search rejects cross-scope responses and invalid arguments', async t => {
   await assert.rejects(store.search(search), /Invalid Qdrant response/)
 })
 
-test('coverage counts the exact owner/profile and verifies the canonical fingerprint of a sampled point', async t => {
+test('coverage counts the exact owner/profile and verifies the canonical fingerprint of a sampled point', async () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
-  const calls = transport(t, ({ url }) => url.endsWith('/count') ? Response.json({ result: { count: 1 } }) :
+  const calls = transport(({ url }) => url.endsWith('/count') ? Response.json({ result: { count: 1 } }) :
     Response.json({ result: { points: [{ id: point.id, payload: { ...point.payload, fingerprint: 'stale' } }] } }))
   const store = createStore(base)
   assert.equal(await store.count(search), 1)
@@ -140,8 +142,8 @@ test('coverage counts the exact owner/profile and verifies the canonical fingerp
   })
 })
 
-test('outage details are sanitized and transport health never throws', async t => {
-  transport(t, ({ signal }) => {
+test('outage details are sanitized and transport health never throws', async () => {
+  transport(({ signal }) => {
     assert.ok(signal instanceof AbortSignal)
     return Response.json({ secret: 'provider-private-content' }, { status: 503 })
   })
@@ -150,9 +152,9 @@ test('outage details are sanitized and transport health never throws', async t =
   await assert.rejects(store.search(search), { message: 'Qdrant request failed (status 503)' })
 })
 
-test('ensure reuses a matching collection and creates only missing keyword indexes', async t => {
+test('ensure reuses a matching collection and creates only missing keyword indexes', async () => {
   const keyword = { data_type: 'keyword' }
-  const calls = transport(t, ({ method }) => method === 'GET'
+  const calls = transport(({ method }) => method === 'GET'
     ? Response.json(collection({ ownerId: keyword, profileId: keyword })) : Response.json(mutation))
   const store = createStore(base)
   await store.ensure(imageSpace)
@@ -164,9 +166,9 @@ test('ensure reuses a matching collection and creates only missing keyword index
   ])
 })
 
-test('when a peer creates the correct collection, ensure reuses it without rewriting indexes', async t => {
+test('when a peer creates the correct collection, ensure reuses it without rewriting indexes', async () => {
   const keyword = { data_type: 'keyword' }
-  const calls = transport(t, (_call, i) => {
+  const calls = transport((_call, i) => {
     if (i === 1) return Response.json({}, { status: 404 })
     if (i === 2) return Response.json({}, { status: 409 })
     return Response.json(collection({ ownerId: keyword, profileId: keyword, resultId: keyword }))
@@ -177,8 +179,8 @@ test('when a peer creates the correct collection, ensure reuses it without rewri
   ])
 })
 
-test('invalid collection namespace, tasks and dimensions are rejected before any request', async t => {
-  const calls = transport(t, () => Response.json(mutation))
+test('invalid collection namespace, tasks and dimensions are rejected before any request', async () => {
+  const calls = transport(() => Response.json(mutation))
   const store = createStore(base)
   for (const collection of ['other-collection', `nine_vector_${'A'.repeat(64)}`]) {
     await assert.rejects(store.ensure({ ...imageSpace, collection }), /Invalid collection name/)
@@ -191,8 +193,8 @@ test('invalid collection namespace, tasks and dimensions are rejected before any
   assert.equal(calls.length, 0)
 })
 
-test('replacement rejects invalid vectors and duplicate ids or slots before any request', async t => {
-  const calls = transport(t, () => Response.json(mutation))
+test('replacement rejects invalid vectors and duplicate ids or slots before any request', async () => {
+  const calls = transport(() => Response.json(mutation))
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
   const newId = derivePoints(imageSpace, sourceFor(imageSpace, { id: 'different-result' }))[0].id
   const store = createStore(base)
@@ -208,18 +210,18 @@ test('replacement rejects invalid vectors and duplicate ids or slots before any 
   assert.equal(calls.length, 0)
 })
 
-test('search sorts by descending score with deterministic ties before slicing an overlong page', async t => {
+test('search sorts by descending score with deterministic ties before slicing an overlong page', async () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
   const hit = (id: string, score: number) => ({ id, score, payload: point.payload })
   const hits = [hit('d', -1), hit('b', 0.5), hit('a', 0.5), hit('c', 1)]
-  transport(t, () => Response.json({ result: hits }))
+  transport(() => Response.json({ result: hits }))
   const store = createStore(base)
   const page = await store.search({ ...search, limit: 2, offset: 1 })
   assert.deepEqual(page.map(row => [row.id, row.score]), [['a', 0.5], ['b', 0.5]])
   await assert.rejects(store.search({ ...search, limit: 2, scoreThreshold: 0.5 }), /Invalid Qdrant response/)
 })
 
-test('search fails closed on malformed hits, missing lineage, cross-owner data and duplicate ids', async t => {
+describe('search fails closed on malformed hits, missing lineage, cross-owner data and duplicate ids', () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
   const hit = { id: point.id, payload: point.payload, score: 1 }
   const { resultId: _resultId, ...withoutResult } = hit.payload
@@ -234,21 +236,21 @@ test('search fails closed on malformed hits, missing lineage, cross-owner data a
     ['non-array results', { points: [] }],
   ]
   for (const [label, result] of cases) {
-    await t.test(label, async child => {
-      transport(child, () => Response.json({ result }))
+    test(label, async () => {
+      transport(() => Response.json({ result }))
       await assert.rejects(createStore(base).search(search), /Invalid Qdrant response/)
     })
   }
 })
 
-test('a filtered delete returning 404 cannot acknowledge cleanup if the collection still exists', async t => {
-  const calls = transport(t, ({ method }) => method === 'GET'
+test('a filtered delete returning 404 cannot acknowledge cleanup if the collection still exists', async () => {
+  const calls = transport(({ method }) => method === 'GET'
     ? Response.json(collection()) : Response.json({}, { status: 404 }))
   await assert.rejects(createStore(base).remove(address), /status 404/)
   assert.deepEqual(calls.map(({ method }) => method), ['POST', 'GET'])
 })
 
-test('createStore validates URL and key synchronously and strips a trailing slash and blank key', async t => {
+test('createStore validates URL and key synchronously and strips a trailing slash and blank key', async () => {
   for (const invalid of [
     '', 'not-a-url', 'ftp://index.example.test:6333', 'http://user:pass@index.example.test:6333',
     `${base}?token=secret`, `${base}#fragment`, `${base}/path with space`,
@@ -257,36 +259,36 @@ test('createStore validates URL and key synchronously and strips a trailing slas
     assert.throws(() => createStore(base, invalid), /Invalid Qdrant API key/)
   }
   assert.doesNotThrow(() => createStore(base))
-  const calls = transport(t, () => Response.json({ result: [] }))
+  const calls = transport(() => Response.json({ result: [] }))
   assert.equal(await createStore(`${base}/`, '   ').healthy(), true)
   assert.equal(calls[0].url, '/healthz')
   assert.equal(calls[0].headers.get('api-key'), null)
 })
 
-test('requests time out via AbortSignal without exposing transport details', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const calls = transport(t, ({ signal }) => new Promise<Response>((_resolve, reject) => {
+test('requests time out via AbortSignal without exposing transport details', async () => {
+  jest.useFakeTimers()
+  const calls = transport(({ signal }) => new Promise<Response>((_resolve, reject) => {
     assert.ok(signal)
     signal.addEventListener('abort', () => reject(new Error(`backend ${base}, key=private-key`)), { once: true })
   }))
   try {
     const request = createStore(base, 'private-key').search(search)
     const rejected = assert.rejects(request, { message: 'Qdrant request failed' })
-    t.mock.timers.tick(10_000)
+    jest.advanceTimersByTime(10_000)
     await rejected
     assert.equal(calls[0].signal?.aborted, true)
   } finally {
-    t.mock.timers.reset()
+    jest.useRealTimers()
   }
 })
 
-test('requests disallow redirects and reject oversized and malformed response bodies', async t => {
+test('requests disallow redirects and reject oversized and malformed response bodies', async () => {
   const replies = [
     () => new Response(null, { status: 302 }),
     () => new Response('x'.repeat(1_048_577)),
     () => new Response('malformed private backend response'),
   ]
-  const calls = transport(t, (_call, i) => replies[i - 1]())
+  const calls = transport((_call, i) => replies[i - 1]())
   const store = createStore(base)
   await assert.rejects(store.search(search), { message: 'Qdrant request failed (status 302)' })
   await assert.rejects(store.search(search), { message: 'Qdrant response too large' })
@@ -294,9 +296,11 @@ test('requests disallow redirects and reject oversized and malformed response bo
   assert.ok(calls.every(({ redirect, signal }) => redirect === 'error' && signal instanceof AbortSignal))
 })
 
-test('failed connections report unhealthy and never expose backend URLs or keys', async t => {
-  transport(t, () => { throw new Error(`backend ${base}, api-key=private-key`) })
+test('failed connections report unhealthy and never expose backend URLs or keys', async () => {
+  transport(() => { throw new Error(`backend ${base}, api-key=private-key`) })
   const store = createStore(base, 'private-key')
   assert.equal(await store.healthy(), false)
   await assert.rejects(store.search(search), { message: 'Qdrant request failed' })
 })
+
+afterEach(() => { mock.restore() })

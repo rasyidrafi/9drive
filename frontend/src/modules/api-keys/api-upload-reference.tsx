@@ -17,18 +17,14 @@ curl --fail-with-body ${shellEndpoint} --header @- \\
   --form-string "filesMeta=$metadata" \\
   -F 'file-0=@hello.txt;type=text/plain'`
 
-const jsExample = `// Run locally with Node.js 20+; do not ship this key to a browser.
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-
-const key = process.env.NINE_DRIVE_API_KEY
+const jsExample = `// Run locally with Bun 1.5.0; do not ship this key to a browser.
+const key = Bun.env.NINE_DRIVE_API_KEY
 if (!key) throw new Error('Set NINE_DRIVE_API_KEY')
 
 const fileName = 'hello.txt'
 const mimeType = 'text/plain'
-const bytes = await readFile(fileName)
-const sha256 = createHash('sha256').update(bytes).digest('hex')
-const file = new Blob([bytes], { type: mimeType })
+const file = Bun.file(fileName, { type: mimeType })
+const sha256 = new Bun.CryptoHasher('sha256').update(await file.arrayBuffer()).digest('hex')
 const form = new FormData()
 form.append('filesMeta', JSON.stringify([
   { fieldName: 'file-0', fileName, mimeType, sizeBytes: String(file.size), sha256 },

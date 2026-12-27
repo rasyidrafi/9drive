@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { driveFilesPath } from '../src/lib/drive-listing.ts'
 
@@ -9,11 +9,11 @@ const { createRoot } = await import('react-dom/client')
 const { MemoryRouter, useLocation, useNavigate } = await import('react-router')
 const { useFilePreviewRoute } = await import('../src/lib/use-file-preview-route.ts')
 
-async function mount(t, initialEntries) {
+async function mount(initialEntries) {
   const dom = new JSDOM('<main></main>')
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const root = createRoot(document.querySelector('main'))
-  t.after(async () => { await act(() => root.unmount()); dom.window.close() })
+  onTestFinished(async () => { await act(() => root.unmount()); dom.window.close() })
   const view = {}
   function Probe() {
     Object.assign(view, useFilePreviewRoute(), { location: useLocation(), navigate: useNavigate() })
@@ -23,8 +23,8 @@ async function mount(t, initialEntries) {
   return view
 }
 
-test('preview uses one history entry and leaves the folder and filters intact', async t => {
-  const view = await mount(t, ['/search?folderId=parent&q=sunset#results'])
+test('preview uses one history entry and leaves the folder and filters intact', async () => {
+  const view = await mount(['/search?folderId=parent&q=sunset#results'])
   await act(() => view.selectPreview('first'))
   assert.equal(view.location.search, '?folderId=parent&q=sunset&fileId=first')
   assert.equal(view.location.hash, '#results')
@@ -38,8 +38,8 @@ test('preview uses one history entry and leaves the folder and filters intact', 
   assert.equal(view.location.search, '?folderId=parent&q=sunset')
 })
 
-test('closing a direct preview link stays in the listing instead of leaving the page', async t => {
-  const view = await mount(t, ['/settings', '/all-files?fileId=photo'])
+test('closing a direct preview link stays in the listing instead of leaving the page', async () => {
+  const view = await mount(['/settings', '/all-files?fileId=photo'])
   assert.equal(view.previewId, 'photo')
   await act(() => view.selectPreview('other'))
   await act(() => view.selectPreview(null))

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('shared player saves position before clearing video resources on unmount', async t => {
+test('shared player saves position before clearing video resources on unmount', async () => {
   process.env.NODE_ENV = 'development'
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://drive.test/' })
   for (const key of ['window', 'document', 'HTMLElement']) globalThis[key] = dom.window[key]
@@ -30,7 +30,7 @@ test('shared player saves position before clearing video resources on unmount', 
   const { SharedVideoPlayer } = await vite.ssrLoadModule('/src/components/drive/SharedVideoPlayer.tsx')
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  t.after(async () => { await vite.close(); dom.window.close() })
+  onTestFinished(async () => { await vite.close(); dom.window.close() })
   await act(async () => { root.render(createElement(SharedVideoPlayer, { src: '/preview/token', title: 'Video' })) })
   for (let i = 0; i < 20 && !container.querySelector('video'); i++) await act(async () => new Promise(resolve => setTimeout(resolve, 5)))
   const video = container.querySelector('video')

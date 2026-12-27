@@ -74,7 +74,7 @@ export type GalleryFeedState = {
   error: string | null
 }
 
-export type GalleryFeedSnapshot = GalleryFeedState & { hasMore: boolean }
+export type GalleryFeedSnapshot = GalleryFeedState & { hasMore: boolean; paramsKey: string }
 
 export function initialGalleryFeedState(): GalleryFeedState {
   return { files: [], nextCursor: null, loading: false, loadingMore: false, error: null }

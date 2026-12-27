@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import mysql from 'mysql2/promise'
@@ -367,7 +367,7 @@ async function inspectHls(preview) {
   return { resources, firstSegment }
 }
 
-before(async () => {
+beforeAll(async () => {
   state.fixtures = await makeFixtures()
   const bucket = 'media-e2e-' + randomUUID()
   assert.equal((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
@@ -409,13 +409,13 @@ before(async () => {
   state.publicPage = await state.publicContext.newPage()
   state.publicPage.on('pageerror', error => state.pageErrors.push(error.name))
   state.publicPage.setDefaultTimeout(20_000)
-}, { timeout: 240_000 })
+}, 240_000)
 
-after(async () => {
+afterAll(async () => {
   await state.browser?.close()
   await state.db?.end()
   assert.deepEqual(state.pageErrors ?? [], [], 'browser must not raise uncaught page errors')
-})
+}, 30_000)
 
 test('session restoration centers a single loading spinner until the page is ready', async () => {
   const { page } = state
@@ -438,9 +438,9 @@ test('session restoration centers a single loading spinner until the page is rea
   } finally { gate.resolve() }
   await page.locator('.page-loading').waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Upload', exact: true }).waitFor()
-})
+}, 90_000)
 
-test('private medium is authorized, decoded WebP and matches the manifest', { timeout: 220_000 }, async () => {
+test('private medium is authorized, decoded WebP and matches the manifest', async () => {
   const medium = `${api}/files/${state.image.id}/medium`
   await deny(medium, 'anonymous medium')
   await deny(medium, 'cross-account medium', { Authorization: `Bearer ${state.other}` })
@@ -468,9 +468,9 @@ test('private medium is authorized, decoded WebP and matches the manifest', { ti
   await checkMedium(state.page, direct)
   await checkMedium(state.page, viaPreview)
   assert.ok(viaPreview.length < state.fixtures.image.length, 'medium should transfer fewer bytes than this large original')
-})
+}, 220_000)
 
-test('private and anonymous public viewers display a ready medium without fetching the original', { timeout: 180_000 }, async () => {
+test('private and anonymous public viewers display a ready medium without fetching the original', async () => {
   const publicImage = await manifest(state.imageShare.preview, 'image')
   const output = await bytes(publicImage.url, ['image/webp'], 'public image rendition')
   await checkMedium(state.page, output)
@@ -498,23 +498,23 @@ test('private and anonymous public viewers display a ready medium without fetchi
     await visibleImage(state.publicPage, 'img[alt="media-e2e.png"]')
     assert.equal(publicOriginals, 0, 'opening a ready public medium must not request the original')
   } finally { state.publicPage.off('request', publicOriginal) }
-})
+}, 180_000)
 
-test('private and public original video support bounded, open, suffix and unsatisfiable ranges', { timeout: 90_000 }, async () => {
+test('private and public original video support bounded, open, suffix and unsatisfiable ranges', async () => {
   await checkRanges(state.videoPrivate, state.fixtures.video, 'private original')
   await checkRanges(state.videoShare.preview, state.fixtures.video, 'public original')
   await checkRanges(state.directPrivate, state.fixtures.direct, 'private compatible original')
   await checkRanges(state.directShare.preview, state.fixtures.direct, 'public compatible original')
-})
+}, 90_000)
 
-test('compatible direct video plays and seeks in the private viewer', { timeout: 120_000 }, async () => {
+test('compatible direct video plays and seeks in the private viewer', async () => {
   await state.page.goto(origin + '/gallery')
   await state.page.getByRole('button', { name: 'Preview video: media-direct.mp4' }).click()
   await verifyVideo(state.page, 'dialog video', 'private direct video')
   await state.page.keyboard.press('Escape')
-})
+}, 120_000)
 
-test('preview shortcuts work before any player click and fullscreen survives item navigation', { timeout: 90_000 }, async () => {
+test('preview shortcuts work before any player click and fullscreen survives item navigation', async () => {
   const { page } = state
   await page.goto(origin + '/gallery')
   await page.getByRole('button', { name: 'Preview video: media-direct.mp4' }).click()
@@ -566,7 +566,7 @@ test('preview shortcuts work before any player click and fullscreen survives ite
   await page.keyboard.press('f')
   await host.waitFor({ state: 'detached' })
   await dialog.getByRole('button', { name: 'Close preview' }).click()
-})
+}, 90_000)
 
 async function verifyPlayhead(marker) {
   const dot = await marker.boundingBox()
@@ -578,13 +578,13 @@ async function verifyPlayhead(marker) {
   }), 'white Video.js playhead centered on detection', 5000)
 }
 
-test('compatible direct video plays and seeks in the public viewer', { timeout: 120_000 }, async () => {
+test('compatible direct video plays and seeks in the public viewer', async () => {
   await state.publicPage.goto(state.directShare.page)
   await verifyVideo(state.publicPage, 'video', 'public direct video')
-})
+}, 120_000)
 
 for (const extension of ['gif', 'webp']) {
-  test(`animated ${extension} plays, pauses, seeks and captures a decoded frame as thumbnail`, { timeout: 220_000 }, async () => {
+  test(`animated ${extension} plays, pauses, seeks and captures a decoded frame as thumbnail`, async () => {
     const { page, owner } = state
     const name = `media-animated.${extension}`
     await page.goto(origin + '/all-files')
@@ -727,10 +727,10 @@ for (const extension of ['gif', 'webp']) {
       await viewer.getByRole('button', { name: 'Hide boxes', exact: true }).click()
       await overlay.waitFor({ state: 'hidden' })
     } })
-  })
+  }, 220_000)
 }
 
-test('video face-only results seek to a paused frame, overlay it, and clear on seek away', { timeout: 90_000 }, async () => {
+test('video face-only results seek to a paused frame, overlay it, and clear on seek away', async () => {
   await withTimedResults({ page: state.page, file: state.direct, video: true,
     tasks: [{ task: 'face.analysis', jobs: [timedDetection('face.analysis', [['Synthetic face', 2000]])] }], verify: async dialog => {
       const video = dialog.locator('video')
@@ -751,16 +751,16 @@ test('video face-only results seek to a paused frame, overlay it, and clear on s
       await waitFor(() => video.evaluate(el => el.paused && !el.seeking && Math.abs(el.currentTime - 2) < 0.05), 'marker seeks back to face', 10_000)
       await overlay.getByText('Synthetic face', { exact: true }).waitFor()
     } })
-})
+}, 90_000)
 
-test('private and public HLS playlists, init and all segments are accessible and byte-ranged', { timeout: 240_000 }, async () => {
+test('private and public HLS playlists, init and all segments are accessible and byte-ranged', async () => {
   const privateHls = await inspectHls(state.videoPrivate)
   const publicHls = await inspectHls(state.videoShare.preview)
   await checkRanges(privateHls.firstSegment.url, privateHls.firstSegment.data, 'private HLS segment')
   await checkRanges(publicHls.firstSegment.url, publicHls.firstSegment.data, 'public HLS segment')
-})
+}, 240_000)
 
-test('private and anonymous public video play a frame, seek, and continue with warm HLS', { timeout: 180_000 }, async () => {
+test('private and anonymous public video play a frame, seek, and continue with warm HLS', async () => {
   await inspectHls(state.videoPrivate)
   await state.page.goto(origin + '/gallery')
   let privateHlsRequests = 0
@@ -789,9 +789,9 @@ test('private and anonymous public video play a frame, seek, and continue with w
     await verifyVideo(state.publicPage, 'video', 'public video')
     assert.ok(publicHlsRequests > 0, 'warm public Auto playback should request HLS')
   } finally { state.publicPage.off('request', publicRequests) }
-})
+}, 180_000)
 
-test('private thumbnail positions persist, a selected frame replaces both derivatives, and restore reverses it', { timeout: 220_000 }, async () => {
+test('private thumbnail positions persist, a selected frame replaces both derivatives, and restore reverses it', async () => {
   const page = state.page
   const settings = file => `/files/${file.id}/thumbnail-settings`
   const read = file => json(settings(file), state.owner)
@@ -911,9 +911,9 @@ test('private thumbnail positions persist, a selected frame replaces both deriva
   assert.equal((await read(state.video)).timestampMs, null)
   assert.equal((await thumb(state.video, chosen.thumbnailVersion)).status, 409)
   await closePreview()
-})
+}, 220_000)
 
-test('scheduled private renewal restores the paused HLS position with a new capability', { timeout: 90_000 }, async () => {
+test('scheduled private renewal restores the paused HLS position with a new capability', async () => {
   const page = state.page
   await page.goto(origin + '/gallery')
   // Trigger only the renewal timer early; do not fake media time, JWT expiry,
@@ -939,29 +939,29 @@ test('scheduled private renewal restores the paused HLS position with a new capa
       video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.5
   }, pausedAt, { timeout: 30_000 })
   await page.keyboard.press('Escape')
-})
+}, 90_000)
 
-test('revoking an image share denies the original, manifest and already-discovered rendition', { timeout: 220_000 }, async () => {
+test('revoking an image share denies the original, manifest and already-discovered rendition', async () => {
   const image = await manifest(state.imageShare.preview, 'image')
   await json(`/files/${state.image.id}/share`, state.owner, 'DELETE')
   for (const url of [state.imageShare.preview, state.imageShare.preview + '/media.json', image.url]) await deny(url, 'revoked image resource')
-})
+}, 220_000)
 
-test('an expired video share denies its original, manifest, playlists, init, segments and poster', { timeout: 240_000 }, async () => {
+test('an expired video share denies its original, manifest, playlists, init, segments and poster', async () => {
   const hls = await inspectHls(state.videoShare.preview)
   const [result] = await state.db.execute('UPDATE file_shares SET expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE WHERE id = ?', [state.videoShare.id])
   assert.equal(result.affectedRows, 1, 'expire only the fixture share')
   for (const url of hls.resources) await deny(url, 'expired share resource')
-})
+}, 240_000)
 
-test('revoking a new video share also denies previously discovered HLS children', { timeout: 240_000 }, async () => {
+test('revoking a new video share also denies previously discovered HLS children', async () => {
   const fresh = await share(state.video.id)
   const hls = await inspectHls(fresh.preview)
   await json(`/files/${state.video.id}/share`, state.owner, 'DELETE')
   for (const url of hls.resources) await deny(url, 'revoked share resource')
-})
+}, 240_000)
 
-test('expired private capabilities fail, an owner can renew, and deleting the file revokes every child', { timeout: 240_000 }, async () => {
+test('expired private capabilities fail, an owner can renew, and deleting the file revokes every child', async () => {
   // The isolated fixture currently uses HS256 preview JWTs. Re-signing the
   // same claims with the known *test-only* secret lets us exercise a genuinely
   // expired, correctly signed token without changing the host clock or waiting
@@ -990,4 +990,4 @@ test('expired private capabilities fail, an owner can renew, and deleting the fi
   for (const url of renewedHls.resources) await deny(url, 'deleted-file private resource')
   const response = await fetch(`${api}/files/${state.video.id}/preview-token`, { method: 'POST', headers: { Authorization: `Bearer ${state.owner}` } })
   assert.ok([403, 404, 410].includes(response.status), 'deleted file must not renew')
-})
+}, 240_000)

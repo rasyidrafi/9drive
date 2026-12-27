@@ -1,5 +1,5 @@
+import { afterEach, beforeAll, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before, type TestContext } from 'node:test'
 import { prisma } from '../../src/config/prisma.js'
 import { vectorConfig } from '../../src/modules/ai/vector/config.js'
 import { createSync } from '../../src/modules/ai/vector-sync.js'
@@ -7,11 +7,11 @@ import type { CurrentSource } from '../../src/modules/ai/vector-source.js'
 import type { Space } from '../../src/modules/ai/vector/types.js'
 import { faceSpace, fakeStore, imageSpace, loadVectorCatalog, sourceFor, substitute } from './vector-fixture.js'
 
-before(loadVectorCatalog)
+beforeAll(loadVectorCatalog)
 
 type Fixture = { source?: CurrentSource; space: Space; state?: string; demand?: Space[] }
 
-function install(t: TestContext, fixture: Fixture) {
+function install(fixture: Fixture) {
   const { space } = fixture
   const originalId = fixture.source?.id ?? 'result-deleted'
   const events: string[] = []
@@ -41,7 +41,7 @@ function install(t: TestContext, fixture: Fixture) {
     return 1
   }
   const work = { id: originalId, userId: address.ownerId, profileId: address.profileId }
-  substitute(t, prisma, {
+  substitute(prisma, {
     $executeRaw: execute,
     $transaction: async (callback: (tx: { $executeRaw: typeof execute }) => Promise<number>) =>
       await callback({ $executeRaw: execute }),
@@ -60,22 +60,22 @@ function install(t: TestContext, fixture: Fixture) {
       assert.fail(`unexpected query ${sql}`)
     },
   })
-  substitute(t, prisma.aiVectorEntry, {
+  substitute(prisma.aiVectorEntry, {
     findUnique: async () => fixture.state ? { ...address, userId: address.ownerId } : null,
     updateMany: async () => { fixture.state = 'pending'; events.push('recovery'); return { count: 1 } },
   })
   return { events, address }
 }
 
-test('vector is opt-in and a malformed optional configuration does not start indexing', t => {
+test('vector is opt-in and a malformed optional configuration does not start indexing', () => {
   assert.equal(vectorConfig({}), undefined)
-  t.mock.method(console, 'warn', () => {})
+  spyOn(console, 'warn').mockImplementation(() => {})
   assert.equal(vectorConfig({ AI_VECTOR_ENABLED: 'true' }), undefined)
 })
 
-test('missing local profile metadata does not erase an eligible result or its checkpoint', async t => {
+test('missing local profile metadata does not erase an eligible result or its checkpoint', async () => {
   const fixture = { space: faceSpace, source: sourceFor(faceSpace), state: 'indexed' }
-  install(t, fixture)
+  install(fixture)
   const store = fakeStore({
     async inspect() { assert.fail('unknown profile provisioned') },
     async remove() { assert.fail('known checkpoint removed solely due to local configuration') },
@@ -84,9 +84,9 @@ test('missing local profile metadata does not erase an eligible result or its ch
   assert.equal(fixture.state, 'indexed')
 })
 
-test('missing or empty collection rebuilds without a worker; another profile can be offline', async t => {
+test('missing or empty collection rebuilds without a worker; another profile can be offline', async () => {
   const fixture = { space: imageSpace, source: sourceFor(imageSpace), state: 'indexed', demand: [faceSpace, imageSpace] }
-  const { events } = install(t, fixture)
+  const { events } = install(fixture)
   const store = fakeStore({
     async inspect(space) {
       if (space.profileId === faceSpace.profileId) return { state: 'offline', points: null }
@@ -100,9 +100,9 @@ test('missing or empty collection rebuilds without a worker; another profile can
   assert.equal(fixture.state, 'indexed')
 })
 
-test('a lost write acknowledgment leaves durable owner/profile/result cleanup independent of the registry', async t => {
+test('a lost write acknowledgment leaves durable owner/profile/result cleanup independent of the registry', async () => {
   const fixture: Fixture = { space: imageSpace, source: sourceFor(imageSpace) }
-  const { events, address } = install(t, fixture)
+  const { events, address } = install(fixture)
   const store = fakeStore({
     async replace() {
       assert.equal(fixture.state, 'pending')
@@ -118,20 +118,22 @@ test('a lost write acknowledgment leaves durable owner/profile/result cleanup in
   assert.equal(fixture.state, undefined)
 })
 
-test('failed post-I/O CAS restores a missing intent after another lease has removed it', async t => {
+test('failed post-I/O CAS restores a missing intent after another lease has removed it', async () => {
   const fixture: Fixture = { space: imageSpace, source: sourceFor(imageSpace) }
-  const { events } = install(t, fixture)
+  const { events } = install(fixture)
   const store = fakeStore({ async replace() { fixture.source = undefined; fixture.state = undefined } })
   await createSync({ spaces: [imageSpace], store, intervalMs: 1000 })()
   assert.deepEqual(events, ['pending', 'commit-attempt', 'preserve'])
   assert.equal(fixture.state, 'pending')
 })
 
-test('offline cleanup cannot delete the only durable checkpoint or finish an erase', async t => {
+test('offline cleanup cannot delete the only durable checkpoint or finish an erase', async () => {
   const fixture: Fixture = { space: imageSpace, state: 'indexed' }
-  const { events } = install(t, fixture)
+  const { events } = install(fixture)
   const store = fakeStore({ async remove() { throw new Error('offline') } })
   await createSync({ spaces: [], store, intervalMs: 1000 })()
   assert.deepEqual(events, [])
   assert.ok(fixture.state)
 })
+
+afterEach(() => { mock.restore() })

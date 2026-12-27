@@ -1,23 +1,23 @@
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
 
 const token = (sub, exp = Date.now() / 1000 + 600) => `header.${Buffer.from(JSON.stringify({ sub, exp })).toString('base64url')}.signature`
 
-test('resident thumbnail reuse is bound to owner, refresh session and unexpired access', async t => {
+test('resident thumbnail reuse is bound to owner, refresh session and unexpired access', async () => {
   const vite = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
-  t.after(() => vite.close())
+  onTestFinished(() => vite.close())
   const store = new Map()
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
   } })
-  t.after(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
+  onTestFinished(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
   const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
   const { bindThumbnailSession, canReuseSession, thumbnailPath } = await vite.ssrLoadModule('/src/lib/thumbnail-policy.ts')
   let resets = 0
   const stop = auth.onSessionChange(() => { resets++; bindThumbnailSession() })
-  t.after(stop)
+  onTestFinished(stop)
   assert.equal(canReuseSession(), false)
   auth.setAuthSession({ accessToken: token('a'), sessionId: 'first', user: { id: 'a', role: 'admin' } })
   assert.equal(canReuseSession(), true)
@@ -43,7 +43,7 @@ test('resident thumbnail reuse is bound to owner, refresh session and unexpired 
   assert.equal(thumbnailPath({ id: 'a/b', thumbnailVersion: 'x&y' }), '/files/a%2Fb/thumbnail?v=x%26y')
 })
 
-test('session boundaries cancel active leases and propagate changes without identifiers', async t => {
+test('session boundaries cancel active leases and propagate changes without identifiers', async () => {
   const vite = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
     plugins: [{ name: 'controlled-network', enforce: 'pre',
       resolveId(id, importer) { if (id === './thumbnail-queue' && importer?.endsWith('thumbnail-cache.ts')) return '\0queue' },
@@ -52,14 +52,14 @@ test('session boundaries cancel active leases and propagate changes without iden
       }` },
     }],
   })
-  t.after(() => vite.close())
+  onTestFinished(() => vite.close())
   const values = new Map(), messages = []
   const browser = new EventTarget()
   let reloads = 0, invalidations = 0, channel
   browser.location = { reload() { reloads++ } }
   browser.addEventListener('9drive:library-invalidated', () => invalidations++)
   let stop
-  t.after(() => stop?.())
+  onTestFinished(() => stop?.())
   for (const [key, value] of Object.entries({
     localStorage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
     window: browser,
@@ -67,7 +67,7 @@ test('session boundaries cancel active leases and propagate changes without iden
   })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, { configurable: true, value })
-    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key] })
+    onTestFinished(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key] })
   }
   const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
   const { watchThumbnailSession, discardThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
@@ -75,7 +75,7 @@ test('session boundaries cancel active leases and propagate changes without iden
   const { acquireMedium, getMediumCacheStats } = await vite.ssrLoadModule('/src/lib/medium-cache.ts')
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => new Promise(() => {})
-  t.after(() => { globalThis.fetch = originalFetch })
+  onTestFinished(() => { globalThis.fetch = originalFetch })
   stop = watchThumbnailSession()
   auth.setAuthSession({ accessToken: token('owner'), sessionId: 'refresh', user: { id: 'owner' } })
   const pending = id => acquireThumbnail(`/files/${id}/thumbnail?v=version`, 'visible').ready

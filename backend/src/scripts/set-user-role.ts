@@ -4,7 +4,7 @@ const [email, role] = process.argv.slice(2)
 
 async function main() {
   if (!email || (role !== 'admin' && role !== 'user')) {
-    console.error('Usage: npm run user:set-role -- <email> <admin|user>')
+    console.error('Usage: bun run user:set-role <email> <admin|user>')
     process.exitCode = 1
     return
   }

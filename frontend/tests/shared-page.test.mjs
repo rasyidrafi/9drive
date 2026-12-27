@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -19,9 +19,11 @@ const listingCalls = [['GET', '/files/shared-links'], ['GET', '/invites']]
 let dom, vite, act, h, createRoot, MemoryRouter, Routes, Route, SharedPage, root, container
 let handleRequest
 
-before(async context => {
+let blockedFetch
+
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
-  context.mock.method(globalThis, 'fetch', () => assert.fail('Network calls are not allowed'))
+  blockedFetch = spyOn(globalThis, 'fetch').mockImplementation(() => assert.fail('Network calls are not allowed'))
   dom = new JSDOM('<!doctype html><body></body>', {
     url: 'https://9drive.test/shared', pretendToBeVisual: true,
   })
@@ -61,7 +63,7 @@ afterEach(async () => {
   root = undefined
   container?.remove()
 })
-after(async () => { await vite?.close(); dom?.window.close(); delete globalThis.sharedPageTestFetch })
+afterAll(async () => { await vite?.close(); dom?.window.close(); delete globalThis.sharedPageTestFetch; blockedFetch?.mockRestore() })
 
 async function render(getResponse) {
   const calls = []

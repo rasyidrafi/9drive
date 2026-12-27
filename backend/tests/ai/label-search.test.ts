@@ -1,5 +1,5 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { fileSearch, installEvidenceSearch } from '../../src/modules/files/search.js'
 
 Object.assign(process.env, {
@@ -8,12 +8,12 @@ Object.assign(process.env, {
   VIDEO_FACE_ANALYSIS_ENABLED: 'false',
 })
 
-test('file search adds scoped label evidence without replacing filename or media filters', async t => {
+test('file search adds scoped label evidence without replacing filename or media filters', async () => {
   assert.deepEqual((await fileSearch('owner', 'Cat')).filter, { name: { contains: 'Cat' } })
   const { galleryLabels, searchLabels } = await import('../../src/modules/ai/label-search.js')
   const { prisma } = await import('../../src/config/prisma.js')
   const original = prisma.$queryRaw
-  t.after(() => { prisma.$queryRaw = original })
+  onTestFinished(() => { prisma.$queryRaw = original })
   prisma.$queryRaw = ((query: { sql: string; values: unknown[] }) => {
     assert.deepEqual(query.values, ['owner', '%cat!%!!!_%', '%cat!%!!!_%'])
     for (const clause of ["u.role = 'admin'", "u.status = 'active'", 'r.user_id = ?',

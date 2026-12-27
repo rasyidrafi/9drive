@@ -67,7 +67,7 @@ The built-in compression runner acquires `image.compress` or `video.compress` af
 
 Python AI inference also participates when configured with the same directory and limits. Its job lease keeper remains active while waiting; loss of the lease cancels admission. The budget surrounds inference, not input download or result submission. AI task estimates match the table above; unknown Python inference tasks default to one core, 1024 MiB RAM, 512 MiB GPU and heavy.
 
-Admission queues are shared across Node and Python. Priorities range from 0 (background) to 4 (critical); manual video frames default to 3, compression and AI inference to 1, and other Node tasks to 2. Node callers can pass `priority` explicitly. Every minute of waiting advances a request by one priority level, with FIFO ordering for equal effective priority. The oldest highest-ranked request waits for sufficient capacity before lower-ranked requests are admitted; this prevents starvation but can leave spare capacity idle. Crashed or cancelled waiters are removed on a subsequent scan after their expiry.
+Admission queues are shared across Bun and Python. Priorities range from 0 (background) to 4 (critical); manual video frames default to 3, compression and AI inference to 1, and other TypeScript tasks to 2. TypeScript callers can pass `priority` explicitly. Every minute of waiting advances a request by one priority level, with FIFO ordering for equal effective priority. The oldest highest-ranked request waits for sufficient capacity before lower-ranked requests are admitted; this prevents starvation but can leave spare capacity idle. Crashed or cancelled waiters are removed on a subsequent scan after their expiry.
 
 ## Coordination, reclamation and failure handling
 

@@ -1,7 +1,7 @@
 {
   "name": "@9drive/processing-worker-sdk",
   "version": "2.0.0",
-  "description": "Independent zero-dependency Node TypeScript SDK and worker runtime for the 9Drive /worker/v2/processing protocol.",
+  "description": "Independent zero-dependency TypeScript SDK and worker runtime for the 9Drive /worker/v2/processing protocol.",
   "license": "MIT",
   "type": "module",
   "main": "./src/index.ts",
@@ -14,14 +14,13 @@
   },
   "files": ["src", "README.md"],
   "engines": {
-    "node": ">=22.18"
+    "bun": ">=1.5.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 tests/protocol.test.ts tests/native.test.ts tests/range-input.test.ts"
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "test": "bun test ./tests/protocol.test.ts ./tests/native.test.ts ./tests/range-input.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^25.9.1",
-    "typescript": "^6.0.3"
+    "@types/bun": "1.5.0"
   }
 }

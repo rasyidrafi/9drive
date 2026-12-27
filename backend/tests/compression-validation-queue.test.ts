@@ -1,5 +1,5 @@
+import { jest, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -117,10 +117,10 @@ function memoryDb() {
   }
 }
 
-function install(t: TestContext, fixture: ReturnType<typeof memoryDb>) {
+function install(fixture: ReturnType<typeof memoryDb>) {
   const originalTransaction = Reflect.get(prisma, '$transaction')
   Reflect.set(prisma, '$transaction', async (run: (tx: unknown) => unknown) => await run(fixture.db))
-  t.after(() => { Reflect.set(prisma, '$transaction', originalTransaction) })
+  onTestFinished(() => { Reflect.set(prisma, '$transaction', originalTransaction) })
   for (const [delegate, methods] of Object.entries(fixture.db)) {
     if (delegate === '$queryRaw') continue
     const target = (prisma as unknown as Record<string, Record<string, unknown>>)[delegate]
@@ -128,14 +128,14 @@ function install(t: TestContext, fixture: ReturnType<typeof memoryDb>) {
     for (const [method, fn] of Object.entries(methods as Record<string, unknown>)) {
       const original = Reflect.get(target, method)
       Reflect.set(target, method, fn)
-      t.after(() => { Reflect.set(target, method, original) })
+      onTestFinished(() => { Reflect.set(target, method, original) })
     }
   }
   return fixture
 }
 
-test('handoff parks the output durably and preserves the original worker proof', async t => {
-  const fixture = install(t, memoryDb())
+test('handoff parks the output durably and preserves the original worker proof', async () => {
+  const fixture = install(memoryDb())
   const row = job({ status: 'leased', leaseExpiresAt: new Date(Date.now() + 60_000), normalized: false, mode: 'replace' })
   fixture.put(row)
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading',
@@ -165,8 +165,8 @@ test('validationWhere fences the trusted worker by lease hash and object', () =>
   assert.ok(expires.getTime() <= Date.now())
 })
 
-test('drain claims a parked job and stages review', async t => {
-  const fixture = install(t, memoryDb())
+test('drain claims a parked job and stages review', async () => {
+  const fixture = install(memoryDb())
   const row = fixture.put(job())
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading' })
   const seen: string[] = []
@@ -182,20 +182,21 @@ test('drain claims a parked job and stages review', async t => {
   assert.equal(row.validationLeaseHash, null)
 })
 
-test('a long decode renews its lease and cannot detach output after a takeover', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 })
-  const fixture = install(t, memoryDb())
+test('a long decode renews its lease and cannot detach output after a takeover', async () => {
+  jest.useFakeTimers({ now: 10_000 })
+  onTestFinished(() => { jest.useRealTimers() })
+  const fixture = install(memoryDb())
   const row = fixture.put(job({ validationAttempts: 2 }))
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading' })
   let renewed = false
   let aborted = false
   await drainValidations({ signal: new AbortController().signal, validate: async (_, { signal }) => {
     const first = row.validationLeaseExpiresAt!.getTime()
-    t.mock.timers.tick(30_000)
+    jest.advanceTimersByTime(30_000)
     await new Promise<void>(resolve => setImmediate(resolve))
     renewed = row.validationLeaseExpiresAt!.getTime() > first
     row.validationLeaseHash = tokenHash('new-owner')
-    t.mock.timers.tick(30_000)
+    jest.advanceTimersByTime(30_000)
     await new Promise<void>(resolve => setImmediate(resolve))
     aborted = signal.aborted
     throw new Error('interrupted')
@@ -206,8 +207,8 @@ test('a long decode renews its lease and cannot detach output after a takeover',
   assert.equal(fixture.objects.get('obj-1')?.state, 'uploading')
 })
 
-test('a failed decode retries with backoff and only detaches the parked output at the cap', async t => {
-  const fixture = install(t, memoryDb())
+test('a failed decode retries with backoff and only detaches the parked output at the cap', async () => {
+  const fixture = install(memoryDb())
   const row = fixture.put(job({ validationAttempts: 1 }))
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading' })
   const validate = async () => { throw new Error('decode failed') }
@@ -226,8 +227,8 @@ test('a failed decode retries with backoff and only detaches the parked output a
   assert.equal(fixture.objects.get('obj-1')!.state, 'discard', 'terminal failure releases the output')
 })
 
-test('a stale source cancels validation and releases the parked output', async t => {
-  const fixture = install(t, memoryDb())
+test('a stale source cancels validation and releases the parked output', async () => {
+  const fixture = install(memoryDb())
   const row = fixture.put(job({ file: { status: 'deleted', deletedAt: new Date(1), user: { status: 'active' } } }))
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading' })
   let called = false
@@ -239,8 +240,8 @@ test('a stale source cancels validation and releases the parked output', async t
   assert.equal(fixture.objects.get('obj-1')!.state, 'discard')
 })
 
-test('an expired validation lease is taken over by the next drain', async t => {
-  const fixture = install(t, memoryDb())
+test('an expired validation lease is taken over by the next drain', async () => {
+  const fixture = install(memoryDb())
   const row = fixture.put(job({ validationLeaseHash: tokenHash('stale'), validationLeaseExpiresAt: new Date(0) }))
   fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading' })
   const seen: string[] = []

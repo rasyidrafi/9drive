@@ -8,6 +8,12 @@ import { createServer } from 'node:http'
 const target = process.argv[2]
 const family = target === 'thumbnail' ? 'media' : target
 assert.ok(['media', 'compression', 'processing'].includes(family))
+if (family === 'processing') {
+  assert.equal(process.getuid(), 10001)
+  // Heartbeat and claim load the engine but do not read its grouping catalog.
+  const { loadProfileCatalog } = await import('./src/modules/ai/profile-catalog.ts')
+  await loadProfileCatalog()
+}
 const token = randomBytes(32).toString('hex')
 const prefix = `/worker/v2/${family}`
 const ready = Promise.withResolvers()
@@ -43,7 +49,7 @@ const config = {
   compression: { COMPRESSION_API_URL: base, COMPRESSION_WORKER_TOKEN: token },
   processing: { WORKER_URL: base, WORKER_TOKEN: token, WORKER_TASKS: 'image.rendition,video.rendition,video.frame,ai.preview,people.thumbnail,people.grouping' },
 }
-const worker = spawn(process.execPath, [`dist/scripts/${family}-worker.js`], {
+const worker = spawn(process.execPath, [`src/scripts/${family}-worker.ts`], {
   env: { PATH: process.env.PATH, HOME: '/tmp', TMPDIR: '/tmp', ...config[family] }, stdio: 'inherit',
 })
 const exited = once(worker, 'exit')

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { apiFetch } from '@/lib/api'
 import { getStoredUser, updateStoredUser, type AuthUser } from '@/lib/auth'
@@ -13,7 +13,9 @@ export function useDriveUser() {
   const [storedUser] = useState(getStoredUser)
   const [verifiedUser, setVerifiedUser] = useState<AuthUser | null>()
   const user = verifiedUser ?? storedUser
-  const layoutCounts = useMemo(() => new Map<string, number>(), [user?.id])
+  const userId = user?.id
+  const [layout, setLayout] = useState(() => ({ userId, counts: new Map<string, number>() }))
+  if (layout.userId !== userId) setLayout({ userId, counts: new Map<string, number>() })
   const adminId =
     verifiedUser === undefined ? undefined : verifiedUser?.role === 'admin' ? verifiedUser.id : null
 
@@ -29,7 +31,7 @@ export function useDriveUser() {
     })
     return () => request.cancel()
   }, [])
-  return { user, adminId, layoutCounts }
+  return { user, adminId, layoutCounts: layout.counts }
 }
 
 async function fetchConnectedAccounts(path: string, signal: AbortSignal) {

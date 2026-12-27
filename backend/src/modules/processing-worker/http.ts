@@ -14,8 +14,10 @@ async function boundedBody(response: Response, limit: number): Promise<Buffer> {
   let size = 0
   try {
     for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
+      const result = await reader.read()
+      if (result.done) break
+      const value: unknown = result.value
+      if (!(value instanceof Uint8Array)) throw new ProcessingWorkerError('INVALID_JOB')
       size += value.byteLength
       if (size > limit) throw new ProcessingWorkerError('INVALID_JOB')
       chunks.push(Buffer.from(value))

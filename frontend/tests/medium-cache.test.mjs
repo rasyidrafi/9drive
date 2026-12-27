@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { createServer } from 'vite'
 
-test('data saver suppresses speculative medium work, but promotion starts the visible request', async t => {
+test('data saver suppresses speculative medium work, but promotion starts the visible request', async () => {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   const calls = []
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { connection: { saveData: true } } })
   globalThis.__mediumCalls = calls
-  t.after(() => {
+  onTestFinished(() => {
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
     else delete globalThis.navigator
     delete globalThis.__mediumCalls
@@ -21,9 +21,9 @@ test('data saver suppresses speculative medium work, but promotion starts the vi
     }],
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
-  t.after(() => vite.close())
+  onTestFinished(() => vite.close())
   const { acquireMedium, clearMediumImages, mediumPath } = await vite.ssrLoadModule('/src/lib/medium-cache.ts')
-  t.after(clearMediumImages)
+  onTestFinished(clearMediumImages)
   const path = mediumPath({ id: 'a/b', thumbnailVersion: 'v&1' })
   assert.equal(path, '/files/a%2Fb/medium?v=v%261')
   const prefetch = acquireMedium(path, 'prefetch')

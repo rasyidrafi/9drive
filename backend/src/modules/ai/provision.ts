@@ -61,7 +61,7 @@ async function provision() {
     return installed
   })
 }
-if (require.main === module) {
+if (import.meta.main) {
   void provision()
     .then((rows) => {
       process.stdout.write(`${JSON.stringify(rows)}\n`)

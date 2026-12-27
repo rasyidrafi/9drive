@@ -1,4 +1,5 @@
-import { test, type TestContext } from 'node:test'
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { z } from 'zod'
 import assert from 'node:assert/strict'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -12,9 +13,7 @@ import type { MediaJob } from '@prisma/client'
 import sharp from 'sharp'
 
 // Run against an empty, migrated disposable database; the built-in can claim across owners.
-test('worker protocol: MySQL, authenticated HTTP, external priority, image and video delivery', {
-  skip: !process.env.MEDIA_TEST_DATABASE_URL && 'set MEDIA_TEST_DATABASE_URL to a disposable media_verify MySQL database',
-}, async t => {
+test.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)('worker protocol: MySQL, authenticated HTTP, external priority, image and video delivery', async () => {
   const db = new URL(process.env.MEDIA_TEST_DATABASE_URL!)
   assert.equal(db.pathname, '/media_verify')
   assert.equal(db.hostname, '127.0.0.1')
@@ -33,7 +32,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const userId = randomUUID()
-  t.after(async () => {
+  onTestFinished(async () => {
     server.close()
     await prisma.mediaPolicy.deleteMany({ where: { userId } })
     await prisma.user.deleteMany({ where: { id: userId } })
@@ -55,7 +54,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
     ['video/mp4', execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=green:s=320x240:d=1','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])],
   ])
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async ({ input }: GetObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async ({ input }: GetObjectCommand) => {
     reads++
     assert.ok(typeof input.Key === 'string')
     const bytes = sources.get(input.Key)!
@@ -68,7 +67,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   const create = await fetch(`${base}/system/media/workers`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify({ trusted: true, name: 'External image', tasks: ['image.thumbnail'], maxConcurrency: 1 }) })
   assert.ok(create.ok, `registration ${create.status}`)
-  const { token, worker } = await create.json()
+  const { token, worker } = z.object({ token: z.string(), worker: z.object({ id: z.string() }) }).parse(await create.json())
   const workerUrl = `${base}/worker/v2/media`
   const builtin = new MediaWorkerClient(workerUrl, secret)
   const external = new MediaWorkerClient(workerUrl, token)
@@ -126,7 +125,11 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   }
   const overview = await fetch(`${base}/system/media/overview`, { headers: auth })
   assert.equal(overview.status, 200)
-  const dashboard = await overview.json()
+  const dashboard = z.object({
+    counts: z.object({ completed: z.number() }), workers: z.array(z.object({ online: z.boolean() })),
+    outputBytes: z.number(), thumbnailBytes: z.object({ images: z.string(), videos: z.string(), faces: z.string(), total: z.string() }),
+    faceThumbnailsEnabled: z.boolean(),
+  }).passthrough().parse(await overview.json())
   assert.equal(dashboard.counts.completed, 2)
   assert.equal(dashboard.workers[0].online, true)
   assert.ok(dashboard.outputBytes > 0)
@@ -170,7 +173,7 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   assert.match(denied.headers.get('cache-control') ?? '', /no-store/)
 })
 
-async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
+async function setupTrust(sources: Map<string, Buffer>) {
   const db = new URL(process.env.MEDIA_TEST_DATABASE_URL!)
   assert.equal(db.pathname, '/media_verify')
   assert.equal(db.hostname, '127.0.0.1')
@@ -195,7 +198,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
   const base = `http://127.0.0.1:${address.port}`
   const workerUrl = `${base}/worker/v2/media`
   const userId = randomUUID()
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
     await prisma.mediaPolicy.deleteMany({ where: { userId } })
@@ -219,7 +222,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
     accessKeyIdEncrypted: encryptText('unused'), secretAccessKeyEncrypted: encryptText('unused'),
   } })
   let reads = 0
-  t.mock.method(S3Client.prototype, 'send', async ({ input }: GetObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async ({ input }: GetObjectCommand) => {
     reads++
     const bytes = sources.get(String(input.Key))
     if (!bytes) throw new Error('unexpected provider read')
@@ -254,9 +257,7 @@ async function setupTrust(t: TestContext, sources: Map<string, Buffer>) {
   }
 }
 
-test('external trust: intentionally plain external results are published once with zero duplicate work', {
-  skip: !process.env.MEDIA_TEST_DATABASE_URL && 'set MEDIA_TEST_DATABASE_URL to a disposable media_verify MySQL database',
-}, async t => {
+test.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)('external trust: intentionally plain external results are published once with zero duplicate work', async () => {
   const colorfulVideo = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=2',
     '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
   const animatedImage = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=5:d=2',
@@ -267,7 +268,7 @@ test('external trust: intentionally plain external results are published once wi
   const plainImage = await sharp({ create: { width: 32, height: 32, channels: 4,
     background: { r: 0, g: 0, b: 0, alpha: 0 } } }).webp({ quality: 75 }).toBuffer()
   const sources = new Map([['trust-video', colorfulVideo], ['trust-gif', animatedImage]])
-  const h = await setupTrust(t, sources)
+  const h = await setupTrust(sources)
   const signal = AbortSignal.timeout(60_000)
   const external = await h.registerWorker('Trusted external', ['image.thumbnail', 'video.thumbnail'], 2)
   await h.builtin.heartbeat({ formats: h.MEDIA_FORMATS, signal, capacity: 4 })
@@ -364,9 +365,7 @@ test('external trust: intentionally plain external results are published once wi
   assert.ok(all.every(row => row.workerId === external.worker.id))
 })
 
-test('external trust: malformed output, expired leases and unauthorized submissions are rejected; built-in failover uses a different job', {
-  skip: !process.env.MEDIA_TEST_DATABASE_URL && 'set MEDIA_TEST_DATABASE_URL to a disposable media_verify MySQL database',
-}, async t => {
+test.skipIf(!process.env.MEDIA_TEST_DATABASE_URL)('external trust: malformed output, expired leases and unauthorized submissions are rejected; built-in failover uses a different job', async () => {
   const colorfulVideo = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=2',
     '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
   const colorfulImage = await sharp({ create: { width: 96, height: 96, channels: 3, background: '#ff00ff' } }).png().toBuffer()
@@ -375,7 +374,7 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   const plainTransparent = await sharp({ create: { width: 32, height: 32, channels: 4,
     background: { r: 0, g: 0, b: 0, alpha: 0 } } }).webp({ quality: 75 }).toBuffer()
   const sources = new Map([['reject-video', colorfulVideo], ['reject-png', colorfulImage], ['builtin-video', colorfulVideo]])
-  const h = await setupTrust(t, sources)
+  const h = await setupTrust(sources)
   const signal = AbortSignal.timeout(60_000)
   const external = await h.registerWorker('Authorized external', ['image.thumbnail', 'video.thumbnail'], 2)
   const otherWorker = await h.registerWorker('Other external', ['image.thumbnail'], 1)
@@ -567,3 +566,5 @@ test('external trust: malformed output, expired leases and unauthorized submissi
   assert.equal(h.reads(), readsAfterBuiltin, 'completed results must not trigger follow-up provider reads')
   assert.equal(await h.prisma.mediaJob.count({ where: { userId: h.userId } }), 3)
 })
+
+afterEach(() => { mock.restore() })

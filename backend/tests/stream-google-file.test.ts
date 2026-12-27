@@ -1,7 +1,8 @@
+import { mock, spyOn, afterEach, beforeEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { Writable } from 'node:stream'
-import { after, beforeEach, test, type TestContext } from 'node:test'
 import type { Response } from 'express'
+import { google as sdk } from '../src/modules/google/google-sdk.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -10,22 +11,15 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-function mockable(path: string) {
-  const resolved = require.resolve(path)
-  const replacement = { ...require(resolved) }
-  require.cache[resolved]!.exports = replacement
-  return replacement
-}
-
-const google = mockable('../src/modules/google/google.service.js')
+const google = await import('../src/modules/google/google.service.js')
 const { streamGoogleFile } = require('../src/modules/files/stream-google-file.js') as typeof import('../src/modules/files/stream-google-file.js')
 
 const realFetch = global.fetch
-after(() => { global.fetch = realFetch })
+afterEach(() => { mock.restore() })
 beforeEach(() => {
-  Reflect.set(google, 'getAuthedGoogleClient', async () => ({
-    getRequestHeaders: async () => new Headers({ Authorization: 'Bearer provider-secret' }),
-  }))
+  const client = new sdk.auth.OAuth2()
+  client.setCredentials({ access_token: 'provider-secret' })
+  spyOn(google, 'getAuthedGoogleClient').mockResolvedValue(client)
 })
 
 class StreamResponse extends Writable {
@@ -80,25 +74,25 @@ function file(overrides: Record<string, unknown> = {}) {
   } as Parameters<typeof streamGoogleFile>[0]
 }
 
-function useFetch(t: TestContext, handler: typeof fetch) {
-  global.fetch = handler
-  t.after(() => { if (global.fetch === handler) global.fetch = realFetch })
+function useFetch(handler: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) {
+  global.fetch = Object.assign(handler, { preconnect: realFetch.preconnect })
+  onTestFinished(() => { global.fetch = realFetch })
 }
 
 const response = (body: Uint8Array | string, init: ResponseInit = {}) =>
-  new globalThis.Response(body as BodyInit, {
+  new globalThis.Response(typeof body === 'string' ? body : new Uint8Array(body), {
     ...init,
     headers: { 'Content-Length': String(typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength), ...(init.headers ?? {}) },
   })
 
-test('full, bounded, suffix and open-ended responses preserve provider headers and never mislabel an ignored Range', async (t) => {
+test('full, bounded, suffix and open-ended responses preserve provider headers and never mislabel an ignored Range', async () => {
   let upstream = {
     status: 200 as number,
     headers: {} as Record<string, string>,
     body: new Uint8Array(Buffer.from('0123456789')),
   }
   const requests: Array<{ url: string; range: string | null; authorization: string | null; encoding: string | null; signal: AbortSignal | null }> = []
-  useFetch(t, (async (input: string | URL | Request, init?: RequestInit) => {
+  useFetch((async (input: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers)
     requests.push({
       url: String(input),
@@ -108,7 +102,7 @@ test('full, bounded, suffix and open-ended responses preserve provider headers a
       signal: init?.signal as AbortSignal | null,
     })
     return new globalThis.Response(upstream.body, { status: upstream.status, headers: upstream.headers })
-  }) as typeof fetch)
+  }))
 
   const cases: Array<{
     range: string | undefined; status: number; headers: Record<string, string>; body: string
@@ -146,17 +140,17 @@ test('full, bounded, suffix and open-ended responses preserve provider headers a
   }
 })
 
-test('rejects a partial 206 response without a valid Content-Range and cancels its body', async (t) => {
+test('rejects a partial 206 response without a valid Content-Range and cancels its body', async () => {
   for (const contentRange of [undefined, 'bytes 5-2/10', 'bytes 0-10/10', 'bytes nope', 'bytes */10']) {
     let cancelled = false
     const body = new ReadableStream<Uint8Array>({
       pull(controller) { controller.enqueue(new Uint8Array([1, 2, 3, 4])) },
       cancel() { cancelled = true },
     })
-    useFetch(t, (async () => new globalThis.Response(body, {
+    useFetch((async () => new globalThis.Response(body, {
       status: 206,
       headers: { 'Content-Length': '4', ...(contentRange ? { 'Content-Range': contentRange } : {}) },
-    })) as typeof fetch)
+    })))
     const res = new StreamResponse()
     await streamGoogleFile(file(), { range: 'bytes=0-3', res: res as unknown as Response })
     assert.equal(res.statusCode, 502, contentRange)
@@ -169,11 +163,11 @@ test('rejects a partial 206 response without a valid Content-Range and cancels i
   }
 })
 
-test('ignores malformed Content-Range on a full 200 response instead of forwarding it', async (t) => {
-  useFetch(t, (async () => new globalThis.Response(new Uint8Array(Buffer.from('full')), {
+test('ignores malformed Content-Range on a full 200 response instead of forwarding it', async () => {
+  useFetch((async () => new globalThis.Response(new Uint8Array(Buffer.from('full')), {
     status: 200,
     headers: { 'Content-Length': '4', 'Content-Range': 'bytes nope' },
-  })) as typeof fetch)
+  })))
   const res = new StreamResponse()
   await streamGoogleFile(file(), { range: 'bytes=0-1', res: res as unknown as Response })
   assert.equal(res.statusCode, 200)
@@ -181,11 +175,11 @@ test('ignores malformed Content-Range on a full 200 response instead of forwardi
   assert.equal(Buffer.concat(res.chunks).toString(), 'full')
 })
 
-test('preserves an unsatisfiable provider status and valid Content-Range', async (t) => {
-  useFetch(t, (async () => response('outside range', {
+test('preserves an unsatisfiable provider status and valid Content-Range', async () => {
+  useFetch((async () => response('outside range', {
     status: 416,
     headers: { 'Content-Range': 'bytes */10' },
-  })) as typeof fetch)
+  })))
   const res = new StreamResponse()
   await streamGoogleFile(file(), { range: 'bytes=20-30', res: res as unknown as Response })
   assert.equal(res.statusCode, 416)
@@ -193,7 +187,7 @@ test('preserves an unsatisfiable provider status and valid Content-Range', async
   assert.deepEqual(res.jsonBody, { code: 'GOOGLE_FILE_STREAM_FAILED', message: 'outside range' })
 })
 
-test('discards provider error bodies without reading or exposing provider diagnostics', async (t) => {
+test('discards provider error bodies without reading or exposing provider diagnostics', async () => {
   for (const status of [403, 416]) {
     let pulls = 0
     let cancellations = 0
@@ -208,7 +202,7 @@ test('discards provider error bodies without reading or exposing provider diagno
         throw new Error('secret cancellation failure')
       },
     }, { highWaterMark: 0 })
-    useFetch(t, async () => new globalThis.Response(body, {
+    useFetch(async () => new globalThis.Response(body, {
       status,
       statusText: 'secret provider status',
       headers: { 'Content-Range': 'bytes 0-1/10' },
@@ -226,8 +220,8 @@ test('discards provider error bodies without reading or exposing provider diagno
   }
 })
 
-test('does not fall back to provider statusText when an error has no body', async (t) => {
-  useFetch(t, async () => new globalThis.Response(null, { status: 503, statusText: 'secret provider status' }))
+test('does not fall back to provider statusText when an error has no body', async () => {
+  useFetch(async () => new globalThis.Response(null, { status: 503, statusText: 'secret provider status' }))
   const res = new StreamResponse()
   await streamGoogleFile(file(), { res: res as unknown as Response })
   assert.equal(res.statusCode, 503)
@@ -237,10 +231,10 @@ test('does not fall back to provider statusText when an error has no body', asyn
   })
 })
 
-test('does not wait for provider error cancellation after the client disconnects', { timeout: 2000 }, async (t) => {
+test('does not wait for provider error cancellation after the client disconnects', async () => {
   let signal: AbortSignal | null | undefined
   const res = new StreamResponse()
-  useFetch(t, async (_input, init) => {
+  useFetch(async (_input, init) => {
     signal = init?.signal
     return new globalThis.Response(new ReadableStream<Uint8Array>({
       cancel() {
@@ -253,15 +247,15 @@ test('does not wait for provider error cancellation after the client disconnects
   assert.equal(signal?.aborted, true)
   assert.equal(res.statusCode, undefined)
   assert.equal(res.chunks.length, 0)
-})
+}, 2000)
 
-test('does not forward Range to Google native export and keeps the mapped type and extension', async (t) => {
+test('does not forward Range to Google native export and keeps the mapped type and extension', async () => {
   const requests: Array<{ url: string; range: string | null }> = []
-  useFetch(t, (async (input: string | URL | Request, init?: RequestInit) => {
+  useFetch((async (input: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers)
     requests.push({ url: String(input), range: headers.get('range') })
     return response('%PDF', { status: 200 })
-  }) as typeof fetch)
+  }))
   const res = new StreamResponse()
   await streamGoogleFile(file({ mimeType: 'application/vnd.google-apps.document', name: 'Report' }), { range: 'bytes=0-3', res: res as unknown as Response, disposition: 'inline' })
   assert.equal(requests.length, 1)
@@ -274,15 +268,15 @@ test('does not forward Range to Google native export and keeps the mapped type a
   assert.equal(Buffer.concat(res.chunks).toString(), '%PDF')
 })
 
-test('aborts the upstream fetch when the client disconnects during header wait', async (t) => {
+test('aborts the upstream fetch when the client disconnects during header wait', async () => {
   let started!: () => void
   const fetchStarted = new Promise<void>(resolve => { started = resolve })
   let signal: AbortSignal | undefined
-  useFetch(t, ((_input: string | URL | Request, init?: RequestInit) => {
+  useFetch(((_input: string | URL | Request, init?: RequestInit) => {
     signal = init?.signal as AbortSignal
     started()
     return new Promise<globalThis.Response>(() => {})
-  }) as typeof fetch)
+  }))
   const res = new StreamResponse()
   const pending = streamGoogleFile(file(), { range: 'bytes=0-9', res: res as unknown as Response })
   await fetchStarted
@@ -293,17 +287,17 @@ test('aborts the upstream fetch when the client disconnects during header wait',
   assert.equal(res.chunks.length, 0)
 })
 
-test('cancels a fetch response that arrives after the client already disconnected', async (t) => {
+test('cancels a fetch response that arrives after the client already disconnected', async () => {
   let started!: () => void
   const fetchStarted = new Promise<void>(resolve => { started = resolve })
   let resolveFetch!: (value: globalThis.Response) => void
   let cancelled = false
   let signalCancelled!: () => void
   const cancelledPromise = new Promise<void>(resolve => { signalCancelled = resolve })
-  useFetch(t, (() => {
+  useFetch((() => {
     started()
     return new Promise<globalThis.Response>(resolve => { resolveFetch = resolve })
-  }) as typeof fetch)
+  }))
   const res = new StreamResponse()
   const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await fetchStarted
@@ -317,17 +311,17 @@ test('cancels a fetch response that arrives after the client already disconnecte
   assert.equal(cancelled, true)
 })
 
-test('returns promptly when the client disconnects while credentials or headers are loading', async (t) => {
+test('returns promptly when the client disconnects while credentials or headers are loading', async () => {
   let headersStarted!: () => void
   const loading = new Promise<void>(resolve => { headersStarted = resolve })
   let fetchCalls = 0
-  Reflect.set(google, 'getAuthedGoogleClient', async () => ({
-    getRequestHeaders: () => {
+  const client = new sdk.auth.OAuth2()
+  spyOn(client, 'getRequestHeaders').mockImplementation(() => {
       headersStarted()
       return new Promise(() => {})
-    },
-  }))
-  useFetch(t, (async () => { fetchCalls++; return response('unused') }) as typeof fetch)
+  })
+  spyOn(google, 'getAuthedGoogleClient').mockResolvedValue(client)
+  useFetch(async () => { fetchCalls++; return response('unused') })
   const res = new StreamResponse()
   const pending = streamGoogleFile(file(), { res: res as unknown as Response })
   await loading
@@ -337,7 +331,7 @@ test('returns promptly when the client disconnects while credentials or headers 
   assert.equal(res.statusCode, undefined)
 })
 
-test('cancels the upstream body and stops reading when the client disconnects mid-transfer', async (t) => {
+test('cancels the upstream body and stops reading when the client disconnects mid-transfer', async () => {
   let pulls = 0
   let cancelled = false
   let signalCancelled!: () => void
@@ -352,10 +346,10 @@ test('cancels the upstream body and stops reading when the client disconnects mi
       signalCancelled()
     },
   }, { highWaterMark: 1 })
-  useFetch(t, (async () => new globalThis.Response(body, {
+  useFetch((async () => new globalThis.Response(body, {
     status: 200,
     headers: { 'Content-Length': String(64 * 1024 * 100) },
-  })) as typeof fetch)
+  })))
 
   const res = new StreamResponse({ holdFirst: true })
   const pending = streamGoogleFile(file(), { res: res as unknown as Response })
@@ -369,7 +363,7 @@ test('cancels the upstream body and stops reading when the client disconnects mi
   assert.equal(pulls, pullsAfterCancel)
 })
 
-test('respects downstream backpressure instead of buffering the full upstream response', async (t) => {
+test('respects downstream backpressure instead of buffering the full upstream response', async () => {
   const totalChunks = 20
   const chunkSize = 64 * 1024
   let pulls = 0
@@ -383,10 +377,10 @@ test('respects downstream backpressure instead of buffering the full upstream re
       controller.enqueue(new Uint8Array(chunkSize).fill(pulls % 256))
     },
   }, { highWaterMark: 1 })
-  useFetch(t, (async () => new globalThis.Response(body, {
+  useFetch((async () => new globalThis.Response(body, {
     status: 200,
     headers: { 'Content-Length': String(totalChunks * chunkSize) },
-  })) as typeof fetch)
+  })))
 
   const res = new StreamResponse({ holdFirst: true })
   const pending = streamGoogleFile(file(), { res: res as unknown as Response })

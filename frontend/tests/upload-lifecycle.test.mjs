@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
@@ -197,7 +197,7 @@ const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const { UploadProvider, __createRenderer, __created, __reset, __setPending } =
   await import(`data:text/javascript;base64,${Buffer.from(output.find(item => item.type === 'chunk').code).toString('base64')}`)
 
-function setupWindow(t) {
+function setupWindow() {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const listeners = new Map()
   const window = {
@@ -215,7 +215,7 @@ function setupWindow(t) {
     },
   }
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window })
-  t.after(() => {
+  onTestFinished(() => {
     if (original) Object.defineProperty(globalThis, 'window', original)
     else delete globalThis.window
   })
@@ -248,8 +248,8 @@ function mountProvider(pending) {
   return { render, unmount: () => renderer.unmount() }
 }
 
-test('beforeunload is installed only while an upload is pending', (t) => {
-  const page = setupWindow(t)
+test('beforeunload is installed only while an upload is pending', () => {
+  const page = setupWindow()
   const provider = mountProvider(false)
   assert.equal(page.count('beforeunload'), 0)
 
@@ -271,8 +271,8 @@ test('beforeunload is installed only while an upload is pending', (t) => {
   provider.unmount()
 })
 
-test('beforeunload rechecks pending uploads before warning', (t) => {
-  const page = setupWindow(t)
+test('beforeunload rechecks pending uploads before warning', () => {
+  const page = setupWindow()
   const provider = mountProvider(true)
   assert.equal(page.count('beforeunload'), 1)
 
@@ -293,8 +293,8 @@ test('beforeunload rechecks pending uploads before warning', (t) => {
   provider.unmount()
 })
 
-test('beforeunload is removed after pending work clears and on unmount', (t) => {
-  const page = setupWindow(t)
+test('beforeunload is removed after pending work clears and on unmount', () => {
+  const page = setupWindow()
   const provider = mountProvider(true)
   assert.equal(page.count('beforeunload'), 1)
   const firstListener = page.listeners('beforeunload')[0]

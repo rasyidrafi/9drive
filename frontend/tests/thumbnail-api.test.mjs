@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, mock, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
@@ -32,43 +32,43 @@ beforeEach(() => {
   setAuthSession({ accessToken: 'access', sessionId: 'refresh', user: { id: 'user', name: 'Test', email: 'test@example.test' } })
 })
 
-test('202 preserves Retry-After without treating a pending response as an image', async (t) => {
+test('202 preserves Retry-After without treating a pending response as an image', async () => {
   const controller = new AbortController()
-  const fetch = t.mock.method(globalThis, 'fetch', (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     assert.match(String(url), /\/files\/one\/thumbnail\?v=version$/)
     assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer access')
     assert.equal(options.signal, controller.signal)
     return new Response(null, { status: 202, headers: { 'Retry-After': '7' } })
   })
   assert.deepEqual(await requestThumbnail('/files/one/thumbnail?v=version', controller.signal), { blob: null, retryAfter: '7' })
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
 })
 
-test('returns only image blobs and rejects successful non-image responses', async (t) => {
-  const fetch = t.mock.method(globalThis, 'fetch', () => new Response('webp bytes', { headers: { 'Content-Type': 'image/webp' } }))
+test('returns only image blobs and rejects successful non-image responses', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => new Response('webp bytes', { headers: { 'Content-Type': 'image/webp' } }))
   const controller = new AbortController()
   const result = await requestThumbnail('/files/id/thumbnail?v=v', controller.signal)
   assert.equal(result.retryAfter, null)
   assert.equal(result.blob.type, 'image/webp')
   assert.equal(await result.blob.text(), 'webp bytes')
-  fetch.mock.mockImplementation(() => Response.json({ message: 'not an image' }))
+  fetch.mockImplementation(() => Response.json({ message: 'not an image' }))
   await assert.rejects(requestThumbnail('/files/id/thumbnail?v=v', controller.signal), /Invalid thumbnail/)
 })
 
-test('HTTP retry metadata is available to the scheduler for 429 and 503', async (t) => {
-  const fetch = t.mock.method(globalThis, 'fetch', () => Response.json(
+test('HTTP retry metadata is available to the scheduler for 429 and 503', async () => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => Response.json(
     { message: 'Slow down' }, { status: 429, headers: { 'Retry-After': '12' } },
   ))
   const controller = new AbortController()
   await assert.rejects(requestThumbnail('/files/id/thumbnail?v=v', controller.signal), { status: 429, retryAfter: '12' })
-  fetch.mock.mockImplementation(() => new Response('Unavailable', { status: 503, headers: { 'Retry-After': 'Wed, 21 Oct 2030 07:28:00 GMT' } }))
+  fetch.mockImplementation(() => new Response('Unavailable', { status: 503, headers: { 'Retry-After': 'Wed, 21 Oct 2030 07:28:00 GMT' } }))
   await assert.rejects(requestThumbnail('/files/id/thumbnail?v=v', controller.signal), { status: 503, retryAfter: 'Wed, 21 Oct 2030 07:28:00 GMT' })
 })
 
-test('authenticated thumbnail requests refresh once and retain their abort signal', async (t) => {
+test('authenticated thumbnail requests refresh once and retain their abort signal', async () => {
   const controller = new AbortController()
   const calls = []
-  t.mock.method(globalThis, 'fetch', (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     const path = new URL(url, 'https://example.test').pathname
     calls.push({ path, authorization: new Headers(options.headers).get('Authorization'), signal: options.signal })
     if (path.endsWith('/auth/refresh')) return Response.json({ accessToken: 'renewed' })
@@ -86,12 +86,14 @@ test('authenticated thumbnail requests refresh once and retain their abort signa
   assert.equal(calls[2].signal, controller.signal)
 })
 
-test('abort reaches the authenticated fetch', async (t) => {
+test('abort reaches the authenticated fetch', async () => {
   const controller = new AbortController()
-  t.mock.method(globalThis, 'fetch', (_url, { signal }) => new Promise((_resolve, reject) => {
+  spyOn(globalThis, 'fetch').mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
   }))
   const result = requestThumbnail('/files/id/thumbnail?v=v', controller.signal)
   controller.abort()
   await assert.rejects(result, { name: 'AbortError' })
 })
+
+afterEach(() => mock.restore())

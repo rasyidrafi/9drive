@@ -16,31 +16,43 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            backend/package-lock.json
-            backend/src/modules/ai/package-lock.json
-            frontend/package-lock.json
-      - run: npm ci --include=dev --no-audit --no-fund
+          bun-version: 1.5.0
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-1.5.0-${{ hashFiles('backend/bun.lock', 'backend/src/modules/ai/bun.lock', 'frontend/bun.lock') }}
+      - run: bun install --frozen-lockfile
         working-directory: backend
-      - run: npm ci --no-audit --no-fund
+      - run: bun install --frozen-lockfile
         working-directory: backend/src/modules/ai
-      - run: npm run prisma:generate
+      - run: bun run prisma:generate
         working-directory: backend
         env:
           DATABASE_URL: mysql://fixture:fixture@127.0.0.1:1/unused
-      - run: npm ci --include=dev --no-audit --no-fund
+      - run: bun install --frozen-lockfile
         working-directory: frontend
-      - run: node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs scripts/check-core.test.mjs scripts/lint-changes.test.mjs
-      - run: npm --prefix backend run typecheck:tests
-      - run: npm --prefix backend run lint:biome
-      - run: npm --prefix frontend run lint:biome
+      - name: Test repository guardrails
+        run: >-
+          bun test --isolate --timeout 30000
+          ./scripts/architecture.test.mjs ./scripts/check-core.test.mjs
+          ./scripts/guardrails.test.mjs ./scripts/lint-changes.test.mjs
+          ./scripts/policy.test.mjs ./scripts/safe-check.test.mjs
+      - run: bun run typecheck:tests
+        working-directory: backend
+      - run: bun run lint:biome
+        working-directory: backend
+      - run: bun run lint:biome
+        working-directory: frontend
+      - run: bun run lint:dom
+        working-directory: frontend
+      - name: Block React lint errors across frontend source
+        run: bun run doctor --quiet
+        working-directory: frontend
       - name: Check both services, including unchanged callers affected by a type or rule change
         run: |
           status=0
-          npm --prefix backend run lint:eslint || status=1
-          npm --prefix frontend run lint:eslint || status=1
+          (cd backend && bun run lint:bun) || status=1
+          (cd frontend && bun run lint:bun) || status=1
           exit "$status"

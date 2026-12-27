@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { runTrashBatch } from '../src/lib/trash-batch.ts'
 
 test('restore removes only acknowledged IDs and leaves failed or skipped files unresolved', async () => {

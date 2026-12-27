@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 const src = fileURLToPath(new URL('../src', import.meta.url))
 let dom, vite, act, createElement, createRoot, DocumentPreview
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test' })
   const { window } = dom
@@ -27,16 +27,16 @@ before(async () => {
   ;({ DocumentPreview } = await vite.ssrLoadModule('/src/modules/files/document-preview.tsx'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-function mount(t) {
+function mount() {
   const requests = []
-  t.mock.method(globalThis, 'fetch', (url, options) => new Promise(resolve => {
+  spyOn(globalThis, 'fetch').mockImplementation((url, options) => new Promise(resolve => {
     requests.push({ path: new URL(url).pathname, ...options, resolve })
   }))
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  t.after(async () => { await act(async () => root.unmount()); container.remove() })
+  onTestFinished(async () => { await act(async () => root.unmount()); container.remove() })
   const show = (id, kind) => act(async () => root.render(createElement(DocumentPreview, {
     previewFile: id ? { id, name: id } : undefined, selectedKind: kind, onClose() {},
   })))
@@ -44,8 +44,8 @@ function mount(t) {
   return { show, respond, requests, frame: () => container.querySelector('iframe, object'), container }
 }
 
-test('switching document identity aborts the old request and never paints its capability', async t => {
-  const { show, respond, requests, frame, container } = mount(t)
+test('switching document identity aborts the old request and never paints its capability', async () => {
+  const { show, respond, requests, frame, container } = mount()
   await show('old/file', 'document')
   assert.equal(requests[0].method, 'POST')
   assert.equal(requests[0].path, '/files/old%2Ffile/preview-token')
@@ -76,8 +76,8 @@ test('switching document identity aborts the old request and never paints its ca
   assert.ok(frame() === null)
 })
 
-test('unsupported documents never request a token and failed previews never mount a frame', async t => {
-  const { show, requests, frame, container } = mount(t)
+test('unsupported documents never request a token and failed previews never mount a frame', async () => {
+  const { show, requests, frame, container } = mount()
   await show('unsupported', null)
   assert.match(container.textContent, /Preview not available/)
   assert.equal(requests.length, 0)
@@ -86,3 +86,5 @@ test('unsupported documents never request a token and failed previews never moun
   assert.match(container.querySelector('[role="alert"]').textContent, /Unavailable/)
   assert.ok(frame() === null)
 })
+
+afterEach(() => mock.restore())

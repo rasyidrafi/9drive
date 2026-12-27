@@ -1,5 +1,6 @@
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { responseCode } from './response-code.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -25,10 +26,7 @@ type RequestOptions = {
   raw?: Buffer
 }
 
-test('processing HTTP: external workers, routing, leases, output handoff, cancellation and revoke', {
-  skip: !url && 'set COMPRESSION_TEST_DATABASE_URL to isolated migrated compression_verify',
-  timeout: 90_000,
-}, async t => {
+test.skipIf(!url)('processing HTTP: external workers, routing, leases, output handoff, cancellation and revoke', async () => {
   const db = new URL(url!)
   assert.equal(db.hostname, '127.0.0.1')
   assert.equal(db.pathname, '/compression_verify')
@@ -55,7 +53,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const userId = randomUUID()
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve())
@@ -253,7 +251,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
   assert.equal(missingAuth.headers.get('www-authenticate'), 'Bearer')
   assert.equal(missingAuth.headers.get('cache-control'), 'private, no-store')
   assert.equal(missingAuth.headers.get('x-content-type-options'), 'nosniff')
-  assert.equal((await missingAuth.json()).code, 'PROCESSING_AUTH')
+  assert.equal(await responseCode(missingAuth), 'PROCESSING_AUTH')
   await expectError(heartbeat(compressionToken, tasks, 1), 401, 'PROCESSING_AUTH')
   await expectError(heartbeat(fullToken, tasks, 0), 400, 'VALIDATION_ERROR')
   await expectError(heartbeat(fullToken, tasks, 9), 400, 'VALIDATION_ERROR')
@@ -264,7 +262,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     body: { tasks: ['image.compress'], capacity: 1 },
   })
   assert.equal(crossMount.status, 401)
-  assert.equal((await crossMount.json()).code, 'COMPRESSION_AUTH')
+  assert.equal(await responseCode(crossMount), 'COMPRESSION_AUTH')
   assert.deepEqual(await json(heartbeat(fullToken, tasks, 2)), {})
   assert.deepEqual(await json(heartbeat(limitedToken, ['image.rendition'], 1)), {})
 
@@ -389,13 +387,13 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     lease: handoffJob.leaseToken,
   })
   assert.equal(otherWorkerLease.status, 409)
-  assert.equal((await otherWorkerLease.json()).code, 'LEASE_STALE')
+  assert.equal(await responseCode(otherWorkerLease), 'LEASE_STALE')
   const invalidToken = await request(`/worker/v2/processing/jobs/${handoffJob.id}/input`, {
     token: 'not-a-processing-worker-token',
     lease: handoffJob.leaseToken,
   })
   assert.equal(invalidToken.status, 401)
-  assert.equal((await invalidToken.json()).code, 'PROCESSING_AUTH')
+  assert.equal(await responseCode(invalidToken), 'PROCESSING_AUTH')
   assert.equal(invalidToken.headers.get('www-authenticate'), 'Bearer')
 
   const inputResponse = await request(`/worker/v2/processing/jobs/${handoffJob.id}/input`, {
@@ -416,7 +414,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     raw: Buffer.from('invalid'),
   })
   assert.equal(invalidOutputName.status, 400)
-  assert.equal((await invalidOutputName.json()).code, 'VALIDATION_ERROR')
+  assert.equal(await responseCode(invalidOutputName), 'VALIDATION_ERROR')
   const posterBytes = Buffer.from('RIFF....WEBP-poster-bytes')
   const outputUpload = await request(`/worker/v2/processing/jobs/${handoffJob.id}/output/poster.webp`, {
     method: 'PUT',
@@ -459,7 +457,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     body: { progressPercent: 50 },
   })
   assert.equal(replayRenew.status, 409)
-  assert.equal((await replayRenew.json()).code, 'LEASE_STALE')
+  assert.equal(await responseCode(replayRenew), 'LEASE_STALE')
   const replayComplete = await request(`/worker/v2/processing/jobs/${handoffJob.id}/complete`, {
     method: 'POST',
     token: fullToken,
@@ -467,7 +465,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     body: { result: handoffResult },
   })
   assert.equal(replayComplete.status, 409)
-  assert.equal((await replayComplete.json()).code, 'LEASE_STALE')
+  assert.equal(await responseCode(replayComplete), 'LEASE_STALE')
 
   assert.deepEqual(await handoffResultPromise, handoffResult)
   const completedRow = await prisma.processingJob.findUniqueOrThrow({ where: { id: handoffJob.id } })
@@ -647,10 +645,10 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
   const revokedHeartbeat = await heartbeat(fullToken, tasks, 2)
   assert.equal(revokedHeartbeat.status, 401)
   assert.equal(revokedHeartbeat.headers.get('www-authenticate'), 'Bearer')
-  assert.equal((await revokedHeartbeat.json()).code, 'PROCESSING_AUTH')
+  assert.equal(await responseCode(revokedHeartbeat), 'PROCESSING_AUTH')
   const revokedClaim = await claim(fullToken)
   assert.equal(revokedClaim.status, 401)
-  assert.equal((await revokedClaim.json()).code, 'PROCESSING_AUTH')
+  assert.equal(await responseCode(revokedClaim), 'PROCESSING_AUTH')
   const revokedRenew = await request(`/worker/v2/processing/jobs/${revokeJob.id}/renew`, {
     method: 'POST',
     token: fullToken,
@@ -658,7 +656,7 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
     body: {},
   })
   assert.equal(revokedRenew.status, 401)
-  assert.equal((await revokedRenew.json()).code, 'PROCESSING_AUTH')
+  assert.equal(await responseCode(revokedRenew), 'PROCESSING_AUTH')
 
   const revokedRegistry = await json(request('/system/workers', { token: ownerToken }))
   const registryWorker = revokedRegistry.workers.find((worker: { id: string }) => worker.id === fullWorker.id)
@@ -677,4 +675,4 @@ test('processing HTTP: external workers, routing, leases, output handoff, cancel
   assert.equal(stats['video.frame'].failed, 1)
   assert.equal(stats['image.rendition'].completed, 0)
   assert.equal(stats['image.rendition'].failed, 0)
-})
+}, 90_000)

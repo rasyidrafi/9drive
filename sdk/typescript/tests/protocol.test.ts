@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { test } from 'node:test'
+import { test } from 'bun:test'
+import { spyOnFetch } from './fetch-spy.ts'
 import { ProcessingWorkerClient } from '../src/client.ts'
 import {
   ProcessingWorkerError,
@@ -76,12 +77,11 @@ test('processing SDK rejects unsafe client configuration', () => {
 
 test('artifact fixture result metadata is transported without claiming consumer validation', async () => {
   const fixtures = JSON.parse(await readFile(new URL('../../processing-artifact-fixtures.json', import.meta.url), 'utf8'))
-  const original = globalThis.fetch
   const bodies: unknown[] = []
-  globalThis.fetch = async (_url, init) => {
+  const fetchSpy = spyOnFetch(async (_url, init) => {
     bodies.push(JSON.parse(String(init?.body)))
     return new Response('{}', { status: 200 })
-  }
+  })
   try {
     const client = new ProcessingWorkerClient('https://example.com', 'token')
     for (const fixture of fixtures) {
@@ -90,17 +90,16 @@ test('artifact fixture result metadata is transported without claiming consumer 
       assert.deepEqual(bodies.at(-1), { result: fixture.result })
     }
   } finally {
-    globalThis.fetch = original
+    fetchSpy.mockRestore()
   }
 })
 
 test('processing lifecycle uses v2 envelope and lease header', async () => {
-  const original = globalThis.fetch
   const calls: { url: string; init: RequestInit }[] = []
-  globalThis.fetch = async (url, init) => {
+  const fetchSpy = spyOnFetch(async (url, init) => {
     calls.push({ url: String(url), init: init ?? {} })
     return new Response('{}', { status: 200 })
-  }
+  })
   try {
     const client = new ProcessingWorkerClient('https://example.com', 'token')
     const signal = new AbortController().signal
@@ -118,6 +117,6 @@ test('processing lifecycle uses v2 envelope and lease header', async () => {
       assert.equal(new Headers(call.init.headers).get('X-Worker-Lease'), 'lease')
     }
   } finally {
-    globalThis.fetch = original
+    fetchSpy.mockRestore()
   }
 })

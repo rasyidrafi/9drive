@@ -1,5 +1,5 @@
+import { afterEach, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { mock, test, type TestContext } from 'node:test'
 import type { Prisma } from '@prisma/client'
 import { google } from '../src/modules/google/google-sdk.js'
 
@@ -10,13 +10,13 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-const googleServicePath = require.resolve('../src/modules/google/google.service.js')
-require(googleServicePath)
-const getAuthedGoogleClient = mock.fn(async () => ({}))
-const ensureGoogleAppFolder = mock.fn(async () => 'app-root')
-const googleServiceModule = require.cache[googleServicePath]
-assert.ok(googleServiceModule)
-googleServiceModule.exports = { getAuthedGoogleClient, ensureGoogleAppFolder }
+const googleService = await import('../src/modules/google/google.service.js')
+const getAuthedGoogleClient = mock(async () => ({}))
+const ensureGoogleAppFolder = mock(async () => 'app-root')
+beforeEach(() => {
+  spyOn(googleService, 'getAuthedGoogleClient').mockImplementation(getAuthedGoogleClient as unknown as typeof googleService.getAuthedGoogleClient)
+  spyOn(googleService, 'ensureGoogleAppFolder').mockImplementation(ensureGoogleAppFolder)
+})
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { folderRouter } = require('../src/modules/folders/folder.routes.js') as typeof import('../src/modules/folders/folder.routes.js')
@@ -56,22 +56,21 @@ async function call(method: 'get' | 'post' | 'patch', request: Request = {}) {
 }
 
 function stubDelegate<Args extends unknown[], Result>(
-  t: TestContext,
   stub: { delegate: object; method: string; implementation: (...args: Args) => Result },
 ) {
   const { delegate, method, implementation } = stub
   const previous: unknown = Reflect.get(delegate, method)
-  const replacement = t.mock.fn(implementation)
+  const replacement = mock(implementation)
   assert.ok(Reflect.set(delegate, method, replacement))
-  t.after(() => { Reflect.set(delegate, method, previous) })
+  onTestFinished(() => { Reflect.set(delegate, method, previous) })
   return replacement
 }
 
-function stubEffects(t: TestContext) {
-  const providerCreate = t.mock.fn(async () => { throw new Error(providerFailure) })
-  const drive = stubDelegate(t, { delegate: google, method: 'drive', implementation: () => ({ files: { create: providerCreate } }) })
-  const account = stubDelegate(t, { delegate: prisma.connectedAccount, method: 'findFirst', implementation: async () => ({ id: 'account' }) })
-  const create = stubDelegate(t, {
+function stubEffects() {
+  const providerCreate = mock(async () => { throw new Error(providerFailure) })
+  const drive = stubDelegate({ delegate: google, method: 'drive', implementation: () => ({ files: { create: providerCreate } }) })
+  const account = stubDelegate({ delegate: prisma.connectedAccount, method: 'findFirst', implementation: async () => ({ id: 'account' }) })
+  const create = stubDelegate({
     delegate: prisma.folder,
     method: 'create',
     implementation: async ({ data }: { data: Prisma.FolderUncheckedCreateInput }) => ({
@@ -82,37 +81,37 @@ function stubEffects(t: TestContext) {
       providerFolderId: data.providerFolderId,
     }),
   })
-  const update = stubDelegate(t, { delegate: prisma.folder, method: 'update', implementation: async () => { throw new Error('Unexpected link write') } })
-  const updateMany = stubDelegate(t, { delegate: prisma.folder, method: 'updateMany', implementation: async () => { throw new Error('Unexpected folder update') } })
-  const audit = stubDelegate(t, { delegate: prisma.auditLog, method: 'create', implementation: async () => ({}) })
+  const update = stubDelegate({ delegate: prisma.folder, method: 'update', implementation: async () => { throw new Error('Unexpected link write') } })
+  const updateMany = stubDelegate({ delegate: prisma.folder, method: 'updateMany', implementation: async () => { throw new Error('Unexpected folder update') } })
+  const audit = stubDelegate({ delegate: prisma.auditLog, method: 'create', implementation: async () => ({}) })
   return { providerCreate, drive, account, create, update, updateMany, audit }
 }
 
-test('patch looks up only an active folder owned by the requester', async (t) => {
-  const effects = stubEffects(t)
+test('patch looks up only an active folder owned by the requester', async () => {
+  const effects = stubEffects()
   const notFound = new Error('No matching folder')
-  const lookup = stubDelegate(t, {
+  const lookup = stubDelegate({
     delegate: prisma.folder,
     method: 'findFirstOrThrow',
     implementation: async (_args: FolderRead) => { throw notFound },
   })
 
   await assert.rejects(call('patch', { params: { id: 'foreign-folder' }, body: { name: 'new name' } }), notFound)
-  assert.deepEqual(lookup.mock.calls[0]?.arguments[0]?.where, {
+  assert.deepEqual(lookup.mock.calls[0][0]?.where, {
     id: 'foreign-folder', userId: ownerId, deletedAt: null,
   })
-  assert.equal(effects.updateMany.mock.callCount(), 0)
-  assert.equal(effects.drive.mock.callCount(), 0)
+  assert.equal(effects.updateMany.mock.calls.length, 0)
+  assert.equal(effects.drive.mock.calls.length, 0)
 })
 
-test('patch rejects moving a folder into itself or a nested descendant before any writes', async (t) => {
-  const effects = stubEffects(t)
-  const lookup = stubDelegate(t, { delegate: prisma.folder, method: 'findFirstOrThrow', implementation: async (_args: FolderRead) => ({
+test('patch rejects moving a folder into itself or a nested descendant before any writes', async () => {
+  const effects = stubEffects()
+  const lookup = stubDelegate({ delegate: prisma.folder, method: 'findFirstOrThrow', implementation: async (_args: FolderRead) => ({
     userId: ownerId,
     providerFolderId: 'linked-root',
     connectedAccount: { id: 'account' },
   }) })
-  const descendants = stubDelegate(t, { delegate: prisma.folder, method: 'findMany', implementation: async (_args: FolderRead) => [
+  const descendants = stubDelegate({ delegate: prisma.folder, method: 'findMany', implementation: async (_args: FolderRead) => [
     { id: 'grandchild', parentId: 'child' },
     { id: 'child', parentId: 'root' },
   ] })
@@ -123,27 +122,27 @@ test('patch rejects moving a folder into itself or a nested descendant before an
     assert.ok(result.body && typeof result.body === 'object' && 'code' in result.body)
     assert.equal(result.body.code, 'FOLDER_INVALID_PARENT')
   }
-  assert.deepEqual(lookup.mock.calls.map(({ arguments: [args] }) => args.where), [
+  assert.deepEqual(lookup.mock.calls.map(([args]) => args.where), [
     { id: 'root', userId: ownerId, deletedAt: null },
     { id: 'grandchild', userId: ownerId, deletedAt: null },
   ])
-  assert.deepEqual(descendants.mock.calls[0]?.arguments[0]?.where, { userId: ownerId, deletedAt: null })
-  assert.equal(effects.updateMany.mock.callCount(), 0)
-  assert.equal(effects.drive.mock.callCount(), 0)
+  assert.deepEqual(descendants.mock.calls[0][0]?.where, { userId: ownerId, deletedAt: null })
+  assert.equal(effects.updateMany.mock.calls.length, 0)
+  assert.equal(effects.drive.mock.calls.length, 0)
 })
 
-test('provider creation failure still persists and returns a usable local folder without leaking diagnostics', async (t) => {
-  const effects = stubEffects(t)
-  const log = t.mock.method(console, 'error', () => {})
+test('provider creation failure still persists and returns a usable local folder without leaking diagnostics', async () => {
+  const effects = stubEffects()
+  const log = spyOn(console, 'error').mockImplementation(() => {})
 
   const result = await call('post', { body: { name: 'Local folder' } })
 
-  assert.equal(effects.providerCreate.mock.callCount(), 1)
-  assert.equal(effects.create.mock.callCount(), 1)
-  const data = effects.create.mock.calls[0]?.arguments[0]?.data
+  assert.equal(effects.providerCreate.mock.calls.length, 1)
+  assert.equal(effects.create.mock.calls.length, 1)
+  const data = effects.create.mock.calls[0][0]?.data
   assert.equal(data?.userId, ownerId)
   assert.equal(data?.providerFolderId, null)
-  assert.equal(effects.audit.mock.callCount(), 1)
+  assert.equal(effects.audit.mock.calls.length, 1)
   assert.deepEqual(result, {
     status: 201,
     body: { folder: {
@@ -154,24 +153,26 @@ test('provider creation failure still persists and returns a usable local folder
       updatedAt: timestamp.toISOString(),
     } },
   })
-  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(({ arguments: args }) => args)), /private provider diagnostic|example\.invalid/)
+  assert.doesNotMatch(JSON.stringify(log.mock.calls), /private provider diagnostic|example\.invalid/)
 })
 
-test('listing already-linked folders does not look up an account or do provider work', async (t) => {
-  const effects = stubEffects(t)
+test('listing already-linked folders does not look up an account or do provider work', async () => {
+  const effects = stubEffects()
   const folder = { ...folderFields, id: 'linked', name: 'Linked', providerFolderId: 'drive-id' }
-  const listing = stubDelegate(t, { delegate: prisma.folder, method: 'findMany', implementation: async (_args: FolderRead) => [folder] })
-  const authCalls = getAuthedGoogleClient.mock.callCount()
-  const appFolderCalls = ensureGoogleAppFolder.mock.callCount()
+  const listing = stubDelegate({ delegate: prisma.folder, method: 'findMany', implementation: async (_args: FolderRead) => [folder] })
+  const authCalls = getAuthedGoogleClient.mock.calls.length
+  const appFolderCalls = ensureGoogleAppFolder.mock.calls.length
 
   assert.deepEqual(await call('get'), {
     status: 200,
     body: { folders: [{ ...folder, createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString() }] },
   })
-  assert.deepEqual(listing.mock.calls[0]?.arguments[0]?.where, { userId: ownerId, deletedAt: null })
-  assert.equal(effects.account.mock.callCount(), 0)
-  assert.equal(effects.drive.mock.callCount(), 0)
-  assert.equal(effects.update.mock.callCount(), 0)
-  assert.equal(getAuthedGoogleClient.mock.callCount(), authCalls)
-  assert.equal(ensureGoogleAppFolder.mock.callCount(), appFolderCalls)
+  assert.deepEqual(listing.mock.calls[0][0]?.where, { userId: ownerId, deletedAt: null })
+  assert.equal(effects.account.mock.calls.length, 0)
+  assert.equal(effects.drive.mock.calls.length, 0)
+  assert.equal(effects.update.mock.calls.length, 0)
+  assert.equal(getAuthedGoogleClient.mock.calls.length, authCalls)
+  assert.equal(ensureGoogleAppFolder.mock.calls.length, appFolderCalls)
 })
+
+afterEach(() => { mock.restore() })

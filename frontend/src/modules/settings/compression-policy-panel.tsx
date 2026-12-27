@@ -100,6 +100,7 @@ function PolicyFields({
           type="checkbox"
           role="switch"
           className="policy-switch"
+          aria-checked={draft.automatic}
           checked={draft.automatic}
           onChange={(event) => updateDraft({ automatic: event.target.checked })}
         />

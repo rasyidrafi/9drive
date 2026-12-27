@@ -1,6 +1,6 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { test } from 'node:test'
 
 test('worker OpenAPI has resolvable references and describes every processing task', async () => {
   const source = await readFile('../contracts/worker/v2/openapi.json', 'utf8')

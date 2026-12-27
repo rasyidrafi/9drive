@@ -184,7 +184,7 @@ async function sendOutputStream({
       'Content-Length': source.size.toString(),
       'Accept-Encoding': IDENTITY_ENCODING,
     },
-    body: Readable.toWeb(stream) as unknown as BodyInit,
+    body: Readable.toWeb(stream),
     duplex: 'half',
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
@@ -339,6 +339,7 @@ export class ProcessingWorkerClient {
       headers: {
         [LEASE_HEADER]: job.leaseToken,
         Range: `bytes=${options.start}-${options.end}`,
+        'Accept-Encoding': IDENTITY_ENCODING,
       },
       signal: options.signal,
       timeoutMs: this.transferTimeoutMs,

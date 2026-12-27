@@ -12,7 +12,7 @@ services:
   vector-indexer:
     image: ${COMPOSE_PROJECT_NAME}-backend
     pull_policy: never
-    entrypoint: ["node", "dist/modules/ai/vector/indexer.js"]
+    entrypoint: ["bun", "src/modules/ai/vector/indexer.ts"]
     depends_on:
       backend:
         condition: service_healthy

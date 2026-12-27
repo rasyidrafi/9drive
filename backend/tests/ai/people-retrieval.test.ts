@@ -1,5 +1,5 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before } from 'node:test'
 import { findProfile, loadProfileCatalog, profileId } from '../../src/modules/ai/profile-catalog.js'
 import { match } from '../../src/modules/ai/people/match.js'
 import { cosine } from '../../src/modules/ai/people/match-evidence.js'
@@ -12,7 +12,7 @@ import type { Store } from '../../src/modules/ai/vector/types.js'
 import type { CurrentSource } from '../../src/modules/ai/vector-source.js'
 import { faceGrant, faceProfileId, faceVector } from './face-fixture.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 const userId = 'owner'
 const foreignProfileId = profileId({ ...faceGrant, modelId: 'test/foreign-face' })
 const person = (id: string): Person => ({ id, name: null, hidden: false, coverId: null, provisional: false })

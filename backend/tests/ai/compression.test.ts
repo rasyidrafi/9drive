@@ -1,5 +1,5 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { before, test } from 'node:test'
 import { faceGrant } from './face-fixture.js'
 import type { Prisma, RegisteredWorker } from '@prisma/client'
 
@@ -16,7 +16,7 @@ const file = { id: 'file', userId: 'owner', provider: 's3', connectedAccountId: 
 const compression = { fileId: file.id, userId: file.userId, sourceVersion: sourceVersion(file), status: 'queued', createdAt: at }
 const job = { createdAt: at, compressionDeadline: null }
 const later = (milliseconds: number) => new Date(at.getTime() + milliseconds)
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 test('delay is version and owner scoped, bounded, and released on terminal statuses', () => {
   assert.equal(delayMilliseconds('image/jpeg'), 5 * 60_000)

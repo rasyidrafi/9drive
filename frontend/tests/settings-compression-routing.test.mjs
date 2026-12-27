@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -20,7 +20,7 @@ const overview = () => ({
   savedBytes: '0',
 })
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -61,7 +61,7 @@ afterEach(async () => {
   root = undefined
   container?.remove()
 })
-after(async () => {
+afterAll(async () => {
   await vite?.close()
   dom?.window.close()
 })

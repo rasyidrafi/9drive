@@ -5,10 +5,10 @@ export { processRenditionJob } from './worker-job.js'
 export { nextRenditionJob, recoverRunningJobs } from './worker-schedule.js'
 export { runRenditionWorker }
 
-if (require.main === module) {
+if (import.meta.main) {
   const kind = process.argv[2]
   if (kind !== 'image' && kind !== 'video') {
-    console.error('Usage: node dist/modules/renditions/worker.js image|video')
+    console.error('Usage: bun src/modules/renditions/worker.ts image|video')
     process.exitCode = 2
   } else {
     const controller = new AbortController()

@@ -237,8 +237,8 @@ export function watchMediaMetrics(options: MediaMetricsOptions = {}) {
   const { snapshot } = recorder
   const reset = () => { recorder.reset(); elements.viewers.reset() }
   const api = { version: 1, snapshot, reset }
-  const host = doc.defaultView ?? globalThis
-  if (options.exposeGlobal !== false) Reflect.set(host, MEDIA_METRICS_GLOBAL, api)
+  const host: typeof globalThis & { [MEDIA_METRICS_GLOBAL]?: typeof api } = doc.defaultView ?? globalThis
+  if (options.exposeGlobal !== false) host.__9driveMediaMetrics = api
   const current = { snapshot, reset }
   activeRecorder = current
   return () => {
@@ -247,7 +247,7 @@ export function watchMediaMetrics(options: MediaMetricsOptions = {}) {
     elements.disconnect()
     for (const observer of observers) observer.disconnect()
     elements.viewers.close()
-    if (Reflect.get(host, MEDIA_METRICS_GLOBAL) === api) Reflect.deleteProperty(host, MEDIA_METRICS_GLOBAL)
+    if (host.__9driveMediaMetrics === api) Reflect.deleteProperty(host, MEDIA_METRICS_GLOBAL)
     if (activeRecorder === current) activeRecorder = null
   }
 }
@@ -257,4 +257,3 @@ export function getMediaMetricsSnapshot(): MediaMetricsSnapshot {
   return activeRecorder?.snapshot() ?? { version: 1, enabled: false, uptimeMs: 0, counters: {}, errors: {}, timings: {}, resources: summarizeResources(createResources()) }
 }
 export function resetMediaMetrics() { activeRecorder?.reset() }
-declare global { var __9driveMediaMetrics: { version: number; snapshot(): MediaMetricsSnapshot; reset(): void } | undefined }

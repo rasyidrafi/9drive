@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react'
+import { useId } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -49,6 +50,7 @@ export function ProcessingRegistrationDialogs({ registration }: { registration: 
 }
 
 function ProcessingRegistrationForm({ registration }: { registration: Registration }) {
+  const trustId = useId()
   const {
     draft,
     error,
@@ -83,19 +85,21 @@ function ProcessingRegistrationForm({ registration }: { registration: Registrati
             trust.
           </p>
         </div>
-        <label className="storage-check items-start">
+        <label className="storage-check items-start" aria-labelledby={`${trustId}-label`}>
           <input
             type="checkbox"
+            aria-labelledby={`${trustId}-label`}
+            aria-describedby={`${trustId}-description`}
             name="trusted"
             value="trusted"
             checked={draft.trusted}
             onChange={(event) => updateDraft({ trusted: event.target.checked })}
           />
           <span>
-            <strong className="block font-semibold">
+            <strong id={`${trustId}-label`} className="block font-semibold">
               Trust this worker and confirm sensitive grants
             </strong>
-            <span className="storage-meta block">
+            <span id={`${trustId}-description`} className="storage-meta block">
               I confirm this worker may receive {accessPhrase} for the selected tasks.
             </span>
           </span>

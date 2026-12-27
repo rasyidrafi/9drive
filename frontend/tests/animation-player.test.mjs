@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -103,7 +103,7 @@ function installFakes({ frames = [1_000_000, 2_000_000, 500_000], decoderSpec, f
   }
 }
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   globalThis.window = dom.window
@@ -141,7 +141,7 @@ afterEach(async () => {
   container = undefined
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render(props, wrap) {
   container = document.createElement('div')

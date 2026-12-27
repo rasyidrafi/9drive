@@ -1,8 +1,8 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import { validateVideoResult } from '../src/modules/renditions/remote-artifacts.js'
 
 test('consumer accepts more than 64 HLS files and enforces total byte budget', async () => {

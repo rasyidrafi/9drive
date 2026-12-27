@@ -15,7 +15,7 @@ trap cleanup EXIT
 compose build backend media-worker compression-worker processing-worker frontend s3 media-browser rendition-image rendition-video
 compose up --wait --wait-timeout 180 frontend rendition-image rendition-video
 if (( $# )); then
-  compose run --rm --no-deps -T media-browser node --test "$@" media-preview.mjs
+  compose run --rm --no-deps -T media-browser bun test "$@" ./media-preview.mjs
 else
   compose run --rm --no-deps -T media-browser
 fi

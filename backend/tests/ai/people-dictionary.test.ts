@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { digest, inverse } from '../../src/modules/ai/people-repository.js'
 import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'

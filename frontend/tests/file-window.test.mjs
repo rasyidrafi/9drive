@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { anchoredTop, fileWindow, mountedFiles } from '../src/lib/file-window.ts'
 
 test('window covers visible rows with bounded overscan and no trailing gap', () => {

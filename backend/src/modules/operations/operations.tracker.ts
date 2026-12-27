@@ -68,7 +68,7 @@ export function getOperationsSnapshot(now = Date.now()): OperationsSnapshot {
   }
 }
 
-/* DESIGN: Test-only seam: node:test suites run in one process, so counters must be resettable
+/* DESIGN: Test-only seam: tests within a Bun test file share a process, so counters must be resettable
    between cases. Production code never calls this. */
 export function resetOperationsForTests() {
   requests = 0

@@ -47,7 +47,7 @@ services:
       - processing_secrets:/var/lib/9drive/processing-secrets
       - rendition_outputs:/var/lib/9drive/renditions
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: [CMD, bun, -e, "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 2s
       timeout: 5s
       retries: 45
@@ -144,7 +144,7 @@ services:
           WORKER_TASKS="$$WORKER_TASKS,ai.preview,people.thumbnail,people.grouping"
         fi
         export WORKER_TASKS
-        exec node dist/scripts/processing-worker.js
+        exec bun src/scripts/processing-worker.ts
     volumes:
       - processing_secrets:/var/lib/9drive/processing-secrets:ro
   frontend:

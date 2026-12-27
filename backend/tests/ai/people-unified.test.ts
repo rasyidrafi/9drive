@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { peopleViews, type ReadCluster, type ReadFace } from '../../src/modules/ai/people/views.js'
 
 const a = 'a'.repeat(64)

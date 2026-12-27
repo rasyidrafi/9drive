@@ -1,5 +1,5 @@
+import { beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',

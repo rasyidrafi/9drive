@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, ReviewPlayer
 
-before(async () => {
+beforeAll(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' })
   globalThis.window = dom.window
   globalThis.document = window.document
@@ -23,7 +23,7 @@ before(async () => {
   ;({ default: ReviewPlayer } = await vite.ssrLoadModule('/src/modules/settings/compression-review-player-media.tsx'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 test('each still preview reports its own load and errors independently', async () => {
   const container = document.createElement('div')

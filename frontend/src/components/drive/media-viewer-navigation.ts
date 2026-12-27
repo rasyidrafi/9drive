@@ -1,16 +1,14 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Direction } from './media-viewer-types'
 
 export function useViewerDirection(index: number, count: number) {
-  const previousIndex = useRef(index)
-  const directionRef = useRef<Direction>(index > 0 && index === count - 1 ? -1 : 1)
-  const direction =
-    index > previousIndex.current ? 1 : index < previousIndex.current ? -1 : directionRef.current
-  useLayoutEffect(() => {
-    if (index === previousIndex.current) return
-    directionRef.current = index > previousIndex.current ? 1 : -1
-    previousIndex.current = index
-  }, [index])
+  const [previous, setPrevious] = useState<{ index: number; direction: Direction }>(() => ({
+    index,
+    direction: index > 0 && index === count - 1 ? -1 : 1,
+  }))
+  if (index === previous.index) return previous.direction
+  const direction = index > previous.index ? 1 : -1
+  setPrevious({ index, direction })
   return direction
 }
 

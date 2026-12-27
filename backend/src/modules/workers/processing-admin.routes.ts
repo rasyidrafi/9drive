@@ -82,13 +82,10 @@ function availableTasks() {
 function routingPatch(
   input: z.infer<typeof routingBodySchema>,
   allowed: ReadonlySet<string>,
-) {
-  const patch: ProcessingRoutingMap = {}
-  for (const [task, rule] of Object.entries(input.routing)) {
-    if (!allowed.has(task)) validationError()
-    patch[task] = rule
-  }
-  return patch
+): ProcessingRoutingMap {
+  const entries = Object.entries(input.routing)
+  if (!entries.every(([task]) => allowed.has(task))) validationError()
+  return Object.fromEntries(entries)
 }
 
 export const processingAdminRouter = Router()

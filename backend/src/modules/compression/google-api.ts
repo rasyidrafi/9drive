@@ -247,7 +247,7 @@ async function sendPayload(options: SendPayloadOptions): Promise<Session> {
       'Content-Type': expected.mime,
       'Content-Length': String(payload.length),
       'Content-Range': `bytes ${serverOffset}-${sendEnd - ONE_BYTE}/${expected.total}`,
-    }, body: payload as unknown as BodyInit } })
+    }, body: payload } })
   } catch {
     const retry = await reconcile({ response: await query({ file: expected.file, url, total: expected.total }), expected, window })
     if (typeof retry === 'bigint' && retry > sendEnd) invalid('upload acknowledged unsent bytes')

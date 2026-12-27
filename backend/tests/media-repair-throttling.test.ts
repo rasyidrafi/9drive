@@ -1,6 +1,6 @@
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
-import { test } from 'node:test'
 import type { File, MediaJob } from '@prisma/client'
 
 Object.assign(process.env, {
@@ -24,9 +24,9 @@ function fixture(index: number): File {
   }
 }
 
-test('repairs have a shared per-process burst and a persisted per-identity cooldown', async t => {
+test('repairs have a shared per-process burst and a persisted per-identity cooldown', async () => {
   let time = performance.now()
-  t.mock.method(performance, 'now', () => time)
+  spyOn(performance, 'now').mockImplementation(() => time)
   const completedAt = new Date('2025-01-01T00:00:00.000Z')
   const files = Array.from({ length: 21 }, (_, index) => fixture(index))
   const jobs = new Map(files.map((file, index) => [file.id, {
@@ -79,3 +79,5 @@ test('repairs have a shared per-process burst and a persisted per-identity coold
   await enqueueInTransaction(tx, { file: files[20], priority: 100, repair: { outputKey: last.outputKey, updatedAt: last.updatedAt } })
   assert.equal(last.availableAt.getTime(), completedAt.getTime() + 180_000)
 })
+
+afterEach(() => { mock.restore() })

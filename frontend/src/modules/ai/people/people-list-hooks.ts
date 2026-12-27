@@ -4,19 +4,16 @@ import { clampOffset, isPeopleAccessDenied, isStaleError, peopleApi, type FaceLi
 
 type PeopleQuery = { kind: 'people'; mode: PeopleMode; profileId?: string; hidden: boolean; query: string }
 type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; personId: string | null }
-type PageQuery = PeopleQuery | FacesQuery
-
 type PageRequest<Q> = { active: boolean; query: Q; onWithdrawal: () => void }
 type PageRead = { signal: AbortSignal; revision?: number; offset: number }
 type PageResult<T> = { key: string; scopeKey: string; data: T | null; stale: boolean }
 type PageState<T> = ReturnType<typeof pagePresentation<T>> & { offset: number; setOffset: (offset: number) => void; refresh: () => void }
 
-function readPeoplePage(query: PageQuery, options: PageRead): Promise<PeopleList | FaceList> {
-  if (query.kind === 'people') {
-    const { mode, profileId, hidden, query: search } = query
-    return peopleApi.listPeople({ mode, profileId, hidden, query: search, ...options })
-  }
-  const { view, profileId, personId } = query
+function readPeoplePage({ mode, profileId, hidden, query }: PeopleQuery, options: PageRead): Promise<PeopleList> {
+  return peopleApi.listPeople({ mode, profileId, hidden, query, ...options })
+}
+
+function readFacePage({ view, profileId, personId }: FacesQuery, options: PageRead): Promise<FaceList> {
   if (view === null) throw new Error('A view is required to list faces')
   return peopleApi.listFaces({ view, profileId, personId, ...options })
 }
@@ -35,11 +32,12 @@ function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey,
   }
 }
 
-function usePeoplePage(request: PageRequest<PeopleQuery>): PageState<PeopleList>
-function usePeoplePage(request: PageRequest<FacesQuery>): PageState<FaceList>
-function usePeoplePage({ active, query, onWithdrawal }: PageRequest<PageQuery>): PageState<PeopleList | FaceList> {
+function useCollectionPage<Query, Data extends PeopleList | FaceList>(
+  { active, query, onWithdrawal }: PageRequest<Query>,
+  readPage: (query: Query, options: PageRead) => Promise<Data>,
+): PageState<Data> {
   const [generation, setGeneration] = useState(0)
-  const [result, setResult] = useState<PageResult<PeopleList | FaceList> | null>(null)
+  const [result, setResult] = useState<PageResult<Data> | null>(null)
   const scopeKey = JSON.stringify([query, generation])
   const [paging, setPaging] = useState({ scopeKey, offset: 0 })
   if (paging.scopeKey !== scopeKey) setPaging({ scopeKey, offset: 0 })
@@ -58,7 +56,7 @@ function usePeoplePage({ active, query, onWithdrawal }: PageRequest<PageQuery>):
     const controller = new AbortController()
     const { signal } = controller
     const revision = offset > 0 && anchor.current?.scope === scopeKey ? anchor.current.revision : undefined
-    readPeoplePage(query, { signal, revision, offset }).then(data => {
+    readPage(query, { signal, revision, offset }).then(data => {
       if (signal.aborted) return
       anchor.current = { scope: scopeKey, revision: data.revision }
       const nextOffset = clampOffset({ offset, total: data.total })
@@ -73,7 +71,7 @@ function usePeoplePage({ active, query, onWithdrawal }: PageRequest<PageQuery>):
       setResult({ key: requestKey, scopeKey, data: null, stale })
     })
     return () => controller.abort()
-  }, [active, scopeKey, requestKey, offset, onWithdrawal, query])
+  }, [active, scopeKey, requestKey, offset, onWithdrawal, query, readPage])
 
   return { ...pagePresentation(result, { active, requestKey, scopeKey }), offset, setOffset, refresh }
 }
@@ -84,7 +82,7 @@ export function usePeopleList({ allowed, mode, profileId, hidden, query, onWithd
   mode: PeopleMode; hidden: boolean; query: string
 }) {
   const request = useMemo<PeopleQuery>(() => ({ kind: 'people', mode, profileId, hidden, query }), [mode, profileId, hidden, query])
-  const page = usePeoplePage({ active: allowed, query: request, onWithdrawal })
+  const page = useCollectionPage({ active: allowed, query: request, onWithdrawal }, readPeoplePage)
   return { ...page, people: page.data?.items ?? [], total: page.data?.total ?? 0, loaded: page.data !== null }
 }
 
@@ -92,6 +90,6 @@ export function useFaceList({ allowed, faceView, personId, profileId, onWithdraw
   faceView: FaceView | null; personId: string | null
 }) {
   const request = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId }), [faceView, personId, profileId])
-  const page = usePeoplePage({ active: allowed && faceView !== null, query: request, onWithdrawal })
+  const page = useCollectionPage({ active: allowed && faceView !== null, query: request, onWithdrawal }, readFacePage)
   return { ...page, faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
 }

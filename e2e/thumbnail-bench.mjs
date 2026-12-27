@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Isolated browser benchmark for authenticated thumbnail delivery and client reuse.
 // Serves the built React app from frontend/dist and intercepts every /api request
 // with deterministic synthetic data. No backend, database, provider or production
@@ -23,7 +23,7 @@ const TIMEOUT_MS = 20000
 const SCROLL_AWAY_PX = 1200
 const GALLERY_API_LATENCY_MS = 8
 
-const HELP = `Usage: node e2e/thumbnail-bench.mjs [options]
+const HELP = `Usage: bun e2e/thumbnail-bench.mjs [options]
 
   --app <dir>            9Drive app root (default: parent of this script's directory)
   --dist <dir>           Built frontend directory (default: <app>/frontend/dist)
@@ -39,7 +39,7 @@ const HELP = `Usage: node e2e/thumbnail-bench.mjs [options]
   --skip-mobile          Skip the mobile viewport pass
   --help                 Show this help
 
-Build the app first with "cd frontend && npm run build" (default /api base).
+Build the app first with "cd frontend && bun run build" (default /api base).
 Thumbnail responses are mocked as Cache-Control: private, no-store, so repeat
 network counts reflect the app's client cache rather than the HTTP cache.`
 
@@ -89,7 +89,7 @@ const config = {
   skipMobile: Boolean(args['skip-mobile']),
 }
 if (!existsSync(join(config.distDir, 'index.html'))) {
-  console.error(`Built app not found at ${config.distDir}/index.html. Run "cd frontend && npm run build" first.`)
+  console.error(`Built app not found at ${config.distDir}/index.html. Run "cd frontend && bun run build" first.`)
   process.exit(2)
 }
 
@@ -914,7 +914,7 @@ async function main() {
     },
     build: { distDir: config.distDir, ...distStats(config.distDir) },
     environment: {
-      node: process.version,
+      bun: Bun.version,
       platform: `${platform()} ${release()} ${arch()}`,
       cpuCount: cpus().length,
       totalMemoryBytes: totalmem(),

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('video source is chosen once per open, so late HLS does not interrupt direct playback', async t => {
+test('video source is chosen once per open, so late HLS does not interrupt direct playback', async () => {
   process.env.NODE_ENV = 'development'
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://drive.test/' })
   for (const key of ['window', 'document', 'HTMLElement']) globalThis[key] = dom.window[key]
@@ -19,7 +19,7 @@ test('video source is chosen once per open, so late HLS does not interrupt direc
     return null
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')))
-  t.after(async () => { await act(async () => root.unmount()); await vite.close(); dom.window.close() })
+  onTestFinished(async () => { await act(async () => root.unmount()); await vite.close(); dom.window.close() })
   await act(async () => root.render(createElement(Probe, { url: '/preview/a', manifest: { state: 'pending' } })))
   assert.equal(current.url, '/preview/a')
   assert.equal(current.hls, undefined)

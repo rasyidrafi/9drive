@@ -18,7 +18,7 @@ export async function isRegistrationOpen() {
   return await hasNoUsers()
 }
 
-// WHY: Only the very first account becomes admin; existing installs promote the oldest account via the user_roles migration, then use `npm run user:set-role`.
+// WHY: Only the very first account becomes admin; existing installs promote the oldest account via the user_roles migration, then use `bun run user:set-role`.
 export async function roleForNewUser(): Promise<UserRole> {
   const noUsers = await hasNoUsers()
   return noUsers ? 'admin' : 'user'

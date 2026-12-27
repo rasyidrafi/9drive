@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, onTestFinished, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { act, createElement } from 'react'
@@ -13,7 +13,7 @@ let vite
 let MediaViewer
 let directionalPrefetchIndices
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -31,7 +31,7 @@ before(async () => {
   MediaViewer = module.MediaViewer
   directionalPrefetchIndices = prefetch.directionalPrefetchIndices
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 test('directional prefetch only warms nearby items ahead in the navigation direction', () => {
   assert.deepEqual(directionalPrefetchIndices({ index: 2, count: 5, direction: 1 }), [3, 4])
@@ -46,15 +46,16 @@ test('directional prefetch only warms nearby items ahead in the navigation direc
   }
 })
 
-test('rapid navigation follows the latest request and crosses a loading page with one press', async t => {
-  const { useChoose } = await vite.ssrLoadModule('/src/components/drive/media-viewer-navigation.ts')
+test('rapid navigation follows the latest request and crosses a loading page with one press', async () => {
+  const { useChoose, useViewerDirection } = await vite.ssrLoadModule('/src/components/drive/media-viewer-navigation.ts')
   const dom = new JSDOM('<main></main>')
   globalThis.window = dom.window
   globalThis.document = dom.window.document
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const { createRoot } = await import('react-dom/client')
-  const root = createRoot(document.querySelector('main'))
-  t.after(async () => {
+  const container = document.querySelector('main')
+  const root = createRoot(container)
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     dom.window.close()
     delete globalThis.window
@@ -66,7 +67,7 @@ test('rapid navigation follows the latest request and crosses a loading page wit
   function Viewer({ index, count }) {
     navigation = useChoose({ index, count, hasMore: true, loadMore: () => loads++,
       select: value => selections.push(value), resize() {} })
-    return null
+    return useViewerDirection(index, count)
   }
   const render = (index, count) => act(async () => root.render(createElement(Viewer, { index, count })))
   await render(0, 3)
@@ -76,19 +77,22 @@ test('rapid navigation follows the latest request and crosses a loading page wit
   assert.deepEqual(selections, [1, 2])
   assert.equal(loads, 1)
   await render(2, 3)
+  assert.equal(container.textContent, '1')
   await render(2, 5)
+  assert.equal(container.textContent, '1', 'adding items keeps the last direction')
   assert.deepEqual(selections, [1, 2, 3])
   await render(4, 5)
   navigation.move(1)
   navigation.move(-1)
   await render(3, 6)
+  assert.equal(container.textContent, '-1')
   assert.deepEqual(selections, [1, 2, 3, 3], 'back cancels the pending page advance')
 })
 
-test('viewer first paint keeps the stage placeholder and filmstrip thumbnail boxes stable', (t) => {
+test('viewer first paint keeps the stage placeholder and filmstrip thumbnail boxes stable', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { fullscreenEnabled: false } })
-  t.after(() => {
+  onTestFinished(() => {
     if (original) Object.defineProperty(globalThis, 'document', original)
     else delete globalThis.document
   })

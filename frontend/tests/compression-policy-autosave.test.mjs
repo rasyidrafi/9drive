@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, Panel, root, container, calls, responses
 const initial = { automatic: true, imageMiB: 5, videoMiB: 100, mode: 'review' }
-before(async () => {
+beforeAll(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true })
@@ -17,7 +17,7 @@ before(async () => {
   ;({ CompressionPolicyPanel: Panel } = await vite.ssrLoadModule('/src/modules/settings/compression-policy-panel.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render() {
   calls = []; responses = []

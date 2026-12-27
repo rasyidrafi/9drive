@@ -65,7 +65,7 @@ export function parseProcessingRoutingResponse(value: unknown): ProcessingRoutin
   if (routing === null) return null
   const parsed = createDefaultProcessingRouting()
   for (const task of processingTasks) {
-    const raw = routing[task]
+    const raw: unknown = Object.getOwnPropertyDescriptor(routing, task)?.value
     if (raw === undefined || raw === null) continue
     const rule = parseRoutingRule(raw)
     if (rule === null) return null

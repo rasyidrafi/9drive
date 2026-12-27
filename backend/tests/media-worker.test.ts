@@ -1,7 +1,7 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import sharp from 'sharp'
 import { MediaWorkerClient } from '../src/modules/media-renderer/client.js'
@@ -45,11 +45,11 @@ async function close(instance: Server) {
   await new Promise<void>(resolve => instance.close(() => resolve()))
 }
 
-test('claim rejects a legacy lease field', async t => {
+test('claim rejects a legacy lease field', async () => {
   const fixture = await server((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ job: job() }))
   })
-  t.after(() => close(fixture.instance))
+  onTestFinished(() => close(fixture.instance))
   await assert.rejects(new MediaWorkerClient(fixture.url, credential).claim(new AbortController().signal), { code: 'INVALID_JOB' })
 })
 
@@ -71,7 +71,7 @@ function mockClient(overrides: Partial<MockClient> = {}): MockClient {
   }
 }
 
-test('built-in worker heartbeats, claims, renews, range-reads and uploads a real thumbnail', async t => {
+test('built-in worker heartbeats, claims, renews, range-reads and uploads a real thumbnail', async () => {
   const image = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'orange' } }).png().toBuffer()
   const claimed = job({ sizeBytes: String(image.length) })
   let heartbeats = 0
@@ -114,9 +114,9 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
       } else throw new Error('unexpected route')
     }
   })
-  t.after(() => close(fixture.instance))
+  onTestFinished(() => close(fixture.instance))
   const controller = new AbortController()
-  t.after(() => controller.abort())
+  onTestFinished(() => controller.abort())
   const worker = runMediaWorker(new MediaWorkerClient(fixture.url, credential), { signal: controller.signal, timing: {
     heartbeatMs: 20, idlePollMs: 10, errorPollMs: 10, renewMaxMs: 20,
     render: async (item, options) => { await sleep(100); return renderThumbnail(item, options) },
@@ -136,7 +136,7 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
   assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 192])
 })
 
-test('input requires the exact requested range and stops on malformed or oversized responses', async t => {
+test('input requires the exact requested range and stops on malformed or oversized responses', async () => {
   let mode = 'valid'
   const fixture = await server((req, res) => {
     assert.equal(req.headers.range, 'bytes=0-3')
@@ -148,7 +148,7 @@ test('input requires the exact requested range and stops on malformed or oversiz
     if (mode === 'encoded') headers['Content-Encoding'] = 'gzip'
     res.writeHead(206, headers).end(mode === 'short' || mode === 'wrong-length' ? 'abc' : mode === 'overlong' ? 'abcdef' : 'abcd')
   })
-  t.after(() => close(fixture.instance))
+  onTestFinished(() => close(fixture.instance))
   const client = new MediaWorkerClient(fixture.url, credential)
   const signal = new AbortController().signal
   await assert.rejects(client.readRange(job(), { start: 0, end: 16 * 1024 * 1024, total: 16 * 1024 * 1024 + 1, signal }), { code: 'INPUT_TOO_LARGE' })
@@ -262,27 +262,27 @@ test('worker retries claim/heartbeat failures and resumes processing', async () 
   assert.ok(beats >= 2)
 })
 
-test('job access rejected by server is not followed by a fail or result', async t => {
+test('job access rejected by server is not followed by a fail or result', async () => {
   const paths: string[] = []
   const fixture = await server((req, res) => { paths.push(req.url ?? ''); res.writeHead(403).end() })
-  t.after(() => close(fixture.instance))
+  onTestFinished(() => close(fixture.instance))
   await processMediaJob(new MediaWorkerClient(fixture.url, credential), { job: job(), shutdown: new AbortController().signal })
   assert.deepEqual(paths, ['/worker/v2/media/jobs/job-1/input'])
 })
 
-test('worker never follows redirects with bearer credentials', async t => {
+test('worker never follows redirects with bearer credentials', async () => {
   let redirected = 0
   const target = await server((_req, res) => { redirected++; res.writeHead(204).end() })
-  t.after(() => close(target.instance))
+  onTestFinished(() => close(target.instance))
   const origin = await server((_req, res) => { res.writeHead(302, { Location: target.url }).end() })
-  t.after(() => close(origin.instance))
+  onTestFinished(() => close(origin.instance))
   await assert.rejects(new MediaWorkerClient(origin.url, credential).heartbeat({ formats: [], signal: new AbortController().signal }), { code: 'INPUT_UNAVAILABLE' })
   assert.equal(redirected, 0)
 })
 
-test('oversized claim responses and unsafe worker configuration are rejected', async t => {
+test('oversized claim responses and unsafe worker configuration are rejected', async () => {
   const fixture = await server((_req, res) => { res.writeHead(200).end('x'.repeat(128 * 1024)) })
-  t.after(() => close(fixture.instance))
+  onTestFinished(() => close(fixture.instance))
   await assert.rejects(new MediaWorkerClient(fixture.url, credential).claim(new AbortController().signal), { code: 'INPUT_UNAVAILABLE' })
   assert.throws(() => new MediaWorkerClient('http://user:password@localhost/', credential), /Invalid media worker configuration/)
   assert.throws(() => new MediaWorkerClient('http://localhost/?secret=value', credential), /Invalid media worker configuration/)

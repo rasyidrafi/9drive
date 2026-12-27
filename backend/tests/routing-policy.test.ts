@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { chooseAccount, eligibleAccounts } from '../src/modules/uploads/routing-policy.js'
 
 const drive = (id: string, availableBytes: bigint | null) => ({

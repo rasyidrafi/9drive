@@ -1,117 +1,130 @@
 # TypeScript guardrails
 
-Both services use the same policy in `biome.jsonc`, `scripts/eslint.mjs` and
-`scripts/architecture.mjs`. The frontend adds the framework-independent React
-Doctor [recommended ESLint preset](https://www.react.doctor/docs/configuration/eslint-and-oxlint-plugins).
-The [local agent skill](../.agents/skills/react-doctor/SKILL.md) uses the locked CLI;
-no global install or deployment change is required.
-Use Node 24. From the application checkout (`9drive/`):
+Use Bun 1.5.0. Both services use Biome and native typed Bun lint. The
+frontend adds DOM assertion lint and a separate React Doctor configuration.
+Shared policy lives in `biome.jsonc`, `scripts/lint.config.mjs`,
+`scripts/policy.mjs` and `scripts/native-rules.mjs`.
+
+## Setup
+
+From each affected service (`backend/` or `frontend/`):
 
 ```sh
-npm --prefix backend ci --include=dev
-npm --prefix backend/src/modules/ai ci
-npm --prefix backend run prisma:generate
-npm --prefix frontend ci --include=dev
-node --test scripts/architecture.test.mjs scripts/guardrails.test.mjs
+../scripts/safe-check.sh bun install --frozen-lockfile
 ```
 
-Generation needs a valid `DATABASE_URL` (a disposable fixture URL works); do not
-migrate a live database. Typed lint uses `tsconfig.ai.json` so it checks optional
-modules as well as core. Keep testing **both** builds: their extension aliases differ.
-When moving an optional frontend entry point, update `vite.config.ts` and
-`tsconfig.ai.json` together and check the matching core fallback. A type check
-alone will not verify which implementation the production bundle loads.
-The image processor is also forked directly as TypeScript in source tests, without
-a loader. Use explicit `.ts` extensions for its relative imports; the backend
-compiler rewrites them to `.js` for the built worker. Test both entry points when
-changing this module graph.
+In `backend/`, also generate Prisma with a disposable fixture URL (never
+migrate a live database). Pass the URL inside the wrapped command because
+the user systemd service does not inherit arbitrary shell variables:
+
+```sh
+../scripts/safe-check.sh env DATABASE_URL=mysql://fixture:fixture@127.0.0.1:1/unused bun run prisma:generate
+```
+
+Install the separate backend AI dependencies when checking optional AI or
+running full typed backend lint (`tsconfig.ai.json` includes those modules):
+
+```sh
+# backend/
+../scripts/safe-check.sh bun install --cwd src/modules/ai --frozen-lockfile
+```
 
 ## Local checks
 
-Run in `backend/` or `frontend/`:
-
-Run only tests affected by the change. Bare `npm test` fails intentionally.
-Pass explicit test files, including `tests/ai/` cases when relevant:
+Run only tests affected by the change. `bun run test` without a file fails
+intentionally. Use explicit paths, including `tests/ai/` for affected optional
+AI behavior:
 
 ```sh
 # frontend/
-../scripts/safe-check.sh npm test -- tests/video-player.test.mjs
+../scripts/safe-check.sh bun run test -- tests/video-player.test.mjs
 # backend/
-../scripts/safe-check.sh npm test -- tests/google-startup.test.ts
+../scripts/safe-check.sh bun run test -- tests/google-startup.test.ts
 ```
 
-Reserve the complete core shards (`test:1`, `test:2`, plus backend `test:3`)
-and `test:ai` for CI or explicitly requested full runs.
-Backend tests use `9drive-video` on PATH or build it in a temporary directory
-with a C compiler, pkg-config and the FFmpeg development libraries.
+Reserve `test:1`, `test:2`, backend `test:3`, and `test:ai` for CI or
+explicitly requested full runs. Backend tests use `9drive-video` on PATH
+or build it in a temporary directory with a C compiler, pkg-config and FFmpeg
+development libraries.
 
-- `npm run lint` runs Biome lint then typed ESLint over `src`. Run
-  `npm run lint:eslint` independently when Biome fails. Formatting is checked
-  separately by `npm run format:check`.
-- `npm run lint:fix -- src/path/to/file.ts` applies Biome formatting and safe lint
-  fixes, then a small allowlist of ESLint fixes. It reports outstanding findings.
-  Inspect the diff. **Do not use unrestricted `eslint --fix`**: the no-comments
-  plugin can remove explanations of security constraints and protocol behavior.
-- In `backend/`, `npm run typecheck:tests` checks `src` and `tests`, including
-  AI and skipped integration fixtures. The no-emit test configuration targets
-  ES2024 for Node 24 APIs such as `Promise.withResolvers`; the production
-  compiler target is unchanged. This catches stale injected function signatures
-  even in branches that the fixture does not exercise at runtime.
-- In `frontend/`, `npm run doctor -- --scope changed --base HEAD --include-untracked`
-  checks working changes. `npm run doctor -- --scope full` includes project checks
-  outside the ESLint plugin. For a local code-only run, append `--no-telemetry --no-supply-chain`; that skips the hosted score and dependency service.
-- Run focused tests, `npm run build` and `npm run build:ai` as
-  applicable. `scripts/verify-ci.sh core` and `scripts/verify-ci.sh ai` provide the
-  native media dependencies in Docker; use a disposable checkout.
+From the affected service, prefix each command below with
+`../scripts/safe-check.sh` and run one at a time:
+
+- `bun run lint` runs Biome, typed Bun lint, and (frontend only) DOM assertion
+  lint. Run `bun run lint:biome`, `bun run lint:bun`, or frontend
+  `bun run lint:dom` independently to isolate findings.
+- For a fast feedback loop on source edits, run `bun run lint:changed`.
+  It runs typed Bun lint and TypeScript diagnostics on source files selected
+  relative to `HEAD`. It does not replace Biome or DOM lint, and can miss
+  problems in unchanged callers or effects of changes to shared types,
+  configuration, or dependencies. To force a full typed Bun check, run
+  `bun run lint:bun` (no changed-file filter); use `bun run lint` for all
+  service lint checks.
+- For incremental project-wide TypeScript checks during development, run
+  `bun run typecheck` for core and `bun run typecheck:ai` when optional AI
+  or shared types used by AI are affected. These reuse build information;
+  they do not run lint rules.
+- `bun run format:check` checks formatting separately. Use
+  `bun run lint:fix -- src/path/to/file.ts` for focused fixes; inspect the diff
+  and rerun the check. Do not blanket-autofix or weaken policy to clear findings.
+- Backend `bun run typecheck:tests` checks fixture signatures, including optional
+  AI and skipped integration fixtures that may not execute at runtime.
+- Frontend `bun run doctor:local` checks changes relative to `HEAD`;
+  `bun run doctor` scans all frontend source. Both use native Bun lint with
+  `frontend/doctor.config.json`. Bun 1.5 exposes its native JSX accessibility
+  and React rules through this JSON config format. The small local
+  React policy adds checks for direct effect resource cleanup, raw HTML,
+  unstable keys and numeric JSX conditions. Cleanup checking does not prove
+  every control-flow path or follow external helpers. This is a lint check,
+  not a full React Doctor ruleset or a health score.
+  Profile expensive renders before memoizing props. Inline callbacks, JSX and
+  literals are not by themselves performance defects. We also avoid blanket
+  export splitting for Fast Refresh and tag substitutions that turn status
+  messages into form outputs or labelled control groups into select optgroups.
+  The label check recognizes `Input`, which renders a native input.
+- Use `bun run build` for affected core changes and `bun run build:ai` when
+  optional AI is affected. Check both frontend builds when changing extension
+  aliases, optional entry points or fallbacks. Keep `vite.config.ts` and
+  `tsconfig.ai.json` aligned: type checking alone cannot confirm which module
+  the production bundle loads.
+
+The wrapper shares four admission slots across checkouts under the same user
+systemd manager. Single-file tests and Biome/DOM lint take one slot (1 GiB soft,
+1.5 GiB hard, 150% CPU); full/typed lint (including `bun run lint:changed`),
+Doctor and recognized service typechecks take two (2 GiB
+soft, 3 GiB hard, 200% CPU); builds, installs, fixes and everything else take
+all four at the heavier limits. Use `bun run typecheck` or `bun run typecheck:ai`
+in either service; the backend also recognizes `bun run typecheck:core` and
+`bun run typecheck:tests`. Exact invocations lock the incremental cache before
+claiming slots; backend `typecheck` and `typecheck:core` share one cache. Each check has no swap, 128 tasks, at most
+300 seconds after admission and a 900-second startup limit including queueing.
+Missing resource controls are errors, not a reason to run uncapped. See
+[AGENTS.md](../AGENTS.md) for failure handling.
 
 ## Enforcement
 
-`guardrails.yml` runs both Biome lint passes, backend fixture type checking,
-rule tests and full typed ESLint for both services on PRs and manual runs.
-This covers unchanged callers affected by a type or configuration change.
-The rule tests verify the effective configs for core and optional AI files,
-including every installed React Doctor recommended rule on TS and TSX.
-The separate [React Doctor PR report](https://www.react.doctor/docs/overview/quickstart)
-is advisory and runs without hosted scoring or dependency checks.
+`guardrails.yml` runs repository policy tests, backend fixture type checking,
+Biome, DOM assertions and full typed Bun lint. Full lint covers unchanged
+callers affected by type or configuration changes. Guardrails also runs
+`bun run doctor --quiet` across all frontend source: React lint errors fail
+CI, and warnings are omitted from this check. The separate, nonblocking
+React Doctor workflow reports findings only in files changed relative to the
+PR base SHA (`bun run doctor --changed=<base-sha>`).
 
-To opt into the repository pre-commit hook, check `git config --get core.hooksPath`
-first. If you have no existing hook manager or pre-commit hook, run
-`git config --local core.hooksPath .githooks` from `9drive/`. To remove this
-setting, run `git config --local --unset core.hooksPath`. The hook checks Biome
-for affected services and ESLint for staged lines without rewriting the index.
-Staged frontend source also gets an advisory [React Doctor scan](https://www.react.doctor/docs/getting-started/install-for-coding-agents).
-Partially staged source must be staged or stashed before this check. No hook is
-installed globally.
+To opt into pre-commit checks, run `git config --get core.hooksPath` first.
+If no hook manager or pre-commit hook is configured, run
+`git config --local core.hooksPath .githooks` from the application root.
+Undo with `git config --local --unset core.hooksPath`. The hook runs Biome
+on staged sources and gates typed Bun lint findings on staged lines without
+rewriting the index. Stage or stash remaining changes to partially staged files.
 
-Claude Code launched at the application root can use `.claude/settings.json`:
-Edit/Write/MultiEdit requests targeting lint policy are blocked; after source edits,
-`scripts/agent-lint.mjs` applies the focused fixes and sends failures back to the
-agent. After three consecutive failures on the same file in one session it requests
-human intervention. This is agent feedback, not a security boundary around shell
-commands. Other agents should follow [AGENTS.md](../AGENTS.md).
+For committed changes, run `./scripts/safe-check.sh bun scripts/lint-changes.mjs --base <full-base-SHA>`
+from the application root. Rename destinations count as new lines. Do not add
+together counts from typed lint, React Doctor, Biome lint and formatting.
 
-## Policy choices
-
-The [AI lint guide](https://github.com/sneg55/agent-starter/blob/main/guides/lint-rules-for-ai.md)
-assigns syntax to Biome and typing, imports, complexity and security to ESLint.
-We use `import-x` with the TypeScript resolver for ESLint 10, NodeNext `.js`
-specifiers and Vite aliases. The [readability article](https://medium.com/@albro/eslint-as-ai-guardrails-the-rules-that-make-ai-code-readable-8899c71d3446)
-supplies stricter parameter and literal limits. Use cohesion and complexity, not
-line counts, to decide when to split functions or files. The [large-codebase guide](https://github.com/sneg55/agent-starter/blob/main/guides/large-codebase-best-practices.md)
-adds import direction, flag parsing, nonblocking I/O and startup checks. Necessary
-`WHY:`/`DESIGN:` comments and license notices take precedence over a blanket ban.
-Keep API field names, Express signatures and database mappings compatible; do not
-use rest tuples, casts or meaningless constants merely to satisfy a threshold.
-`architecture/max-expanded-params` counts positions destructured from a rest
-argument, including skipped positions. An options object is one argument; a
-real variadic list is not expanded. Update all internal callers in the same change.
-
-## Reading changed-line results
-
-For focused feedback use the staged hook or `node scripts/lint-changes.mjs --base <full-base-SHA>`.
-The local gate calculates
-zero-context ranges one file at a time, so a moved module can count as a new
-file even when a repository-wide diff recognizes the rename. Full ESLint,
-React Doctor, Biome lint and formatting are separate checks; their counts
-should not be added together. See the [structure audit](structure-audit.md)
-for the last verified snapshot and known gaps.
+Claude Code can use `.claude/settings.json` and `scripts/agent-lint.mjs` for
+policy protection and focused feedback. This is not a security boundary around
+shell commands. After three failed repair attempts on the same file, report the
+blocker instead of disabling rules. Preserve necessary security and protocol
+comments, and keep API fields, framework signatures and database mappings
+compatible when addressing findings.

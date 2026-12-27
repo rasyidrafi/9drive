@@ -1,5 +1,5 @@
+import { beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
 import type { Request, Response as ExpressResponse } from 'express'
 
 Object.assign(process.env, {

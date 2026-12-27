@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -8,7 +8,7 @@ const src = fileURLToPath(new URL('../src', import.meta.url))
 const contextId = `${src}/context/UploadContext.tsx`
 let dom, vite, act, createElement, createRoot, UploadStatus, setUpload
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test', pretendToBeVisual: true })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document,
@@ -41,21 +41,26 @@ before(async () => {
   ;({ UploadStatus } = await vite.ssrLoadModule('/src/layouts/UploadStatus.tsx'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 const file = overrides => ({ name: 'clip.mp4', size: 1000, status: 'uploading', percent: 0, canCancel: true, ...overrides })
 
-async function mount(t, files) {
+async function mount(files) {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const frames = []
   const calls = []
-  const noRequests = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected request') })
-  t.mock.method(globalThis, 'requestAnimationFrame', callback => frames.push(callback))
-  t.after(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-    assert.equal(noRequests.mock.callCount(), 0)
+  const noRequests = spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Unexpected request') })
+  const animationFrames = spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+  onTestFinished(async () => {
+    try {
+      await act(async () => root.unmount())
+      assert.equal(noRequests.mock.calls.length, 0)
+    } finally {
+      container.remove()
+      animationFrames.mockRestore()
+      noRequests.mockRestore()
+    }
   })
   const context = {
     getSavedUploadCount: () => 0,
@@ -79,10 +84,10 @@ async function mount(t, files) {
   return { container, calls, render, findButton, click, frames }
 }
 
-test('failure and completion transitions announce exactly once across progress updates', async t => {
+test('failure and completion transitions announce exactly once across progress updates', async () => {
   const active = file({ name: 'active.mp4' })
   const failing = file()
-  const { container, render } = await mount(t, [active, failing])
+  const { container, render } = await mount([active, failing])
   const region = container.querySelector('[role="status"]')
   assert.ok(region)
   assert.equal(region.textContent, '')
@@ -95,7 +100,7 @@ test('failure and completion transitions announce exactly once across progress u
   }
   const observer = new dom.window.MutationObserver(record)
   observer.observe(region, { childList: true, subtree: true, characterData: true })
-  t.after(() => observer.disconnect())
+  onTestFinished(() => observer.disconnect())
   const update = async (files, overrides) => {
     await render(files, overrides)
     assert.ok(container.querySelector('[role="status"]') === region, 'Progress must not remount the live region')
@@ -113,11 +118,11 @@ test('failure and completion transitions announce exactly once across progress u
   ])
 })
 
-test('identical names and sizes retain independent row actions and row focus during updates', async t => {
+test('identical names and sizes retain independent row actions and row focus during updates', async () => {
   const active = file()
   const failed = file({ status: 'error' })
   const queued = file({ status: 'preparing', queued: true })
-  const { container, render, click, calls } = await mount(t, [active, failed, queued])
+  const { container, render, click, calls } = await mount([active, failed, queued])
   const rows = [...container.querySelectorAll('[tabindex="-1"]')]
   assert.equal(rows.length, 3)
   await click('Retry clip.mp4')
@@ -131,8 +136,8 @@ test('identical names and sizes retain independent row actions and row focus dur
   assert.deepEqual(calls, [['retry', 1], ['cancel', 2], ['cancel', 0]])
 })
 
-test('bulk cancellation starts on the safe action, Escape restores focus, and only confirmation cancels', async t => {
-  const { container, click, calls, findButton, frames } = await mount(t, [file(), file()])
+test('bulk cancellation starts on the safe action, Escape restores focus, and only confirmation cancels', async () => {
+  const { container, click, calls, findButton, frames } = await mount([file(), file()])
   const trigger = 'Cancel all remaining uploads'
   const dialog = () => container.querySelector('[role="alertdialog"][open]')
   await click(trigger)
@@ -153,9 +158,9 @@ test('bulk cancellation starts on the safe action, Escape restores focus, and on
   assert.deepEqual(calls, [['cancel all']])
 })
 
-test('bulk confirmation closes when no files are cancellable and does not reopen on its own', async t => {
+test('bulk confirmation closes when no files are cancellable and does not reopen on its own', async () => {
   const files = [file(), file()]
-  const { container, click, calls, findButton, render } = await mount(t, files)
+  const { container, click, calls, findButton, render } = await mount(files)
   const trigger = 'Cancel all remaining uploads'
   const dialog = () => container.querySelector('[role="alertdialog"]')
   await click(trigger)
@@ -169,12 +174,12 @@ test('bulk confirmation closes when no files are cancellable and does not reopen
   assert.deepEqual(calls, [])
 })
 
-test('preparing and queued bytes count toward ETA while retrying contributes remaining bytes and speed', async t => {
+test('preparing and queued bytes count toward ETA while retrying contributes remaining bytes and speed', async () => {
   const preparing = file({ status: 'preparing', size: 3000, bytesPerSecond: 900 })
   const queued = file({ status: 'preparing', queued: true, size: 2000 })
   const retrying = file({ status: 'retrying', size: 4000, percent: 50, bytesPerSecond: 200 })
   const done = file({ status: 'done', percent: 100, canCancel: false })
-  const { container, render } = await mount(t, [preparing, queued])
+  const { container, render } = await mount([preparing, queued])
   const progressValue = () => container.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')
   assert.equal(progressValue(), null)
   assert.match(container.textContent, /0 of 2 uploaded/)

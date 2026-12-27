@@ -51,8 +51,7 @@ async function putGoogleChunk(
       'Content-Range': range.header,
       'Content-Length': (range.endByte - range.startByte + ONE_BYTE).toString(),
     },
-    // WHY: Node's fetch supports async iterable bodies, unlike the DOM BodyInit type.
-    body: req as AsyncIterable<Uint8Array> as BodyInit,
+    body: req,
     duplex: 'half',
     signal,
   }

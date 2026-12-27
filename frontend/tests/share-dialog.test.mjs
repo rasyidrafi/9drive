@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { createShareDialog } from '../src/lib/share-dialog.ts'
 
 const fileA = { id: 'a', name: 'First file' }

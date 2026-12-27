@@ -1,5 +1,5 @@
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test, { before } from 'node:test'
 import { ActionError, applyAction } from '../../src/modules/ai/people/actions.js'
 import { autoMerge as mergeWithPolicy, proposeMerge } from '../../src/modules/ai/people/auto-merge.js'
 import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
@@ -7,7 +7,7 @@ import { withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
 import { loadProfileCatalog, profiles } from '../../src/modules/ai/profile-catalog.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 const a = '11111111-1111-4111-8111-111111111111'
 const b = '22222222-2222-4222-8222-222222222222'

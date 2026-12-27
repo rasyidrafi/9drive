@@ -1,11 +1,12 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import childProcess, { execFile } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import * as childProcess from 'node:child_process'
+import { ChildProcess, execFile, type SpawnOptions } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { watch } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { deflateSync } from 'node:zlib'
 import sharp from 'sharp'
@@ -86,12 +87,11 @@ function pixel(frame: { rgba: Buffer; width: number }, x: number, y: number): nu
 }
 
 let ffmpeg = false
-test.before(async () => {
+await (async () => {
   try { await exec('ffmpeg', ['-version']); ffmpeg = true } catch { /* optional in a local checkout */ }
-})
+})()
 
-test('APNG uses real delays, composes blend/disposal, and keeps straight alpha', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('APNG uses real delays, composes blend/disposal, and keeps straight alpha', async () => {
   const input = apng(4, 3, [
     { width: 4, height: 3, colour: [255, 0, 0, 255], delay: 1 },
     { width: 2, height: 2, colour: [0, 0, 255, 128], delay: 3, blend: 1, dispose: 2 },
@@ -110,10 +110,9 @@ test('APNG uses real delays, composes blend/disposal, and keeps straight alpha',
   assert.deepEqual(pixel(frames[2], 3, 2), [0, 255, 0, 128], 'source replaces rather than blends')
   assert.equal(pixel(frames[3], 3, 2)[3], 0, 'background disposal clears the green rectangle')
   assert.deepEqual(pixel(frames[3], 2, 1), [255, 255, 255, 255])
-})
+}, 120_000)
 
-test('APNG uses 100 ms for a zero delay and preserves valid short delays', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('APNG uses 100 ms for a zero delay and preserves valid short delays', async () => {
   const input = apng(2, 2, Array.from({ length: 4 }, (_, i) => ({
     width: 2, height: 2, colour: [i * 40, 0, 0, 255] as [number, number, number, number],
   })))
@@ -139,10 +138,9 @@ test('APNG uses 100 ms for a zero delay and preserves valid short delays', async
   assert.ok(frames.some(candidate => Math.abs(candidate.timestampMs - 115) <= 1))
   const last = frames.at(-1)!
   assert.equal(pixel(last, 0, 0)[0], 120, 'planned times and decoded frame indices stay aligned')
-})
+}, 120_000)
 
-test('APNG excludes a non-animated default image and honours EXIF rotation', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('APNG excludes a non-animated default image and honours EXIF rotation', async () => {
   const input = apng(4, 2, [
     { width: 4, height: 2, colour: [255, 0, 0, 255] },
     { x: 3, y: 0, width: 1, height: 1, colour: [0, 255, 0, 255] },
@@ -152,10 +150,9 @@ test('APNG excludes a non-animated default image and honours EXIF rotation', asy
   assert.deepEqual(frames.map(frame => frame.timestampMs), [0, 1000])
   assert.deepEqual(pixel(frames[0], 0, 0), [255, 0, 0, 255], 'blue default image is not a timed frame')
   assert.deepEqual(pixel(frames[1], 1, 3), [0, 255, 0, 255])
-})
+}, 120_000)
 
-test('APNG colour profiles are converted to sRGB on the composited frame', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('APNG colour profiles are converted to sRGB on the composited frame', async () => {
   const reference = await sharp({ create: { width: 2, height: 2, channels: 4, background: '#ff331180' } })
     .withIccProfile('p3').png().toBuffer()
   const expected = await sharp(reference).toColourspace('srgb').ensureAlpha().raw().toBuffer()
@@ -173,10 +170,9 @@ test('APNG colour profiles are converted to sRGB on the composited frame', async
   const frames = await sequenceFrames(withProfile, { mime: 'image/png', signal: signal() })
   assert.equal(frames.length, 2)
   for (const frame of frames) assert.deepEqual(frame.rgba, expected)
-})
+}, 120_000)
 
-test('APNG scales down only, and bounds a long cycle to at most 240 decoded frames', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
+test.skipIf(!ffmpeg)('APNG scales down only, and bounds a long cycle to at most 240 decoded frames', async () => {
   const large = apng(640, 200, [
     { width: 640, height: 200, colour: [255, 0, 0, 255] },
     { width: 640, height: 200, colour: [0, 255, 0, 255] },
@@ -189,7 +185,7 @@ test('APNG scales down only, and bounds a long cycle to at most 240 decoded fram
   assert.ok(bounded.at(-1)!.time > 0.6 && bounded.at(-1)!.time < 236 / 300)
   for (const frame of bounded) assert.equal(frame.rgba[0], Math.round(frame.time * 300) % 256)
   for (const frame of bounded) assert.equal(frame.timestampMs, Math.round(frame.time * 300) * 1000)
-})
+}, 120_000)
 
 test('static formats stay on the still path and MIME/container mismatches fail closed', async () => {
   const png = await sharp({ create: { width: 10, height: 8, channels: 3, background: 'red' } }).png().toBuffer()
@@ -219,19 +215,41 @@ test('malformed APNG metadata, CRCs, huge canvases and oversized input fail befo
   await assert.rejects(sequenceFrames(Buffer.alloc(16 * 1024 * 1024 + 1), { mime: 'image/png', signal: signal() }))
 })
 
-test('real timed AVIF samples across the primary AV1 track, not its still cover item', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
-  const dir = await mkdtemp(join(tmpdir(), 'media-avif-sequence-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const path = join(dir, 'timeline.avif')
+async function encodeAvif(args: string[]) {
+  if (!ffmpeg) return undefined
+  const dir = await mkdtemp(join(tmpdir(), 'media-avif-fixture-'))
+  const output = join(dir, 'input.avif')
   try {
-    await exec('ffmpeg', [
-      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:s=64x48:r=5:d=2',
-      '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='gte(t,0.4)'",
-      '-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '1', '-loop', '0', '-f', 'avif', path,
-    ], { timeout: 20_000 })
-  } catch { return t.skip('FFmpeg AVIF encoder unavailable on this host') }
-  const input = await readFile(path)
+    await exec('ffmpeg', [...args, output], { timeout: 20_000 })
+    return await readFile(output)
+  } catch {
+    return undefined
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+const avif0 = await encodeAvif([
+  '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:s=64x48:r=5:d=2',
+  '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=red:t=fill:enable='gte(t,0.4)'",
+  '-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '1', '-loop', '0', '-f', 'avif',
+])
+const avif1 = await encodeAvif([
+  '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=48x32:rate=10:duration=0.6',
+  '-vf', "setpts='N*N/10/TB'", '-fps_mode', 'vfr',
+  '-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '1', '-f', 'avif',
+])
+const avif2 = await encodeAvif([
+  '-v', 'error', '-y',
+  '-f', 'lavfi', '-i', 'color=red:s=48x32:r=5:d=2',
+  '-f', 'lavfi', '-i', 'color=black:s=48x32:r=5:d=2,format=gray',
+  '-filter_complex', "[1:v]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='gte(t,0.4)',format=gray[a]",
+  '-map', '0:v', '-map', '[a]', '-c:v', 'libaom-av1', '-cpu-used', '8',
+  '-pix_fmt:v:0', 'yuv420p', '-pix_fmt:v:1', 'gray', '-threads', '1', '-f', 'avif',
+])
+
+test.skipIf(!avif0)('real timed AVIF samples across the primary AV1 track, not its still cover item', async () => {
+  const input = avif0!
   const frames = await sequenceFrames(input, { mime: 'image/avif', signal: signal() })
   assert.ok(frames.length >= 4 && frames.length <= 6)
   assert.equal(frames[0].time, 0)
@@ -247,42 +265,18 @@ test('real timed AVIF samples across the primary AV1 track, not its still cover 
     wideGamut.writeUInt16BE(12, nclx + 4) // Display P3 primaries, not sRGB
     await assert.rejects(sequenceFrames(wideGamut, { mime: 'image/avif', signal: signal() }), /unsupported/)
   }
-})
+}, 120_000)
 
-test('timed AVIF uses presentation timestamps rather than frame ordinal', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
-  const dir = await mkdtemp(join(tmpdir(), 'media-avif-vfr-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const path = join(dir, 'variable.avif')
-  try {
-    await exec('ffmpeg', [
-      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=48x32:rate=10:duration=0.6',
-      '-vf', "setpts='N*N/10/TB'", '-fps_mode', 'vfr',
-      '-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '1', '-f', 'avif', path,
-    ], { timeout: 20_000 })
-  } catch { return t.skip('FFmpeg variable-rate AVIF encoder unavailable on this host') }
-  const frames = await sequenceFrames(await readFile(path), { mime: 'image/avif', signal: signal() })
+test.skipIf(!avif1)('timed AVIF uses presentation timestamps rather than frame ordinal', async () => {
+  const input = avif1!
+  const frames = await sequenceFrames(input, { mime: 'image/avif', signal: signal() })
   const expected = [0, 0.1 / 2.6, 0.4 / 2.6, 0.9 / 2.6, 1.6 / 2.6]
   assert.equal(frames.length, expected.length)
   frames.forEach((frame, i) => assert.ok(Math.abs(frame.time - expected[i]) < 1e-8))
-})
+}, 120_000)
 
-test('timed AVIF alpha track is paired to its primary track, not treated as depth', async t => {
-  if (!ffmpeg) return t.skip('ffmpeg unavailable')
-  const dir = await mkdtemp(join(tmpdir(), 'media-avif-alpha-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const path = join(dir, 'alpha.avif')
-  try {
-    await exec('ffmpeg', [
-      '-v', 'error', '-y',
-      '-f', 'lavfi', '-i', 'color=red:s=48x32:r=5:d=2',
-      '-f', 'lavfi', '-i', 'color=black:s=48x32:r=5:d=2,format=gray',
-      '-filter_complex', "[1:v]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='gte(t,0.4)',format=gray[a]",
-      '-map', '0:v', '-map', '[a]', '-c:v', 'libaom-av1', '-cpu-used', '8',
-      '-pix_fmt:v:0', 'yuv420p', '-pix_fmt:v:1', 'gray', '-threads', '1', '-f', 'avif', path,
-    ], { timeout: 20_000 })
-  } catch { return t.skip('FFmpeg animated AVIF alpha encoder unavailable on this host') }
-  const input = await readFile(path)
+test.skipIf(!avif2)('timed AVIF alpha track is paired to its primary track, not treated as depth', async () => {
+  const input = avif2!
   const frames = await sequenceFrames(input, { mime: 'image/avif', signal: signal() })
   assert.ok(frames.length >= 4)
   assert.ok(pixel(frames[0], 20, 20)[3] < 8, 'opening alpha must stay transparent')
@@ -293,11 +287,11 @@ test('timed AVIF alpha track is paired to its primary track, not treated as dept
   assert.ok(alphaUrn > 0)
   depth.write('auxiliary:depth', alphaUrn)
   await assert.rejects(sequenceFrames(depth, { mime: 'image/avif', signal: signal() }), /unsupported/)
-})
+}, 120_000)
 
-test('decoder cancellation kills the subprocess and overflow is bounded', async t => {
+test('decoder cancellation kills the subprocess and overflow is bounded', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'media-sequence-child-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const binary = join(dir, 'ffmpeg')
   const pidfile = join(dir, 'pid')
   const argsfile = join(dir, 'args')
@@ -306,13 +300,13 @@ test('decoder cancellation kills the subprocess and overflow is bounded', async 
   await chmod(binary, 0o700)
   const before = process.env.PATH
   process.env.PATH = dir
-  t.after(() => { process.env.PATH = before })
+  onTestFinished(() => { process.env.PATH = before })
   const input = apng(2, 2, [
     { width: 2, height: 2, colour: [255, 0, 0, 255] },
     { width: 2, height: 2, colour: [0, 255, 0, 255] },
   ])
   const controller = new AbortController()
-  t.after(() => controller.abort())
+  onTestFinished(() => controller.abort())
   const ready = new Promise<void>((resolve, reject) => {
     const watcher = watch(dir, (_event, name) => {
       if (name?.toString() !== 'ready') return
@@ -338,28 +332,30 @@ test('decoder cancellation kills the subprocess and overflow is bounded', async 
   await assert.rejects(sequenceFrames(input, { mime: 'image/png', signal: signal() }))
 })
 
-test('sequence abort during spawn waits for child close without writing the image', async t => {
+test('sequence abort during spawn waits for child close without writing the image', async () => {
   const controller = new AbortController()
   const input = apng(2, 2, [
     { width: 2, height: 2, colour: [255, 0, 0, 255] },
     { width: 2, height: 2, colour: [0, 255, 0, 255] },
   ])
-  const writes = t.mock.fn()
-  const child = Object.assign(new EventEmitter(), {
-    stdin: Object.assign(new EventEmitter(), { destroy() {}, end: writes }),
-    stdout: new EventEmitter(),
-    kill: t.mock.fn((): boolean => child.emit('error', new Error('kill failed'))),
-  })
-  t.mock.method(childProcess, 'spawn', () => {
+  const stdin = new PassThrough()
+  const writes = spyOn(stdin, 'end')
+  const child = new ChildProcess()
+  Object.defineProperties(child, { stdin: { value: stdin }, stdout: { value: new PassThrough() } })
+  const kill = spyOn(child, 'kill').mockImplementation(() => child.emit('error', new Error('kill failed')))
+  const decoderProcess: { spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess } = childProcess
+  spyOn(decoderProcess, 'spawn').mockImplementation(() => {
     controller.abort()
     return child
   })
   const result = sequenceFrames(input, { mime: 'image/png', signal: controller.signal })
   const rejected = assert.rejects(result, /image sequence aborted/)
-  assert.equal(child.kill.mock.callCount(), 1)
-  assert.equal(writes.mock.callCount(), 0)
+  assert.equal(kill.mock.calls.length, 1)
+  assert.equal(writes.mock.calls.length, 0)
   const state = await Promise.race([result.then(() => 'done', () => 'failed'), new Promise(resolve => setImmediate(() => resolve('waiting')))])
   assert.equal(state, 'waiting')
   child.emit('close', null)
   await rejected
 })
+
+afterEach(() => { mock.restore() })

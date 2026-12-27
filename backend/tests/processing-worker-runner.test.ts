@@ -1,10 +1,10 @@
+import { onTestFinished, test } from 'bun:test'
 import type { ProcessingResources } from '../src/modules/workers/host-resources.js'
 import { imageFormats, renditionVideoFormats } from '../src/modules/media/profile.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   ProcessingWorkerError,
@@ -28,8 +28,8 @@ function job(id: string, task: ProcessingJob['task'] = 'image.rendition'): Proce
   }
 }
 
-test('range preview passes a lease-bound reader without downloading the input', async t => {
-  const workRoot = await temporary(t)
+test('range preview passes a lease-bound reader without downloading the input', async () => {
+  const workRoot = await temporary()
   const { calls, client } = stubClient({
     readRange: async (_job, request) => {
       assert.equal(request.total, 10)
@@ -56,9 +56,9 @@ test('range preview passes a lease-bound reader without downloading the input', 
   assert.deepEqual(calls.failed, [])
 })
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-processing-runner-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -151,8 +151,8 @@ function stubClient(overrides: Partial<ProcessingWorkerClientLike> = {}) {
   return { calls, client }
 }
 
-test('processing runner reports truthful capabilities/resources, uses host slots and uploads flat outputs', async t => {
-  const workRoot = await temporary(t)
+test('processing runner reports truthful capabilities/resources, uses host slots and uploads flat outputs', async () => {
+  const workRoot = await temporary()
   const queue = [{ ...job('job-1', 'image.rendition'), priority: 3 }, null] as Array<ProcessingJob | null>
   const acquired: string[] = []
   const released: string[] = []
@@ -239,8 +239,8 @@ test('processing runner reports truthful capabilities/resources, uses host slots
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('processing runner runs concurrent jobs with independent leases and aborts only the lost job', async t => {
-  const workRoot = await temporary(t)
+test('processing runner runs concurrent jobs with independent leases and aborts only the lost job', async () => {
+  const workRoot = await temporary()
   const queue: Array<ProcessingJob | null> = [job('job-a'), job('job-b')]
   const startedA = Promise.withResolvers<void>()
   const startedB = Promise.withResolvers<void>()
@@ -323,8 +323,8 @@ test('processing runner runs concurrent jobs with independent leases and aborts 
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('processing runner shutdown aborts work, skips fail reports and removes scratch files', async t => {
-  const workRoot = await temporary(t)
+test('processing runner shutdown aborts work, skips fail reports and removes scratch files', async () => {
+  const workRoot = await temporary()
   const queue: Array<ProcessingJob | null> = [job('job-a'), job('job-b')]
   const bothStarted = Promise.withResolvers<void>()
   let started = 0
@@ -366,8 +366,8 @@ test('processing runner shutdown aborts work, skips fail reports and removes scr
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('processing runner fails engine errors once and rejects invalid runner settings', async t => {
-  const workRoot = await temporary(t)
+test('processing runner fails engine errors once and rejects invalid runner settings', async () => {
+  const workRoot = await temporary()
   const queue: Array<ProcessingJob | null> = [job('job-fail')]
   const { calls, client } = stubClient({ claim: async () => queue.shift() ?? null })
   const controller = new AbortController()

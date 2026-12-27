@@ -1,9 +1,9 @@
-// Executed on stdin in the actual backend image, with no host mounts.
+// Piped to `bun run -` from the backend image's /app, with no host mounts.
 import assert from 'node:assert/strict'
-import { app } from './dist/app.js'
-import { signAccessToken } from './dist/utils/jwt.js'
-import { prisma } from './dist/config/prisma.js'
-import { encodeGalleryCursor } from './dist/modules/gallery/gallery.routes.js'
+import { app } from './src/app.ts'
+import { signAccessToken } from './src/utils/jwt.ts'
+import { prisma } from './src/config/prisma.ts'
+import { encodeGalleryCursor } from './src/modules/gallery/gallery.routes.ts'
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const token = signAccessToken({ sub: owner, sid: 'bench-session' })

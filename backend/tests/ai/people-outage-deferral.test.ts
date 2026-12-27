@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { GroupingDispatchError } from '../../src/modules/ai/people-remote.js'
 import { gatherAvailable } from '../../src/modules/ai/people/grouping-deferral.js'
 import { defer, targets, type Target } from '../../src/modules/ai/people/work.js'

@@ -1,6 +1,6 @@
+import { test } from 'bun:test'
 import type { Frame } from '../src/modules/media-frames/types.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { rankFrames } from '../src/modules/media-frames/frame-score.js'
 
 const selectFrame = (frames: Frame[]) => rankFrames(frames)[0].frame

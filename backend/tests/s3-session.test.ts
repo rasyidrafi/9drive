@@ -1,5 +1,5 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 import { Readable } from 'node:stream'
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { Request } from 'express'
@@ -23,13 +23,13 @@ test('S3 sessions reject incomplete bodies before a provider write', async () =>
   await assert.rejects(receiveS3Session(body(5), { session, accountId: 'account' }), { code: 'UPLOAD_SIZE_MISMATCH' })
 })
 
-test('S3 session streams one fixed-length PUT, retries with the same key and publishes once', async t => {
+test('S3 session streams one fixed-length PUT, retries with the same key and publishes once', async () => {
   let row = { ...session }
   let puts = 0
   let published = 0
   const oldAudit = Reflect.get(prisma.auditLog, 'create')
   Reflect.set(prisma.auditLog, 'create', async () => ({}))
-  t.after(() => Reflect.set(prisma.auditLog, 'create', oldAudit))
+  onTestFinished(() => Reflect.set(prisma.auditLog, 'create', oldAudit))
   const secret = encryptText('fixture')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: any) => {
     assert.deepEqual(where, { userId: 'owner', connectedAccountId: 'account', status: 'active' })
@@ -48,7 +48,7 @@ test('S3 session streams one fixed-length PUT, retries with the same key and pub
     } },
     storageAccount: { updateMany: async ({ data }: any) => assert.equal(data.usedBytes.increment, 6n) },
   }))
-  t.mock.method(S3Client.prototype, 'send', async (command: PutObjectCommand | HeadObjectCommand) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: PutObjectCommand | HeadObjectCommand) => {
     if (command instanceof HeadObjectCommand) throw Object.assign(new Error('not found'), { name: 'NotFound' })
     puts++
     assert.ok(command instanceof PutObjectCommand)
@@ -72,3 +72,5 @@ test('S3 session streams one fixed-length PUT, retries with the same key and pub
   assert.equal(published, 1)
   assert.equal(puts, 2)
 })
+
+afterEach(() => { mock.restore() })

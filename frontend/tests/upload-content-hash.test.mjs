@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, onTestFinished, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 let vite
 let createUploadHasher, hashUploadContents
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
@@ -17,12 +17,12 @@ before(async () => {
   createUploadHasher = contentHash.createUploadHasher
   ;({ hashUploadContents } = await vite.ssrLoadModule('/src/modules/files/content-hash-core.ts'))
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
-function stubGlobal(t, name, value) {
+function stubGlobal(name, value) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
   Object.defineProperty(globalThis, name, { configurable: true, writable: true, value })
-  t.after(() => {
+  onTestFinished(() => {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor)
     else Reflect.deleteProperty(globalThis, name)
   })
@@ -50,11 +50,11 @@ test('the worker hashes exact bytes using bounded reads, including an empty file
   })
 })
 
-test('the batch reuses one worker and propagates read failures', async (t) => {
+test('the batch reuses one worker and propagates read failures', async () => {
   const file = new File(['abc'], 'test')
   const expected = { sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }
   const instances = []
-  stubGlobal(t, 'Worker', class {
+  stubGlobal('Worker', class {
     constructor(url, options) {
       assert.match(url.pathname, /\/content-hash\.worker\.ts$/)
       assert.equal(options.type, 'module')
@@ -74,11 +74,11 @@ test('the batch reuses one worker and propagates read failures', async (t) => {
   assert.deepEqual(instances.map(instance => instance.terminated), [true])
 })
 
-test('aborting an active hash rejects immediately', async (t) => {
+test('aborting an active hash rejects immediately', async () => {
   const controller = new AbortController()
   let terminated = false
   let reads = 0
-  stubGlobal(t, 'Worker', class {
+  stubGlobal('Worker', class {
     postMessage() {}
     terminate() { terminated = true }
   })

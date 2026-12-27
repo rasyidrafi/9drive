@@ -1,8 +1,9 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { spyOnFetch } from './fetch-spy.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
   DeleteObjectCommand, ListMultipartUploadsCommand, ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
@@ -15,10 +16,19 @@ Object.assign(process.env, {
 })
 
 // Keep the provider seam replaceable before loading the route.
-const googleServicePath = require.resolve('../src/modules/google/google.service.js')
-const googleService = { ...require(googleServicePath) }
-require.cache[googleServicePath]!.exports = googleService
-const { google } = require('../src/modules/google/google-sdk.js')
+const googleService = await import('../src/modules/google/google.service.js')
+const { google } = await import('../src/modules/google/google-sdk.js')
+
+function googleClient() {
+  const client = new google.auth.OAuth2()
+  client.setCredentials({ access_token: 'fixture' })
+  return client
+}
+
+function quotaFixture() {
+  return { id: 'quota', connectedAccountId: 'account', totalBytes: null, usedBytes: 0n,
+    availableBytes: null, trashBytes: null, lastSyncedAt: new Date(0), createdAt: new Date(0), updatedAt: new Date(0) }
+}
 
 const mib = 1024 * 1024
 const size = 17 * mib + 31
@@ -36,18 +46,18 @@ function partBody(command: UploadPartCommand) {
   return Body
 }
 
-function mockDb(t: TestContext, delegate: object, method: string, replacement: Function) {
+function mockDb(delegate: object, method: string, replacement: Function) {
   const original = Reflect.get(delegate, method)
   Reflect.set(delegate, method, replacement)
-  t.after(() => Reflect.set(delegate, method, original))
+  onTestFinished(() => Reflect.set(delegate, method, original))
 }
 
 type FormAdmissionOptions = { quotaBytes?: bigint; conflict?: 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS' }
 
-async function mockFormAdmission(t: TestContext, options: FormAdmissionOptions = {}) {
+async function mockFormAdmission(options: FormAdmissionOptions = {}) {
   const { prisma } = await import('../src/config/prisma.js')
   const steps: string[] = []
-  mockDb(t, prisma, '$queryRaw', async (sql: TemplateStringsArray) => {
+  mockDb(prisma, '$queryRaw', async (sql: TemplateStringsArray) => {
     const text = sql.join('?')
     if (text.includes('FROM storage_accounts')) {
       steps.push('storage')
@@ -56,21 +66,21 @@ async function mockFormAdmission(t: TestContext, options: FormAdmissionOptions =
     if (text.includes('FROM users')) steps.push('user')
     return [{ uploadedAt: new Date() }]
   })
-  mockDb(t, prisma.uploadSession, 'findFirst', async ({ where }: any) => {
+  mockDb(prisma.uploadSession, 'findFirst', async ({ where }: any) => {
     assert.equal(where.userId, 'user')
     assert.ok(where.status.in.includes('s3_form'))
     assert.match(where.expectedSha256, /^[a-f0-9]{64}$/)
     steps.push('session lookup')
     return options.conflict === 'UPLOAD_IN_PROGRESS' ? { id: 'in-progress' } : null
   })
-  mockDb(t, prisma.file, 'findFirst', async () => {
+  mockDb(prisma.file, 'findFirst', async () => {
     steps.push('file lookup')
     return options.conflict === 'DUPLICATE_FILE' ? { id: 'duplicate' } : null
   })
   return steps
 }
 
-async function setup(t: TestContext, options: FormAdmissionOptions & { failPublication?: boolean } = {}) {
+async function setup(options: FormAdmissionOptions & { failPublication?: boolean } = {}) {
   const { encryptText } = await import('../src/utils/crypto.js')
   const { prisma } = await import('../src/config/prisma.js')
   const quotaBytes = options.quotaBytes ?? null
@@ -80,80 +90,82 @@ async function setup(t: TestContext, options: FormAdmissionOptions & { failPubli
   }
   const account = { id: 'account', provider: 's3', s3StorageConfig: { status: 'active', quotaBytes },
     storageAccount: quotaBytes === null ? null : { totalBytes: quotaBytes, availableBytes: quotaBytes, lastSyncedAt: new Date() } }
-  const steps = await mockFormAdmission(t, options)
+  const steps = await mockFormAdmission(options)
   const rows = new Map<string, any>()
   const statuses: string[] = []
   const failureMessages: string[] = []
   const sessions: any[] = []
-  mockDb(t, prisma.connectedAccount, 'findMany', async () => [account])
-  mockDb(t, prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
-  mockDb(t, prisma.s3StorageConfig, 'findFirstOrThrow', async () => config)
-  mockDb(t, prisma.uploadSession, 'create', async ({ data }: any) => {
+  mockDb(prisma.connectedAccount, 'findMany', async () => [account])
+  mockDb(prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
+  mockDb(prisma.s3StorageConfig, 'findFirstOrThrow', async () => config)
+  mockDb(prisma.uploadSession, 'create', async ({ data }: any) => {
     steps.push('insert')
     sessions.push(data)
     return { id: 'session' }
   })
-  mockDb(t, prisma.uploadSession, 'groupBy', async () => [])
-  mockDb(t, prisma.uploadSession, 'aggregate', async () => ({ _sum: { sizeBytes: null } }))
-  mockDb(t, prisma.compressionObject, 'aggregate', async () => ({ _sum: { bytes: null } }))
-  mockDb(t, prisma.uploadSession, 'update', async ({ data }: any) => { statuses.push(data.status); return {} })
-  mockDb(t, prisma.uploadSession, 'updateMany', async ({ data }: any) => {
+  mockDb(prisma.uploadSession, 'groupBy', async () => [])
+  mockDb(prisma.uploadSession, 'aggregate', async () => ({ _sum: { sizeBytes: null } }))
+  mockDb(prisma.compressionObject, 'aggregate', async () => ({ _sum: { bytes: null } }))
+  mockDb(prisma.uploadSession, 'update', async ({ data }: any) => { statuses.push(data.status); return {} })
+  mockDb(prisma.uploadSession, 'updateMany', async ({ data }: any) => {
     statuses.push(data.status)
     if (data.status === 'failed') failureMessages.push(data.errorMessage)
     return { count: 1 }
   })
-  mockDb(t, prisma.storageAccount, 'upsert', async () => ({}))
-  mockDb(t, prisma.storageAccount, 'findUnique', async () => null)
-  mockDb(t, prisma.storageAccount, 'updateMany', async () => ({ count: 1 }))
-  mockDb(t, prisma, '$transaction', async (run: Function, transactionOptions?: object) => {
+  mockDb(prisma.storageAccount, 'upsert', async () => ({}))
+  mockDb(prisma.storageAccount, 'findUnique', async () => null)
+  mockDb(prisma.storageAccount, 'updateMany', async () => ({ count: 1 }))
+  mockDb(prisma, '$transaction', async (run: Function, transactionOptions?: object) => {
     if (options.failPublication && transactionOptions === undefined) throw new Error('database unavailable')
     return run(prisma)
   })
-  mockDb(t, prisma.file, 'create', async ({ data }: any) => {
+  mockDb(prisma.file, 'create', async ({ data }: any) => {
     const file = { checksum: null, ...data, id: data.name }
     rows.set(file.id, file)
     return file
   })
-  mockDb(t, prisma.file, 'update', async ({ where, data }: any) => {
+  mockDb(prisma.file, 'update', async ({ where, data }: any) => {
     const file = { ...rows.get(where.id), ...data }
     rows.set(where.id, file)
     return file
   })
-  mockDb(t, prisma.file, 'deleteMany', async ({ where }: any) => { rows.delete(where.id); return { count: 1 } })
+  mockDb(prisma.file, 'deleteMany', async ({ where }: any) => { rows.delete(where.id); return { count: 1 } })
   return { rows, statuses, failureMessages, sessions, steps }
 }
 
-async function setupGoogle(t: TestContext, drive: unknown, failPublication = false) {
+async function setupGoogle(drive: { files?: object }, failPublication = false) {
   const { prisma } = await import('../src/config/prisma.js')
   const rows: any[] = []
   const statuses: string[] = []
   const account = { id: 'account', provider: 'google_drive', storageAccount: {
     totalBytes: 100n * BigInt(mib), availableBytes: 100n * BigInt(mib), lastSyncedAt: new Date(),
   } }
-  mockDb(t, prisma.connectedAccount, 'findMany', async () => [account])
-  mockDb(t, prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
-  mockDb(t, prisma.uploadSession, 'create', async () => ({ id: 'session' }))
-  mockDb(t, prisma.uploadSession, 'update', async ({ data }: any) => { statuses.push(data.status); return {} })
-  mockDb(t, prisma.uploadSession, 'updateMany', async ({ data }: any) => { statuses.push(data.status); return { count: 1 } })
-  mockDb(t, prisma, '$transaction', async (run: Function, transactionOptions?: object) => {
+  mockDb(prisma.connectedAccount, 'findMany', async () => [account])
+  mockDb(prisma.uploadRoutingPolicy, 'upsert', async () => ({ mode: 'most_available' }))
+  mockDb(prisma.uploadSession, 'create', async () => ({ id: 'session' }))
+  mockDb(prisma.uploadSession, 'update', async ({ data }: any) => { statuses.push(data.status); return {} })
+  mockDb(prisma.uploadSession, 'updateMany', async ({ data }: any) => { statuses.push(data.status); return { count: 1 } })
+  mockDb(prisma, '$transaction', async (run: Function, transactionOptions?: object) => {
     if (failPublication && transactionOptions === undefined) throw new Error('database unavailable')
     return run(prisma)
   })
-  mockDb(t, prisma.file, 'create', async ({ data }: any) => {
+  mockDb(prisma.file, 'create', async ({ data }: any) => {
     const file = { id: 'file', checksum: null, status: 'active', ...data }
     rows.push(file)
     return file
   })
-  t.mock.method(googleService, 'getAuthedGoogleClient', async () => ({}))
-  t.mock.method(googleService, 'ensureGoogleAppFolder', async () => 'app-folder')
-  t.mock.method(googleService, 'syncGoogleQuota', async () => ({}))
-  t.mock.method(google, 'drive', () => drive)
+  spyOn(googleService, 'getAuthedGoogleClient').mockResolvedValue(googleClient())
+  spyOn(googleService, 'ensureGoogleAppFolder').mockImplementation(async () => 'app-folder')
+  spyOn(googleService, 'syncGoogleQuota').mockResolvedValue(quotaFixture())
+  const driveClient = google.drive({ version: 'v3' })
+  Object.assign(driveClient.files, drive.files)
+  spyOn(google, 'drive').mockReturnValue(driveClient)
   return { rows, statuses }
 }
 
-async function setupFormGoogle(t: TestContext, { drive, failPublication }: { drive: unknown; failPublication?: boolean }) {
-  const steps = await mockFormAdmission(t)
-  return { ...await setupGoogle(t, drive, failPublication), steps }
+async function setupFormGoogle({ drive, failPublication }: { drive: { files: object }; failPublication?: boolean }) {
+  const steps = await mockFormAdmission()
+  return { ...await setupGoogle(drive, failPublication), steps }
 }
 
 function request(actual: number, { declared = actual, onBytes, metaFields }: {
@@ -215,9 +227,9 @@ async function run(req: ReturnType<typeof request>) {
   return { res, result }
 }
 
-test('a later filesMeta field cannot authorize an earlier file in the same multipart chunk', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
-  const send = t.mock.method(S3Client.prototype, 'send', async () => ({}))
+test('a later filesMeta field cannot authorize an earlier file in the same multipart chunk', async () => {
+  const { rows, statuses } = await setup()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({}))
   const boundary = 'file-before-size'
   const body = Buffer.from([
     `--${boundary}`, 'Content-Disposition: form-data; name="file"; filename="early.txt"',
@@ -232,14 +244,14 @@ test('a later filesMeta field cannot authorize an earlier file in the same multi
   const response = await result
   assert.equal(response.status, 400)
   assert.equal(response.payload.code, 'UPLOAD_INVALID_METADATA')
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, [])
-})
+}, 5000)
 
-test('form metadata requires a lowercase SHA-256 before file bytes and validates explicit overrides', { timeout: 5000 }, async t => {
-  const { sessions } = await setup(t)
-  const send = t.mock.method(S3Client.prototype, 'send', async () => ({}))
+test('form metadata requires a lowercase SHA-256 before file bytes and validates explicit overrides', async () => {
+  const { sessions } = await setup()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({}))
   const sha256 = fileSha256(3)
   for (const req of [
     request(3, { metaFields: { sha256: sha256.toUpperCase() } }),
@@ -251,25 +263,25 @@ test('form metadata requires a lowercase SHA-256 before file bytes and validates
     assert.equal(response.status, 400)
     assert.equal(response.payload.code, 'UPLOAD_INVALID_METADATA')
   }
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   assert.deepEqual(sessions, [])
-})
+}, 5000)
 
-test('capped S3 form checks in-flight duplicates under storage-then-user locks', { timeout: 5000 }, async t => {
-  const { sessions, steps } = await setup(t, { quotaBytes: 100n, conflict: 'UPLOAD_IN_PROGRESS' })
-  const send = t.mock.method(S3Client.prototype, 'send', async () => ({}))
+test('capped S3 form checks in-flight duplicates under storage-then-user locks', async () => {
+  const { sessions, steps } = await setup({ quotaBytes: 100n, conflict: 'UPLOAD_IN_PROGRESS' })
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({}))
   const { result } = await run(request(3))
   const response = await result
   assert.equal(response.status, 409)
   assert.equal(response.payload.code, 'UPLOAD_IN_PROGRESS')
   assert.deepEqual(steps, ['storage', 'user', 'session lookup', 'file lookup'])
   assert.deepEqual(sessions, [])
-  assert.equal(send.mock.callCount(), 0)
-})
+  assert.equal(send.mock.calls.length, 0)
+}, 5000)
 
-test('single-file form rejects existing content by default and accepts an explicit override', { timeout: 5000 }, async t => {
-  const { rows, sessions, steps } = await setup(t, { conflict: 'DUPLICATE_FILE' })
-  const send = t.mock.method(S3Client.prototype, 'send', async (command: object) => {
+test('single-file form rejects existing content by default and accepts an explicit override', async () => {
+  const { rows, sessions, steps } = await setup({ conflict: 'DUPLICATE_FILE' })
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: object) => {
     if (command instanceof PutObjectCommand) return {}
     if (command instanceof ListObjectsV2Command) return { Contents: [] }
     assert.fail(`unexpected command ${command.constructor.name}`)
@@ -279,7 +291,7 @@ test('single-file form rejects existing content by default and accepts an explic
   assert.equal(blocked.status, 409)
   assert.equal(blocked.payload.code, 'DUPLICATE_FILE')
   assert.deepEqual(steps, ['user', 'session lookup', 'file lookup'])
-  assert.equal(send.mock.callCount(), 0)
+  assert.equal(send.mock.calls.length, 0)
   const allowed = await (await run(request(3, { metaFields: { allowDuplicate: true } }))).result
   assert.equal(allowed.status, 201)
   assert.equal(allowed.payload.files.length, 1)
@@ -290,10 +302,10 @@ test('single-file form rejects existing content by default and accepts an explic
   assert.equal(rows.get('large.txt').contentSha256, sha256)
   assert.equal(rows.get('large.txt').originalSizeBytes, 3n)
   await new Promise<void>(resolve => setImmediate(resolve))
-})
+}, 5000)
 
-test('form S3 upload sends bounded multipart parts before the request finishes', { timeout: 5000 }, async t => {
-  const { rows, statuses, sessions } = await setup(t)
+test('form S3 upload sends bounded multipart parts before the request finishes', async () => {
+  const { rows, statuses, sessions } = await setup()
   let produced = 0
   let bytes = 0
   let parts = 0
@@ -301,7 +313,7 @@ test('form S3 upload sends bounded multipart parts before the request finishes',
   let release!: () => void
   const firstPart = new Promise<void>(resolve => { started = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
       parts++
@@ -337,17 +349,17 @@ test('form S3 upload sends bounded multipart parts before the request finishes',
   assert.equal(sessions[0].expectedSha256, fileSha256(size))
   assert.deepEqual(statuses, ['completed'])
   await new Promise<void>(resolve => setImmediate(resolve))
-})
+}, 5000)
 
-test('batch uploads do not accumulate later file buffers while a provider is stalled', { timeout: 5000 }, async t => {
-  await setup(t)
+test('batch uploads do not accumulate later file buffers while a provider is stalled', async () => {
+  await setup()
   let started!: () => void
   let release!: () => void
   const first = new Promise<void>(resolve => { started = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })
   let secondBytes = 0
   const puts: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     if (command instanceof PutObjectCommand) {
       const { Key } = command.input
       assert.ok(typeof Key === 'string')
@@ -369,12 +381,12 @@ test('batch uploads do not accumulate later file buffers while a provider is sta
   assert.equal(response.payload.files.length, 2)
   assert.equal(puts.length, 2)
   await new Promise<void>(resolve => setImmediate(resolve))
-})
+}, 5000)
 
-test('form S3 rejects an overlong large file and aborts and deletes provider state', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
+test('form S3 rejects an overlong large file and aborts and deletes provider state', async () => {
+  const { rows, statuses } = await setup()
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
@@ -393,13 +405,13 @@ test('form S3 rejects an overlong large file and aborts and deletes provider sta
   assert.ok(!commands.includes('CompleteMultipartUploadCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form S3 aborts a same-size SHA-256 mismatch without completing its multipart upload', { timeout: 5000 }, async t => {
-  const { rows, sessions, statuses } = await setup(t)
+test('form S3 aborts a same-size SHA-256 mismatch without completing its multipart upload', async () => {
+  const { rows, sessions, statuses } = await setup()
   let forwarded = 0
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: object) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: object) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
@@ -421,12 +433,12 @@ test('form S3 aborts a same-size SHA-256 mismatch without completing its multipa
   assert.ok(!commands.includes('CompleteMultipartUploadCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form S3 reports an actual file beyond the global limit as too large', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
+test('form S3 reports an actual file beyond the global limit as too large', async () => {
+  const { rows, statuses } = await setup()
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
@@ -444,12 +456,12 @@ test('form S3 reports an actual file beyond the global limit as too large', { ti
   assert.ok(!commands.includes('CompleteMultipartUploadCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form S3 recovers and aborts a multipart upload when the create response is lost', { timeout: 5000 }, async t => {
-  const { rows, statuses, failureMessages } = await setup(t)
+test('form S3 recovers and aborts a multipart upload when the create response is lost', async () => {
+  const { rows, statuses, failureMessages } = await setup()
   const aborted: Array<{ key?: string; id?: string }> = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     if (command instanceof CreateMultipartUploadCommand) throw new Error('lost response: https://storage.example.test/?upload_id=fixture-private')
     if (command instanceof ListMultipartUploadsCommand) return { Uploads: [
       { Key: command.input.Prefix, UploadId: 'lost-id' },
@@ -469,12 +481,12 @@ test('form S3 recovers and aborts a multipart upload when the create response is
   assert.deepEqual(aborted.map(item => item.id), ['lost-id'])
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form S3 does not publish when a part is acknowledged without being consumed', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
+test('form S3 does not publish when a part is acknowledged without being consumed', async () => {
+  const { rows, statuses } = await setup()
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) return { ETag: 'early' }
@@ -489,12 +501,12 @@ test('form S3 does not publish when a part is acknowledged without being consume
   assert.ok(!commands.includes('CompleteMultipartUploadCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form S3 removes the completed object and provisional row when publication fails', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t, { failPublication: true })
+test('form S3 removes the completed object and provisional row when publication fails', async () => {
+  const { rows, statuses } = await setup({ failPublication: true })
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
@@ -512,16 +524,16 @@ test('form S3 removes the completed object and provisional row when publication 
   assert.ok(commands.includes('DeleteObjectCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('a disconnected client cancels in-flight S3 work and releases provisional state', { timeout: 5000 }, async t => {
-  const { rows, statuses } = await setup(t)
+test('a disconnected client cancels in-flight S3 work and releases provisional state', async () => {
+  const { rows, statuses } = await setup()
   let started!: () => void
   let cleaned!: () => void
   const firstPart = new Promise<void>(resolve => { started = resolve })
   const cleanup = new Promise<void>(resolve => { cleaned = resolve })
   const commands: string[] = []
-  t.mock.method(S3Client.prototype, 'send', async (command: any, options: any) => {
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any, options: any) => {
     commands.push(command.constructor.name)
     if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
     if (command instanceof UploadPartCommand) {
@@ -545,47 +557,45 @@ test('a disconnected client cancels in-flight S3 work and releases provisional s
   assert.ok(commands.includes('DeleteObjectCommand'))
   assert.equal(rows.size, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('account selection does not reuse an account disconnected during quota refresh', async t => {
+test('account selection does not reuse an account disconnected during quota refresh', async () => {
   const { prisma } = await import('../src/config/prisma.js')
   const { selectAccount } = await import('../src/modules/uploads/upload-route-account.js')
   const account = { id: 'removed', provider: 'google_drive', storageAccount: {
     totalBytes: 100n, availableBytes: 90n, lastSyncedAt: new Date(0),
   } }
   let loads = 0
-  mockDb(t, prisma.connectedAccount, 'findMany', async ({ where }: any) => {
+  mockDb(prisma.connectedAccount, 'findMany', async ({ where }: any) => {
     assert.deepEqual({ userId: where.userId, id: where.id, status: where.status },
       { userId: 'user', id: 'removed', status: 'connected' })
     return ++loads === 1 ? [account] : []
   })
-  const sync = t.mock.method(googleService, 'syncGoogleQuota', async () => ({}))
+  const sync = spyOn(googleService, 'syncGoogleQuota').mockResolvedValue(quotaFixture())
   const selected = await selectAccount({ userId: 'user', targetAccountId: account.id, sizeBytes: 1n })
   assert.equal(loads, 2)
-  assert.equal(sync.mock.callCount(), 1)
+  assert.equal(sync.mock.calls.length, 1)
   assert.equal(selected, null)
 })
 
-test('resumable initialization persists only trusted Drive sessions and discards provider errors', async t => {
+test('resumable initialization persists only trusted Drive sessions and discards provider errors', async () => {
   const { prisma } = await import('../src/config/prisma.js')
-  await setupGoogle(t, {})
+  await setupGoogle({})
   const { uploadRouter } = await import('../src/modules/uploads/upload.routes.js')
   const layer = uploadRouter.stack.find(item => item.route?.path === '/resumable/init')
   const handler = (layer?.route as any).stack.at(-1).handle
   const saved = new Map<string, Record<string, unknown>>()
-  mockDb(t, prisma.uploadSession, 'create', async ({ data }: any) => {
+  mockDb(prisma.uploadSession, 'create', async ({ data }: any) => {
     assert.equal(data.status, 'google_initializing')
     saved.set('new-session', data)
     return { id: 'new-session' }
   })
-  mockDb(t, prisma.uploadSession, 'deleteMany', async ({ where }: any) => ({ count: Number(saved.delete(where.id)) }))
-  mockDb(t, prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
+  mockDb(prisma.uploadSession, 'deleteMany', async ({ where }: any) => ({ count: Number(saved.delete(where.id)) }))
+  mockDb(prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
     assert.equal(saved.get(where.id)?.status, 'google_initializing')
     saved.set(where.id, { ...saved.get(where.id), ...data })
     return { count: 1 }
   })
-  const getClient = googleService.getAuthedGoogleClient
-  getClient.mock.mockImplementation(async () => ({ getAccessToken: async () => ({ token: 'fixture' }) }))
   const location = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture'
   let discarded = 0
   const responses = [
@@ -593,15 +603,14 @@ test('resumable initialization persists only trusted Drive sessions and discards
     new Response(null, { headers: { Location: 'https://other.example.test/upload?upload_id=fixture' } }),
     new Response(null, { headers: { Location: location } }),
   ]
-  const fetchMock: typeof fetch = async (_url, options) => {
+  spyOnFetch(async (_url, options) => {
     assert.equal(options?.redirect, 'error')
     assert.equal(options?.method, 'POST')
     assert.deepEqual(JSON.parse(String(options?.body)), { name: 'test.txt', parents: ['app-folder'] })
     const response = responses.shift()
     assert.ok(response)
     return response
-  }
-  t.mock.method(globalThis, 'fetch', fetchMock)
+  })
   const sha256 = 'a'.repeat(64)
   const req = { user: { id: 'user' }, body: { fileName: 'test.txt', mimeType: 'text/plain', sizeBytes: '3', sha256, allowDuplicate: true } }
   const res = { status(code: number) { assert.equal(code, 201); return this }, json(data: unknown) { return data } }
@@ -626,9 +635,9 @@ test('resumable init requires lowercase SHA-256 and defaults the duplicate overr
   assert.throws(() => parseResumableInit({ ...body, sha256, allowDuplicate: 'true' }))
 })
 
-test('Drive init reserves the hash before provider I/O and releases it on failure', { timeout: 5000 }, async (t) => {
+test('Drive init reserves the hash before provider I/O and releases it on failure', async () => {
   const { prisma } = await import('../src/config/prisma.js')
-  await setupGoogle(t, {})
+  await setupGoogle({})
   const { initializeUpload } = await import('../src/modules/uploads/upload-route-init.js')
   const sha256 = 'a'.repeat(64)
   const location = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture'
@@ -641,22 +650,22 @@ test('Drive init reserves the hash before provider I/O and releases it on failur
   let locked = false
   let fileExists = false
   const rows = new Map<string, { status: string; expectedSha256: string; createdAt: Date }>()
-  mockDb(t, prisma, '$transaction', async (run: Function, options: object) => {
+  mockDb(prisma, '$transaction', async (run: Function, options: object) => {
     assert.deepEqual(options, { isolationLevel: 'ReadCommitted' })
     try { return await run(prisma) } finally { locked = false }
   })
-  mockDb(t, prisma, '$queryRaw', async (sql: TemplateStringsArray, userId: string) => {
+  mockDb(prisma, '$queryRaw', async (sql: TemplateStringsArray, userId: string) => {
     assert.match(sql.join('?'), /FROM users WHERE id = \? FOR UPDATE/)
     assert.equal(userId, 'user')
     locked = true
   })
-  mockDb(t, prisma.file, 'findFirst', async ({ where }: any) => {
+  mockDb(prisma.file, 'findFirst', async ({ where }: any) => {
     assert.ok(locked)
     assert.deepEqual(where, { userId: 'user', status: 'active', deletedAt: null,
       OR: [{ originalSha256: sha256 }, { contentSha256: sha256 }, { pendingSha256: sha256 }] })
     return fileExists ? { id: 'file' } : null
   })
-  mockDb(t, prisma.uploadSession, 'findFirst', async ({ where }: any) => {
+  mockDb(prisma.uploadSession, 'findFirst', async ({ where }: any) => {
     assert.ok(locked)
     assert.equal(where.userId, 'user')
     assert.equal(where.expectedSha256, sha256)
@@ -671,7 +680,7 @@ test('Drive init reserves the hash before provider I/O and releases it on failur
     const match = [...rows].find(([, row]) => where.status.in.includes(row.status) && row.createdAt >= cutoff)
     return match ? { id: match[0] } : null
   })
-  mockDb(t, prisma.uploadSession, 'create', async ({ data }: any) => {
+  mockDb(prisma.uploadSession, 'create', async ({ data }: any) => {
     assert.equal(data.expectedSha256, sha256)
     assert.equal(data.status, 'google_initializing')
     const id = rows.has('session') ? 'override' : 'session'
@@ -679,11 +688,11 @@ test('Drive init reserves the hash before provider I/O and releases it on failur
     rows.set(id, { ...data, createdAt: new Date() })
     return { id }
   })
-  mockDb(t, prisma.uploadSession, 'deleteMany', async ({ where }: any) => {
+  mockDb(prisma.uploadSession, 'deleteMany', async ({ where }: any) => {
     assert.deepEqual(where, { id: 'session', userId: 'user', status: 'google_initializing' })
     return { count: Number(rows.delete(where.id)) }
   })
-  mockDb(t, prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
+  mockDb(prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
     const row = rows.get(where.id)
     assert.equal(row?.status, 'google_initializing')
     assert.ok(row)
@@ -691,9 +700,9 @@ test('Drive init reserves the hash before provider I/O and releases it on failur
     row.status = data.status
     return { count: 1 }
   })
-  googleService.getAuthedGoogleClient.mock.mockImplementation(async () => ({ getAccessToken: async () => ({ token: 'fixture' }) }))
+  spyOn(googleService, 'getAuthedGoogleClient').mockResolvedValue(googleClient())
   let attempts = 0
-  t.mock.method(globalThis, 'fetch', async () => {
+  spyOnFetch(async () => {
     assert.ok(!locked)
     if (++attempts !== 1) return new Response(null, { headers: { Location: location } })
     assert.equal(rows.get('session')?.status, 'google_initializing')
@@ -718,9 +727,9 @@ test('Drive init reserves the hash before provider I/O and releases it on failur
   assert.deepEqual(await init(), { sessionId: 'session', provider: 'google_drive', offset: 0 })
   fileExists = true
   assert.deepEqual(await init(true), { sessionId: 'override', provider: 'google_drive', offset: 0 })
-})
+}, 5000)
 
-test('form Google upload streams the exact body before publishing', { timeout: 5000 }, async t => {
+test('form Google upload streams the exact body before publishing', async () => {
   let received = 0
   let produced = 0
   let firstRead = 0
@@ -734,7 +743,7 @@ test('form Google upload streams the exact body before publishing', { timeout: 5
     },
     async delete() { assert.fail('valid upload must not be deleted') },
   } }
-  const { rows, statuses, steps } = await setupFormGoogle(t, { drive })
+  const { rows, statuses, steps } = await setupFormGoogle({ drive })
   const { result } = await run(request(size, { onBytes: n => { produced += n } }))
   const response = await result
   assert.equal(response.status, 201)
@@ -747,9 +756,9 @@ test('form Google upload streams the exact body before publishing', { timeout: 5
   assert.equal(rows[0].originalSizeBytes, BigInt(size))
   assert.deepEqual(steps, ['user', 'session lookup', 'file lookup'])
   assert.deepEqual(statuses, ['completed'])
-})
+}, 5000)
 
-test('form Google does not publish a consumed upload without a provider file ID', { timeout: 5000 }, async t => {
+test('form Google does not publish a consumed upload without a provider file ID', async () => {
   const deleted: string[] = []
   const drive = { files: {
     async create({ media }: any) {
@@ -758,7 +767,7 @@ test('form Google does not publish a consumed upload without a provider file ID'
     },
     async delete({ fileId }: any) { deleted.push(fileId) },
   } }
-  const { rows, statuses } = await setupFormGoogle(t, { drive })
+  const { rows, statuses } = await setupFormGoogle({ drive })
   const { result } = await run(request(1024))
   const response = await result
   assert.equal(response.status, 400)
@@ -767,9 +776,9 @@ test('form Google does not publish a consumed upload without a provider file ID'
   assert.deepEqual(deleted, [])
   assert.deepEqual(rows, [])
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form Google aborts the HTTP request on a stream size error', { timeout: 5000 }, async t => {
+test('form Google aborts the HTTP request on a stream size error', async () => {
   let aborted = false
   const drive = { files: {
     async create({ media }: any, { signal }: any) {
@@ -783,7 +792,7 @@ test('form Google aborts the HTTP request on a stream size error', { timeout: 50
     },
     async delete() { assert.fail('no provider object was returned') },
   } }
-  const { rows, statuses } = await setupFormGoogle(t, { drive })
+  const { rows, statuses } = await setupFormGoogle({ drive })
   const { result } = await run(request(size + 1, { declared: size }))
   const response = await result
   assert.equal(response.status, 400)
@@ -791,9 +800,9 @@ test('form Google aborts the HTTP request on a stream size error', { timeout: 50
   assert.equal(aborted, true)
   assert.equal(rows.length, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form Google aborts a same-size SHA-256 mismatch before sending the full body or end', { timeout: 5000 }, async t => {
+test('form Google aborts a same-size SHA-256 mismatch before sending the full body or end', async () => {
   let forwarded = 0
   let ended = false
   let aborted = false
@@ -808,7 +817,7 @@ test('form Google aborts a same-size SHA-256 mismatch before sending the full bo
     },
     async delete() { assert.fail('no provider object was returned') },
   } }
-  const { rows, statuses } = await setupFormGoogle(t, { drive })
+  const { rows, statuses } = await setupFormGoogle({ drive })
   const { result } = await run(request(size, { metaFields: { sha256: '0'.repeat(64) } }))
   const response = await result
   assert.equal(response.status, 400)
@@ -818,15 +827,15 @@ test('form Google aborts a same-size SHA-256 mismatch before sending the full bo
   assert.equal(aborted, true)
   assert.deepEqual(rows, [])
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form Google deletes an object returned before consuming its input', { timeout: 5000 }, async t => {
+test('form Google deletes an object returned before consuming its input', async () => {
   const deleted: string[] = []
   const drive = { files: {
     async create() { return { data: { id: 'early' } } },
     async delete({ fileId }: any) { deleted.push(fileId) },
   } }
-  const { rows, statuses } = await setupFormGoogle(t, { drive })
+  const { rows, statuses } = await setupFormGoogle({ drive })
   const { result } = await run(request(size))
   const response = await result
   assert.equal(response.status, 400)
@@ -834,9 +843,9 @@ test('form Google deletes an object returned before consuming its input', { time
   assert.deepEqual(deleted, ['early'])
   assert.equal(rows.length, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
 
-test('form Google deletes a completed object when publication fails', { timeout: 5000 }, async t => {
+test('form Google deletes a completed object when publication fails', async () => {
   const deleted: string[] = []
   const drive = { files: {
     async create({ media }: any) {
@@ -845,11 +854,13 @@ test('form Google deletes a completed object when publication fails', { timeout:
     },
     async delete({ fileId }: any) { deleted.push(fileId) },
   } }
-  const { rows, statuses } = await setupFormGoogle(t, { drive, failPublication: true })
+  const { rows, statuses } = await setupFormGoogle({ drive, failPublication: true })
   const { result } = await run(request(size))
   const response = await result
   assert.equal(response.status, 400)
   assert.deepEqual(deleted, ['uploaded'])
   assert.equal(rows.length, 0)
   assert.deepEqual(statuses, ['failed'])
-})
+}, 5000)
+
+afterEach(() => { mock.restore() })

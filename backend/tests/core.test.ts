@@ -1,8 +1,8 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import test from 'node:test'
 
-test('core serves storage and Gallery without loading AI worker code, even with a stale broker host', async t => {
+test('core serves storage and Gallery without loading AI worker code, even with a stale broker host', async () => {
   Object.assign(process.env, {
     DATABASE_URL: 'mysql://fixture:fixture@127.0.0.1:1/unused', FRONTEND_URL: 'http://localhost',
     JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
@@ -11,7 +11,7 @@ test('core serves storage and Gallery without loading AI worker code, even with 
   const { app, startExtensions } = require('../src/app.js')
   startExtensions()
   const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
+  onTestFinished(() => { server.close() })
   await once(server, 'listening')
   const base = `http://127.0.0.1:${server.address().port}`
   assert.equal((await fetch(`${base}/health`)).status, 200)

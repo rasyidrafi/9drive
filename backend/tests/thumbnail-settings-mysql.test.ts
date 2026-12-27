@@ -1,9 +1,9 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
 import sharp from 'sharp'
 
 // Only opt in with an explicitly named, disposable local database.
@@ -26,7 +26,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-test('manual frame queue publishes atomically, fences stale jobs and recovers leases in MySQL', { skip: !database }, async t => {
+test.skipIf(!database)('manual frame queue publishes atomically, fences stale jobs and recovers leases in MySQL', async () => {
   const [{ prisma }, { getThumbnailSettings, putThumbnailSettings }, { sourceVersion, thumbnailVersion }, queue] = await Promise.all([
     import('../src/config/prisma.js'), import('../src/modules/files/thumbnail-settings.js'),
     import('../src/modules/media/version.js'), import('../src/modules/renditions/manual-frame-queue.js'),
@@ -39,7 +39,7 @@ test('manual frame queue publishes atomically, fences stale jobs and recovers le
   } })
   const previousLimit = process.env.MANUAL_FRAME_MAX_ATTEMPTS
   delete process.env.MANUAL_FRAME_MAX_ATTEMPTS
-  t.after(async () => {
+  onTestFinished(async () => {
     if (previousLimit === undefined) delete process.env.MANUAL_FRAME_MAX_ATTEMPTS
     else process.env.MANUAL_FRAME_MAX_ATTEMPTS = previousLimit
     await prisma.user.delete({ where: { id: user.id } })

@@ -1,3 +1,4 @@
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import { Prisma } from '@prisma/client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -6,7 +7,6 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, beforeEach, test } from 'node:test'
 import express from 'express'
 
 const TOKEN = 'processing-worker-token-'.repeat(2)
@@ -197,7 +197,7 @@ function claim() {
   return call('POST', '/claim', { token: TOKEN, body: {} })
 }
 
-before(async () => {
+beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'processing-http-'))
   process.env.RENDITION_ROOT = root
   const { processingRouter } = require('../src/modules/workers/processing.routes.js') as typeof import('../src/modules/workers/processing.routes.js')
@@ -230,7 +230,7 @@ beforeEach(async () => {
   await writeFile(join(workspace, 'input'), 'hello')
 })
 
-after(async () => {
+afterAll(async () => {
   server.closeAllConnections()
   await new Promise<void>((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve())
@@ -416,14 +416,14 @@ test('priority aging promotes old low-priority jobs', async () => {
 })
 
 
-test('range-only AI preview requires an explicit capable worker and live producer and lease', async t => {
+test('range-only AI preview requires an explicit capable worker and live producer and lease', async () => {
   const { env } = await import('../src/config/env.js')
   const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
   const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
   const size = 10 * 1024 ** 3
   const previous = env.AI_ENABLED
   env.AI_ENABLED = true
-  t.after(() => { env.AI_ENABLED = previous; discardRange(JOB_ID) })
+  onTestFinished(() => { env.AI_ENABLED = previous; discardRange(JOB_ID) })
   const row = jobs.get(JOB_ID)
   assert.ok(row)
   Object.assign(row, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: size }, inputBytes: BigInt(size) })
@@ -464,19 +464,19 @@ test('range-only AI preview requires an explicit capable worker and live produce
 })
 
 
-test('external-only HLS travels through the worker HTTP loop into playable, verified artifacts', async t => {
-  const { promisify } = await import('node:util')
-  const { execFile } = await import('node:child_process')
-  const exec = promisify(execFile)
-  const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
-  if (!encoders?.stdout.includes('libx264') || !encoders.stdout.includes('libwebp')) return t.skip('FFmpeg encoders required')
+const { promisify } = await import('node:util')
+const { execFile } = await import('node:child_process')
+const exec = promisify(execFile)
+const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
+
+test.skipIf(!encoders?.stdout.includes('libx264') || !encoders.stdout.includes('libwebp'))('external-only HLS travels through the worker HTTP loop into playable, verified artifacts', async () => {
   const { stat, readdir } = await import('node:fs/promises')
   const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
   const { processProcessingJob } = await import('../src/modules/processing-worker/runner.js')
   const { validateVideoResult } = await import('../src/modules/renditions/remote-artifacts.js')
   const previous = process.env.WORKER_MODE
   process.env.WORKER_MODE = 'external-only'
-  t.after(() => {
+  onTestFinished(() => {
     if (previous === undefined) delete process.env.WORKER_MODE
     else process.env.WORKER_MODE = previous
   })
@@ -506,4 +506,4 @@ test('external-only HLS travels through the worker HTTP loop into playable, veri
   const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=height', '-of', 'csv=p=0', join(output, 'master.m3u8')])
   assert.match(stdout, /720/)
   assert.match(stdout, /1080/)
-})
+}, 120_000)

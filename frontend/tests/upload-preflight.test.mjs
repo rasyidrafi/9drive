@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const src = fileURLToPath(new URL('../src', import.meta.url))
 let vite, createUploadPreflight, setAuthSession, setHash
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: { '@': src } },
@@ -29,7 +29,7 @@ before(async () => {
   ;({ setHash } = await vite.ssrLoadModule('/src/modules/files/content-hash.ts'))
 })
 
-after(async () => { await vite?.close() })
+afterAll(async () => { await vite?.close() })
 
 const makeFile = name => new File([name], name)
 const makeHash = file => ({ sha256: file.name })
@@ -38,10 +38,10 @@ const serverMatch = (kind, sha256) => ({
   folderName: 'Photos', uploadedAt: '2026-06-04T08:43:25Z', compressed: kind === 'original',
 })
 
-function stubGlobal(t, key, value) {
+function stubGlobal(key, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, key)
   Object.defineProperty(globalThis, key, { configurable: true, value })
-  t.after(() => {
+  onTestFinished(() => {
     if (original) Object.defineProperty(globalThis, key, original)
     else delete globalThis[key]
   })
@@ -51,14 +51,14 @@ function authenticate(id, sessionId = id) {
   setAuthSession({ accessToken: 'fake-access-token', sessionId, user: { id, name: id, email: `${id}@example.test` } })
 }
 
-function setup(t, { hash = makeHash, lookup = () => [] } = {}) {
+function setup({ hash = makeHash, lookup = () => [] } = {}) {
   const storage = new Map()
-  stubGlobal(t, 'localStorage', {
+  stubGlobal('localStorage', {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   })
-  stubGlobal(t, 'window', new EventTarget())
+  stubGlobal('window', new EventTarget())
   authenticate('first-owner')
   setHash(hash)
 
@@ -66,7 +66,7 @@ function setup(t, { hash = makeHash, lookup = () => [] } = {}) {
   const submissions = []
   const reviews = []
   const ready = Promise.withResolvers()
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
+  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     assert.equal(new URL(url, 'https://drive.example.test').pathname.replace(/^\/api/, ''), '/uploads/duplicates')
     assert.equal(options.method, 'POST')
     const { files } = JSON.parse(options.body)
@@ -80,15 +80,15 @@ function setup(t, { hash = makeHash, lookup = () => [] } = {}) {
       if (review?.rows) ready.resolve(review)
     },
   })
-  t.after(() => preflight.cancel())
+  onTestFinished(() => preflight.cancel())
   return { preflight, requests, submissions, reviews, ready: ready.promise }
 }
 
-test('hashes files serially and looks up at most 100 unique hashes per request', async t => {
+test('hashes files serially and looks up at most 100 unique hashes per request', async () => {
   const first = Promise.withResolvers()
   const started = Promise.withResolvers()
   const hashed = []
-  const { preflight, requests, submissions, reviews } = setup(t, {
+  const { preflight, requests, submissions, reviews } = setup({
     hash: async file => {
       hashed.push(file.name)
       if (file.name === 'file-0') {
@@ -118,8 +118,8 @@ test('hashes files serially and looks up at most 100 unique hashes per request',
   assert.deepEqual(submissions[0].identities, files.map(file => ({ ...makeHash(file), allowDuplicate: false })))
 })
 
-test('reviews server and same-batch matches before forwarding aligned files and identities', async t => {
-  const { preflight, ready, requests, submissions } = setup(t, {
+test('reviews server and same-batch matches before forwarding aligned files and identities', async () => {
+  const { preflight, ready, requests, submissions } = setup({
     hash: file => ({ sha256: file.name.startsWith('batch') ? 'batch' : file.name }),
     lookup: () => [serverMatch('original', 'exact'), serverMatch('pending', 'pending')],
   })
@@ -143,8 +143,8 @@ test('reviews server and same-batch matches before forwarding aligned files and 
   ])
 })
 
-test('skipping every duplicate never submits an empty batch', async t => {
-  const { preflight, ready, reviews, submissions } = setup(t, { lookup: () => [serverMatch('current', 'exact')] })
+test('skipping every duplicate never submits an empty batch', async () => {
+  const { preflight, ready, reviews, submissions } = setup({ lookup: () => [serverMatch('current', 'exact')] })
   const upload = preflight.uploadFiles({ files: [makeFile('exact')], folderId: null })
   const review = await ready
   review.onConfirm([])
@@ -154,9 +154,9 @@ test('skipping every duplicate never submits an empty batch', async t => {
   assert.equal(submissions.length, 0)
 })
 
-test('canceling the checking dialog stops hashing and never queues a transfer', async t => {
+test('canceling the checking dialog stops hashing and never queues a transfer', async () => {
   const started = Promise.withResolvers()
-  const { preflight, reviews, requests, submissions } = setup(t, {
+  const { preflight, reviews, requests, submissions } = setup({
     hash: (file, signal) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
       started.resolve(signal)
@@ -172,11 +172,11 @@ test('canceling the checking dialog stops hashing and never queues a transfer', 
   assert.equal(submissions.length, 0)
 })
 
-test('switching sessions cancels the active lookup and queued reviews, discarding late matches', async t => {
+test('switching sessions cancels the active lookup and queued reviews, discarding late matches', async () => {
   const lookupStarted = Promise.withResolvers()
   const response = Promise.withResolvers()
   const hashed = []
-  const { preflight, submissions, reviews } = setup(t, {
+  const { preflight, submissions, reviews } = setup({
     hash: file => { hashed.push(file.name); return makeHash(file) },
     lookup: (files, signal) => { lookupStarted.resolve(signal); return response.promise },
   })
@@ -193,8 +193,8 @@ test('switching sessions cancels the active lookup and queued reviews, discardin
   assert.ok(reviews.every(review => !review?.rows))
 })
 
-test('a stale confirmation after a change of owner cannot queue files', async t => {
-  const { preflight, ready, reviews, submissions } = setup(t, { lookup: () => [serverMatch('current', 'exact')] })
+test('a stale confirmation after a change of owner cannot queue files', async () => {
+  const { preflight, ready, reviews, submissions } = setup({ lookup: () => [serverMatch('current', 'exact')] })
   const upload = preflight.uploadFiles({ files: [makeFile('exact')], folderId: null })
   const review = await ready
   authenticate('next-owner')
@@ -204,16 +204,16 @@ test('a stale confirmation after a change of owner cannot queue files', async t 
   assert.equal(submissions.length, 0)
 })
 
-test('lookup failure rejects instead of bypassing duplicate checks', async t => {
-  const { preflight, reviews, submissions } = setup(t, { lookup: () => { throw new Error('Network unavailable') } })
+test('lookup failure rejects instead of bypassing duplicate checks', async () => {
+  const { preflight, reviews, submissions } = setup({ lookup: () => { throw new Error('Network unavailable') } })
   const upload = preflight.uploadFiles({ files: [makeFile('example')], folderId: null })
   await assert.rejects(upload, /Could not check for duplicate files/)
   assert.equal(reviews.at(-1), null)
   assert.equal(submissions.length, 0)
 })
 
-test('same name, size and MIME but different bytes upload without review', { timeout: 3000 }, async t => {
-  const { preflight, submissions, reviews } = setup(t, {
+test('same name, size and MIME but different bytes upload without review', async () => {
+  const { preflight, submissions, reviews } = setup({
     hash: async file => ({ sha256: createHash('sha256').update(new Uint8Array(await file.arrayBuffer())).digest('hex') }),
   })
   const files = ['abc', 'abd'].map(bytes => new File([bytes], 'same.mp4', { type: 'video/mp4' }))
@@ -221,4 +221,6 @@ test('same name, size and MIME but different bytes upload without review', { tim
   assert.equal(submissions[0].files.length, 2)
   assert.ok(reviews.every(review => !review?.rows))
   assert.deepEqual(submissions[0].identities.map(identity => identity.allowDuplicate), [false, false])
-})
+}, 3000)
+
+afterEach(() => mock.restore())

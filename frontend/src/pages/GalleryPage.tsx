@@ -57,7 +57,7 @@ function useGalleryView() {
   }, [files, order, sort])
 
   const layoutKey = term ? null : `gallery:${tab}:${order}:${albumId ?? ''}`
-  const { slots, firstDay } = useGalleryLoadingLayout(layoutKey, { count: files.length, leadingDay: data.days[0]?.end, loading: feed.loading, error: feed.error })
+  const { slots, firstDay } = useGalleryLoadingLayout(layoutKey, { count: files.length, leadingDay: data.days[0]?.end, loading: feed.loading, error: feed.error, matchesParams: feed.matchesParams })
   const selection = useGalleryPageSelection(data)
   const { clearSelection } = selection
 

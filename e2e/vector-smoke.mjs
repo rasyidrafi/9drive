@@ -15,7 +15,7 @@ const origin = 'http://frontend/api'
 const qdrantOrigin = 'http://qdrant:6333'
 const stage = process.argv[2]
 assert.ok(['setup', 'offline', 'recover', 'rebuilt', 'people', 'people-profiles', 'people-offline', 'people-recover'].includes(stage),
-  'usage: node vector-smoke.mjs <setup|offline|recover|rebuilt|people|people-profiles|people-offline|people-recover>')
+  'usage: bun vector-smoke.mjs <setup|offline|recover|rebuilt|people|people-profiles|people-offline|people-recover>')
 const password = process.env.FIXTURE_PASSWORD
 assert.ok(password, 'FIXTURE_PASSWORD is required')
 const modelId = 'fixture'

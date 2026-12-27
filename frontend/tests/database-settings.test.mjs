@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, act, createElement, createRoot, DatabaseSettings, container, root
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -31,7 +31,7 @@ before(async () => {
   ;({ DatabaseSettings } = await vite.ssrLoadModule('/src/modules/settings/administration-database.tsx'))
 })
 
-after(async () => {
+afterAll(async () => {
   await act(async () => root?.unmount())
   container?.remove()
   await vite?.close()

@@ -89,7 +89,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   }
 }
 
-if (require.main === module) {
+if (import.meta.main) {
   main().catch(() => {
     console.error('Compression worker could not start. Check its configuration.')
     process.exitCode = 1

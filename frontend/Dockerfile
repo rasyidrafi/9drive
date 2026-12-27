@@ -1,16 +1,18 @@
-FROM node:24-alpine AS build
+# syntax=docker/dockerfile:1
+FROM oven/bun:1.5.0-alpine AS build
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --include=dev --prefer-offline --no-audit --no-fund
+COPY package.json bun.lock ./
+RUN --mount=type=cache,id=9drive-bun-1.5-frontend,target=/root/.bun/install/cache,sharing=locked \
+    bun install --frozen-lockfile --cache-dir /root/.bun/install/cache
 
 COPY tsconfig.json tsconfig.ai.json ./
 COPY src/ ./src/
 ARG AI_ENABLED=false
 RUN --mount=type=cache,id=9drive-frontend-ts,target=/app/node_modules/.cache,sharing=locked \
-    if [ "$AI_ENABLED" = true ]; then npm run typecheck:ai; \
-    else rm -rf src/modules/ai && npm run typecheck; fi
+    if [ "$AI_ENABLED" = true ]; then bun run typecheck:ai; \
+    else rm -rf src/modules/ai && bun run typecheck; fi
 
 COPY index.html postcss.config.js vite.config.ts ./
 COPY public/ ./public/
@@ -22,8 +24,8 @@ ENV VITE_API_URL=$VITE_API_URL
 ENV VITE_RECAPTCHA_SITE_KEY=$VITE_RECAPTCHA_SITE_KEY
 ENV VITE_THUMBNAIL_REUSE=$VITE_THUMBNAIL_REUSE
 
-RUN if [ "$AI_ENABLED" = true ]; then ./node_modules/.bin/vite build --mode ai; \
-    else ./node_modules/.bin/vite build; fi && \
+RUN if [ "$AI_ENABLED" = true ]; then bun run --bun vite build --mode ai; \
+    else bun run --bun vite build; fi && \
     chmod -R u=rwX,go=rX dist
 
 FROM nginx:1.27-alpine

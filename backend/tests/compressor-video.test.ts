@@ -1,3 +1,4 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -5,7 +6,6 @@ import { createReadStream } from 'node:fs'
 import { mkdtemp, rm, readdir, stat, readFile, writeFile, appendFile, copyFile, truncate, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
 import { promisify } from 'node:util'
 import { compressVideo } from '../src/modules/compressor/video.js'
 import { probeIssue } from '../src/modules/compressor/video-probe.js'
@@ -15,7 +15,7 @@ const exec = promisify(execFile)
 const signal = () => new AbortController().signal
 let available = false
 let realFfmpeg = ''
-test.before(async () => {
+await (async () => {
   try {
     await exec('ffmpeg', ['-version'])
     await exec('ffprobe', ['-version'])
@@ -23,7 +23,7 @@ test.before(async () => {
     available = encoders.stdout.includes('libx264')
     realFfmpeg = execFileSync('which', ['ffmpeg'], { encoding: 'utf8' }).trim()
   } catch { /* FFmpeg is an optional local dependency */ }
-})
+})()
 
 async function temporary<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'compressor-video-test-'))
@@ -81,8 +81,7 @@ test('the 3-hour boundary accepts portrait and landscape 4K60 and rejects longer
   assert.equal(check(10801, false), 'VIDEO_DURATION')
 })
 
-test('three hours at 2 fps passes the previous frame limit without adding frames', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('three hours at 2 fps passes the previous frame limit without adding frames', async () => {
   await temporary(async dir => {
     const input = join(dir, 'long.mp4'), output = join(dir, 'output.mp4')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=2:duration=10800', '-c:v', 'libx264',
@@ -95,7 +94,7 @@ test('three hours at 2 fps passes the previous frame limit without adding frames
     assert.equal(Number(streams[0].nb_frames), 21600)
     await verifyVideo(input, output)
   })
-})
+}, 120_000)
 
 const formats = [
   { encoder: 'libx264', args: ['-crf', '0'], rate: 60, audio: 'aac' },
@@ -103,11 +102,9 @@ const formats = [
   { encoder: 'libvpx-vp9', args: ['-lossless', '1', '-speed', '6'], rate: 30, audio: 'libmp3lame' },
   { encoder: 'libaom-av1', args: ['-crf', '0', '-cpu-used', '8'], rate: 50, audio: 'libopus' },
 ]
+const encoders = available ? (await exec('ffmpeg', ['-hide_banner', '-encoders'])).stdout : ''
 for (const { encoder, args, rate, audio } of formats) {
-  test(`validates ${encoder} at ${rate} fps with ${audio} through worker and server`, async t => {
-    if (!available) return t.skip('FFmpeg and libx264 are required')
-    const { stdout } = await exec('ffmpeg', ['-hide_banner', '-encoders'])
-    if (!stdout.includes(encoder) || !stdout.includes(audio)) return t.skip('Optional encoder missing')
+  test.skipIf(!available || !encoders.includes(encoder) || !encoders.includes(audio))(`validates ${encoder} at ${rate} fps with ${audio} through worker and server`, async () => {
     await temporary(async dir => {
       const input = join(dir, 'source.mp4'), output = join(dir, 'result.mp4')
       await ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=240x320:rate=${rate}:duration=2`,
@@ -122,11 +119,10 @@ for (const { encoder, args, rate, audio } of formats) {
       assert.equal(format.tags.grouping, 'Events')
       await verifyVideo(input, output)
     })
-  })
+  }, 120_000)
 }
 
-test('balanced output is playable, fast-start, and preserves tags and both AAC tracks', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('balanced output is playable, fast-start, and preserves tags and both AAC tracks', async () => {
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), output = join(dir, 'output.mp4')
     // Ordinary libx264 inputs include an encoder-identification SEI.
@@ -146,20 +142,18 @@ test('balanced output is playable, fast-start, and preserves tags and both AAC t
     await exec('ffmpeg', ['-v', 'error', '-i', output, '-map', '0', '-f', 'null', '-'], { timeout: 30_000 })
     await noPartials(dir)
   })
-})
+}, 120_000)
 
-test('encoded output passes independent server-side validation', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('encoded output passes independent server-side validation', async () => {
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), output = join(dir, 'output.mp4')
     await makeVideo(input)
     assert.equal(await compressVideo(input, { output, signal: signal() }), 'encoded')
     await verifyVideo(input, output)
   })
-})
+}, 120_000)
 
-test('variable frame timestamps survive, or the worker conservatively skips', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('variable frame timestamps survive, or the worker conservatively skips', async () => {
   await temporary(async dir => {
     const input = join(dir, 'vfr.mp4'), output = join(dir, 'vfr-output.mp4')
     await makeVideo(input, { vfr: true })
@@ -175,10 +169,9 @@ test('variable frame timestamps survive, or the worker conservatively skips', as
     } else await assert.rejects(stat(output), { code: 'ENOENT' })
     await noPartials(dir)
   })
-})
+}, 120_000)
 
-test('does not lose opaque metadata, SEI, subtitle tracks, or HDR/10-bit video', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('does not lose opaque metadata, SEI, subtitle tracks, or HDR/10-bit video', async () => {
   await temporary(async dir => {
     const clean = join(dir, 'clean.mp4')
     await makeVideo(clean, { audio: true })
@@ -210,10 +203,9 @@ test('does not lose opaque metadata, SEI, subtitle tracks, or HDR/10-bit video',
     }
     await noPartials(dir)
   })
-})
+}, 120_000)
 
-test('low savings, oversized sparse inputs, symlinks and pre-aborts leave no output', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('low savings, oversized sparse inputs, symlinks and pre-aborts leave no output', async () => {
   await temporary(async dir => {
     const small = join(dir, 'small.mp4'), output = join(dir, 'output.mp4')
     await makeVideo(small, { tiny: true })
@@ -230,10 +222,9 @@ test('low savings, oversized sparse inputs, symlinks and pre-aborts leave no out
     await assert.rejects(compressVideo(small, { output, signal: controller.signal }), /aborted/)
     await noPartials(dir)
   })
-})
+}, 120_000)
 
-test('resource arguments, cancellation and child reaping; existing outputs are never overwritten', async t => {
-  if (!available) return t.skip('FFmpeg and libx264 are required')
+test.skipIf(!available)('resource arguments, cancellation and child reaping; existing outputs are never overwritten', async () => {
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), output = join(dir, 'existing.mp4')
     await makeVideo(input)
@@ -273,4 +264,4 @@ test('resource arguments, cancellation and child reaping; existing outputs are n
       process.env.PATH = oldPath
     }
   })
-})
+}, 120_000)

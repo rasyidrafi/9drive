@@ -1,24 +1,26 @@
 # syntax=docker/dockerfile:1
+FROM oven/bun:1.5.0-alpine AS bun-base
 # Use the same Alpine release as the runtime for the libav ABI. Only the
 # pipe-based seek adapter is copied; compilers and headers stay in this stage.
-FROM node:24-alpine AS video-build
+FROM bun-base AS video-build
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     apk --cache-dir /var/cache/apk add build-base ffmpeg-dev pkgconf
 COPY native/build.sh native/video.c /src/native/
 RUN sh /src/native/build.sh /9drive-video
 
-FROM node:24-alpine AS ai-deps
+FROM bun-base AS ai-deps
 WORKDIR /deps
 ARG AI_ENABLED=false
 # Keep a required input so the glob can be empty in a core-only checkout.
-COPY tsconfig.json src/modules/ai/package*.json ./
-RUN --mount=type=cache,target=/root/.npm \
+COPY native/build.sh src/modules/ai/package.json* src/modules/ai/bun.lock* /inputs/
+RUN --mount=type=cache,id=9drive-bun-1.5-ai,target=/root/.bun/install/cache,sharing=locked \
     mkdir /installed && if [ "$AI_ENABLED" = true ]; then \
-      npm ci --prefer-offline --no-audit --no-fund && \
+      cp /inputs/package.json /inputs/bun.lock ./ && \
+      bun install --frozen-lockfile --omit dev --cache-dir /root/.bun/install/cache && \
       mkdir -p /installed/src/modules/ai && mv node_modules /installed/src/modules/ai/; \
     fi
 
-FROM node:24-alpine AS base
+FROM bun-base AS base
 
 WORKDIR /app
 
@@ -40,7 +42,7 @@ RUN addgroup -S -g 10001 media \
 # workers share this image and additionally require ffprobe plus CPU H.264/AAC
 # encoding; GPU selection is an optional runtime override with CPU fallback.
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
-    apk --cache-dir /var/cache/apk add ffmpeg \
+    apk --cache-dir /var/cache/apk add ffmpeg openssl \
   && ffmpeg -version >/dev/null \
   && ffprobe -version >/dev/null \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
@@ -48,26 +50,20 @@ RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 ' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac '
 
-COPY --chmod=0644 package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    PRISMA_SKIP_POSTINSTALL_GENERATE=true npm ci --prefer-offline --no-audit --no-fund
+COPY --chmod=0644 package.json bun.lock ./
+# Sharp's platform-specific native packages are optional dependencies.
+RUN --mount=type=cache,id=9drive-bun-1.5-backend,target=/root/.bun/install/cache,sharing=locked \
+    PRISMA_SKIP_POSTINSTALL_GENERATE=true bun install --frozen-lockfile --omit dev --cache-dir /root/.bun/install/cache
 
 COPY prisma/schema.prisma ./prisma/
-RUN npm run prisma:generate
+RUN bun run prisma:generate
 
 COPY --link --from=ai-deps /installed/ /app/
-COPY tsconfig*.json ./
 ARG AI_ENABLED=false
-# Merge sources into the cached dependency tree. Unlike the standalone
-# build:ai output, this image retains src for tsx scripts and can share it.
+# Merge sources into the cached dependency tree; Bun executes them directly.
 RUN --mount=type=bind,source=src,target=/source \
     mkdir -p src && cp -R /source/. src/ && \
-    if [ "$AI_ENABLED" = true ]; then \
-      ./node_modules/.bin/tsc -p tsconfig.ai.json && \
-      ln -s ../../../src/modules/ai/node_modules dist/modules/ai/node_modules; \
-    else \
-      rm -rf src/modules/ai && npm run build; \
-    fi
+    if [ "$AI_ENABLED" != true ]; then rm -rf src/modules/ai; fi
 
 COPY --link --chmod=0755 --from=video-build /9drive-video /usr/local/bin/9drive-video
 RUN ldd /usr/local/bin/9drive-video >/dev/null

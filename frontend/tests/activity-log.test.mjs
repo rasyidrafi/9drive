@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { activityDetails, groupActivity } from '../src/lib/activity-log.ts'
 
 test('activity renders only recognized, correctly typed metadata', () => {

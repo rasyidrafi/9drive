@@ -70,8 +70,13 @@ async function readBoundedBody(response: Response): Promise<string> {
   const chunks: Uint8Array[] = []
   let total = 0
   for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
+    const result = await reader.read()
+    if (result.done) break
+    const value: unknown = result.value
+    if (!(value instanceof Uint8Array)) {
+      await reader.cancel().catch(() => undefined)
+      fail('Invalid cloud classification response.')
+    }
     total += value.byteLength
     if (total > MAX_RESPONSE_BYTES) {
       await reader.cancel().catch(() => undefined)

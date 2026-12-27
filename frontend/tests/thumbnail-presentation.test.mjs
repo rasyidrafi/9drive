@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, onTestFinished, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -10,7 +10,7 @@ const src = (rel) => readFileSync(fileURLToPath(new URL(`../src/${rel}`, import.
 let vite
 let presentation
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
@@ -19,7 +19,7 @@ before(async () => {
   })
   presentation = await vite.ssrLoadModule('/src/lib/thumbnail-presentation.ts')
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 const baseline = { x: .5, y: .5, thumbnailVersion: 'v1' }
 const probe = (file) => {
@@ -77,14 +77,14 @@ test('a position-only edit keeps the same version but later server positions win
   assert.deepEqual(probe({ ...coords, thumbnailPositionX: 0.7, thumbnailPositionY: 0.2 }), { x: 0.7, y: 0.2, thumbnailVersion: 'v1' })
 })
 
-test('clearing presentations and session changes drop published edits', async (t) => {
+test('clearing presentations and session changes drop published edits', async () => {
   const { publishThumbnailPresentation, clearThumbnailPresentations } = presentation
   const store = new Map()
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
   } })
-  t.after(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
+  onTestFinished(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
   const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
   const dto = { id: 'session-file', thumbnailVersion: 'v1', thumbnailPositionX: 0.5, thumbnailPositionY: 0.5 }
   publishThumbnailPresentation('session-file', { value: { x: 0, y: 1, thumbnailVersion: 'v2' }, previous: baseline })

@@ -1,4 +1,5 @@
-import { taskNames, taskOrder, type ImageWorker, type Task } from './machine-learning-workers.ts'
+import { taskOrder, type ImageWorker, type Task } from './machine-learning-workers.ts'
+import { taskName } from './task-names.ts'
 
 const SPECIFIC_MODE = 'specific' as const
 const MAX_WORKER_ID_LENGTH = 48
@@ -89,7 +90,8 @@ export function parseAiRoutingResponse(value: unknown): AiRouting | null {
   if (!isRecord(routing)) return null
   const entries: [Task, AiRoutingRule][] = []
   for (const task of taskOrder) {
-    const rule = parseRoutingRule(routing[task])
+    const raw: unknown = Object.getOwnPropertyDescriptor(routing, task)?.value
+    const rule = parseRoutingRule(raw)
     if (rule === null) return null
     entries.push([task, rule])
   }
@@ -171,7 +173,7 @@ export function validateAiRoutingDraft({
   for (const task of taskOrder) {
     const rule = aiRoute(normalized, task)
     if (rule.mode !== SPECIFIC_MODE) continue
-    const label = taskNames[task]
+    const label = taskName(task)
     const workerId = rule.workerId ?? ''
     if (workerId === '' || workerId.length > MAX_WORKER_ID_LENGTH) {
       return `Choose a worker for ${label}.`

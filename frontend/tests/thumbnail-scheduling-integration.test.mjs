@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
@@ -56,7 +56,7 @@ function advance(ms) {
   now = target
 }
 
-test('coalesced promoted leases retry a real 202 then reuse one authenticated decoded result', async (t) => {
+test('coalesced promoted leases retry a real 202 then reuse one authenticated decoded result', async () => {
   const { createThumbnailCache, scheduleThumbnail, getThumbnailSchedulerStats, setAuthSession } = modules
   const storage = new Map()
   Object.defineProperty(globalThis, 'localStorage', {
@@ -77,7 +77,7 @@ test('coalesced promoted leases retry a real 202 then reuse one authenticated de
   view.setUint32(16, 10, true)
   bytes[24] = bytes[27] = 7 // 8 x 8
   let requests = 0
-  const fetch = t.mock.method(globalThis, 'fetch', (url, options) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     assert.match(String(url), /\/files\/file\/thumbnail\?v=revision$/)
     assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer access')
     return ++requests === 1
@@ -94,19 +94,21 @@ test('coalesced promoted leases retry a real 202 then reuse one authenticated de
   const prefetch = cache.acquire(path, 'prefetch')
   const visible = cache.acquire(path, 'visible')
   await nextTurn()
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls.length, 1)
   assert.equal(getThumbnailSchedulerStats().retriesScheduled, 1)
   // The configured scheduler's jitter is at most 25% of 2 seconds.
   advance(2500)
   assert.deepEqual(await Promise.all([prefetch.ready, visible.ready]), ['blob:test-thumbnail', 'blob:test-thumbnail'])
-  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(fetch.mock.calls.length, 2)
   prefetch.release()
   visible.release()
   const warm = cache.acquire(path, 'visible')
   assert.equal(warm.url, 'blob:test-thumbnail')
   assert.equal(await warm.ready, 'blob:test-thumbnail')
-  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(fetch.mock.calls.length, 2)
   warm.release()
   cache.clear()
   assert.deepEqual(revoked, ['blob:test-thumbnail'])
 })
+
+afterEach(() => mock.restore())

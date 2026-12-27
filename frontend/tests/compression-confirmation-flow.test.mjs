@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('compression re-confirms mode after failure and ignores an abandoned policy request', async (context) => {
+async function mountCompression() {
   process.env.NODE_ENV = 'development'
   const src = fileURLToPath(new URL('../src', import.meta.url))
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://9drive.test/' })
@@ -14,7 +14,7 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   const calls = []
   const queued = []
   let closed = 0
-  context.mock.method(globalThis, 'fetch', () => assert.fail('requests must use mocked apiFetch'))
+  spyOn(globalThis, 'fetch').mockImplementation(() => assert.fail('requests must use mocked apiFetch'))
   globalThis.compressionConfirmationFetch = (path, options) => new Promise((resolve, reject) => {
     calls.push({ path, options, resolve, reject })
   })
@@ -35,22 +35,32 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   const { createRoot } = await import('react-dom/client')
   const container = document.getElementById('root')
   const root = createRoot(container)
-  context.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     await vite.close()
     dom.window.close()
     delete globalThis.compressionConfirmationFetch
   })
-  const { CompressionDialog } = await vite.ssrLoadModule('/src/components/drive/CompressionDialog.tsx')
   const button = (label) => {
     const node = [...container.querySelectorAll('button')].find((item) => item.textContent.trim() === label)
     assert.ok(node, `expected ${label} button`)
     return node
   }
-  const render = (target) => act(async () => root.render(createElement(CompressionDialog, {
-    target, onClose: () => { closed += 1 }, onQueued: (...args) => queued.push(args),
-  })))
-  const policy = (mode) => ({ policy: { mode, automatic: false, imageMiB: 10, videoMiB: 100 } })
+  const render = (Component, props, ...children) => act(async () => root.render(createElement(Component, props, ...children)))
+  const load = (component) => vite.ssrLoadModule(`/src/components/drive/${component}.tsx`)
+  return { act, createElement, container, calls, queued, button, render, load,
+    close: () => { closed += 1 }, closed: () => closed }
+}
+
+const policy = (mode) => ({ policy: { mode, automatic: false, imageMiB: 10, videoMiB: 100 } })
+
+test('compression re-confirms mode after failure and ignores an abandoned policy request', async () => {
+  const view = await mountCompression()
+  const { act, button, calls, container, queued } = view
+  const { CompressionDialog } = await view.load('CompressionDialog')
+  const render = (target) => view.render(CompressionDialog, {
+    target, onClose: view.close, onQueued: (...args) => queued.push(args),
+  })
   const target = { kind: 'files', fileIds: ['one', 'one', 'two'] }
   await render({ kind: 'folder', name: 'Old folder', folderIds: ['old'] })
   await render(target)
@@ -67,7 +77,7 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   assert.deepEqual(JSON.parse(calls[2].options.body), { fileIds: ['one', 'two'], folderIds: [], expectedMode: 'review' })
   assert.equal(button('Cancel').disabled, true)
   await act(async () => container.querySelector('dialog').dispatchEvent(new window.Event('cancel', { cancelable: true })))
-  assert.equal(closed, 0)
+  assert.equal(view.closed(), 0)
 
   await act(async () => calls[2].reject(new Error('Compression settings changed')))
   assert.match(container.textContent, /Compression settings changed/)
@@ -79,28 +89,30 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   assert.deepEqual(JSON.parse(calls[4].options.body), { fileIds: ['one', 'two'], folderIds: [], expectedMode: 'replace' })
   await act(async () => calls[4].resolve({ queued: 1, skipped: 1 }))
   assert.deepEqual(queued, [[{ queued: 1, skipped: 1 }, target]])
-
-  await context.test('media shortcuts confirm only the current file and report the queue result', async () => {
-    const { MediaCompression, CompressShortcut, CompressDetailsAction } =
-      await vite.ssrLoadModule('/src/components/drive/MediaCompression.tsx')
-    const preview = (file) => act(async () => root.render(createElement(MediaCompression, { file },
-      createElement(CompressShortcut), createElement(CompressDetailsAction, { mimeType: file.mimeType }),
-    )))
-    await preview({ id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf' })
-    assert.equal(container.querySelectorAll('button').length, 0)
-    await preview({ id: 'pic', name: 'pic.jpg', mimeType: 'image/jpeg' })
-    assert.ok(button('Compress image'))
-    await act(async () => container.querySelector('[aria-label="Compress media"]').click())
-    assert.match(container.textContent, /pic.jpg/)
-    await act(async () => button('Cancel').click())
-    assert.equal(calls.at(-1).options.signal.aborted, true)
-    await preview({ id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4' })
-    await act(async () => button('Compress video').click())
-    await act(async () => calls.at(-1).resolve(policy('review')))
-    await act(async () => button('Queue for review').click())
-    assert.deepEqual(JSON.parse(calls.at(-1).options.body).fileIds, ['clip'])
-    await act(async () => calls.at(-1).resolve({ queued: 1, skipped: 0 }))
-    assert.equal(container.querySelectorAll('dialog').length, 0)
-    assert.match(container.textContent, /1 file queued for compression/)
-  })
 })
+
+test('media shortcuts confirm only the current file and report the queue result', async () => {
+  const { act, button, calls, container, createElement, load, render } = await mountCompression()
+  const { MediaCompression, CompressShortcut, CompressDetailsAction } = await load('MediaCompression')
+  const preview = (file) => render(MediaCompression, { file },
+    createElement(CompressShortcut), createElement(CompressDetailsAction, { mimeType: file.mimeType }),
+  )
+  await preview({ id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf' })
+  assert.equal(container.querySelectorAll('button').length, 0)
+  await preview({ id: 'pic', name: 'pic.jpg', mimeType: 'image/jpeg' })
+  assert.ok(button('Compress image'))
+  await act(async () => container.querySelector('[aria-label="Compress media"]').click())
+  assert.match(container.textContent, /pic.jpg/)
+  await act(async () => button('Cancel').click())
+  assert.equal(calls.at(-1).options.signal.aborted, true)
+  await preview({ id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4' })
+  await act(async () => button('Compress video').click())
+  await act(async () => calls.at(-1).resolve(policy('review')))
+  await act(async () => button('Queue for review').click())
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body).fileIds, ['clip'])
+  await act(async () => calls.at(-1).resolve({ queued: 1, skipped: 0 }))
+  assert.equal(container.querySelectorAll('dialog').length, 0)
+  assert.match(container.textContent, /1 file queued for compression/)
+})
+
+afterEach(() => mock.restore())

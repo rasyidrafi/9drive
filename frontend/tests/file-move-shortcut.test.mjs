@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('the move shortcut only calls the committed file browser and detaches on unmount', async t => {
+test('the move shortcut only calls the committed file browser and detaches on unmount', async () => {
   process.env.NODE_ENV = 'development'
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -17,7 +17,7 @@ test('the move shortcut only calls the committed file browser and detaches on un
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
-  t.after(async () => { await vite.close(); dom.window.close() })
+  onTestFinished(async () => { await vite.close(); dom.window.close() })
   const { act, createElement, startTransition, StrictMode, Suspense } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { useMoveShortcut } = await vite.ssrLoadModule('/src/modules/files/actions.ts')

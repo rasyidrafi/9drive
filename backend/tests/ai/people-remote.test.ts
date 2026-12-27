@@ -1,9 +1,9 @@
+import { beforeAll, test } from 'bun:test'
 import sharp from 'sharp'
 import assert from 'node:assert/strict'
 import { gatherAvailable } from '../../src/modules/ai/people/grouping-deferral.js'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import test, { before } from 'node:test'
 import {
   type Dispatch,
   type DispatchOptions,
@@ -17,7 +17,7 @@ import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { groupingContract, parseGroupingRequest, type GroupingRequest } from '../../src/modules/ai/people-remote-contract.js'
 import { faceProfileId, faceVector } from './face-fixture.js'
 
-before(loadProfileCatalog)
+beforeAll(loadProfileCatalog)
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
 const LEFT = '22222222-2222-4222-8222-222222222222'

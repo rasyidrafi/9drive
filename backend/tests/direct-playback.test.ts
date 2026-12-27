@@ -1,5 +1,5 @@
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -43,23 +43,23 @@ const video = {
   deletedAt: null,
 } as Parameters<Awaited<ReturnType<typeof loadServices>>['directPlaybackUrl']>[0]
 
-function saveEnv(t: TestContext, name: string) {
+function saveEnv(name: string) {
   const before = process.env[name]
-  t.after(() => {
+  onTestFinished(() => {
     if (before === undefined) delete process.env[name]
     else process.env[name] = before
   })
 }
 
-function enableDirect(t: TestContext) {
+function enableDirect() {
   const names = ['S3_DIRECT_PLAYBACK_ENABLED', 'S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST', 'S3_DIRECT_PLAYBACK_TTL_SECONDS']
-  for (const name of names) saveEnv(t, name)
+  for (const name of names) saveEnv(name)
   process.env.S3_DIRECT_PLAYBACK_ENABLED = 'true'
   process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = 'https://s3.example.test'
   delete process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS
 }
 
-async function withConfig(t: TestContext, getConfig: () => unknown) {
+async function withConfig(getConfig: () => unknown) {
   const { prisma } = await loadServices()
   const original = Reflect.get(prisma.s3StorageConfig, 'findFirstOrThrow')
   let calls = 0
@@ -68,16 +68,16 @@ async function withConfig(t: TestContext, getConfig: () => unknown) {
     assert.deepEqual(args, { where: { connectedAccountId: 'account', status: 'active' } })
     return getConfig()
   })
-  t.after(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
+  onTestFinished(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
   return () => calls
 }
 
-test('directPlaybackUrl is disabled by default and on non-true flags', async (t) => {
+test('directPlaybackUrl is disabled by default and on non-true flags', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  const calls = await withConfig(t, () => config)
-  saveEnv(t, 'S3_DIRECT_PLAYBACK_ENABLED')
-  saveEnv(t, 'S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST')
-  saveEnv(t, 'S3_DIRECT_PLAYBACK_TTL_SECONDS')
+  const calls = await withConfig(() => config)
+  saveEnv('S3_DIRECT_PLAYBACK_ENABLED')
+  saveEnv('S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST')
+  saveEnv('S3_DIRECT_PLAYBACK_TTL_SECONDS')
   delete process.env.S3_DIRECT_PLAYBACK_ENABLED
   process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = 'https://s3.example.test'
   assert.equal(await directPlaybackUrl(video), undefined)
@@ -86,11 +86,11 @@ test('directPlaybackUrl is disabled by default and on non-true flags', async (t)
   assert.equal(calls(), 0)
 })
 
-test('directPlaybackUrl signs an allowlisted HTTPS S3 GET with a short expiry', async (t) => {
+test('directPlaybackUrl signs an allowlisted HTTPS S3 GET with a short expiry', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  enableDirect(t)
+  enableDirect()
   process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS = '120'
-  const calls = await withConfig(t, () => config)
+  const calls = await withConfig(() => config)
 
   const signed = await directPlaybackUrl(video)
   assert.ok(signed)
@@ -105,10 +105,10 @@ test('directPlaybackUrl signs an allowlisted HTTPS S3 GET with a short expiry', 
   assert.equal(calls(), 1)
 })
 
-test('directPlaybackUrl rejects non-video, non-S3, inactive and missing files without loading config', async (t) => {
+test('directPlaybackUrl rejects non-video, non-S3, inactive and missing files without loading config', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  enableDirect(t)
-  const calls = await withConfig(t, () => config)
+  enableDirect()
+  const calls = await withConfig(() => config)
   for (const ineligible of [
     { ...video, mimeType: 'image/jpeg' },
     { ...video, mimeType: 'application/pdf' },
@@ -124,9 +124,9 @@ test('directPlaybackUrl rejects non-video, non-S3, inactive and missing files wi
   assert.equal(calls(), 0)
 })
 
-test('directPlaybackUrl fails closed when the endpoint allowlist is missing or invalid', async (t) => {
+test('directPlaybackUrl fails closed when the endpoint allowlist is missing or invalid', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  const calls = await withConfig(t, () => config)
+  const calls = await withConfig(() => config)
   for (const allowlist of [
     undefined,
     '',
@@ -138,7 +138,7 @@ test('directPlaybackUrl fails closed when the endpoint allowlist is missing or i
     'https://s3.example.test,http://other.example.test',
     'not-a-url',
   ]) {
-    enableDirect(t)
+    enableDirect()
     if (allowlist === undefined) delete process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST
     else process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = allowlist
     assert.equal(await directPlaybackUrl(video), undefined, String(allowlist))
@@ -146,9 +146,9 @@ test('directPlaybackUrl fails closed when the endpoint allowlist is missing or i
   assert.equal(calls(), 0)
 })
 
-test('directPlaybackUrl rejects unallowlisted, non-HTTPS and malformed storage endpoints', async (t) => {
+test('directPlaybackUrl rejects unallowlisted, non-HTTPS and malformed storage endpoints', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  enableDirect(t)
+  enableDirect()
   for (const endpoint of [
     'https://evil.example.test',
     'http://s3.example.test',
@@ -156,15 +156,15 @@ test('directPlaybackUrl rejects unallowlisted, non-HTTPS and malformed storage e
     'https://s3.example.test?x=1',
     'not a url',
   ]) {
-    await withConfig(t, () => ({ ...config, endpoint }))
+    await withConfig(() => ({ ...config, endpoint }))
     assert.equal(await directPlaybackUrl(video), undefined, endpoint)
   }
 })
 
-test('directPlaybackUrl verifies the signed URL host and validates expiry bounds', async (t) => {
+test('directPlaybackUrl verifies the signed URL host and validates expiry bounds', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  enableDirect(t)
-  await withConfig(t, () => ({ ...config, endpoint: null, forcePathStyle: false }))
+  enableDirect()
+  await withConfig(() => ({ ...config, endpoint: null, forcePathStyle: false }))
   process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = 'https://s3.us-east-1.amazonaws.com'
   const aws = await directPlaybackUrl(video)
   assert.ok(aws)
@@ -178,7 +178,7 @@ test('directPlaybackUrl verifies the signed URL host and validates expiry bounds
   assert.equal(await directPlaybackUrl(video), undefined)
 
   process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = 'https://s3.example.test'
-  await withConfig(t, () => config)
+  await withConfig(() => config)
   process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS = '999999'
   const capped = await directPlaybackUrl(video)
   assert.ok(capped)
@@ -190,12 +190,12 @@ test('directPlaybackUrl verifies the signed URL host and validates expiry bounds
   }
 })
 
-test('directPlaybackUrl fails closed on config lookup or credential failures', async (t) => {
+test('directPlaybackUrl fails closed on config lookup or credential failures', async () => {
   const { directPlaybackUrl, config } = await loadServices()
-  enableDirect(t)
-  await withConfig(t, () => { throw new Error('database unavailable') })
+  enableDirect()
+  await withConfig(() => { throw new Error('database unavailable') })
   assert.equal(await directPlaybackUrl(video), undefined)
 
-  await withConfig(t, () => ({ ...config, secretAccessKeyEncrypted: 'broken' }))
+  await withConfig(() => ({ ...config, secretAccessKeyEncrypted: 'broken' }))
   assert.equal(await directPlaybackUrl(video), undefined)
 })

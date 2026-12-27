@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, mock, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -20,7 +20,7 @@ let dom, vite, createElement, act, createRoot, MemoryRouter, QuotaTrackerPage
 let container, root, patches, unexpected
 const originalFetch = globalThis.fetch
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, {
@@ -49,7 +49,7 @@ afterEach(async () => {
     globalThis.fetch = originalFetch
   }
 })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render({ routingUnavailable = false, pendingRouting, connect } = {}) {
   patches = []
@@ -168,18 +168,20 @@ test('unmount aborts an outstanding routing load without blocking the account li
 })
 
 
-test('leaving storage cancels pending Google authorization instead of navigating a stale popup', async (context) => {
+test('leaving storage cancels pending Google authorization instead of navigating a stale popup', async () => {
   let signal
   const response = Promise.withResolvers()
-  const popup = { document: { querySelector: () => null }, location: { assign: context.mock.fn() }, close: context.mock.fn() }
-  context.mock.method(window, 'open', () => popup)
+  const popup = { document: { querySelector: () => null }, location: { assign: mock() }, close: mock() }
+  spyOn(window, 'open').mockImplementation(() => popup)
   await render({ connect: requestSignal => { signal = requestSignal; return response.promise } })
   await act(async () => button('Connect Google Drive').click())
   assert.equal(button('Opening Google…').disabled, true)
   await act(async () => root.unmount())
   root = undefined
   await act(async () => response.resolve(Response.json({ url: 'https://accounts.example.test/authorize' })))
-  assert.equal(popup.location.assign.mock.callCount(), 0)
+  assert.equal(popup.location.assign.mock.calls.length, 0)
   assert.equal(signal?.aborted, true)
-  assert.equal(popup.close.mock.callCount(), 1)
+  assert.equal(popup.close.mock.calls.length, 1)
 })
+
+afterEach(() => mock.restore())

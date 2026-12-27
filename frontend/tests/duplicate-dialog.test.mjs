@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, onTestFinished, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 const src = fileURLToPath(new URL('../src', import.meta.url))
 let dom, vite, act, createElement, createRoot, DuplicateDialog
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
@@ -24,17 +24,17 @@ before(async () => {
   ;({ DuplicateDialog } = await vite.ssrLoadModule('/src/modules/files/duplicate-dialog.tsx'))
 })
 
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 function file(name) {
   return new File([new Uint8Array(1024)], name)
 }
 
-function mount(context, files) {
+function mount(files) {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const calls = []
-  context.after(async () => {
+  onTestFinished(async () => {
     await act(async () => root.unmount())
     container.remove()
   })
@@ -52,8 +52,8 @@ function mount(context, files) {
   return { calls, click, container, render, summary }
 }
 
-test('checking reports progress and allows cancellation without confirming an upload', async context => {
-  const { calls, click, container, render } = mount(context, [file('first.png'), file('second.png')])
+test('checking reports progress and allows cancellation without confirming an upload', async () => {
+  const { calls, click, container, render } = mount([file('first.png'), file('second.png')])
   await render({ checked: 1 })
   const dialog = container.querySelector('dialog')
   assert.equal(dialog.open, true)
@@ -68,7 +68,7 @@ test('checking reports progress and allows cancellation without confirming an up
   assert.deepEqual(calls, ['cancel'])
 })
 
-test('review groups multiple matches per file, describes existing copies and only skips exact duplicates by default', async context => {
+test('review groups multiple matches per file, describes existing copies and only skips exact duplicates by default', async () => {
   const files = ['unique.png', 'duplicate.png', 'pending.png', 'new.png', 'copy.png'].map(file)
   const rows = [
     { index: 1, kind: 'original', name: 'stored.png', fileId: 'stored&one', folderId: 'family and friends', folderName: 'Family', uploadedAt: '2025-11-20T10:30:00.000Z', compressed: true },
@@ -76,7 +76,7 @@ test('review groups multiple matches per file, describes existing copies and onl
     { index: 4, kind: 'batch', name: 'duplicate.png' },
     { index: 4, kind: 'current', name: 'copy-stored.png', fileId: 'copy-stored' },
   ]
-  const { calls, click, container, render, summary } = mount(context, files)
+  const { calls, click, container, render, summary } = mount(files)
   await render({ rows })
   const options = [...container.querySelectorAll('input[aria-label^="Upload anyway"]')]
   const pendingOptions = [...container.querySelectorAll('input[aria-label^="Include in upload"]')]
@@ -112,8 +112,8 @@ test('review groups multiple matches per file, describes existing copies and onl
   assert.deepEqual(calls, [[0, 2, 3], [0, 1, 2, 3], [0, 1, 2, 3, 4], [0, 2, 3]])
 })
 
-test('the all-skipped action confirms an empty selection, while an empty match list includes every file', async context => {
-  const { calls, click, render, summary } = mount(context, [file('photo.png')])
+test('the all-skipped action confirms an empty selection, while an empty match list includes every file', async () => {
+  const { calls, click, render, summary } = mount([file('photo.png')])
   await render({ rows: [{ index: 0, kind: 'current', name: 'saved.png' }] })
   assert.match(summary(), /0 of 1 to upload · 1 skipped/)
   await click('Finish without uploading')

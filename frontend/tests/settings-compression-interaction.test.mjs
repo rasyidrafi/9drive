@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { after, afterEach, before, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -11,7 +11,7 @@ const item = (id, status = 'review') => ({ id, fileId: `file-${id}`, name: `${id
   expiresAt: '2027-01-01T00:00:00Z', createdAt: '2026-01-01T00:00:00Z', errorCode: null })
 const overview = rows => ({ policy: { automatic: true, imageMiB: 5, videoMiB: 100, mode: 'review' }, workers: [], jobs: rows, nextCursor: null, savedBytes: '500' })
 
-before(async () => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
@@ -28,7 +28,7 @@ before(async () => {
   ;({ MediaJobs, MediaWorkers } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
 })
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
-after(async () => { await vite?.close(); dom?.window.close() })
+afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 async function render(hash, { paginated = false, component = CompressionSettings, isAdmin = true } = {}) {
   calls = []; jobs = [item('one'), item('two'), item('failed', 'failed')]

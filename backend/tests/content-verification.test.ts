@@ -1,9 +1,9 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { File, Prisma } from '@prisma/client'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { test, type TestContext } from 'node:test'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -14,9 +14,7 @@ Object.assign(process.env, {
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
-const googlePath = require.resolve('../src/modules/google/google.service.js')
-const googleService = { ...require(googlePath) } as typeof import('../src/modules/google/google.service.js')
-require.cache[googlePath]!.exports = googleService
+const googleService = await import('../src/modules/google/google.service.js')
 const { verifyFileContent } = require('../src/modules/uploads/content-verification.js') as typeof import('../src/modules/uploads/content-verification.js')
 
 const bytes = Buffer.from('stored bytes')
@@ -34,24 +32,24 @@ function file(overrides: Partial<File> = {}): File {
   } as File
 }
 
-function replaceMethod(t: TestContext, options: { model: object; name: string; fn: unknown }) {
+function replaceMethod(options: { model: object; name: string; fn: unknown }) {
   const { model, name, fn } = options
   const original: unknown = Reflect.get(model, name)
   Reflect.set(model, name, fn)
-  t.after(() => { Reflect.set(model, name, original) })
+  onTestFinished(() => { Reflect.set(model, name, original) })
 }
 
-function mockDatabase(t: TestContext, source: File | null) {
+function mockDatabase(source: File | null) {
   const reads: Prisma.FileFindFirstArgs[] = []
   const writes: Prisma.FileUpdateManyArgs[] = []
-  replaceMethod(t, { model: prisma.file, name: 'findFirst', fn: async (args: Prisma.FileFindFirstArgs) => {
+  replaceMethod({ model: prisma.file, name: 'findFirst', fn: async (args: Prisma.FileFindFirstArgs) => {
     reads.push(args)
     if (!source) return null
     return { ...source, connectedAccount: {
       id: source.connectedAccountId, userId: source.userId, status: 'connected', provider: source.provider,
     } }
   } })
-  replaceMethod(t, { model: prisma.file, name: 'updateMany', fn: async (args: Prisma.FileUpdateManyArgs) => {
+  replaceMethod({ model: prisma.file, name: 'updateMany', fn: async (args: Prisma.FileUpdateManyArgs) => {
     writes.push(args)
     return { count: 1 }
   } })
@@ -60,14 +58,14 @@ function mockDatabase(t: TestContext, source: File | null) {
 
 type S3Fixture = { size?: number; afterEtag?: string; responseEtag?: string; body?: Readable; mimeType?: string }
 
-function mockS3(t: TestContext, { size = bytes.length, afterEtag = etag, responseEtag = etag,
+function mockS3({ size = bytes.length, afterEtag = etag, responseEtag = etag,
   body = Readable.from([bytes.subarray(0, 3), bytes.subarray(3)]), mimeType = 'application/octet-stream' }: S3Fixture = {}) {
-  replaceMethod(t, { model: prisma.s3StorageConfig, name: 'findFirstOrThrow', fn: async () => ({
+  replaceMethod({ model: prisma.s3StorageConfig, name: 'findFirstOrThrow', fn: async () => ({
     bucket: 'bucket', region: 'us-east-1', endpoint: null, forcePathStyle: false,
     accessKeyIdEncrypted: encryptText('fixture-access-key'), secretAccessKeyEncrypted: encryptText('fixture-secret-key'),
   }) })
   const calls: string[] = []
-  const request = t.mock.method(S3Client.prototype, 'send', async (command: unknown) => {
+  const request = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     if (command instanceof HeadObjectCommand) {
       calls.push('HEAD')
       return { ContentLength: size, ContentType: mimeType, ETag: calls.length === 1 ? etag : afterEtag,
@@ -82,10 +80,10 @@ function mockS3(t: TestContext, { size = bytes.length, afterEtag = etag, respons
   return { calls, request }
 }
 
-test('hashes stored S3 bytes, clears an incorrect claim and fences publication to the owner and version', async t => {
+test('hashes stored S3 bytes, clears an incorrect claim and fences publication to the owner and version', async () => {
   const source = file()
-  const { calls } = mockS3(t)
-  const { reads, writes } = mockDatabase(t, source)
+  const { calls } = mockS3()
+  const { reads, writes } = mockDatabase(source)
   await verifyFileContent(source, new AbortController().signal)
   assert.deepEqual(calls, ['HEAD', 'GET', 'HEAD'])
   assert.deepEqual(writes, [{ where: reads[0].where, data: {
@@ -100,19 +98,19 @@ test('hashes stored S3 bytes, clears an incorrect claim and fences publication t
   assert.equal(writes[0].where?.pendingSha256, source.pendingSha256)
 })
 
-test('verifies a zero-byte object without changing original fields on a compressed row', async t => {
+test('verifies a zero-byte object without changing original fields on a compressed row', async () => {
   const source = file({ compressedVersion: 'a'.repeat(64), originalSha256: 'b'.repeat(64), originalSizeBytes: 30n, sizeBytes: 0n })
-  mockS3(t, { size: 0, body: Readable.from([]) })
-  const { writes } = mockDatabase(t, source)
+  mockS3({ size: 0, body: Readable.from([]) })
+  const { writes } = mockDatabase(source)
   await verifyFileContent(source, new AbortController().signal)
   assert.deepEqual(writes[0].data, { contentSha256: sha256(Buffer.alloc(0)), pendingSha256: null, verifyAfter: null })
 })
 
-test('does not read the provider after the active owner/version snapshot is lost', async t => {
-  const { request } = mockS3(t)
-  const { writes } = mockDatabase(t, null)
+test('does not read the provider after the active owner/version snapshot is lost', async () => {
+  const { request } = mockS3()
+  const { writes } = mockDatabase(null)
   await verifyFileContent(file(), new AbortController().signal)
-  assert.equal(request.mock.callCount(), 0)
+  assert.equal(request.mock.calls.length, 0)
   assert.equal(writes.length, 0)
 })
 
@@ -124,21 +122,21 @@ const badS3Reads: Record<string, () => S3Fixture> = {
 }
 
 for (const [label, fixture] of Object.entries(badS3Reads)) {
-  test(`does not publish a hash for S3 ${label}`, async t => {
+  test(`does not publish a hash for S3 ${label}`, async () => {
     const source = file()
-    mockS3(t, fixture())
-    const { writes } = mockDatabase(t, source)
+    mockS3(fixture())
+    const { writes } = mockDatabase(source)
     await assert.rejects(verifyFileContent(source, new AbortController().signal), /could not be verified/)
     assert.equal(writes.length, 0)
   })
 }
 
-test('aborts a stalled stream without publishing and destroys the upstream body', async t => {
+test('aborts a stalled stream without publishing and destroys the upstream body', async () => {
   const source = file()
   const started = Promise.withResolvers<void>()
   const stalled = new Readable({ read() { started.resolve() } })
-  mockS3(t, { body: stalled })
-  const { writes } = mockDatabase(t, source)
+  mockS3({ body: stalled })
+  const { writes } = mockDatabase(source)
   const controller = new AbortController()
   const pending = verifyFileContent(source, controller.signal)
   await started.promise
@@ -148,15 +146,19 @@ test('aborts a stalled stream without publishing and destroys the upstream body'
   assert.equal(writes.length, 0)
 })
 
-test('hashes Drive media rather than metadata and rejects a same-size mismatching stream', async t => {
+test('hashes Drive media rather than metadata and rejects a same-size mismatching stream', async () => {
   const checksum = createHash('md5').update(bytes).digest('hex')
   const source = file({ provider: 'google_drive', checksum })
-  const { writes } = mockDatabase(t, source)
-  t.mock.method(googleService, 'getAuthedGoogleClient', async () => ({ getRequestHeaders: async () => new Headers() }))
+  const { writes } = mockDatabase(source)
+  const { google } = await import('../src/modules/google/google-sdk.js')
+  const client = new google.auth.OAuth2()
+  client.setCredentials({ access_token: 'fixture' })
+  spyOn(googleService, 'getAuthedGoogleClient').mockResolvedValue(client)
   let media = bytes
   const calls: string[] = []
-  t.mock.method(globalThis, 'fetch', async (value: string, init?: RequestInit) => {
-    const url = new URL(value)
+  const { spyOnFetch } = await import('./fetch-spy.js')
+  spyOnFetch(async (value, init) => {
+    const url = new URL(String(value))
     assert.equal(init?.redirect, 'error')
     if (url.searchParams.get('alt') === 'media') {
       calls.push('media')
@@ -174,3 +176,5 @@ test('hashes Drive media rather than metadata and rejects a same-size mismatchin
   await assert.rejects(verifyFileContent(source, new AbortController().signal), /could not be verified/)
   assert.equal(writes.length, 1)
 })
+
+afterEach(() => { mock.restore() })

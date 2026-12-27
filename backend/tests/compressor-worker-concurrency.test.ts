@@ -1,10 +1,11 @@
+import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import type { BigIntStatsFs, PathLike } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   CompressionWorkerClient,
@@ -30,9 +31,9 @@ function job(id: string): CompressionJob {
   }
 }
 
-async function temporary(t: TestContext): Promise<string> {
+async function temporary(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), '9drive-compressor-concurrency-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -83,13 +84,15 @@ function stubClient(overrides: Partial<CompressionWorkerClientLike> = {}) {
   return { calls, client }
 }
 
-test('heartbeats narrow and restore compressor eligibility as scratch space changes', async t => {
+test('heartbeats narrow and restore compressor eligibility as scratch space changes', async () => {
   const controller = new AbortController()
-  t.after(() => controller.abort())
+  onTestFinished(() => controller.abort())
   const capacity = [1000n, 500n, 0n, 1000n]
   const reports: unknown[] = []
-  const fs = require('node:fs/promises') as typeof import('node:fs/promises')
-  t.mock.method(fs, 'statfs', async () => ({ bsize: 1n, bavail: 268_435_456n + 4n * capacity[reports.length] }))
+  const fs: { statfs: (path: PathLike, options: { bigint: true }) => Promise<BigIntStatsFs> } = await import('node:fs/promises')
+  spyOn(fs, 'statfs').mockImplementation(async () => ({
+    type: 0n, bsize: 1n, blocks: 0n, bfree: 0n, bavail: 268_435_456n + 4n * capacity[reports.length], files: 0n, ffree: 0n,
+  }))
   const { client } = stubClient({
     heartbeat: async (_, request) => {
       if ('signal' in request) reports.push(request.capabilities)
@@ -108,7 +111,7 @@ test('heartbeats narrow and restore compressor eligibility as scratch space chan
   assert.deepEqual(eligible(801n), [false, false, false, false])
 })
 
-test('concurrency is optional, bounded 1..4 and advertised only when configured', async t => {
+test('concurrency is optional, bounded 1..4 and advertised only when configured', async () => {
   const base = await loadConfiguration({
     COMPRESSION_WORKER_TOKEN: 'token',
   } as NodeJS.ProcessEnv)
@@ -148,7 +151,7 @@ test('concurrency is optional, bounded 1..4 and advertised only when configured'
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
@@ -171,8 +174,8 @@ test('concurrency is optional, bounded 1..4 and advertised only when configured'
   }
 })
 
-test('configured concurrency runs independent jobs with separate leases and survives one lease loss', async t => {
-  const workRoot = await temporary(t)
+test('configured concurrency runs independent jobs with separate leases and survives one lease loss', async () => {
+  const workRoot = await temporary()
   const queue = [job('job-a'), job('job-b')]
   const startedA = Promise.withResolvers<void>()
   const startedB = Promise.withResolvers<void>()
@@ -246,8 +249,8 @@ test('configured concurrency runs independent jobs with separate leases and surv
   assert.deepEqual(await readdir(workRoot), [])
 })
 
-test('shutdown aborts all concurrent jobs without reports or leaked scratch files', async t => {
-  const workRoot = await temporary(t)
+test('shutdown aborts all concurrent jobs without reports or leaked scratch files', async () => {
+  const workRoot = await temporary()
   const queue = [job('job-a'), job('job-b')]
   const { calls, client } = stubClient({
     claim: async () => queue.shift() ?? null,
@@ -288,3 +291,5 @@ test('shutdown aborts all concurrent jobs without reports or leaked scratch file
   assert.deepEqual(calls.completed, [])
   assert.deepEqual(await readdir(workRoot), [])
 })
+
+afterEach(() => { mock.restore() })

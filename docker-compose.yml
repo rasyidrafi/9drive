@@ -63,7 +63,7 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -191,14 +191,14 @@ services:
           WORKER_TASKS="$$WORKER_TASKS,ai.preview,people.thumbnail,people.grouping"
         fi
         export WORKER_TASKS
-        exec node dist/scripts/processing-worker.js
+        exec bun src/scripts/processing-worker.ts
     volumes:
       - processing_scratch:/var/lib/9drive/scratch
       - processing_secrets:/var/lib/9drive/processing-secrets:ro
 
   rendition-image-worker:
     <<: *core-worker
-    entrypoint: ["node", "dist/modules/renditions/worker.js", "image"]
+    entrypoint: ["bun", "src/modules/renditions/worker.ts", "image"]
     tmpfs:
       - /tmp:size=512m,mode=1777
     cpus: 1.0
@@ -237,7 +237,7 @@ services:
 
   rendition-video-worker:
     <<: *core-worker
-    entrypoint: ["node", "dist/modules/renditions/worker.js", "video"]
+    entrypoint: ["bun", "src/modules/renditions/worker.ts", "video"]
     tmpfs:
       - /tmp:size=2g,mode=1777
     cpus: 2.0

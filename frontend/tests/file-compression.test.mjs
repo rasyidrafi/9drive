@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test, { after, before } from 'node:test'
+import { afterAll, beforeAll, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -27,7 +27,7 @@ const compressionSource = read('../src/modules/files/browser-compression.tsx')
 const ruleSource = read('../src/components/drive/compression.ts')
 
 let vite
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
@@ -35,7 +35,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   })
 })
-after(() => vite?.close())
+afterAll(() => vite?.close())
 
 const policy = (overrides = {}) => ({ automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review', ...overrides })
 const noop = () => {}

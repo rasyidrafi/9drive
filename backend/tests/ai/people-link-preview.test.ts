@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { Prisma } from '@prisma/client'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import type { PeopleConfig } from '../../src/modules/ai/people/config.js'

@@ -24,6 +24,6 @@ done
 app=(docker run -i --rm --name "$net-app" --network "$net" -e "DATABASE_URL=mysql://root:fixture@$db:3306/gallery_bench"
   -e FRONTEND_URL=http://localhost -e JWT_ACCESS_SECRET=gallery-benchmark-secret-not-for-production-use
   -e TOKEN_ENCRYPTION_KEY=gallery-benchmark-secret-not-for-production-use "$img")
-"${app[@]}" npm run db:migrate:deploy </dev/null
+"${app[@]}" bun run db:migrate:deploy </dev/null
 sql < gallery-seed.sql
-"${app[@]}" node --input-type=module < gallery-benchmark.mjs
+"${app[@]}" bun run - < gallery-benchmark.mjs

@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import { applyAction } from '../../src/modules/ai/people/actions.js'
 import type { PeopleConfig } from '../../src/modules/ai/people/config.js'

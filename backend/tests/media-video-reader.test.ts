@@ -1,8 +1,8 @@
+import { describe, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'node:test'
 import { BudgetExceeded, videoBudget } from '../src/modules/media-frames/budget.js'
 import { sampleVideo } from '../src/modules/media-frames/sample.js'
 import { videoFrames } from '../src/modules/media-frames/video-reader.js'
@@ -10,11 +10,11 @@ import { MediaWorkerError } from '../src/modules/media-renderer/types.js'
 
 // A real subprocess exercises pipe framing, backpressure, exits and signals;
 // no native decoder, network, shell, or host installation is required.
-async function fixture(t: TestContext, body?: (dir: string) => string) {
+async function fixture(body?: (dir: string) => string) {
   const dir = await mkdtemp(join(tmpdir(), 'video-reader-'))
   const previousPath = process.env.PATH
   process.env.PATH = dir
-  t.after(async () => {
+  onTestFinished(async () => {
     if (previousPath === undefined) delete process.env.PATH
     else process.env.PATH = previousPath
     await rm(dir, { recursive: true, force: true })
@@ -47,8 +47,8 @@ function check(value) { if (!value) throw Error('fixture check failed') }
 
 const completeFrame = `await out(Buffer.concat([Buffer.from('F 1 1 0.25 1000\\n'), Buffer.from([1, 2, 3, 255])]))`
 
-test('missing helper and invalid job sizes never read the source', async t => {
-  await fixture(t)
+test('missing helper and invalid job sizes never read the source', async () => {
+  await fixture()
   let reads = 0
   const read = async () => { reads++; return Buffer.alloc(1) }
   assert.deepEqual(await videoFrames({ total: 1, read, signal: new AbortController().signal }), [])
@@ -58,15 +58,15 @@ test('missing helper and invalid job sizes never read the source', async t => {
   assert.equal(reads, 0)
 })
 
-test('fragmented headers, binary frames, and inclusive random ranges round trip', async t => {
+test('fragmented headers, binary frames, and inclusive random ranges round trip', async () => {
   const source = Buffer.from(Array.from({ length: 64 }, (_, i) => i))
   const previousSecret = process.env.VIDEO_READER_TEST_SECRET
   process.env.VIDEO_READER_TEST_SECRET = 'must-not-reach-decoder'
-  t.after(() => {
+  onTestFinished(() => {
     if (previousSecret === undefined) delete process.env.VIDEO_READER_TEST_SECRET
     else process.env.VIDEO_READER_TEST_SECRET = previousSecret
   })
-  await fixture(t, () => `
+  await fixture(() => `
     check(process.argv.length === 4 && process.argv[2] === '64' && process.argv[3] === '384')
     check(process.env.VIDEO_READER_TEST_SECRET === undefined)
     await out('R '); await pause(5); await out('2 5\\n')
@@ -92,8 +92,8 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
   ])
 })
 
-test('the sampler forwards the detailed edge and sorts decoded candidates by time', async t => {
-  await fixture(t, () => `
+test('the sampler forwards the detailed edge and sorts decoded candidates by time', async () => {
+  await fixture(() => `
     check(process.argv[2] === '4' && process.argv[3] === '1536')
     await out('R 1 1\\n'); check((await input(1))[0] === 2)
     await out(Buffer.concat([Buffer.from('F 1 1 0.75 3000\\n'), Buffer.from([5, 6, 7, 255])]))
@@ -113,9 +113,9 @@ test('the sampler forwards the detailed edge and sorts decoded candidates by tim
   assert.deepEqual(frames.map(({ time, timestampMs }) => [time, timestampMs]), [[0.25, 1000], [0.75, 3000]])
 })
 
-test('the maximum permitted range is written completely with backpressure', async t => {
+test('the maximum permitted range is written completely with backpressure', async () => {
   const size = 512 * 1024
-  await fixture(t, () => `
+  await fixture(() => `
     await out('R 0 ${size}\\n')
     const data = await input(${size})
     check(data.length === ${size} && data.every(byte => byte === 0xa5))
@@ -132,8 +132,8 @@ test('the maximum permitted range is written completely with backpressure', asyn
   assert.deepEqual(frames[0].rgba, Buffer.from([1, 2, 3, 255]))
 })
 
-test('the shared budget cache is reused by helper reads and fallback', async t => {
-  await fixture(t, () => `
+test('the shared budget cache is reused by helper reads and fallback', async () => {
+  await fixture(() => `
     await out('R 0 4\\n'); check((await input(4)).equals(Buffer.from([0, 1, 2, 3])))
     await out('R 2 3\\n'); check((await input(3)).equals(Buffer.from([2, 3, 4])))
     ${completeFrame}
@@ -153,10 +153,10 @@ test('the shared budget cache is reused by helper reads and fallback', async t =
   assert.deepEqual(ranges, [[0, 512 * 1024 - 1, source.length]])
 })
 
-test('large safe integer offsets remain exact', async t => {
+test('large safe integer offsets remain exact', async () => {
   const total = Number.MAX_SAFE_INTEGER
   const offset = total - 1
-  await fixture(t, () => `
+  await fixture(() => `
     check(process.argv[2] === '${total}')
     await out('R ${offset} 1\\n'); check((await input(1))[0] === 42)
     ${completeFrame}
@@ -169,15 +169,15 @@ test('large safe integer offsets remain exact', async t => {
   assert.equal(frames.length, 1)
 })
 
-test('budget exhaustion keeps candidates but every other read failure propagates', async t => {
-  await t.test('budget exhaustion', async t => {
-    await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
+describe('budget exhaustion keeps candidates but every other read failure propagates', () => {
+  test('budget exhaustion', async () => {
+    await fixture(() => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
     const frames = await videoFrames({ total: 4, read: async () => { throw new BudgetExceeded() }, signal: new AbortController().signal })
     assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
   })
   for (const error of [new MediaWorkerError('LEASE_LOST'), new Error('provider unavailable'), Symbol('read failure'), undefined]) {
-    await t.test(String(error), async t => {
-      await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
+    test(String(error), async () => {
+      await fixture(() => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
       let caught: unknown
       let threw = false
       try { await videoFrames({ total: 4, read: async () => { throw error }, signal: new AbortController().signal }) } catch (e) { threw = true; caught = e }
@@ -185,12 +185,12 @@ test('budget exhaustion keeps candidates but every other read failure propagates
       assert.strictEqual(caught, error)
     })
   }
-  await t.test('a short read is an input failure even with a prior candidate', async t => {
-    await fixture(t, () => `${completeFrame}; await out('R 0 2\\n'); await input(2)`)
+  test('a short read is an input failure even with a prior candidate', async () => {
+    await fixture(() => `${completeFrame}; await out('R 0 2\\n'); await input(2)`)
     await assert.rejects(videoFrames({ total: 4, read: async () => Buffer.alloc(1), signal: new AbortController().signal }), /Incomplete range/)
   })
-  await t.test('a provider failure still propagates if the helper exits during the read', async t => {
-    await fixture(t, () => `${completeFrame}; await out('R 0 1\\n'); await pause(75); process.exit(2)`)
+  test('a provider failure still propagates if the helper exits during the read', async () => {
+    await fixture(() => `${completeFrame}; await out('R 0 1\\n'); await pause(75); process.exit(2)`)
     const lost = new MediaWorkerError('LEASE_LOST')
     let started = false
     await assert.rejects(videoFrames({ total: 4, signal: new AbortController().signal, read: async () => {
@@ -202,7 +202,7 @@ test('budget exhaustion keeps candidates but every other read failure propagates
   })
 })
 
-test('invalid requests and frames stop safely without discarding completed frames', async t => {
+describe('invalid requests and frames stop safely without discarding completed frames', () => {
   const invalid = [
     'R 0 0\n', 'R 0 524289\n', 'R 15 2\n', 'R 9007199254740992 1\n',
     'R -1 1\n', 'R 0 1.0\n', 'R ' + '0'.repeat(200) + ' 1\n',
@@ -210,16 +210,16 @@ test('invalid requests and frames stop safely without discarding completed frame
     'F 1 1 1e999 0\n', 'F 1 1 -0.1 0\n', 'F 1 1 1.0001 0\n', 'F 1 1 0 0\nabc',
   ]
   for (const line of invalid) {
-    await t.test(JSON.stringify(line), async t => {
-      await fixture(t, () => `${completeFrame}; await out(${JSON.stringify(line)})`)
+    test(JSON.stringify(line), async () => {
+      await fixture(() => `${completeFrame}; await out(${JSON.stringify(line)})`)
       let reads = 0
       const frames = await videoFrames({ total: 16, read: async () => { reads++; return Buffer.alloc(1) }, signal: new AbortController().signal })
       assert.equal(reads, 0)
       assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
     })
   }
-  await t.test('non-ASCII header bytes cannot masquerade as ASCII', async t => {
-    await fixture(t, () => `${completeFrame}; await out(Buffer.from([0xd2, 32, 48, 32, 49, 10]))`)
+  test('non-ASCII header bytes cannot masquerade as ASCII', async () => {
+    await fixture(() => `${completeFrame}; await out(Buffer.from([0xd2, 32, 48, 32, 49, 10]))`)
     let reads = 0
     const frames = await videoFrames({ total: 16, read: async () => { reads++; return Buffer.alloc(1) }, signal: new AbortController().signal })
     assert.equal(reads, 0)
@@ -227,19 +227,19 @@ test('invalid requests and frames stop safely without discarding completed frame
   })
 })
 
-test('nonzero exits, incomplete output, and excess frames return only completed candidates', async t => {
-  await t.test('nonzero exit', async t => {
-    await fixture(t, () => `${completeFrame}; process.exit(7)`)
+describe('nonzero exits, incomplete output, and excess frames return only completed candidates', () => {
+  test('nonzero exit', async () => {
+    await fixture(() => `${completeFrame}; process.exit(7)`)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.equal(frames.length, 1)
   })
-  await t.test('incomplete output', async t => {
-    await fixture(t, () => `${completeFrame}; await out('F 2 2 0.5 2000\\nabc')`)
+  test('incomplete output', async () => {
+    await fixture(() => `${completeFrame}; await out('F 2 2 0.5 2000\\nabc')`)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.equal(frames.length, 1)
   })
-  await t.test('candidate cap', async t => {
-    await fixture(t, () => `
+  test('candidate cap', async () => {
+    await fixture(() => `
       const frames = []
       for (let i = 0; i < 12; i++) frames.push(Buffer.concat([Buffer.from('F 1 1 0.5 2000\\n'), Buffer.from([i, 0, 0, 255])]))
       await out(Buffer.concat(frames))
@@ -247,22 +247,22 @@ test('nonzero exits, incomplete output, and excess frames return only completed 
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.deepEqual(frames.map(frame => frame.rgba[0]), [0, 1, 2, 3, 4, 5, 6, 7])
   })
-  await t.test('largest frame spans multiple pipe chunks', async t => {
-    await fixture(t, () => `await out('F 384 384 1 4000\\n'); await out(Buffer.alloc(384 * 384 * 4, 0x51))`)
+  test('largest frame spans multiple pipe chunks', async () => {
+    await fixture(() => `await out('F 384 384 1 4000\\n'); await out(Buffer.alloc(384 * 384 * 4, 0x51))`)
     const frames = await videoFrames({ total: 1, read: async () => Buffer.alloc(1), signal: new AbortController().signal })
     assert.deepEqual([frames.length, frames[0]?.width, frames[0]?.height, frames[0]?.time, frames[0]?.timestampMs], [1, 384, 384, 1, 4000])
     assert.equal(frames[0].rgba.length, 384 * 384 * 4)
     assert.ok(frames[0].rgba.every(byte => byte === 0x51))
   })
-  await t.test('a decoder that closes its input preserves earlier frames', async t => {
-    await fixture(t, () => `${completeFrame}; await out('R 0 524288\\n'); process.stdin.destroy(); await pause(25)`)
+  test('a decoder that closes its input preserves earlier frames', async () => {
+    await fixture(() => `${completeFrame}; await out('R 0 524288\\n'); process.stdin.destroy(); await pause(25)`)
     const frames = await videoFrames({ total: 524288, read: async () => Buffer.alloc(524288), signal: new AbortController().signal })
     assert.deepEqual(frames, [{ rgba: Buffer.from([1, 2, 3, 255]), width: 1, height: 1, time: 0.25, timestampMs: 1000 }])
   })
 })
 
-test('cancellation kills and reaps the helper even if the provider ignores its signal', { timeout: 5000 }, async t => {
-  const dir = await fixture(t, dir => `
+test('cancellation kills and reaps the helper even if the provider ignores its signal', async () => {
+  const dir = await fixture(dir => `
     fs.writeFileSync(${JSON.stringify(join(dir, 'pid'))}, String(process.pid))
     await out('R 0 1\\n'); await input(1)
   `)
@@ -276,10 +276,10 @@ test('cancellation kills and reaps the helper even if the provider ignores its s
   controller.abort(reason)
   await assert.rejects(result, error => error === reason)
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
-})
+}, 5000)
 
-test('cancellation interrupts a blocked pipe write and reaps the helper', { timeout: 5000 }, async t => {
-  const dir = await fixture(t, dir => `
+test('cancellation interrupts a blocked pipe write and reaps the helper', async () => {
+  const dir = await fixture(dir => `
     fs.writeFileSync(${JSON.stringify(join(dir, 'pid'))}, String(process.pid))
     await out('R 0 524288\\n'); await pause(30000)
   `)
@@ -294,7 +294,7 @@ test('cancellation interrupts a blocked pipe write and reaps the helper', { time
   controller.abort(reason)
   await assert.rejects(result, error => error === reason)
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
-})
+}, 5000)
 
 test('already-cancelled work does not spawn or read', async () => {
   const controller = new AbortController()

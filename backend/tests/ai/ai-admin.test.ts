@@ -1,7 +1,7 @@
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { after, before, beforeEach, test } from 'node:test'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 import express from 'express'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
@@ -299,7 +299,7 @@ function giveJob(id: string) {
 
 let base: string
 let server: ReturnType<ReturnType<typeof express>['listen']>
-before(async () => {
+beforeAll(async () => {
   await loadProfileCatalog()
   const app = express()
   app.use(express.json())
@@ -312,7 +312,7 @@ before(async () => {
   base = `http://127.0.0.1:${address.port}/system/ai`
 })
 beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); results.clear(); scopes.clear(); compressions = []; beforeJobUpdate = undefined })
-after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
+afterAll(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = adminToken) {
   const response = await fetch(`${base}${path}`, {
@@ -378,9 +378,9 @@ test('job and file task views report the live owner/version-scoped compression d
   assert.equal((await call('GET', `/jobs/${pending.id}`)).body.job.delay, null)
 })
 
-test('video jobs require face grants and fresh consent for enqueue, backfill, retry and reprocess', async t => {
+test('video jobs require face grants and fresh consent for enqueue, backfill, retry and reprocess', async () => {
   const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
-  t.after(() => {
+  onTestFinished(() => {
     if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
     else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
   })
@@ -741,7 +741,7 @@ test('built-in toggle is scoped, protects managed rows and leaves cloud and exte
   assert.deepEqual((await call('GET', '/workers?external=true')).body.workers.map((w: Row) => w.id), [external.id])
 })
 
-test('only an administrator can schedule cloud processing; API keys are encrypted and never returned', async t => {
+test('only an administrator can schedule cloud processing; API keys are encrypted and never returned', async () => {
   const settings = { provider: 'google', modelId: 'gemini-decision-2', cron: '0 2 * * *', apiKey: 'demo-cloud-secret-only' }
   const path = '/builtins/cloud'
   assert.equal((await call('PUT', path, settings, memberToken)).status, 403)
@@ -750,7 +750,7 @@ test('only an administrator can schedule cloud processing; API keys are encrypte
   let row: Row = {}
   for (const key of ['upsert', 'findMany', 'updateMany']) {
     const original = Reflect.get(prisma.registeredWorker, key)
-    t.after(() => { Reflect.set(prisma.registeredWorker, key, original) })
+    onTestFinished(() => { Reflect.set(prisma.registeredWorker, key, original) })
   }
   Reflect.set(prisma.registeredWorker, 'upsert', async ({ create }: Row) => { row = create })
   Reflect.set(prisma.registeredWorker, 'findMany', async () => [row])

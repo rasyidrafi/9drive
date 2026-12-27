@@ -1,5 +1,5 @@
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { digest, insertSources, inventory, save, type Tx } from '../../src/modules/ai/people-repository.js'
 import type { PeopleConfig } from '../../src/modules/ai/people/config.js'
 import { faceData } from '../../src/modules/ai/people/storage-rows.js'

@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -8,18 +8,18 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import sharp from 'sharp'
+import { z } from 'zod'
 
 const url = process.env.COMPRESSION_TEST_DATABASE_URL
 const tasks = ['image.rendition', 'video.rendition', 'video.frame', 'ai.preview', 'people.thumbnail', 'people.grouping'] as const
+const enrollmentResponse = z.object({ token: z.string() })
 
-test('trusted processing platform: six engines through real HTTP leases and a shared private workspace', {
-  skip: !url && 'set COMPRESSION_TEST_DATABASE_URL to isolated migrated compression_verify', timeout: 90_000,
-}, async t => {
+test.skipIf(!url)('trusted processing platform: six engines through real HTTP leases and a shared private workspace', async () => {
   const db = new URL(url!)
   assert.equal(db.hostname, '127.0.0.1')
   assert.equal(db.pathname, '/compression_verify')
   const root = await mkdtemp(join(tmpdir(), 'processing-platform-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
   Object.assign(process.env, { DATABASE_URL: db.href, FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: randomUUID(),
     TOKEN_ENCRYPTION_KEY: randomUUID(), AI_ENABLED: 'true', RENDITION_ROOT: root })
   const { prisma } = await import('../../src/config/prisma.js')
@@ -36,7 +36,7 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
   await once(server, 'listening')
   const userId = randomUUID()
   const stop = new AbortController()
-  t.after(async () => {
+  onTestFinished(async () => {
     stop.abort()
     server.closeAllConnections()
     server.close()
@@ -56,7 +56,7 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
     assert.ok(response.ok, `${method} processing${path} failed: ${response.status}`)
     return await response.json()
   }
-  const enrollment = await admin('', 'POST', { name: 'Local isolated worker', trusted: true, tasks })
+  const enrollment = enrollmentResponse.parse(await admin('', 'POST', { name: 'Local isolated worker', trusted: true, tasks }))
   const routing = Object.fromEntries(tasks.map(task => [task, { mode: 'external-only' }]))
   const [aiSaved] = await Promise.all([
     fetch(`${origin}/system/ai/routing`, { method: 'PATCH', headers: { Authorization: `Bearer ${owner}`, 'Content-Type': 'application/json' },
@@ -110,9 +110,9 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
     if (item.task === 'people.grouping') assert.deepEqual(JSON.parse(await readFile(join(outputDir, 'proposal.json'), 'utf8')), { scope, pairing: null })
     assert.deepEqual(await readdir(join(root, 'processing-v2')), [])
   }
-  const report = await admin('', 'GET')
+  const report = z.object({ jobs: z.array(z.record(z.string(), z.unknown())) }).parse(await admin('', 'GET'))
   assert.equal(report.jobs.length, tasks.length)
-  assert.ok(report.jobs.every((job: object) => !('result' in job) && !('params' in job) && !('leaseHash' in job)))
+  assert.ok(report.jobs.every(job => !('result' in job) && !('params' in job) && !('leaseHash' in job)))
 
   // An ordinary owner can enroll a worker without access to the system settings.
   await prisma.user.update({ where: { id: userId }, data: { role: 'user' } })
@@ -122,10 +122,10 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
   const registered = await fetch(api, { method: 'POST', headers,
     body: JSON.stringify({ name: 'Private renderer', trusted: true, tasks: ['image.rendition'] }) })
   assert.equal(registered.status, 201)
-  const personal = new ProcessingWorkerClient(`${origin}/worker/v2/processing`, (await registered.json()).token)
+  const personal = new ProcessingWorkerClient(`${origin}/worker/v2/processing`, enrollmentResponse.parse(await registered.json()).token)
   const builtinToken = randomUUID() + randomUUID()
   process.env.PROCESSING_WORKER_TOKEN = builtinToken
-  t.after(() => { delete process.env.PROCESSING_WORKER_TOKEN })
+  onTestFinished(() => { delete process.env.PROCESSING_WORKER_TOKEN })
   const builtin = new ProcessingWorkerClient(`${origin}/worker/v2/processing`, builtinToken)
   const task = 'image.rendition'
   for (const client of [personal, builtin]) await client.heartbeat([task], { signal, concurrency: 1, capabilities })
@@ -155,4 +155,4 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
     await pending
     assert.ok((await readdir(outputDir)).includes('preview.webp'))
   }
-})
+}, 90_000)

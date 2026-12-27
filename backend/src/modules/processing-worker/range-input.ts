@@ -20,6 +20,20 @@ function matchesRange(response: Response, { start, end, total }: RangeReadOption
     (encoding === null || encoding.toLowerCase() === 'identity')
 }
 
+async function fillRange(reader: Pick<ReadableStreamDefaultReader<unknown>, 'read'>, bytes: Buffer): Promise<void> {
+  let size = 0
+  for (;;) {
+    const result = await reader.read()
+    if (result.done) break
+    const value: unknown = result.value
+    if (!(value instanceof Uint8Array)) throw unavailable()
+    size += value.byteLength
+    if (size > bytes.length) throw unavailable()
+    bytes.set(value, size - value.byteLength)
+  }
+  if (size !== bytes.length) throw unavailable()
+}
+
 export async function receiveRange(response: Response, options: RangeReadOptions): Promise<Buffer> {
   if (!response.body || !matchesRange(response, options)) {
     await response.body?.cancel().catch(() => undefined)
@@ -27,16 +41,8 @@ export async function receiveRange(response: Response, options: RangeReadOptions
   }
   const reader = response.body.getReader()
   const bytes = Buffer.allocUnsafe(options.end - options.start + 1)
-  let size = 0
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > bytes.length) throw unavailable()
-      bytes.set(value, size - value.byteLength)
-    }
-    if (size !== bytes.length) throw unavailable()
+    await fillRange(reader, bytes)
     options.signal.throwIfAborted()
     return bytes
   } catch {

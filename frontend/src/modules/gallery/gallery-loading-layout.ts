@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from 'react'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 
 const DEFAULT_LOADING_TILES = 8
@@ -10,20 +9,18 @@ export function useGalleryLoadingLayout(
     leadingDay,
     loading,
     error,
+    matchesParams,
   }: {
     count: number
     leadingDay?: number
     loading: boolean
     error: string | null
+    matchesParams: boolean
   },
 ) {
   // WHY: A tab change can render the previous feed once before the controller switches.
-  const displayedKey = useRef(layoutKey)
   const hasError = (error ?? '') !== ''
-  const measured = displayedKey.current === layoutKey && (count > 0 || (!loading && !hasError))
-  useLayoutEffect(() => {
-    displayedKey.current = layoutKey
-  }, [layoutKey])
+  const measured = matchesParams && (count > 0 || (!loading && !hasError))
   const slots = useLayoutCount(layoutKey, {
     resolved: measured ? count : undefined,
     fallback: DEFAULT_LOADING_TILES,

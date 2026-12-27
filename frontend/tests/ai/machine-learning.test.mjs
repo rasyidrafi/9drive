@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'bun:test'
 import { classificationNodeCount, createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions } from '../../src/modules/ai/machine-learning.ts'
 
 const grant = { task: 'image.embedding', modelId: 'Owner/Model_A', modelRevision: 'v1.2-rc' }
