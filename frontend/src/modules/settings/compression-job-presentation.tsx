@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { formatBytes } from '@/lib/api'
 import { SettingsJobRow } from './detail'
-import { compressionJobLabel, compressionJobSavingsText } from './compression-job-model'
+import { compressionJobLabel, compressionJobSavingsText, compressionSkipExplanation } from './compression-job-model'
 import {
   compressionStatuses,
   compressionStatusLabel,
@@ -28,7 +28,10 @@ export function CompressionJobDetails({ job }: { job: CompressionJob }) {
       <div><dt>Created</dt><dd><CompressionJobTime value={job.createdAt} fallback="—" /></dd></div>
       <div><dt>Expires</dt><dd><CompressionJobTime value={job.expiresAt} fallback="—" /></dd></div>
     </dl>
-    {job.errorCode === null || job.errorCode === '' ? null : <p className="settings-compression-job-error">Error <code className="settings-compression-code">{job.errorCode}</code></p>}
+    {job.errorCode !== null && job.errorCode !== '' && <p className="settings-compression-job-error">
+      {job.status === 'skipped' ? compressionSkipExplanation(job.errorCode) : 'Error'}{' '}
+      <code className="settings-compression-code">{job.errorCode}</code>
+    </p>}
   </>
 }
 

@@ -1,6 +1,8 @@
+import { cappedRate, outputFps } from './video-policy.js'
 import { unsafe } from './validate-io.js'
 import { near, numeric, record, type Item, type Probe } from './validate-video-probe.js'
 
+const roundingTolerance = 0.001
 const IGNORED_TAGS = new Set(['encoder', 'major_brand', 'minor_version', 'compatible_brands'])
 
 function tags(item: Item): string {
@@ -15,7 +17,8 @@ function tags(item: Item): string {
 
 function compareProbeShape(source: Probe, output: Probe): void {
   if (
-    source.frames.length !== output.frames.length ||
+    output.video.codec_name !== 'h264' || cappedRate(output.video) ||
+    (output.audio !== undefined && output.audio.codec_name !== 'aac') ||
     Boolean(source.audio) !== Boolean(output.audio) ||
     source.video.width !== output.video.width ||
     source.video.height !== output.video.height
@@ -32,12 +35,17 @@ function compareProbeTags(source: Probe, output: Probe): void {
     unsafe()
 }
 
+function durationMatches({ source, output }: { source: Item; output: Item }, capped: boolean) {
+  const frameTolerance = 1 / outputFps + roundingTolerance
+  return capped ? Math.abs(numeric(source.duration) - numeric(output.duration)) <= frameTolerance : near(source.duration, output.duration)
+}
+
 function compareContainerTiming(source: Probe, output: Probe): void {
   if (
     !near(source.format.start_time, output.format.start_time) ||
-    !near(source.format.duration, output.format.duration) ||
+    !durationMatches({ source: source.format, output: output.format }, cappedRate(source.video)) ||
     !near(source.video.start_time, output.video.start_time) ||
-    !near(source.video.duration, output.video.duration)
+    !durationMatches({ source: source.video, output: output.video }, cappedRate(source.video))
   )
     unsafe()
 }
@@ -62,27 +70,18 @@ function compareVideoColor(source: Item, output: Item): void {
     unsafe()
 }
 
-function compareFramePair(source: Item, output: Item): void {
-  if (
-    !near(source.best_effort_timestamp_time, output.best_effort_timestamp_time) ||
-    !near(source.duration_time, output.duration_time)
-  )
-    unsafe()
-}
-
-function compareFrameOrder(current: Item, previous: Item): void {
-  if (numeric(current.best_effort_timestamp_time) <= numeric(previous.best_effort_timestamp_time))
-    unsafe()
-}
-
-function compareFrames(sourceFrames: Item[], outputFrames: Item[]): void {
-  let previous: Item | undefined
-  for (let index = 0; index < sourceFrames.length; index++) {
-    const sourceFrame = sourceFrames.at(index) ?? unsafe()
-    const outputFrame = outputFrames.at(index) ?? unsafe()
-    compareFramePair(sourceFrame, outputFrame)
-    if (previous !== undefined) compareFrameOrder(sourceFrame, previous)
-    previous = sourceFrame
+function compareFrames(source: Probe, output: Probe): void {
+  const original = source.timeline, candidate = output.timeline
+  if (cappedRate(source.video)) {
+    if (Math.abs(candidate.times.length - numeric(source.video.duration) * outputFps) > 1 + roundingTolerance) unsafe()
+    for (const [index, time] of candidate.times.entries()) {
+      if (!near(time - candidate.times[0], index / outputFps) || !near(candidate.durations.at(index), 1 / outputFps)) unsafe()
+    }
+    return
+  }
+  if (original.times.length !== candidate.times.length) unsafe()
+  for (const [index, time] of original.times.entries()) {
+    if (!near(time, candidate.times.at(index)) || !near(original.durations.at(index), candidate.durations.at(index))) unsafe()
   }
 }
 
@@ -90,7 +89,7 @@ function compareAudioFields(source: Item, output: Item): void {
   if (
     source.channels !== output.channels ||
     source.sample_rate !== output.sample_rate ||
-    source.profile !== output.profile ||
+    (source.codec_name === 'aac' && source.profile !== output.profile) ||
     source.channel_layout !== output.channel_layout
   )
     unsafe()
@@ -111,37 +110,20 @@ function compareAudioTagsAndTiming(source: Item, output: Item): void {
     unsafe()
 }
 
-// WHY: AAC must be copied, not merely present: every packet and its presentation timing/priming must match; this also rejects lossy re-encodes.
-function compareAudioPacket(source: Item, output: Item): void {
-  if (
-    source.data_hash !== output.data_hash ||
-    !near(source.pts_time, output.pts_time) ||
-    !near(source.duration_time, output.duration_time) ||
-    JSON.stringify(source.side_data_list ?? []) !== JSON.stringify(output.side_data_list ?? [])
-  )
-    unsafe()
-}
-
-function compareAudioPackets(options: { source: Item[]; output: Item[] }): void {
-  for (let index = 0; index < options.source.length; index++) {
-    compareAudioPacket(options.source.at(index) ?? unsafe(), options.output.at(index) ?? unsafe())
-  }
-}
-
 function compareAudioMetadata(source: Probe, output: Probe): void {
   const sourceAudio = source.audio
   const outputAudio = output.audio
   if (sourceAudio === undefined || outputAudio === undefined) return
   compareAudioFields(sourceAudio, outputAudio)
-  compareAudioHash(sourceAudio, outputAudio)
   compareAudioTagsAndTiming(sourceAudio, outputAudio)
-  if (source.packets.length !== output.packets.length) unsafe()
-  compareAudioPackets({ source: source.packets, output: output.packets })
+  if (sourceAudio.codec_name !== 'aac') return
+  compareAudioHash(sourceAudio, outputAudio)
+  if (source.packets !== output.packets) unsafe()
 }
 
 export function compareProbes(source: Probe, output: Probe): void {
   compareBasicMetadata(source, output)
   compareVideoColor(source.video, output.video)
-  compareFrames(source.frames, output.frames)
+  compareFrames(source, output)
   compareAudioMetadata(source, output)
 }

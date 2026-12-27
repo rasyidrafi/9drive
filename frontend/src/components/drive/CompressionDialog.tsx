@@ -90,6 +90,7 @@ function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
         </div>
         <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
       </div>
+      <p className="text-xs text-dim">Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
       <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
     </>
   )

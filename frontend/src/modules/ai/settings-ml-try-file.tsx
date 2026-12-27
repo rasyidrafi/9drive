@@ -148,7 +148,7 @@ function TryFileActions({ state, onClose }: { state: TryFileState; onClose: () =
   const hasResult = feedback !== null
   return (
     <>
-      <StorageNotice feedback={feedback} />
+      <StorageNotice inline feedback={feedback} />
       <div className="storage-actions storage-actions--end">
         <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
           {hasResult ? 'Done' : 'Cancel'}

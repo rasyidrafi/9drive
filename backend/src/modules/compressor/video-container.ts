@@ -1,7 +1,9 @@
+import type { SkipDetail } from '../compression/skip.js'
+import { progressiveField, audioEntries, videoEntries, movieBrands, maxMovieHeaderBytes } from '../compression/video-policy.js'
 import { open, type FileHandle } from 'node:fs/promises'
 
 // WHY: Unknown ISO BMFF boxes can contain metadata or tracks FFmpeg would discard.
-const MAX_MOOV_BYTES = 16_777_216
+const MAX_MOOV_BYTES = maxMovieHeaderBytes
 const MAX_BOXES = 20_000
 const MAX_TRACKS = 8
 const BOX_TYPE_OFFSET = 4
@@ -27,11 +29,17 @@ const COLOR_BOX_BYTES = new Map([['nclx', NCLX_BYTES_WITH_FULL_RANGE], ['nclc', 
 const TEXT_TAGS: Record<string, string> = {
   '©nam': 'title', '©ART': 'artist', aART: 'album_artist', '©alb': 'album',
   '©day': 'date', '©cmt': 'comment', '©gen': 'genre', '©wrt': 'composer',
-  cprt: 'copyright', desc: 'description', ldes: 'synopsis', '©too': 'encoder',
+  cprt: 'copyright', desc: 'description', ldes: 'synopsis', '©too': 'encoder', '©grp': 'grouping', '©lyr': 'lyrics', '©cpy': 'copyright', '©enc': 'encoded_by', 'keyw': 'keywords', 'tvsh': 'show', 'tvnn': 'network',
 }
 
-class UnsupportedContainer extends Error {}
-function unsupported(): never { throw new UnsupportedContainer() }
+class UnsupportedContainer extends Error {
+  readonly detail: SkipDetail
+  constructor(detail: SkipDetail) {
+    super(detail)
+    this.detail = detail
+  }
+}
+function unsupported(detail: SkipDetail = 'VIDEO_CONTAINER'): never { throw new UnsupportedContainer(detail) }
 
 function requiredBox(list: Box[], type: string): Box {
   return list.find(box => box.type === type) ?? unsupported()
@@ -57,7 +65,7 @@ function boxHeader(buffer: Buffer, { offset, available }: { offset: number; avai
 }
 
 function checkTypes(list: Box[], { required, optional = [] }: { required: string[]; optional?: string[] }): void {
-  if (list.some(box => !required.includes(box.type) && !optional.includes(box.type))) unsupported()
+  if (list.some(box => !required.includes(box.type) && !optional.includes(box.type))) unsupported('VIDEO_BOX')
   for (const type of required) if (list.filter(box => box.type === type).length !== 1) unsupported()
 }
 
@@ -82,12 +90,12 @@ function checkEditList({ buffer, children }: BoxTree, edts: Box): void {
   const edits = children(edts)
   checkTypes(edits, { required: ['elst'] })
   const { data, end } = edits[0]
-  if (end - data < COUNTED_BOX_BYTES) unsupported()
+  if (end - data < COUNTED_BOX_BYTES) unsupported('VIDEO_EDIT_LIST')
   const version = buffer.readUInt8(data), count = buffer.readUInt32BE(data + FULL_BOX_BYTES)
   const entrySize = version === 0 ? ELST_V0_ENTRY_BYTES : version === 1 ? ELST_V1_ENTRY_BYTES : 0
   if (!entrySize || count !== 1 || end - data !== COUNTED_BOX_BYTES + entrySize ||
       buffer.readInt16BE(end - EDIT_RATE_INTEGER_BYTES_FROM_END) !== 1 ||
-      buffer.readInt16BE(end - EDIT_RATE_FRACTION_BYTES_FROM_END) !== 0) unsupported()
+      buffer.readInt16BE(end - EDIT_RATE_FRACTION_BYTES_FROM_END) !== 0) unsupported('VIDEO_EDIT_LIST')
 }
 
 function singleEntry({ buffer, children }: BoxTree, box: Box): Box {
@@ -102,31 +110,35 @@ function checkDataReference(tree: BoxTree, box: Box): void {
   checkTypes(dinf, { required: ['dref'] })
   const ref = singleEntry(tree, dinf[0])
   // WHY: A self-contained reference cannot redirect FFmpeg to external media.
-  if (ref.type !== 'url ' || ref.end - ref.data !== FULL_BOX_BYTES || tree.buffer.readUInt32BE(ref.data) !== 1) unsupported()
+  if (ref.type !== 'url ' || ref.end - ref.data !== FULL_BOX_BYTES || tree.buffer.readUInt32BE(ref.data) !== 1) unsupported('VIDEO_REFERENCE')
 }
 
 function sampleEntryChildren({ buffer, children }: BoxTree, entry: Box): Box[] {
-  if (entry.type === 'avc1') {
+  const config = videoEntries.get(entry.type)
+  if (config !== undefined) {
     const sub = children(entry, VISUAL_SAMPLE_ENTRY_BYTES)
-    checkTypes(sub, { required: ['avcC'], optional: ['pasp', 'colr', 'btrt'] })
+    checkTypes(sub, { required: [config], optional: ['pasp', 'fiel', 'colr', 'btrt'] })
+    const fields = sub.find(box => box.type === 'fiel')
+    if (fields && (fields.end - fields.data !== 2 || buffer.readUInt16BE(fields.data) !== progressiveField)) unsupported('VIDEO_SAMPLE_ENTRY')
     for (const color of sub.filter(box => box.type === 'colr')) {
       const type = buffer.toString('ascii', color.data, color.data + FULL_BOX_BYTES)
-      if (COLOR_BOX_BYTES.get(type) !== color.end - color.data) unsupported()
+      if (COLOR_BOX_BYTES.get(type) !== color.end - color.data) unsupported('VIDEO_SAMPLE_ENTRY')
     }
     return sub
   }
-  if (entry.type !== 'mp4a' || entry.end - entry.data < AUDIO_SAMPLE_ENTRY_BYTES ||
-      buffer.readUInt16BE(entry.data + AUDIO_VERSION_OFFSET) !== 0) unsupported()
+  const descriptor = audioEntries.get(entry.type)
+  if (descriptor === undefined || entry.end - entry.data < AUDIO_SAMPLE_ENTRY_BYTES ||
+      buffer.readUInt16BE(entry.data + AUDIO_VERSION_OFFSET) !== 0) unsupported('VIDEO_SAMPLE_ENTRY')
   const sub = children(entry, AUDIO_SAMPLE_ENTRY_BYTES)
-  checkTypes(sub, { required: ['esds'], optional: ['btrt'] })
+  checkTypes(sub, { required: [descriptor], optional: ['btrt'] })
   return sub
 }
 
 function checkSampleTable(tree: BoxTree, box: Box): void {
   const table = tree.children(box)
-  checkTypes(table, { required: ['stsd', 'stts', 'stsc', 'stsz'], optional: ['ctts', 'stss', 'stco', 'co64', 'sgpd', 'sbgp'] })
+  checkTypes(table, { required: ['stsd', 'stts', 'stsc', 'stsz'], optional: ['ctts', 'stss', 'sdtp', 'stco', 'co64', 'sgpd', 'sbgp'] })
   if (table.filter(part => part.type === 'stco' || part.type === 'co64').length !== 1 ||
-      ['ctts', 'stss', 'sgpd', 'sbgp'].some(type => table.filter(part => part.type === type).length > 1)) unsupported()
+      ['ctts', 'stss', 'sdtp', 'sgpd', 'sbgp'].some(type => table.filter(part => part.type === type).length > 1)) unsupported()
   // WHY: Only roll recovery accounts for AAC priming; other groups can carry unhandled timing or metadata.
   for (const group of table.filter(part => part.type === 'sgpd' || part.type === 'sbgp')) {
     if (group.end - group.data < SAMPLE_GROUP_HEADER_BYTES ||
@@ -154,12 +166,12 @@ function checkTrack(tree: BoxTree, track: Box): void {
 
 function readTag({ buffer, children }: BoxTree, item: Box): string {
   const values = children(item)
-  if (values.length !== 1 || values[0].type !== 'data') unsupported()
+  if (values.length !== 1 || values[0].type !== 'data') unsupported('VIDEO_TAG')
   const { data, end } = values[0]
-  if (end - data < TEXT_DATA_HEADER_BYTES || buffer.readUInt32BE(data) !== 1 || buffer.readUInt32BE(data + FULL_BOX_BYTES) !== 0) unsupported()
+  if (end - data < TEXT_DATA_HEADER_BYTES || buffer.readUInt32BE(data) !== 1 || buffer.readUInt32BE(data + FULL_BOX_BYTES) !== 0) unsupported('VIDEO_TAG')
   let text: string
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(data + TEXT_DATA_HEADER_BYTES, end)) } catch { unsupported() }
-  if (text.includes('\0')) unsupported()
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(data + TEXT_DATA_HEADER_BYTES, end)) } catch { unsupported('VIDEO_TAG') }
+  if (text.includes('\0')) unsupported('VIDEO_TAG')
   return text
 }
 
@@ -171,7 +183,7 @@ function readTags(tree: BoxTree, udta: Box): Record<string, string> {
   checkTypes(meta, { required: ['hdlr', 'ilst'] })
   for (const item of tree.children(requiredBox(meta, 'ilst'))) {
     const key = TEXT_TAGS[item.type]
-    if (!key || tags.has(key)) unsupported()
+    if (!key || tags.has(key)) unsupported('VIDEO_TAG')
     tags.set(key, readTag(tree, item))
   }
   return Object.assign(Object.create(null) as Record<string, string>, Object.fromEntries(tags))
@@ -214,7 +226,7 @@ async function checkPadding(file: FileHandle, box: Box): Promise<void> {
 async function checkBrand(file: FileHandle, box: Box): Promise<void> {
   if (box.end - box.data < FTYP_BRAND_HEADER_BYTES) unsupported()
   const data = await readPayload(file, box)
-  if (!['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'qt  '].includes(data.toString('ascii', 0, FULL_BOX_BYTES))) unsupported()
+  if (![...movieBrands, 'qt  '].includes(data.toString('ascii', 0, FULL_BOX_BYTES))) unsupported('VIDEO_BRAND')
 }
 
 async function checkTopLevelPadding(file: FileHandle, box: Box): Promise<void> {
@@ -253,12 +265,12 @@ async function readMovieBox(file: FileHandle, size: number): Promise<Buffer> {
   return requiredMovie(moov, seen)
 }
 
-export async function inspectVideoContainer(path: string, size: number): Promise<{ tags: Record<string, string>; tracks: number } | null> {
+export async function inspectVideoContainer(path: string, size: number): Promise<{ tags: Record<string, string>; tracks: number } | SkipDetail> {
   const file = await open(path, 'r')
   try {
     return inspectMoov(await readMovieBox(file, size))
   } catch (error) {
-    if (error instanceof UnsupportedContainer) return null
+    if (error instanceof UnsupportedContainer) return error.detail
     throw error
   } finally { await file.close() }
 }

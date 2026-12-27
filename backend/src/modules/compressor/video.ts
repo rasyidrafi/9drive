@@ -1,3 +1,5 @@
+import type { SkipDetail } from '../compression/skip.js'
+import { cappedRate, decoderList, encodeAac, fpsFilter, outputFps, videoTimeoutMs } from '../compression/video-policy.js'
 import { mediaConfig } from '../../config/media.js'
 import { maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { spawn } from 'node:child_process'
@@ -7,20 +9,24 @@ import { link, lstat, mkdtemp, rm, stat, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import type { CompressionEngineOptions, CompressionEngineResult } from './engine.js'
 import { inspectVideoContainer } from './video-container.js'
-import { ANNEX_B_START, eligible, MAX_PIXELS, MAX_STREAMS, NAL_TYPE_MASK, parseFrameReport, parseX264Sei, sameOutput, SEI_NAL_TYPE, TIME_TOLERANCE_SECONDS } from './video-probe.js'
+import { ANNEX_B_START, probeIssue, MAX_PIXELS, MAX_STREAMS, NAL_TYPE_MASK, frameReader, parseEncoderSei, sameOutput, SEI_NAL_TYPE, TIME_TOLERANCE_SECONDS } from './video-probe.js'
 import type { FrameReport, Probe, RecordValue } from './video-probe.js'
 
 const MAX_ALLOC_BYTES = 67_108_864
 const PROBE_BYTES = 1_048_576
-const FRAME_REPORT_BYTES = 16_777_216
-const PACKET_REPORT_BYTES = 33_554_432
+const FRAME_REPORT_BYTES = 1_073_741_824
+const PACKET_REPORT_BYTES = 536_870_912
 const STDERR_BYTES = 65_536
 const PROBE_TIMEOUT_MS = 30_000
-const SCAN_TIMEOUT_MS = 1_800_000
-const ENCODE_TIMEOUT_MS = 7_200_000
+const SCAN_TIMEOUT_MS = videoTimeoutMs
+const ENCODE_TIMEOUT_MS = videoTimeoutMs
 const ENCODE_REPORT_BYTES = 1024
 
-type VideoSource = { path: string; signal: AbortSignal }
+type VideoSource = { path: string; signal: AbortSignal; onSkip?: (detail: SkipDetail) => void }
+function rejectSource(input: VideoSource, code: SkipDetail): null {
+  input.onSkip?.(code)
+  return null
+}
 type RunOptions = {
   program: 'ffmpeg' | 'ffprobe'; signal: AbortSignal; timeoutMs: number; maxOutputBytes: number
   consume?: (part: Buffer) => boolean
@@ -77,7 +83,7 @@ const inputArgs = (path: string) => [
   '-v', 'error', '-max_alloc', String(MAX_ALLOC_BYTES), '-protocol_whitelist', 'file,pipe',
   '-format_whitelist', 'mov', '-enable_drefs', '0', '-use_absolute_path', '0',
   '-max_streams', String(MAX_STREAMS), '-max_probe_packets', '256', '-fpsprobesize', '0',
-  '-codec_whitelist', 'h264,aac', '-threads', '2', '-max_pixels', String(MAX_PIXELS),
+  '-codec_whitelist', decoderList, '-threads', '2', '-max_pixels', String(MAX_PIXELS),
   '-f', 'mov', '-i', path,
 ]
 
@@ -121,70 +127,99 @@ async function hasSafeNals({ path, signal }: VideoSource, size: number): Promise
 }
 
 // WHY: The generic SEI label cannot distinguish x264 identification from captions or HDR.
-async function x264Sei(path: string, signal: AbortSignal): Promise<string[] | null> {
+async function encoderSei({ path, signal }: VideoSource, hevc = false): Promise<string[] | null> {
   const parts: Buffer[] = []
   const result = await run(['-nostdin', ...inputArgs(path), '-map', '0:v:0', '-c:v', 'copy',
-    '-bsf:v', 'h264_mp4toannexb,filter_units=pass_types=6', '-f', 'h264', 'pipe:1'],
+    '-bsf:v', hevc ? 'hevc_mp4toannexb,filter_units=pass_types=39|40' : 'h264_mp4toannexb,filter_units=pass_types=6', '-f', hevc ? 'hevc' : 'h264', 'pipe:1'],
   { program: 'ffmpeg', signal, timeoutMs: SCAN_TIMEOUT_MS, maxOutputBytes: SEI_REPORT_BYTES,
     consume: part => { parts.push(part); return true } })
   if (result.overflow) return null
   if (result.code !== 0 || result.reportedError) throw new Error('video SEI scan failed')
-  return parseX264Sei(Buffer.concat(parts))
+  return parseEncoderSei(Buffer.concat(parts), hevc)
 }
 
-// WHY: Stream-level probes miss changes to individual frames and timestamps.
+function lineReader(accept: (line: string) => boolean) {
+  let tail = ''
+  const maxLineBytes = 65_536
+  function consume(part: Buffer) {
+    const lines = (tail + part.toString('latin1')).split('\n')
+    tail = lines.pop() ?? ''
+    return tail.length <= maxLineBytes && lines.every(line => !line || accept(line))
+  }
+  return { consume, complete: () => tail === '' }
+}
+
 async function frameTimes({ path, signal }: VideoSource, stream: RecordValue): Promise<FrameReport | null> {
+  const frames = frameReader(stream)
+  const reader = lineReader(frames.accept)
   const result = await run([...inputArgs(path), '-select_streams', 'v:0', '-show_frames',
     '-show_entries', 'frame=best_effort_timestamp_time,width,height,pix_fmt,interlaced_frame,repeat_pict,color_range,color_space,color_primaries,color_transfer:frame_side_data=side_data_type',
-    '-of', 'compact=p=1'], { program: 'ffprobe', signal, timeoutMs: SCAN_TIMEOUT_MS, maxOutputBytes: FRAME_REPORT_BYTES })
+    '-of', 'compact=p=1'], { program: 'ffprobe', signal, timeoutMs: SCAN_TIMEOUT_MS, maxOutputBytes: FRAME_REPORT_BYTES, consume: reader.consume })
   if (result.code !== 0 || result.overflow || result.reportedError) return null
-  return parseFrameReport(result.output, stream)
+  return !result.refused && reader.complete() && frames.report.times.length ? frames.report : null
 }
 
 // WHY: AAC packet checks must also cover timestamps and encoder priming.
 async function audioPacketHash(path: string, signal: AbortSignal): Promise<string | null> {
+  const hash = createHash('sha256')
+  let packets = 0
+  const reader = lineReader(line => {
+    if (!line.startsWith('packet|') || !line.includes('|data_hash=SHA256:')) return false
+    hash.update(line).update('\n')
+    packets++
+    return true
+  })
   const result = await run([...inputArgs(path), '-select_streams', 'a', '-show_packets',
     '-show_data_hash', 'sha256', '-show_entries', 'packet=stream_index,pts_time,dts_time,duration_time,data_hash',
-    '-of', 'compact=p=1'], { program: 'ffprobe', signal, timeoutMs: SCAN_TIMEOUT_MS, maxOutputBytes: PACKET_REPORT_BYTES })
-  if (result.code !== 0 || result.overflow || result.reportedError || !result.output) return null
-  for (const line of result.output.split('\n')) {
-    if (line && (!line.startsWith('packet|') || !line.includes('|data_hash=SHA256:'))) return null
-  }
-  return createHash('sha256').update(result.output).digest('hex')
+    '-of', 'compact=p=1'], { program: 'ffprobe', signal, timeoutMs: SCAN_TIMEOUT_MS, maxOutputBytes: PACKET_REPORT_BYTES, consume: reader.consume })
+  if (result.code !== 0 || result.overflow || result.refused || result.reportedError || !reader.complete() || !packets) return null
+  return hash.digest('hex')
 }
 
-function hasOnlyFirstFrameSei(report: FrameReport | null, count: number): report is FrameReport {
-  return report !== null && report.sei[0] === count && report.sei.slice(1).every(value => value === 0)
-}
-
-async function probeSource({ path, signal }: VideoSource, size: number): Promise<Probe | null> {
+async function probeSource(input: VideoSource, size: number): Promise<Probe | null> {
+  const { path, signal } = input
   const container = await inspectVideoContainer(path, size)
   aborted(signal)
-  if (!container) return null
+  if (typeof container === 'string') return rejectSource(input, container)
   const before = await probe(path, signal)
-  if (!before || !eligible(before, container)) return null
-  if (!await hasSafeNals({ path, signal }, size)) return null
+  if (!before) return rejectSource(input, 'VIDEO_PROBE')
+  const issue = probeIssue(before, container)
+  if (issue) return rejectSource(input, issue)
   return before
 }
 
-async function inspectSource({ path, signal }: VideoSource, size: number) {
-  const before = await probeSource({ path, signal }, size)
+async function inspectSource(input: VideoSource, size: number) {
+  const before = await probeSource(input, size)
   if (!before) return null
-  const originalSei = await originalSeiHashes({ path, signal })
-  if (!originalSei) return null
-  const streams = before.streams
-  const video = streams?.find(stream => stream.codec_type === 'video')
-  if (!streams || !video) return null
-  const originalFrames = await frameTimes({ path, signal }, video)
-  if (!hasOnlyFirstFrameSei(originalFrames, originalSei.length)) return null
-  const hasAudio = streams.some(stream => stream.codec_type === 'audio')
-  const audioHash = hasAudio ? await audioPacketHash(path, signal) : null
-  if (hasAudio && audioHash === null) return null
-  return { before, video, originalFrames, originalSei, audioHash }
+  const video = before.streams?.find(stream => stream.codec_type === 'video')
+  if (!video) return rejectSource(input, 'VIDEO_TRACKS')
+  if (video.codec_name === 'h264' && !await hasSafeNals(input, size)) return rejectSource(input, 'VIDEO_BITSTREAM')
+  const frames = await inspectFrames(input, video)
+  if (!frames) return null
+  const audio = await inspectAudio(input, before)
+  if (!audio) return null
+  return { before, video, ...frames, ...audio }
 }
 
-async function originalSeiHashes({ path, signal }: VideoSource): Promise<string[] | null> {
-  const hashes = await x264Sei(path, signal)
+async function inspectFrames(input: VideoSource, video: RecordValue) {
+  const originalSei = await originalSeiHashes(input, video)
+  if (!originalSei) return rejectSource(input, 'VIDEO_SEI')
+  const originalFrames = await frameTimes(input, video)
+  if (!originalFrames || originalFrames.sei !== originalSei.length) return rejectSource(input, 'VIDEO_FRAMES')
+  return { originalFrames, originalSei: video.codec_name === 'hevc' ? [] : originalSei }
+}
+
+async function inspectAudio(input: VideoSource, before: Probe) {
+  const audio = before.streams?.find(stream => stream.codec_type === 'audio')
+  const copyAudio = audio?.codec_name === 'aac'
+  const audioHash = copyAudio ? await audioPacketHash(input.path, input.signal) : null
+  if (copyAudio && audioHash === null) return rejectSource(input, 'VIDEO_AUDIO_PACKETS')
+  return { audioHash, convertAudio: Boolean(audio) && !copyAudio }
+}
+
+async function originalSeiHashes(input: VideoSource, video: RecordValue): Promise<string[] | null> {
+  if (video.codec_name !== 'h264' && video.codec_name !== 'hevc') return []
+  const hashes = await encoderSei(input, video.codec_name === 'hevc')
   return hashes && hashes.length <= 1 ? hashes : null
 }
 
@@ -196,16 +231,27 @@ function sameFrameTimes(before: FrameReport, after: FrameReport): boolean {
     })
 }
 
-async function preservesSource({ path, signal }: VideoSource, source: NonNullable<Awaited<ReturnType<typeof inspectSource>>>): Promise<boolean> {
-  const { before, video, originalFrames, originalSei, audioHash } = source
-  const after = await probe(path, signal)
-  if (!after || !sameOutput(before, after)) return false
-  const newFrames = await frameTimes({ path, signal }, video)
-  if (!newFrames || !sameFrameTimes(originalFrames, newFrames) ||
-      !hasOnlyFirstFrameSei(newFrames, originalSei.length + 1)) return false
-  const newSei = await x264Sei(path, signal)
-  if (!newSei || newSei.length !== originalSei.length + 1 || originalSei.some(hash => !newSei.includes(hash))) return false
-  return audioHash === null || await audioPacketHash(path, signal) === audioHash
+type Original = NonNullable<Awaited<ReturnType<typeof inspectSource>>>
+function timingMatches(source: Original, frames: FrameReport) {
+  if (!cappedRate(source.video)) return sameFrameTimes(source.originalFrames, frames)
+  return Math.abs(frames.times.length - Number(source.video.duration) * outputFps) <= 1 + TIME_TOLERANCE_SECONDS &&
+    frames.times.every((time, index) => Math.abs(time - frames.times[0] - index / outputFps) <= TIME_TOLERANCE_SECONDS)
+}
+
+function preservedSei(original: string[], candidate: string[] | null) {
+  return candidate !== null && candidate.length === original.length + 1 && original.every(hash => candidate.includes(hash))
+}
+
+async function outputIssue(input: VideoSource, source: Original): Promise<SkipDetail | undefined> {
+  const { before, video, originalSei, audioHash } = source
+  const after = await probe(input.path, input.signal)
+  if (!after || !sameOutput(before, after)) return 'OUTPUT_METADATA'
+  const newFrames = await frameTimes(input, { ...video, codec_name: 'h264' })
+  if (!newFrames || !timingMatches(source, newFrames)) return 'OUTPUT_TIMING'
+  const newSei = await encoderSei(input)
+  if (newFrames.sei !== originalSei.length + 1 || !preservedSei(originalSei, newSei)) return 'OUTPUT_SEI'
+  if (audioHash !== null && await audioPacketHash(input.path, input.signal) !== audioHash) return 'OUTPUT_AUDIO'
+  return undefined
 }
 
 async function assertUnchanged(path: string, source: BigIntStats): Promise<void> {
@@ -217,22 +263,24 @@ async function assertUnchanged(path: string, source: BigIntStats): Promise<void>
 }
 
 // WHY: FFmpeg's near-limit -fs and per-allocation -max_alloc still require worker quotas.
-async function encodeVideo({ path, signal }: VideoSource, { partial, size }: { partial: string; size: number }): Promise<void> {
+async function encodeVideo({ path, signal }: VideoSource, { partial, size, original }: { partial: string; size: number; original: Original }): Promise<void> {
   const result = await run(['-nostdin', '-y', '-xerror', '-filter_threads', '1', '-filter_complex_threads', '1',
     '-noautorotate', ...inputArgs(path), '-map', '0', '-map_metadata', '0', '-map_chapters', '0',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '23', '-threads:v', '2', '-udu_sei', '1',
-    '-c:a', 'copy', '-fps_mode', 'passthrough', '-movflags', '+faststart', '-fs', String(size), '-f', 'mp4', partial],
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '23', '-threads:v', '2', '-udu_sei', original.video.codec_name === 'hevc' ? '0' : '1',
+    ...(original.video.color_range === 'tv' ? ['-bsf:v', 'h264_metadata=video_full_range_flag=0'] : []),
+    ...(original.convertAudio ? encodeAac : ['-c:a', 'copy']),
+    ...(cappedRate(original.video) ? ['-vf', fpsFilter] : []), '-fps_mode', 'passthrough', '-movflags', '+faststart', '-fs', String(size), '-f', 'mp4', partial],
   { program: 'ffmpeg', signal, timeoutMs: ENCODE_TIMEOUT_MS, maxOutputBytes: ENCODE_REPORT_BYTES })
   if (result.code !== 0 || result.overflow || result.reportedError) throw new Error('video encoder failed')
 }
 
-export async function compressVideo(input: string, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {
+export async function compressVideo(input: string, { output, signal, onSkip }: CompressionEngineOptions): Promise<CompressionEngineResult> {
   aborted(signal)
   input = resolve(input); output = resolve(output)
   if (input === output) throw new Error('video input and output must differ')
   const source = await lstat(input, { bigint: true })
   if (!source.isFile() || source.size <= BigInt(0) || source.size > maxVideoBytes) return 'unsupported'
-  return await compressRegularFile({ path: input, signal }, { output, source })
+  return await compressRegularFile({ path: input, signal, onSkip }, { output, source })
 }
 
 async function compressRegularFile(input: VideoSource, { output, source }: { output: string; source: BigIntStats }): Promise<CompressionEngineResult> {
@@ -241,23 +289,26 @@ async function compressRegularFile(input: VideoSource, { output, source }: { out
   if (!original) return 'unsupported'
   const work = await mkdtemp(join(dirname(output), '.video-compress-'))
   const partial = join(work, 'output.mp4')
-  let published = false
   try {
-    await encodeVideo(input, { partial, size })
+    await encodeVideo(input, { partial, size, original })
     const outputStat = await stat(partial, { bigint: true })
     if (!savesEnough(source.size, outputStat.size)) return 'insufficient'
-    if (!await preservesSource({ path: partial, signal: input.signal }, original)) return 'unsupported'
+    const issue = await outputIssue({ path: partial, signal: input.signal }, original)
+    if (issue) { input.onSkip?.(issue); return 'unsupported' }
     await assertUnchanged(input.path, source)
-    aborted(input.signal)
-    // WHY: A hard link publishes atomically without replacing an existing output.
-    await link(partial, output)
-    published = true
-    aborted(input.signal)
-    return 'encoded'
-  } catch (error) {
-    if (published && input.signal.aborted) await unlink(output).catch(() => undefined)
-    throw error
+    return await publishVideo({ partial, output }, input.signal)
   } finally {
     await rm(work, { recursive: true, force: true })
   }
+}
+
+async function publishVideo({ partial, output }: { partial: string; output: string }, signal: AbortSignal) {
+  aborted(signal)
+  // WHY: A hard link publishes atomically without replacing an existing output.
+  await link(partial, output)
+  if (signal.aborted) {
+    await unlink(output).catch(() => undefined)
+    aborted(signal)
+  }
+  return 'encoded' as const
 }

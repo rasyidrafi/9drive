@@ -1,3 +1,4 @@
+import { progressiveField, audioEntries, videoEntries } from './video-policy.js'
 import { unsafe } from './validate-io.js'
 
 /* WHY: ffprobe does not expose every metadata/auxiliary box. Unknown boxes
@@ -25,8 +26,6 @@ const DATA_REFERENCE_BOX = 'dref'
 const SAMPLE_TABLE = 'stbl'
 const SAMPLE_DESCRIPTION = 'stsd'
 const EDIT_LIST = 'elst'
-const AVC_CONFIG = 'avcC'
-const MPEG4_DESCRIPTOR = 'esds'
 const COLOR_BOX = 'colr'
 const ITEM_LIST = 'ilst'
 const METADATA_BOX = 'meta'
@@ -110,7 +109,7 @@ const CHUNK_OFFSETS_64 = 'co64'
 const CHUNK_OFFSET_BYTES = { narrow: 4, wide: 8 }
 const MAX_UINT32 = 0xffffffffn
 const SAMPLE_GROUP_TYPES = ['sgpd', 'sbgp']
-const OPTIONAL_SAMPLE_TABLE_BOXES = ['ctts', 'stss', ...SAMPLE_GROUP_TYPES]
+const OPTIONAL_SAMPLE_TABLE_BOXES = ['ctts', 'stss', 'sdtp', ...SAMPLE_GROUP_TYPES]
 
 function isChunkOffsetBox(box: Box) {
   return box.type === CHUNK_OFFSETS_32 || box.type === CHUNK_OFFSETS_64
@@ -151,16 +150,20 @@ function checkColor(data: Buffer, color: Box) {
 }
 
 function sampleEntryBoxes({ data, children }: MovieReader, entry: Box) {
-  if (entry.type === 'avc1') {
+  const config = videoEntries.get(entry.type)
+  if (config !== undefined) {
     const boxes = children(entry, VISUAL_SAMPLE_ENTRY_BYTES)
-    checkBoxes(boxes, { allowed: [AVC_CONFIG, 'pasp', COLOR_BOX, 'btrt'], required: [AVC_CONFIG] })
+    checkBoxes(boxes, { allowed: [config, 'pasp', 'fiel', COLOR_BOX, 'btrt'], required: [config] })
+    const fields = boxes.find(box => box.type === 'fiel')
+    if (fields && (fields.end - fields.data !== 2 || data.readUInt16BE(fields.data) !== progressiveField)) unsafe()
     for (const color of ofType(boxes, COLOR_BOX)) checkColor(data, color)
     return boxes
   }
-  if (entry.type !== 'mp4a' || entry.end - entry.data < AUDIO_SAMPLE_ENTRY_BYTES ||
+  const descriptor = audioEntries.get(entry.type)
+  if (descriptor === undefined || entry.end - entry.data < AUDIO_SAMPLE_ENTRY_BYTES ||
     data.readUInt16BE(entry.data + AUDIO_SAMPLE_ENTRY_VERSION_OFFSET) !== 0) unsafe()
   const boxes = children(entry, AUDIO_SAMPLE_ENTRY_BYTES)
-  checkBoxes(boxes, { allowed: [MPEG4_DESCRIPTOR, 'btrt'], required: [MPEG4_DESCRIPTOR] })
+  checkBoxes(boxes, { allowed: [descriptor, 'btrt'], required: [descriptor] })
   return boxes
 }
 
@@ -207,7 +210,7 @@ const TAG_VALUE_HEADER_BYTES = 8
 const TAG_LOCALE_OFFSET = 4
 const TAG_NAMES: Partial<Record<string, string>> = { '©nam': 'title', '©ART': 'artist', aART: 'album_artist', '©alb': 'album',
   '©day': 'date', '©cmt': 'comment', '©gen': 'genre', '©wrt': 'composer', cprt: 'copyright', desc: 'description',
-  ldes: 'synopsis', '©too': 'encoder' }
+  ldes: 'synopsis', '©too': 'encoder', '©grp': 'grouping', '©lyr': 'lyrics', '©cpy': 'copyright', '©enc': 'encoded_by', 'keyw': 'keywords', 'tvsh': 'show', 'tvnn': 'network' }
 
 function readTag({ data, children }: MovieReader, item: Box) {
   const values = children(item)

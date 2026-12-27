@@ -1,3 +1,4 @@
+import type { SkipDetail } from '../compression/skip.js'
 import { savesEnough } from '../compression/policy.js'
 
 const MAX_JSON_BYTES = 65_536
@@ -25,7 +26,7 @@ export type CompressionOutputSession = { offset: number; chunkSize: number }
 
 type JobRequest = { job: CompressionJob; signal: AbortSignal }
 export type DownloadInputOptions = JobRequest & { destination: string }
-export type SkipOptions = JobRequest & { reason: CompressionSkipReason }
+export type SkipOptions = JobRequest & { reason: CompressionSkipReason; detail?: SkipDetail }
 export type OpenOutputOptions = JobRequest & { declaration: CompressionOutputDeclaration }
 export type PutOutputOptions = JobRequest & { chunk: Buffer; start: number; total: number; mimeType: CompressionOutputMime }
 export type UploadOutputOptions = OpenOutputOptions & { filePath: string }

@@ -1,25 +1,24 @@
 import { createHash } from 'node:crypto'
-import { maxVideoFrames } from '../compression/policy.js'
+import type { SkipDetail } from '../compression/skip.js'
+import { audioCodecs, videoCodecs, averageRate, cappedRate, maxDurationSeconds, outputFps, videoFrameBudget } from '../compression/video-policy.js'
 
 const MAX_WIDTH = 3840
 const MAX_HEIGHT = 2160
 export const MAX_PIXELS = MAX_WIDTH * MAX_HEIGHT
 export const MAX_STREAMS = 8
-const MAX_DURATION_SECONDS = 3600
-const MAX_FRAMES_PER_SECOND = 60
-const MAX_AUDIO_CHANNELS = 6
-const MIN_AUDIO_SAMPLE_RATE_HZ = 8000
-const MAX_AUDIO_SAMPLE_RATE_HZ = 96000
+const MAX_AUDIO_CHANNELS = 2
+const cdRate = 44100, videoRate = 48000
+const AUDIO_RATES = [cdRate, videoRate]
 export const TIME_TOLERANCE_SECONDS = 0.001
 const FRAME_COLOR_FIELDS = ['color_range', 'color_space', 'color_primaries', 'color_transfer']
-const VIDEO_FIELDS = ['width', 'height', 'pix_fmt', 'sample_aspect_ratio', ...FRAME_COLOR_FIELDS, 'chroma_location']
+const VIDEO_FIELDS = ['width', 'height', 'pix_fmt', 'sample_aspect_ratio', ...FRAME_COLOR_FIELDS]
 const AUDIO_FIELDS = ['codec_name', 'profile', 'channels', 'channel_layout', 'sample_rate', 'extradata_hash']
 const COLOR_TRANSFERS = ['unknown', 'bt709', 'smpte170m', 'bt470m', 'bt470bg', 'iec61966-2-1', 'iec61966-2-4', 'bt2020-10']
 const COLOR_PRIMARIES = ['unknown', 'bt709', 'bt470m', 'bt470bg', 'smpte170m', 'smpte240m', 'bt2020']
 
 export type RecordValue = Record<string, unknown>
 export type Probe = { streams?: RecordValue[]; format?: RecordValue; chapters?: RecordValue[] }
-export type FrameReport = { times: number[]; sei: number[] }
+export type FrameReport = { times: number[]; sei: number }
 
 function record(value: unknown): RecordValue {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : {}
@@ -31,13 +30,6 @@ function seconds(value: unknown): number | null {
   return Number.isFinite(numeric) ? numeric : null
 }
 
-function rate(value: unknown): number | null {
-  if (typeof value !== 'string' || !/^\d+\/\d+$/.test(value)) return null
-  const [numerator, denominator] = value.split('/').map(Number)
-  const ratio = numerator / denominator
-  return denominator > 0 && Number.isFinite(ratio) ? ratio : null
-}
-
 function tagsEqual({ before, after }: { before: unknown; after: unknown }, ignored = ['encoder']): boolean {
   const right = record(after)
   return Object.entries(record(before)).every(([key, value]) => ignored.includes(key) ||
@@ -47,6 +39,11 @@ function tagsEqual({ before, after }: { before: unknown; after: unknown }, ignor
 function closeTime(before: unknown, after: unknown): boolean {
   const left = seconds(before), right = seconds(after)
   return left !== null && right !== null && Math.abs(left - right) <= TIME_TOLERANCE_SECONDS
+}
+
+function sameDuration({ before, after }: { before: RecordValue; after: RecordValue }, capped: boolean): boolean {
+  return capped ? Math.abs(Number(before.duration) - Number(after.duration)) <= 1 / outputFps + TIME_TOLERANCE_SECONDS
+    : closeTime(before.duration, after.duration)
 }
 
 function stableDisposition(before: unknown, after: unknown): boolean {
@@ -68,45 +65,55 @@ function optionalLabel(value: unknown, allowed: string[]): boolean {
   return !Boolean(value) || allowed.includes(String(value))
 }
 
-function eligibleVideo(stream: RecordValue): boolean {
-  const width = Number(stream.width), height = Number(stream.height), fps = rate(stream.avg_frame_rate)
-  if (stream.codec_name !== 'h264' || stream.pix_fmt !== 'yuv420p') return false
-  if (!eligibleDimensions(width, height)) return false
-  if (fps === null || fps <= 0 || fps > MAX_FRAMES_PER_SECOND) return false
-  return optionalLabel(stream.field_order, ['progressive', 'unknown']) &&
-    optionalLabel(stream.color_transfer, COLOR_TRANSFERS) && optionalLabel(stream.color_primaries, COLOR_PRIMARIES)
+function videoIssue(stream: RecordValue): SkipDetail | undefined {
+  const width = Number(stream.width), height = Number(stream.height), fps = averageRate(stream.avg_frame_rate)
+  if (!videoCodecs.has(String(stream.codec_name))) return 'VIDEO_CODEC'
+  if (!eligibleDimensions(width, height)) return 'VIDEO_GEOMETRY'
+  if (fps <= 0) return 'VIDEO_RATE'
+  if (Number(stream.nb_frames) > videoFrameBudget(width, height)) return 'VIDEO_BUDGET'
+  if (stream.pix_fmt !== 'yuv420p' || !optionalLabel(stream.field_order, ['progressive', 'unknown']) ||
+      !optionalLabel(stream.color_transfer, COLOR_TRANSFERS) || !optionalLabel(stream.color_primaries, COLOR_PRIMARIES)) return 'VIDEO_COLOR'
+  return undefined
 }
 
 function eligibleDimensions(width: number, height: number): boolean {
-  return evenDimension(width, MAX_WIDTH) && evenDimension(height, MAX_HEIGHT) && width * height <= MAX_PIXELS
+  return evenDimension(Math.max(width, height), MAX_WIDTH) && evenDimension(Math.min(width, height), MAX_HEIGHT) && width * height <= MAX_PIXELS
 }
 
 function eligibleAudio(stream: RecordValue): boolean {
   const channels = Number(stream.channels), sampleRate = Number(stream.sample_rate)
-  return stream.codec_name === 'aac' && integerInRange(channels, { min: 1, max: MAX_AUDIO_CHANNELS }) &&
-    integerInRange(sampleRate, { min: MIN_AUDIO_SAMPLE_RATE_HZ, max: MAX_AUDIO_SAMPLE_RATE_HZ })
+  return audioCodecs.has(String(stream.codec_name)) && integerInRange(channels, { min: 1, max: MAX_AUDIO_CHANNELS }) &&
+    AUDIO_RATES.includes(sampleRate)
 }
 
-function eligibleStream(stream: RecordValue): boolean {
+function hasStreamTiming(stream: RecordValue) {
+  return seconds(stream.start_time) !== null && seconds(stream.duration) !== null && Number(stream.duration) > 0
+}
+
+function streamIssue(stream: RecordValue): SkipDetail | undefined {
   const side = stream.side_data_list
-  if (side !== undefined && (!Array.isArray(side) || side.length !== 0)) return false
-  if (Object.entries(record(stream.disposition)).some(([key, value]) => key !== 'default' && value !== 0)) return false
-  if (seconds(stream.start_time) === null || seconds(stream.duration) === null || Number(stream.duration) <= 0) return false
-  if (stream.codec_type === 'video') return eligibleVideo(stream)
-  return stream.codec_type === 'audio' && eligibleAudio(stream)
+  if (side !== undefined && (!Array.isArray(side) || side.length !== 0)) return 'VIDEO_METADATA'
+  if (Object.entries(record(stream.disposition)).some(([key, value]) => key !== 'default' && value !== 0)) return 'VIDEO_METADATA'
+  if (!hasStreamTiming(stream)) return 'VIDEO_METADATA'
+  if (stream.codec_type === 'video') return videoIssue(stream)
+  if (stream.codec_type !== 'audio') return 'VIDEO_TRACKS'
+  return eligibleAudio(stream) ? undefined : 'VIDEO_AUDIO'
 }
 
 function eligibleFormat(format: RecordValue): boolean {
   const duration = seconds(format.duration), start = seconds(format.start_time)
-  return duration !== null && duration > 0 && duration <= MAX_DURATION_SECONDS && start !== null && start >= 0
+  return duration !== null && duration > 0 && duration <= maxDurationSeconds && start !== null && start >= 0
 }
 
-export function eligible(probe: Probe, container: { tags: Record<string, string>; tracks: number }): boolean {
+export function probeIssue(probe: Probe, container: { tags: Record<string, string>; tracks: number }): SkipDetail | undefined {
   const format = record(probe.format), streams = probe.streams
-  if (!Array.isArray(streams) || streams.length !== container.tracks || streams.length > MAX_STREAMS) return false
-  if (!hasExpectedLayout(probe, { format, streamCount: streams.length })) return false
-  if (!eligibleFormat(format) || !tagsEqual({ before: container.tags, after: format.tags })) return false
-  return streams.every(eligibleStream) && streams.filter(stream => stream.codec_type === 'video').length === 1
+  if (!Array.isArray(streams) || streams.length !== container.tracks || streams.length > MAX_STREAMS) return 'VIDEO_TRACKS'
+  if (!hasExpectedLayout(probe, { format, streamCount: streams.length })) return 'VIDEO_TRACKS'
+  if (!eligibleFormat(format)) return 'VIDEO_DURATION'
+  if (!tagsEqual({ before: container.tags, after: format.tags })) return 'VIDEO_METADATA'
+  if (streams.filter(stream => stream.codec_type === 'video').length !== 1) return 'VIDEO_TRACKS'
+  if (streams.length > 2 && streams.some(stream => stream.codec_type === 'audio' && stream.codec_name !== 'aac')) return 'VIDEO_AUDIO'
+  return streams.map(streamIssue).find(issue => issue !== undefined)
 }
 
 function hasExpectedLayout(probe: Probe, { format, streamCount }: { format: RecordValue; streamCount: number }): boolean {
@@ -118,22 +125,34 @@ function sameFields({ before, after }: { before: RecordValue; after: RecordValue
 }
 
 function sameStream(before: RecordValue, after: RecordValue): boolean {
-  if (before.codec_type !== after.codec_type || !closeTime(before.start_time, after.start_time) || !closeTime(before.duration, after.duration) ||
+  if (before.codec_type !== after.codec_type || !closeTime(before.start_time, after.start_time) || !sameDuration({ before, after }, cappedRate(before)) ||
       !stableDisposition(before.disposition, after.disposition) || !tagsEqual({ before: before.tags, after: after.tags }) ||
       (Array.isArray(after.side_data_list) && after.side_data_list.length > 0)) return false
-  if (before.codec_type === 'video') return after.codec_name === 'h264' && sameFields({ before, after }, VIDEO_FIELDS)
-  return sameFields({ before, after }, AUDIO_FIELDS)
+  if (before.codec_type === 'video') return sameVideoStream(before, after)
+  return sameAudioStream(before, after)
 }
 
-function sameFormat(before: RecordValue, after: RecordValue): boolean {
-  return closeTime(before.start_time, after.start_time) && closeTime(before.duration, after.duration) &&
+function sameAudioStream(before: RecordValue, after: RecordValue) {
+  if (after.codec_name !== 'aac') return false
+  const fields = before.codec_name === 'aac' ? AUDIO_FIELDS : ['channels', 'sample_rate', 'channel_layout']
+  return sameFields({ before, after }, fields)
+}
+
+function sameVideoStream(before: RecordValue, after: RecordValue) {
+  const chroma = before.chroma_location
+  if (chroma !== undefined && chroma !== 'unspecified' && chroma !== after.chroma_location) return false
+  return after.codec_name === 'h264' && !cappedRate(after) && sameFields({ before, after }, VIDEO_FIELDS)
+}
+
+function sameFormat({ before, after }: { before: RecordValue; after: RecordValue }, capped: boolean): boolean {
+  return closeTime(before.start_time, after.start_time) && sameDuration({ before, after }, capped) &&
     tagsEqual({ before: before.tags, after: after.tags }, ['major_brand', 'minor_version', 'compatible_brands', 'encoder'])
 }
 
 export function sameOutput(input: Probe, output: Probe): boolean {
   const before = input.streams, after = output.streams
   if (!before || !after || before.length !== after.length || (output.chapters?.length ?? 0) !== 0 ||
-      !sameFormat(record(input.format), record(output.format))) return false
+      !sameFormat({ before: record(input.format), after: record(output.format) }, before.some(stream => stream.codec_type === 'video' && cappedRate(stream)))) return false
   return before.every((stream, index) => {
     const candidate = after.at(index)
     return candidate !== undefined && sameStream(stream, candidate)
@@ -166,19 +185,22 @@ function matchesFrame(values: RecordValue, stream: RecordValue): boolean {
     sameFields({ before: values, after: stream }, FRAME_COLOR_FIELDS)
 }
 
-export function parseFrameReport(report: string, stream: RecordValue): FrameReport | null {
-  const times: number[] = [], sei: number[] = []
-  for (const line of report.split('\n')) {
-    if (!line) continue
+export function frameReader(stream: RecordValue) {
+  const maxFrames = videoFrameBudget(Number(stream.width), Number(stream.height))
+  const report: FrameReport = { times: [], sei: 0 }
+  const repeatedSei = () => stream.codec_name === 'hevc' ? report.sei : 0
+  function accept(line: string): boolean {
     const frame = parseFrame(line)
-    if (!frame) return null
-    const time = seconds(frame.values.best_effort_timestamp_time), previous = times.at(-1)
-    if (time === null || (previous !== undefined && time <= previous) || !matchesFrame(frame.values, stream)) return null
-    times.push(time)
-    sei.push(frame.seiCount)
-    if (times.length > maxVideoFrames) return null
+    if (!frame || !matchesFrame(frame.values, stream)) return false
+    const time = seconds(frame.values.best_effort_timestamp_time), previous = report.times.at(-1)
+    if (time === null || (previous !== undefined && time <= previous)) return false
+    // WHY: HEVC decoders repeat a single stream-level encoder identifier on decoded frames.
+    if (previous === undefined) report.sei = frame.seiCount
+    else if (frame.seiCount !== 0 && frame.seiCount !== repeatedSei()) return false
+    report.times.push(time)
+    return report.times.length <= maxFrames
   }
-  return times.length ? { times, sei } : null
+  return { report, accept }
 }
 
 export const ANNEX_B_START = Buffer.from([0, 0, 1])
@@ -189,26 +211,28 @@ const SEI_TRAILING_BITS = 0x80
 const SEI_FIELD_CONTINUATION = 255
 const SEI_UNREGISTERED_USER_DATA = 5
 const SEI_UUID_BYTES = 16
+const HEVC_PREFIX_SEI = 78
 const X264_SEI_UUID = 'dc45e9bde6d948b7962cd820d923eeef'
 
-export function parseX264Sei(data: Buffer): string[] | null {
+export function parseEncoderSei(data: Buffer, hevc = false): string[] | null {
   const hashes: string[] = []
   if (!data.length) return hashes
   let pos = data.indexOf(ANNEX_B_START)
   if (pos < 0 || data.subarray(0, pos).some(byte => byte !== 0)) return null
   while (pos >= 0) {
     const start = pos + ANNEX_B_START.length, next = data.indexOf(ANNEX_B_START, start)
-    if (!hashSeiNal(data.subarray(start, next < 0 ? data.length : next), hashes)) return null
+    if (!hashSeiNal(data.subarray(start, next < 0 ? data.length : next), { hashes, hevc })) return null
     pos = next
   }
   return hashes
 }
 
-function hashSeiNal(nal: Buffer, hashes: string[]): boolean {
+function hashSeiNal(nal: Buffer, { hashes, hevc }: { hashes: string[]; hevc: boolean }): boolean {
   let end = nal.length
   while (end > 0 && nal.readUInt8(end - 1) === 0) end--
-  if (end === 0 || (nal.readUInt8(0) & NAL_TYPE_MASK) !== SEI_NAL_TYPE) return false
-  const rbsp = unescapeSei(nal.subarray(1, end))
+  if (end === 0) return false
+  if (hevc ? nal.readUInt8(0) !== HEVC_PREFIX_SEI : (nal.readUInt8(0) & NAL_TYPE_MASK) !== SEI_NAL_TYPE) return false
+  const rbsp = unescapeSei(nal.subarray(hevc ? 2 : 1, end))
   return rbsp !== null && hashSeiPayloads(rbsp, hashes)
 }
 
@@ -236,7 +260,10 @@ function readSeiField(rbsp: Buffer, start: number): { value: number; end: number
   return end < rbsp.length ? { value: value + rbsp.readUInt8(end), end: end + 1 } : null
 }
 
-function isX264Payload(payload: Buffer): boolean {
+function isEncoderPayload(payload: Buffer): boolean {
+  if (payload.subarray(0, SEI_UUID_BYTES).toString('hex') === '2ca2de09b51747dbbb55a4fe7fc2fc4e') {
+    return payload.subarray(SEI_UUID_BYTES).toString('latin1').startsWith('x265 (build ')
+  }
   return payload.subarray(0, SEI_UUID_BYTES).toString('hex') === X264_SEI_UUID &&
     payload.subarray(SEI_UUID_BYTES).toString('latin1').startsWith('x264 - core ')
 }
@@ -251,7 +278,7 @@ function hashSeiPayloads(rbsp: Buffer, hashes: string[]): boolean {
     if (!length || length.value < SEI_UUID_BYTES || length.end + length.value > rbsp.length) return false
     at = length.end + length.value
     const payload = rbsp.subarray(length.end, at)
-    if (!isX264Payload(payload)) return false
+    if (!isEncoderPayload(payload)) return false
     hashes.push(createHash('sha256').update(payload).digest('hex'))
   }
   return false

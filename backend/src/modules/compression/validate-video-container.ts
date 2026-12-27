@@ -1,3 +1,4 @@
+import { maxMovieHeaderBytes, movieBrands as ISOM_BRANDS } from './video-policy.js'
 import { Readable } from 'node:stream'
 import { open, range, unsafe } from './validate-io.js'
 import { inspectMoov, type MovieFacts } from './validate-mp4.js'
@@ -13,8 +14,7 @@ const MAX_TOP_LEVEL_BOXES = 32
 const FTYP_MIN_PAYLOAD_BYTES = 8n
 const FTYP_MAX_BYTES = 1024n
 const FTYP_BRAND_BYTES = 4n
-const MAX_MOOV_BYTES = 8_388_608n
-const ISOM_BRANDS = ['isom', 'iso2', 'mp41', 'mp42', 'avc1']
+const MAX_MOOV_BYTES = BigInt(maxMovieHeaderBytes)
 
 type BoxHeader = { type: string; size: bigint; headerSize: bigint }
 type ContainerState = {

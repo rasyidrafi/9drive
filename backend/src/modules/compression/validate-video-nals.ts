@@ -30,8 +30,16 @@ const X264_SEI_PREFIX = 'x264 - core '
 const NAL_OUTPUT_MULTIPLIER = 2n
 const NAL_OUTPUT_SLACK_BYTES = 1_048_576n
 
-type NalOptions = { asset: Asset; expectedHash: string; signal: AbortSignal }
+type NalOptions = { asset: Asset; expectedHash: string; signal: AbortSignal; hevc?: boolean }
+const HEVC_SEI = 39
+const HEVC_MASK = 63
+const hevcRasl = 9, hevcBla = 16, hevcCra = 21, hevcVps = 32, hevcAud = 35, hevcFiller = 38
+function allowedHevc(kind: number) {
+  return kind <= hevcRasl || (kind >= hevcBla && kind <= hevcCra) ||
+    (kind >= hevcVps && kind <= hevcAud) || kind === hevcFiller || kind === HEVC_SEI
+}
 type NalState = {
+  hevc: boolean
   tail: Buffer
   current: Buffer[] | undefined
   size: number
@@ -92,12 +100,14 @@ function readSeiMessage(rbsp: Buffer, start: number): { payload: Buffer; end: nu
 }
 
 function validateSeiMessage(payload: Buffer): void {
+  if (payload.subarray(0, X264_SEI_UUID_BYTES).toString('hex') === '2ca2de09b51747dbbb55a4fe7fc2fc4e' &&
+      payload.subarray(X264_SEI_UUID_BYTES).toString('latin1').startsWith('x265 (build ')) return
   if (payload.subarray(0, X264_SEI_UUID_BYTES).toString('hex') !== X264_SEI_UUID_HEX ||
       !payload.subarray(X264_SEI_UUID_BYTES).toString('latin1').startsWith(X264_SEI_PREFIX)) unsafe()
 }
 
 // WHY: Do not trust ffprobe's generic unregistered-SEI label; inspect actual NALs independently.
-// WHY: Only x264's encoder-identification UUID is supported, while captions, HDR, other user data and auxiliary NAL types fail closed.
+// WHY: Only known x264/x265 encoder-identification UUIDs are supported, while captions, HDR, other user data and auxiliary NAL types fail closed.
 function parseSeiMessages(state: NalState, sei: Buffer): void {
   const rbsp = unescapeRbsp(sei)
   let at = 0
@@ -114,17 +124,17 @@ function parseSeiMessages(state: NalState, sei: Buffer): void {
 function finishNalSei(state: NalState): void {
   if (state.current === undefined) return
   const sei = trimSeiTrailingZeros(Buffer.concat(state.current, state.size))
-  if (sei.length === 0 || (sei[0] & NAL_HEADER_MASK) !== NAL_SEI) unsafe()
-  parseSeiMessages(state, sei)
+  if (sei.length <= (state.hevc ? 2 : 1)) unsafe()
+  parseSeiMessages(state, state.hevc ? sei.subarray(1) : sei)
   state.current = undefined
   state.size = 0
 }
 
 function beginNalUnit(state: NalState, headerByte: number): void {
   state.count++
-  const kind = headerByte & NAL_HEADER_MASK
-  if (state.count > MAX_NAL_COUNT || !ALLOWED_NAL_KINDS.has(kind)) unsafe()
-  if (kind === NAL_SEI) {
+  const kind = state.hevc ? (headerByte >> 1) & HEVC_MASK : headerByte & NAL_HEADER_MASK
+  if (state.count > MAX_NAL_COUNT || !(state.hevc ? allowedHevc(kind) : ALLOWED_NAL_KINDS.has(kind))) unsafe()
+  if (kind === (state.hevc ? HEVC_SEI : NAL_SEI)) {
     state.current = [Buffer.from([headerByte])]
     state.size = 1
   }
@@ -148,6 +158,7 @@ function consumeNalOutput(state: NalState, part: Buffer): void {
 
 export async function validateSeiNals(options: NalOptions): Promise<string[]> {
   const state: NalState = {
+    hevc: options.hevc ?? false,
     tail: Buffer.alloc(0),
     current: undefined,
     size: 0,
@@ -159,7 +170,7 @@ export async function validateSeiNals(options: NalOptions): Promise<string[]> {
     args: [
       '-hide_banner', '-nostdin', '-v', 'error', '-xerror', '-max_alloc', '67108864',
       ...RESTRICTED_MOV_INPUT_ARGS, '-i', 'pipe:0',
-      '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb', '-f', 'h264', 'pipe:1',
+      '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', options.hevc ? 'hevc_mp4toannexb' : 'h264_mp4toannexb', '-f', options.hevc ? 'hevc' : 'h264', 'pipe:1',
     ],
     assets: [options.asset],
     signal: options.signal,

@@ -12,10 +12,11 @@ type SyncResult = {
 type SyncOptions = {
   loadFiles: () => Promise<void>
   bumpGridRevision: () => void
+  notify: (message: string) => void
   setMessage: (message: string) => void
 }
 
-export function useDriveSync({ loadFiles, bumpGridRevision, setMessage }: SyncOptions) {
+export function useDriveSync({ loadFiles, bumpGridRevision, setMessage, notify }: SyncOptions) {
   const [syncing, setSyncing] = useState(false)
 
   async function syncGoogleDrive() {
@@ -39,7 +40,7 @@ export function useDriveSync({ loadFiles, bumpGridRevision, setMessage }: SyncOp
         deleted += result.deleted
       }
       const accounts = response.results.length
-      setMessage(
+      notify(
         `Google Drive synced. ${created} added, ${updated} updated, ${deleted} removed across ${accounts} account${accounts === 1 ? '' : 's'}.`,
       )
       await loadFiles()

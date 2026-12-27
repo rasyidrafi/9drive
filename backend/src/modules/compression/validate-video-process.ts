@@ -4,7 +4,9 @@ import { check, transfer, unsafe } from './validate-io.js'
 import { type Readable, Writable } from 'node:stream'
 import type { Asset } from './validate.js'
 
-export const MAX_PROBE_BYTES = 16_777_216
+import { decoderList } from './video-policy.js'
+
+export const MAX_PROBE_BYTES = 2_147_483_648
 export const MAX_LOG_BYTES = 262_144
 export const MAX_VIDEO_PIXELS = 8_294_400
 const EXIT_SUCCESS = 0
@@ -16,7 +18,7 @@ const PROCESS_PATH_FALLBACK = '/usr/bin:/bin'
 // WHY: Processes receive bytes through pipes only: no paths, URLs, inherited environment, shell or temp files.
 export const RESTRICTED_MOV_INPUT_ARGS = [
   '-protocol_whitelist', PIPE, '-format_whitelist', 'mov', '-enable_drefs', '0', '-use_absolute_path', '0',
-  '-max_streams', '4', '-codec_whitelist', 'h264,hevc,mpeg4,aac', '-threads', '1',
+  '-max_streams', '4', '-codec_whitelist', decoderList, '-threads', '1',
   '-max_pixels', String(MAX_VIDEO_PIXELS), '-err_detect', 'explode', '-f', 'mov',
 ]
 

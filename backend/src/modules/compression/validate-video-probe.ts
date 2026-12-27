@@ -1,4 +1,6 @@
-import { maxVideoFrames } from './policy.js'
+import { createHash } from 'node:crypto'
+import { probeReport } from './probe-report.js'
+import { audioCodecs, averageRate, maxDurationSeconds, maxFrameRecords, videoCodecs, videoFrameBudget } from './video-policy.js'
 import { unsafe } from './validate-io.js'
 import {
   MAX_PROBE_BYTES,
@@ -11,27 +13,24 @@ import type { Asset } from './validate.js'
 
 const MIN_MOV_STREAMS = 1
 const MAX_MOV_STREAMS = 2
-const MAX_AUDIO_PACKETS_PER_FRAME = 4
 const TIMING_TOLERANCE_SECONDS = 0.001
 const SAMPLE_RATE_CD = 44100
 const SAMPLE_RATE_VIDEO = 48000
-const VIDEO_CODEC = 'h264'
 const VIDEO_PIXEL_FORMAT = 'yuv420p'
-const AUDIO_CODEC = 'aac'
 const FIELD_ORDER_PROGRESSIVE = 'progressive'
 const FIELD_ORDER_UNKNOWN = 'unknown'
 const MAX_BITS_PER_RAW_SAMPLE = '8'
 const SEI_USER_DATA_TYPE = 'H.26[45] User Data Unregistered SEI message'
 const ALLOWED_COLOR_VALUES = new Set(['unknown', 'unspecified', 'tv', 'bt709'])
 const SHA256_HASH_PATTERN = /^SHA256:[0-9a-f]{64}$/
-const PROBE_ENTRIES = 'stream=index,codec_name,codec_type,profile,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,nb_frames,time_base,start_time,duration,sample_rate,channels,channel_layout,extradata_hash,bits_per_raw_sample,sample_aspect_ratio:stream_tags:stream_disposition:stream_side_data:format=duration,start_time:format_tags:chapter:frame=media_type,stream_index,best_effort_timestamp_time,duration_time,nb_samples,width,height,pix_fmt:frame_side_data:packet=stream_index,pts_time,duration_time,data_hash:packet_side_data'
+const PROBE_ENTRIES = 'stream=index,codec_name,codec_type,profile,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,avg_frame_rate,nb_frames,time_base,start_time,duration,sample_rate,channels,channel_layout,extradata_hash,bits_per_raw_sample,sample_aspect_ratio:stream_tags:stream_disposition:stream_side_data:format=duration,start_time:format_tags:chapter:frame=media_type,stream_index,best_effort_timestamp_time,duration_time,nb_samples,width,height,pix_fmt:frame_side_data:packet=stream_index,pts_time,duration_time,data_hash:packet_side_data'
 
 export type Item = Record<string, unknown>
-export type Probe = { video: Item; audio?: Item; frames: Item[]; packets: Item[]; format: Item; hash: string }
+export type Probe = { video: Item; audio?: Item; timeline: Timeline; packets: string; format: Item; hash: string }
 type ProbeOptions = { asset: Asset; structure: MovieFacts; signal: AbortSignal }
-type ProbeData = { format: Item; streams: Item[]; probeItems: Item[] }
+type ProbeData = { format: Item; streams: Item[] }
 type ProbeTracks = { video: Item; audio: Item | undefined }
-type ProbeItems = { frames: Item[]; packets: Item[] }
+type Timeline = { repeatedSei: boolean; first: Item; times: number[]; durations: number[] }
 
 function isRecord(value: unknown): value is Item {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -75,7 +74,7 @@ function readProbeData(data: Item, structure: MovieFacts): ProbeData {
       rawStreams.length !== structure.tracks || !Array.isArray(chapters) || chapters.length !== 0 ||
       !Array.isArray(rawPackets)) unsafe()
   const format = record(data.format)
-  return { format, streams: rawStreams.map(record), probeItems: rawPackets.map(record) }
+  return { format, streams: rawStreams.map(record) }
 }
 
 function validateFormatTags(format: Item, structure: MovieFacts): void {
@@ -92,22 +91,13 @@ function readProbeTracks(streams: Item[]): ProbeTracks {
   return { video: videos.at(0) ?? unsafe(), audio: audios.at(0) }
 }
 
-function readProbeItems(options: { probeItems: Item[]; video: Item; audio: Item | undefined }): ProbeItems {
-  const frames = options.probeItems.filter(item => item.type === 'frame' && item.stream_index === options.video.index)
-  const audio = options.audio
-  const packets = audio !== undefined
-    ? options.probeItems.filter(item => item.type === 'packet' && item.stream_index === audio.index)
-    : []
-  return { frames, packets }
-}
-
 function hasAllowedColorValue(value: unknown): boolean {
   if (typeof value === 'string') return value === '' || ALLOWED_COLOR_VALUES.has(value)
   return value === undefined || value === null || value === false || value === 0
 }
 
 function validateVideoCodec(video: Item): void {
-  if (video.codec_name !== VIDEO_CODEC || video.pix_fmt !== VIDEO_PIXEL_FORMAT) unsafe()
+  if (!videoCodecs.has(String(video.codec_name)) || video.pix_fmt !== VIDEO_PIXEL_FORMAT) unsafe()
 }
 
 function validateVideoGeometry(video: Item): void {
@@ -142,28 +132,18 @@ function validateVideoStream(video: Item): void {
 }
 
 function validateAudioStream(audio: Item): void {
-  if (audio.codec_name !== AUDIO_CODEC || (audio.channels !== 1 && audio.channels !== 2) ||
+  if (!audioCodecs.has(String(audio.codec_name)) || (audio.channels !== 1 && audio.channels !== 2) ||
       sideData(audio).length > 0) unsafe()
   const sampleRate = numeric(audio.sample_rate)
   if (sampleRate !== SAMPLE_RATE_CD && sampleRate !== SAMPLE_RATE_VIDEO) unsafe()
 }
 
-function validateProbeCounts(options: { frames: Item[]; audio: Item | undefined; packets: Item[] }): void {
-  if (options.frames.length === 0 || options.frames.length > maxVideoFrames) unsafe()
-  if (options.audio !== undefined && (options.packets.length === 0 ||
-      options.packets.length > maxVideoFrames * MAX_AUDIO_PACKETS_PER_FRAME)) unsafe()
-}
-
-function validateFrame(frame: Item, options: { video: Item; isFirst: boolean }): void {
-  if (frame.media_type !== 'video' || frame.width !== options.video.width ||
-      frame.height !== options.video.height || frame.pix_fmt !== options.video.pix_fmt) unsafe()
+function validateFrame(frame: Item, video: Item): void {
+  if (frame.media_type !== 'video' || frame.width !== video.width ||
+      frame.height !== video.height || frame.pix_fmt !== video.pix_fmt) unsafe()
   numeric(frame.best_effort_timestamp_time)
   numeric(frame.duration_time)
-  if (sideData(frame).some(side => !options.isFirst || side.side_data_type !== SEI_USER_DATA_TYPE)) unsafe()
-}
-
-function validateFrames(frames: Item[], video: Item): void {
-  for (const [index, frame] of frames.entries()) validateFrame(frame, { video, isFirst: index === 0 })
+  if (sideData(frame).some(side => side.side_data_type !== SEI_USER_DATA_TYPE)) unsafe()
 }
 
 function validatePacket(packet: Item): void {
@@ -172,32 +152,79 @@ function validatePacket(packet: Item): void {
   numeric(packet.duration_time)
 }
 
-function validatePackets(packets: Item[]): void {
-  for (const packet of packets) validatePacket(packet)
+function addFrame(timeline: Timeline, frame: Item) {
+  const first = timeline.first
+  validateFrame(frame, first)
+  if (timeline.times.length && sideData(frame).length) {
+    if (sideData(frame).length !== sideData(first).length) unsafe()
+    timeline.repeatedSei = true
+  }
+  const time = numeric(frame.best_effort_timestamp_time)
+  const previous = timeline.times.at(-1)
+  if (previous !== undefined && time <= previous) unsafe()
+  if (frame.stream_index !== first.stream_index || time > maxDurationSeconds) unsafe()
+  if (timeline.times.length >= videoFrameBudget(numeric(first.width), numeric(first.height))) unsafe()
+  timeline.times.push(time)
+  timeline.durations.push(numeric(frame.duration_time))
+}
+
+function packetDigest() {
+  const digest = createHash('sha256')
+  let count = 0
+  function add(packet: Item) {
+    if (++count > maxFrameRecords) unsafe()
+    digest.update(JSON.stringify([packet.pts_time, packet.duration_time, packet.data_hash, packet.side_data_list ?? []]))
+  }
+  return { add, finish: () => digest.digest('hex') }
+}
+
+function probeReader() {
+  const digests = new Map<number, ReturnType<typeof packetDigest>>()
+  let timeline: Timeline | undefined
+  const report = probeReport(value => {
+    const item = record(value)
+    if (item.type === 'frame' && item.media_type === 'video') {
+      timeline ??= { repeatedSei: false, first: item, times: [], durations: [] }
+      addFrame(timeline, item)
+    } else if (item.type === 'packet') {
+      validatePacket(item)
+      const index = numeric(item.stream_index)
+      const digest = digests.get(index) ?? packetDigest()
+      digests.set(index, digest)
+      if (digests.size > MAX_MOV_STREAMS) unsafe()
+      digest.add(item)
+    }
+  })
+  function finish({ video, audio }: ProbeTracks) {
+    if (!timeline || timeline.first.stream_index !== video.index) unsafe()
+    if (timeline.repeatedSei && video.codec_name !== 'hevc') unsafe()
+    validateFrame(timeline.first, video)
+    const packets = audio ? digests.get(numeric(audio.index))?.finish() ?? unsafe() : ''
+    return { timeline, packets }
+  }
+  return { report, finish }
 }
 
 export async function probeVideo(options: ProbeOptions): Promise<Probe> {
+  const reader = probeReader()
   const result = await runProcess({
     program: 'ffprobe',
     args: [
       '-hide_banner', '-v', 'error', '-max_alloc', '67108864', ...RESTRICTED_MOV_INPUT_ARGS,
       '-show_streams', '-show_format', '-show_chapters', '-show_packets', '-show_frames', '-show_data_hash', 'sha256',
-      '-show_entries', PROBE_ENTRIES, '-of', 'json', '-i', 'pipe:0',
+      '-show_entries', PROBE_ENTRIES, '-of', 'json=compact=1', '-i', 'pipe:0',
     ],
     assets: [options.asset],
     signal: options.signal,
-    outputLimit: MAX_PROBE_BYTES,
+    outputLimit: MAX_PROBE_BYTES, consume: reader.report.consume,
   })
   if (result.stderr.trim()) unsafe()
-  const data = parseProbeData(result.stdout)
-  const { format, streams, probeItems } = readProbeData(data, options.structure)
+  const data = parseProbeData(reader.report.finish())
+  const { format, streams } = readProbeData(data, options.structure)
   validateFormatTags(format, options.structure)
   const { video, audio } = readProbeTracks(streams)
   validateVideoStream(video)
   if (audio !== undefined) validateAudioStream(audio)
-  const { frames, packets } = readProbeItems({ probeItems, video, audio })
-  validateProbeCounts({ frames, audio, packets })
-  validateFrames(frames, video)
-  validatePackets(packets)
-  return { video, audio, frames, packets, format, hash: result.hashes[0] }
+  if (numeric(format.duration) > maxDurationSeconds || averageRate(video.avg_frame_rate) <= 0) unsafe()
+  return { video, audio, ...reader.finish({ video, audio }), format, hash: result.hashes[0] }
 }

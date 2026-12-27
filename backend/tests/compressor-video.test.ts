@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { compressVideo } from '../src/modules/compressor/video.js'
+import { probeIssue } from '../src/modules/compressor/video-probe.js'
 import { validate } from '../src/modules/compression/validate.js'
 
 const exec = promisify(execFile)
@@ -59,6 +60,71 @@ async function noPartials(dir: string): Promise<void> {
 
 
 
+async function verifyVideo(input: string, output: string) {
+    const asset = async (path: string) => ({
+      size: BigInt((await stat(path)).size), mimeType: 'video/mp4',
+      open: async (start: bigint, end: bigint) => createReadStream(path, { start: Number(start), end: Number(end) }),
+    })
+    const hash = createHash('sha256').update(await readFile(output)).digest('hex')
+    await validate({ source: await asset(input), output: await asset(output), expectedHash: hash, signal: signal() })
+}
+
+test('the 3-hour boundary accepts portrait and landscape 4K60 and rejects longer movies', () => {
+  const check = (duration: number, portrait: boolean) => {
+    const format = { duration, start_time: 0, nb_streams: 1 }
+    const video = { codec_type: 'video', codec_name: 'h264', pix_fmt: 'yuv420p', duration, start_time: 0,
+      width: portrait ? 2160 : 3840, height: portrait ? 3840 : 2160, avg_frame_rate: '60/1', nb_frames: duration * 60 }
+    return probeIssue({ format, streams: [video] }, { tags: {}, tracks: 1 })
+  }
+  assert.equal(check(10800, true), undefined)
+  assert.equal(check(10800, false), undefined)
+  assert.equal(check(10801, false), 'VIDEO_DURATION')
+})
+
+test('three hours at 2 fps passes the previous frame limit without adding frames', async t => {
+  if (!available) return t.skip('FFmpeg and libx264 are required')
+  await temporary(async dir => {
+    const input = join(dir, 'long.mp4'), output = join(dir, 'output.mp4')
+    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=2:duration=10800', '-c:v', 'libx264',
+      '-threads', '1', '-preset', 'ultrafast', '-crf', '0', '-movflags', '+faststart', input])
+    const reasons: string[] = []
+    const result = await compressVideo(input, { output, signal: signal(), onSkip: code => reasons.push(code) })
+    assert.equal(result, 'encoded', reasons.join(','))
+    const { streams } = await inspect(output)
+    assert.equal(streams[0].avg_frame_rate, '2/1')
+    assert.equal(Number(streams[0].nb_frames), 21600)
+    await verifyVideo(input, output)
+  })
+})
+
+const formats = [
+  { encoder: 'libx264', args: ['-crf', '0'], rate: 60, audio: 'aac' },
+  { encoder: 'libx265', args: ['-x265-params', 'pools=none:frame-threads=1:lossless=1'], rate: 24, audio: 'alac' },
+  { encoder: 'libvpx-vp9', args: ['-lossless', '1', '-speed', '6'], rate: 30, audio: 'libmp3lame' },
+  { encoder: 'libaom-av1', args: ['-crf', '0', '-cpu-used', '8'], rate: 50, audio: 'libopus' },
+]
+for (const { encoder, args, rate, audio } of formats) {
+  test(`validates ${encoder} at ${rate} fps with ${audio} through worker and server`, async t => {
+    if (!available) return t.skip('FFmpeg and libx264 are required')
+    const { stdout } = await exec('ffmpeg', ['-hide_banner', '-encoders'])
+    if (!stdout.includes(encoder) || !stdout.includes(audio)) return t.skip('Optional encoder missing')
+    await temporary(async dir => {
+      const input = join(dir, 'source.mp4'), output = join(dir, 'result.mp4')
+      await ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=240x320:rate=${rate}:duration=2`,
+        '-f', 'lavfi', '-i', 'sine=sample_rate=48000:duration=2', '-c:v', encoder, '-threads:v', '1', ...args,
+        '-c:a', audio, '-metadata', 'grouping=Events', '-movflags', '+faststart', input])
+      const reasons: string[] = []
+      const result = await compressVideo(input, { output, signal: signal(), onSkip: reason => reasons.push(reason) })
+      assert.equal(result, 'encoded', reasons.join(','))
+      const { streams, format } = await inspect(output)
+      assert.equal(streams[0].avg_frame_rate, `${Math.min(rate, 30)}/1`)
+      assert.equal(streams[1].codec_name, 'aac')
+      assert.equal(format.tags.grouping, 'Events')
+      await verifyVideo(input, output)
+    })
+  })
+}
+
 test('balanced output is playable, fast-start, and preserves tags and both AAC tracks', async t => {
   if (!available) return t.skip('FFmpeg and libx264 are required')
   await temporary(async dir => {
@@ -86,15 +152,9 @@ test('encoded output passes independent server-side validation', async t => {
   if (!available) return t.skip('FFmpeg and libx264 are required')
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), output = join(dir, 'output.mp4')
-    // The server currently rejects source SEI, even the x264 technical SEI.
     await makeVideo(input)
     assert.equal(await compressVideo(input, { output, signal: signal() }), 'encoded')
-    const asset = async (path: string) => ({
-      size: BigInt((await stat(path)).size), mimeType: 'video/mp4',
-      open: async (start: bigint, end: bigint) => createReadStream(path, { start: Number(start), end: Number(end) }),
-    })
-    const hash = createHash('sha256').update(await readFile(output)).digest('hex')
-    await validate({ source: await asset(input), output: await asset(output), expectedHash: hash, signal: signal() })
+    await verifyVideo(input, output)
   })
 })
 
@@ -141,7 +201,10 @@ test('does not lose opaque metadata, SEI, subtitle tracks, or HDR/10-bit video',
       '-bsf:v', 'filter_units=remove_types=6', hdr])
     for (const [index, input] of [unknown, sei, custom, subtitle, hdr].entries()) {
       const before = await readFile(input), output = join(dir, `skip-${index}.mp4`)
-      assert.equal(await compressVideo(input, { output, signal: signal() }), 'unsupported')
+      const details: string[] = []
+      assert.equal(await compressVideo(input, { output, signal: signal(), onSkip: detail => details.push(detail) }), 'unsupported')
+      assert.equal(details.length, 1)
+      if (input === sei) assert.deepEqual(details, ['VIDEO_SEI'])
       assert.deepEqual(await readFile(input), before)
       await assert.rejects(stat(output), { code: 'ENOENT' })
     }

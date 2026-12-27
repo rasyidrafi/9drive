@@ -1,3 +1,4 @@
+import { videoTimeoutMs } from './video-policy.js'
 import { maxVideoBytes, savesEnough } from './policy.js'
 import type { Readable } from 'node:stream'
 import { validateImage } from './validate-image.js'
@@ -13,6 +14,7 @@ export type Asset = {
 
 const EMPTY_BYTES = 0n
 const VALIDATION_TIMEOUT_MS = 120_000
+const VIDEO_VALIDATION_TIMEOUT_MS = videoTimeoutMs
 // WHY: Reject concurrent validation rather than enqueue unbounded work.
 let busy = false
 
@@ -39,7 +41,7 @@ export async function validate({ source, output, expectedHash, signal }: Validat
       !savesEnough(source.size, output.size) || !/^[0-9a-f]{64}$/.test(expectedHash)) unsafe()
   busy = true
   const timeout = new AbortController()
-  const timer = setTimeout(() => timeout.abort(), VALIDATION_TIMEOUT_MS)
+  const timer = setTimeout(() => timeout.abort(), source.mimeType.startsWith('video/') ? VIDEO_VALIDATION_TIMEOUT_MS : VALIDATION_TIMEOUT_MS)
   timer.unref()
   const combined = AbortSignal.any([signal, timeout.signal])
   try {

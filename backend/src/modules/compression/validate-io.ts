@@ -1,3 +1,4 @@
+import { maxMovieHeaderBytes } from './video-policy.js'
 import { createHash, type Hash } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -5,7 +6,7 @@ import type { Asset } from './validate.js'
 
 const EMPTY_BYTES = 0n
 const INCLUSIVE_RANGE_ADJUSTMENT = 1n
-const MAX_HEADER_RANGE_BYTES = 8_388_608n
+const MAX_HEADER_RANGE_BYTES = BigInt(maxMovieHeaderBytes)
 
 // WHY: Provider and subprocess diagnostics must not escape the validation boundary.
 export function unsafe(): never { throw new Error('Unsafe or unsupported compression output') }

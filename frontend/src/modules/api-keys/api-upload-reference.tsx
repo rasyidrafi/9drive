@@ -43,7 +43,7 @@ const response = await fetch(${JSON.stringify(uploadEndpoint)}, {
 if (!response.ok) throw new Error(\`Upload failed (\${response.status})\`)`
 
 export function ApiUploadReference() {
-  const { status, copy } = useClipboardStatus()
+  const { status, copy, toast } = useClipboardStatus()
   return (
     <Card className="api-reference" role="region" aria-labelledby="api-reference-title">
       <div className="api-section-heading api-reference-heading"><BookOpen size={17} aria-hidden="true" /><h2 id="api-reference-title">Upload API</h2></div>
@@ -76,7 +76,8 @@ export function ApiUploadReference() {
           <pre className="api-code" tabIndex={0} aria-label={`${label} upload example`}><code>{example}</code></pre>
         </div>
       ))}
-      <p className="text-sm text-dim" role="status">{status}</p>
+      {toast}
+      {status && <p role="alert" className="text-sm text-dim">{status}</p>}
     </Card>
   )
 }

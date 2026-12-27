@@ -1,3 +1,4 @@
+import type { SkipDetail } from '../compression/skip.js'
 import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -154,9 +155,9 @@ async function declareOutput(output: string, { job, task, signal }: JobRun & { t
   return { sizeBytes: info.size.toString(), mimeType: outputMimeForTask(task), sha256 }
 }
 
-async function skipJob(client: CompressionWorkerClientLike, { job, signal, reason }: JobRun & { reason: CompressionSkipReason }): Promise<void> {
+async function skipJob(client: CompressionWorkerClientLike, { job, signal, reason, detail }: JobRun & { reason: CompressionSkipReason; detail?: SkipDetail }): Promise<void> {
   assertLease(signal)
-  await client.skip({ job, reason, signal }).catch(() => undefined)
+  await client.skip({ job, reason, signal, detail }).catch(() => undefined)
 }
 
 async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal }: EncodeJob): Promise<void> {
@@ -166,9 +167,10 @@ async function encodeJob(client: CompressionWorkerClientLike, { job, task, engin
   assertLease(signal)
 
   // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
-  const result: unknown = await engine(input, { output, signal })
+  let detail: SkipDetail | undefined
+  const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code } })
   assertLease(signal)
-  if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result })
+  if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result, detail })
   if (result !== 'encoded') throw new CompressionWorkerError('INVALID_OUTPUT')
 
   const declaration = await declareOutput(output, { job, task, signal })
@@ -209,7 +211,7 @@ export async function processCompressionJob(
   try {
     assertLease(workSignal)
     if (!engine || exceedsInputBudget(job)) {
-      return await skipJob(client, { job, signal: workSignal, reason: 'unsupported' })
+      return await skipJob(client, { job, signal: workSignal, reason: 'unsupported', detail: 'INPUT_SIZE' })
     }
 
     directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))

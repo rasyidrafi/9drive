@@ -2,7 +2,7 @@ import sharp, { type Metadata } from 'sharp'
 import { check, unsafe } from './validate-io.js'
 
 // WHY: Conservative limits include all animation frames; Sharp buffers input and decoded output, so it is only used for small images.
-const MAX_PIXELS = 30_000_000
+const MAX_PIXELS = 64_000_000
 const MAX_FRAMES = 120
 const MAX_DIMENSION = 16_383
 const MAX_EXIF_ORIENTATION = 8

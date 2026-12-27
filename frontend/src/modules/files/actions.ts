@@ -36,6 +36,10 @@ type MoveContext = {
   setMoveTarget: (target: FileActionTarget | null) => void
 }
 
+function moveConfirmation(count: number) {
+  return count === 1 ? 'File moved' : `${count} files moved`
+}
+
 async function performDropItem(context: BatchContext, request: DropRequest) {
   const { options, loading, setLoading } = context
   const { fileId, targetFolderId, selectedFileIds } = request
@@ -53,7 +57,7 @@ async function performDropItem(context: BatchContext, request: DropRequest) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fileIds: ids, folderId: targetFolderId }),
     })
-    options.setMessage(`Successfully moved ${ids.length} item(s).`)
+    options.notify(moveConfirmation(ids.length))
     void options.loadFiles()
     options.forgetSelection(ids)
   } catch (error) {
@@ -80,7 +84,7 @@ async function performBatchDownload(context: BatchContext, selectedFileIds: Set<
     })
     saveDownload(blob, '9drive-download.zip')
     options.forgetSelection(selectedIds)
-    options.setMessage('Batch download complete.')
+    options.notify('Batch download complete.')
   } catch (error) {
     options.setMessage(error instanceof Error ? error.message : 'Batch download failed')
   } finally {
@@ -110,7 +114,7 @@ async function performMoveFile(context: MoveContext, folderId: string | null) {
   })
   setMoveTarget(null)
   options.forgetSelection(fileIds)
-  options.notify(fileIds.length === 1 ? 'File moved' : `${fileIds.length} files moved`)
+  options.notify(moveConfirmation(fileIds.length))
   await options.loadFiles()
 }
 

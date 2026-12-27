@@ -19,6 +19,19 @@ const asset = (value: Buffer, mimeType: string): Asset => ({
   open: async (start, end) => Readable.from([value.subarray(Number(start), Number(end) + 1)]),
 })
 
+test('a 48 MP phone-sized JPEG passes both compression and independent validation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'compression-large-image-'))
+  try {
+    const input = join(dir, 'original.jpg'), output = join(dir, 'candidate.webp')
+    const original = await sharp({ create: { width: 8000, height: 6000, channels: 3, background: '#675544' } }).jpeg().toBuffer()
+    await writeFile(input, original)
+    const signal = AbortSignal.timeout(90_000)
+    assert.equal(await compressImage(input, { output, signal }), 'encoded')
+    const candidate = await readFile(output)
+    await validate({ source: asset(original, 'image/jpeg'), output: asset(candidate, 'image/webp'), expectedHash: hash(candidate), signal })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test('real compressor PNG and JPEG results survive independent validation', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'compression-roundtrip-'))
   try {

@@ -1,3 +1,4 @@
+import { videoTimeoutMs } from '../compression/video-policy.js'
 import {
   CompressionWorkerError,
   assertSkipReason,
@@ -44,7 +45,8 @@ export type {
 const API_TIMEOUT_MS = 15_000
 const TRANSFER_TIMEOUT_MS = 1_800_000
 // WHY: /complete runs provider validation on the backend (bounded at 30 minutes); the worker must wait beyond that bound instead of aborting the request early.
-const COMPLETE_TIMEOUT_MS = 1_860_000
+const responseGraceMs = 60_000
+const COMPLETE_TIMEOUT_MS = videoTimeoutMs + responseGraceMs
 const MAX_STALLED_UPLOAD_ATTEMPTS = 5
 const RETRY_DELAY_MS = 100
 const CONFIGURATION_ERROR = 'Invalid compression worker configuration.'
@@ -164,14 +166,14 @@ export class CompressionWorkerClient {
     await receiveInput(response, { expected, destination })
   }
 
-  async skip({ job, reason, signal }: SkipOptions): Promise<void> {
+  async skip({ job, reason, signal, detail }: SkipOptions): Promise<void> {
     assertSkipReason(reason)
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/skip`,
       init: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason, detail }),
       },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })

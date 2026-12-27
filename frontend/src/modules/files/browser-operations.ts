@@ -47,7 +47,7 @@ export function useBrowserOperations({ location, listing, folders, menus, action
   const deleteFile = useDeleteFile({ deleteTarget, loadFiles: listing.reloadFiles, forgetSelection, closeDelete, runDialogAction })
   const share = useShareDialog({ setMessage, filesPath })
   const invites = useInvites({ activeFile, activeFolder: activeFolderForMenu }, notify)
-  const sync = useDriveSync({ loadFiles: listing.reloadFiles, bumpGridRevision, setMessage })
+  const sync = useDriveSync({ loadFiles: listing.reloadFiles, bumpGridRevision, setMessage, notify })
   const { accounts: connectedAccounts } = useDriveLayoutActions()
 
   function openDeletePrompt(target: FileActionTarget) {

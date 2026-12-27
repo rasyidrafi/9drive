@@ -22,7 +22,7 @@ export function useBrowserCompression({ forgetSelection, notify, setMessage }: C
     setCompressionTarget(null)
     if (queuedTarget.kind === 'files' && result.queued > 0) forgetSelection(queuedTarget.fileIds)
     const summary = formatCompressionQueueResult(result)
-    setMessage(summary)
+    setMessage('')
     notify(summary, result.queued === 0)
   }
 

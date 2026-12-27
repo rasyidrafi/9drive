@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, Layers, Eye, EyeOff, Captions } from 'lucide-react'
+import { useToast } from '@/components/ui/toast'
 import { formatDate } from '@/lib/api'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { useTimedDetections, type TimedBox } from '@/components/drive/timed-detections'
@@ -22,16 +23,19 @@ const matchScore = (score: number) => Number(score.toPrecision(matchScoreSignifi
 const percent = (score: number) => score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })
 
 function Ocr({ text }: { text: string }) {
+  const { toast, notify } = useToast()
   const [feedback, setFeedback] = useState('')
   async function copy() {
-    try { await navigator.clipboard.writeText(text); setFeedback('Copied') }
+    setFeedback('')
+    try { await navigator.clipboard.writeText(text); notify('Text copied.') }
     catch { setFeedback('Select the text to copy it manually.') }
   }
   if (!text) return <p>No text detected.</p>
   return <div className="rounded-lg bg-inset p-3">
     <button className="float-right ml-2 p-1" type="button" aria-label="Copy recognized text" title="Copy text" onClick={() => { void copy() }}><Copy size={16} /></button>
     <p dir="auto" className="whitespace-pre-wrap select-text">{text}</p>
-    {feedback && <p className="mt-1 text-xs text-dim" role="status">{feedback}</p>}
+    {toast}
+    {feedback && <p className="mt-1 text-xs text-dim" role="alert">{feedback}</p>}
   </div>
 }
 

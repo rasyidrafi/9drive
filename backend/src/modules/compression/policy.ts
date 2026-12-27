@@ -7,7 +7,6 @@ const maxImageMiB = 64n
 const maxVideoGiB = 2n
 export const maxImageBytes = maxImageMiB * bytesPerMiB
 export const maxVideoBytes = maxVideoGiB * bytesPerGiB
-export const maxVideoFrames = 20_000
 const chunkMiB = 16
 export const chunkSize = chunkMiB * Number(bytesPerMiB)
 const dayMs = 86_400_000

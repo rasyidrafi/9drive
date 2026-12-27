@@ -35,11 +35,15 @@ async function processorPath(): Promise<string> {
   }
 }
 
-type ProcessorResult = 'encoded' | 'unsupported'
+type ProcessorResult = 'encoded' | 'IMAGE_STRUCTURE' | 'IMAGE_METADATA' | 'IMAGE_PIXELS' | 'IMAGE_ROUNDTRIP'
 
 function parseProcessorMessage(message: unknown): ProcessorResult | Error | undefined {
   if (message === null || typeof message !== 'object') return undefined
-  if ('result' in message && (message.result === 'encoded' || message.result === 'unsupported')) return message.result
+  if ('result' in message) {
+    const result = message.result
+    if (result === 'encoded' || result === 'IMAGE_STRUCTURE' || result === 'IMAGE_METADATA' ||
+        result === 'IMAGE_PIXELS' || result === 'IMAGE_ROUNDTRIP') return result
+  }
   return parseProcessorError(message)
 }
 
@@ -114,7 +118,13 @@ async function assertUnchanged(input: string, source: BigIntStats): Promise<void
   }
 }
 
-export async function compressImage(input: string, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {
+async function worthwhileImage(path: string, size: bigint) {
+  const encoded = await stat(path, { bigint: true })
+  if (!encoded.isFile() || encoded.size <= BigInt(0)) throw new Error('Image processor produced no output')
+  return savesEnough(size, encoded.size)
+}
+
+export async function compressImage(input: string, { output, signal, onSkip }: CompressionEngineOptions): Promise<CompressionEngineResult> {
   assertActive(signal)
   const source = await inspectImageSource(input, output)
   assertActive(signal)
@@ -127,10 +137,11 @@ export async function compressImage(input: string, { output, signal }: Compressi
     const result = await encodeHeif(input, options) ?? await runProcessor(resolve(input), options)
     assertActive(signal)
     await assertUnchanged(input, source)
-    if (result === 'unsupported') return result
-    const encoded = await stat(temporary, { bigint: true })
-    if (!encoded.isFile() || encoded.size <= BigInt(0)) throw new Error('Image processor produced no output')
-    if (!savesEnough(source.size, encoded.size)) return 'insufficient'
+    if (result !== 'encoded') {
+      onSkip?.(result === 'unsupported' ? 'IMAGE_HEIF' : result)
+      return 'unsupported'
+    }
+    if (!await worthwhileImage(temporary, source.size)) return 'insufficient'
     assertActive(signal)
     await rename(temporary, output)
     return 'encoded'

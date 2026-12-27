@@ -154,12 +154,19 @@ async function checkPixels(source: InspectedImage, output: string): Promise<void
   }
 }
 
-async function processImage(input: string, output: string): Promise<'encoded' | 'unsupported'> {
+function isPixelLimit(error: unknown) {
+  return error instanceof Error && /pixel limit/i.test(error.message)
+}
+
+async function processImage(input: string, output: string) {
+  let stage: 'IMAGE_STRUCTURE' | 'IMAGE_METADATA' | 'IMAGE_ROUNDTRIP' = 'IMAGE_STRUCTURE'
   try {
     const sourceStat = await stat(input, { bigint: true })
     if (!sourceStat.isFile() || sourceStat.size <= EMPTY_BYTES || sourceStat.size > MAX_INPUT_BYTES)
       unsupported()
-    const source = await readMetadata(input, inspect(await readFile(input)))
+    const facts = inspect(await readFile(input))
+    stage = 'IMAGE_METADATA'
+    const source = await readMetadata(input, facts)
     await encodeWebp(source, output)
     const outputStat = await stat(output, { bigint: true })
     // WHY: The caller discards insufficient savings; avoid loading bloated output into memory.
@@ -168,12 +175,14 @@ async function processImage(input: string, output: string): Promise<'encoded' | 
       outputStat.size * PERCENT_SCALE > sourceStat.size * (PERCENT_SCALE - MINIMUM_SAVING_PERCENT)
     )
       return 'encoded'
+    stage = 'IMAGE_ROUNDTRIP'
     const encoded = await readMetadata(output, inspectWebp(await readFile(output)))
     checkRoundTrip(source, encoded)
     await checkPixels(source, output)
     return 'encoded'
   } catch (error) {
-    if (error instanceof UnsupportedImage || isBadImage(error)) return 'unsupported'
+    if (isPixelLimit(error)) return 'IMAGE_PIXELS'
+    if (error instanceof UnsupportedImage || isBadImage(error)) return stage
     throw error
   }
 }

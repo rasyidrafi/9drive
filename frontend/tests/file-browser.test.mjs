@@ -98,6 +98,36 @@ async function click(container, selector) {
   await act(async () => control.click())
 }
 
+test('dropping a file into a folder reports the move once, in a dismissible toast', async t => {
+  const { container } = await mount(t, (path, body) => {
+    assert.equal(path, '/files/batch')
+    assert.deepEqual(body, { fileIds: ['guide'], folderId: 'reports' })
+    return Response.json({ status: 'ok' })
+  })
+  const drop = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: ['text/plain'], getData: () => 'guide' },
+  })
+  await act(async () => container.querySelector('.folio-folders article').dispatchEvent(drop))
+  const dismiss = '[aria-label="Dismiss notification"]'
+  assert.equal(container.querySelector(dismiss)?.parentElement.querySelector('[role="status"]').textContent, 'File moved')
+  await click(container, dismiss)
+  assert.doesNotMatch(container.textContent, /moved/i)
+})
+
+test('settings confirmations use a toast while errors stay inline', async t => {
+  const { StorageNotice } = await vite.ssrLoadModule('/src/modules/storage/storage-ui.tsx')
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  t.after(async () => { await act(async () => root.unmount()); container.remove() })
+  const render = feedback => act(async () => root.render(h(StorageNotice, { feedback })))
+  await render({ text: 'Routing saved.' })
+  assert.equal(container.querySelector('[role="status"]').textContent, 'Routing saved.')
+  await click(container, '[aria-label="Dismiss notification"]')
+  assert.equal(container.textContent, '')
+  await render({ text: 'Routing failed.', error: true })
+  assert.equal(container.querySelector('.storage-notice[role="alert"]').textContent, 'Routing failed.')
+})
+
 test('folder navigation scopes listing requests and upload completion refreshes that folder', async t => {
   const { container, folderFiles, search, listings } = await mount(t)
   assert.match(container.textContent, /Guide\.pdf/)

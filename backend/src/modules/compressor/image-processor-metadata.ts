@@ -8,7 +8,7 @@ import {
   unsupported,
 } from './image-processor-stills.ts'
 
-export const MAX_PIXELS = 30_000_000
+export const MAX_PIXELS = 64_000_000
 const MAX_WEBP_EDGE = 16_383
 const MAX_CHANNEL_BITS = 8
 

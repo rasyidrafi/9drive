@@ -51,6 +51,21 @@ async function render(hash, { paginated = false, component = CompressionSettings
 }
 const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
 
+test('compression details explain current and legacy skips without guessing a reason', async () => {
+  const { CompressionJobDetails } = await vite.ssrLoadModule('/src/modules/settings/compression-job-presentation.tsx')
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+  const renderDetails = errorCode => act(async () => root.render(createElement(CompressionJobDetails, {
+    job: { ...item('clip', 'skipped'), errorCode, outputBytes: null, outputMime: null },
+  })))
+  await renderDetails('VIDEO_DURATION')
+  assert.match(container.textContent, /three hours/)
+  await renderDetails('INSUFFICIENT_SAVINGS')
+  assert.match(container.textContent, /less than 5%/)
+  await renderDetails('UNSUPPORTED')
+  assert.match(container.textContent, /did not report/)
+})
+
 test('Compression title Refresh reloads the currently selected review query', async () => {
   await render('#compression-review')
   const header = container.querySelector('.settings-detail-header')

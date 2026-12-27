@@ -16,7 +16,7 @@ const dialogCopy = {
 
 function SecretDisplay({ secret, onClose }: { secret: string; onClose: () => void }) {
   const [showSecret, setShowSecret] = useState(false)
-  const { status, copy } = useClipboardStatus()
+  const { status, copy, toast } = useClipboardStatus()
   return (
     <div className="grid gap-3">
       <div className="api-secret">
@@ -30,7 +30,8 @@ function SecretDisplay({ secret, onClose }: { secret: string; onClose: () => voi
         <Button type="button" onClick={() => void copy(secret, { label: 'API key', failure: 'Could not copy. Show the key to select and copy it manually.' })}><Clipboard size={16} aria-hidden="true" />Copy key</Button>
         <Button variant="ghost" type="button" onClick={onClose}>Done</Button>
       </div>
-      <p role="status" className="text-sm text-dim">{status}</p>
+      {toast}
+      {status && <p role="alert" className="text-sm text-dim">{status}</p>}
     </div>
   )
 }

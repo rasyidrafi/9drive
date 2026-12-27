@@ -122,6 +122,16 @@ export function useTrash() {
     { resolved: listing.data ? selection.files.length : undefined, fallback: initialTrashSlots },
   )
 
+  function reportOutcome(action: Operation, outcome: Notice) {
+    if (outcome.error) {
+      if (action === 'restore') setNotice(outcome)
+      else setDeleteError(outcome.text)
+      return
+    }
+    if (action === 'permanent') setToDelete([])
+    notify(outcome.text)
+  }
+
   async function run(action: Operation, items: TrashFile[]) {
     if (inFlight.current || items.length === 0) return
     inFlight.current = true
@@ -136,12 +146,7 @@ export function useTrash() {
       const outcome = trashNotice(action, result)
       if (storageMayHaveChanged) window.dispatchEvent(new Event('9drive:storage-changed'))
       await listing.reload()
-      if (action === 'restore') setNotice(outcome)
-      else if (outcome.error) setDeleteError(outcome.text)
-      else {
-        setToDelete([])
-        notify(outcome.text)
-      }
+      reportOutcome(action, outcome)
     } finally {
       inFlight.current = false
       setOperation(null)

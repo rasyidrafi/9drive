@@ -1,3 +1,5 @@
+import { videoTimeoutMs } from './video-policy.js'
+import { skipDetails } from './skip.js'
 import express, { Router, type NextFunction, type Request, type Response } from 'express'
 import { requestCallback } from '../../middleware/express-callback.js'
 import { z } from 'zod'
@@ -19,7 +21,7 @@ type WorkerRequestArgs = [Request, WorkerResponse, NextFunction]
 const MAX_HEADER_LENGTH = 1024
 const BEARER_PREFIX = 'Bearer '
 const VALIDATION_RECHECK_MS = 15_000
-const VALIDATION_TIMEOUT_MS = 1_800_000
+const VALIDATION_TIMEOUT_MS = videoTimeoutMs
 const tasks = z.array(z.enum(compressionTasks)).min(1).max(2)
 const declaration = z.object({ sizeBytes: z.string().regex(/^[1-9]\d{0,17}$/),
   mimeType: z.enum(['image/webp', 'video/mp4']), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
@@ -63,12 +65,12 @@ compressionWorker.get('/jobs/:id/input', async (req, res: WorkerResponse) => {
   await stream(res, { range: req.header('Range'), job, info, check })
 })
 compressionWorker.post('/jobs/:id/skip', async (req, res: WorkerResponse) => {
-  const body: unknown = req.body
-  const reason = z.enum(['unsupported', 'insufficient']).parse(
-    typeof body === 'object' && body !== null && 'reason' in body ? body.reason : undefined,
-  )
+  const { reason, detail } = z.object({
+    reason: z.enum(['unsupported', 'insufficient']), detail: z.enum(skipDetails).optional(),
+  }).parse(req.body)
   const job = await scope(req, res).check()
-  await endAttempt(job, { code: reason === 'unsupported' ? 'UNSUPPORTED' : 'INSUFFICIENT_SAVINGS', outcome: 'skip' })
+  const code = reason === 'insufficient' ? 'INSUFFICIENT_SAVINGS' : detail ?? 'UNSUPPORTED'
+  await endAttempt(job, { code, outcome: 'skip' })
   res.json({})
 })
 compressionWorker.post('/jobs/:id/fail', async (req, res: WorkerResponse) => {
