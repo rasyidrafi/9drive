@@ -37,7 +37,7 @@ export function CompressionHistorySection({
   const bulkBusy = Boolean(bulk.bulkAction)
   return (
     <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
-      <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'History'}>
+      <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'}>
         {!review && <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />}
       </SettingsSectionHeader>
       <StorageNotice feedback={retry.jobFeedback} />

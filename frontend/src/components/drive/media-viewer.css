@@ -45,7 +45,7 @@
   border-radius: 16px; background: #171a19db; border: 1px solid #ffffff26; box-shadow: 0 4px 18px #0003;
 }
 .media-rail > span { color: #d5dbd8; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.media-strip { position: relative; min-width: 0; gap: 7px; padding: 5px; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #77847f transparent; }
+.media-strip { position: relative; min-width: 0; gap: 7px; padding: 5px; overflow-x: auto; overscroll-behavior: contain; }
 .media-strip button { position: relative; flex: none; width: 44px; height: 44px; border-radius: 7px; overflow: hidden; opacity: .6; transition: opacity .15s; }
 .media-strip button:hover { opacity: 1; }
 .media-strip button[aria-current=true] { opacity: 1; width: 64px; outline: 2px solid white; outline-offset: 2px; }
@@ -77,7 +77,7 @@
 .media-viewer .media-details {
   grid-column: 1; grid-row: 2 / 4; justify-self: end; z-index: 3;
   min-height: 0; width: min(100%, 390px); padding: 0 20px 24px;
-  overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  overflow: auto; overscroll-behavior: contain;
   box-shadow: -8px 0 28px #0003; animation: media-slide-in .18s ease-out;
 }
 .media-details :focus-visible { outline-color: var(--focus); }

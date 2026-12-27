@@ -32,7 +32,7 @@ export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
   if (tab === 'settings') return <CompressionPolicySkeleton />
   const review = tab === 'review'
   return <div className="storage-stack compression-owner-history">
-    <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'History'}>
+    <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'}>
       {!review && <Bone w="32%" h={34} />}
     </SettingsSectionHeader>
     {review ? <CompressionReviewLoading /> : <CompressionJobsLoading />}

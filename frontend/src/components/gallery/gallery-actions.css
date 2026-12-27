@@ -34,7 +34,7 @@
 @media (max-width: 760px) {
   .gallery-workspace { display: block; }
   .gallery-albums { position: static; flex-flow: row wrap; align-items: center; max-height: none; padding: 0; border: none; margin-bottom: 6px; }
-  .album-list { flex: 1; min-width: 0; display: flex; gap: 3px; overflow: auto; scrollbar-width: thin; }
+  .album-list { flex: 1; min-width: 0; display: flex; gap: 3px; overflow: auto; }
   .gallery-albums button { width: auto; flex: none; max-width: 172px; font-size: 12px; padding: 5px 7px; gap: 5px; white-space: nowrap; }
   .album-manage { display: flex; width: 100%; }
   .album-cover, .gallery-albums button > svg { width: 20px; }

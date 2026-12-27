@@ -18,7 +18,7 @@ function PolicyTaskGroup({ title, anyModel, rows, editor, draft, workers, builti
   builtins: Builtins | null
 }) {
   return <div>
-    <h5 className="storage-meta mb-1 font-semibold">{title}</h5>
+    <SettingsSectionHeader title={title} />
     <ul className={anyModel ? 'ai-policy-list ai-policy-grid' : 'ai-policy-list'}>
       {rows.map(row => <PolicyTaskRow key={row.task} editor={editor} row={row} draft={draft} workers={workers} builtins={builtins} />)}
     </ul>

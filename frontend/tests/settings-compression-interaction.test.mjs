@@ -68,7 +68,7 @@ test('compression details explain current and legacy skips without guessing a re
 
 test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {
   await render('#compression')
-  for (const [tab, title] of [['Settings', 'New uploads & imports'], ['Review', 'Ready for review'], ['History', 'History']]) {
+  for (const [tab, title] of [['Settings', 'New uploads & imports'], ['Review', 'Ready for review'], ['History', 'Compression activity']]) {
     const link = [...container.querySelectorAll('.compression-subtabs a')].find(node => node.textContent.trim() === tab)
     await act(async () => link.click())
     const header = container.querySelector('.settings-section-header')

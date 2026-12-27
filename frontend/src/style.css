@@ -5,6 +5,9 @@
 /* Folio. Semantic colors change together, including inside dialogs. */
 :root {
   color-scheme: light;
+  --dark-ink: #f4f0de;
+  --dark-dim: #b3bfaf;
+  --dark-accent: #a4d1ad;
   --paper: #f9f7ee;
   --surface: #fffdf6;
   --inset: #efeee4;
@@ -29,13 +32,13 @@
   --paper: #14221d;
   --surface: #1d3029;
   --inset: #253a31;
-  --ink: #f4f0de;
-  --dim: #b3bfaf;
+  --ink: var(--dark-ink);
+  --dim: var(--dark-dim);
   --line: #384e43;
   --edge: #52695b;
   --primary: #33684e;
   --primary-hover: #41795d;
-  --accent: #a4d1ad;
+  --accent: var(--dark-accent);
   --selected: #2f4b3a;
   --focus: #f4bb70;
   --danger: #ffad98;
@@ -74,21 +77,31 @@
 
   /* Keep native scrolling and let high-contrast mode own the controls. */
   @media (forced-colors: none) {
+    /* These controls stay dark even on a light page. */
+    .media-strip, .media-skin, .folio-video-popup {
+      --scroll-thumb: var(--dark-dim);
+      --scroll-hover: var(--dark-accent);
+      --scroll-active: var(--dark-ink);
+    }
     @supports selector(::-webkit-scrollbar) {
+      /* Video.js sets an inherited scrollbar-color that disables custom thumbs. */
+      .media-skin * { scrollbar-color: auto; }
       ::-webkit-scrollbar { width: 12px; height: 12px; }
       ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
       ::-webkit-scrollbar-thumb {
-        background: var(--dim) padding-box;
+        background: var(--scroll-thumb, var(--dim)) padding-box;
         border: 3px solid transparent;
         border-radius: 10px;
       }
-      ::-webkit-scrollbar-thumb:hover { background-color: var(--accent); }
-      ::-webkit-scrollbar-thumb:active { background-color: var(--ink); }
+      ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover, var(--accent)); }
+      ::-webkit-scrollbar-thumb:active { background-color: var(--scroll-active, var(--ink)); }
     }
     /* Non-auto standard properties override the detailed styling in Chromium. */
     @supports not selector(::-webkit-scrollbar) {
-      :root { scrollbar-color: var(--dim) transparent; }
-      * { scrollbar-width: thin; }
+      * {
+        scrollbar-color: var(--scroll-thumb, var(--dim)) transparent;
+        scrollbar-width: thin;
+      }
     }
   }
 

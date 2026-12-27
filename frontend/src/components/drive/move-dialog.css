@@ -15,7 +15,7 @@
 .move-path > button { flex: none; }
 .move-path [aria-current] { font-weight: 600; color: var(--ink); }
 .move-path button, .move-row b, .move-row small, .move-destination b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.move-list { height: clamp(90px, 32dvh, 211px); overflow: auto; overscroll-behavior: contain; margin-inline: -6px; padding: 3px; scrollbar-width: thin; }
+.move-list { height: clamp(90px, 32dvh, 211px); overflow: auto; overscroll-behavior: contain; margin-inline: -6px; padding: 3px; }
 .move-row { text-align: left; width: 100%; padding: 7px 8px; min-height: 41px; border-radius: 8px; }
 .move-row:focus-visible { outline-offset: -2px; }
 .move-row:hover, .move-path button:hover { background: var(--inset); }
