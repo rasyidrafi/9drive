@@ -3,6 +3,7 @@ import {
   faceDisclosure, grantsMatch, profileCanRun, registeredForTask, taskNames,
   type AiPolicy, type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker,
 } from './machine-learning'
+import { BuiltinBadge, EmbeddingProfileSelect } from './settings-ml-embedding-profile-select'
 import { videoNotice } from './settings-ml-notices'
 import type { PolicyEditor } from './settings-ml-policy-state'
 import './settings-ml-features.css'
@@ -15,10 +16,6 @@ const taskDetails = {
   'image.embedding': [Layers, 'Create vectors for similarity search'],
   'face.analysis': [ScanFace, 'Locate faces and create biometric vectors'],
 } as const
-
-export function BuiltinBadge() {
-  return <span className="inline-block rounded-[5px] border border-line bg-selected px-1.5 text-[11px] font-semibold text-accent">Built-in</span>
-}
 
 type TaskProps = {
   editor: PolicyEditor
@@ -39,7 +36,7 @@ function TaskSwitch({ editor, row, draft }: SwitchProps) {
   }} />
 }
 
-function featureWorkers({ row, workers, builtins }: TaskProps, profile?: AiProfile) {
+function featureWorkers({ row, workers, builtins }: Pick<TaskProps, 'row' | 'workers' | 'builtins'>, profile?: AiProfile) {
   if (workers === null) return null
   const registered = registeredForTask(row.task, workers)
   const matching = profile ? registered.filter(worker => worker.grants.some(grant => grantsMatch(grant, profile))) : registered
@@ -150,13 +147,23 @@ function VideoFaceConsent({ editor, draft, profile }: Pick<SwitchProps, 'editor'
   </label>
 }
 
-function ProfilePicker({ editor, row, draft, profiles, profile, selectedId }: SwitchProps & {
-  profiles: readonly AiProfile[]; profile: AiProfile | undefined; selectedId: string | null
+function ProfilePicker({ editor, row, draft, workers, builtins, profiles, profile, selectedId }: TaskProps & {
+  profile: AiProfile | undefined; selectedId: string | null
 }) {
   const available = profiles.filter(profileCanRun)
   const only = available.at(0)
   if (only === undefined) return <p>{selectedId !== null ? 'This default is blocked. No other profile is available.' : 'No approved profile is available.'}</p>
   if (showSingleProfile({ available, row, selectedId, only })) return <p>Profile: <strong>{only.label}</strong></p>
+  if (row.task === 'image.embedding') return <EmbeddingProfileSelect
+    options={available.map(entry => {
+      const matches = featureWorkers({ row, workers, builtins }, entry)
+      return { profile: entry, count: matches?.length ?? null, builtin: matches?.some(worker => worker.builtin) ?? false }
+    })}
+    selectedId={selectedId}
+    blockedLabel={blockedProfileLabel({ selectedId, profile })}
+    disabled={!draft.consent}
+    onSelect={id => editor.commands.setProfile(row.task, id)}
+  />
   return <label className="ai-model-picker">
     <span>Default profile</span>
     <select value={selectedId ?? ''} disabled={!draft.consent} onChange={event => editor.commands.setProfile(row.task, event.target.value === '' ? null : event.target.value)}>
@@ -173,9 +180,16 @@ function showSingleProfile({ available, row, selectedId, only }: {
   return available.length === 1 && (selectedId === only.id || (selectedId === null && !row.enabled))
 }
 
-function BlockedOption({ selectedId, profile }: { selectedId: string | null; profile?: AiProfile }) {
+type ProfileSelection = { selectedId: string | null; profile?: AiProfile }
+
+function blockedProfileLabel({ selectedId, profile }: ProfileSelection) {
   if (selectedId === null || (profile && profileCanRun(profile))) return null
-  return <option value={selectedId} disabled>{profile?.label ?? 'Unknown profile'} (blocked)</option>
+  return profile?.label ?? 'Unknown profile'
+}
+
+function BlockedOption(selection: ProfileSelection) {
+  const label = blockedProfileLabel(selection)
+  return label === null ? null : <option value={selection.selectedId ?? ''} disabled>{label} (blocked)</option>
 }
 
 function isCurrentFaceDefault(policy: AiPolicy | null, profileId: string) {
@@ -203,7 +217,7 @@ function ProfileRow(props: RowProps) {
   return <li className="min-w-0 border-b border-line">
     <FeatureHeader {...props} entries={entries} configured={configured} />
     <div id={`ml-workers-${row.task}`} hidden={!expanded} className="ai-feature-details ai-profile-details">
-      <ProfilePicker editor={editor} row={row} draft={draft} profiles={candidates} profile={profile} selectedId={selectedId} />
+      <ProfilePicker {...props} profiles={candidates} profile={profile} selectedId={selectedId} />
       <p>Applies to new uploads. Existing albums and results stay available. Earlier uploads keep their original profile.</p>
       {selectedId !== null && !configured && <p role="status">Automatic processing is blocked for this profile. No other profile will be used.</p>}
       {profile && <>

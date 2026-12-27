@@ -95,6 +95,16 @@ async function choose(select, value) {
   await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
 }
 
+const embeddingPicker = row => row.querySelector('.ai-embedding-profile-trigger')
+const embeddingOptions = trigger => document.getElementById(trigger.getAttribute('aria-controls'))
+const embeddingOption = (trigger, label) => [...embeddingOptions(trigger).querySelectorAll('button')]
+  .find(option => option.textContent.startsWith(label))
+async function chooseEmbedding(row, label) {
+  const trigger = embeddingPicker(row)
+  if (embeddingOptions(trigger).hidden) await act(async () => trigger.click())
+  await act(async () => embeddingOption(trigger, label).click())
+}
+
 test('worker registration prefills the pinned face pipeline without opting the owner in', async () => {
   const { RegisterWorker } = await vite.ssrLoadModule('/src/modules/ai/settings-ml-register.tsx')
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
@@ -272,7 +282,7 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   assert.equal(faceRow.querySelectorAll('input').length, 1)
   assert.equal(button('Save automatic processing'), undefined)
   await act(async () => embedToggle.click())
-  assert.match(embedRow.querySelector('select').textContent, /embedding-a/)
+  assert.match(embeddingPicker(embedRow).textContent, /embedding-a/)
   await act(async () => face.click())
   await act(async () => faceRow.querySelector('button[aria-expanded]').click())
   assert.ok(faceRow.querySelector('select, input[maxlength="96"]') === null)
@@ -297,9 +307,12 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
 test('embedding disclosure matches exact catalog grants when switching default', async () => {
   const grant = { task: 'image.embedding', modelId: 'model/1', modelRevision: 'v1' }
   const worker = { id: 'worker-1', name: 'Local encoder', status: 'active', online: true, grants: [grant] }
-  await render('processing-ai', [], { workers: [worker,
-    { ...worker, id: 'other', name: 'Other revision', grants: [{ ...grant, modelRevision: 'v2' }] },
-  ] })
+  const other = { ...worker, id: 'other', name: 'Other revision', grants: [{ ...grant, modelRevision: 'v2' }] }
+  await render('processing-ai', [], {
+    profiles: [...catalog, profile('embedding-c', 'image.embedding', { modelId: 'model/1', modelRevision: 'v3' })],
+    workers: [worker, other, { ...other, id: 'paused', status: 'paused', online: false },
+      { ...worker, id: 'revoked', status: 'revoked' }],
+  })
   const toggle = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   const row = toggle.closest('li')
   const header = row.querySelector('button[aria-expanded]')
@@ -311,17 +324,32 @@ test('embedding disclosure matches exact catalog grants when switching default',
   assert.match(details.textContent, /Local encoder/)
   assert.doesNotMatch(details.textContent, /Other revision/)
   assert.match(details.textContent, /model\/1 · v1/)
-  const select = details.querySelector('select')
+  const trigger = embeddingPicker(row)
+  const options = embeddingOptions(trigger)
+  assert.ok(options.hidden)
+  await act(async () => trigger.click())
+  assert.ok(!options.hidden)
+  assert.match(embeddingOption(trigger, 'embedding-a').textContent, /Built-in.*1 worker registered/)
+  assert.match(embeddingOption(trigger, 'embedding-b').textContent, /2 workers registered/)
+  assert.doesNotMatch(embeddingOption(trigger, 'embedding-b').textContent, /Built-in/)
+  assert.match(embeddingOption(trigger, 'embedding-c').textContent, /No workers/)
+  const option = embeddingOption(trigger, 'embedding-b')
+  await act(async () => {
+    option.focus()
+    option.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  assert.ok(options.hidden)
+  assert.ok(document.activeElement === trigger)
   const fields = () => [...details.querySelectorAll('input')]
   assert.equal(fields().length, 0)
-  await choose(select, 'embedding-b')
+  await chooseEmbedding(row, 'embedding-b')
   assert.equal(fields().length, 0)
   assert.match(details.textContent, /Other revision/)
   assert.doesNotMatch(details.textContent, /Local encoder/)
   await act(async () => button('Save automatic processing').click())
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
   assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: grant.task, enabled: true, profileId: 'embedding-b' })
-  await choose(select, 'embedding-a')
+  await chooseEmbedding(row, 'embedding-a')
   assert.equal(fields().length, 0)
   assert.match(header.textContent, /1 online/)
 })
@@ -334,7 +362,7 @@ test('turning off embedding preserves its stored profile', async () => {
   await act(async () => row.querySelector('button[aria-expanded]').click())
   assert.equal(embedding.checked, false)
   assert.ok(!row.querySelector('input[maxlength="96"]'))
-  assert.equal(row.querySelector('select').value, 'embedding-a')
+  assert.match(embeddingPicker(row).textContent, /embedding-a/)
   await act(async () => button('Save automatic processing').click())
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
   assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: 'image.embedding', enabled: false, profileId: 'embedding-a' })
@@ -345,13 +373,13 @@ test('a refreshed version cannot silently rebase an edited upload default', asyn
   const embedding = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   const row = embedding.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  await choose(row.querySelector('select'), 'embedding-b')
+  await chooseEmbedding(row, 'embedding-b')
   policy.policyVersion += 1
   await act(async () => button('Refresh').click())
   assert.match(container.textContent, /saved settings changed while you were editing/)
   assert.equal(button('Save automatic processing').disabled, true)
   await act(async () => button('Reset changes').click())
-  assert.equal(row.querySelector('select').value, 'embedding-a')
+  assert.match(embeddingPicker(row).textContent, /embedding-a/)
   assert.equal(calls.some(call => call.path === '/system/ai/policy' && call.method === 'PUT'), false)
 })
 
@@ -365,7 +393,7 @@ test('details remain visible but defaults cannot change with global processing o
   assert.equal(embed.disabled, true)
   const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  assert.equal(row.querySelector('select').disabled, true)
+  assert.equal(embeddingPicker(row).disabled, true)
   assert.equal(face.checked, false)
   assert.match(row.textContent, /existing albums and results stay available/i)
   await act(async () => button('Save automatic processing').click())

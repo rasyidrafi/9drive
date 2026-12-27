@@ -52,3 +52,15 @@
   .ai-profile-details { margin-left: 0; padding: 12px; }
   .ai-model-picker { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
+
+.ai-embedding-profile-picker { align-items: start; }
+.ai-embedding-profile-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 35px; padding: 6px 10px;
+  border: 1px solid var(--edge); border-radius: 8px;
+  background: var(--surface); text-align: left; font-weight: 400;
+}
+.ai-embedding-profile-trigger:disabled { opacity: .5; }
+@container (min-width: 511px) {
+  .ai-embedding-profile-picker > span { padding-top: 8px; }
+}
