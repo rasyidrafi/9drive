@@ -576,7 +576,7 @@ test('settings integration mounts the dashboard in Workers all and uses document
   const source = [dashboard, model, state, registration, routingPanel, jobs, list].join('\n')
 
   assert.match(administration, /ProcessingWorkersDashboard/)
-  assert.match(administration, /filter !== 'all'/)
+  assert.match(administration, /active && filter === 'all'/)
   assert.match(administration, /adminFiltersFor\(aiAvailable, \{ includeAll: true \}\)/)
   assert.ok(source.includes("'/system/workers'"))
   assert.ok(source.includes("'/system/workers/processing'"))
