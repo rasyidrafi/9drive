@@ -72,6 +72,7 @@ export function jsx(type, props) {
 }
 
 export const jsxs = jsx
+export const jsxDEV = jsx
 export const Fragment = Symbol('Fragment')
 
 export function createElement(type, props, ...children) {
