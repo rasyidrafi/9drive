@@ -4,6 +4,7 @@
 .processing-storage-summary__title svg { color: var(--accent); flex: none; }
 .processing-storage-summary__title strong { margin-left: auto; font-size: 15px; font-variant-numeric: tabular-nums; }
 .processing-storage-summary__content p { margin: 2px 0 0 30px; color: var(--dim); font-size: 13px; }
+.skeleton .processing-storage-summary__content p { margin-top: 8px; }
 .processing-storage-summary__content dl { margin: 10.5px 0 0 30px; font-size: 13px; }
 .processing-storage-summary__content dl div { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding: 7px 0; }
 .processing-storage-summary__content dd { font-weight: 500; font-variant-numeric: tabular-nums; }

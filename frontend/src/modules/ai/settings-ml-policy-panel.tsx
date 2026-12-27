@@ -17,7 +17,7 @@ function PolicyTaskGroup({ title, anyModel, rows, editor, draft, workers, builti
   workers: ImageWorker[] | null
   builtins: Builtins | null
 }) {
-  return <div>
+  return <div className={anyModel ? 'ai-feature-group' : undefined}>
     <SettingsSectionHeader title={title} />
     <ul className={anyModel ? 'ai-policy-list ai-policy-grid' : 'ai-policy-list'}>
       {rows.map(row => <PolicyTaskRow key={row.task} editor={editor} row={row} draft={draft} workers={workers} builtins={builtins} />)}
@@ -41,8 +41,9 @@ function PolicyForm({ editor, workers, builtins }: {
         <input type="checkbox" checked={draft.consent} onChange={(event) => editor.commands.setConsent(event.target.checked)} />
         <span>I allow automatic image processing for new uploads. <span className="storage-meta block">{animationNotice}</span></span>
       </label>
-      <PolicyTaskGroup title="Worker-selected models" anyModel rows={workerSelected} editor={editor} draft={draft} workers={workers} builtins={builtins} />
-      <PolicyTaskGroup title="Specific model required" anyModel={false} rows={specific} editor={editor} draft={draft} workers={workers} builtins={builtins} />
+      <hr className="border-line" />
+      <PolicyTaskGroup title="AI features" anyModel rows={workerSelected} editor={editor} draft={draft} workers={workers} builtins={builtins} />
+      <PolicyTaskGroup title="Advanced AI features" anyModel={false} rows={specific} editor={editor} draft={draft} workers={workers} builtins={builtins} />
       {editor.withdrawing && <p className="storage-meta">Turning off processing or a task cancels its queued automatic jobs. Running jobs may finish. Manual jobs and saved results stay.</p>}
     </fieldset>
     {editor.dirty && <div className="storage-actions storage-actions--end">

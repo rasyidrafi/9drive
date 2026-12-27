@@ -57,6 +57,7 @@
 .storage-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 9px 14px; }
 .storage-controls > .storage-field { flex: 0 1 230px; min-width: min(100%, 155px); }
 .storage-field { display: grid; gap: 5px; min-width: 0; font-weight: 700; }
+.skeleton .storage-field { gap: 8px; }
 .storage-field :where(input, select), .storage-field .storage-meta { font-weight: 400; }
 .storage-field select {
   width: 100%;

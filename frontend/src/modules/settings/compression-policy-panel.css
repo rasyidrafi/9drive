@@ -28,7 +28,6 @@
   min-height: 66px;
   padding: 12px 0;
 }
-.compression-policy-skeleton-row > span { display: grid; gap: 5px; }
 @media (max-width: 500px) {
   .compression-policy-skeleton-row:has(+ .compression-skeleton-note) > :last-child { grid-column: 2 / -1; }
 }

@@ -6,7 +6,8 @@
 .private-thumbnail[data-ready=true] .skeleton-thumbnail::after { animation-play-state: paused; }
 .skeleton-thumbnail::after { content: ''; position: absolute; inset: 0; background: var(--line); }
 .skeleton-bone { display: block; flex: none; max-width: 100%; border-radius: 5px; background: color-mix(in srgb, var(--line) 64%, var(--inset)); }
-.skeleton-lines { display: grid; align-content: center; gap: 8px; min-width: 0; width: min(100%, 320px); height: 41px; }
+.skeleton-lines, .skeleton-text { display: grid; align-content: center; gap: 8px; min-width: 0; }
+.skeleton-lines { width: min(100%, 320px); height: 41px; }
 .skeleton-inline { display: inline-block; width: 5em; vertical-align: middle; }
 .skeleton-inline .skeleton-bone { height: .85em; }
 .skeleton-preview, .skeleton-preview .skeleton-bone { height: 100%; min-height: min(42dvh, 360px); border-radius: 12px; }

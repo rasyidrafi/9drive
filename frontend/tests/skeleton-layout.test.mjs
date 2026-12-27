@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { JSDOM } from 'jsdom'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
@@ -49,5 +50,16 @@ test('gallery placeholder CSS uses measured timeline geometry at mobile and desk
       assert.equal(css['--gallery-name-height'], `${metrics.nameHeight}px`)
       assert.equal(css['--gallery-column-gap'], `${metrics.columnGap}px`)
     }
+  }
+})
+
+test('existing library and compression rows group placeholder text with shared line spacing', async () => {
+  const { ProcessingLoading } = await vite.ssrLoadModule('/src/modules/settings/media-settings-parts.tsx')
+  const { CompressionPolicySkeleton } = await vite.ssrLoadModule('/src/modules/settings/compression-policy-panel.tsx')
+  const thumbnails = JSDOM.fragment(render(ProcessingLoading))
+  const compression = JSDOM.fragment(render(CompressionPolicySkeleton))
+  assert.equal(thumbnails.querySelectorAll('.thumbnail-backfill .skeleton-text > .skeleton-bone').length, 2)
+  for (const row of compression.querySelectorAll('.compression-policy-skeleton-row')) {
+    assert.equal(row.querySelectorAll('.skeleton-text > .skeleton-bone').length, 2)
   }
 })

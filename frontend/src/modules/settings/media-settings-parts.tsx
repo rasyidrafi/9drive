@@ -44,7 +44,11 @@ export function ProcessingLoading() {
       <Bone w={18} h={18} /><Lines width="68%" /><Bone w={38} h={20} />
     </div>)}</div>
     <div className="thumbnail-backfill storage-row">
-      <div className="settings-media-heading"><Bone w={110} h={18} /><Bone w="min(330px, 65vw)" h={14} /></div><Bone w={135} h={32} />
+      <div className="skeleton-text">
+        <Bone w={110} h={18} />
+        <Bone w="min(330px, 65vw)" h={14} />
+      </div>
+      <Bone w={135} h={32} />
     </div>
     <ProcessingSummarySkeleton heading="Storage" rows={['Images', 'Videos', 'Faces (People)']} />
   </LoadingRegion>

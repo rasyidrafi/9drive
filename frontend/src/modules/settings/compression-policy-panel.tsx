@@ -71,7 +71,7 @@ function PolicySkeletonRow({ control }: { control: React.ReactNode }) {
   return (
     <div className="compression-policy-skeleton-row">
       <Bone w={18} h={18} />
-      <span><Bone w="min(120px, 90%)" h={15} /><Bone w="min(220px, 95%)" h={12} /></span>
+      <span className="skeleton-text"><Bone w="min(120px, 90%)" h={15} /><Bone w="min(220px, 95%)" h={12} /></span>
       {control}
     </div>
   )
