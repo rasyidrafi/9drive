@@ -66,7 +66,6 @@ function Availability({ entries }: { entries: FeatureWorkers }) {
 
 function FeatureWorkersList({ entries, task }: { entries: FeatureWorkers; task: AiPolicyTask['task'] }) {
   if (!entries) return <p>Worker availability unknown.</p>
-  if (!entries.length && task === 'image.embedding') return <p>No worker is registered for this model and revision.</p>
   if (!entries.length) return <p>Enable a built-in worker or register an external worker in Workers.</p>
   return <>
     {entries.length > 1 && <p>{entries.length} workers registered</p>}
@@ -75,11 +74,11 @@ function FeatureWorkersList({ entries, task }: { entries: FeatureWorkers; task: 
         <div className="flex flex-wrap items-center gap-2">
           <Server size={14} aria-hidden="true" className="text-accent" />
           <span className="font-medium text-ink">{worker.name}</span>
-          {builtin && (task === 'image.embedding' || entries.length > 1) && <BuiltinBadge />}
+          {builtin && entries.length > 1 && <BuiltinBadge />}
           {entries.length === 1 && <span>· 1 worker registered</span>}
           <span className="ai-feature-status" data-online={status === 'Online'}>{status}</span>
         </div>
-        {task !== 'image.embedding' && worker.grants.filter(grant => grant.task === task && grant.modelId !== '').map(grant => (
+        {worker.grants.filter(grant => grant.task === task && grant.modelId !== '').map(grant => (
           <div key={`${grant.modelId}:${grant.modelRevision}`} className="mt-0.5">{grant.modelId} · {grant.modelRevision}</div>
         ))}
       </li>)}
@@ -206,6 +205,16 @@ function AnalysisOnlyNotice({ editor, row, profile }: Pick<SwitchProps, 'editor'
   </label> : <p>This is an analysis-only profile. Its results do not appear in People.</p>
 }
 
+function SelectedProfileModel({ profile, entries }: { profile: AiProfile; entries: FeatureWorkers }) {
+  return <FeatureModelList label={taskNames[profile.task]} groups={[{
+    key: profile.id,
+    label: profile.label,
+    revision: profile.modelRevision,
+    details: `${profile.modelId} · ${profile.modelRevision} · ${profile.dimension} dimensions`,
+    workers: new Map(entries?.map(entry => [entry.worker.id, entry])),
+  }]} emptyMessage={entries === null ? undefined : 'No worker is registered for this model and revision.'} />
+}
+
 function ProfileRow(props: RowProps) {
   const { editor, row, draft, profiles, expanded } = props
   const selectedId = 'profileId' in row ? row.profileId : null
@@ -214,15 +223,14 @@ function ProfileRow(props: RowProps) {
   const entries = profile ? featureWorkers(props, profile) : null
   const older = candidates.filter(entry => entry.id !== selectedId && entry.queued > 0)
   const configured = profile ? profileCanRun(profile) : false
-  return <li className="min-w-0 border-b border-line">
+  return <li className={row.task === 'image.embedding' ? 'min-w-0' : 'min-w-0 border-b border-line'}>
     <FeatureHeader {...props} entries={entries} configured={configured} />
     <div id={`ml-workers-${row.task}`} hidden={!expanded} className="ai-feature-details ai-profile-details">
       <ProfilePicker {...props} profiles={candidates} profile={profile} selectedId={selectedId} />
       <p>Applies to new uploads. Existing albums and results stay available. Earlier uploads keep their original profile.</p>
       {selectedId !== null && !configured && <p role="status">Automatic processing is blocked for this profile. No other profile will be used.</p>}
       {profile && <>
-        <p>{profile.modelId} · {profile.modelRevision} · {profile.dimension} dimensions</p>
-        <FeatureWorkersList entries={entries} task={row.task} />
+        <SelectedProfileModel profile={profile} entries={entries} />
         <AnalysisOnlyNotice editor={editor} row={row} profile={profile} />
       </>}
       {older.map(entry => <p key={entry.id}>{entry.label} · {entry.modelRevision}: {entry.queued} jobs still queued or running.</p>)}

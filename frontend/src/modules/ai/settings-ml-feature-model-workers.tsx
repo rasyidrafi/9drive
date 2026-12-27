@@ -20,18 +20,22 @@ function ModelWorker({ worker, builtin, status }: WorkerEntry) {
   </li>
 }
 
-export function FeatureModelList({ groups, label }: Pick<FeatureModelGroups, 'groups'> & { label: string }) {
+export function FeatureModelList({ groups, label, emptyMessage }: {
+  groups: readonly (FeatureModelGroups['groups'][number] & { details?: string })[]
+  label: string
+  emptyMessage?: string
+}) {
   return <div role="region" aria-label={`${label} models and workers`} tabIndex={0} className="ai-feature-model-scroll rounded-md focus-visible:outline-2 focus-visible:outline-focus">
     <ul className="ai-feature-model-grid grid gap-2">
-      {groups.map(({ key, label, revision, workers }) => <li key={key} className="min-w-0 rounded-[10px] border border-line bg-surface p-3">
+      {groups.map(({ key, label, revision, details, workers }) => <li key={key} className="min-w-0 rounded-[10px] border border-line bg-surface p-3">
         <div className="flex flex-wrap items-start justify-between gap-1.5">
           <span className="inline-flex min-w-0 items-start gap-2 text-[13px] font-semibold text-ink"><Cpu size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" /><span className="min-w-0">{label}</span></span>
-          <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px]">{workers.size} {workers.size === 1 ? 'worker' : 'workers'}</span>
+          <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px]">{workers.size === 0 ? emptyMessage === undefined ? 'Unknown' : '0 workers' : `${workers.size} ${workers.size === 1 ? 'worker' : 'workers'}`}</span>
         </div>
-        {revision !== '' && <p className="pl-[23px]">{revision}</p>}
-        <ul className="mt-2 grid gap-2 border-t border-line pt-2">
+        {(details ?? revision) !== '' && <p className="pl-[23px]">{details ?? revision}</p>}
+        {workers.size > 0 ? <ul className="mt-2 grid gap-2 border-t border-line pt-2">
           {Array.from(workers.values(), entry => <ModelWorker key={entry.worker.id} {...entry} />)}
-        </ul>
+        </ul> : <p className="mt-2 border-t border-line pt-2">{emptyMessage ?? 'Worker availability unknown.'}</p>}
       </li>)}
     </ul>
   </div>

@@ -60,7 +60,7 @@ export function EmbeddingProfileSelect({ options, selectedId, blockedLabel, disa
 
   return <div className="ai-model-picker ai-embedding-profile-picker">
     <span id={`${id}-label`}>Default profile</span>
-    <div className="min-w-0" onBlur={event => {
+    <div className="relative min-w-0" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }}>
       <button ref={trigger} type="button" disabled={disabled} className="ai-embedding-profile-trigger"
@@ -68,7 +68,7 @@ export function EmbeddingProfileSelect({ options, selectedId, blockedLabel, disa
         onClick={() => setOpen(!open)} onKeyDown={dismiss}>
         <span id={`${id}-value`}>{value}</span><ChevronDown size={15} aria-hidden="true" className="shrink-0 text-dim" />
       </button>
-      <ul id={`${id}-options`} aria-labelledby={`${id}-label`} hidden={!expanded} className="mt-1.5 max-h-72 overflow-y-auto rounded-[14px] border border-line bg-surface p-1.5 shadow-[var(--shadow-menu)]">
+      <ul id={`${id}-options`} aria-labelledby={`${id}-label`} hidden={!expanded} className="absolute inset-x-0 top-full z-10 mt-1.5 max-h-72 overflow-y-auto rounded-[14px] border border-line bg-surface p-1.5 shadow-[var(--shadow-menu)]">
         <li><button type="button" aria-pressed={selectedId === null} className={`${optionStyle} ${selectedId === null ? 'bg-selected' : ''}`}
           onClick={() => choose(null)} onKeyDown={dismiss}>
           <span className="col-span-2">{placeholder}</span>{selectedId === null && <Check size={14} className="text-accent" aria-hidden="true" />}
