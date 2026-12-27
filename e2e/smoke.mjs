@@ -180,6 +180,7 @@ try {
   await page.goto(origin + '/settings')
   await page.getByRole('heading', { name: 'Administration', exact: true }).waitFor()
   await page.getByRole('link', { name: 'Workers', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Worker types' }).getByRole('link', { name: 'Thumbnails', exact: true }).click()
   await page.getByText('Thumbnail routing', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Processing', exact: true }).click()
   await page.getByRole('switch', { name: 'Image thumbnails' }).waitFor()

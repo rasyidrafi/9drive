@@ -392,13 +392,20 @@ test('compressor runner holds the host slot and renews the lease while waiting',
 
 
 test('higher-priority waiter is admitted before an earlier low-priority waiter', async t => {
-  await budgetDirectory(t, { WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '1000' })
+  const dir = await budgetDirectory(t, { WORKER_BUDGET_CPU: '1', WORKER_BUDGET_STALE_MS: '1000' })
+  async function waitForQueueSize(size: number) {
+    const deadline = Date.now() + 2_000
+    while ((await readdir(dir)).filter(name => name.startsWith('.wait-') && name.endsWith('.json')).length !== size) {
+      if (Date.now() >= deadline) assert.fail(`Expected ${size} queued reservations`)
+      await sleep(5)
+    }
+  }
   const signal = new AbortController().signal
   const held = await acquireHostSlot({ task: 'image.thumbnail', signal })
   const low = acquireHostSlot({ task: 'image.thumbnail', signal, priority: 0 })
-  await sleep(30)
+  await waitForQueueSize(1)
   const high = acquireHostSlot({ task: 'image.thumbnail', signal, priority: 4 })
-  await sleep(30)
+  await waitForQueueSize(2)
   await held()
   const highRelease = await within(high)
   await highRelease()
