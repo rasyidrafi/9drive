@@ -244,14 +244,14 @@ test('AI feature rows disclose model and worker details independently of switche
   const details = document.getElementById(classification.getAttribute('aria-controls'))
   assert.match(classification.textContent, /Label images by category/)
   assert.match(classification.textContent, /1 online/)
-  assert.match(detection.textContent, /1 offline/)
-  assert.match(ocr.textContent, /No workers/)
+  assert.match(detection.textContent, /0 reported models.*1 worker.*0 online/)
+  assert.match(ocr.textContent, /0 workers/)
   assert.ok(details.hidden)
   await act(async () => classification.click())
   assert.ok(!details.hidden && toggle.checked)
-  assert.match(details.textContent, /Built-in: Classifier/)
-  assert.match(details.textContent, /2 workers registered/)
-  assert.match(details.textContent, /Local classifier/)
+  assert.match(details.textContent, /Classifier/)
+  assert.match(details.textContent, /2 workers/)
+  assert.match(details.textContent, /Local classifier.*Built-in/)
   assert.match(details.textContent, /Paused/)
   assert.doesNotMatch(details.textContent, /External detector/)
   assert.equal(button('Save automatic processing'), undefined)
@@ -261,8 +261,35 @@ test('AI feature rows disclose model and worker details independently of switche
   await act(async () => detection.click())
   assert.ok(details.hidden && !toggle.checked)
   assert.equal(detection.getAttribute('aria-expanded'), 'true')
+  assert.match(document.getElementById(detection.getAttribute('aria-controls')).textContent, /External detector.*Offline/)
   await act(async () => detection.click())
   assert.equal(detection.getAttribute('aria-expanded'), 'false')
+})
+
+test('all four model-agnostic features group workers by exact model and revision in a scroll region', async () => {
+  const openTasks = tasks.filter(task => task !== 'image.embedding' && task !== 'face.analysis')
+  const grant = (task, modelRevision) => ({ task, modelId: 'example/model', modelRevision })
+  const primary = openTasks.map(task => grant(task, 'v1'))
+  const workers = [
+    { id: 'primary', name: 'Multi-model worker', status: 'active', online: true, grants: [...primary, ...openTasks.map(task => grant(task, 'v2'))] },
+    { id: 'secondary', name: 'Same-model worker', status: 'paused', online: false, grants: primary },
+    { id: 'unreported', name: 'Unreported worker', status: 'active', online: true, grants: openTasks.map(task => ({ task, modelId: '', modelRevision: '' })) },
+  ]
+  await render('processing-ai', [], { workers })
+  for (const task of openTasks) {
+    const details = document.getElementById(`ml-workers-${task}`)
+    const header = container.querySelector(`button[aria-controls="${details.id}"]`)
+    assert.match(header.textContent, /2 models.*3 workers.*2 online/)
+    await act(async () => header.click())
+    const region = details.querySelector('[role="region"]')
+    assert.ok(region.classList.contains('ai-feature-model-scroll'))
+    assert.equal(region.tabIndex, 0)
+    const groups = [...region.querySelector('.ai-feature-model-grid').children]
+    assert.equal(groups.length, 3)
+    assert.match(groups[0].textContent, /example\/model.*2 workers.*v1.*Same-model worker.*Paused/)
+    assert.match(groups[1].textContent, /example\/model.*1 worker.*v2/)
+    assert.match(groups[2].textContent, /Model not reported.*Unreported worker/)
+  }
 })
 
 test('automatic face analysis uses the pinned model and keeps face and video opt-ins separate', async () => {
@@ -271,8 +298,8 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   assert.equal(grid.children.length, 4)
   assert.equal(grid.querySelectorAll('select').length, 0)
   assert.equal(grid.querySelectorAll('button[aria-expanded=false]').length, 4)
-  assert.match(grid.textContent, /Classifier/)
-  assert.match(grid.textContent, /Detector/)
+  assert.match(grid.textContent, /Image classification/)
+  assert.match(grid.textContent, /Object detection/)
   const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
   const embedRow = embed.closest('li'), faceRow = face.closest('li')

@@ -1,8 +1,11 @@
+import type { ReactNode } from 'react'
 import { ChevronDown, Image as ImageIcon, Layers, Scan, ScanFace, ScanText, Server, Tags } from 'lucide-react'
 import {
-  faceDisclosure, grantsMatch, profileCanRun, registeredForTask, taskNames,
+  faceDisclosure, grantsMatch, isModelAgnosticTask, profileCanRun, registeredForTask, taskNames,
   type AiPolicy, type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker,
 } from './machine-learning'
+import { groupFeatureWorkers } from './settings-ml-feature-model-groups'
+import { FeatureModelList, FeatureModelSummary } from './settings-ml-feature-model-workers'
 import { BuiltinBadge, EmbeddingProfileSelect } from './settings-ml-embedding-profile-select'
 import { videoNotice } from './settings-ml-notices'
 import type { PolicyEditor } from './settings-ml-policy-state'
@@ -84,20 +87,15 @@ function FeatureWorkersList({ entries, task }: { entries: FeatureWorkers; task: 
   </>
 }
 
-function localModelLabel(local: Builtins['local'][number] | undefined): string {
-  if (!local) return 'Model selected by the worker'
-  const name = local.modelName !== '' ? local.modelName : local.modelId !== '' ? local.modelId : 'Model not reported'
-  return `Built-in: ${name}`
-}
-
 type DisclosureProps = SwitchProps & {
   expanded: boolean
   onToggle: () => void
   entries: FeatureWorkers
   configured?: boolean
+  summary?: ReactNode
 }
 
-function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, configured = true }: DisclosureProps) {
+function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, configured = true, summary }: DisclosureProps) {
   const [Icon, description] = taskDetails[row.task]
   return <div className="ai-feature-row">
     <button type="button" className="ai-feature-toggle" aria-expanded={expanded} aria-controls={`ml-workers-${row.task}`} onClick={onToggle}>
@@ -106,7 +104,7 @@ function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, config
         <span className="block font-medium">{taskNames[row.task]}</span>
         <span className="storage-meta mt-0.5 block">{description}</span>
       </span>
-      {configured ? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>}
+      {configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>}
       <ChevronDown size={15} aria-hidden="true" className={expanded ? 'text-accent' : '-rotate-90 text-dim'} />
     </button>
     <TaskSwitch editor={editor} row={row} draft={draft} />
@@ -116,12 +114,14 @@ function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, config
 function FeatureRow(props: RowProps) {
   const { row, draft, builtins, expanded } = props
   const entries = featureWorkers(props)
-  const local = builtins?.local.find(worker => worker.task === row.task)
+  const models = entries !== null && isModelAgnosticTask(row.task) ? groupFeatureWorkers({ entries, builtins, task: row.task }) : null
+  const summary = models && entries && <FeatureModelSummary entries={entries} modelCount={models.modelCount} />
   return <li className="min-w-0">
-    <FeatureHeader {...props} entries={entries} />
+    <FeatureHeader {...props} entries={entries} summary={summary} />
     <div id={`ml-workers-${row.task}`} hidden={!expanded} className="ai-feature-details">
-      <p className="text-[13px] text-ink">{localModelLabel(local)}</p>
-      <FeatureWorkersList entries={entries} task={row.task} />
+      {models && models.groups.length > 0
+        ? <FeatureModelList groups={models.groups} label={taskNames[row.task]} />
+        : <FeatureWorkersList entries={entries} task={row.task} />}
       {(!row.enabled || !draft.consent) && <p>Automatic processing is off for this feature.</p>}
     </div>
   </li>
