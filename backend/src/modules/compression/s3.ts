@@ -1,3 +1,4 @@
+import { outputExtension } from './policy.js'
 import { AbortMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
@@ -10,17 +11,11 @@ import { readRange } from './s3-read.js'
 
 const ZERO_BYTES = 0n
 
-function extensionForMime(mime: string) {
-  if (mime === 'image/webp') return 'webp'
-  if (mime === 'video/mp4') return 'mp4'
-  return 'bin'
-}
-
 export async function planId(file: StorageContext, mime: string): Promise<string> {
   if (mime === '') throw new Error('A compression output MIME type is required.')
   const config = await getS3ConfigForAccount(file.connectedAccountId, file.userId)
   const nonce = randomUUID()
-  const key = buildS3ObjectKey(config, { userId: file.userId, fileId: file.id, fileName: `.compression-${nonce}.${extensionForMime(mime)}` })
+  const key = buildS3ObjectKey(config, { userId: file.userId, fileId: file.id, fileName: `.compression-${nonce}.${outputExtension(mime)}` })
   if (!key.includes(nonce)) throw new Error('Insufficient S3 key space for a unique staging object.')
   return key
 }

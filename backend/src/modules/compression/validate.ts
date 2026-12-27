@@ -1,3 +1,4 @@
+import { validateNormalized } from './validate-normalized.js'
 import { videoTimeoutMs } from './video-policy.js'
 import { maxVideoBytes, savesEnough } from './policy.js'
 import type { Readable } from 'node:stream'
@@ -18,7 +19,7 @@ const VIDEO_VALIDATION_TIMEOUT_MS = videoTimeoutMs
 // WHY: Reject concurrent validation rather than enqueue unbounded work.
 let busy = false
 
-type ValidationOptions = { source: Asset; output: Asset; expectedHash: string; signal: AbortSignal }
+type ValidationOptions = { normalized?: boolean; source: Asset; output: Asset; expectedHash: string; signal: AbortSignal }
 
 function isSupportedAsset(value: unknown): value is Asset {
   if (typeof value !== 'object' || value === null) return false
@@ -35,7 +36,7 @@ async function validateMedia(options: ValidationOptions): Promise<void> {
 }
 
 // DESIGN: Callers fence ownership and provider versions before and after validation.
-export async function validate({ source, output, expectedHash, signal }: ValidationOptions): Promise<void> {
+export async function validate({ source, output, expectedHash, signal, normalized }: ValidationOptions): Promise<void> {
   check(signal)
   if (busy || !isSupportedAsset(source) || !isSupportedAsset(output) ||
       !savesEnough(source.size, output.size) || !/^[0-9a-f]{64}$/.test(expectedHash)) unsafe()
@@ -45,7 +46,8 @@ export async function validate({ source, output, expectedHash, signal }: Validat
   timer.unref()
   const combined = AbortSignal.any([signal, timeout.signal])
   try {
-    await validateMedia({ source, output, expectedHash, signal: combined })
+    const verify = normalized === true ? validateNormalized : validateMedia
+    await verify({ source, output, expectedHash, signal: combined })
     check(combined)
   } finally {
     clearTimeout(timer)

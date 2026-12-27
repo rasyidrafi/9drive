@@ -229,10 +229,10 @@ export class CompressionWorkerClient {
     return parseOutputOffset(await readOutputJson(response), total)
   }
 
-  async complete(job: CompressionJob, signal: AbortSignal): Promise<void> {
+  async complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void> {
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/complete`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken }, body: '{}' },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Compression-Lease': job.leaseToken }, body: JSON.stringify({ normalized: job.normalized }) },
       signal, timeoutMs: this.completeTimeoutMs, code: 'OUTPUT_FAILED',
     })
     await discard(response)

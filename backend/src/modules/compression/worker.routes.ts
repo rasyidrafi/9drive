@@ -12,7 +12,7 @@ import { conflict, inspectSource } from './provider.js'
 import { stream } from './streams.js'
 import { endAttempt } from './publication.js'
 import { appendChunk, finish, leaseWhere, openUpload } from './transfer.js'
-import { chunkSize, compressionTasks, savesEnough } from './policy.js'
+import { chunkSize, compressionTasks, outputFormats, savesEnough } from './policy.js'
 
 export const compressionWorker = Router()
 type WorkerLocals = { worker: Worker }
@@ -24,7 +24,7 @@ const VALIDATION_RECHECK_MS = 15_000
 const VALIDATION_TIMEOUT_MS = videoTimeoutMs
 const tasks = z.array(z.enum(compressionTasks)).min(1).max(2)
 const declaration = z.object({ sizeBytes: z.string().regex(/^[1-9]\d{0,17}$/),
-  mimeType: z.enum(['image/webp', 'video/mp4']), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
+  mimeType: z.enum(outputFormats), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
 function header(values: string[] | undefined) {
   if (values?.length !== 1 || values[0].length > MAX_HEADER_LENGTH) throw new HttpError(HTTP.UNAUTHORIZED, 'COMPRESSION_AUTH', 'Missing or ambiguous header.')
   return values[0]
@@ -107,7 +107,8 @@ compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) =>
   const timer = setInterval(() => { void check().catch(() => controller.abort()) }, VALIDATION_RECHECK_MS)
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(VALIDATION_TIMEOUT_MS)])
-    await finish(job, { signal, recheck: check })
+    const { normalized } = z.object({ normalized: z.boolean().optional() }).parse(req.body ?? {})
+    await finish(job, { signal, recheck: check, normalized })
     res.json({})
   } finally { clearInterval(timer) }
 })

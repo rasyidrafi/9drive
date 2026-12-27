@@ -176,7 +176,7 @@ function geometry(bytes: Buffer, mime: string) {
 
 type HeifSource = { bytes: Buffer; mime: string; signal: AbortSignal }
 
-async function decodeHeif({ bytes, mime, signal }: HeifSource) {
+export async function decodeHeif({ bytes, mime, signal }: HeifSource) {
   signal.throwIfAborted()
   const { width, height, avif, payload } = geometry(bytes, mime)
   const expected = width * height * RGB_CHANNELS

@@ -32,7 +32,8 @@ export type CompressionModeNotice = {
 
 export function isCompressibleMime(mimeType?: string | null) {
   const normalized = mimeType?.trim().toLowerCase() ?? ''
-  return normalized.startsWith('image/') || normalized.startsWith('video/')
+  const type = normalized.split(';')[0].trim()
+  return /^(image|video)\/[a-z0-9][a-z0-9.+_-]*$/.test(type) && !type.startsWith('image/svg')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

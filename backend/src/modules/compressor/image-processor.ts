@@ -167,6 +167,7 @@ async function processImage(input: string, output: string) {
     const facts = inspect(await readFile(input))
     stage = 'IMAGE_METADATA'
     const source = await readMetadata(input, facts)
+    stage = 'IMAGE_ROUNDTRIP'
     await encodeWebp(source, output)
     const outputStat = await stat(output, { bigint: true })
     // WHY: The caller discards insufficient savings; avoid loading bloated output into memory.
@@ -175,7 +176,6 @@ async function processImage(input: string, output: string) {
       outputStat.size * PERCENT_SCALE > sourceStat.size * (PERCENT_SCALE - MINIMUM_SAVING_PERCENT)
     )
       return 'encoded'
-    stage = 'IMAGE_ROUNDTRIP'
     const encoded = await readMetadata(output, inspectWebp(await readFile(output)))
     checkRoundTrip(source, encoded)
     await checkPixels(source, output)

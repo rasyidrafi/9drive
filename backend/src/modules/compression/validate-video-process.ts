@@ -16,6 +16,8 @@ const PROCESS_PATH_FALLBACK = '/usr/bin:/bin'
 
 // WHY: Restrict demuxers, codecs, protocols, allocations, decode threads and external references.
 // WHY: Processes receive bytes through pipes only: no paths, URLs, inherited environment, shell or temp files.
+export const webmInput = ['-protocol_whitelist', PIPE, '-format_whitelist', 'matroska,webm', '-max_streams', '2',
+  '-codec_whitelist', 'av1,libdav1d,libaom-av1,opus,libopus', '-threads', '2', '-max_pixels', '8294400', '-f', 'webm']
 export const RESTRICTED_MOV_INPUT_ARGS = [
   '-protocol_whitelist', PIPE, '-format_whitelist', 'mov', '-enable_drefs', '0', '-use_absolute_path', '0',
   '-max_streams', '4', '-codec_whitelist', decoderList, '-threads', '1',

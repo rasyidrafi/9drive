@@ -254,3 +254,16 @@ export function inspectMoov(data: Buffer, relocation?: Relocation): MovieFacts {
   const tags = readTags(reader, userData)
   return { tracks: tracks.length, tags }
 }
+
+// WHY: Relocate sample offsets for forward-only source decoding, never for output acceptance.
+export function relocateForDecode(data: Buffer, relocation: Relocation) {
+  const { parse, children } = movieReader(data)
+  for (const track of ofType(parse(0, data.length), 'trak')) {
+    const media = one(children(track), 'mdia')
+    const info = one(children(media), 'minf')
+    const table = one(children(info), 'stbl')
+    const tables = children(table).filter(isChunkOffsetBox)
+    if (tables.length !== 1) unsafe()
+    relocateChunkOffsets(data, { offsets: tables[0], relocation })
+  }
+}

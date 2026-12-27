@@ -1,6 +1,6 @@
 import type { File, Prisma } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
-import { imageFormats, videoFormats } from '../media/profile.js'
+import { resetAttempt } from './attempt.js'
 import { sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
@@ -8,8 +8,7 @@ import type { CompressionTask } from './policy.js'
 
 export type CompressionMode = 'review' | 'replace'
 
-const imageMimeTypes = new Set<string>(imageFormats)
-const videoMimeTypes = new Set<string>(videoFormats)
+const mediaType = /^(image|video)\/[a-z0-9][a-z0-9.+_-]*$/
 const BYTES_PER_KIB = 1024n
 const BYTES_PER_MIB = BYTES_PER_KIB * BYTES_PER_KIB
 const EMPTY_FILE_BYTES = 0n
@@ -27,10 +26,9 @@ const sourceSelect = {
 } satisfies Prisma.FileSelect
 
 export function compressionTaskFor(mime: string): CompressionTask | null {
-  const type = mime.toLowerCase()
-  if (imageMimeTypes.has(type)) return 'image.compress'
-  if (videoMimeTypes.has(type)) return 'video.compress'
-  return null
+  const type = mime.split(';')[0].trim().toLowerCase()
+  if (!mediaType.test(type) || type.startsWith('image/svg')) return null
+  return type.startsWith('image/') ? 'image.compress' : 'video.compress'
 }
 
 function modeOf(value: unknown): CompressionMode {
@@ -55,7 +53,7 @@ function jobData(file: CompressionFile, { task, mode }: { task: CompressionTask;
     mode,
     status: 'queued',
     originalBytes: file.sizeBytes,
-    mimeType: file.mimeType.toLowerCase(),
+    mimeType: file.mimeType.split(';')[0].trim().toLowerCase(),
   }
 }
 
@@ -158,6 +156,16 @@ async function folderCandidates(tx: Prisma.TransactionClient, { userId, folderId
   })
 }
 
+// WHY: A prior skip holds the unique file/version slot. Only a new manual request can reopen it.
+async function retrySkipped(tx: Prisma.TransactionClient, data: Prisma.CompressionJobCreateManyInput) {
+  const { fileId, sourceVersion, userId, mode, mimeType } = data
+  const result = await tx.compressionJob.updateMany({
+    where: { userId, fileId, sourceVersion, status: 'skipped', leaseHash: null, objectId: null },
+    data: { ...resetAttempt, mode, mimeType, status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
+  })
+  return result.count === 1
+}
+
 async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selection }: {
   candidate: CompressionFile; selection: ManualSelection
 }): Promise<boolean> {
@@ -166,10 +174,9 @@ async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selecti
   if (!file) return false
   const task = eligibleTask(file)
   if (!task) return false
-  const { count } = await tx.compressionJob.createMany({
-    data: [jobData(file, { task, mode: selection.expectedMode })], skipDuplicates: true,
-  })
-  if (!count) return false
+  const data = jobData(file, { task, mode: selection.expectedMode })
+  const { count } = await tx.compressionJob.createMany({ data: [data], skipDuplicates: true })
+  if (!count && !await retrySkipped(tx, data)) return false
   await delayAi({ tx, userId: file.userId, fileId: file.id })
   return true
 }

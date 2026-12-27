@@ -7,7 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { s3SpaceHolds } from '../uploads/s3-multipart.js'
 import { current, conflict, inspectSource, inspectOutput, type Session, type Job } from './provider.js'
-import { chunkSize, reviewPeriod, savesEnough } from './policy.js'
+import { acceptsOutput, chunkSize, reviewPeriod, savesEnough } from './policy.js'
 import { validate, type Asset } from './validate.js'
 
 const EMPTY_BYTES = 0n
@@ -41,7 +41,7 @@ type OutputDeclaration = { size: bigint; mime: string; sha256: string }
 
 function checkDeclaration(job: Job, { size, mime }: OutputDeclaration): void {
   if (job.status !== 'leased' || !hasValue(job.sourceEtag) || !savesEnough(job.originalBytes, size) ||
-    mime !== (job.task === 'image.compress' ? 'image/webp' : 'video/mp4')) conflict()
+    !acceptsOutput(job.task, mime)) conflict()
 }
 
 async function resumeUpload(job: Job, { size, mime, sha256 }: OutputDeclaration) {
@@ -114,7 +114,7 @@ function completedDigest(job: Job, row: CompressionObject): string {
   return job.sha256
 }
 
-export async function finish(job: Job, { signal, recheck }: { signal: AbortSignal; recheck: () => Promise<Job> }) {
+export async function finish(job: Job, { signal, recheck, normalized = false }: { normalized?: boolean; signal: AbortSignal; recheck: () => Promise<Job> }) {
   const row = await staged(job)
   const sha256 = completedDigest(job, row)
   const result = await prisma.compressionJob.updateMany({ where: leaseWhere(job), data: { status: 'validating' } })
@@ -125,17 +125,18 @@ export async function finish(job: Job, { signal, recheck }: { signal: AbortSigna
   if (row.etag !== output.etag) conflict()
   const asset = (info: typeof output, mimeType: string): Asset => ({ size: info.size, mimeType,
     open: (start, end) => store.read(job.file, { id: info.id, start, end, etag: info.etag }) })
-  await validate({ source: asset(original, job.mimeType), output: asset(output, output.mimeType), expectedHash: sha256, signal })
+  await validate({ source: asset(original, job.mimeType), output: asset(output, output.mimeType), expectedHash: sha256, signal, normalized })
   signal.throwIfAborted()
   const live = await recheck()
   if ((await inspectSource(live)).etag !== original.etag || (await inspectOutput(live)).etag !== output.etag) conflict()
   if (live.status !== 'validating' || live.objectId !== row.objectId) conflict()
-  await stageForReview(live, { row, etag: output.etag })
+  await stageForReview(live, { row, etag: output.etag, normalized })
 }
 
-async function stageForReview(live: Job, { row, etag }: { row: CompressionObject; etag: string }) {
+async function stageForReview(live: Job, { row, etag, normalized }: { normalized: boolean; row: CompressionObject; etag: string }) {
   await workerTransaction(async tx => {
     const changed = await tx.compressionJob.updateMany({ where: leaseWhere(live), data: { status: 'review', ...release,
+      ...(normalized ? { mode: 'review' } : {}),
       outputEtag: etag, expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()
     const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session },

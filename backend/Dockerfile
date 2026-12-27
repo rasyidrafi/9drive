@@ -43,6 +43,8 @@ RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q ' hevc ' \
   && ffmpeg -hide_banner -decoders 2>/dev/null | grep -q 'libdav1d' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264 ' \
+  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libaom-av1 ' \
+  && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libopus ' \
   && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac '
 
 COPY --chmod=0644 package.json package-lock.json ./

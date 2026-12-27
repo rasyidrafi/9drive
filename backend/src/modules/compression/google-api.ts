@@ -1,3 +1,4 @@
+import { isOutputMime } from './policy.js'
 import { HTTP } from '../../utils/http-status.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { googleUploadLocation } from '../google/upload-session-url.js'
@@ -43,7 +44,7 @@ export function parseOffset(value: unknown): bigint {
 }
 
 export function requireOutputMime(mime: string): void {
-  if (mime !== 'image/webp' && mime !== 'video/mp4') invalid('invalid output MIME type')
+  if (!isOutputMime(mime)) invalid('invalid output MIME type')
 }
 
 export function stageName(id: string): string { return `.9drive-compression-${parseFileId(id)}` }

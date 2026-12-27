@@ -109,6 +109,24 @@ test('processCompressionJob encodes, hashes the exact output and completes with 
   assert.deepEqual(await readdir(workRoot), [])
 })
 
+test('one normalized output is uploaded with its selected MIME and validated as a conversion', async t => {
+  const workRoot = await temporary(t)
+  const { calls, client } = stubClient()
+  let runs = 0
+  const engine: CompressionEngine = async (_input, { output }) => {
+    runs++
+    await writeFile(output, Buffer.alloc(100))
+    return { normalized: 'image/avif' }
+  }
+  await processCompressionJob(client, {
+    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine } },
+  })
+  assert.equal(runs, 1)
+  assert.equal(calls.uploads.length, 1)
+  assert.equal(calls.uploads[0]?.[2].mimeType, 'image/avif')
+  assert.deepEqual(calls.completed, [{ ...job(), normalized: true }])
+})
+
 test('unsupported and insufficient results are skipped with the exact reason and no retry', async t => {
   for (const result of ['unsupported', 'insufficient'] as const) {
     const workRoot = await temporary(t)

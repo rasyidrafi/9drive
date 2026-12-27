@@ -1,5 +1,5 @@
 import type { SkipDetail } from '../compression/skip.js'
-import { savesEnough } from '../compression/policy.js'
+import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
 
 const MAX_JSON_BYTES = 65_536
 const MAX_CHUNK_BYTES = 67_108_864
@@ -19,7 +19,7 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([STATUS_REQUEST_TIMEOUT, STATUS_CONFLI
 
 export type CompressionTask = 'image.compress' | 'video.compress'
 export type CompressionSkipReason = 'unsupported' | 'insufficient'
-export type CompressionOutputMime = 'image/webp' | 'video/mp4'
+export type CompressionOutputMime = OutputMime
 export type CompressionJob = { id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string }
 export type CompressionOutputDeclaration = { sizeBytes: string; mimeType: CompressionOutputMime; sha256: string }
 export type CompressionOutputSession = { offset: number; chunkSize: number }
@@ -100,7 +100,7 @@ function parseDeclaration(value: unknown): CompressionOutputDeclaration {
   if (!isRecord(value)) throw new CompressionWorkerError('INVALID_OUTPUT')
   const { sizeBytes, mimeType, sha256 } = value
   if (typeof sizeBytes !== 'string' || !OUTPUT_SIZE.test(sizeBytes) ||
-      (mimeType !== 'image/webp' && mimeType !== 'video/mp4') ||
+      !isOutputMime(mimeType) ||
       typeof sha256 !== 'string' || !SHA256_HEX.test(sha256)) {
     throw new CompressionWorkerError('INVALID_OUTPUT')
   }
@@ -110,8 +110,8 @@ function parseDeclaration(value: unknown): CompressionOutputDeclaration {
 export function declarationFor(job: CompressionJob, declaration: unknown): { total: bigint; mimeType: CompressionOutputMime } {
   if (!isTask(job.task) || !INPUT_SIZE.test(job.sizeBytes)) throw new CompressionWorkerError('INVALID_OUTPUT')
   const normalized = parseDeclaration(declaration)
-  const mimeType = outputMimeForTask(job.task)
-  if (normalized.mimeType !== mimeType) throw new CompressionWorkerError('INVALID_OUTPUT')
+  const { mimeType } = normalized
+  if (!acceptsOutput(job.task, mimeType)) throw new CompressionWorkerError('INVALID_OUTPUT')
   const total = BigInt(normalized.sizeBytes)
   if (!savesEnough(BigInt(job.sizeBytes), total) || total > MAX_SAFE_BIGINT) {
     throw new CompressionWorkerError('INVALID_OUTPUT')

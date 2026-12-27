@@ -1,7 +1,7 @@
 import { maxMovieHeaderBytes, movieBrands as ISOM_BRANDS } from './video-policy.js'
 import { Readable } from 'node:stream'
 import { open, range, unsafe } from './validate-io.js'
-import { inspectMoov, type MovieFacts } from './validate-mp4.js'
+import { inspectMoov, relocateForDecode, type MovieFacts } from './validate-mp4.js'
 import type { Asset } from './validate.js'
 
 const BIG_ZERO = 0n
@@ -172,7 +172,20 @@ async function applyBox(state: ContainerState, box: BoxHeader): Promise<void> {
 export async function inspectContainer(
   options: ContainerOptions,
 ): Promise<{ facts: MovieFacts; view: Asset }> {
-  const state: ContainerState = {
+  const state = newContainer(options)
+  while (state.position < state.asset.size) {
+    state.boxCount++
+    if (state.boxCount > MAX_TOP_LEVEL_BOXES) unsafe()
+    const box = await readBoxHeader(state)
+    await applyBox(state, box)
+    state.position += box.size
+  }
+  if (!state.hasFtyp || !state.hasMoov || !state.hasMdat || state.facts === undefined) unsafe()
+  return { facts: state.facts, view: state.view }
+}
+
+function newContainer(options: ContainerOptions): ContainerState {
+  return {
     asset: options.asset,
     signal: options.signal,
     original: options.original ?? false,
@@ -187,13 +200,30 @@ export async function inspectContainer(
     payloadStart: BIG_ZERO,
     facts: undefined,
   }
-  while (state.position < state.asset.size) {
-    state.boxCount++
-    if (state.boxCount > MAX_TOP_LEVEL_BOXES) unsafe()
+}
+
+// WHY: Fragmented movies already put moov first. Other demuxers get the original bytes unchanged.
+export async function decodeView(asset: Asset, signal: AbortSignal): Promise<Asset> {
+  if (asset.size < BOX_BASE_HEADER_BYTES) return asset
+  const prefix = await range(asset, { start: BIG_ZERO, end: BOX_BASE_HEADER_BYTES - BIG_ONE, signal })
+  if (!['ftyp', 'wide', 'free', 'mdat'].includes(prefix.toString('latin1', BOX_TYPE_OFFSET))) return asset
+  const state = newContainer({ asset, signal, original: true })
+  while (state.position < asset.size && ++state.boxCount <= MAX_TOP_LEVEL_BOXES) {
     const box = await readBoxHeader(state)
-    await applyBox(state, box)
+    if (box.type === 'moov') return state.hasMdat ? await relocateSource(state, box) : asset
+    if (box.type === 'mdat' && !state.hasMdat) {
+      state.hasMdat = true
+      state.dataStart = state.position
+      state.payloadStart = state.position + box.headerSize
+    }
     state.position += box.size
   }
-  if (!state.hasFtyp || !state.hasMoov || !state.hasMdat || state.facts === undefined) unsafe()
-  return { facts: state.facts, view: state.view }
+  return asset
+}
+
+async function relocateSource(state: ContainerState, box: BoxHeader): Promise<Asset> {
+  const { asset, position, signal } = state
+  const boxBytes = await range(asset, { start: position, end: position + box.size - BIG_ONE, signal })
+  relocateForDecode(boxBytes.subarray(Number(box.headerSize)), { start: state.payloadStart, end: position, delta: box.size })
+  return createRelocatedView({ state, box, boxBytes })
 }

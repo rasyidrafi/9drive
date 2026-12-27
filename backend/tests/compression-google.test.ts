@@ -81,6 +81,7 @@ test('resumable reconciliation cancels discarded replies before the next request
 })
 
 test('reserve a provider ID and create a root-only resumable upload', async t => {
+  const formats = ['image/webp', 'image/avif', 'video/webm']
   let created = 0
   fake(t, (url, init, headers) => {
     if (url.pathname.endsWith('/generateIds')) {
@@ -89,17 +90,17 @@ test('reserve a provider ID and create a root-only resumable upload', async t =>
     }
     assert.equal(url.pathname, '/upload/drive/v3/files')
     assert.equal(init.method, 'POST')
-    assert.equal(headers.get('x-upload-content-type'), 'image/webp')
+    assert.equal(headers.get('x-upload-content-type'), formats[created])
     assert.equal(headers.get('x-upload-content-length'), '7')
-    assert.deepEqual(JSON.parse(String(init.body)), { id: 'planned', name: '.9drive-compression-planned', mimeType: 'image/webp', parents: ['root'] })
+    assert.deepEqual(JSON.parse(String(init.body)), { id: 'planned', name: '.9drive-compression-planned', mimeType: formats[created], parents: ['root'] })
     created++
     return new Response(null, { status: 200, headers: { Location: sessionUrl } })
   })
   assert.equal(await drive.planId(file, 'image/webp'), 'planned')
-  assert.deepEqual(await drive.begin(file, { id: 'planned', size: 7n, mime: 'image/webp' }), session)
+  for (const mime of formats) assert.deepEqual(await drive.begin(file, { id: 'planned', size: 7n, mime }), session)
   await assert.rejects(drive.begin(file, { id: 'original', size: 7n, mime: 'image/webp' }), /invalid upload/)
-  await assert.rejects(drive.begin(file, { id: 'planned', size: 7n, mime: 'image/png' }), /MIME/)
-  assert.equal(created, 1)
+  await assert.rejects(drive.begin(file, { id: 'planned', size: 7n, mime: 'image/svg+xml' }), /MIME/)
+  assert.equal(created, formats.length)
 })
 
 test('reject malicious or redirected session URLs without leaking credentials', async t => {

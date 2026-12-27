@@ -41,10 +41,10 @@ const policy = (overrides = {}) => ({ automatic: false, imageMiB: 5, videoMiB: 1
 const noop = () => {}
 
 test('only image and video MIME types expose an individual compression action', () => {
-  for (const mime of ['image/jpeg', 'image/heic', 'image/gif', 'video/mp4', ' VIDEO/QUICKTIME ', 'image/png; charset=binary']) {
+  for (const mime of ['image/tiff', 'image/bmp', 'video/x-matroska', 'video/x-msvideo', 'image/jpeg', 'image/heic', 'image/gif', 'video/mp4', ' VIDEO/QUICKTIME ', 'image/png; charset=binary']) {
     assert.equal(isCompressibleMime(mime), true, mime)
   }
-  for (const mime of ['application/pdf', 'text/plain', 'audio/mpeg', 'image', 'images/png', '', undefined, null]) {
+  for (const mime of ['image/svg+xml', 'image/', 'video/', 'application/pdf', 'text/plain', 'audio/mpeg', 'image', 'images/png', '', undefined, null]) {
     assert.equal(isCompressibleMime(mime), false, String(mime))
   }
 })

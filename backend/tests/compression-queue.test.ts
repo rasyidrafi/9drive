@@ -143,6 +143,12 @@ function memoryDb() {
       },
     },
     compressionJob: {
+      updateMany: async ({ where, data }: any) => {
+        const current = jobs.get(`${where.fileId}:${where.sourceVersion}`)
+        if (!current || !Object.keys(where).every(key => current[key] === where[key])) return { count: 0 }
+        Object.assign(current, data)
+        return { count: 1 }
+      },
       createMany: async ({ data, skipDuplicates }: any) => {
         let count = 0
         for (const input of data) {
@@ -259,11 +265,11 @@ function installDelay(t: TestContext, fixture: ReturnType<typeof memoryDb>, thro
 }
 
 test('compression tasks accept supported image and video MIME types only', () => {
-  for (const mime of ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/heic', 'image/heif', 'IMAGE/PNG'])
+  for (const mime of ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/heic', 'image/heif', 'IMAGE/PNG', 'image/tiff', 'image/bmp'])
     assert.equal(compressionTaskFor(mime), 'image.compress')
-  for (const mime of ['video/mp4', 'VIDEO/QUICKTIME', 'video/webm'])
+  for (const mime of ['video/mp4', 'VIDEO/QUICKTIME', 'video/webm', 'video/avi', 'video/x-matroska'])
     assert.equal(compressionTaskFor(mime), 'video.compress')
-  for (const mime of ['image/svg+xml', 'image/tiff', 'video/avi', 'video/x-matroska', 'application/pdf'])
+  for (const mime of ['image/svg+xml', 'image/', 'video/', 'application/pdf'])
     assert.equal(compressionTaskFor(mime), null)
 })
 
@@ -339,6 +345,24 @@ test('manual queue walks owned recursive folders without a size threshold and sn
   assert.deepEqual(new Set(calls.map(call => call.fileId)), new Set(['tiny', 'png', 'video']))
   const lockFirst = fixture.events.findIndex(event => event.type === 'lock' && event.fileId === 'tiny')
   assert.ok(lockFirst >= 0)
+})
+
+test('manual compression reopens only a skipped version, even below threshold in replace mode', async t => {
+  const fixture = install(t)
+  installDelay(t, fixture)
+  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace', imageMiB: 5, videoMiB: 100 })
+  fixture.putFile(row('clip', { mimeType: 'video/x-matroska', sizeBytes: 1n * MiB }))
+  const manual = () => queueManual({ userId: 'owner', fileIds: ['clip'], folderIds: [], expectedMode: 'replace' })
+  assert.equal((await manual()).queued, 1)
+  const job = [...fixture.jobs.values()][0]
+  Object.assign(job, { status: 'skipped', errorCode: 'VIDEO_CONTAINER', attempt: 1 })
+  assert.equal((await manual()).queued, 1)
+  assert.equal(job.errorCode, null)
+  assert.equal(job.attempt, 0)
+  assert.equal(job.status, 'queued')
+  assert.equal(job.mode, 'replace')
+  assert.equal((await manual()).queued, 0)
+  assert.equal(fixture.jobs.size, 1)
 })
 
 test('manual queue protects disabled users, stale policy modes, compressed versions, and existing job rows', async t => {

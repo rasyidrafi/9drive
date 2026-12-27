@@ -17,6 +17,7 @@ export function compressionJobSavingsText(
 }
 
 const skipExplanations = new Map([
+  ['NORMALIZATION_FAILED', 'The media could not be decoded or converted safely. The original is unchanged.'],
   ['UNSUPPORTED', 'The worker did not report which compatibility check failed.'],
   ['INSUFFICIENT_SAVINGS', 'The result would save less than 5% of the original size.'],
   ['INPUT_SIZE', 'The input exceeds the 64 MiB image or 2 GiB video limit.'],

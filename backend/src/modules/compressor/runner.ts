@@ -1,5 +1,6 @@
+import { bestEffort } from './normalize.js'
 import type { SkipDetail } from '../compression/skip.js'
-import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { acceptsOutput, type OutputMime, maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdtemp, rm } from 'node:fs/promises'
@@ -16,8 +17,6 @@ import {
   type CompressionTask,
 } from './client.js'
 import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
-import { compressImage } from './image.js'
-import { compressVideo } from './video.js'
 import type { CompressionEngine } from './engine.js'
 
 export type { CompressionEngine, CompressionEngineResult } from './engine.js'
@@ -32,7 +31,7 @@ export type CompressionWorkerClientLike = {
   openOutput(options: OpenOutputOptions): Promise<CompressionOutputSession>
   putOutput(options: PutOutputOptions): Promise<number>
   uploadOutput(options: UploadOutputOptions): Promise<void>
-  complete(job: CompressionJob, signal: AbortSignal): Promise<void>
+  complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void>
 }
 
 export type CompressionEngines = {
@@ -63,7 +62,7 @@ const MAX_OUTPUT_SIZE = 999_999_999_999_999_999n
 const IMAGE_TASK = 'image.compress'
 const VIDEO_TASK = 'video.compress'
 
-const defaultEngines: CompressionEngines = { image: compressImage, video: compressVideo }
+const defaultEngines: CompressionEngines = { image: bestEffort('image'), video: bestEffort('video') }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve()
@@ -145,19 +144,25 @@ async function renewLease(client: CompressionWorkerClientLike, { job, signal, in
   }
 }
 
-async function declareOutput(output: string, { job, task, signal }: JobRun & { task: CompressionTask }): Promise<CompressionOutputDeclaration | null> {
+async function declareOutput(output: string, { job, mimeType, signal }: JobRun & { mimeType: OutputMime }): Promise<CompressionOutputDeclaration | null> {
   const info = await lstat(output, { bigint: true })
   if (!info.isFile() || info.size <= BigInt(0) || info.size > MAX_OUTPUT_SIZE) {
     throw new CompressionWorkerError('INVALID_OUTPUT')
   }
   if (!savesEnough(BigInt(job.sizeBytes), info.size)) return null
   const sha256 = await hashFile(output, { expectedSize: info.size, signal })
-  return { sizeBytes: info.size.toString(), mimeType: outputMimeForTask(task), sha256 }
+  return { sizeBytes: info.size.toString(), mimeType, sha256 }
 }
 
 async function skipJob(client: CompressionWorkerClientLike, { job, signal, reason, detail }: JobRun & { reason: CompressionSkipReason; detail?: SkipDetail }): Promise<void> {
   assertLease(signal)
   await client.skip({ job, reason, signal, detail }).catch(() => undefined)
+}
+
+function engineOutput(task: CompressionTask, result: unknown): OutputMime {
+  if (result === 'encoded') return outputMimeForTask(task)
+  if (result !== null && typeof result === 'object' && 'normalized' in result && acceptsOutput(task, result.normalized)) return result.normalized
+  throw new CompressionWorkerError('INVALID_OUTPUT')
 }
 
 async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal }: EncodeJob): Promise<void> {
@@ -171,14 +176,13 @@ async function encodeJob(client: CompressionWorkerClientLike, { job, task, engin
   const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code } })
   assertLease(signal)
   if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result, detail })
-  if (result !== 'encoded') throw new CompressionWorkerError('INVALID_OUTPUT')
-
-  const declaration = await declareOutput(output, { job, task, signal })
+  const mimeType = engineOutput(task, result)
+  const declaration = await declareOutput(output, { job, mimeType, signal })
   assertLease(signal)
   if (declaration === null) return await skipJob(client, { job, signal, reason: 'insufficient' })
   await client.uploadOutput({ job, filePath: output, declaration, signal })
   assertLease(signal)
-  await client.complete(job, signal)
+  await client.complete(result === 'encoded' ? job : { ...job, normalized: true }, signal)
 }
 
 async function reportFailure(client: CompressionWorkerClientLike, { job, signal, error, timeoutMs }: JobRun & {

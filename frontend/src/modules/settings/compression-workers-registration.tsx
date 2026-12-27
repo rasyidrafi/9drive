@@ -116,8 +116,8 @@ function CompressionTaskChoices({
               <strong className="block font-semibold">{compressionTaskLabel(task)}</strong>
               <span className="storage-meta block">
                 {isImage
-                  ? 'Encode compatible images as WebP when savings are at least 5%.'
-                  : 'Encode compatible videos as MP4 (H.264/AAC) with fast start when savings are at least 5%.'}
+                  ? 'Encode opaque stills as AVIF and transparent or animated images as WebP. Keep only results that save at least 5%.'
+                  : 'Encode videos as WebM (AV1/Opus). Keep only results that save at least 5%.'}
               </span>
             </span>
           </label>
