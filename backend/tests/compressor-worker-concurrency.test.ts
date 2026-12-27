@@ -18,6 +18,7 @@ import {
   type CompressionWorkerClientLike,
 } from '../src/modules/compressor/runner.js'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
+import { supportsCompression } from '../src/modules/compression/capabilities.js'
 
 function job(id: string): CompressionJob {
   return {
@@ -81,6 +82,31 @@ function stubClient(overrides: Partial<CompressionWorkerClientLike> = {}) {
   }
   return { calls, client }
 }
+
+test('heartbeats narrow and restore compressor eligibility as scratch space changes', async t => {
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const capacity = [1000n, 500n, 0n, 1000n]
+  const reports: unknown[] = []
+  const fs = require('node:fs/promises') as typeof import('node:fs/promises')
+  t.mock.method(fs, 'statfs', async () => ({ bsize: 1n, bavail: 268_435_456n + 4n * capacity[reports.length] }))
+  const { client } = stubClient({
+    heartbeat: async (_, request) => {
+      if ('signal' in request) reports.push(request.capabilities)
+      if (reports.length === capacity.length) controller.abort()
+    },
+  })
+  await within(runCompressionWorker(client, {
+    signal: controller.signal, heartbeatMs: 10, concurrency: 1,
+    capabilities: { maxInputBytes: { 'image.compress': '800' } },
+  }))
+  const eligible = (originalBytes: bigint) => reports.map(report => supportsCompression(report, {
+    task: 'image.compress', mimeType: 'image/png', originalBytes,
+  }))
+  assert.deepEqual(eligible(800n), [true, false, false, true])
+  assert.deepEqual(eligible(500n), [true, true, false, true])
+  assert.deepEqual(eligible(801n), [false, false, false, false])
+})
 
 test('concurrency is optional, bounded 1..4 and advertised only when configured', async t => {
   const base = await loadConfiguration({

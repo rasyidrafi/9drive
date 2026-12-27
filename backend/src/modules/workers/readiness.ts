@@ -111,11 +111,12 @@ export function assessReadiness(input: Inputs): Entry[] {
   return [...entries.values()]
 }
 
-export async function ownerReadiness({ userId, workers }: { userId: string; workers: RegistryWorker[] }) {
-  const [policy, media, credentials] = await Promise.all([
-    prisma.workerPolicy.findUnique({ where: { userId }, select: { routing: true } }),
-    prisma.mediaPolicy.findUnique({ where: { userId } }),
-    prisma.registeredWorker.findMany({ where: { userId }, select: { id: true, credentialHash: true, sessionHash: true, sessionExpiresAt: true, grants: true } }),
+export async function ownerReadiness({ userId, workers }: { userId: string; workers: RegistryWorker[] }, db = prisma) {
+  const [policy, compression, media, credentials] = await Promise.all([
+    db.workerPolicy.findUnique({ where: { userId }, select: { routing: true } }),
+    db.compressionPolicy.findUnique({ where: { userId }, select: { routing: true } }),
+    db.mediaPolicy.findUnique({ where: { userId } }),
+    db.registeredWorker.findMany({ where: { userId }, select: { id: true, credentialHash: true, sessionHash: true, sessionExpiresAt: true, grants: true } }),
   ])
   const processingTasks = availableProcessingTasks(env.AI_ENABLED)
   const stored = policy?.routing
@@ -141,7 +142,7 @@ export async function ownerReadiness({ userId, workers }: { userId: string; work
     mode: workerMode(),
     tasks: assessReadiness({
       workers: validatedWorkers, processingTasks, aiTasks: Object.keys(aiRouting), now,
-      routing: { ...resolveRouting(parseRouting(stored)), ...processing, ...aiRouting },
+      routing: { ...resolveRouting(parseRouting(compression?.routing)), ...processing, ...aiRouting },
       media: media ?? { imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external', videoRouting: 'prefer-external' },
     }),
   }

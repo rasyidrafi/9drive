@@ -194,8 +194,14 @@ export async function externalMergeProposal(
     } catch (cause) {
       throw new GroupingDispatchError(cause)
     }
-    const raw: unknown = JSON.parse((await readBounded(join(staged.outputDir, PROPOSAL_FILE), MAX_PROPOSAL_BYTES)).toString('utf8'))
-    return { pairing: parsePairing(raw) }
+    try {
+      const bytes = await readBounded(join(staged.outputDir, PROPOSAL_FILE), MAX_PROPOSAL_BYTES)
+      return { pairing: parsePairing(JSON.parse(bytes.toString('utf8'))) }
+    } catch (cause) {
+      // WHY: A missing artifact is a worker failure; other filesystem errors are local.
+      if (cause instanceof Error && 'code' in cause && cause.code !== 'ENOENT') throw cause
+      throw new GroupingDispatchError(cause)
+    }
   } finally {
     await discard(staged)
   }

@@ -301,14 +301,17 @@ function scratchCapabilities(capabilities: Record<string, unknown> | undefined, 
   return { ...capabilities, maxInputBytes: { [IMAGE_TASK]: cap(IMAGE_TASK, maxImageBytes), [VIDEO_TASK]: cap(VIDEO_TASK, maxVideoBytes) } }
 }
 
-async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs, concurrency, active, capabilities }: {
+async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, signal, intervalMs, concurrency, active, capabilities, admission }: {
   tasks: CompressionTask[]; signal: AbortSignal; intervalMs: number; concurrency?: number; active: Set<Promise<void>>; capabilities?: Record<string, unknown>
+  admission: ReturnType<typeof createScratchAdmission>
 }): Promise<void> {
   const report = createHostResourceReporter()
   while (!signal.aborted) {
     await raceAbort(Promise.resolve().then(async () => {
       const resources = await report({ activeJobs: active.size })
-      await client.heartbeat(tasks, { signal, concurrency, resources, capabilities })
+      // WHY: The scheduler counts active leases separately. Report disk per slot even while all slots are busy.
+      const limit = await admission.claimLimit(0)
+      await client.heartbeat(tasks, { signal, concurrency, resources, capabilities: scratchCapabilities(capabilities, BigInt(limit ?? '0')) })
     }), signal).catch(() => undefined)
     await delay(intervalMs, signal)
   }
@@ -367,7 +370,7 @@ export async function runCompressionWorker(
   const capabilities = scratchCapabilities(options.capabilities, admission.maxInputBytes)
   const active = new Set<Promise<void>>()
   const heartbeat = sendHeartbeats(client, {
-    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities,
+    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities, admission,
   })
   try {
     await pollJobs(client, { signal, options: { ...options, tasks, engines, capabilities }, concurrency, active, admission })

@@ -8,7 +8,7 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-const { assessReadiness } = require('../src/modules/workers/readiness.js') as typeof import('../src/modules/workers/readiness.js')
+const { assessReadiness, ownerReadiness } = require('../src/modules/workers/readiness.js') as typeof import('../src/modules/workers/readiness.js')
 type Inputs = Parameters<typeof assessReadiness>[0]
 
 function fixture(): Inputs {
@@ -43,6 +43,34 @@ test('readiness requires live external grants, routes and preview dependencies',
   assert.equal(assessReadiness(input).find(row => row.task === 'face.analysis')?.ready, false)
   input.workers[0].managed = true
   assert.equal(assessReadiness(input).find(row => row.task === 'people.thumbnail')?.ready, false)
+})
+
+test('owner readiness uses compression policy independently of worker routing', async () => {
+  let rule: { mode: string; workerId?: string } | undefined
+  const db = {
+    workerPolicy: { findUnique: async () => ({ routing: JSON.stringify({ 'image.compress': { mode: 'builtin-only' } }) }) },
+    compressionPolicy: { findUnique: async ({ where }: { where: { userId: string } }) => {
+      assert.equal(where.userId, 'owner')
+      return rule ? { routing: JSON.stringify({ 'image.compress': rule }) } : null
+    } },
+    mediaPolicy: { findUnique: async () => null },
+    registeredWorker: { findMany: async () => [{ id: 'external', credentialHash: 'test' }] },
+  } as unknown as Parameters<typeof ownerReadiness>[1]
+  const workers = [{
+    id: 'external', managed: false, ai: null, media: null, processing: null,
+    compression: { online: true, concurrency: 1, cooldownUntil: null, grants: ['image.compress'], advertisedTasks: ['image.compress'] },
+  }] as Inputs['workers']
+  async function ready() {
+    const result = await ownerReadiness({ userId: 'owner', workers }, db)
+    return result.tasks.find(entry => entry.task === 'image.compress')?.ready
+  }
+  assert.equal(await ready(), true)
+  rule = { mode: 'builtin-only' }
+  assert.equal(await ready(), false)
+  rule = { mode: 'specific', workerId: 'other' }
+  assert.equal(await ready(), false)
+  rule = { mode: 'specific', workerId: 'external' }
+  assert.equal(await ready(), true)
 })
 
 test('AI-disabled inventory has no AI or People tasks', () => {

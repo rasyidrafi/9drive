@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import assert from 'node:assert/strict'
+import { gatherAvailable } from '../../src/modules/ai/people/grouping-deferral.js'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -135,20 +136,24 @@ test('a worker null proposal is a successful decision', async () => {
   }), { pairing: null })
 })
 
-test('external grouping rejects a malformed worker pairing', async () => {
+test('missing and malformed proposals defer only the affected target', async () => {
   const { book, active, vectors } = album()
-  const fake = recordingDispatch(async ({ outputDir }) => {
-    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ personId: LEFT }))
-    return { file: 'proposal.json' }
-  })
-  await assert.rejects(
-    externalMergeProposal({
-      userId: OWNER, book,
-      input: { target: RIGHT, vectors, active, complete: true },
-      signal: new AbortController().signal, dispatch: fake.dispatch,
-    }),
-    /Invalid People proposal/,
-  )
+  for (const content of [undefined, '', '{', JSON.stringify({ personId: LEFT })]) {
+    const fake = recordingDispatch(async ({ outputDir }) => {
+      if (content !== undefined) await writeFile(join(outputDir, 'proposal.json'), content)
+      return { file: 'proposal.json' }
+    })
+    const result = await gatherAvailable(['assigned', 'unassigned'], async target => {
+      if (target === 'assigned') await externalMergeProposal({
+        userId: OWNER, book,
+        input: { target: RIGHT, vectors, active, complete: true },
+        signal: new AbortController().signal, dispatch: fake.dispatch,
+      })
+      return target
+    })
+    assert.deepEqual(result.deferred, ['assigned'])
+    assert.deepEqual(result.ready, ['unassigned'])
+  }
 })
 
 test('pairing comparison treats missing decisions as equal', () => {

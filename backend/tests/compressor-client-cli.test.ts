@@ -131,6 +131,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
       COMPRESSION_API_URL: `http://127.0.0.1:${address.port}/worker/v2/compression`,
       COMPRESSION_WORKER_TOKEN_FILE: tokenFile,
       COMPRESSION_VIDEO_ENABLED: 'true',
+      WORKER_SCRATCH_BYTES: String(768 * 1024 * 1024),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -154,7 +155,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   assert.deepEqual(heartbeatBody.capabilities.capabilities.encoders, ['libsvtav1', 'libopus'])
   assert.deepEqual(heartbeatBody.capabilities.capabilities.outputFormats, ['image/webp', 'image/avif', 'video/webm'])
   assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['image.compress'], '67108864')
-  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['video.compress'], '2147483648')
+  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['video.compress'], String(128 * 1024 * 1024))
   assert.equal(stderr, '')
 
   const exited = once(child, 'exit')
