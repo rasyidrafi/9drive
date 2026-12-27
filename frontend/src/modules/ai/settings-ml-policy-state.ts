@@ -6,7 +6,7 @@ import { api } from './settings-ml-api'
 import type { Snapshot } from './settings-ml-snapshot'
 
 function taskWithdrawal(data: AiPolicy, draft: AiPolicy): boolean {
-  return !draft.consent || (data.faceConsent && !draft.faceConsent)
+  return (data.faceConsent && !draft.faceConsent)
     || (data.videoFaceConsent && !draft.videoFaceConsent)
     || data.tasks.some(saved => saved.enabled && draft.tasks.some(row => row.task === saved.task && !row.enabled))
 }
@@ -20,14 +20,13 @@ function changedProfiles(data: AiPolicy, draft: AiPolicy) {
   return draft.tasks.filter(row => {
     if (!row.enabled || !('profileId' in row)) return false
     const saved = data.tasks.find(item => item.task === row.task)
-    return !data.consent || !saved?.enabled || !('profileId' in saved) || saved.profileId !== row.profileId
+    return data.consent === false || !saved?.enabled || !('profileId' in saved) || saved.profileId !== row.profileId
   })
 }
 
 function profileChangeError({ saved, draft, profiles, analysisOnly }: {
   saved: AiPolicy; draft: AiPolicy; profiles: readonly AiProfile[]; analysisOnly: string | null
 }) {
-  if (!draft.consent) return null
   for (const row of changedProfiles(saved, draft)) {
     if (!('profileId' in row)) continue
     const profile = profiles.find(entry => entry.id === row.profileId && entry.task === row.task)
@@ -40,7 +39,7 @@ function profileChangeError({ saved, draft, profiles, analysisOnly }: {
 }
 
 function policySubmission({ saved, draft, profiles, analysisOnly }: Parameters<typeof profileChangeError>[0]) {
-  const result = validatePolicyDraft(draft.consent ? draft : { ...policyDraft(saved), consent: false })
+  const result = validatePolicyDraft(draft)
   if (typeof result === 'string') return result
   return profileChangeError({ saved, draft, profiles, analysisOnly }) ?? result
 }
@@ -122,7 +121,6 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
       edit(current => ({ ...current, tasks: current.tasks.map(row => row.task === task ? updateTask(row, { profileId }) : row) }))
     },
     confirmAnalysisOnly: setAnalysisOnly,
-    setConsent: (consent: boolean) => edit(current => ({ ...current, consent, faceConsent: false, videoFaceConsent: false })),
     setFaceConsent: (faceConsent: boolean) => edit(current => ({ ...current, faceConsent, videoFaceConsent: false })),
     setVideoFaceConsent: (videoFaceConsent: boolean) => edit(current => ({ ...current, videoFaceConsent })),
     save,
@@ -133,7 +131,7 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
     toast, data, loading, failed, reload, draft, disabled, stale, saving, feedback, analysisOnly, commands,
     enabledCount: draft?.tasks.filter(row => row.enabled && (row.task !== 'face.analysis' || draft.faceConsent)).length ?? 0,
     dirty,
-    withdrawing: Boolean(data && draft && taskWithdrawal(data, draft)),
+    withdrawing: Boolean(data && draft && taskWithdrawal(policyDraft(data), draft)),
   }
 }
 

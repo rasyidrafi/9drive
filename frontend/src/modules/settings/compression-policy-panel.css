@@ -14,12 +14,10 @@
 .compression-policy .policy-rows > .compression-policy-future {
   margin-top: 4px;
   font-size: 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
 }
 .compression-policy-danger { color: var(--danger); }
 .compression-skeleton-automatic { padding-block: 2px; margin-bottom: 21px; border-bottom: 1px solid var(--line); }
-.compression-skeleton-note { border-bottom: 1px solid var(--line); padding: 4px 0 16px; }
+.compression-skeleton-note { padding-top: 4px; }
 .compression-policy-skeleton-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;

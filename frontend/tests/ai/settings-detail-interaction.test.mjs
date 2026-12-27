@@ -259,11 +259,13 @@ test('AI feature rows disclose model and worker details independently of switche
   assert.ok(!details.hidden && !toggle.checked)
   assert.match(details.textContent, /Automatic processing is off/)
   await act(async () => detection.click())
-  assert.ok(details.hidden && !toggle.checked)
+  assert.ok(!details.hidden && !toggle.checked)
   assert.equal(detection.getAttribute('aria-expanded'), 'true')
   assert.match(document.getElementById(detection.getAttribute('aria-controls')).textContent, /External detector.*Offline/)
   await act(async () => detection.click())
   assert.equal(detection.getAttribute('aria-expanded'), 'false')
+  assert.equal(classification.getAttribute('aria-expanded'), 'true')
+  assert.ok(!details.hidden)
 })
 
 test('all four model-agnostic features group workers by exact model and revision in a scroll region', async () => {
@@ -418,23 +420,24 @@ test('a refreshed version cannot silently rebase an edited upload default', asyn
   assert.equal(calls.some(call => call.path === '/system/ai/policy' && call.method === 'PUT'), false)
 })
 
-test('details remain visible but defaults cannot change with global processing off', async () => {
-  await render('processing-ai')
-  const general = [...container.querySelectorAll('label')].find(label => label.textContent.includes('I allow automatic image processing for new uploads.')).querySelector('input')
-  await act(async () => general.click())
+test('legacy opted-out policies stay off until an individual feature is enabled and saved', async () => {
+  await render('processing-ai', [], { preparePolicy: value => { value.consent = false } })
+  assert.doesNotMatch(container.textContent, /I allow automatic image processing for new uploads/)
   const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
   const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
-  assert.equal(face.disabled, true)
-  assert.equal(embed.disabled, true)
+  assert.ok(!face.disabled && !embed.disabled && !face.checked && !embed.checked)
+  assert.equal(button('Save automatic processing'), undefined)
   const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  assert.equal(embeddingPicker(row).disabled, true)
-  assert.equal(face.checked, false)
+  assert.equal(embeddingPicker(row).disabled, false)
   assert.match(row.textContent, /existing albums and results stay available/i)
+  await act(async () => embed.click())
+  assert.equal(calls.some(call => call.path === '/system/ai/policy' && call.method === 'PUT'), false)
   await act(async () => button('Save automatic processing').click())
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
-  assert.equal(saved.consent, false)
-  assert.deepEqual(saved.tasks.find(task => task.task === 'face.analysis'), { task: 'face.analysis', enabled: false, profileId: null })
+  assert.equal('consent' in saved, false)
+  assert.deepEqual(saved.tasks.filter(task => task.enabled).map(task => task.task), ['image.embedding'])
+  assert.equal(saved.faceConsent, false)
 })
 
 test('archive and erase disclose distinct impact and only confirm the selected profile', async () => {

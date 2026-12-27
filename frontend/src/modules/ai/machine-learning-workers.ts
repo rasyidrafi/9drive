@@ -86,8 +86,8 @@ export type ImageWorker = {
 }
 
 export type AiPolicyTask = { enabled: boolean } & ({ task: ModelAgnosticTask } | { task: ExactModelTask; profileId: string | null })
-export type PolicyInput = { policyVersion: number; consent: boolean; faceConsent: boolean; videoFaceConsent: boolean; tasks: AiPolicyTask[] }
-export type AiPolicy = PolicyInput & { videoFaceEnabled: boolean }
+export type PolicyInput = { policyVersion: number; faceConsent: boolean; videoFaceConsent: boolean; tasks: AiPolicyTask[] }
+export type AiPolicy = PolicyInput & { videoFaceEnabled: boolean; consent?: boolean }
 export const taskOrder = Object.keys(taskNames) as Task[]
 export type DraftGrant = { task: Task | ''; profileId: string }
 export type WorkerDraft = { name: string; grants: DraftGrant[]; maxConcurrency: string }
@@ -136,13 +136,12 @@ export function workerActions(status: WorkerStatus): WorkerAction[] {
 export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
   return {
     policyVersion: policy?.policyVersion ?? 0,
-    consent: policy?.consent === true,
-    faceConsent: policy?.faceConsent === true,
+    faceConsent: policy?.consent !== false && policy?.faceConsent === true,
     videoFaceEnabled: policy?.videoFaceEnabled === true,
-    videoFaceConsent: policy?.videoFaceEnabled === true && policy.videoFaceConsent === true,
+    videoFaceConsent: policy?.consent !== false && policy?.videoFaceEnabled === true && policy.videoFaceConsent === true,
     tasks: taskOrder.map(task => {
       const row = policy?.tasks.find(item => item.task === task)
-      const enabled = row?.enabled === true
+      const enabled = policy?.consent !== false && row?.enabled === true
       if (isModelAgnosticTask(task)) return { task, enabled }
       return { task, enabled, profileId: row && 'profileId' in row ? row.profileId : null }
     }),
@@ -150,12 +149,12 @@ export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
 }
 
 export function validatePolicyDraft(draft: AiPolicy): PolicyInput | string {
-  const { policyVersion, consent, tasks } = policyDraft(draft)
+  const { policyVersion, tasks } = policyDraft(draft)
   const missing = tasks.find(row => row.enabled && 'profileId' in row && row.profileId === null)
   if (missing) return `Choose a profile for ${taskName(missing.task)}.`
   const faceEnabled = tasks.some(row => row.task === 'face.analysis' && row.enabled)
-  const faceConsent = consent && faceEnabled && draft.faceConsent
-  return { policyVersion, consent, faceConsent, videoFaceConsent: faceConsent && draft.videoFaceEnabled && draft.videoFaceConsent, tasks }
+  const faceConsent = faceEnabled && draft.faceConsent
+  return { policyVersion, faceConsent, videoFaceConsent: faceConsent && draft.videoFaceEnabled && draft.videoFaceConsent, tasks }
 }
 
 export function isPolicyDirty(draft: AiPolicy, saved: AiPolicy): boolean {

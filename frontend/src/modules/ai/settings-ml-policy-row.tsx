@@ -31,10 +31,10 @@ type TaskProps = {
 
 type RowProps = TaskProps & { expanded: boolean; onToggle: () => void }
 
-type SwitchProps = Pick<TaskProps, 'editor' | 'row' | 'draft'>
+type SwitchProps = Pick<TaskProps, 'editor' | 'row'>
 
-function TaskSwitch({ editor, row, draft }: SwitchProps) {
-  return <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} aria-checked={row.enabled} checked={row.enabled} disabled={!draft.consent} onChange={(event) => {
+function TaskSwitch({ editor, row }: SwitchProps) {
+  return <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} aria-checked={row.enabled} checked={row.enabled} onChange={(event) => {
     editor.commands.setTaskEnabled(row.task, event.target.checked)
   }} />
 }
@@ -94,7 +94,7 @@ type DisclosureProps = SwitchProps & {
   summary?: ReactNode
 }
 
-function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, configured = true, summary }: DisclosureProps) {
+function FeatureHeader({ row, editor, expanded, onToggle, entries, configured = true, summary }: DisclosureProps) {
   const [Icon, description] = taskDetails[row.task]
   return <div className="ai-feature-row">
     <button type="button" className="ai-feature-toggle" aria-expanded={expanded} aria-controls={`ml-workers-${row.task}`} onClick={onToggle}>
@@ -106,12 +106,12 @@ function FeatureHeader({ row, editor, draft, expanded, onToggle, entries, config
       {configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>}
       <ChevronDown size={15} aria-hidden="true" className={expanded ? 'text-accent' : '-rotate-90 text-dim'} />
     </button>
-    <TaskSwitch editor={editor} row={row} draft={draft} />
+    <TaskSwitch editor={editor} row={row} />
   </div>
 }
 
 function FeatureRow(props: RowProps) {
-  const { row, draft, builtins, expanded } = props
+  const { row, builtins, expanded } = props
   const entries = featureWorkers(props)
   const models = entries !== null && isModelAgnosticTask(row.task) ? groupFeatureWorkers({ entries, builtins, task: row.task }) : null
   const summary = models && entries && <FeatureModelSummary entries={entries} modelCount={models.modelCount} />
@@ -121,13 +121,13 @@ function FeatureRow(props: RowProps) {
       {models && models.groups.length > 0
         ? <FeatureModelList groups={models.groups} label={taskNames[row.task]} />
         : <FeatureWorkersList entries={entries} task={row.task} />}
-      {(!row.enabled || !draft.consent) && <p>Automatic processing is off for this feature.</p>}
+      {!row.enabled && <p>Automatic processing is off for this feature.</p>}
     </div>
   </li>
 }
 
-function TaskConsents({ editor, row, draft, profile }: SwitchProps & { profile?: AiProfile }) {
-  if (row.task !== 'face.analysis' || !draft.consent || !row.enabled) return null
+function TaskConsents({ editor, row, draft, profile }: SwitchProps & { draft: AiPolicy; profile?: AiProfile }) {
+  if (row.task !== 'face.analysis' || !row.enabled) return null
   return <>
     <label className="storage-check">
       <input type="checkbox" checked={draft.faceConsent} onChange={(event) => editor.commands.setFaceConsent(event.target.checked)} />
@@ -137,7 +137,7 @@ function TaskConsents({ editor, row, draft, profile }: SwitchProps & { profile?:
   </>
 }
 
-function VideoFaceConsent({ editor, draft, profile }: Pick<SwitchProps, 'editor' | 'draft'> & { profile?: AiProfile }) {
+function VideoFaceConsent({ editor, draft, profile }: Pick<SwitchProps, 'editor'> & { draft: AiPolicy; profile?: AiProfile }) {
   const supportsVideo = profile?.video === true
   if (editor.data?.videoFaceEnabled !== true || (!supportsVideo && !draft.videoFaceConsent)) return null
   return <label className="storage-check">
@@ -146,7 +146,7 @@ function VideoFaceConsent({ editor, draft, profile }: Pick<SwitchProps, 'editor'
   </label>
 }
 
-function ProfilePicker({ editor, row, draft, workers, builtins, profiles, profile, selectedId }: TaskProps & {
+function ProfilePicker({ editor, row, workers, builtins, profiles, profile, selectedId }: TaskProps & {
   profile: AiProfile | undefined; selectedId: string | null
 }) {
   const available = profiles.filter(profileCanRun)
@@ -160,12 +160,12 @@ function ProfilePicker({ editor, row, draft, workers, builtins, profiles, profil
     })}
     selectedId={selectedId}
     blockedLabel={blockedProfileLabel({ selectedId, profile })}
-    disabled={!draft.consent}
+    disabled={editor.disabled}
     onSelect={id => editor.commands.setProfile(row.task, id)}
   />
   return <label className="ai-model-picker">
     <span>Default profile</span>
-    <select value={selectedId ?? ''} disabled={!draft.consent} onChange={event => editor.commands.setProfile(row.task, event.target.value === '' ? null : event.target.value)}>
+    <select value={selectedId ?? ''} onChange={event => editor.commands.setProfile(row.task, event.target.value === '' ? null : event.target.value)}>
       <option value="">Choose a profile…</option>
       <BlockedOption selectedId={selectedId} profile={profile} />
       {available.map(entry => <option key={entry.id} value={entry.id}>{entry.label} · {entry.modelRevision}</option>)}
@@ -192,7 +192,7 @@ function BlockedOption(selection: ProfileSelection) {
 }
 
 function isCurrentFaceDefault(policy: AiPolicy | null, profileId: string) {
-  return policy?.consent === true && policy.tasks.some(row =>
+  return policy !== null && policy.consent !== false && policy.tasks.some(row =>
     row.task === 'face.analysis' && row.enabled && 'profileId' in row && row.profileId === profileId,
   )
 }

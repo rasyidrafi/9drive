@@ -6,7 +6,7 @@ import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { formatBytes } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { CompressionMode, CompressionPolicy, CompressionPolicyDraft } from './compression'
-import { useCompressionPolicyAutosave } from './compression-policy-autosave'
+import { useCompressionPolicyEditor } from './compression-policy-editor'
 import { ProcessingStorageSummary, ProcessingSummarySkeleton } from './processing-storage-summary'
 import './compression-policy-panel.css'
 
@@ -23,21 +23,20 @@ export function CompressionPolicyPanel({
   visible,
   ...props
 }: PolicyEditorProps & { visible: boolean }) {
-  const { draft, updateDraft, feedback, retry, validation } = useCompressionPolicyAutosave(props)
+  const editor = useCompressionPolicyEditor(props)
   if (!visible) return null
   return (
     <section
       className="settings-compression-section compression-policy"
       aria-label="Compression settings"
     >
-      <PolicyFields draft={draft} updateDraft={updateDraft} disabled={props.readBlocked} />
-      {validation && <p role="alert" className="text-danger">{validation}</p>}
-      <StorageNotice feedback={feedback} />
-      {feedback?.error && (
-        <Button type="button" variant="outline" disabled={props.readBlocked} onClick={retry}>
-          Retry saving
-        </Button>
-      )}
+      <PolicyFields draft={editor.draft} updateDraft={editor.updateDraft} disabled={editor.disabled} />
+      {editor.validation !== '' && <p role="alert" className="text-danger">{editor.validation}</p>}
+      <div className="flex flex-wrap justify-end gap-2 py-3">
+        <Button variant="outline" disabled={editor.disabled || !editor.dirty} onClick={editor.reset}>Reset changes</Button>
+        <Button disabled={editor.disabled || !editor.dirty || editor.validation !== ''} loading={editor.saving} onClick={() => void editor.save()}>Save compression settings</Button>
+      </div>
+      <StorageNotice feedback={editor.feedback} />
       <ProcessingStorageSummary
         heading="Space saved"
         label="Total saved"
@@ -62,6 +61,7 @@ export function CompressionPolicySkeleton() {
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={168} h={35} />} />
       <div className="compression-skeleton-note"><Bone w="35%" h={14} /></div>
+      <div className="flex flex-wrap justify-end gap-2 py-3"><Bone w={126} h={40} /><Bone w={202} h={40} /></div>
       <ProcessingSummarySkeleton heading="Space saved" rows={['Images', 'Videos']} />
     </LoadingRegion>
   )

@@ -243,17 +243,51 @@ test('admin jobs retry only failed jobs and keep review in personal Compression'
   assert.deepEqual(calls.find(call => call.method === 'POST'), { path: '/compression/jobs/failed/retry', method: 'POST', body: {} })
 })
 
-test('compression mode autosaves and warns inline without manual save actions', async () => {
+test('compression settings stage changes until save and reset to the last saved policy', async () => {
   await render('#compression')
   const mode = container.querySelector('.policy-mode select')
-  await act(async () => {
-    mode.value = 'replace'
+  const automatic = container.querySelector('input[role="switch"]')
+  const save = button('Save compression settings')
+  const reset = button('Reset changes')
+  const patches = () => calls.filter(call => call.method === 'PATCH')
+  const changeMode = value => act(async () => {
+    mode.value = value
     mode.dispatchEvent(new Event('change', { bubbles: true }))
   })
+  assert.ok(save.disabled && reset.disabled)
+  await changeMode('replace')
   assert.match(container.querySelector('.policy-mode').textContent, /cannot be undone/)
   assert.match(container.textContent, /Changes apply to future jobs only/)
-  assert.doesNotMatch(container.textContent, /Save changes|Save policy|Discard/)
-  assert.equal(calls.find(call => call.method === 'PATCH').body.mode, 'replace')
+  assert.ok(!save.disabled && !reset.disabled)
+  await changeMode('review')
+  assert.ok(save.disabled && reset.disabled)
+  await changeMode('replace')
+  await act(async () => reset.click())
+  assert.equal(mode.value, 'review')
+  assert.deepEqual(patches(), [])
+  await changeMode('replace')
+  await act(async () => automatic.click())
+  assert.deepEqual(patches(), [])
+  await act(async () => save.click())
+  assert.deepEqual(patches(), [{ path: '/compression/policy', method: 'PATCH', body: { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'replace' } }])
+  assert.ok(save.disabled && reset.disabled)
+  await changeMode('review')
+  await act(async () => reset.click())
+  assert.equal(mode.value, 'replace')
+  assert.equal(patches().length, 1)
+})
+
+test('a failed compression save keeps edits available for retry or reset', async () => {
+  await render('#compression')
+  globalThis.fetch = async () => new Response('{}', { status: 500 })
+  const automatic = container.querySelector('input[role="switch"]')
+  const save = button('Save compression settings')
+  await act(async () => automatic.click())
+  await act(async () => save.click())
+  assert.ok(!automatic.checked && !save.disabled)
+  assert.match(container.textContent, /Request failed/)
+  await act(async () => button('Reset changes').click())
+  assert.ok(automatic.checked && save.disabled)
 })
 
 test('owner retains last known policy after a refresh error and pauses writes', async () => {
@@ -262,6 +296,7 @@ test('owner retains last known policy after a refresh error and pauses writes', 
   assert.equal(automatic.checked, true)
   assert.doesNotMatch(container.textContent, /Manage workers|View jobs/)
   await act(async () => automatic.click())
+  await act(async () => button('Save compression settings').click())
   assert.equal(calls.find(call => call.method === 'PATCH').body.automatic, false)
   globalThis.fetch = async () => new Response('{}', { status: 503 })
   await act(async () => container.querySelector('.compression-subtabs a[aria-current]').click())

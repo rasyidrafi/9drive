@@ -1,13 +1,12 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import type { Feedback } from '@/modules/storage/storage-feedback'
-import { notifyMediaChanged, type AutomationDraft, type MediaOverview, type PolicyPatch } from './media'
+import { buildAutomationPatch, isAutomationDirty, notifyMediaChanged, type AutomationDraft, type MediaOverview, type PolicyPatch } from './media'
 
 type AutomationEditorOptions = {
   data: MediaOverview | null
   setData: Dispatch<SetStateAction<MediaOverview | null>>
   loading: boolean
   hasError: boolean
-  refresh: () => Promise<void>
   savePolicy: (patch: PolicyPatch) => Promise<void>
 }
 
@@ -20,30 +19,46 @@ type BackfillOptions = {
   start: () => Promise<void>
 }
 
-export function useAutomationEditor({ data, setData, loading, hasError, refresh, savePolicy }: AutomationEditorOptions) {
+export function useAutomationEditor({ data, setData, loading, hasError, savePolicy }: AutomationEditorOptions) {
+  const [draft, setDraft] = useState<AutomationDraft | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [saving, setSaving] = useState(false)
+  const saved = data?.policy ?? null
+  const automation = draft ?? saved
+  const dirty = saved !== null && automation !== null && isAutomationDirty(automation, saved)
   const disabled = saving || loading || hasError
 
-  async function change(field: keyof AutomationDraft, checked: boolean) {
-    if (!data || disabled) return
-    const patch: PolicyPatch = { [field]: checked }
+  function change(field: keyof AutomationDraft, checked: boolean) {
+    if (saved === null || automation === null || disabled) return
+    const next = { imageEnabled: automation.imageEnabled, videoEnabled: automation.videoEnabled, [field]: checked }
+    setDraft(isAutomationDirty(next, saved) ? next : null)
+    setFeedback(null)
+  }
+
+  function reset() {
+    setDraft(null)
+    setFeedback(null)
+  }
+
+  async function save() {
+    if (saved === null || automation === null || !dirty || disabled) return
+    const patch = buildAutomationPatch(automation, saved)
     setSaving(true)
     setFeedback(null)
-    setData(previous => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
     try {
       await savePolicy(patch)
+      setData(previous => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
+      setDraft(null)
+      setFeedback({ text: 'Thumbnail settings saved.' })
       notifyMediaChanged()
     } catch {
-      setData(previous => previous ? { ...previous, policy: { ...previous.policy, [field]: field === 'imageEnabled' ? data.policy.imageEnabled : data.policy.videoEnabled } } : previous)
-      setFeedback({ text: 'Could not save automatic generation. Refresh to check the current policy.', error: true })
-      void refresh()
+      setFeedback({ text: 'Could not save thumbnail settings. Try again.', error: true })
     } finally {
       setSaving(false)
     }
   }
 
-  return { automation: data?.policy ?? null, feedback, saving, disabled, change }
+  return { automation, dirty, feedback, saving, disabled, change, reset, save }
 }
 
 export function useBackfillAction({ data, loading, hasError, savingAutomation, refresh, start }: BackfillOptions) {

@@ -2,6 +2,7 @@ import { PanelContent } from './settings-panel'
 import { useState } from 'react'
 import { ArrowRight, Film, Image as ImageIcon, ScanFace } from 'lucide-react'
 import { Link } from 'react-router'
+import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { apiFetch } from '@/lib/api'
 import { SettingsRefresh } from './detail'
@@ -138,7 +139,7 @@ export function MediaJobs() {
 
 export function MediaProcessing() {
   const overview = useMediaOverview(loadMediaOverview)
-  const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
+  const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', savePolicy: saveMediaPolicy })
   const backfill = useBackfillAction({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', savingAutomation: automation.saving, refresh: overview.refresh, start: startMediaBackfill })
   return <PanelContent><section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
     <SettingsRefresh scope="processing-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
@@ -152,19 +153,23 @@ export function MediaProcessing() {
             <ImageIcon size={18} aria-hidden="true" />
             <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.imageEnabled} checked={automation.automation.imageEnabled}
-              onChange={(event) => void automation.change('imageEnabled', event.target.checked)} />
+              onChange={(event) => automation.change('imageEnabled', event.target.checked)} />
           </label>
           <label className="policy-row">
             <Film size={18} aria-hidden="true" />
             <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.videoEnabled} checked={automation.automation.videoEnabled}
-              onChange={(event) => void automation.change('videoEnabled', event.target.checked)} />
+              onChange={(event) => automation.change('videoEnabled', event.target.checked)} />
           </label>
         </fieldset>}
         <div className="policy-row">
           <ScanFace size={18} aria-hidden="true" />
           <span>Face thumbnails<span className="storage-meta block">On when face indexing and People grouping are enabled. Requires face analysis.</span></span>
           <span className="thumbnail-status">{overview.data.faceThumbnailsEnabled ? 'Enabled' : 'Off'}</span>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2 py-3">
+          <Button variant="outline" disabled={automation.disabled || !automation.dirty} onClick={automation.reset}>Reset changes</Button>
+          <Button disabled={automation.disabled || !automation.dirty} loading={automation.saving} onClick={() => void automation.save()}>Save thumbnail settings</Button>
         </div>
         <StorageNotice feedback={automation.feedback} />
       </div>

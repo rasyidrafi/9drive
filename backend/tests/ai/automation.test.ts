@@ -303,6 +303,23 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
   assert.equal(windows.length, 0, 'preferences and face consent alone do not grant automation')
 })
 
+test('task switches authorize only selected work without a global consent input', async () => {
+  const legacy = configured({ consent: false, faceConsent: true })
+  assert.equal((await request(owner, legacy)).status, 200)
+  assert.equal(windows.length, 0)
+  const defaults = defaultPolicy()
+  const body = { policyVersion: 1, faceConsent: false, videoFaceConsent: false,
+    tasks: defaults.tasks.map(row => row.task === 'image.ocr' ? { ...row, enabled: true } : row) }
+  const response = await request(owner, body)
+  assert.equal(response.status, 200)
+  assert.equal((await readPolicy(owner)).consent, true)
+  assert.deepEqual(windows.map(row => row.task), ['image.ocr'])
+  const stopped = await request(owner, { ...body, policyVersion: 2, tasks: defaults.tasks })
+  assert.equal(stopped.status, 200)
+  assert.equal((await readPolicy(owner)).consent, false)
+  assert.equal(windows.length, 0)
+})
+
 test('policy snapshots include automatic outstanding work by profile without opening a window on a no-op', async () => {
   const profileA = profileId(embeddingA)
   const profileS = profileId(embeddingS)

@@ -18,8 +18,12 @@ const MAX_POLICY_VERSION = 2_147_483_647
    policy, never a model tuple. A successful change returns the next version. */
 export const policySchema = z.strictObject({
   policyVersion: z.int().min(0).max(MAX_POLICY_VERSION),
-  consent: z.boolean(), faceConsent: z.boolean(), videoFaceConsent: z.boolean(), tasks: taskSettingsSchema,
-}).refine(policy => !policy.videoFaceConsent || (policy.consent && policy.faceConsent &&
+  consent: z.boolean().optional(), faceConsent: z.boolean(), videoFaceConsent: z.boolean(), tasks: taskSettingsSchema,
+}).transform(({ consent, ...policy }) => ({
+  ...policy,
+  // WHY: Preserve explicit choices from older clients; new clients authorize tasks by enabling them.
+  consent: consent ?? policy.tasks.some(row => row.enabled),
+})).refine(policy => !policy.videoFaceConsent || (policy.consent && policy.faceConsent &&
   policy.tasks.some(row => row.task === 'face.analysis' && row.enabled)))
 export type Policy = z.infer<typeof policySchema>
 

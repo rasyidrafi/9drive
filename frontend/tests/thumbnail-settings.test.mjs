@@ -41,32 +41,58 @@ async function render({ legacy = false, fail = false } = {}) {
   await act(async () => root.render(createElement(Panel)))
 }
 
-test('switches save independently; read-only People contributes to cache and backfill', async () => {
+function action(label) {
+  return [...container.querySelectorAll('button')].find(button => button.textContent === label)
+}
+
+test('thumbnail edits are staged, resettable, and saved in one request', async () => {
   await render()
   const switches = container.querySelectorAll('[role="switch"]')
   assert.equal(switches.length, 2)
   assert.equal(container.querySelector('.thumbnail-status').textContent, 'Enabled')
   assert.match(container.textContent, /On when face indexing and People grouping are enabled\. Requires face analysis\./)
   assert.match(container.textContent, /videos, and detected faces/)
-  assert.doesNotMatch(container.textContent, /Save changes|384 px/)
+  assert.doesNotMatch(container.textContent, /Applies to new uploads|384 px/)
   assert.equal(container.querySelector('.processing-storage-summary strong').textContent, '6.00 KB')
   assert.deepEqual([...container.querySelectorAll('dd')].map(el => el.textContent), ['1.00 KB', '2.00 KB', '3.00 KB'])
-  for (const control of switches) {
-    assert.equal(control.getAttribute('aria-checked'), 'true')
-    await act(async () => control.click())
-    assert.equal(control.getAttribute('aria-checked'), 'false')
-  }
+  const save = action('Save thumbnail settings')
+  const reset = action('Reset changes')
+  const [image, video] = switches
+  assert.ok(save.disabled && reset.disabled)
+  await act(async () => image.click())
+  assert.ok(!image.checked && !save.disabled && !reset.disabled)
+  await act(async () => image.click())
+  assert.ok(image.checked && save.disabled && reset.disabled)
+  await act(async () => { image.click(); video.click() })
+  assert.deepEqual(calls, [])
+  await act(async () => reset.click())
+  assert.ok(image.checked && video.checked && save.disabled && reset.disabled)
+  assert.deepEqual(calls, [])
+  await act(async () => { image.click(); video.click() })
+  await act(async () => save.click())
+  assert.deepEqual(calls, [{ imageEnabled: false, videoEnabled: false }])
+  assert.ok(!image.checked && !video.checked && save.disabled && reset.disabled)
+  await act(async () => image.click())
+  await act(async () => reset.click())
+  assert.ok(!image.checked && !video.checked)
   await act(async () => container.querySelector('.thumbnail-backfill button').click())
-  assert.deepEqual(calls, [{ imageEnabled: false }, { videoEnabled: false }, '/system/media/backfill'])
+  assert.deepEqual(calls, [{ imageEnabled: false, videoEnabled: false }, '/system/media/backfill'])
 })
 
-test('an older response retains media totals, and a failed write restores the saved switch', async () => {
+test('a failed save retains the draft and reset restores the saved switch', async () => {
   await render({ legacy: true, fail: true })
   assert.equal(container.querySelector('.processing-storage-summary strong').textContent, '3.00 KB')
   assert.match(container.textContent, /for images and videos/)
   const toggle = container.querySelector('[role="switch"]')
+  const save = action('Save thumbnail settings')
   await act(async () => toggle.click())
-  assert.equal(toggle.checked, true)
-  assert.equal(toggle.getAttribute('aria-checked'), 'true')
-  assert.match(container.textContent, /Could not save automatic generation/)
+  assert.deepEqual(calls, [])
+  await act(async () => save.click())
+  assert.deepEqual(calls, [{ imageEnabled: false }])
+  assert.equal(toggle.checked, false)
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(save.disabled, false)
+  assert.match(container.textContent, /Could not save thumbnail settings/)
+  await act(async () => action('Reset changes').click())
+  assert.ok(toggle.checked && save.disabled)
 })
