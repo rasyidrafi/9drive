@@ -276,8 +276,7 @@
 .compression-owner-history .settings-job-row { border-bottom: 0; }
 .compression-owner-history.storage-stack { gap: 10.5px; }
 .compression-owner-history:has(.settings-review-head) { gap: 0; }
-.compression-owner-history > h4 { font-size: 15px; }
-.compression-empty-review { border-top: 1px solid var(--line); }
+.compression-owner-history h4 { font-size: 15px; }
 .settings-compression .settings-review-head, .settings-compression .settings-review-row { border-bottom: 0; padding-inline: 0; }
 .settings-compression .settings-review-head { min-height: 44px; color: var(--ink); }
 .settings-compression .settings-review-row { gap: 18px; padding-block: 16px; }

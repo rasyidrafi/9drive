@@ -61,7 +61,7 @@ export function AutomaticPolicyPanel({ snapshot, workers, builtins, onSaved }: {
   const { draft } = editor
   return <div className="storage-stack" aria-labelledby="ml-policy-title">
     <div className="storage-row">
-      <h4 id="ml-policy-title" className="font-semibold">Automatic processing</h4>
+      <h4 id="ml-policy-title" className="text-[15px] font-semibold">Automatic processing</h4>
       {draft?.consent === true && <span className="storage-meta" role="status">{editor.enabledCount} of {draft.tasks.length} tasks enabled</span>}
     </div>
     {editor.toast}

@@ -86,7 +86,7 @@ function CompressionHistoryHeader({
   changeStatus: (status: CompressionStatusFilter) => void
 }) {
   return review ? (
-    <h4 id="compression-jobs-title" className={populated ? 'font-semibold' : 'sr-only'}>Awaiting review</h4>
+    <h4 id="compression-jobs-title" className={populated ? 'font-semibold' : 'sr-only'}>Ready for review</h4>
   ) : (
     <div className="storage-row">
       <h4 id="compression-jobs-title" className="font-semibold">History</h4>
