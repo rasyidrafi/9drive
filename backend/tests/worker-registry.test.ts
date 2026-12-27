@@ -108,6 +108,7 @@ Reflect.set(prisma.user, 'findUnique', async ({ where }: Row) => {
 })
 Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 Reflect.set(prisma.mediaPolicy, 'findUnique', async () => null)
+Reflect.set(prisma.compressionPolicy, 'findUnique', async () => null)
 Reflect.set(prisma.registeredWorker, 'findMany', async (args: Row) => {
   if (args.select?.status) findManyCalls.push(args)
   return [...workers.values()]

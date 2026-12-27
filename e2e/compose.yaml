@@ -132,6 +132,7 @@ services:
           pids: 128
     environment:
       AI_ENABLED: 'false'
+      TMPDIR: /tmp
       WORKER_URL: http://backend:4000/worker/v2/processing
       WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
     entrypoint: ["/bin/sh", "-c"]

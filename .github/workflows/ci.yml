@@ -58,7 +58,7 @@ jobs:
         run: |
           for target in thumbnail compression processing; do
             docker build --target "$target" -t "worker-check:$target" -f workers/Dockerfile backend
-            docker run --rm --network none --read-only --tmpfs /tmp:rw,size=128m --memory 1g --cpus 2 \
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m --memory 1g --cpus 2 \
               --mount "type=bind,src=$PWD/workers/smoke.mjs,dst=/app/smoke.mjs,readonly" \
               --entrypoint node "worker-check:$target" smoke.mjs "$target"
           done

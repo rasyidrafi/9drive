@@ -15,6 +15,7 @@ before(async () => {
   globalThis.__peopleThumbnailJobs = []
   globalThis.__peopleSchedule = makeJob
   vite = await (await import('vite')).createServer({
+    mode: 'ai',
     configFile: false,
     envFile: false,
     resolve: { alias: { '@': fileURLToPath(new URL('../../src', import.meta.url)) } },

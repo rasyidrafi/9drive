@@ -319,6 +319,12 @@ test('Google import reconciles provider content without undoing local moves or t
     },
   } }))
   replace(t, prisma, '$transaction', async (run: Function) => run({
+    aiCanonicalPreview: { deleteMany: async ({ where }: any) => {
+      assert.equal(where.userId, 'owner')
+      const ids = typeof where.fileId === 'string' ? [where.fileId] : where.fileId.in
+      for (const id of ids) assert.ok(records.has(id))
+      return { count: 0 }
+    } },
     mediaJob: { ...db.mediaJob, deleteMany: async ({ where }: any) => {
       for (const [key, job] of jobs) {
         if (job.fileId === where.fileId && job.userId === where.userId && job.sourceVersion !== where.sourceVersion.not) jobs.delete(key)
@@ -333,6 +339,7 @@ test('Google import reconciles provider content without undoing local moves or t
         return row
       },
       update,
+      updateMany: prisma.file.updateMany,
     },
   }))
 

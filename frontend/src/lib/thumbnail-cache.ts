@@ -270,11 +270,11 @@ export const invalidateThumbnail = cache.invalidate
 export const getThumbnailCacheStats = cache.stats
 export const resetThumbnailCacheStats = cache.resetStats
 
-const FACE_PREFIX = '/system/ai/people/faces/'
+const FACE_PREFIX = import.meta.env.MODE === 'ai' ? '/system/ai/people/faces/' : ''
 const THUMBNAIL_SUFFIX = '/thumbnail'
 
 export function isFaceThumbnailPath(path: string): boolean {
-  if (!path.startsWith(FACE_PREFIX) || path.includes('?') || path.includes('#')) return false
+  if (!FACE_PREFIX || !path.startsWith(FACE_PREFIX) || path.includes('?') || path.includes('#')) return false
   if (!path.endsWith(THUMBNAIL_SUFFIX)) return false
   const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
   return id !== '' && !id.includes('/')

@@ -11,7 +11,8 @@ case ${1:-core} in
   people) files+=(-f compose.ai.yaml -f compose.vector.yaml -f compose.people.yaml) ;;
   *) echo 'Usage: e2e/run.sh [core|ai|visual|vector|people]' >&2; exit 2 ;;
 esac
-compose() { docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
+# Use Compose directly for the processing Dockerfile outside the backend context.
+compose() { COMPOSE_BAKE=false docker compose --env-file /dev/null -p "$project" "${files[@]}" "$@"; }
 certdir=$(mktemp -d)
 cleanup() { rm -rf -- "$certdir"; compose down --volumes --remove-orphans --rmi local; }
 trap cleanup EXIT

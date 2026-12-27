@@ -7,7 +7,8 @@ project="nine-media-e2e-$(date +%s)-$$-$RANDOM"
 # shell, just as --env-file /dev/null isolates it from deployment .env files.
 export THUMBNAIL_REVALIDATION=true VITE_THUMBNAIL_REUSE=true
 export COMPRESSION_IMAGE_ENABLED=true COMPRESSION_VIDEO_ENABLED=false
-compose() { docker compose --env-file /dev/null -p "$project" -f compose.yaml -f compose.media.yaml "$@"; }
+# Use Compose directly for the processing Dockerfile outside the backend context.
+compose() { COMPOSE_BAKE=false docker compose --env-file /dev/null -p "$project" -f compose.yaml -f compose.media.yaml "$@"; }
 cleanup() { compose down --volumes --remove-orphans --rmi local; }
 trap cleanup EXIT
 
