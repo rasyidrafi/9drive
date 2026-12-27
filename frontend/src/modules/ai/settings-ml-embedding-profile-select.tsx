@@ -34,7 +34,7 @@ type SelectProps = {
   onSelect: (id: string | null) => void
 }
 
-export function EmbeddingProfileSelect({ options, selectedId, blockedLabel, disabled, onSelect }: SelectProps) {
+export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onSelect }: SelectProps) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -76,7 +76,7 @@ export function EmbeddingProfileSelect({ options, selectedId, blockedLabel, disa
         {options.map(({ profile, count, builtin }) => <li key={profile.id}>
           <button type="button" aria-pressed={selectedId === profile.id} className={`${optionStyle} ${selectedId === profile.id ? 'bg-selected' : ''}`}
             onClick={() => choose(profile.id)} onKeyDown={dismiss}>
-            <span className="min-w-0"><span className="block">{profile.label}</span><span className="block text-[11px] font-normal text-dim">{profile.modelRevision}</span></span>
+            <span className="min-w-0"><span className="block">{profile.label}</span><span className="block text-[11px] font-normal text-dim">{profile.modelRevision}{profile.task === 'face.analysis' && profile.peoplePolicy === null && ' · Analysis only'}</span></span>
             <RegisteredWorkers count={count} builtin={builtin} />
             {selectedId === profile.id && <Check size={14} className="text-accent" aria-hidden="true" />}
           </button>

@@ -77,7 +77,7 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!data || !draft || disabled || stale) return
+    if (!data || !draft || !dirty || disabled || stale) return
     const result = policySubmission({ saved: data, draft, profiles, analysisOnly })
     if (typeof result === 'string') {
       setFeedback({ text: result, error: true })
@@ -129,7 +129,6 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
 
   return {
     toast, data, loading, failed, reload, draft, disabled, stale, saving, feedback, analysisOnly, commands,
-    enabledCount: draft?.tasks.filter(row => row.enabled && (row.task !== 'face.analysis' || draft.faceConsent)).length ?? 0,
     dirty,
     withdrawing: Boolean(data && draft && taskWithdrawal(policyDraft(data), draft)),
   }

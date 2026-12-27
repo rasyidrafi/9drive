@@ -254,7 +254,7 @@ test('AI feature rows disclose model and worker details independently of switche
   assert.match(details.textContent, /Local classifier.*Built-in/)
   assert.match(details.textContent, /Paused/)
   assert.doesNotMatch(details.textContent, /External detector/)
-  assert.equal(button('Save automatic processing'), undefined)
+  assert.equal(button('Save automatic processing').disabled, true)
   await act(async () => toggle.click())
   assert.ok(!details.hidden && !toggle.checked)
   assert.match(details.textContent, /Automatic processing is off/)
@@ -266,6 +266,20 @@ test('AI feature rows disclose model and worker details independently of switche
   assert.equal(detection.getAttribute('aria-expanded'), 'false')
   assert.equal(classification.getAttribute('aria-expanded'), 'true')
   assert.ok(!details.hidden)
+})
+
+test('enabled AI features warn below the title only when no worker is registered', async () => {
+  await render('processing-ai', [], { workers: [] })
+  const rows = container.querySelectorAll('.ai-policy-grid .ai-feature-row')
+  assert.equal(rows.length, 4)
+  for (const row of rows) {
+    const warning = () => row.querySelector('.storage-meta .text-danger')
+    assert.match(warning().textContent, /No worker registered/)
+    await act(async () => row.querySelector('[role="switch"]').click())
+    assert.ok(warning() === null)
+    await act(async () => row.querySelector('[role="switch"]').click())
+    assert.ok(warning())
+  }
 })
 
 test('all four model-agnostic features group workers by exact model and revision in a scroll region', async () => {
@@ -309,7 +323,7 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   assert.match(embedToggle.textContent, /Image embedding/)
   assert.equal(face.checked, false)
   assert.equal(faceRow.querySelectorAll('input').length, 1)
-  assert.equal(button('Save automatic processing'), undefined)
+  assert.equal(button('Save automatic processing').disabled, true)
   await act(async () => embedToggle.click())
   assert.match(embeddingPicker(embedRow).textContent, /embedding-a/)
   await act(async () => face.click())
@@ -333,6 +347,23 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   assert.equal(save.body.policyVersion, 8)
   assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, profileId: 'face-a' })
   assert.ok(button('Try one image'))
+})
+
+test('face profile dropdown distinguishes the built-in from an analysis-only profile without workers', async () => {
+  const alternative = profile('SFace', 'face.analysis', { modelId: 'opencv-zoo/yunet-sface', modelRevision: 'v1' })
+  await render('processing-ai', [], {
+    profiles: [...catalog, { ...alternative, peoplePolicy: null, video: false }],
+    workers: [{ id: 'worker-5', name: 'Local face', status: 'active', online: true, grants: [{ task: 'face.analysis', ...faceModel }] }],
+  })
+  const row = container.querySelector('input[role="switch"][aria-label="Face analysis"]').closest('li')
+  await act(async () => row.querySelector('button[aria-expanded]').click())
+  const trigger = embeddingPicker(row)
+  await act(async () => trigger.click())
+  assert.match(embeddingOption(trigger, 'face-a').textContent, /Built-in/)
+  assert.match(embeddingOption(trigger, 'SFace').textContent, /Analysis only.*No workers/)
+  await chooseEmbedding(row, 'SFace')
+  assert.match(trigger.textContent, /SFace/)
+  assert.match(row.textContent, /do not appear in People/)
 })
 
 test('embedding disclosure matches exact catalog grants when switching default', async () => {
@@ -426,14 +457,21 @@ test('legacy opted-out policies stay off until an individual feature is enabled 
   const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
   const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   assert.ok(!face.disabled && !embed.disabled && !face.checked && !embed.checked)
-  assert.equal(button('Save automatic processing'), undefined)
+  const save = button('Save automatic processing')
+  const reset = button('Reset changes')
+  assert.ok(save.disabled && reset.disabled)
   const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
   assert.equal(embeddingPicker(row).disabled, false)
   assert.match(row.textContent, /existing albums and results stay available/i)
   await act(async () => embed.click())
+  assert.ok(!save.disabled && !reset.disabled)
+  await act(async () => reset.click())
+  assert.ok(!embed.checked && save.disabled && reset.disabled)
+  await act(async () => embed.click())
   assert.equal(calls.some(call => call.path === '/system/ai/policy' && call.method === 'PUT'), false)
-  await act(async () => button('Save automatic processing').click())
+  await act(async () => save.click())
+  assert.ok(save.disabled && reset.disabled)
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
   assert.equal('consent' in saved, false)
   assert.deepEqual(saved.tasks.filter(task => task.enabled).map(task => task.task), ['image.embedding'])

@@ -6,7 +6,7 @@ import {
 } from './machine-learning'
 import { groupFeatureWorkers } from './settings-ml-feature-model-groups'
 import { FeatureModelList, FeatureModelSummary } from './settings-ml-feature-model-workers'
-import { BuiltinBadge, EmbeddingProfileSelect } from './settings-ml-embedding-profile-select'
+import { BuiltinBadge, ProfileSelect } from './settings-ml-embedding-profile-select'
 import { videoNotice } from './settings-ml-notices'
 import type { PolicyEditor } from './settings-ml-policy-state'
 import './settings-ml-features.css'
@@ -101,7 +101,11 @@ function FeatureHeader({ row, editor, expanded, onToggle, entries, configured = 
       <Icon size={17} aria-hidden="true" className={row.enabled ? 'text-accent' : 'text-dim'} />
       <span className="min-w-0">
         <span className="block font-medium">{taskNames[row.task]}</span>
-        <span className="storage-meta mt-0.5 block">{description}</span>
+        <span className="storage-meta mt-0.5 block">
+          {row.enabled && configured && entries?.length === 0
+            ? <span className="text-danger">No worker registered. Automatic processing won’t run.</span>
+            : description}
+        </span>
       </span>
       {configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>}
       <ChevronDown size={15} aria-hidden="true" className={expanded ? 'text-accent' : '-rotate-90 text-dim'} />
@@ -153,7 +157,7 @@ function ProfilePicker({ editor, row, workers, builtins, profiles, profile, sele
   const only = available.at(0)
   if (only === undefined) return <p>{selectedId !== null ? 'This default is blocked. No other profile is available.' : 'No approved profile is available.'}</p>
   if (showSingleProfile({ available, row, selectedId, only })) return <p>Profile: <strong>{only.label}</strong></p>
-  if (row.task === 'image.embedding') return <EmbeddingProfileSelect
+  return <ProfileSelect
     options={available.map(entry => {
       const matches = featureWorkers({ row, workers, builtins }, entry)
       return { profile: entry, count: matches?.length ?? null, builtin: matches?.some(worker => worker.builtin) ?? false }
@@ -163,14 +167,6 @@ function ProfilePicker({ editor, row, workers, builtins, profiles, profile, sele
     disabled={editor.disabled}
     onSelect={id => editor.commands.setProfile(row.task, id)}
   />
-  return <label className="ai-model-picker">
-    <span>Default profile</span>
-    <select value={selectedId ?? ''} onChange={event => editor.commands.setProfile(row.task, event.target.value === '' ? null : event.target.value)}>
-      <option value="">Choose a profile…</option>
-      <BlockedOption selectedId={selectedId} profile={profile} />
-      {available.map(entry => <option key={entry.id} value={entry.id}>{entry.label} · {entry.modelRevision}</option>)}
-    </select>
-  </label>
 }
 
 function showSingleProfile({ available, row, selectedId, only }: {
@@ -184,11 +180,6 @@ type ProfileSelection = { selectedId: string | null; profile?: AiProfile }
 function blockedProfileLabel({ selectedId, profile }: ProfileSelection) {
   if (selectedId === null || (profile && profileCanRun(profile))) return null
   return profile?.label ?? 'Unknown profile'
-}
-
-function BlockedOption(selection: ProfileSelection) {
-  const label = blockedProfileLabel(selection)
-  return label === null ? null : <option value={selection.selectedId ?? ''} disabled>{label} (blocked)</option>
 }
 
 function isCurrentFaceDefault(policy: AiPolicy | null, profileId: string) {
@@ -223,7 +214,7 @@ function ProfileRow(props: RowProps) {
   const entries = profile ? featureWorkers(props, profile) : null
   const older = candidates.filter(entry => entry.id !== selectedId && entry.queued > 0)
   const configured = profile ? profileCanRun(profile) : false
-  return <li className={row.task === 'image.embedding' ? 'min-w-0' : 'min-w-0 border-b border-line'}>
+  return <li className="min-w-0">
     <FeatureHeader {...props} entries={entries} configured={configured} />
     <div id={`ml-workers-${row.task}`} hidden={!expanded} className="ai-feature-details ai-profile-details">
       <ProfilePicker {...props} profiles={candidates} profile={profile} selectedId={selectedId} />
