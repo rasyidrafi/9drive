@@ -11,13 +11,27 @@ services:
   backend:
     networks: [default, ai-internal]
     build:
+      target: with-contracts
+      additional_contexts: {contracts: ../contracts}
       args: { AI_ENABLED: 'true' }
     environment:
       AI_ENABLED: 'true'
       AI_REDIS_HOST: ai-redis
+      AI_PROFILES: &fixture-profiles >-
+        [
+          {"task":"image.embedding","modelId":"fixture/multi-1","modelRevision":"v1","label":"Multi fixture","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":1536,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"image.embedding","modelId":"fixture/multi-alt","modelRevision":"v7","label":"Alternate fixture","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":1536,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"image.embedding","modelId":"fixture/auto-1","modelRevision":"auto-v1","label":"Automation fixture","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":1536,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"image.embedding","modelId":"fixture/A","modelRevision":"v1","label":"Protocol fixture","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":1536,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"image.embedding","modelId":"fixture","modelRevision":"v1","label":"Embedding I","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":3,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"image.embedding","modelId":"fixture","modelRevision":"v2","label":"Embedding J","contract":"image-vector-v1","rendition":"preview-384","sampling":"single-v1","maxFrames":1,"maxFaces":0,"dimension":3,"norm":"nonzero","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"face.analysis","modelId":"fixture/face-s","modelRevision":"v1","label":"Synthetic Face S","contract":"face-tracks-v1","rendition":"preview-1536","sampling":"single-v1","maxFrames":1,"maxFaces":16,"dimension":512,"norm":"l2","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":"edgeface-s-heuristic-v1","artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null},
+          {"task":"face.analysis","modelId":"fixture/face-x","modelRevision":"v1","label":"Synthetic Face X","contract":"face-tracks-v1","rendition":"preview-1536","sampling":"single-v1","maxFrames":1,"maxFaces":16,"dimension":256,"norm":"l2","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null}
+        ]
   processing-worker:
     environment:
       AI_ENABLED: 'true'
+      AI_PROFILES: *fixture-profiles
   frontend:
     networks: [default, worker-edge]
     volumes: [test-trust:/test-trust]
@@ -28,8 +42,9 @@ services:
       AI_ENABLED: 'true'
   classifier:
     networks: [worker-edge]
-    build: {context: ../worker, target: palette}
+    build: {context: .., dockerfile: worker/Dockerfile, target: palette}
     environment:
+      AI_PROFILES: *fixture-profiles
       NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v2/ai
       SSL_CERT_FILE: /test-trust/frontend.crt
       NINE_DRIVE_GRANTS: '[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'

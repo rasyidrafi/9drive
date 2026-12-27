@@ -1,13 +1,14 @@
 import { apiFetch } from '@/lib/api'
-import { facesPath, peoplePath, root, type FacesPathOptions, type PeoplePathOptions } from './people-paths'
+import { facesPath, peoplePath, root, type FacesPathOptions, type GroupingScope, type PeoplePathOptions } from './people-paths'
 import { isCount, isId, isRecord, validPerson, validStatus, type Person, type Status } from './people-status-contract'
 
-export { PEOPLE_PAGE_SIZE, clampOffset, faceThumbnailPath, facesPath, peoplePath, root, type FaceView } from './people-paths'
+export { PEOPLE_PAGE_SIZE, clampOffset, faceThumbnailPath, facesPath, peoplePath, root, type FaceView, type PeopleMode } from './people-paths'
 export type { Person, Status } from './people-status-contract'
 
 export type Face = {
   id: string
   fileId: string
+  profileId: string
   personId: string | null
   confirmed: boolean
   suggestion: Person | null
@@ -25,12 +26,22 @@ export type Action =
   | { type: 'hide'; personId: string; hidden: boolean }
   | { type: 'cover'; personId: string; faceId: string | null }
   | { type: 'merge' | 'separate'; personId: string; sourceId: string }
+  | { type: 'link'; clusterId: string; identityId: string }
+  | { type: 'unlink'; clusterId: string; revealHidden?: boolean }
   | { type: 'undo' }
+
+export type PeopleProfile = {
+  id: string; task: string; modelId: string; modelRevision: string; label: string; dimension: number
+  peoplePolicy: string | null; video: boolean; approved: boolean; disposition: string; results: number; clusters: number
+}
 
 export type Run = (action: Action, questionRevision?: number) => Promise<boolean>
 
 export type PeopleList = { items: Person[]; total: number; revision: number }
 export type FaceList = { items: Face[]; total: number; revision: number; person: Person | null }
+export type LinkPreview = { revision: number; sourceFiles: number; targetFiles: number; overlap: number; uniqueFiles: number; conflict: boolean }
+export type DetachedIdentity = { id: string; name: string | null; hidden: boolean }
+export type DetachedIdentityPage = { revision: number; total: number; items: DetachedIdentity[] }
 
 const HTTP_UNAUTHORIZED = 401
 const HTTP_FORBIDDEN = 403
@@ -39,9 +50,23 @@ const HTTP_CONFLICT = 409
 
 type FetchJson = <T>(path: string, options?: RequestInit) => Promise<T>
 
+function validLinkPreview(value: unknown): value is LinkPreview {
+  return isRecord(value) && typeof value.conflict === 'boolean' &&
+    [value.revision, value.sourceFiles, value.targetFiles, value.overlap, value.uniqueFiles].every(isCount)
+}
+
+function validDetachedIdentity(value: unknown): value is DetachedIdentity {
+  return isRecord(value) && isId(value.id) && (value.name === null || typeof value.name === 'string') && typeof value.hidden === 'boolean'
+}
+
+function validDetachedPage(value: unknown): value is DetachedIdentityPage {
+  return isRecord(value) && isCount(value.revision) && isCount(value.total) && Array.isArray(value.items) && value.items.every(validDetachedIdentity)
+}
+
 function validFaceDecision(value: Record<string, unknown>): boolean {
   return typeof value.confirmed === 'boolean' && typeof value.skipped === 'boolean' &&
-    [value.suggestion, value.alternative].every((person) => person === null || validPerson(person))
+    [value.suggestion, value.alternative].every((person) => person === null ||
+      (validPerson(person) && person.kind === 'cluster' && person.profileIds[0] === value.profileId))
 }
 
 function validFace(value: unknown): value is Face {
@@ -49,11 +74,20 @@ function validFace(value: unknown): value is Face {
     isRecord(value) &&
     isId(value.id) &&
     isId(value.fileId) &&
+    isId(value.profileId) &&
     (value.personId === null || isId(value.personId)) &&
     validFaceDecision(value) &&
     typeof value.date === 'string' &&
     isCount(value.slot)
   )
+}
+
+function validProfile(value: unknown): value is PeopleProfile {
+  return isRecord(value) &&
+    [value.id, value.task, value.modelId, value.modelRevision, value.label, value.disposition].every(isId) &&
+    [value.dimension, value.results, value.clusters].every(isCount) &&
+    (value.peoplePolicy === null || isId(value.peoplePolicy)) &&
+    typeof value.video === 'boolean' && typeof value.approved === 'boolean'
 }
 
 function validPeopleList(value: unknown): value is PeopleList {
@@ -133,8 +167,12 @@ export function isStaleError(error: unknown): boolean {
 }
 
 export function isPeopleUnavailable(error: unknown) {
+  return isPeopleAccessDenied(error) || errorStatus(error) === HTTP_NOT_FOUND
+}
+
+export function isPeopleAccessDenied(error: unknown) {
   const status = errorStatus(error)
-  return status === HTTP_UNAUTHORIZED || status === HTTP_FORBIDDEN || status === HTTP_NOT_FOUND
+  return status === HTTP_UNAUTHORIZED || status === HTTP_FORBIDDEN
 }
 
 export function errorStatus(error: unknown): number | null {
@@ -143,24 +181,27 @@ export function errorStatus(error: unknown): number | null {
 }
 
 type Revision = { revision: number }
+type GroupingChange = Revision & GroupingScope
 type PolicyChange = Revision & { enabled: boolean }
-type PeopleAction = Revision & { action: Action }
 type ReadOptions = { signal?: AbortSignal }
+type PeopleAction = Revision & { action: Action } & ReadOptions
 type PeopleListOptions = PeoplePathOptions & ReadOptions
 type FaceListOptions = FacesPathOptions & ReadOptions
 
 type RevisionWrite =
   | { endpoint: 'policy'; payload: PolicyChange }
-  | { endpoint: 'reset' | 'retry'; payload: Revision }
-  | { endpoint: 'actions'; payload: PeopleAction }
+  | { endpoint: 'reset' | 'retry'; payload: GroupingChange }
+  | { endpoint: 'actions'; payload: Omit<PeopleAction, 'signal'>; signal?: AbortSignal }
 
 async function writeRevision(
   fetchJson: FetchJson,
-  { endpoint, payload }: RevisionWrite,
+  write: RevisionWrite,
 ): Promise<Revision> {
+  const { endpoint, payload } = write
   const data = await fetchJson<unknown>(`${root}/${endpoint}`, {
     method: endpoint === 'policy' ? 'PUT' : 'POST',
     cache: 'no-store',
+    ...('signal' in write && write.signal ? { signal: write.signal } : {}),
     body: JSON.stringify(payload),
   })
   const label = endpoint === 'actions' ? 'action' : endpoint
@@ -171,6 +212,32 @@ async function writeRevision(
 
 export function createPeopleApi({ fetchJson = apiFetch }: { fetchJson?: FetchJson } = {}) {
   return {
+    async previewLink({ signal, ...selection }: Revision & ReadOptions & { clusterId: string; identityId: string }): Promise<LinkPreview> {
+      const data = await fetchJson<unknown>(`${root}/link-preview`, {
+        method: 'POST', signal, cache: 'no-store', body: JSON.stringify(selection),
+      })
+      if (!validLinkPreview(data)) throw new Error('Invalid People link preview')
+      return data
+    },
+    async searchDetached({ signal, query, ...search }: ReadOptions & { query: string; offset: number; limit: number; revision?: number }): Promise<DetachedIdentityPage> {
+      const data = await fetchJson<unknown>(`${root}/detached/search`, {
+        method: 'POST', signal, cache: 'no-store', body: JSON.stringify({ ...search, 'q': query.trim() }),
+      })
+      if (!validDetachedPage(data)) throw new Error('Invalid saved people list')
+      return data
+    },
+    async deleteDetached({ signal, ...selection }: Revision & ReadOptions & { identityId: string }): Promise<Revision> {
+      const data = await fetchJson<unknown>(`${root}/detached/delete`, {
+        method: 'POST', signal, cache: 'no-store', body: JSON.stringify(selection),
+      })
+      if (!isRecord(data) || !isCount(data.revision)) throw new Error('Invalid saved person deletion response')
+      return { revision: data.revision }
+    },
+    async listProfiles({ signal }: ReadOptions = {}): Promise<PeopleProfile[]> {
+      const data = await fetchJson<unknown>('/system/ai/profiles', { signal, cache: 'no-store' })
+      if (!isRecord(data) || !Array.isArray(data.profiles) || !data.profiles.every(validProfile)) throw new Error('Invalid AI profiles')
+      return data.profiles.filter(profile => profile.task === 'face.analysis')
+    },
     getAvailability({ signal }: ReadOptions): Promise<unknown> {
       return fetchJson<unknown>(`${root}/availability`, { signal, cache: 'no-store' })
     },
@@ -182,18 +249,18 @@ export function createPeopleApi({ fetchJson = apiFetch }: { fetchJson?: FetchJso
     setPolicy({ enabled, revision }: PolicyChange): Promise<Revision> {
       return writeRevision(fetchJson, { endpoint: 'policy', payload: { enabled, revision } })
     },
-    reset({ revision }: Revision): Promise<Revision> {
-      return writeRevision(fetchJson, { endpoint: 'reset', payload: { revision } })
+    reset(payload: GroupingChange): Promise<Revision> {
+      return writeRevision(fetchJson, { endpoint: 'reset', payload })
     },
-    retry({ revision }: Revision): Promise<Revision> {
-      return writeRevision(fetchJson, { endpoint: 'retry', payload: { revision } })
+    retry(payload: GroupingChange): Promise<Revision> {
+      return writeRevision(fetchJson, { endpoint: 'retry', payload })
     },
-    postAction({ revision, action }: PeopleAction): Promise<Revision> {
-      return writeRevision(fetchJson, { endpoint: 'actions', payload: { revision, action } })
+    postAction({ revision, action, signal }: PeopleAction): Promise<Revision> {
+      return writeRevision(fetchJson, { endpoint: 'actions', payload: { revision, action }, signal })
     },
-    async listPeople({ hidden, query, offset, signal, limit }: PeopleListOptions): Promise<PeopleList> {
+    async listPeople({ query, signal, ...options }: PeopleListOptions): Promise<PeopleList> {
       const search = query.trim()
-      const data = await fetchJson<unknown>(peoplePath({ hidden, query: search, offset, limit }), {
+      const data = await fetchJson<unknown>(peoplePath({ ...options, query: search }), {
         signal,
         cache: 'no-store',
         ...(search ? { method: 'POST', body: JSON.stringify({ 'q': search }) } : {}),
@@ -201,8 +268,8 @@ export function createPeopleApi({ fetchJson = apiFetch }: { fetchJson?: FetchJso
       if (!validPeopleList(data)) throw new Error('Invalid people list')
       return data
     },
-    async listFaces({ view, personId, offset, signal, limit }: FaceListOptions): Promise<FaceList> {
-      const path = facesPath({ view, personId, offset, limit })
+    async listFaces({ signal, ...options }: FaceListOptions): Promise<FaceList> {
+      const path = facesPath(options)
       const data = await fetchJson<unknown>(path, { signal, cache: 'no-store' })
       if (!validFaceList(data)) throw new Error('Invalid face list')
       return data

@@ -71,7 +71,7 @@ function DecisionAction({ faces, candidate, selectedPerson, ids, mode, descripti
   mode: 'confirm' | 'reject'; description: string; run: Run; busy: boolean; onClose: () => void
 }) {
   const decisionTarget = selectedPerson ?? candidate
-  if (decisionTarget === null) return null
+  if (decisionTarget === null || decisionTarget.kind !== 'cluster' || decisionTarget.profileIds[0] !== faces[0]?.profileId) return null
   const confirm = mode === 'confirm'
   const label = personLabel(decisionTarget)
   const moving = movingDecision(faces, decisionTarget)
@@ -95,8 +95,9 @@ function CoverFaceAction({ selectedPerson, ids, description, run, busy, onClose 
   </ActionDialog>
 }
 
-function DestinationChooser({ mode, choice, target, name, excluded, onDestination, onTarget, onName }: {
+function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName }: {
   mode: FaceMode; choice: Destination | null; target: Person | null; name: string; excluded: string[]
+  profileId: string
   onDestination: (value: Destination) => void; onTarget: (person: Person | null) => void; onName: (value: string) => void
 }) {
   const destinationId = useId()
@@ -114,7 +115,7 @@ function DestinationChooser({ mode, choice, target, name, excluded, onDestinatio
           ))}
         </fieldset>
       )}
-      {choice === 'existing' && <PersonChooser exclude={excluded} selected={target} onSelect={onTarget} />}
+      {choice === 'existing' && <PersonChooser exclude={excluded} selected={target} onSelect={onTarget} profileId={profileId} />}
       {choice === 'new' && <NameField value={name} onChange={onName} optional />}
     </>
   )
@@ -127,6 +128,7 @@ function DestinationAction({ faces, candidate, ids, grouped, mode, description, 
   const [target, setTarget] = useState<Person | null>(null)
   const [name, setName] = useState('')
   const [destination, setDestination] = useState<Destination | null>(null)
+  const profileId = faces[0].profileId
   const choice = destinationChoice(mode, destination)
   const newPerson = name.trim()
   const action = buildDestinationAction({ choice, ids, target, newPerson })
@@ -138,7 +140,7 @@ function DestinationAction({ faces, candidate, ids, grouped, mode, description, 
   const chooseDestination = (value: Destination) => { setDestination(value); setTarget(null) }
   return (
     <ActionDialog title={title} description={description} run={run} busy={busy} onClose={onClose} submit={submit} action={action} impact={impact}>
-      <DestinationChooser mode={mode} choice={choice} target={target} name={name} excluded={excluded}
+      <DestinationChooser mode={mode} choice={choice} target={target} name={name} excluded={excluded} profileId={profileId}
         onDestination={chooseDestination} onTarget={setTarget} onName={setName} />
     </ActionDialog>
   )

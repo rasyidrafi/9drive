@@ -80,6 +80,8 @@ services:
       context: ../backend
       dockerfile: ../workers/Dockerfile
       target: processing
+      additional_contexts:
+        contracts: ../contracts
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -102,6 +104,7 @@ services:
       WORKER_TOKEN_FILE: /run/secrets/processing-worker
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
       WORKER_TASKS: ${WORKER_TASKS:-image.rendition,video.rendition,video.frame}
+      AI_PROFILES: ${AI_PROFILES:-[]}
       RENDITION_GPU: ${RENDITION_GPU:-}
       VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
       VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}

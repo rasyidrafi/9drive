@@ -4,11 +4,11 @@
 
 ## Enroll and run
 
-In **Settings → Workers → AI → Register worker**, approve the tasks this host supports. OCR, captioning, classification and object detection need only the task name in the UI. On the worker host, fill in your plugin's actual `modelId` and `modelRevision` for those tasks in the configuration below. Copy the admin-approved image embedding model and revision. Face analysis is locked to the [verified YuNet + EdgeFace-S GAMMA release](examples/real_models/FACE_MODELS.md). One credential covers 1–32 distinct grants. Use the same concrete settings for `register` and `run`.
+In **Settings → Workers → AI → Register worker**, approve the tasks this host supports. OCR, captioning, classification and object detection need only the task name in the UI; supply the plugin's actual `modelId` and `modelRevision` in the worker configuration. For Face and image embedding choose an approved profile and copy its exact model tuple. One credential covers 1–32 distinct grants, including multiple profiles of the same pinned task. Use the same concrete settings for `register` and `run`.
 
 ```sh
 cd worker
-export NINE_DRIVE_GRANTS='[{"task":"image.embedding","modelId":"sample/encoder","modelRevision":"v1"},{"task":"image.ocr","modelId":"sample/reader","modelRevision":"v2"}]'
+export NINE_DRIVE_GRANTS='[{"task":"image.ocr","modelId":"sample/reader","modelRevision":"v2"}]'
 # Replace the example host with your trusted HTTPS origin.
 export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v2/ai
 # Optional credential location:
@@ -32,7 +32,9 @@ PYTHONPATH="$PWD:$PWD/examples" python -m nine_drive_worker run --plugin local_t
 
 Use `--once` for one immediate claim (empty queue also exits 0). The runner renews leases and discards results on lease loss. Select **Try one image** to verify enrollment. Automatic processing and biometric storage require separate consent.
 
-The native AI v2 protocol registers with `protocolVersion: 2` and sends heartbeat `{ "protocolVersion": 2, "capabilities": {} }`. Claim via `POST /claim`; claims and completion envelopes use `schemaVersion: 2`. Use the returned `leaseToken` only in the `X-Worker-Lease` header. `POST /jobs/:id/cancel` and `/retry` accept `{}`; cancel releases the lease and retry reports a temporary retryable failure. Legacy v1 paths and lease headers are not accepted.
+AI uses `/worker/v2/ai`. Discovery reports `namespaces.ai.aiSchemaVersion: 3`; registration and heartbeat require both `protocolVersion: 2` and `aiSchemaVersion: 3`. Claims and completion envelopes use `schemaVersion: 3`. Use the returned `leaseToken` only in the `X-Worker-Lease` header. `POST /jobs/:id/cancel` and `/retry` accept `{}`; cancel releases the lease and retry reports a temporary retryable failure. Older AI schema versions are not accepted.
+
+The worker reads [`contracts/ai/profiles.json`](../contracts/ai/profiles.json). For additional profiles, set `AI_PROFILES` to the same JSON array of approved descriptors used by the server. It adds entries; it cannot override a preset. Each pinned claim must carry the digest of the local approved descriptor for its exact tuple. The digest excludes `id`, `label`, and `peoplePolicy`, so changing display or matching metadata alone does not affect inference. Missing or mismatched digests prevent the worker from fetching input. Open-task claims do not carry a profile digest. This configuration does not load plugins or download weights. When copying the worker outside the repository, place `contracts/ai/profiles.json` next to `nine_drive_worker/`. Both Dockerfiles copy this manifest from the `9drive/` build context.
 
 ## Plugin contract
 
@@ -40,19 +42,25 @@ Implement a trusted synchronous `process(preview: bytes, job)` as in [local_task
 
 The claim describes each WebP. `Client.frames(lease)` reads either one raw `image/webp` or `application/json` containing `{"frames":["<base64 WebP>","<base64 WebP>"]}` (2–4 frames, 12 MiB JSON maximum, 2 MiB per decoded WebP). The runner combines per-frame plugin results and adds `frameIndex` to faces, objects and OCR lines. **Plugins must not add this field themselves.** Direct protocol clients must first fetch input on the current lease and include the zero-based index of the returned frame on each spatial entry (integer 0–3, always 0 for one frame).
 
-For `face.analysis`, register `nine-drive/yunet-edgeface-s-gamma` at `yunet23mar-edgeface-s-gamma-v1` (YuNet + EdgeFace-S GAMMA). The plugin returns up to 64 candidates per frame, each with `box`, detector `score`, a normalized 512-element `vector`, and `quality` with `size`, `sharpness`, `exposure`, `pose`, and `visibility` in [0,1]. Do not truncate to 16 inside the plugin. The runner associates only mutually unique motion/appearance candidates between consecutive sampled frames, and leaves ambiguous or interrupted tracks separate. It picks the best face in each track by the sum of its quality signals, breaking ties by detector score and then earlier frame. It ranks tracks the same way and delivers at most 16. Only the representative carries a vector and quality; the runner adds plain `observations` for linked frames. These heuristics do not establish identity across files.
+For `face.analysis`, return up to 64 candidates per frame, each with `box`, detector `score`, a finite unit `vector` of the exact profile dimension, and `quality` with `size`, `sharpness`, `exposure`, `pose`, and `visibility` in [0,1]. The runner ranks candidates and caps final tracks to the profile's limit. The [YuNet + EdgeFace-S GAMMA adapter](examples/real_models/FACE_MODELS.md) uses 512 dimensions and links only mutually unique candidates in consecutive supplied frames. Its best observation represents each track, ranked by quality sum, detector score, then earlier frame. The runner adds plain `observations` for linked frames; external Face profiles emit single-observation tracks rather than inheriting those motion/appearance thresholds. None of this establishes identity across files.
 
-Run one face job per worker process, with two CPU inference threads and one inter-op thread; avoid nested OpenCV/BLAS pools. Built-in model setup and verification are documented in the [real-model example](examples/real_models/README.md). Never log predictions, preview bytes, or embeddings.
+`image.embedding` receives one preview and returns a finite `vector` of the profile's exact dimension. Its manifest norm is either `l2` (unit length within 0.001) or `nonzero`. The runner does not pool vectors across previews.
+
+Before loading an embedding session, the managed SigLIP adapter verifies `vision_model_int8.onnx` and `preprocessor_config.json` in the existing SigLIP model directory against its approved profile. An absent file reports a temporary failure; a hash mismatch fails inference. It loads only verified model bytes and does not reuse an unverified classification session or cached vector. After repairing installed artifacts, restart the worker to reload its sessions. External and synthetic adapters do not use this managed artifact loader.
+
+Completion JSON is limited to 256 KiB. When approving a larger Face vector dimension, set `maxFaces` low enough for the corresponding worst-case payload. An oversized encoded result fails the job; the runner does not strip tracks to fit the transport limit.
+
+Run one face job at a time per worker process, with two CPU inference threads and one inter-op thread; avoid nested OpenCV/BLAS pools. Built-in model setup and verification are documented in the [real-model example](examples/real_models/README.md). Never log predictions, preview bytes, or embeddings.
 
 Run `python -m unittest discover -s tests` from `worker/`. See the [real-model example](examples/real_models/README.md).
 
 ## Verify the connection with a CPU classifier
 
-The `palette` Docker target includes a small Pillow plugin that measures color proportions in a downsampled preview and maps obvious colors conservatively onto taxonomy v1 labels (`other` otherwise). Its scores are fractions of the sample, **not** semantic confidence. It does not identify people or objects and needs no downloaded model. In Settings register a worker with task `image.classification`, model ID `example/palette`, revision `v1`, concurrency `1`. On the worker host, in Bash from `worker/`, replace `drive.example.com` with your server:
+The `palette` Docker target includes a small Pillow plugin that measures color proportions in a downsampled preview and maps obvious colors conservatively onto taxonomy v1 labels (`other` otherwise). Its scores are fractions of the sample, **not** semantic confidence. It does not identify people or objects and needs no downloaded model. In Settings register a worker with task `image.classification`, model ID `example/palette`, revision `v1`, concurrency `1`. On the worker host, in Bash from `9drive/`, replace `drive.example.com` with your server:
 
 ```bash
 set +x
-docker build --target palette -t 9drive-palette .
+docker build -f worker/Dockerfile --target palette -t 9drive-palette .
 export NINE_DRIVE_GRANTS='[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'
 export NINE_DRIVE_WORKER_URL=https://drive.example.com/api/worker/v2/ai
 args=(-e NINE_DRIVE_GRANTS -e NINE_DRIVE_WORKER_URL

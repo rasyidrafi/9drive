@@ -1,0 +1,28 @@
+/* Video.js places the seek thumb at z-index 10. Keep the common marker layer
+   above it while leaving the track and thumb interactive between markers. */
+.folio-detection-markers { position: absolute; inset: 0; pointer-events: none; }
+.media-time-slider:has(.folio-detection-markers) { position: relative; }
+.media-time-slider .folio-detection-markers { z-index: 11; }
+
+.folio-detection-marker {
+  position: absolute;
+  top: 50%;
+  translate: -50% -50%;
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.folio-detection-marker::after { content: ''; position: absolute; inset: -8px -5px; }
+.folio-detection-marker[data-paired=top] { top: calc(50% - 3px); }
+.folio-detection-marker[data-paired=bottom] { top: calc(50% + 3px); }
+.folio-detection-marker[data-paired=top]::after { bottom: 0; }
+.folio-detection-marker[data-paired=bottom]::after { top: 0; }
+.folio-detection-marker:is(:focus-visible, :hover) { box-shadow: 0 0 0 1px white; }
+.folio-video-media .media-time-slider:has(.folio-detection-marker[aria-current]) .media-time-slider-thumb {
+  opacity: 1;
+  scale: 1;
+}

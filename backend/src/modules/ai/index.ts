@@ -9,6 +9,8 @@ import express from 'express'
 import { aiAdminRouter } from './admin.routes.js'
 import { aiRoutingRouter } from './routing.routes.js'
 import { automationRouter } from './automation.routes.js'
+import { profilesRouter } from './profiles.routes.js'
+import { syncProfiles } from './profiles.js'
 import { workerAuthRouter } from './worker-auth.js'
 import { inputRouter } from './input.routes.js'
 import { jobRouter } from './job.routes.js'
@@ -30,11 +32,28 @@ import { tasks } from './tasks.js'
 
 export const workerTasks: readonly string[] = tasks
 
-const vectors = vectorConfig()
-const people = peopleConfig(vectors)
 const workerMount = '/worker/v2/ai'
 let wakeThumbnailWorker: (() => void) | undefined
+
+function configure() {
+  const vectors = vectorConfig()
+  return { vectors, people: peopleConfig(vectors) }
+}
+
+let configured: ReturnType<typeof configure> | undefined
+
+export async function initialize() {
+  await syncProfiles()
+  configured = configure()
+}
+
+function configuration() {
+  if (!configured) throw new Error('AI extension is not initialized')
+  return configured
+}
+
 export function start() {
+  const { vectors, people } = configuration()
   // DESIGN: Seed at startup; reads also recover an empty taxonomy table.
   void ensureDefaultTaxonomy().catch(() => undefined)
   startQueue()
@@ -46,7 +65,8 @@ export function start() {
   }
 }
 
-export function mount(app: express.Express) {
+export function mount(app: express.Router) {
+  const { vectors, people } = configuration()
   if (people) installPeopleThumbnails({
     enabled: async userId => !!(await prisma.user.findFirst({
       where: { id: userId, role: 'admin', status: 'active', aiVectorPolicy: { face: true }, aiPeopleState: { enabled: true } },
@@ -65,5 +85,5 @@ export function mount(app: express.Express) {
   if (vectors) app.use('/system/ai/vector', vectorRouter(vectors))
   if (people) app.use('/system/ai/people', peopleRouter(people))
   app.use('/system/ai/routing', aiRoutingRouter)
-  app.use('/system/ai', taxonomyAdminRouter(), automationRouter, aiAdminRouter)
+  app.use('/system/ai', profilesRouter(people !== undefined), taxonomyAdminRouter(), automationRouter, aiAdminRouter)
 }

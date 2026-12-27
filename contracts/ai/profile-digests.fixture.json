@@ -1,0 +1,20 @@
+[
+  {
+    "task": "face.analysis",
+    "modelId": "nine-drive/yunet-edgeface-s-gamma",
+    "modelRevision": "yunet23mar-edgeface-s-gamma-v1",
+    "profileDigest": "e9484c5237ddd0156da3dd66bea6cf13fc05ac872580f966e02fd73a0ecd3cc1"
+  },
+  {
+    "task": "image.embedding",
+    "modelId": "xenova/clip-vit-base-patch32",
+    "modelRevision": "quantized-6b7c52",
+    "profileDigest": "533a7b47ac4758a55a51db67a4b7d2350702d161779b607546ca55f79c38fb6a"
+  },
+  {
+    "task": "image.embedding",
+    "modelId": "google/siglip2-base-patch16-224",
+    "modelRevision": "cpu-v1",
+    "profileDigest": "26c944dbb7ac7b10deb4395119dc22b5d180dc692b1210ccef44edd269cd74bd"
+  }
+]

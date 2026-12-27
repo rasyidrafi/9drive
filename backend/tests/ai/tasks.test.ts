@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences } from '../../src/modules/ai/tasks.js'
 import { parseFrameSamples } from '../../src/modules/ai/frame-samples.js'
 import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
+import { findProfile, getProfile, loadProfileCatalog, profileDigest, profileId, profiles } from '../../src/modules/ai/profiles.js'
+import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences, validateProfileResult } from '../../src/modules/ai/tasks.js'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
+
+before(loadProfileCatalog)
 
 test('video is closed by default and enabling it admits only faces, never a new image task', t => {
   const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
@@ -38,7 +41,6 @@ test('v2 contract and task grants are explicit, closed and exact', () => {
     assert.equal(grantsSchema.safeParse(invalid).success, false)
   }
   for (const task of tasks) {
-    if (task === 'face.analysis') continue
     const job = { ...profile, task }
     const worker = { grants: [job, { ...job, modelId: 'Fixture', modelRevision: 'v1' }] }
     assert.equal(permits(worker, job), true)
@@ -46,10 +48,10 @@ test('v2 contract and task grants are explicit, closed and exact', () => {
     assert.equal(permits(worker, { ...job, modelId: 'Fixture' }), false)
   }
   assert.ok(permits({ grants: [faceGrant] }, faceGrant))
-  for (const invalid of [{ ...faceGrant, ...profile }, { ...faceGrant, modelRevision: 'V1' }]) {
-    assert.ok(!grantsSchema.safeParse([invalid]).success)
-    assert.ok(!permits({ grants: [invalid] }, invalid))
-  }
+  const unapproved = { ...faceGrant, ...profile }
+  assert.ok(grantsSchema.safeParse([unapproved]).success, 'parsing a grant does not approve it')
+  assert.equal(findProfile(unapproved), undefined)
+  assert.equal(permits({ grants: [faceGrant] }, unapproved), false)
 })
 
 test('model-agnostic tasks queue on "" but permits/matchesGrant stay strict; execution binding authorizes leases', () => {
@@ -79,9 +81,10 @@ function concrete(task: string, modelId = 'Reader-A', modelRevision = 'R1') {
 test('bounded completions preserve validated data and reject malformed or identifying face fields', () => {
   const box = [0, 0.2, 0.9, 1]
   const vector = Array.from({ length: 2048 }, (_, i) => Math.sin(i))
+  const face = { frameIndex: 0, box, score: 1, vector: faceVector(1), quality: faceQuality }
   const valid = {
     'image.embedding': { vector },
-    'face.analysis': { faces: Array(16).fill({ frameIndex: 0, box, score: 1, vector: faceVector(1), quality: faceQuality }) },
+    'face.analysis': { faces: Array(16).fill(face) },
     'image.object_detection': { objects: [{ frameIndex: 3, label: 'tree', box, score: 0.8 }] },
     'image.ocr': { text: '  line one\nline two  ' },
     'image.caption': { caption: 'Synthetic caption' },
@@ -99,22 +102,85 @@ test('bounded completions preserve validated data and reject malformed or identi
   for (const invalid of [
     { vector: [] }, { vector: [...vector, 0] }, { vector: [Infinity] }, { vector: [true] },
     { objects: [{ box, score: 1 }] }, { objects: [{ label: 'tree', box, score: 2 }] },
-    { faces: [{ box, score: 1, vector: [1], identity: 'no' }] }, { faces: [{ box: [0, 1, 1, 0], score: 1, vector: [1] }] },
-    { faces: [{ box, score: 1 }] }, { faces: [{ box, score: 1, vector: [] }] }, { faces: [{ box, score: 1, vector }] },
-    { faces: Array(17).fill({ box, score: 1, vector: [1] }) }, { text: 'x'.repeat(8193) }, { caption: ' ' },
+    { faces: [{ ...face, identity: 'no' }] }, { faces: [{ ...face, box: [0, 1, 1, 0] }] },
+    { faces: [{ ...face, vector: undefined }] }, { faces: [{ ...face, vector: [] }] },
+    { faces: Array(17).fill(face) }, { text: 'x'.repeat(8193) }, { caption: ' ' },
   ]) assert.equal(resultSchema.safeParse(invalid).success, false)
 })
 
-test('faces require a 512-D unit vector and bounded quality signals', () => {
+test('canonical face envelopes are generic but completion must match the leased profile', () => {
+  const a = findProfile(faceGrant)
+  assert.ok(a)
   const face = { frameIndex: 0, box: [0, 0, 1, 1], score: 1, vector: faceVector(1), quality: faceQuality }
   for (const vector of [faceVector(0.9995), faceVector(1.0005)]) {
-    assert.ok(resultSchema.safeParse({ faces: [{ ...face, vector }] }).success)
+    assert.doesNotThrow(() => validateProfileResult(a, resultSchema.parse({ faces: [{ ...face, vector }] })))
+  }
+  for (const vector of [[1], faceVector(), faceVector(1.002)]) {
+    const structural = resultSchema.parse({ faces: [{ ...face, vector }] })
+    assert.throws(() => validateProfileResult(a, structural), /leased AI profile/)
   }
   for (const invalid of [
-    { vector: [1] }, { vector: faceVector() }, { vector: faceVector(1.002) }, { vector: faceVector(Infinity) },
+    { vector: faceVector(Infinity) }, { vector: faceVector(NaN) }, { vector: Array(2049).fill(0) },
     { quality: undefined }, { quality: { ...faceQuality, size: -0.01 } },
     { quality: { ...faceQuality, pose: 1.01 } }, { quality: { ...faceQuality, extra: 1 } },
   ]) assert.ok(!resultSchema.safeParse({ faces: [{ ...face, ...invalid }] }).success)
+  assert.doesNotThrow(() => validateProfileResult(a, resultSchema.parse({ faces: [] })))
+  assert.throws(() => validateProfileResult(a, resultSchema.parse({ vector: [1] })), /leased AI profile/)
+})
+
+test('operator catalogue adds exact profiles without overriding presets', t => {
+  const original = process.env.AI_PROFILES
+  t.after(() => {
+    if (original === undefined) delete process.env.AI_PROFILES
+    else process.env.AI_PROFILES = original
+  })
+  process.env.AI_PROFILES = '[]'
+  const a = findProfile(faceGrant)
+  assert.ok(a)
+  const { id, ...descriptor } = a
+  assert.equal(id, profileId(faceGrant))
+  assert.equal(getProfile(id), a)
+  assert.equal(profileDigest(a), profileDigest({ ...a, label: 'New label', peoplePolicy: null }))
+  assert.notEqual(profileDigest(a), profileDigest({ ...a, dimension: 256 }))
+  assert.notEqual(profileId({ ...faceGrant, modelRevision: a.modelRevision.toUpperCase() }), id)
+  const x = {
+    ...descriptor, modelId: 'fixture/x', modelRevision: 'v1', label: 'Test X', dimension: 256,
+    video: false, maxFrames: 1, maxFaces: 2, sampling: 'single-v1',
+    adapter: 'external', releaseLock: null, peoplePolicy: null,
+    artifacts: [{ key: 'test-weights', sha256: '0'.repeat(64) }],
+  }
+  process.env.AI_PROFILES = JSON.stringify([x])
+  const profile = findProfile(x)
+  assert.ok(profile)
+  const face = { frameIndex: 0, box: [0, 0, 1, 1], score: 1, vector: faceVector(1).slice(0, 256), quality: faceQuality }
+  assert.doesNotThrow(() => validateProfileResult(profile, resultSchema.parse({ faces: [] })))
+  assert.doesNotThrow(() => validateProfileResult(profile, resultSchema.parse({ faces: [face] })))
+  for (const faces of [[{ ...face, vector: faceVector(1) }], [face, face, face], [{ ...face, frameIndex: 1 }]]) {
+    assert.throws(() => validateProfileResult(profile, resultSchema.parse({ faces })), /leased AI profile/)
+  }
+  for (const invalid of [{ ...x, dimension: 2049 }, { ...x, url: 'https://invalid.example' }, { ...x, peoplePolicy: 'unreviewed' }]) {
+    process.env.AI_PROFILES = JSON.stringify([invalid])
+    assert.throws(profiles, /Invalid AI profile AI_PROFILES/)
+  }
+  process.env.AI_PROFILES = JSON.stringify([descriptor])
+  assert.throws(profiles, /Duplicate AI profile/)
+})
+
+test('each real image embedding preset has an exact dimension and unit norm', () => {
+  const builtins = [
+    { modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52', dimension: 512 },
+    { modelId: 'google/siglip2-base-patch16-224', modelRevision: 'cpu-v1', dimension: 768 },
+  ]
+  for (const { modelId, modelRevision, dimension } of builtins) {
+    const profile = findProfile({ task: 'image.embedding', modelId, modelRevision })
+    assert.ok(profile)
+    const vector = Array.from({ length: dimension }, (_, index) => index === 0 ? 1 : 0)
+    assert.doesNotThrow(() => validateProfileResult(profile, resultSchema.parse({ vector })))
+    for (const invalid of [vector.slice(0, -1), [...vector, 0], vector.map(() => 0)]) {
+      assert.throws(() => validateProfileResult(profile, resultSchema.parse({ vector: invalid })), /leased AI profile/)
+    }
+    assert.throws(() => validateProfileResult(profile, resultSchema.parse({ faces: [] })), /leased AI profile/)
+  }
 })
 
 test('spatial results require an issued frame, not just an in-range number', () => {

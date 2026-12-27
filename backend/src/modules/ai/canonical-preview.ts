@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { File, Prisma, PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import { frameDigest, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { resultSourceVersion } from './result-source.js'
 
 export const CANONICAL_PREVIEW_TTL_MS = 86_400_000
 export const CANONICAL_PREVIEW_OWNER_QUOTA_BYTES = 67_108_864
@@ -21,20 +22,7 @@ export type CanonicalPreviewKey = {
 type Database = PrismaClient
 type Tx = Prisma.TransactionClient
 
-export function canonicalSourceVersion(file: File): string {
-  return JSON.stringify([
-    file.id,
-    file.userId,
-    file.connectedAccountId,
-    file.provider,
-    file.providerFileId,
-    String(file.sizeBytes),
-    file.mimeType.toLowerCase(),
-    file.checksum,
-    file.compressedVersion,
-    file.updatedAt.getTime(),
-  ])
-}
+export { resultSourceVersion as canonicalSourceVersion }
 
 function versionHash(version: string): string {
   return createHash('sha256').update(version, 'utf8').digest('hex')
@@ -79,15 +67,17 @@ export async function putCanonicalPreview(db: Database, input: CanonicalPreviewK
       SELECT id FROM files WHERE id = ${input.fileId} AND user_id = ${input.userId}
       AND status = 'active' FOR SHARE`
     if (!sources.length) return false
-    // WHY: Lock the inference lease through persistence so revocation cannot race a late insert.
-    const live = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM ai_jobs WHERE id = ${input.jobId} AND user_id = ${input.userId}
-      AND file_id = ${input.fileId} AND task = 'face.analysis' AND status = 'leased'
-      AND automatic_revoked = FALSE AND lease_hash = ${input.leaseHash}
-      AND lease_expires_at > UTC_TIMESTAMP(3) FOR UPDATE`
-    if (!live.length) return false
     const file = await tx.file.findFirst({ where: { id: input.fileId, userId: input.userId, status: 'active', deletedAt: null } })
-    if (!file || canonicalSourceVersion(file) !== input.sourceVersion) return false
+    if (!file || resultSourceVersion(file) !== input.sourceVersion) return false
+    // WHY: This is staging before result publication. Lock the exact lease and owner profile through persistence.
+    const live = await tx.$queryRaw<{ id: string }[]>`
+      SELECT j.id FROM ai_jobs j JOIN ai_owner_profiles p ON p.user_id = j.user_id AND p.profile_id = j.profile_id
+      WHERE j.id = ${input.jobId} AND j.user_id = ${input.userId} AND j.file_id = ${input.fileId}
+      AND j.task = 'face.analysis' AND j.status = 'leased' AND j.source_version = ${resultSourceVersion(file)}
+      AND p.disposition = 'available' AND p.scope_epoch = j.scope_epoch
+      AND j.automatic_revoked = FALSE AND j.lease_hash = ${input.leaseHash}
+      AND j.lease_expires_at > UTC_TIMESTAMP(3) FOR UPDATE`
+    if (!live.length) return false
     const now = new Date()
     await tx.aiCanonicalPreview.deleteMany({ where: key })
     await makeRoom(tx, { userId: input.userId, size: input.bytes.length, now })

@@ -8,7 +8,6 @@ import {
   workerErrorText,
   type ClassificationLabel,
   type ImageJob,
-  type FileTaskStatus,
   type Task,
 } from './machine-learning'
 
@@ -22,7 +21,6 @@ export function supportsMediaResults(
   if (mime.startsWith('image/') || supportedVideoTypes.has(mime)) return true
   return file?.kind === 'image'
 }
-
 export type DetectionFrame = Pick<DetailBox, 'score' | 'box'> & { frameIndex: number; timestampMs: number }
 
 export type DetectionGroup = {
@@ -36,17 +34,16 @@ export type Output =
   | { text: string; lines?: (Pick<DetailBox, 'box' | 'score'> & { text: string })[] }
   | { detections: DetectionGroup[] }
   | { dimensions: number }
-export type DisplayJob = Omit<ImageJob, 'result'> & { output: Output | null }
-type Row = { task: Task; status: FileTaskStatus; jobs: DisplayJob[] }
-export const detectionTask = 'image.object_detection'
+export type DisplayJob = ImageJob & { output: Output | null; multiFrame: boolean; profileLabel?: string }
+export type TaskSection = { task: Task; jobs: DisplayJob[] }
 export const sectionOrder = [
   'image.classification',
   'image.ocr',
   'image.caption',
-  detectionTask,
+  'image.object_detection',
+  'face.analysis',
   'image.embedding',
 ] as const
-const order: readonly Task[] = [...sectionOrder, 'face.analysis']
 const delayClockIntervalMs = 30_000
 
 export function displayBoxes(output: Output): DetailBox[] {
@@ -55,35 +52,8 @@ export function displayBoxes(output: Output): DetailBox[] {
   return []
 }
 
-function groupDetections(rows: Row[]) {
-  const jobs = rows
-    .filter((row) => row.task === detectionTask || row.task === 'face.analysis')
-    .flatMap((row) => row.jobs)
-  const detections = jobs.flatMap(({ output }) =>
-    output && 'detections' in output ? output.detections : [],
-  )
-  const pending =
-    jobs.find((job) => job.status === 'failed') ?? jobs.find((job) => job.status !== 'completed')
-  return { jobs, output: { detections }, pending }
-}
-
-export type TaskSection = NonNullable<ReturnType<typeof taskSection>>
-
-function detectionSection(rows: Row[], detectionRow: Row | undefined) {
-  const row = detectionRow ?? rows.find((item) => item.task === 'face.analysis')
-  if (!row) return null
-  const merged = groupDetections(rows)
-  const { jobs, pending: statusJob } = merged
-  const state = jobs.length > 0 ? (statusJob?.status ?? 'completed') : row.status
-  return { task: detectionTask, merged, jobs, statusJob, state } as const
-}
-
-function taskSection(task: (typeof sectionOrder)[number], rows: Row[]) {
-  const row = rows.find((item) => item.task === task)
-  if (task === detectionTask) return detectionSection(rows, row)
-  if (!row) return null
-  const { jobs, status: state } = row
-  return { task, merged: null, jobs, statusJob: jobs[0], state }
+export function selectedJob(jobs: readonly DisplayJob[], id: string | null): DisplayJob | undefined {
+  return jobs.find(job => job.id === id) ?? jobs.find(job => job.resultId !== null) ?? jobs[0]
 }
 
 export function jobMessage(job: DisplayJob, now: number) {
@@ -97,7 +67,7 @@ export function jobMessage(job: DisplayJob, now: number) {
   )
 }
 
-function useDelayClock(rows: Row[]) {
+function useDelayClock(rows: TaskSection[]) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!rows.some((row) => row.jobs.some((job) => job.delay))) return
@@ -108,9 +78,8 @@ function useDelayClock(rows: Row[]) {
 }
 
 export function useFileImageTaskState(fileId: string) {
-  const [multiFrame, setMultiFrame] = useState(false)
-  const [active, setActive] = useState<Output | null>(null)
-  const [rows, setRows] = useState<Row[]>([])
+  const [active, setActive] = useState<string | null>(null)
+  const [rows, setRows] = useState<TaskSection[]>([])
   const [revision, refresh] = useState(0)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const now = useDelayClock(rows)
@@ -119,16 +88,15 @@ export function useFileImageTaskState(fileId: string) {
     const { signal } = controller
     setActive(null)
     setStatus('loading')
-    void apiFetch<{ tasks: Row[]; multiFrame: boolean }>(
+    void apiFetch<{ tasks: TaskSection[] }>(
       `/system/ai/files/${encodeURIComponent(fileId)}/results`,
       { signal, cache: 'no-store' },
     )
       .then((data) => {
         if (signal.aborted) return
-        setMultiFrame(data.multiFrame)
         setRows(
           [...data.tasks].sort(
-            (left, right) => order.indexOf(left.task) - order.indexOf(right.task),
+            (left, right) => sectionOrder.indexOf(left.task) - sectionOrder.indexOf(right.task),
           ),
         )
         setStatus('ready')
@@ -141,14 +109,9 @@ export function useFileImageTaskState(fileId: string) {
   return {
     active,
     setActive,
-    multiFrame,
     rows,
     now,
     status,
     refresh: () => refresh((value) => value + 1),
   }
-}
-
-export function taskSections(rows: Row[]) {
-  return sectionOrder.map((task) => taskSection(task, rows)).filter((section) => section !== null)
 }

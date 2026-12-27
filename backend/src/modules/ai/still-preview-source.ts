@@ -8,6 +8,7 @@ import { getAuthedGoogleClient } from '../google/google.service.js'
 import { abortable } from '../media-frames/abortable.js'
 import type { ReadRange } from '../media-frames/sample.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import { resultSourceVersion } from './result-source.js'
 import {
   MAX_STILL_BYTES,
   tooLarge,
@@ -20,20 +21,6 @@ export { MAX_STILL_BYTES, tooLarge, unavailable, unsupported }
 const INITIAL_BUFFER_BYTES = 65_536
 
 type PreviewFileRow = File & { connectedAccount: ConnectedAccount | null | undefined }
-type PreviewFileSnapshot = Pick<
-  File,
-  | 'id'
-  | 'userId'
-  | 'connectedAccountId'
-  | 'provider'
-  | 'providerFileId'
-  | 'checksum'
-  | 'compressedVersion'
-  | 'updatedAt'
-  | 'mimeType'
-  | 'sizeBytes'
->
-
 function hasConnectedAccount(row: PreviewFileRow): boolean {
   return (
     row.connectedAccount != null &&
@@ -47,21 +34,6 @@ function isActivePreviewFile(row: PreviewFileRow): boolean {
   return row.status === 'active' && row.deletedAt === null && hasConnectedAccount(row)
 }
 
-function samePreviewSource(first: PreviewFileSnapshot, second: PreviewFileSnapshot): boolean {
-  return (
-    first.id === second.id &&
-    first.userId === second.userId &&
-    first.connectedAccountId === second.connectedAccountId &&
-    first.provider === second.provider &&
-    first.providerFileId === second.providerFileId &&
-    first.checksum === second.checksum &&
-    first.compressedVersion === second.compressedVersion &&
-    first.updatedAt.getTime() === second.updatedAt.getTime() &&
-    first.mimeType.toLowerCase() === second.mimeType.toLowerCase() &&
-    String(first.sizeBytes) === String(second.sizeBytes)
-  )
-}
-
 // WHY: Remote processing can take longer than a lease or file lifetime; recheck the live row.
 export async function previewSourceUnchanged(file: FileWithAccount): Promise<boolean> {
   if (!isActivePreviewFile(file)) return false
@@ -69,7 +41,7 @@ export async function previewSourceUnchanged(file: FileWithAccount): Promise<boo
     where: { id: file.id, userId: file.userId, status: 'active', deletedAt: null },
     include: { connectedAccount: true },
   })
-  return current != null && isActivePreviewFile(current) && samePreviewSource(file, current)
+  return current != null && isActivePreviewFile(current) && resultSourceVersion(file) === resultSourceVersion(current)
 }
 
 async function collectBounded(body: AsyncIterable<Uint8Array>, cap: number): Promise<Buffer> {

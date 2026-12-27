@@ -28,6 +28,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from nine_drive_worker import Job  # noqa: E402
+from nine_drive_worker.profiles import AI_SCHEMA_VERSION, approved_profiles  # noqa: E402
 from nine_drive_worker.runner import validate_result  # noqa: E402
 from face_pipeline import ArtifactError  # noqa: E402
 import real_models  # noqa: E402
@@ -61,10 +62,12 @@ def main() -> int:
 
     failures = 0
     for task in tasks:
-        _, model_id, revision = KEY_FOR_TASK[task]
+        key = KEY_FOR_TASK[task]
+        _, model_id, revision = key
+        profile = approved_profiles().get(key)
         preview = (fixture / FIXTURE_FOR_TASK[task]).read_bytes()
-        job = Job(id="offline-fixture", task=task, schema_version=1, model_id=model_id,
-                  model_revision=revision, attempt=1, rendition="preview-384", mime_type="image/webp",
+        job = Job(id="offline-fixture", task=task, schema_version=AI_SCHEMA_VERSION, model_id=model_id,
+                  model_revision=revision, attempt=1, rendition=profile.rendition if profile else "preview-384", mime_type="image/webp",
                   taxonomy_version=1 if task == "image.classification" else None)
         try:
             result = real_models.process(preview, job)
@@ -77,7 +80,7 @@ def main() -> int:
         # Summarize large vectors so the terminal output stays reviewable.
         shown = dict(validated)
         if task == "image.embedding":
-            shown = {"vector_len": len(shown["vector"]), "vector_head": shown["vector"][:8]}
+            shown = {"vector_len": len(shown["vector"])}
         if task == "face.analysis":
             shown = {"face_count": len(shown["faces"]), "vector_lengths": [len(f["vector"]) for f in shown["faces"]]}
         print(json.dumps({"task": task, "fixture": FIXTURE_FOR_TASK[task], "result": shown}))

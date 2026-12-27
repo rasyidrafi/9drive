@@ -16,7 +16,7 @@ export function GroupingSummary({ status, isCurrent }: { status: Status; isCurre
       </p>
       {!status.healthy && <p>The grouping service is temporarily unavailable.</p>}
       {status.enabled && status.indexing && !status.workerAvailable && (
-        <p>No compatible face analysis worker is available. Check face analysis and the YuNet + EdgeFace-S GAMMA worker.</p>
+        <p>No compatible face analysis worker is available. Saved albums are still readable while People and indexing consent are enabled.</p>
       )}
     </div>
   )

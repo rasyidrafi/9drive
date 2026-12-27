@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { createBackfillRunner } from './machine-learning'
+import { createBackfillRunner, type AiProfile } from './machine-learning'
 import { createVectorIndexSettings } from './vector-index-settings'
 import { VectorIndexPanel } from './vector-index-panel'
 import { PeopleSettings } from './people/settings'
@@ -75,12 +75,14 @@ function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
 
 function ProcessingIndexSection({
   vectorSettings,
+  profiles,
 }: {
   vectorSettings: ReturnType<typeof createVectorIndexSettings>
+  profiles: readonly AiProfile[]
 }) {
   return (
     <div className="settings-index">
-      <VectorIndexPanel settings={vectorSettings} />
+      <VectorIndexPanel settings={vectorSettings} profiles={profiles} />
       <PeopleSettings vectorSettings={vectorSettings} />
       <div className="not-only:hidden">
         <CompactEmptyState
@@ -99,6 +101,8 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
   const builtins = useSnapshot(api.builtins)
   const jobs = useSnapshot(api.jobs)
   const policy = useSnapshot(api.policy)
+  const profiles = useSnapshot(api.profiles)
+  const catalog = profiles.data?.profiles ?? []
   const [runner] = useState(() => createBackfillRunner(api.backfill))
   const [vectorSettings] = useState(() => createVectorIndexSettings(vectorIndexApi))
   const changes = useWorkerChanges({ workers, externalWorkers, jobs, runner, builtins })
@@ -117,6 +121,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
   const refreshProcessing = () => {
     changes.reloadWorkers()
     policy.reload()
+    profiles.reload()
   }
   return (
     <>
@@ -126,16 +131,17 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
           externalWorkers={externalWorkers}
           builtins={builtins}
           policy={policy}
+          profiles={profiles}
           runner={runner}
           changing={changes.changing}
           hash={hash}
           onRefresh={refreshProcessing}
-          onJobsReload={jobs.reload}
+          onJobsReload={() => { jobs.reload(); profiles.reload() }}
         />
         <ProcessingLinks className="flex gap-5 flex-wrap mt-4" />
       </div>
       <div hidden={panel !== 'processing-index'}>
-        <ProcessingIndexSection vectorSettings={vectorSettings} />
+        <ProcessingIndexSection vectorSettings={vectorSettings} profiles={catalog} />
         <ProcessingLinks className="flex gap-5 flex-wrap mt-3.5" />
       </div>
       <div hidden={panel !== 'workers-ai'}>
@@ -162,6 +168,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
       <div hidden={panel !== 'jobs-ai'}>
         <ImageJobsPanel
           snapshot={jobs}
+          profiles={catalog}
           videoEnabled={!policy.failed && policy.data?.videoFaceEnabled === true}
         />
         <p className="mt-4">
@@ -172,6 +179,7 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
       </div>
       {changes.register && (
         <RegisterWorker
+          profiles={profiles.failed ? [] : catalog}
           onClose={changes.closeRegistration}
           onRegistered={changes.saveWorker}
           onUnconfirmed={changes.reloadWorkers}

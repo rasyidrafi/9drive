@@ -1,13 +1,12 @@
-import { isExactTarget, isModelAgnosticTask, taskNames, taskOrder, type AiPolicy, type ImageWorker, type PolicyInput, type Target, type Task, type WorkerAction, type WorkerConfig } from './machine-learning-workers.ts'
+import { isExactTarget, isModelAgnosticTask, sameRunTarget, taskNames, type AiPolicy, type ErasePreview, type ImageWorker, type PolicyInput, type Profiles, type ProfileStatus, type ProfileUpdate, type Target, type Task, type WorkerAction, type WorkerConfig } from './machine-learning-workers.ts'
 import { builtinRequests } from './machine-learning-cloud.ts'
 
 export {
   isExactTarget, isModelAgnosticTask, taskNames, taskOrder, validateWorkerDraft, workerActions,
-  defaultPolicyDraft, policyDraft, validatePolicyDraft, isPolicyDirty, taskIsAvailable, modelPresets,
-  CUSTOM_MODEL_PRESET, findModelPreset, presetSelectValue, runChoices, policyPresets, registeredForTask,
+  policyDraft, validatePolicyDraft, isPolicyDirty, profileCanRun, grantsMatch, sameRunTarget, runChoices, registeredForTask,
   type WorkerStatus, type WorkerAction, type Task, type ModelAgnosticTask, type Grant, type TaskGrant,
   type ExactTarget, type TaskTarget, type Target, type ImageWorker, type AiPolicyTask, type AiPolicy,
-  type DraftGrant, type WorkerDraft, type ExactModelTask, type ModelPreset, type RunChoice,
+  type DraftGrant, type WorkerDraft, type ExactModelTask, type RunChoice, type AiProfile, type Profiles,
 } from './machine-learning-workers.ts'
 export {
   cloudCronPresets, defaultCloudCron, cloudProviderKey, cloudProviderLabel, cloudProviderDescription,
@@ -17,7 +16,6 @@ export {
 } from './machine-learning-cloud.ts'
 
 export type JobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'cancelled' | 'deleted'
-export type FileTaskStatus = JobStatus | 'not_started'
 export type ClassificationChild = { label: string; score: number }
 export type ClassificationLabel = { label: string; score: number; children?: ClassificationChild[] }
 export type ClassificationResult = { taxonomyVersion: number; labels: ClassificationLabel[] }
@@ -25,6 +23,8 @@ export type ImageJob = {
   isVideo: boolean
   task: Task
   id: string
+  profileId: string | null
+  resultId: string | null
   fileId: string
   status: JobStatus
   attempt: number
@@ -33,7 +33,7 @@ export type ImageJob = {
   taxonomyVersion: number
   errorCode: string | null
   updatedAt: string
-  result: ClassificationResult | null
+  published: (Pick<ImageJob, 'modelId' | 'modelRevision' | 'taxonomyVersion'> & { completedAt: string }) | null
   delay: { reason: 'compression' | 'review'; deadline: string } | null
 }
 
@@ -41,12 +41,10 @@ export type ImageJobs = { counts: Record<JobStatus, number>; jobs: ImageJob[] }
 export function classificationNodeCount(result: Pick<ClassificationResult, 'labels'>): number {
   return result.labels.reduce((count, root) => count + 1 + (root.children?.length ?? 0), 0)
 }
-export type FileTask = { task: Task; status: FileTaskStatus; jobs: ImageJob[] }
-export type FileTasks = { tasks: FileTask[] }
 export const faceDisclosure = 'Face locations and biometric vectors are stored privately until you delete the result or permanently delete the file.'
-export const jobStatusLabels: Record<FileTaskStatus, string> = {
+export const jobStatusLabels: Record<JobStatus, string> = {
   queued: 'Queued', leased: 'In progress', completed: 'Completed', failed: 'Failed',
-  cancelled: 'Cancelled', deleted: 'Result deleted', not_started: 'Not started',
+  cancelled: 'Cancelled', deleted: 'Result deleted',
 }
 export function jobStatusText(job: Pick<ImageJob, 'status' | 'delay'>, now = Date.now()): string {
   return job.status === 'queued' && job.delay && Date.parse(job.delay.deadline) > now ? 'Delayed' : jobStatusLabels[job.status]
@@ -92,27 +90,22 @@ export function jobModelText(job: Pick<ImageJob, 'task' | 'modelId' | 'modelRevi
   if (job.modelId && job.modelRevision) return `Model ${job.modelId} · Revision ${job.modelRevision}`
   return isModelAgnosticTask(job.task) ? 'Model assigned by the worker that runs it' : 'Model not recorded'
 }
+
+export function publishedModelText({ task, published }: Pick<ImageJob, 'task' | 'published'>): string | null {
+  return published ? jobModelText({ task, ...published }) : null
+}
 // WHY: The worker that claims an any-model rerun may use a different model.
-export function reprocessDescription(job: Pick<ImageJob, 'task'>): string {
-  return `This finished job will be queued again with the same task${isModelAgnosticTask(job.task) ? '' : ', model and revision'}.`
+export function reprocessDescription(job: Pick<ImageJob, 'task' | 'resultId'>): string {
+  const scope = isModelAgnosticTask(job.task) ? 'task' : 'profile'
+  return job.resultId === null ? `This queues another run for the same ${scope}.`
+    : `This queues another run for the same ${scope}. The published result stays visible until a replacement succeeds.${job.task === 'face.analysis' ? ' Replacing it can invalidate People decisions based on this result.' : ''}`
 }
 export function reprocessedFeedback(job: Pick<ImageJob, 'task'>): string {
   return isModelAgnosticTask(job.task)
     ? 'Job queued for reprocessing.'
     : 'Job queued for reprocessing with its original model and revision.'
 }
-function indexFileTasks(tasks: readonly (FileTask | null | undefined)[]): Map<Task, FileTask> {
-  const byTask = new Map<Task, FileTask>()
-  for (const entry of tasks) {
-    if (entry != null && Object.hasOwn(taskNames, entry.task) && !byTask.has(entry.task)) byTask.set(entry.task, entry)
-  }
-  return byTask
-}
-export function mergeFileTasks(tasks: FileTask[] | null | undefined): FileTask[] {
-  const byTask = indexFileTasks(tasks ?? [])
-  return taskOrder.map((task) => byTask.get(task) ?? { task, status: 'not_started', jobs: [] })
-}
-type BackfillBatch = { queued: number; nextCursor: string | null }
+type BackfillBatch = { queued: number; skipped?: number; failed?: number; nextCursor: string | null }
 
 const root = '/system/ai'
 
@@ -120,11 +113,8 @@ export function jobPath(id: string, action: string): string {
   return `${root}/jobs/${encodeURIComponent(id)}/${action}`
 }
 
-export function fileTasksPath(fileId: string): string {
-  return `${root}/files/${encodeURIComponent(fileId)}/tasks`
-}
-
-const consentBody = (consent: { consent: true; faceConsent?: true }) => JSON.stringify(consent)
+type Replacement = { consent: true; faceConsent?: true; videoFaceConsent?: true; expectedResultId: string | null; confirmReplace: boolean }
+const profilePath = (id: string) => `${root}/profiles/${encodeURIComponent(id)}`
 
 // WHY: Task-only grants defer model selection; exact grants must retain the approved worker and pairing.
 function targetBody(target: Target) {
@@ -157,19 +147,29 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
       method: 'POST', body: JSON.stringify({ ...targetBody(target), fileIds: [fileId] }),
     }),
     jobs: (signal: AbortSignal) => fetchJson<ImageJobs>(`${root}/jobs`, { signal, cache: 'no-store' }),
-    policy: (signal: AbortSignal) => fetchJson<AiPolicy>(`${root}/policy`, { signal, cache: 'no-store' }),
-    savePolicy: ({ consent, faceConsent, videoFaceConsent, tasks }: PolicyInput) => fetchJson<AiPolicy>(`${root}/policy`, {
-      method: 'PUT', cache: 'no-store', body: JSON.stringify({ consent, faceConsent, videoFaceConsent, tasks }),
+    profiles: (signal: AbortSignal) => fetchJson<Profiles>(`${root}/profiles`, { signal, cache: 'no-store' }),
+    profileStatus: (id: string, signal: AbortSignal) => fetchJson<ProfileStatus>(`${profilePath(id)}/status`, { signal, cache: 'no-store' }),
+    updateProfile: (id: string, update: ProfileUpdate) => fetchJson<unknown>(profilePath(id), {
+      method: 'PUT', cache: 'no-store', body: JSON.stringify(update),
     }),
-    fileTasks: (fileId: string, signal: AbortSignal) => fetchJson<FileTasks>(fileTasksPath(fileId), { signal, cache: 'no-store' }),
+    previewProfileErase: (id: string, signal: AbortSignal) => fetchJson<ErasePreview>(`${profilePath(id)}/erase-preview`, {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({}), signal,
+    }),
+    eraseProfile: (id: string, token: string) => fetchJson<unknown>(`${profilePath(id)}/erase`, {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({ token }),
+    }),
+    policy: (signal: AbortSignal) => fetchJson<AiPolicy>(`${root}/policy`, { signal, cache: 'no-store' }),
+    savePolicy: (input: PolicyInput) => fetchJson<AiPolicy>(`${root}/policy`, {
+      method: 'PUT', cache: 'no-store', body: JSON.stringify(input),
+    }),
     cancelJob: (id: string) => fetchJson<{ status: 'cancelled' }>(jobPath(id, 'cancel'), {
       method: 'POST', body: JSON.stringify({}),
     }),
     retry: (id: string, { faceConsent, videoFaceConsent }: { faceConsent?: true; videoFaceConsent?: true } = {}) => fetchJson<{ queued: number }>(jobPath(id, 'retry'), {
       method: 'POST', body: faceConsent ? JSON.stringify({ faceConsent, videoFaceConsent }) : JSON.stringify({}),
     }),
-    reprocess: (id: string, consent: { consent: true; faceConsent?: true; videoFaceConsent?: true }) => fetchJson<{ queued: number }>(jobPath(id, 'reprocess'), {
-      method: 'POST', body: consentBody(consent),
+    reprocess: (id: string, replacement: Replacement) => fetchJson<{ queued: number }>(jobPath(id, 'reprocess'), {
+      method: 'POST', body: JSON.stringify({ ...replacement, expectedResultId: replacement.expectedResultId ?? undefined }),
     }),
     deleteResult: (id: string) => fetchJson<{ status: 'deleted' }>(`${root}/jobs/${encodeURIComponent(id)}/result`, {
       method: 'DELETE',
@@ -181,8 +181,8 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
 }
 
 type BackfillPhase = 'idle' | 'running' | 'pausing' | 'paused' | 'complete' | 'failed'
-type BackfillProgress = { phase: BackfillPhase; target: Target | null; queued: number; batches: number }
-const idle: BackfillProgress = { phase: 'idle', target: null, queued: 0, batches: 0 }
+type BackfillProgress = { phase: BackfillPhase; target: Target | null; queued: number; skipped: number; failed: number; batches: number }
+const idle: BackfillProgress = { phase: 'idle', target: null, queued: 0, skipped: 0, failed: 0, batches: 0 }
 
 const backfillBatchLimit = 100
 const backfillBatchIntervalMs = 250
@@ -194,7 +194,12 @@ function isValidBatch({ queued, nextCursor }: BackfillBatch, cursor: string | un
 
 function canResume(progress: BackfillProgress, target: Target): boolean {
   return progress.phase !== 'complete' && (!isExactTarget(target) || Boolean(target.workerId))
-    && (progress.target === null || JSON.stringify(progress.target) === JSON.stringify(target))
+    && (progress.target === null || (sameRunTarget(progress.target, target) && sameConsent(progress.target, target)))
+}
+
+function sameConsent(left: Target, right: Target): boolean {
+  if (!isExactTarget(left) || !isExactTarget(right)) return true
+  return left.faceConsent === right.faceConsent && left.videoFaceConsent === right.videoFaceConsent
 }
 
 type BackfillRequest = ReturnType<typeof createMachineLearningApi>['backfill']
@@ -225,19 +230,24 @@ class BackfillState {
     return this.active === controller && this.progress.phase === 'running'
   }
 
+  acceptBatch({ queued, skipped = 0, failed = 0, nextCursor }: BackfillBatch) {
+    if (!isValidBatch({ queued, nextCursor }, this.cursor)) return this.finish('failed')
+    this.cursor = nextCursor ?? undefined
+    this.publish({ ...this.progress, queued: this.progress.queued + queued, skipped: this.progress.skipped + skipped, failed: this.progress.failed + failed, batches: this.progress.batches + 1 })
+    if (nextCursor === null) this.finish('complete')
+  }
+
   async drain(target: Target, { enqueue, yieldBetweenBatches }: { enqueue: BackfillRequest; yieldBetweenBatches: () => Promise<void> }) {
     const controller = new AbortController()
     this.active = controller
     this.publish({ ...this.progress, target, phase: 'running' })
     try {
       while (this.isRunning(controller)) {
-        const { queued, nextCursor } = await enqueue(target, { cursor: this.cursor, signal: controller.signal })
+        // WHY: The next request needs this batch’s acknowledged cursor; pause also drains this batch only.
+        const batch = await enqueue(target, { cursor: this.cursor, signal: controller.signal })
         if (this.active !== controller) return
-        if (!isValidBatch({ queued, nextCursor }, this.cursor)) return this.finish('failed')
-        this.cursor = nextCursor ?? undefined
-        this.publish({ ...this.progress, queued: this.progress.queued + queued, batches: this.progress.batches + 1 })
-        if (nextCursor === null) return this.finish('complete')
-        if (this.progress.phase === 'running') await yieldBetweenBatches()
+        this.acceptBatch(batch)
+        if (this.isRunning(controller)) await yieldBetweenBatches()
       }
       if (this.active === controller) this.finish('paused')
     } catch {

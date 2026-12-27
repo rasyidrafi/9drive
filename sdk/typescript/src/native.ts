@@ -2,16 +2,20 @@
 export const MEDIA_TASKS = ['image.thumbnail', 'video.thumbnail'] as const
 export const COMPRESSION_TASKS = ['image.compress', 'video.compress'] as const
 export const AI_TASKS = ['image.ocr', 'image.caption', 'image.classification', 'image.object_detection', 'image.embedding', 'face.analysis'] as const
+export const AI_SCHEMA_VERSION = 3
 export type MediaTask = (typeof MEDIA_TASKS)[number]
 export type CompressionTask = (typeof COMPRESSION_TASKS)[number]
 export type AiTask = (typeof AI_TASKS)[number]
 export type WorkerLease = { id: string; leaseToken: string }
 export type NativeJob = WorkerLease & { task: string; [key: string]: unknown }
 export type AiGrant = { task: AiTask; modelId: string; modelRevision: string }
+export type AiProfileDigestLookup = (grant: AiGrant) => string | undefined
 export type NativeNamespace = 'media' | 'compression' | 'ai'
 
 const HEADER = /^[!-~]{1,2048}$/
 const ID = /^[A-Za-z0-9_-]{1,128}$/
+const MODEL_PART = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/
+const DIGEST = /^[0-9a-f]{64}(?![\s\S])/
 const LOST = new Set([401, 403, 404, 409, 410])
 
 export class NativeWorkerError extends Error {
@@ -66,9 +70,11 @@ async function boundedJson(response: Response): Promise<unknown> {
 export class NativeWorkerClient {
   private readonly base: string
   private token: string
+  private readonly profileDigestFor: AiProfileDigestLookup | undefined
   readonly namespace: NativeNamespace
-  constructor(base: string, namespace: NativeNamespace, token: string, options: { allowInsecureAi?: boolean } = {}) {
+  constructor(base: string, namespace: NativeNamespace, token: string, options: { allowInsecureAi?: boolean; profileDigestFor?: AiProfileDigestLookup } = {}) {
     this.namespace = namespace
+    this.profileDigestFor = options.profileDigestFor
     this.base = baseUrl(base, namespace, options.allowInsecureAi === true)
     this.token = credential(token)
   }
@@ -103,7 +109,8 @@ export class NativeWorkerClient {
   }
 
   heartbeat(capabilities: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-    return this.json('/heartbeat', { protocolVersion: 2, capabilities }, signal)
+    return this.json('/heartbeat', { protocolVersion: 2, capabilities,
+      ...(this.namespace === 'ai' ? { aiSchemaVersion: AI_SCHEMA_VERSION } : {}) }, signal)
   }
   async claim(signal: AbortSignal, waitSeconds = 0): Promise<NativeJob | null> {
     if (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 20 || (this.namespace !== 'ai' && waitSeconds !== 0)) throw new NativeWorkerError('INVALID_REQUEST')
@@ -114,13 +121,31 @@ export class NativeWorkerClient {
     if (typeof job !== 'object' || job === null || !('id' in job) || typeof job.id !== 'string' || !ID.test(job.id) || !('leaseToken' in job) || typeof job.leaseToken !== 'string' || !HEADER.test(job.leaseToken) || !('task' in job) || typeof job.task !== 'string') throw new NativeWorkerError('REQUEST_FAILED')
     const tasks: readonly string[] = this.namespace === 'media' ? MEDIA_TASKS : this.namespace === 'compression' ? COMPRESSION_TASKS : AI_TASKS
     if (!tasks.includes(job.task)) throw new NativeWorkerError('REQUEST_FAILED')
+    if (this.namespace === 'ai') this.validateAiClaim(job as NativeJob)
     return job as NativeJob
+  }
+  private validateAiClaim(job: NativeJob): void {
+    if (job.schemaVersion !== AI_SCHEMA_VERSION || !AI_TASKS.includes(job.task as AiTask)) throw new NativeWorkerError('REQUEST_FAILED')
+    const { task, modelId, modelRevision, profileDigest } = job
+    if (task !== 'image.embedding' && task !== 'face.analysis') {
+      if (Object.hasOwn(job, 'profileDigest')) throw new NativeWorkerError('REQUEST_FAILED')
+      return
+    }
+    if (typeof modelId !== 'string' || !MODEL_PART.test(modelId) ||
+        typeof modelRevision !== 'string' || !MODEL_PART.test(modelRevision) ||
+        typeof profileDigest !== 'string' || !DIGEST.test(profileDigest) ||
+        profileDigest !== this.profileDigestFor?.({ task, modelId, modelRevision })) {
+      throw new NativeWorkerError('REQUEST_FAILED')
+    }
   }
   renew(job: WorkerLease, signal: AbortSignal, progress: { progressPercent?: number; etaSeconds?: number } = {}): Promise<unknown> { return this.json(this.jobPath(job, 'renew'), progress, signal, job) }
   cancel(job: WorkerLease, signal: AbortSignal): Promise<unknown> { return this.json(this.jobPath(job, 'cancel'), {}, signal, job) }
   retry(job: WorkerLease, signal: AbortSignal): Promise<unknown> { return this.json(this.jobPath(job, 'retry'), {}, signal, job) }
   fail(job: WorkerLease, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> { return this.json(this.jobPath(job, 'fail'), body, signal, job) }
-  complete(job: WorkerLease, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> { return this.json(this.jobPath(job, 'complete'), body, signal, job) }
+  complete(job: WorkerLease, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    if (this.namespace === 'ai' && (body.schemaVersion !== AI_SCHEMA_VERSION || !Object.hasOwn(body, 'schemaVersion') || !Object.hasOwn(body, 'result') || Object.keys(body).length !== 2)) throw new NativeWorkerError('INVALID_REQUEST')
+    return this.json(this.jobPath(job, 'complete'), body, signal, job)
+  }
   skip(job: WorkerLease, body: { reason: string; detail?: string }, signal: AbortSignal): Promise<unknown> {
     if (this.namespace !== 'compression') throw new NativeWorkerError('INVALID_REQUEST')
     return this.json(this.jobPath(job, 'skip'), body, signal, job)
@@ -137,6 +162,7 @@ export class NativeWorkerClient {
   }
   input(job: WorkerLease, signal: AbortSignal, range?: { start: number; end: number }): Promise<Response> {
     if (range && (this.namespace !== 'media' || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.end < range.start)) throw new NativeWorkerError('INVALID_REQUEST')
+    if (this.namespace === 'ai') this.validateAiClaim(job as NativeJob)
     return this.request(this.jobPath(job, 'input'), { method: 'GET', signal, job, headers: { 'Accept-Encoding': 'identity', ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) } })
   }
   async mediaResult(job: WorkerLease, output: Uint8Array, signal: AbortSignal): Promise<void> {
@@ -146,7 +172,7 @@ export class NativeWorkerClient {
   }
   register(enrollmentToken: string, grants: AiGrant[], signal: AbortSignal): Promise<unknown> {
     if (this.namespace !== 'ai') throw new NativeWorkerError('INVALID_REQUEST')
-    return this.json('/register', { enrollmentToken, protocolVersion: 2, grants }, signal)
+    return this.json('/register', { enrollmentToken, protocolVersion: 2, aiSchemaVersion: AI_SCHEMA_VERSION, grants }, signal)
   }
   session(signal: AbortSignal): Promise<unknown> {
     if (this.namespace !== 'ai') throw new NativeWorkerError('INVALID_REQUEST')

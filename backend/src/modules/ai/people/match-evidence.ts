@@ -1,5 +1,5 @@
-import { FACE_DIMENSION } from '../face-pipeline.js'
-import { POLICY } from './policy.js'
+import { getProfile } from '../profile-catalog.js'
+import { matchingVector, peoplePolicy } from './policy.js'
 import { isAnchor, isIndependent, quality, representatives } from './representatives.js'
 import type { Book, Face, Person } from './types.js'
 
@@ -33,7 +33,7 @@ export function getPerson(people: Book['people'], id: string): Person | undefine
 }
 
 export function coVisible(left: Face, right: Face): boolean {
-  if (left.id === right.id || left.fileId !== right.fileId) return false
+  if (left.space !== right.space || left.id === right.id || left.fileId !== right.fileId) return false
   const leftFrames = left.frames ?? []
   const rightFrames = right.frames ?? []
   if (leftFrames.length === 0 || rightFrames.length === 0) return true
@@ -90,6 +90,7 @@ function groupsFor(faces: readonly Face[], pool: readonly Face[]): Map<string, G
 function exactSimilarity(vectors: ReadonlyMap<string, number[]>) {
   const cache = new Map<string, Map<string, number>>()
   return (left: Face, right: Face): number => {
+    if (left.space !== right.space) return -1
     const [first, second] = left.id < right.id ? [left.id, right.id] : [right.id, left.id]
     const row = cache.get(first) ?? new Map<string, number>()
     const stored = row.get(second)
@@ -111,8 +112,8 @@ function candidatePool(
   for (const id of candidates) {
     if (id === target.id) continue
     const face = getFace(book.faces, id)
-    if (!face) return
-    if (face.space !== target.space || !relevant(face)) continue
+    if (!face || face.space !== target.space) return
+    if (!relevant(face)) continue
     pool.push(face)
   }
   return pool
@@ -120,13 +121,13 @@ function candidatePool(
 
 function referenceVectors(
   refs: readonly Face[],
-  source: MatchInput['vectors'],
+  { source, dimension }: { source: MatchInput['vectors']; dimension: number },
 ): Map<string, number[]> | undefined {
   const vectors = new Map<string, number[]>()
   for (const face of refs) {
     if (vectors.has(face.id)) continue
     const vector = source.get(face.id)
-    if (vector?.length !== FACE_DIMENSION || cosine(vector, vector) === null) return
+    if (!matchingVector(vector, dimension)) return
     vectors.set(face.id, vector)
   }
   return vectors
@@ -137,6 +138,8 @@ export function collectEvidence(
   { target, input }: { target: Face; input: MatchInput },
 ): Evidence | undefined {
   if (!input.complete) return
+  const profile = getProfile(target.space)
+  if (profile?.task !== 'face.analysis') return
   const pool = candidatePool(book, { target, candidates: input.candidates })
   if (!pool) return
   const groups = groupsFor(
@@ -147,7 +150,7 @@ export function collectEvidence(
     ...positive,
     ...negative,
   ])
-  const vectors = referenceVectors([...pool, ...direct], input.vectors)
+  const vectors = referenceVectors([...pool, ...direct], { source: input.vectors, dimension: profile.dimension })
   if (!vectors) return
   return { pool, groups, expanded: input.expanded ?? input.candidates, similarity: exactSimilarity(vectors) }
 }
@@ -186,7 +189,7 @@ function scoreGroup(
     .sort((left, right) => right - left)
   const strongest = scores.at(0)
   if (strongest === undefined) return
-  const support = scores.at(quality(face) >= POLICY.coreQuality ? 1 : 2) ?? -1
+  const support = scores.at(quality(face) >= peoplePolicy(face.space).coreQuality ? 1 : 2) ?? -1
   let strongestNegative = -1
   for (const ref of negative)
     strongestNegative = Math.max(strongestNegative, evidence.similarity(face, ref))
@@ -216,6 +219,6 @@ export function isCoreCandidate(face: Face): boolean {
     !face.skipped &&
     !isAnchor(face) &&
     face.personId === null &&
-    quality(face) >= POLICY.coreQuality
+    quality(face) >= peoplePolicy(face.space).coreQuality
   )
 }

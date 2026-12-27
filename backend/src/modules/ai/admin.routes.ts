@@ -10,6 +10,7 @@ import {
   type AuthRequest,
 } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
+import { backfillCursorSchema } from './backfill-cursor.js'
 import { enrollmentGrantsSchema } from './enrollment.js'
 import { grantSchema, modelAgnosticTasks } from './tasks.js'
 import {
@@ -43,29 +44,31 @@ const createWorkerSchema = z
       input.grants.some((grant) => grant.task === 'face.analysis') === Boolean(input.faceConsent),
   )
 const statusSchema = z.strictObject({ status: z.enum(['active', 'paused', 'revoked']) })
-const target = z
+const pinnedTarget = z
   .strictObject({
     workerId: idSchema,
-    grant: grantSchema,
+    grant: grantSchema.extend({ task: grantSchema.shape.task.exclude(modelAgnosticTasks) }),
     faceConsent: z.literal(true).optional(),
     videoFaceConsent: z.literal(true).optional(),
   })
   .refine((input) => !input.videoFaceConsent || input.faceConsent)
   .refine((input) => (input.grant.task === 'face.analysis') === Boolean(input.faceConsent))
-const taskTarget = z.strictObject({ grant: z.strictObject({ task: z.enum(modelAgnosticTasks) }) })
+const openTarget = z.strictObject({ grant: z.strictObject({ task: z.enum(modelAgnosticTasks) }) })
 const enqueueSchema = z.union([
-  target.safeExtend({ fileIds: z.array(idSchema).min(1).max(MAX_BATCH_FILE_IDS) }),
-  taskTarget.safeExtend({ fileIds: z.array(idSchema).min(1).max(MAX_BATCH_FILE_IDS) }),
+  pinnedTarget.safeExtend({ fileIds: z.array(idSchema).min(1).max(MAX_BATCH_FILE_IDS) }),
+  openTarget.safeExtend({ fileIds: z.array(idSchema).min(1).max(MAX_BATCH_FILE_IDS) }),
 ])
 const backfillSchema = z.union([
-  target.safeExtend({ cursor: idSchema.optional() }),
-  taskTarget.safeExtend({ cursor: idSchema.optional() }),
+  pinnedTarget.safeExtend({ cursor: backfillCursorSchema.optional() }),
+  openTarget.safeExtend({ cursor: backfillCursorSchema.optional() }),
 ])
 const retrySchema = z.strictObject({
   faceConsent: z.literal(true).optional(),
   videoFaceConsent: z.literal(true).optional(),
 })
-const reprocessSchema = retrySchema.extend({ consent: z.literal(true) })
+const reprocessSchema = retrySchema.extend({
+  consent: z.literal(true), expectedResultId: idSchema.optional(), confirmReplace: z.boolean().optional(),
+})
 const jobsQuerySchema = z.strictObject({ workerId: idSchema.optional() })
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -165,13 +168,12 @@ aiAdminRouter.post('/jobs/:id/cancel', async (req: AuthRequest, res) => {
 })
 
 aiAdminRouter.post('/jobs/:id/reprocess', async (req: AuthRequest, res) => {
-  const { faceConsent, videoFaceConsent } = parse(reprocessSchema, req.body)
+  const { consent: _consent, ...options } = parse(reprocessSchema, req.body)
   res.json(
     await reprocessJob({
       userId: authenticatedUser(req).id,
       id: parse(idSchema, req.params.id),
-      faceConsent,
-      videoFaceConsent,
+      ...options,
     }),
   )
 })

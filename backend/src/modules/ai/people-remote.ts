@@ -1,9 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dispatch as platformDispatch } from '../workers/dispatch.js'
 import { webpSize } from '../renditions/storyboard-webp.js'
 import { EDGE, type FaceBox } from './people-crop.js'
+import { groupingContract, groupingReply, parseGroupingRequest, sameGroupingScope, type GroupingPairing, type GroupingRequest } from './people-remote-contract.js'
+import { getFace } from './people/match-evidence.js'
+import { matchingVector } from './people/policy.js'
+import { getProfile } from './profile-catalog.js'
 import type { Book, Face, Person } from './people/types.js'
 
 // DESIGN: Backend side of external People execution; the backend keeps the final merge.
@@ -49,15 +54,22 @@ async function discard(staged: Staged): Promise<void> {
 }
 
 async function readBounded(path: string, maxBytes: number): Promise<Buffer> {
-  const info = await stat(path)
+  const info = await lstat(path)
   if (!info.isFile() || info.size <= 0 || info.size > maxBytes) throw new Error('Invalid processing output.')
   return await readFile(path)
+}
+
+async function checkExternal({ signal, check }: Pick<ExternalOptions, 'signal' | 'check'>) {
+  signal.throwIfAborted()
+  if (check && !await check()) throw new Error('People processing is no longer authorized.')
+  signal.throwIfAborted()
 }
 
 export async function externalThumbnail(
   { userId, preview, box, signal, dispatch, check }: ExternalOptions & { preview: Uint8Array; box: FaceBox },
 ): Promise<Buffer> {
   const run = dispatch ?? platformDispatch
+  await checkExternal({ signal, check })
   const staged = await stage('preview.webp', preview)
   try {
     await run({
@@ -73,6 +85,7 @@ export async function externalThumbnail(
     const bytes = await readBounded(join(staged.outputDir, THUMBNAIL_FILE), MAX_THUMBNAIL_BYTES)
     const size = webpSize(bytes)
     if (!size || size.width > EDGE || size.height > EDGE) throw new Error('Invalid People crop.')
+    await checkExternal({ signal, check })
     return bytes
   } finally {
     await discard(staged)
@@ -87,20 +100,8 @@ export type GroupingEvidence = {
   active: ReadonlySet<string>
 }
 
-export type GroupingPairing = { personId: string; sourceId: string }
+export type { GroupingPairing }
 export type ExternalProposal = { pairing: GroupingPairing | null }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function parsePairing(value: unknown): GroupingPairing | null {
-  if (value === null) return null
-  if (!isRecord(value)) throw new Error('Invalid People proposal.')
-  const { personId, sourceId } = value
-  if (typeof personId !== 'string' || typeof sourceId !== 'string') throw new Error('Invalid People proposal.')
-  return { personId, sourceId }
-}
 
 export function samePairing(left: GroupingPairing | null, right: GroupingPairing | null): boolean {
   if (left === null || right === null) return left === right
@@ -108,38 +109,35 @@ export function samePairing(left: GroupingPairing | null, right: GroupingPairing
 }
 
 // WHY: Names, covers and other private profile data never leave the backend.
-function projectPerson(person: Person): Person {
+function projectPerson(person: Person, candidates: ReadonlySet<string>) {
   return {
     id: person.id,
-    name: null,
     hidden: person.hidden,
-    coverId: null,
-    ...(person.separated ? { separated: person.separated } : {}),
+    ...(person.provisional !== undefined ? { provisional: person.provisional } : {}),
+    ...(person.separated ? { separated: person.separated.filter(id => candidates.has(id)) } : {}),
   }
 }
 
-function projectFace(face: Face): Face {
+function projectFace(face: Face, candidates: ReadonlySet<string>) {
   return {
     id: face.id,
     fileId: face.fileId,
-    jobId: face.jobId,
+    resultId: face.resultId,
     slot: face.slot,
     space: face.space,
-    personId: face.personId,
+    personId: face.personId !== null && candidates.has(face.personId) ? face.personId : null,
     confirmed: face.confirmed,
-    rejected: face.rejected,
-    suggestion: face.suggestion,
+    rejected: face.rejected.filter(id => candidates.has(id)),
     skipped: face.skipped,
     ...(face.core !== undefined ? { core: face.core } : {}),
     ...(face.quality !== undefined ? { quality: face.quality } : {}),
     ...(face.evidenceKey !== undefined ? { evidenceKey: face.evidenceKey } : {}),
     ...(face.frames !== undefined ? { frames: face.frames } : {}),
-    ...(face.alternative !== undefined ? { alternative: face.alternative } : {}),
   }
 }
 
 // WHY: Preserve co-visibility and negative references, without sending unrelated albums.
-function projectBook(book: Book, input: GroupingEvidence): Book {
+function projectBook(book: Book, input: GroupingEvidence): GroupingRequest['book'] {
   const candidates = new Set([input.target])
   for (const face of Object.values(book.faces)) {
     if (face.personId !== null && input.active.has(face.id) && input.vectors.has(face.id)) candidates.add(face.personId)
@@ -149,9 +147,46 @@ function projectBook(book: Book, input: GroupingEvidence): Book {
     (face.personId !== null && candidates.has(face.personId)) ||
     (input.active.has(face.id) && face.rejected.some(id => candidates.has(id))))
   return {
-    people: Object.fromEntries(people.map(([id, person]) => [id, projectPerson(person)])),
-    faces: Object.fromEntries(faces.map(([id, face]) => [id, projectFace(face)])),
+    people: Object.fromEntries(people.map(([id, person]) => [id, projectPerson(person, candidates)])),
+    faces: Object.fromEntries(faces.map(([id, face]) => [id, projectFace(face, candidates)])),
   }
+}
+
+function groupingEvidence(book: Book, input: GroupingEvidence): GroupingRequest {
+  const profileId = Object.values(book.faces).at(0)?.space
+  const dimension = profileId === undefined ? undefined : getProfile(profileId)?.dimension
+  if (profileId === undefined || dimension === undefined || Object.values(book.faces).some(face => face.space !== profileId) ||
+    [...input.active].some(id => !getFace(book.faces, id)) ||
+    [...input.vectors].some(([id, vector]) => !getFace(book.faces, id) || !matchingVector(vector, dimension))) {
+    throw new Error('Invalid scoped People evidence.')
+  }
+  const projected = projectBook(book, input)
+  const included = new Set(Object.keys(projected.faces))
+  return {
+    scope: { ...groupingContract(profileId), snapshot: randomUUID() }, book: projected,
+    input: {
+      target: input.target,
+      ...(input.mergePeers ? { mergePeers: [...input.mergePeers] } : {}),
+      vectors: [...input.vectors.entries()].filter(([id]) => included.has(id)),
+      complete: input.complete,
+      active: [...input.active].filter(id => included.has(id)),
+    },
+  }
+}
+
+function scopedPairing(reply: unknown, request: GroupingRequest): ExternalProposal {
+  const parsed = groupingReply.safeParse(reply)
+  if (!parsed.success || !sameGroupingScope(parsed.data.scope, request.scope)) throw new Error('Invalid People proposal.')
+  const { pairing } = parsed.data
+  if (pairing !== null && !isRequestedPairing(pairing, request)) throw new Error('Invalid People proposal pairing.')
+  return { pairing }
+}
+
+function isRequestedPairing({ personId, sourceId }: GroupingPairing, { input, book }: GroupingRequest) {
+  const { target, mergePeers, complete } = input
+  if (!complete || !(personId < sourceId) || (personId !== target && sourceId !== target)) return false
+  const peer = personId === target ? sourceId : personId
+  return Object.hasOwn(book.people, peer) && (mergePeers === undefined || mergePeers.includes(peer))
 }
 
 export class GroupingDispatchError extends Error {
@@ -165,19 +200,11 @@ export async function externalMergeProposal(
 ): Promise<ExternalProposal> {
   const run = dispatch ?? platformDispatch
   // WHY: Only bounded face evidence and vectors leave the backend; originals stay local.
-  const projected = projectBook(book, input)
-  const included = new Set(Object.keys(projected.faces))
-  const content = JSON.stringify({
-    book: projected,
-    input: {
-      target: input.target,
-      ...(input.mergePeers ? { mergePeers: [...input.mergePeers] } : {}),
-      vectors: [...input.vectors.entries()].filter(([id]) => included.has(id)),
-      complete: input.complete,
-      active: [...input.active].filter(id => included.has(id)),
-    },
-  })
+  const request = groupingEvidence(book, input)
+  const content = JSON.stringify(request)
   if (Buffer.byteLength(content) > MAX_GROUPING_BYTES) throw new Error('Grouping evidence exceeds limit.')
+  parseGroupingRequest(request)
+  await checkExternal({ signal, check })
   const staged = await stage('grouping.json', content)
   try {
     try {
@@ -196,7 +223,8 @@ export async function externalMergeProposal(
     }
     try {
       const bytes = await readBounded(join(staged.outputDir, PROPOSAL_FILE), MAX_PROPOSAL_BYTES)
-      return { pairing: parsePairing(JSON.parse(bytes.toString('utf8'))) }
+      await checkExternal({ signal, check })
+      return scopedPairing(JSON.parse(bytes.toString('utf8')), request)
     } catch (cause) {
       // WHY: A missing artifact is a worker failure; other filesystem errors are local.
       if (cause instanceof Error && 'code' in cause && cause.code !== 'ENOENT') throw cause

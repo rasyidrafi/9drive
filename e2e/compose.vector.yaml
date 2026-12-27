@@ -15,12 +15,6 @@ services:
       AI_QDRANT_URL: &vector-test-url http://qdrant:6333
       AI_QDRANT_API_KEY: *vector-test-key
       AI_VECTOR_INTERVAL_MS: '1000'
-      AI_VECTOR_SPACES: >-
-        [
-          {"task":"image.embedding","modelId":"fixture","modelRevision":"v1","dimension":3},
-          {"task":"image.embedding","modelId":"fixture","modelRevision":"v2","dimension":3},
-          {"task":"face.analysis","modelId":"nine-drive/yunet-edgeface-s-gamma","modelRevision":"yunet23mar-edgeface-s-gamma-v1","dimension":512}
-        ]
 
   browser:
     networks: [default, vector-internal]

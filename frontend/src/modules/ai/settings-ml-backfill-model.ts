@@ -1,10 +1,12 @@
 import {
-  describeGrant,
   isExactTarget,
   runChoices,
+  sameRunTarget,
   type AiPolicy,
+  type AiProfile,
   type Builtins,
   type ImageWorker,
+  type RunChoice,
   type Target,
   type createBackfillRunner,
 } from './machine-learning'
@@ -24,8 +26,7 @@ export const emptyBackfillConsents: BackfillConsents = {
 function sameTargetFor(progressTarget: Target | null, current: Target | undefined): boolean {
   return (
     progressTarget === null ||
-    current === undefined ||
-    describeGrant(progressTarget.grant) === describeGrant(current.grant)
+    (current !== undefined && sameRunTarget(progressTarget, current))
   )
 }
 
@@ -71,6 +72,7 @@ export function resolveBackfillView({
   workers,
   policy,
   builtins,
+  profiles,
   unavailable,
   selection,
   progress,
@@ -79,18 +81,19 @@ export function resolveBackfillView({
   workers: ImageWorker[]
   policy: AiPolicy | null
   builtins: Builtins
+  profiles: readonly AiProfile[]
   unavailable: boolean
   selection: string
   progress: BackfillProgress
   consents: BackfillConsents
 }) {
-  const choices = runChoices({ workers, policy, builtins })
-  const selected = choices.find((choice) => choice.task === selection)
+  const choices = runChoices({ workers, profiles, builtins })
+  const selected = choices.find((choice) => choice.id === selection)
   const current = selected?.target
   const target = progress.target ?? current
   const sameTarget = sameTargetFor(progress.target, current)
-  const face = target?.grant.task === 'face.analysis'
-  const videoEnabled = face && policy?.videoFaceEnabled === true && !unavailable
+  const face = isFaceTarget(target)
+  const videoEnabled = allowVideoBackfill({ face, selected, policy, unavailable })
   const includesVideos = includesVideosFor(progress.target)
   const confirmed = confirmedFor({ face, videoEnabled, includesVideos, consents })
   return {
@@ -105,10 +108,24 @@ export function resolveBackfillView({
     videoEnabled,
     includesVideos,
     confirmed,
-    inProgress: progress.phase === 'running' || progress.phase === 'pausing',
+    inProgress: isBackfillRunning(progress),
     signature: signatureFor({ current, selected, policy }),
-    needsPause: needPause({ current, sameTarget, includesVideos, videoEnabled }),
+    needsPause: unavailable || needPause({ current, sameTarget, includesVideos, videoEnabled }),
   }
+}
+
+function isFaceTarget(target: Target | undefined) {
+  return target?.grant.task === 'face.analysis'
+}
+
+function isBackfillRunning({ phase }: BackfillProgress) {
+  return phase === 'running' || phase === 'pausing'
+}
+
+function allowVideoBackfill({ face, selected, policy, unavailable }: {
+  face: boolean; selected: RunChoice | undefined; policy: AiPolicy | null; unavailable: boolean
+}): boolean {
+  return face && selected?.video === true && policy?.videoFaceEnabled === true && !unavailable
 }
 
 function needPause({

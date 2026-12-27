@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 # Standalone external worker images. Build context is 9drive/backend.
+# The processing target also takes the named contracts context (9drive/contracts).
 # Targets: compression, thumbnail, processing. No database or provider
 # credentials are copied or generated; each worker reads its secret at runtime.
 
@@ -42,7 +43,8 @@ RUN ./node_modules/.bin/tsc --ignoreConfig --outDir dist --rootDir src \
     src/modules/renditions/remote-engine.ts \
     src/modules/ai/preview-remote-engine.ts \
     src/modules/ai/people-remote-engine.ts \
-    src/modules/ai/still-preview-decoder.ts
+    src/modules/ai/still-preview-decoder.ts \
+    && test ! -e dist/config/prisma.js
 
 FROM node:24-alpine AS runtime-deps
 WORKDIR /app
@@ -91,6 +93,7 @@ USER 10001:10001
 ENTRYPOINT ["node", "dist/scripts/media-worker.js"]
 
 FROM runtime-base AS processing
+COPY --from=contracts --chmod=0644 /ai/profiles.json /contracts/ai/profiles.json
 COPY --link --chmod=0755 --from=video-build /9drive-video /usr/local/bin/9drive-video
 RUN ldd /usr/local/bin/9drive-video >/dev/null \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libwebp '

@@ -1,4 +1,6 @@
-import { tasks, type Task } from './tasks.js'
+import { profileId } from './profiles.js'
+import { z } from 'zod'
+import { grantSchema, isModelAgnostic, tasks, type Grant, type Task } from './tasks.js'
 
 export const routingModes = [
   'automatic',
@@ -92,7 +94,24 @@ export function routeForTask(routing: ResolvedRouting, task: string): RoutingRul
 }
 
 export function isBuiltinAiWorker(worker: { managedKey?: string | null }): boolean {
-  return typeof worker.managedKey === 'string' && worker.managedKey !== ''
+  return worker.managedKey === 'cloud' || isLocalAiWorker(worker)
+}
+
+export function isLocalAiWorker(worker: { managedKey?: string | null }): boolean {
+  return worker.managedKey?.startsWith('local:') === true
+}
+
+export function localWorkerKey(grant: Grant): string {
+  return `local:${isModelAgnostic(grant.task) ? grant.task : profileId(grant)}`
+}
+
+const localGrantSchema = z.tuple([grantSchema])
+export function managedLocalGrant(worker: { managedKey: string | null; grants: unknown }) {
+  if (!isLocalAiWorker(worker)) return undefined
+  const parsed = localGrantSchema.safeParse(worker.grants)
+  if (!parsed.success) return undefined
+  const [grant] = parsed.data
+  return localWorkerKey(grant) === worker.managedKey ? grant : undefined
 }
 
 export function builtinMayClaim(rule: RoutingRule, builtinId?: string): boolean {

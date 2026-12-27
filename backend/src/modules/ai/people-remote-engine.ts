@@ -4,7 +4,8 @@ import sharp from 'sharp'
 import { MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { proposeMerge } from './people/auto-merge.js'
 import { cropRect, EDGE, parseBox, type FaceBox } from './people-crop.js'
-import type { Book } from './people/types.js'
+import { parseGroupingRequest } from './people-remote-contract.js'
+import { loadProfileCatalog } from './profile-catalog.js'
 
 // DESIGN: Independent external People worker with no database, auth or side effects.
 
@@ -27,21 +28,7 @@ export type ExecuteOptions = {
   signal: AbortSignal
 }
 
-export type GroupingInput = {
-  target: string
-  mergePeers?: string[]
-  vectors: [string, number[]][]
-  complete: boolean
-  active: string[]
-}
-
-export type GroupingRequest = { book: Book; input: GroupingInput }
-
-export type GroupingPairing = { personId: string; sourceId: string }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+export type { GroupingPairing, GroupingRequest } from './people-remote-contract.js'
 
 function assertStaged(value: string, name: string): void {
   if (typeof value !== 'string' || value === '' || value.includes('\0') || !isAbsolute(value)) {
@@ -56,51 +43,7 @@ async function readStaged(path: string, maxBytes: number): Promise<Buffer> {
 }
 
 function parseThumbnailParams(params: Record<string, unknown>): FaceBox {
-  return parseBox(params['box'] as readonly number[])
-}
-
-function parseVectors(value: unknown): [string, number[]][] {
-  if (!Array.isArray(value)) return []
-  const vectors: [string, number[]][] = []
-  for (const entry of value) {
-    if (!Array.isArray(entry) || entry.length !== 2) continue
-    const id: unknown = entry[0]
-    const vector: unknown = entry[1]
-    if (typeof id !== 'string' || !Array.isArray(vector)) continue
-    if (!vector.every((component: unknown) => typeof component === 'number' && Number.isFinite(component))) continue
-    vectors.push([id, vector as number[]])
-  }
-  return vectors
-}
-
-function parseBook(value: unknown): Book {
-  if (!isRecord(value) || !isRecord(value['people']) || !isRecord(value['faces'])) {
-    throw new Error('Invalid grouping book.')
-  }
-  return value as unknown as Book
-}
-
-function parseGroupingInput(value: unknown): GroupingInput {
-  if (!isRecord(value)) throw new Error('Invalid grouping input.')
-  const { target, complete } = value
-  if (typeof target !== 'string' || typeof complete !== 'boolean') throw new Error('Invalid grouping input.')
-  if (!Array.isArray(value['active'])) throw new Error('Invalid grouping input.')
-  const mergePeers = value['mergePeers']
-  if (mergePeers !== undefined && !Array.isArray(mergePeers)) throw new Error('Invalid grouping input.')
-  return {
-    target,
-    ...(Array.isArray(mergePeers)
-      ? { mergePeers: mergePeers.filter((id): id is string => typeof id === 'string') }
-      : {}),
-    vectors: parseVectors(value['vectors']),
-    complete,
-    active: (value['active'] as unknown[]).filter((id): id is string => typeof id === 'string'),
-  }
-}
-
-function parseGroupingRequest(value: unknown): GroupingRequest {
-  if (!isRecord(value)) throw new Error('Invalid grouping request.')
-  return { book: parseBook(value['book']), input: parseGroupingInput(value['input']) }
+  return parseBox(params['box'])
 }
 
 async function executeThumbnail(
@@ -127,10 +70,17 @@ async function executeThumbnail(
 async function executeGrouping(
   { input, outputDir, signal }: { input: string; outputDir: string; signal: AbortSignal },
 ): Promise<Record<string, unknown>> {
+  await loadProfileCatalog()
   const request = parseGroupingRequest(JSON.parse((await readStaged(input, MAX_GROUPING_BYTES)).toString('utf8')))
   signal.throwIfAborted()
   const { target, mergePeers, vectors, complete, active } = request.input
-  const proposal = proposeMerge(request.book, {
+  const book = {
+    people: Object.fromEntries(Object.entries(request.book.people).map(([id, row]) =>
+      [id, { ...row, name: null, coverId: null }])),
+    faces: Object.fromEntries(Object.entries(request.book.faces).map(([id, row]) =>
+      [id, { ...row, suggestion: null }])),
+  }
+  const proposal = proposeMerge(book, {
     target,
     ...(mergePeers ? { mergePeers: new Set(mergePeers) } : {}),
     vectors: new Map(vectors),
@@ -140,7 +90,7 @@ async function executeGrouping(
   // WHY: Names stay in the backend; the worker only returns the album pairing.
   const pairing = proposal ? { personId: proposal.personId, sourceId: proposal.sourceId } : null
   signal.throwIfAborted()
-  await writeFile(join(outputDir, PROPOSAL_FILE), JSON.stringify(pairing), { mode: PRIVATE_FILE })
+  await writeFile(join(outputDir, PROPOSAL_FILE), JSON.stringify({ scope: request.scope, pairing }), { mode: PRIVATE_FILE })
   return { file: PROPOSAL_FILE, pairing }
 }
 

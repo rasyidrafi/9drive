@@ -2,8 +2,8 @@ import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import {
-  describeGrant, faceDisclosure, isModelAgnosticTask, taskNames,
-  type AiPolicy, type Builtins, type ImageWorker,
+  describeGrant, faceDisclosure, isModelAgnosticTask,
+  type AiPolicy, type AiProfile, type Builtins, type ImageWorker,
 } from './machine-learning'
 import type { BackfillRunner, BackfillView } from './settings-ml-backfill-model'
 import { useBackfillForm, useBackfillLifecycle, useBackfillOpen } from './settings-ml-backfill-hooks'
@@ -21,8 +21,8 @@ const PHASE_TEXT = {
 function TaskChoiceOptions({ choices }: { choices: BackfillView['choices'] }) {
   return <>
     <option value="">Choose a task</option>
-    {choices.map(choice => <option key={choice.task} value={choice.task} disabled={choice.target === undefined}
-      data-worker-badge={choice.badge} aria-label={`${taskNames[choice.task]} — ${choice.badge}`}>{nativeBadges ? taskNames[choice.task] : `${taskNames[choice.task]} — ${choice.badge}`}</option>)}
+    {choices.map(choice => <option key={choice.id} value={choice.id} disabled={choice.target === undefined}
+      data-worker-badge={choice.badge} aria-label={`${choice.label} — ${choice.badge}`}>{nativeBadges ? choice.label : `${choice.label} — ${choice.badge}`}</option>)}
   </>
 }
 
@@ -35,8 +35,8 @@ function TaskSelect({ form, unavailable }: { form: BackfillForm; unavailable: bo
       </select>
     </label>
     {view.selected !== undefined && <p className="storage-meta" role="status">{view.selected.badge}{view.selected.detail !== undefined && view.selected.detail !== '' ? ` · ${view.selected.detail}` : ''}</p>}
-    {!view.sameTarget && <p role="alert">The saved model changed. Clear scan progress before choosing a new task.</p>}
-    {view.choices.some(choice => choice.target === undefined && !isModelAgnosticTask(choice.task)) && <p className="storage-meta">Image embedding and face analysis need an online worker matching the model ID and revision saved in New uploads.</p>}
+    {!view.sameTarget && <p role="alert">The original profile or worker is unavailable. Resume when it returns, or clear progress to choose a different target.</p>}
+    {view.choices.some(choice => choice.target === undefined && !isModelAgnosticTask(choice.task)) && <p className="storage-meta">Image embedding and face analysis need an approved, available profile and an online worker with the exact model and revision.</p>}
   </>
 }
 
@@ -94,7 +94,7 @@ function BackfillProgressNotice({ progress, target }: { progress: BackfillView['
   return <>
     {progress.phase !== 'idle' && <p className="storage-meta" role="status">
       {PHASE_TEXT[progress.phase]}{' '}
-      {progress.queued.toLocaleString()} {progress.queued === 1 ? 'job' : 'jobs'} added in {progress.batches.toLocaleString()} confirmed {progress.batches === 1 ? 'batch' : 'batches'}.
+      {progress.queued.toLocaleString()} {progress.queued === 1 ? 'job' : 'jobs'} added in {progress.batches.toLocaleString()} confirmed {progress.batches === 1 ? 'batch' : 'batches'}.{progress.skipped > 0 && ` ${progress.skipped} skipped.`}{progress.failed > 0 && ` ${progress.failed} failed.`}
     </p>}
     {progress.phase === 'failed' && <StorageNotice feedback={{ text: 'Could not confirm the next batch. Resume queueing to retry it without duplicating existing jobs.', error: true }} />}
     {target !== undefined && <p className="storage-meta">Pausing or leaving Settings stops future batches only. Leaving clears scan progress.</p>}
@@ -112,8 +112,9 @@ function BackfillContent({ form, runner, unavailable, onFinished }: { form: Back
   </div>
 }
 
-export function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, builtins, hash }: {
+export function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, profiles, builtins, hash }: {
   policy: AiPolicy | null
+  profiles: readonly AiProfile[]
   builtins: Builtins
   workers: ImageWorker[]
   runner: BackfillRunner
@@ -121,12 +122,12 @@ export function LibraryBackfill({ workers, runner, unavailable, onFinished, poli
   onFinished: () => void
   hash: string
 }) {
-  const form = useBackfillForm({ runner, workers, policy, builtins, unavailable, onFinished })
+  const form = useBackfillForm({ runner, workers, policy, profiles, builtins, unavailable, onFinished })
   const { open, toggle } = useBackfillOpen({ hash, phase: form.progress.phase })
   useBackfillLifecycle({ runner, inProgress: form.view.inProgress, needsPause: form.view.needsPause })
   return <div id="ml-queue" className="storage-stack" aria-labelledby="ml-backfill-title">
     <div className="storage-row">
-      <div><h4 id="ml-backfill-title" tabIndex={-1} className="font-semibold">Existing library</h4><p className="storage-meta">Run image tasks on existing files.</p></div>
+      <div><h4 id="ml-backfill-title" tabIndex={-1} className="font-semibold">Existing library</h4><p className="storage-meta">Queue missing results without replacing existing ones. Running another profile uses additional processing and storage.</p></div>
       <Button type="button" size="sm" variant="outline" aria-expanded={open} aria-controls="ml-backfill-content" onClick={toggle}>Run tasks</Button>
     </div>
     <div id="ml-backfill-content" hidden={!open}>

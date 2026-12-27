@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { formatDate } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
+import type { AiProfile } from './machine-learning'
 import {
   type createVectorIndexSettings,
   type VectorPolicy,
@@ -36,7 +37,7 @@ function useVectorIndexPanel(settings: Settings) {
   return snapshot
 }
 
-export function VectorIndexPanel({ settings }: { settings: Settings }) {
+export function VectorIndexPanel({ settings, profiles }: { settings: Settings; profiles: readonly AiProfile[] }) {
   const snapshot = useVectorIndexPanel(settings)
   const { phase, status, draft } = snapshot
   const policy = draft ?? status?.policy
@@ -63,6 +64,7 @@ export function VectorIndexPanel({ settings }: { settings: Settings }) {
         </Button>
       </div>
       <VectorIndexStatus snapshot={snapshot} />
+      <ProfileIndexStatus profiles={profiles} snapshot={snapshot} retry={id => void settings.retryProfile(id)} />
       <VectorIndexFeedback snapshot={snapshot} />
       <VectorIndexConsent
         settings={settings}
@@ -72,6 +74,34 @@ export function VectorIndexPanel({ settings }: { settings: Settings }) {
       />
     </section>
   )
+}
+
+const profileStates = new Map([
+  ['not_configured', 'Not configured'], ['unknown_config', 'Configuration unknown'], ['retained', 'Historical index retained'],
+  ['ready', 'Ready'], ['pending', 'Indexing pending'], ['failed', 'Indexing failed'], ['cleanup_pending', 'Cleanup pending'],
+  ['offline', 'Index offline'], ['released', 'Index released'], ['recovering', 'Coverage incomplete'],
+  ['missing', 'Collection missing'],
+])
+
+function ProfileIndexStatus({ profiles, snapshot, retry }: {
+  profiles: readonly AiProfile[]; snapshot: Snapshot; retry: (id: string) => void
+}) {
+  const scopes = snapshot.status?.profiles
+  if (scopes === undefined || scopes.length === 0) return null
+  const disabled = snapshot.phase !== 'ready' || vectorPolicyChanged(snapshot)
+  return <ul className="storage-stack">
+    {scopes.map(scope => {
+      const profile = profiles.find(entry => entry.id === scope.profileId)
+      const canRetry = scope.retainIndex && (scope.state === 'failed' || scope.state === 'recovering' || scope.state === 'missing')
+      return <li key={scope.profileId} className="storage-row rounded-lg border border-line p-2">
+        <div>
+          <p className="font-medium">{profile ? `${profile.label} · ${profile.modelRevision}` : 'Unlisted profile'}</p>
+          <p className="storage-meta">{profileStates.get(scope.state) ?? 'Index status unknown'} · {scope.indexed} indexed · {scope.pending} pending · {scope.failed} failed · {scope.cleanupPending} awaiting cleanup</p>
+        </div>
+        {canRetry && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => retry(scope.profileId)}>Retry index</Button>}
+      </li>
+    })}
+  </ul>
 }
 
 function VectorIndexConsent({
@@ -202,6 +232,8 @@ function VectorIndexFeedback({ snapshot }: { snapshot: Snapshot }) {
   return (
     <>
       {notice === 'saved' && <StorageNotice feedback={{ text: 'Indexing choices saved.' }} />}
+      {notice === 'retry-queued' && <StorageNotice feedback={{ text: 'Index rebuild queued for this profile. No new analysis will run.' }} />}
+      {notice === 'retry-unconfirmed' && <StorageNotice feedback={{ text: 'Could not confirm the rebuild. Refresh index status before retrying.', error: true }} />}
       {notice === 'withdrawn' && (
         <StorageNotice
           feedback={{ text: 'Withdrawal saved. Index cleanup happens in the background.' }}

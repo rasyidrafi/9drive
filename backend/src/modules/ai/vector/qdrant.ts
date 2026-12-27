@@ -4,12 +4,15 @@ import { dnsLookupCallback } from '../dns-lookup.js'
 import {
   assertCollectionConfig,
   assertKeywordIndex,
-  readCollections,
+  collectionPointCount,
 } from './qdrant-collections.js'
 import {
-  COLLECTION_PATTERN,
+  assertMutation,
   collectionPath,
+  containsPoint,
+  countPoints,
   fail,
+  pointDeletion,
   QdrantError,
   replacePoints,
   searchPoints,
@@ -180,7 +183,8 @@ async function ensureIndexes(
 ) {
   for (const [field, entry] of [
     ['ownerId', schema?.ownerId],
-    ['jobId', schema?.jobId],
+    ['profileId', schema?.profileId],
+    ['resultId', schema?.resultId],
   ] as const) {
     if (entry !== undefined) {
       assertKeywordIndex(entry)
@@ -226,22 +230,35 @@ export function createStore(url: string, apiKey?: string): Store {
     async ensure(space) {
       await ensureCollection(rawRequest, space)
     },
+    async inspect(input) {
+      try {
+        const space = validateSpace(input)
+        const existing = await getCollection(rawRequest, collectionPath(space))
+        if (!existing) return { state: 'missing', points: null }
+        assertCollectionConfig(existing.data, space)
+        return { state: 'ready', points: collectionPointCount(existing.data) }
+      } catch {
+        return { state: 'offline', points: null }
+      }
+    },
     async replace(options) {
       await replacePoints(request, options)
     },
     async search(options) {
       return await searchPoints(request, options)
     },
-    async collections() {
-      return readCollections(await request('/collections'))
+    async contains(options) {
+      return await containsPoint(request, options)
     },
-    async drop(collection) {
-      if (typeof collection !== 'string' || !COLLECTION_PATTERN.test(collection))
-        fail('Invalid collection name')
-      const path = collectionPath({ collection })
-      const { status } = await rawRequest(path, { method: 'DELETE' })
-      // WHY: An absent dedicated collection has already reached the target state.
-      if (status !== NOT_FOUND_STATUS) assertSuccess(status)
+    async count(options) {
+      return await countPoints(request, options)
+    },
+    async remove(address) {
+      const { path, body } = pointDeletion(address)
+      const removed = await rawRequest(path, { method: 'POST', body })
+      if (removed.status === NOT_FOUND_STATUS && !(await getCollection(rawRequest, collectionPath(address)))) return
+      assertSuccess(removed.status)
+      assertMutation(removed.data)
     },
   }
 }

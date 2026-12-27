@@ -4,20 +4,7 @@ import math
 
 from . import PluginError
 from .faces import aggregate_faces
-
-
-def _unit(vector):
-    norm = math.hypot(*vector)
-    if not math.isfinite(norm) or norm < 1e-12:
-        raise PluginError('INFERENCE_FAILED')
-    return [x / norm for x in vector]
-
-
-def _embedding(results):
-    vectors = [_unit(result['vector']) for result in results]
-    if len({len(v) for v in vectors}) != 1:
-        raise PluginError('INFERENCE_FAILED')
-    return {'vector': _unit([math.fsum(column) / len(vectors) for column in zip(*vectors)])}
+from .profiles import MAX_INPUT_FRAMES, job_profile
 
 
 def _rank(nodes):
@@ -108,18 +95,17 @@ def _objects(results):
 
 
 def aggregate(results, job):
-    if not 1 <= len(results) <= 4:
+    profile = job_profile(job, job.task)
+    if not 1 <= len(results) <= (profile.max_frames if profile else MAX_INPUT_FRAMES):
         raise PluginError('INVALID_INPUT')
     if job.task == 'face.analysis':
-        return aggregate_faces(results)
+        return aggregate_faces(results, profile)
     if len(results) == 1:
         result = results[0]
         for field in ('objects', 'lines'):
             if field in result:
                 return {**result, field: [{**item, 'frameIndex': 0} for item in result[field]]}
         return result
-    if job.task == 'image.embedding':
-        return _embedding(results)
     if job.task == 'image.classification':
         return _classification(results, job._taxonomy)
     if job.task == 'image.ocr':

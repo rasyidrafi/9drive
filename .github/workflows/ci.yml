@@ -57,20 +57,34 @@ jobs:
       - name: Standalone v2 image builds and isolated runtime checks
         run: |
           for target in thumbnail compression processing; do
-            docker build --target "$target" -t "worker-check:$target" -f workers/Dockerfile backend
+            docker build --build-context contracts=contracts --target "$target" -t "worker-check:$target" -f workers/Dockerfile backend
             docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m --memory 1g --cpus 2 \
               --mount "type=bind,src=$PWD/workers/smoke.mjs,dst=/app/smoke.mjs,readonly" \
               --entrypoint node "worker-check:$target" smoke.mjs "$target"
           done
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Isolated Chromium, MySQL and S3 integration
+        timeout-minutes: 25
         run: e2e/run.sh
-      - name: Optional workers, broker loss, Qdrant recovery and People
-        if: inputs.include_ai
+      - name: Optional AI workers, TLS SDK and broker loss
+        if: ${{ !cancelled() && inputs.include_ai }}
+        timeout-minutes: 25
+        run: e2e/run.sh ai
+      - name: Optional animated image and video AI fixtures
+        if: ${{ !cancelled() && inputs.include_ai }}
+        timeout-minutes: 25
+        run: e2e/run.sh visual
+      - name: Optional vector indexing, outage and rebuild
+        if: ${{ !cancelled() && inputs.include_ai }}
+        timeout-minutes: 25
+        run: e2e/run.sh vector
+      - name: Optional People groups, identities and lifecycle
+        if: ${{ !cancelled() && inputs.include_ai }}
+        timeout-minutes: 25
         run: e2e/run.sh people

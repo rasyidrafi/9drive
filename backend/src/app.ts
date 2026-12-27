@@ -9,6 +9,8 @@ import { adminRouter, ownerMediaRouter } from './modules/media/admin.routes.js'
 import { startMediaQueue } from './modules/media/queue.js'
 import { startCleanup } from './modules/media/storage.js'
 import { requireActiveOwner, requireAdmin, requireAuth } from './middleware/auth.middleware.js'
+import { requestCallback } from './middleware/express-callback.js'
+import { privateResponse } from './middleware/private-response.middleware.js'
 import cors from 'cors'
 import express from 'express'
 import { env } from './config/env.js'
@@ -39,12 +41,13 @@ app.use(observeRequests)
 app.use(cors({ origin: new URL(env.FRONTEND_URL).origin, credentials: true, exposedHeaders: ['Retry-After', 'ETag'] }))
 
 // DESIGN: load AI only at the composition root, outside the core TypeScript graph.
-type Extension = { mount(app: express.Express): void; start(): void; workerTasks: readonly string[] }
+type Extension = { initialize(): Promise<void>; mount(router: express.Router): void; start(): void; workerTasks: readonly string[] }
 function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every(task => typeof task === 'string')
 }
 function isExtension(value: unknown): value is Extension {
   return typeof value === 'object' && value !== null
+    && 'initialize' in value && typeof value.initialize === 'function'
     && 'mount' in value && typeof value.mount === 'function'
     && 'start' in value && typeof value.start === 'function'
     && 'workerTasks' in value && isStringArray(value.workerTasks)
@@ -59,8 +62,18 @@ function loadExtension() {
 }
 
 const ai = loadExtension()
+const aiRouter = express.Router()
+const aiPrefixes = ['/worker/v2/ai', '/system/ai']
+let aiReady: Promise<void> | undefined
 
-export function startExtensions() {
+export function initializeExtensions() {
+  if (!ai) return
+  aiReady ??= ai.initialize().then(() => ai.mount(aiRouter))
+  return aiReady
+}
+
+export async function startExtensions() {
+  await initializeExtensions()
   startCompression()
   startProcessingCleanup()
   startMediaQueue()
@@ -68,11 +81,15 @@ export function startExtensions() {
   ai?.start()
 }
 if (ai) {
-  ai.mount(app)
+  app.use(aiPrefixes, privateResponse(), requestCallback(async ([, , next]) => {
+    await initializeExtensions()
+    next()
+  }))
+  app.use(aiRouter)
 }
 else {
   // WHY: Disabled AI endpoints must not fall through to /system auth or parse worker payloads.
-  app.use(['/worker/v2/ai', '/system/ai'], (_req, res) => res.sendStatus(HTTP.NOT_FOUND))
+  app.use(aiPrefixes, (_req, res) => res.sendStatus(HTTP.NOT_FOUND))
 }
 app.use(express.json({ limit: '1mb' }))
 app.use('/worker/v2', createWorkerV2Router({ aiTasks: ai?.workerTasks }))

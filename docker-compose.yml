@@ -18,6 +18,9 @@ services:
   backend:
     build:
       context: ./backend
+      target: with-contracts
+      additional_contexts:
+        contracts: ./contracts
       args:
         AI_ENABLED: ${AI_ENABLED:-false}
     restart: unless-stopped
@@ -26,6 +29,7 @@ services:
         condition: service_healthy
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      AI_PROFILES: ${AI_PROFILES:-[]}
       WORKER_MODE: ${WORKER_MODE:-hybrid}
       VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
       VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
@@ -148,6 +152,8 @@ services:
       context: ./backend
       dockerfile: ../workers/Dockerfile
       target: processing
+      additional_contexts:
+        contracts: ./contracts
     restart: unless-stopped
     depends_on:
       backend:
@@ -168,6 +174,7 @@ services:
           pids: 128
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      AI_PROFILES: ${AI_PROFILES:-[]}
       TMPDIR: /var/lib/9drive/scratch
       WORKER_SCRATCH_BYTES: ${PROCESSING_SCRATCH_BYTES:-51539607552}
       WORKER_CONCURRENCY: ${PROCESSING_CONCURRENCY:-1}

@@ -1,4 +1,7 @@
 export type VectorPolicy = { image: boolean; face: boolean }
+export type VectorProfileStatus = {
+  profileId: string; state: string; retainIndex: boolean; pending: number; indexed: number; failed: number; cleanupPending: number
+}
 type VectorStatus = {
   healthy: boolean
   indexed: number
@@ -7,6 +10,7 @@ type VectorStatus = {
   points: number
   policy: VectorPolicy
   lastSyncAt: string | null
+  profiles?: VectorProfileStatus[]
 }
 
 const HTTP_NOT_FOUND = 404
@@ -23,10 +27,20 @@ function validPolicy(value: unknown): value is VectorPolicy {
   return isRecord(value) && typeof value.image === 'boolean' && typeof value.face === 'boolean'
 }
 
+function validCount(count: unknown): boolean {
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+}
+
+function validProfile(value: unknown): value is VectorProfileStatus {
+  return isRecord(value) && typeof value.profileId === 'string' && typeof value.state === 'string' && typeof value.retainIndex === 'boolean' &&
+    [value.pending, value.indexed, value.failed, value.cleanupPending].every(validCount)
+}
+
 function validStatus(value: unknown): value is VectorStatus {
   if (!isRecord(value) || typeof value.healthy !== 'boolean' || !validPolicy(value.policy)) return false
   const { indexed, pending, failed, points, lastSyncAt } = value
-  return [indexed, pending, failed, points].every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) &&
+  return [indexed, pending, failed, points].every(validCount) &&
+    (value.profiles === undefined || (Array.isArray(value.profiles) && value.profiles.every(validProfile))) &&
     (lastSyncAt === null || (typeof lastSyncAt === 'string' && Number.isFinite(Date.parse(lastSyncAt))))
 }
 
@@ -47,6 +61,10 @@ export function createVectorIndexApi(fetchJson: <T>(path: string, options?: Requ
       if (!validPolicy(policy) || !samePolicy(policy, { image, face })) throw new Error('Unconfirmed vector index policy')
       return policy
     },
+    async retry(profileId: string, signal: AbortSignal) {
+      const result = await fetchJson<unknown>(`/system/ai/vector/profiles/${encodeURIComponent(profileId)}/retry`, { method: 'POST', body: '{}', signal, cache: 'no-store' })
+      if (!isRecord(result) || result.profileId !== profileId || result.queued !== true) throw new Error('Unconfirmed index retry')
+    },
   }
 }
 
@@ -54,7 +72,7 @@ type Snapshot = {
   phase: 'loading' | 'ready' | 'failed' | 'saving' | 'disabled'
   status: VectorStatus | null
   draft: VectorPolicy | null
-  notice: 'saved' | 'withdrawn' | 'unconfirmed' | null
+  notice: 'saved' | 'withdrawn' | 'unconfirmed' | 'retry-queued' | 'retry-unconfirmed' | null
 }
 
 const initial: Snapshot = { phase: 'loading', status: null, draft: null, notice: null }
@@ -127,10 +145,26 @@ export function createVectorIndexSettings(api: VectorApi) {
     })
   }
 
+  function retryProfile(profileId: string) {
+    if (snapshot.phase !== 'ready' || vectorPolicyChanged(snapshot)) return
+    return run(async signal => {
+      update({ phase: 'saving', notice: null })
+      try {
+        await api.retry(profileId, signal)
+        if (signal.aborted) return
+        update({ notice: 'retry-queued' })
+        await read(signal)
+      } catch {
+        if (!signal.aborted) update({ phase: 'ready', notice: 'retry-unconfirmed' })
+      }
+    })
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(this: void, listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     refresh: () => run((signal) => { update({ notice: null }); return read(signal) }),
+    retryProfile,
     setConsent(kind: keyof VectorPolicy, allowed: boolean) {
       if (snapshot.phase === 'ready' && snapshot.draft) update({ draft: { ...snapshot.draft, [kind]: allowed }, notice: null })
     },

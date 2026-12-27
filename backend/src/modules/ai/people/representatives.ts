@@ -1,4 +1,4 @@
-import { POLICY } from './policy.js'
+import { peoplePolicy } from './policy.js'
 import type { Face } from './types.js'
 
 const BURST_WINDOW_MS = 2000
@@ -9,15 +9,16 @@ export function quality(face: Face): number {
 }
 
 export function isIndependent(left: Face, right: Face): boolean {
-  if (left.fileId === right.fileId) return false
+  if (left.space !== right.space || left.fileId === right.fileId) return false
   const [leftHash, leftTimestamp] = left.evidenceKey?.split(':', 2) ?? []
   const [rightHash, rightTimestamp] = right.evidenceKey?.split(':', 2) ?? []
   if (leftHash && leftHash === rightHash) return false
-  return !(
-    leftTimestamp &&
-    rightTimestamp &&
-    Math.abs(Number(leftTimestamp) - Number(rightTimestamp)) <= BURST_WINDOW_MS
-  )
+  return !isSameBurst(leftTimestamp, rightTimestamp)
+}
+
+function isSameBurst(left: string | undefined, right: string | undefined): boolean {
+  return left !== undefined && left !== '' && right !== undefined && right !== '' &&
+    Math.abs(Number(left) - Number(right)) <= BURST_WINDOW_MS
 }
 
 export function isAnchor(face: Face): boolean {
@@ -25,17 +26,13 @@ export function isAnchor(face: Face): boolean {
 }
 
 function diversified(faces: Face[]): Face[] {
-  const bySpace = new Map<string, Face[]>()
   const selected: Face[] = []
   for (const face of faces) {
-    const group = bySpace.get(face.space) ?? []
     if (
-      group.length === POLICY.representatives ||
-      !group.every((other) => isIndependent(face, other))
+      selected.length === peoplePolicy(face.space).representatives ||
+      !selected.every((other) => isIndependent(face, other))
     )
       continue
-    group.push(face)
-    bySpace.set(face.space, group)
     selected.push(face)
   }
   return selected
@@ -45,6 +42,8 @@ export function representatives(
   faces: readonly Face[],
   personId: string,
 ): { positive: Face[]; negative: Face[] } {
+  const space = faces.at(0)?.space
+  if (faces.some(face => face.space !== space)) return { positive: [], negative: [] }
   const positive = faces.filter(
     (face) => face.personId === personId && isAnchor(face) && !face.rejected.includes(personId),
   )

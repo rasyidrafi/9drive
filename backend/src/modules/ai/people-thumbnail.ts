@@ -9,6 +9,9 @@ import { frameDigest, inputRendition } from './input-rendition.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { parseBox as parseCropBox, type FaceBox } from './people-crop.js'
 import { externalThumbnail } from './people-remote.js'
+import { getProfile } from './profile-catalog.js'
+import { historicalProfile } from './profiles.js'
+import { resultSourceVersion } from './result-source.js'
 import { createVisualFrames } from './still-preview.js'
 
 export type OwnedFile = File & { connectedAccount: ConnectedAccount }
@@ -71,18 +74,7 @@ export async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<
 }
 
 export function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
-  return (
-    original.id === current.id &&
-    original.userId === current.userId &&
-    original.connectedAccountId === current.connectedAccountId &&
-    original.provider === current.provider &&
-    original.providerFileId === current.providerFileId &&
-    original.checksum === current.checksum &&
-    original.compressedVersion === current.compressedVersion &&
-    original.updatedAt.getTime() === current.updatedAt.getTime() &&
-    original.mimeType.toLowerCase() === current.mimeType.toLowerCase() &&
-    String(original.sizeBytes) === String(current.sizeBytes)
-  )
+  return resultSourceVersion(original) === resultSourceVersion(current)
 }
 
 export function sourceFrameTimeout(signal?: AbortSignal): AbortSignal {
@@ -92,13 +84,17 @@ export function sourceFrameTimeout(signal?: AbortSignal): AbortSignal {
 
 export async function loadPeopleSourceFrames(
   file: OwnedFile,
-  signal: AbortSignal,
+  { signal, profileId, authorize }: { signal: AbortSignal; profileId?: string; authorize?: () => Promise<boolean> },
 ): Promise<SelectedFrame[]> {
+  const profile = profileId === undefined ? undefined : historicalProfile(profileId) ?? getProfile(profileId)
+  if (profileId !== undefined && profile?.task !== 'face.analysis') throw notFound()
   return await createVisualFrames({
     file,
     task: 'face.analysis',
-    edge: inputRendition('face.analysis').edge,
+    edge: inputRendition('face.analysis', profile).edge,
+    singleFrame: profile?.sampling === 'single-v1',
     signal,
+    authorize,
   })
 }
 
@@ -119,7 +115,7 @@ export async function reconstructSourceFrame(
     userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file), digest,
   })
   if (retained) return retained
-  const frames = await loadPeopleSourceFrames(file, signal)
+  const frames = await loadPeopleSourceFrames(file, { signal })
   return selectFrameByDigest(frames, digest)
 }
 
@@ -134,7 +130,10 @@ export async function faceThumbnail(
   const preview = await reconstructSourceFrame(file, { digest, signal: timeout })
   const thumbnail = await externalThumbnail({
     userId: key.userId, preview, box: region, signal: timeout,
-    check: async () => sameFileContent(file, await loadOwnedActiveFile(key)),
+    check: async () => {
+      if (!sameFileContent(file, await loadOwnedActiveFile(key))) throw notFound()
+      return !timeout.aborted
+    },
   })
   const current = await loadOwnedActiveFile(key)
   if (!sameFileContent(file, current)) throw notFound()

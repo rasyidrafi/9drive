@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { Check, ChevronLeft, ChevronRight, Eye, EyeOff, UserRound } from 'lucide-react'
 import { shifted } from '@/lib/collection-selection'
 import { Button } from '@/components/ui/button'
@@ -10,6 +11,7 @@ import { faceStateText, peopleLiveSummary, plural } from './people-format'
 import type { MainView } from './people-types'
 import Thumbnail from './thumbnail'
 import { useFacePress } from './face-press'
+import { ProfileBadges } from './profile-labels'
 
 const PHOTO_SKELETON_COUNT = 4
 
@@ -40,9 +42,11 @@ export function Pager({ label, offset, total, loading, busy, onChange }: {
 
 function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Person) => void }) {
   const label = personLabel(person)
+  const models = useId()
   return (
     <article className="min-w-0">
-      <button type="button" onClick={() => onOpen(person)} className="group block w-full text-left" aria-label={`View ${label}: ${plural(person.photoCount, 'file')}`}>
+      <button type="button" data-person-card={`${person.kind}:${person.id}`} onClick={() => onOpen(person)} className="group block w-full text-left"
+        aria-label={`View ${label}: ${plural(person.photoCount, 'file')}`} aria-describedby={models}>
         <span className="relative block aspect-[16/10] overflow-hidden rounded-xl bg-inset shadow-[var(--shadow-paper)] transition-transform duration-200 group-hover:-translate-y-[3px] motion-reduce:transform-none">
           {person.coverId !== null && person.coverId !== '' ? (
             <Thumbnail id={person.coverId} alt="" className="size-full" />
@@ -59,6 +63,7 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
         <span className="block text-xs text-dim tabular-nums">
           {plural(person.photoCount, 'file')}{person.manualCover ? ' · Manual cover' : ''}
         </span>
+        <span id={models}><ProfileBadges profileIds={person.profileIds} /></span>
       </button>
     </article>
   )
@@ -67,7 +72,7 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
 function PeopleCards({ people, label, onOpen }: { people: Person[]; label: string; onOpen: (person: Person) => void }) {
   return (
     <div className={peopleGrid} aria-label={label}>
-      {people.map((person) => <PersonCard key={person.id} person={person} onOpen={onOpen} />)}
+      {people.map((person) => <PersonCard key={`${person.kind}:${person.id}`} person={person} onOpen={onOpen} />)}
     </div>
   )
 }
@@ -122,8 +127,8 @@ export function PeopleSection({ data, interactions, busy }: { data: PeopleCollec
       <h2 className="sr-only">{nav.hidden ? 'Hidden people' : 'People'}</h2>
       <PeopleGridResult data={data} interactions={interactions} />
       {people.total > 0 && (
-        <Pager label="People" offset={nav.peopleOffset} total={people.total}
-          loading={people.loading} busy={busy} onChange={nav.setPeopleOffset} />
+        <Pager label="People" offset={people.offset} total={people.total}
+          loading={people.loading} busy={busy} onChange={people.setOffset} />
       )}
     </>
   )
@@ -151,6 +156,7 @@ function PhotoFaceTile({ face, selected, selecting, onSelectFace, onToggleFace }
           className="absolute bottom-1 left-1 size-4 accent-primary" onChange={event => onToggleFace(face.id, shifted(event))} />
       </span>
       <span className="mt-1 block max-w-20 truncate text-[11px] text-dim" title={stateText}>{stateText}</span>
+      <ProfileBadges profileIds={[face.profileId]} />
     </li>
   )
 }
@@ -170,7 +176,7 @@ function PhotoGroupCard({ group, selectedIds, onOpenPhoto, onSelectFace, onToggl
     <article className="min-w-0">
       <button type="button" data-photo={group.fileId}
         className="group relative block w-full overflow-hidden rounded-xl bg-inset text-left shadow-[var(--shadow-paper)] transition-transform duration-200 hover:-translate-y-[3px] motion-reduce:transform-none"
-        aria-label={`View photo${dateText} with ${plural(group.faces.length, 'face')}`}
+        aria-label={`View photo${dateText} with ${plural(group.faces.length, 'face observation')}`}
         onClick={() => onOpenPhoto(group.fileId)}>
         <span className="block aspect-[16/10]"><Thumbnail id={first.id} alt="" className="size-full" /></span>
         <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-2 py-1 text-xs text-white">
@@ -207,7 +213,7 @@ function PhotoGrid({ groups, selectedIds, onOpenPhoto, onSelectFace, onToggleFac
 export function PersonPhotos({ data, interactions, busy, onSelectFace }: {
   data: PeopleCollections; interactions: PeopleInteractions; busy: boolean; onSelectFace: (face: Face) => void
 }) {
-  const { faces, derived, selection, nav, viewer } = data
+  const { faces, derived, selection, viewer } = data
   if (faces.loading && faces.faces.length === 0) return <PeopleGridLoading kind="photos" count={PHOTO_SKELETON_COUNT} />
   if (faces.error && faces.faces.length === 0) {
     return (
@@ -224,7 +230,7 @@ export function PersonPhotos({ data, interactions, busy, onSelectFace }: {
       <PhotoGrid groups={derived.fileGroups} selectedIds={selection.selectedIds} onOpenPhoto={viewer.openPhoto}
         onSelectFace={onSelectFace} onToggleFace={selection.toggleFace} />
       {faces.total > 0 && (
-        <Pager label="Photos" offset={nav.facesOffset} total={faces.total} loading={faces.loading} busy={busy}
+        <Pager label="Photos" offset={faces.offset} total={faces.total} loading={faces.loading} busy={busy}
           onChange={interactions.changeFacesOffset} />
       )}
     </>
@@ -244,6 +250,7 @@ export function PeopleViewButton({ value, label, active, onSelect }: {
 
 export function PeopleLiveSummary({ data }: { data: PeopleCollections }) {
   const { nav, people } = data
-  const text = peopleLiveSummary({ view: nav.view, total: people.total, hidden: nav.hidden, query: nav.deferredQuery, status: data.status.status, facesTotal: data.faces.total })
+  const text = nav.view === 'review' && nav.profileId !== undefined ? `${plural(data.faces.total, 'face')} in review` :
+    peopleLiveSummary({ view: nav.view, total: people.total, hidden: nav.hidden, query: nav.deferredQuery, status: data.status.status, facesTotal: data.faces.total })
   return <p className="sr-only" aria-live="polite">{text}</p>
 }

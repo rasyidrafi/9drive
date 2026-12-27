@@ -20,19 +20,20 @@ import {
   MAX_PREVIEW_BYTES,
 } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
+import { getProfile, type ProfileSpec } from './profiles.js'
+import { resultSourceVersion } from './result-source.js'
 import { createVisualFrames } from './still-preview.js'
-import { permitsExecution } from './tasks.js'
+import { isModelAgnostic, permitsExecution } from './tasks.js'
 import { allowsExecutor } from '../workers/executor-mode.js'
 import { isBuiltinAiWorker } from './routing.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
-type LeaseSnapshot = { job: Omit<AiJob, 'result'>; file: PreviewFile; worker: LeaseWorker | null }
+type LeaseSnapshot = { job: AiJob; file: PreviewFile; worker: LeaseWorker | null; profile?: ProfileSpec }
 
 async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
   const row = await prisma.aiJob.findFirst({
     where: { id: jobId },
-    omit: { result: true },
     include: {
       file: { include: { connectedAccount: true } },
       worker: { include: { user: { select: { status: true, role: true } } } },
@@ -40,7 +41,13 @@ async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
   })
   if (!row) return null
   const { file, worker, ...job } = row
-  return { job, file, worker }
+  if (job.profileId === null) return isModelAgnostic(job.task) ? { job, file, worker } : null
+  const profile = getProfile(job.profileId)
+  if (!profile || profile.task !== job.task || profile.modelId !== job.modelId || profile.modelRevision !== job.modelRevision) return null
+  const scope = await prisma.aiOwnerProfile.findFirst({ where: {
+    userId: job.userId, profileId: job.profileId, disposition: 'available', scopeEpoch: job.scopeEpoch ?? -1,
+  }, select: { profileId: true } })
+  return scope ? { job, file, worker, profile } : null
 }
 
 function hashesEqual(stored: string, presented: string): boolean {
@@ -87,19 +94,24 @@ function sessionsMatch(
   )
 }
 
-function filePermitsPreview({
-  file,
-  job,
-  worker,
-}: LeaseSnapshot & { worker: LeaseWorker }): boolean {
+type AssignedSnapshot = LeaseSnapshot & { worker: LeaseWorker }
+
+function allowsPreviewMedia({ file, job, worker, profile }: AssignedSnapshot): boolean {
+  return mediaAllowsTask(file.mimeType, job.task) && (!isVideo(file.mimeType) ||
+    (profile?.video === true && job.videoFaceConsent && worker.managedKey !== 'cloud'))
+}
+
+function filePermitsPreview(snapshot: AssignedSnapshot): boolean {
+  const { file, job } = snapshot
   return (
     file.connectedAccount.userId === job.userId &&
     file.connectedAccount.status === 'connected' &&
     file.id === job.fileId &&
     file.userId === job.userId &&
     file.status === 'active' &&
-    mediaAllowsTask(file.mimeType, job.task) &&
-    (!isVideo(file.mimeType) || (job.videoFaceConsent && worker.managedKey !== 'cloud'))
+    file.deletedAt == null &&
+    job.sourceVersion === resultSourceVersion(file) &&
+    allowsPreviewMedia(snapshot)
   )
 }
 
@@ -134,18 +146,7 @@ function leaseIsLive(
 }
 
 function sameFileVersion(before: PreviewFile, after: PreviewFile): boolean {
-  return (
-    before.id === after.id &&
-    before.userId === after.userId &&
-    before.connectedAccountId === after.connectedAccountId &&
-    before.provider === after.provider &&
-    before.providerFileId === after.providerFileId &&
-    before.checksum === after.checksum &&
-    before.compressedVersion === after.compressedVersion &&
-    before.mimeType.toLowerCase() === after.mimeType.toLowerCase() &&
-    String(before.sizeBytes) === String(after.sizeBytes) &&
-    before.updatedAt.getTime() === after.updatedAt.getTime()
-  )
+  return resultSourceVersion(before) === resultSourceVersion(after)
 }
 
 const WEBP_FOURCC_OFFSET = 8
@@ -185,70 +186,84 @@ async function bindFrames(
   snapshot: LeaseSnapshot,
   { worker, id, leaseHash, signal }: RenderRequest,
 ) {
-  const { file, job } = snapshot
+  const { file, job, profile } = snapshot
   const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
   const cached = proof === null ? null : await faceFrames(snapshot, proof)
   if (cached) return cached
-  const { edge } = inputRendition(job.task)
+  const { edge } = inputRendition(job.task, profile)
 
   return await createVisualFrames({
     file,
     task: job.task,
     edge,
     signal,
-    singleFrame: worker.managedKey === 'cloud',
-    authorize: async () => {
-      const current = await loadLease(id)
-      return leaseIsLive(current, { worker, leaseHash, now: new Date() }) &&
-        sameJob(job, current.job) && sameFileVersion(file, current.file)
-    },
+    singleFrame: worker.managedKey === 'cloud' || profile?.sampling === 'single-v1',
+    authorize: () => canContinueRendering(snapshot, { worker, id, leaseHash, signal }),
   })
-    .then(async (frames) => {
+    .then(async (rendered) => {
       if (signal.aborted) return null
-      if (
-        !frames.length ||
-        frames.length > MAX_INPUT_FRAMES ||
-        frames.some((frame) => frame.encoded.length > MAX_PREVIEW_BYTES || !isWebP(frame.encoded))
-      ) {
-        throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
-      }
-      /* WHY: Bind the ordered canvases to this attempt. A second fetch by a different
-       * replica cannot replace the basis for coordinates mid-lease. */
-      const frameDigests = frames.map((frame) => ({
-        digest: frameDigest(frame.encoded),
-        timestampMs: frame.timestampMs,
-      }))
-      const bound = await prisma.aiJob.updateMany({
-        where: {
-          id,
-          workerId: worker.id,
-          status: 'leased',
-          leaseHash,
-          attempt: job.attempt,
-          leaseExpiresAt: { gt: new Date() },
-          automaticRevoked: false,
-          OR: [
-            { frameDigests: { equals: Prisma.DbNull } },
-            { frameDigests: { equals: frameDigests } },
-          ],
-        },
-        data: { frameDigests },
-      })
-      if (bound.count !== 1) return null
-      if (proof !== null) {
-        if (await captureProviderProof(file, signal) !== proof) return null
-        for (const { encoded } of frames) {
-          signal.throwIfAborted()
-          const stored = await putCanonicalPreview(prisma, {
-            userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file),
-            jobId: id, leaseHash, proof, digest: frameDigest(encoded), bytes: encoded,
-          })
-          if (!stored) return null
-        }
-      }
+      assertBoundedFrames(rendered)
+      const frames = rendered.slice(0, profile?.maxFrames ?? MAX_INPUT_FRAMES)
+      if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
+      if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
+      if (!await bindFrameManifest({ job, frames }, { id, worker, leaseHash })) return null
+      if (proof !== null && !await storeCanonicalFrames({ file, frames, proof }, { id, leaseHash, signal })) return null
       return frames
     })
     .catch((error: unknown) => ({ error }))
+}
+
+async function canContinueRendering({ job, file }: LeaseSnapshot, { worker, id, leaseHash }: RenderRequest) {
+  const current = await loadLease(id)
+  return leaseIsLive(current, { worker, leaseHash, now: new Date() }) &&
+    sameJob(job, current.job) && sameFileVersion(file, current.file)
+}
+
+function assertBoundedFrames(frames: SelectedFrame[]) {
+  if (frames.length === 0 || frames.length > MAX_INPUT_FRAMES ||
+    frames.some(({ encoded }) => encoded.length > MAX_PREVIEW_BYTES || !isWebP(encoded))) {
+    throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+  }
+}
+
+// WHY: A concurrent input fetch cannot replace the coordinate basis for the same attempt.
+async function bindFrameManifest({ job, frames }: { job: AiJob; frames: SelectedFrame[] }, { id, worker, leaseHash }: Pick<RenderRequest, 'id' | 'worker' | 'leaseHash'>) {
+  const frameDigests = frames.map(({ encoded, timestampMs }) => ({ digest: frameDigest(encoded), timestampMs }))
+  const bound = await prisma.aiJob.updateMany({
+    where: {
+      id,
+      workerId: worker.id,
+      status: 'leased',
+      leaseHash,
+      attempt: job.attempt,
+      sourceVersion: job.sourceVersion,
+      scopeEpoch: job.scopeEpoch,
+      leaseExpiresAt: { gt: new Date() },
+      automaticRevoked: false,
+      OR: [
+        { frameDigests: { equals: Prisma.DbNull } },
+        { frameDigests: { equals: frameDigests } },
+      ],
+    },
+    data: { frameDigests },
+  })
+  return bound.count === 1
+}
+
+async function storeCanonicalFrames(
+  { file, frames, proof }: { file: PreviewFile; frames: SelectedFrame[]; proof: string },
+  { id, leaseHash, signal }: Pick<RenderRequest, 'id' | 'leaseHash' | 'signal'>,
+) {
+  const sourceVersion = canonicalSourceVersion(file)
+  for (const { encoded } of frames) {
+    signal.throwIfAborted()
+    const stored = await putCanonicalPreview(prisma, {
+      userId: file.userId, fileId: file.id, sourceVersion,
+      jobId: id, leaseHash, proof, digest: frameDigest(encoded), bytes: encoded,
+    })
+    if (!stored) return false
+  }
+  return true
 }
 
 function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
@@ -258,6 +273,9 @@ function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boo
     before.task === after.task &&
     before.modelId === after.modelId &&
     before.modelRevision === after.modelRevision &&
+    before.profileId === after.profileId &&
+    before.scopeEpoch === after.scopeEpoch &&
+    before.sourceVersion === after.sourceVersion &&
     before.executionModelId === after.executionModelId &&
     before.executionModelRevision === after.executionModelRevision
   )

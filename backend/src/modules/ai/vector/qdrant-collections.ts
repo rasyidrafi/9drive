@@ -1,4 +1,4 @@
-import { COLLECTION_PATTERN, fail, isRecord } from './qdrant-points.js'
+import { fail, isRecord } from './qdrant-points.js'
 import type { Space } from './types.js'
 
 const CONFIG_MISMATCH = 'Qdrant collection configuration mismatch'
@@ -46,15 +46,8 @@ export function assertCollectionConfig(
   return schema
 }
 
-export function readCollections(data: unknown): string[] {
-  const invalidResponse = 'Invalid Qdrant response'
-  if (!isRecord(data) || !isRecord(data.result) || !Array.isArray(data.result.collections))
-    fail(invalidResponse)
-  const names = new Set<string>()
-  for (const raw of data.result.collections as unknown[]) {
-    const name = isRecord(raw) ? raw.name : raw
-    if (typeof name !== 'string') fail(invalidResponse)
-    if (COLLECTION_PATTERN.test(name)) names.add(name)
-  }
-  return [...names].sort()
+export function collectionPointCount(data: unknown): number | null {
+  if (!isRecord(data) || !isRecord(data.result) || data.result.status === 'red') fail(CONFIG_MISMATCH)
+  const count = data.result.points_count
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null
 }

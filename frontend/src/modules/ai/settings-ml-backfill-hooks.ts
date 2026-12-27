@@ -1,14 +1,15 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import type { AiPolicy, Builtins, ImageWorker } from './machine-learning'
+import type { AiPolicy, AiProfile, Builtins, ImageWorker } from './machine-learning'
 import {
   emptyBackfillConsents, resolveBackfillView, resolveQueuedTarget,
   type BackfillConsents, type BackfillProgress, type BackfillRunner, type BackfillTrial,
 } from './settings-ml-backfill-model'
 
-export function useBackfillForm({ runner, workers, policy, builtins, unavailable, onFinished }: {
+export function useBackfillForm({ runner, workers, policy, profiles, builtins, unavailable, onFinished }: {
   runner: BackfillRunner
   workers: ImageWorker[]
   policy: AiPolicy | null
+  profiles: readonly AiProfile[]
   builtins: Builtins
   unavailable: boolean
   onFinished: () => void
@@ -17,7 +18,7 @@ export function useBackfillForm({ runner, workers, policy, builtins, unavailable
   const [selection, setSelection] = useState('')
   const [consents, setConsents] = useState<BackfillConsents>(emptyBackfillConsents)
   const [trial, setTrial] = useState<BackfillTrial>(null)
-  const view = resolveBackfillView({ workers, policy, builtins, unavailable, selection, progress, consents })
+  const view = resolveBackfillView({ workers, policy, profiles, builtins, unavailable, selection, progress, consents })
   const [previousSignature, setPreviousSignature] = useState(view.signature)
 
   if (previousSignature !== view.signature) {

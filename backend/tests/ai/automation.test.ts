@@ -13,15 +13,20 @@ Object.assign(process.env, {
 const { prisma } = require('../../src/config/prisma.js') as typeof import('../../src/config/prisma.js')
 const { automationRouter } = require('../../src/modules/ai/automation.routes.js') as typeof import('../../src/modules/ai/automation.routes.js')
 const { readPolicy, replacePolicy, reconcileUploads } = require('../../src/modules/ai/automation-service.js') as typeof import('../../src/modules/ai/automation-service.js')
+const { loadProfileCatalog, profileId } = require('../../src/modules/ai/profile-catalog.js') as typeof import('../../src/modules/ai/profile-catalog.js')
 const { signAccessToken } = require('../../src/utils/jwt.js') as typeof import('../../src/utils/jwt.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 
 const owner = 'owner'
 const other = 'other'
+const faceId = profileId(faceGrant)
+const embeddingA = { task: 'image.embedding', modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52' } as const
+const embeddingS = { task: 'image.embedding', modelId: 'google/siglip2-base-patch16-224', modelRevision: 'cpu-v1' } as const
 type Row = Record<string, any>
 type FileRow = { id: string; userId: string; uploadedAt: Date | null; mimeType: string; status: string; handled: boolean }
 const policies = new Map<string, Policy>()
 const files = new Map<string, FileRow>()
+const ownerProfiles = new Map<string, Row>()
 let windows: Row[] = []
 let jobs: Row[] = []
 let clock = 1000
@@ -35,12 +40,17 @@ function addFile(id: string, timestamp: number | null, fields: Partial<FileRow> 
   })
 }
 
-function configured({ consent = true, faceConsent = false, revision = 'V1' } = {}): Policy {
+function configured({ consent = true, faceConsent = false, embedding = null as string | null } = {}): Policy {
   return {
-    consent, faceConsent, videoFaceConsent: false, tasks: defaultPolicy().tasks.map(row =>
-      row.task === 'face.analysis' ? { ...faceGrant, enabled: true } : row.task === 'image.classification'
-        ? { ...row, enabled: true, modelId: 'local/Vision', modelRevision: revision } : row),
+    policyVersion: 0, consent, faceConsent, videoFaceConsent: false, tasks: defaultPolicy().tasks.map(row =>
+      row.task === 'face.analysis' ? { ...row, profileId: faceId, enabled: true }
+        : row.task === 'image.embedding' ? { ...row, profileId: embedding, enabled: embedding !== null }
+          : row.task === 'image.classification' ? { ...row, enabled: true } : row),
   }
+}
+
+function savePolicy(userId: string, policy: Policy) {
+  return replacePolicy(userId, { ...policy, policyVersion: policies.get(userId)?.policyVersion ?? 0 })
 }
 
 const policyStore = {
@@ -49,15 +59,16 @@ const policyStore = {
   createMany: async ({ data: [{ userId, ...policy }] }: Row) => { if (!policies.has(userId)) policies.set(userId, policy as Policy) },
   update: async ({ where, data }: Row) => policies.set(where.userId, data),
 }
-Reflect.set(prisma.aiAutomationPolicy, 'findUnique', policyStore.findUnique)
 Reflect.set(prisma.userSession, 'findUnique', async () => ({ expiresAt: new Date(Date.now() + 60_000) }))
 Reflect.set(prisma.user, 'findUnique', async ({ where }: Row) => ({ status: 'active', role: where.id === 'member' ? 'user' : 'admin' }))
 
 // In-memory stand-in for persistence, with assertions on the locking/predicate
 // contracts and simulated rollback if the durable acknowledgment fails.
 Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, options: Row) => {
-  assert.equal(options.isolationLevel, 'ReadCommitted')
+  assert.ok(['ReadCommitted', 'RepeatableRead'].includes(options.isolationLevel))
   const jobSnapshot = structuredClone(jobs)
+  const windowSnapshot = structuredClone(windows)
+  const policySnapshot = structuredClone(policies)
   let policyLock: string | undefined
   const fileLocks = new Set<string>()
   try {
@@ -76,6 +87,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
           policyLock = userId
           return [{ userId }]
         }
+        if (sql.includes('FROM ai_owner_profiles')) return [ownerProfiles.get(`${userId}:${since}`)]
         assert.match(sql, /FROM files\s+WHERE user_id = \? AND status = 'active' AND ai_automation_processed_at IS NULL\s+AND uploaded_at > \?/)
         assert.match(sql, /ORDER BY uploaded_at, id LIMIT \? FOR UPDATE SKIP LOCKED/)
         assert.equal(policyLock, userId)
@@ -104,17 +116,38 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         }
       },
       aiAutomationPolicy: policyStore,
+      aiOwnerProfile: { createMany: async ({ data }: Row) => {
+        for (const { userId, profileId } of data) {
+          const key = `${userId}:${profileId}`
+          if (!ownerProfiles.has(key)) ownerProfiles.set(key, { disposition: 'available', scopeEpoch: 0 })
+        }
+      } },
       aiCanonicalPreview: { deleteMany: async ({ where }: Row) => { previewPurges.push(where.userId); return { count: 1 } } },
       compressionJob: { findMany: async () => [] },
       aiAutomationGrant: {
         createMany: async ({ data }: Row) => { windows.push(...data.map((row: Row) => ({ effectiveUntil: null, ...row }))) },
         updateMany: async ({ where, data }: Row) => {
-          for (const row of windows) if (row.userId === where.userId && where.task.in.includes(row.task) && row.effectiveUntil === null) Object.assign(row, data)
+          let count = 0
+          for (const row of windows) if (row.userId === where.userId && where.task.in.includes(row.task) && row.effectiveUntil === null &&
+            row.effectiveAfter < where.effectiveAfter.lt) { Object.assign(row, data); count++ }
+          return { count }
         },
         deleteMany: async ({ where }: Row) => { windows = windows.filter(row => row.userId !== where.userId || !where.task.in.includes(row.task)) },
         findFirst: async ({ where }: Row) => windows.filter(row => row.userId === where.userId).sort((a, b) => a.effectiveAfter - b.effectiveAfter)[0],
-        findMany: async ({ where }: Row) => windows.filter(row => row.userId === where.userId && row.effectiveAfter < where.effectiveAfter.lt &&
-          (row.effectiveUntil === null || row.effectiveUntil >= where.OR[1].effectiveUntil.gte)),
+        findMany: async ({ where, distinct, orderBy, select, take }: Row) => {
+          const grants = windows.filter(row => row.userId === where.userId)
+          if (where.effectiveUntil === null) {
+            assert.deepEqual(orderBy, [{ task: 'asc' }, { profileId: 'asc' }])
+            assert.deepEqual(select, { task: true, profileId: true, effectiveAfter: true })
+            assert.equal(take, 6)
+            return grants.filter(row => where.task.in.includes(row.task) && row.effectiveUntil === null)
+              .sort((left, right) => left.task.localeCompare(right.task))
+              .slice(0, take).map(({ task, profileId, effectiveAfter }) => ({ task, profileId, effectiveAfter }))
+          }
+          if (distinct) return [...new Set(grants.map(grant => grant.profileId).filter(Boolean))].map(profileId => ({ profileId }))
+          return grants.filter(row => row.effectiveAfter < where.effectiveAfter.lt &&
+            (row.effectiveUntil === null || row.effectiveUntil >= where.OR[1].effectiveUntil.gte))
+        },
       },
       aiLabelTaxonomy: {
         findFirst: async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }),
@@ -123,6 +156,23 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         createMany: async () => ({ count: 0 }),
       },
       aiJob: {
+        groupBy: async ({ by, where, orderBy, _count, take }: Row) => {
+          assert.deepEqual(by, ['task', 'profileId', 'status'])
+          assert.deepEqual(orderBy, [{ task: 'asc' }, { profileId: 'asc' }, { status: 'asc' }])
+          assert.deepEqual(where, { userId: where.userId, automatic: true, automaticRevoked: false, status: { in: ['queued', 'leased'] } })
+          assert.deepEqual(_count, { _all: true })
+          assert.equal(take, 129)
+          if (options.isolationLevel === 'ReadCommitted') assert.equal(policyLock, where.userId)
+          const groups = new Map<string, Row>()
+          for (const { userId, automatic, automaticRevoked, task, profileId, status } of jobs) {
+            if (userId !== where.userId || !automatic || automaticRevoked || !where.status.in.includes(status)) continue
+            const key = JSON.stringify([task, profileId, status])
+            const group = groups.get(key) ?? { task, profileId, status, _count: { _all: 0 } }
+            group._count._all++
+            groups.set(key, group)
+          }
+          return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right)).slice(0, take).map(([, row]) => row)
+        },
         updateMany: async ({ where, data }: Row) => {
           assert.deepEqual(where, { userId: owner, automatic: true, videoFaceConsent: true, status: { in: ['queued', 'leased'] } })
           for (const job of jobs) if (job.userId === owner && job.automatic && job.videoFaceConsent && where.status.in.includes(job.status))
@@ -145,6 +195,9 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
     })
   } catch (error) {
     jobs = jobSnapshot
+    windows = windowSnapshot
+    policies.clear()
+    for (const [userId, policy] of policySnapshot) policies.set(userId, policy)
     throw error
   }
 })
@@ -152,6 +205,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
 let server: ReturnType<ReturnType<typeof express>['listen']>
 let origin: string
 before(async () => {
+  await loadProfileCatalog()
   const app = express()
   app.use(express.json())
   app.use('/system/ai', automationRouter)
@@ -166,6 +220,7 @@ after(() => server.close())
 beforeEach(() => {
   policies.clear()
   files.clear()
+  ownerProfiles.clear()
   windows = []
   jobs = []
   clock = 1000
@@ -195,26 +250,27 @@ test('video opt-in starts at consent, admits only faces and revokes queued and l
   delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
   await assert.rejects(replacePolicy(owner, videos), /disabled/)
   process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
-  await replacePolicy(owner, images)
+  await savePolicy(owner, images)
   addFile('before', 1500, { mimeType: 'video/mp4' })
   clock = 2000
-  await replacePolicy(owner, videos)
+  await savePolicy(owner, videos)
   assert.equal((await readPolicy(owner)).videoFaceEnabled, true)
   addFile('a', 2500, { mimeType: 'video/mp4' })
   addFile('b', 2600, { mimeType: 'video/webm' })
   assert.equal((await reconcileUploads(owner)).queued, 2)
   assert.deepEqual(jobs.map(job => [job.fileId, job.task, job.videoFaceConsent]), [['a', 'face.analysis', true], ['b', 'face.analysis', true]])
   Object.assign(jobs[1], { status: 'leased', leaseHash: 'secret' })
-  await replacePolicy(owner, images)
+  await savePolicy(owner, images)
   assert.ok(jobs.every(job => job.status === 'cancelled' && job.automaticRevoked && !job.videoFaceConsent && !job.leaseHash))
   assert.deepEqual(previewPurges, [owner])
 })
 
 test('revoking face or general consent purges only that owner’s previews', async () => {
-  await replacePolicy(owner, configured({ faceConsent: true }))
-  await replacePolicy(other, configured({ faceConsent: true }))
-  await replacePolicy(owner, configured({ faceConsent: false }))
-  await replacePolicy(other, configured({ consent: false, faceConsent: false }))
+  await savePolicy(owner, configured({ faceConsent: true }))
+  await savePolicy(other, configured({ faceConsent: true }))
+  clock++
+  await savePolicy(owner, configured({ faceConsent: false }))
+  await savePolicy(other, configured({ consent: false, faceConsent: false }))
   assert.deepEqual(previewPurges, [owner, other])
 })
 
@@ -223,7 +279,8 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
   assert.equal((await request('member', configured())).status, 403)
   const start = await request(owner)
   assert.equal(start.headers.get('cache-control'), 'private, no-store')
-  assert.deepEqual(await start.json(), { ...defaultPolicy(), videoFaceEnabled: false })
+  const emptySnapshot = { backlog: [], backlogTruncated: false, activeGrants: [] }
+  assert.deepEqual(await start.json(), { ...defaultPolicy(), videoFaceEnabled: false, ...emptySnapshot })
   const policy = configured({ consent: false, faceConsent: true })
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.slice(1) })).status, 400)
   assert.equal((await request(owner, { ...policy, tasks: policy.tasks.map((_, i) => policy.tasks[i === 1 ? 0 : i]) })).status, 400)
@@ -231,17 +288,89 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
     'enabling exact tasks without concrete models still fails')
   const saved = await request(owner, policy)
   assert.equal(saved.status, 200)
-  // Agnostic rows normalize a legacy concrete pair to '' on save; the exact
-  // face row keeps its pair. Reparse so the expectation matches the stored shape.
   const normalized = policySchema.parse(policy)
-  assert.deepEqual(await saved.json(), { ...normalized, videoFaceEnabled: false })
+  assert.deepEqual(await saved.json(), {
+    ...normalized, policyVersion: 1, effectiveAt: new Date(clock).toISOString(), videoFaceEnabled: false, ...emptySnapshot,
+  })
+  assert.equal((await request(owner, policy)).status, 409)
+  assert.equal((await request(owner, { ...policy, policyVersion: 1 })).status, 200)
+  assert.equal((await readPolicy(owner)).policyVersion, 1, 'an identical save is a no-op')
+  assert.equal(policySchema.safeParse({ ...policy, tasks: policy.tasks.map(row => row.task === 'image.classification'
+    ? { ...row, modelId: 'old', modelRevision: 'v1' } : row) }).success, false)
   assert.equal(policySchema.safeParse({ ...policy, videoFaceConsent: true }).success, false)
-  assert.deepEqual(await (await request(other)).json(), { ...defaultPolicy(), videoFaceEnabled: false })
+  assert.deepEqual(await (await request(other)).json(), { ...defaultPolicy(), videoFaceEnabled: false, ...emptySnapshot })
   assert.equal(windows.length, 0, 'preferences and face consent alone do not grant automation')
 })
 
-test('recovery honors upload time, owner and MIME; agnostic revision changes do not reprocess prior uploads', async () => {
-  await replacePolicy(owner, configured())
+test('policy snapshots include automatic outstanding work by profile without opening a window on a no-op', async () => {
+  const profileA = profileId(embeddingA)
+  const profileS = profileId(embeddingS)
+  const initial = configured({ embedding: profileA })
+  assert.equal((await request(owner, initial)).status, 200)
+  addFile('prior', 1500)
+  await reconcileUploads(owner)
+  jobs.find(job => job.task === 'image.embedding')!.status = 'leased'
+  jobs.push(
+    { userId: owner, task: 'image.embedding', profileId: profileA, automatic: false, status: 'queued' },
+    { userId: owner, task: 'image.embedding', profileId: profileA, automatic: true, automaticRevoked: true, status: 'leased' },
+    { userId: owner, task: 'image.embedding', profileId: profileA, automatic: true, status: 'completed' },
+    { userId: other, task: 'image.embedding', profileId: profileA, automatic: true, status: 'queued' },
+  )
+  clock = 2000
+  const input = { ...configured({ embedding: profileS }), policyVersion: 1 }
+  const response = await request(owner, input)
+  assert.equal(response.status, 200)
+  const changed = await response.json()
+  assert.equal(changed.effectiveAt, new Date(clock).toISOString())
+  const activeGrants = [
+    { task: 'image.classification', profileId: null, effectiveAfter: new Date(1000).toISOString() },
+    { task: 'image.embedding', profileId: profileS, effectiveAfter: changed.effectiveAt },
+  ]
+  assert.deepEqual(changed.activeGrants, activeGrants)
+  assert.deepEqual(changed.backlog, [
+    { task: 'image.classification', profileId: null, queued: 1, leased: 0 },
+    { task: 'image.embedding', profileId: profileA, queued: 0, leased: 1 },
+  ])
+  addFile('later', 2500)
+  await reconcileUploads(owner)
+  const read = await (await request(owner)).json()
+  const pinnedBacklog = [
+    { task: 'image.embedding', profileId: profileA, queued: 0, leased: 1 },
+    { task: 'image.embedding', profileId: profileS, queued: 1, leased: 0 },
+  ].sort((left, right) => left.profileId.localeCompare(right.profileId))
+  assert.deepEqual(read.backlog, [
+    { task: 'image.classification', profileId: null, queued: 2, leased: 0 },
+    ...pinnedBacklog,
+  ])
+  assert.deepEqual(read.activeGrants, activeGrants)
+  assert.equal(read.backlogTruncated, false)
+  clock = 3000
+  const noOp = await request(owner, { ...input, policyVersion: 2 })
+  assert.equal(noOp.status, 200)
+  assert.deepEqual(await noOp.json(), read)
+  assert.ok(!Object.hasOwn(read, 'effectiveAt'))
+  for (const field of ['backlog', 'backlogTruncated', 'activeGrants', 'effectiveAt']) {
+    assert.equal((await request(owner, { ...input, policyVersion: 2, [field]: changed[field] })).status, 400)
+  }
+})
+
+test('policy backlog is bounded without reporting a partial task/profile count', async () => {
+  const profile = (index: number) => index.toString(16).padStart(64, '0')
+  for (let index = 0; index < 128; index++) {
+    jobs.push({ userId: owner, task: 'face.analysis', profileId: profile(index), automatic: true, status: 'leased' })
+  }
+  jobs.push({ userId: owner, task: 'face.analysis', profileId: profile(127), automatic: true, status: 'queued' })
+  const { backlog, backlogTruncated } = await readPolicy(owner)
+  assert.equal(backlogTruncated, true)
+  assert.equal(backlog.length, 127)
+  assert.equal(backlog.at(-1)?.profileId, profile(126))
+  assert.ok(backlog.every(row => row.leased === 1 && row.queued === 0))
+})
+
+test('recovery honors upload time, owner and MIME across A → S → A', async () => {
+  const a = configured({ embedding: profileId(embeddingA) })
+  const s = configured({ embedding: profileId(embeddingS) })
+  await savePolicy(owner, a)
   addFile('imported', null)
   addFile('old', 999)
   addFile('at-opt-in', 1000)
@@ -250,23 +379,29 @@ test('recovery honors upload time, owner and MIME; agnostic revision changes do 
   addFile('document', 2500, { mimeType: 'application/pdf' })
   addFile('deleted', 2500, { status: 'deleted' })
   clock = 2000
-  await replacePolicy(owner, configured({ revision: 'V2' }))
+  await savePolicy(owner, s)
+  await assert.rejects(savePolicy(owner, a), /new clock tick/)
+  addFile('boundary-a', 2000)
   addFile('during-v2', 2500)
-  assert.deepEqual(await reconcileUploads(owner), { queued: 2, more: false })
+  clock = 3000
+  await savePolicy(owner, a)
+  addFile('boundary-s', 3000)
+  addFile('back-to-a', 3001)
+  assert.deepEqual(await reconcileUploads(owner), { queued: 10, more: false })
   assert.deepEqual(await reconcileUploads(owner), { queued: 0, more: false })
   // Simulate a transaction that committed out of order, after V2 was handled.
   addFile('late-v1', 1600)
-  assert.deepEqual(await reconcileUploads(owner), { queued: 1, more: false })
-  assert.deepEqual(jobs.map(row => [row.fileId, row.task, row.modelRevision]), [
-    // Classification is model-agnostic: revision changes create no new
-    // identity, so all three queue on the canonical '' key while the
-    // upload-time windows still decide eligibility.
-    ['during-v1', 'image.classification', ''], ['during-v2', 'image.classification', ''], ['late-v1', 'image.classification', ''],
+  assert.deepEqual(await reconcileUploads(owner), { queued: 2, more: false })
+  assert.deepEqual(jobs.filter(row => row.task === 'image.embedding').map(row => [row.fileId, row.profileId, row.modelId]), [
+    ['during-v1', profileId(embeddingA), embeddingA.modelId], ['boundary-a', profileId(embeddingA), embeddingA.modelId],
+    ['during-v2', profileId(embeddingS), embeddingS.modelId], ['boundary-s', profileId(embeddingS), embeddingS.modelId],
+    ['back-to-a', profileId(embeddingA), embeddingA.modelId], ['late-v1', profileId(embeddingA), embeddingA.modelId],
   ])
+  assert.ok(jobs.filter(row => row.task === 'image.classification').every(row => row.profileId === null && row.modelId === ''))
 })
 
 test('face-only revocation stops queued auto jobs and abandons backlog without affecting manual jobs', async () => {
-  await replacePolicy(owner, configured({ faceConsent: true }))
+  await savePolicy(owner, configured({ faceConsent: true }))
   addFile('one', 1200)
   addFile('two', 1200)
   await reconcileUploads(owner)
@@ -275,12 +410,12 @@ test('face-only revocation stops queued auto jobs and abandons backlog without a
   jobs.push({ fileId: 'other', userId: other, task: 'face.analysis', status: 'queued', automatic: true })
   addFile('backlog', 1300)
   clock = 2000
-  await replacePolicy(owner, configured())
+  await savePolicy(owner, configured())
   assert.deepEqual(jobs.filter(job => job.task === 'face.analysis').map(job => [job.fileId, job.status, job.automaticRevoked]), [
     ['one', 'cancelled', true], ['two', 'leased', true], ['manual', 'queued', undefined], ['other', 'queued', undefined],
   ])
   clock = 3000
-  await replacePolicy(owner, configured({ faceConsent: true }))
+  await savePolicy(owner, configured({ faceConsent: true }))
   addFile('new', 3500)
   assert.deepEqual(await reconcileUploads(owner), { queued: 3, more: false })
   assert.deepEqual(jobs.filter(job => job.task === 'face.analysis').map(job => job.fileId), ['one', 'two', 'manual', 'other', 'new'])
@@ -288,15 +423,13 @@ test('face-only revocation stops queued auto jobs and abandons backlog without a
   assert.equal((await readPolicy(owner)).faceConsent, true)
 })
 
-test('checkpoint failures recover atomically and migrated "" identities are not revived or duplicated', async () => {
-  await replacePolicy(owner, configured())
+test('checkpoint failures recover atomically and existing open jobs are not revived or duplicated', async () => {
+  await savePolicy(owner, configured())
   addFile('manual', 1100)
   addFile('gone', 1200)
   addFile('fresh', 1300)
-  // Post-migration queue keys: manual/gone already occupy the canonical
-  // '' identity, so automation must not revive or duplicate either row.
   jobs.push(...['manual', 'gone'].map(fileId => ({
-    fileId, userId: owner, task: 'image.classification', modelId: '', modelRevision: '',
+    fileId, userId: owner, task: 'image.classification', profileId: null, modelId: '', modelRevision: '',
     status: fileId === 'manual' ? 'queued' : 'deleted', automatic: false,
   })))
   failCheckpoint = true
@@ -309,20 +442,16 @@ test('checkpoint failures recover atomically and migrated "" identities are not 
 })
 
 test('all six tasks queue independently; global revocation stops only pending automatic work', async () => {
-  const policy = {
-    consent: true, faceConsent: true, videoFaceConsent: false,
-    tasks: defaultPolicy().tasks.map((row, index) => row.task === 'face.analysis'
-      ? { ...faceGrant, enabled: true } : { ...row, enabled: true, modelId: `model/${index}`, modelRevision: 'v1' }),
-  }
-  await replacePolicy(owner, policy)
+  const initial = configured({ faceConsent: true, embedding: profileId(embeddingA) })
+  const policy = { ...initial, tasks: initial.tasks.map(row => ({ ...row, enabled: true })) }
+  await savePolicy(owner, policy)
   addFile('six-tasks', 1100)
   assert.deepEqual(await reconcileUploads(owner), { queued: 6, more: false })
-  assert.deepEqual(jobs.map(job => [job.task, job.modelId]), policy.tasks.map(row => [row.task,
-    ['image.embedding', 'face.analysis'].includes(row.task) ? row.modelId : '']))
+  assert.deepEqual(jobs.map(job => [job.task, job.profileId]), policy.tasks.map(row => [row.task, 'profileId' in row ? row.profileId : null]))
   jobs[0].status = 'completed'
   jobs[1].automatic = false
   clock = 1200
-  await replacePolicy(owner, { ...policy, consent: false })
+  await savePolicy(owner, { ...policy, consent: false })
   addFile('revoked', 1300)
   assert.deepEqual(await reconcileUploads(owner), { queued: 0, more: false })
   assert.deepEqual(jobs.map(job => job.status), ['completed', 'queued', 'cancelled', 'cancelled', 'cancelled', 'cancelled'])

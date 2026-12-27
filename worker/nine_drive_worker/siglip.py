@@ -23,6 +23,8 @@ from pathlib import Path
 from threading import Lock
 
 from . import Job, PluginError
+from .embedding_artifacts import verified_vision_bytes
+from .profiles import job_profile
 
 MODEL_ID = "google/siglip2-base-patch16-224"
 MODEL_REVISION = "cpu-v1"
@@ -31,6 +33,7 @@ EMBEDDING_KEY = ("image.embedding", MODEL_ID, MODEL_REVISION)
 HANDLED = frozenset((CLASSIFICATION_KEY, EMBEDDING_KEY))
 
 VISION_FILE = "vision_model_int8.onnx"
+PREPROCESSOR_FILE = "preprocessor_config.json"
 TEXT_FILE = "text_model_int8.onnx"
 TOKENIZER_FILE = "tokenizer.json"
 IMAGE_SIZE = 224
@@ -195,14 +198,14 @@ def _require_file(path: Path) -> Path:
     return path
 
 
-def _session(ort, path: Path):
+def _session(ort, model: Path | bytes):
     options = ort.SessionOptions()
     options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
     options.inter_op_num_threads = 1
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     try:
         return ort.InferenceSession(
-            str(path), sess_options=options, providers=["CPUExecutionProvider"]
+            model if isinstance(model, bytes) else str(model), sess_options=options, providers=["CPUExecutionProvider"]
         )
     except Exception:
         raise PluginError("INFERENCE_FAILED") from None
@@ -218,12 +221,14 @@ def _load_tokenizer(Tokenizer, path: Path):
         raise PluginError("INFERENCE_FAILED") from None
 
 
-def _get_runtime(need_text: bool) -> _Runtime:
+def _get_runtime(need_text: bool, *, profile=None) -> _Runtime:
     directory = models_dir()
     try:
-        key = str(directory.resolve())
+        location = str(directory.resolve())
     except OSError:
-        key = str(directory)
+        location = str(directory)
+    # Never reuse an unverified classification runtime for a pinned embedding.
+    key = location, profile.digest if profile is not None else None
     with _runtime_lock:
         runtime = _runtimes.get(key)
         if runtime is not None:
@@ -234,8 +239,14 @@ def _get_runtime(need_text: bool) -> _Runtime:
             import onnxruntime as ort
         except ImportError:
             raise PluginError("TEMPORARY") from None
-        _require_file(directory / VISION_FILE)
-        vision = _session(ort, directory / VISION_FILE)
+        if profile is None:
+            model = _require_file(directory / VISION_FILE)
+        else:
+            if profile.adapter != 'siglip2-cpu-v1':
+                raise PluginError('UNSUPPORTED')
+            model = verified_vision_bytes(profile, model=('siglip2-int8-vision', directory / VISION_FILE),
+                                          preprocessor=('siglip2-preprocessor', directory / PREPROCESSOR_FILE))
+        vision = _session(ort, model)
         runtime = _Runtime(directory, vision)
         if need_text:
             _attach_text(runtime)
@@ -328,8 +339,8 @@ def _decode_preprocess(image_bytes) -> "object":
 
 
 def _image_vector(runtime: _Runtime, pixels):
-    # Classification and embedding are separate leases. Cache at most 32
-    # derived vectors for matching inputs; never retain image or pixel buffers.
+    # Cache at most 32 derived vectors per runtime; never retain image
+    # or pixel buffers. Unverified classification vectors stay separate.
     fingerprint = hashlib.sha256(pixels.tobytes()).digest()
     with runtime.image_lock:
         now = time.monotonic()
@@ -646,7 +657,7 @@ def run(job: Job, image_bytes: bytes) -> dict:
         raise PluginError("INVALID_INPUT")
     if key == EMBEDDING_KEY:
         pixels = _decode_preprocess(image_bytes)
-        runtime = _get_runtime(need_text=False)
+        runtime = _get_runtime(need_text=False, profile=job_profile(job, job.task))
         vector = _image_vector(runtime, pixels)
         return {"vector": [0.0 if value == 0.0 else float(value) for value in vector]}
     return classify_frames([image_bytes], job)

@@ -27,10 +27,12 @@ From `9drive/`:
 ```sh
 docker build -f workers/Dockerfile --target compression -t 9drive-worker-compression:local ./backend
 docker build -f workers/Dockerfile --target thumbnail   -t 9drive-worker-thumbnail:local   ./backend
-docker build -f workers/Dockerfile --target processing  -t 9drive-worker-processing:local  ./backend
+docker build -f workers/Dockerfile --build-context contracts=./contracts --target processing -t 9drive-worker-processing:local ./backend
 ```
 
 Build only the image you need. All targets use Node 24 Alpine and run as UID/GID `10001`. The processing and thumbnail images include `9drive-video`; all images include FFmpeg/ffprobe and Sharp.
+
+People grouping uses the reviewed catalog bundled in the processing image. Set `AI_PROFILES` to the same additional descriptors as the backend if you use operator-defined profiles.
 
 ## Register and create tokens
 

@@ -9,7 +9,7 @@ import http.client
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
 from .client import (API_TIMEOUT, CHUNK_SIZE, MAX_ERROR_BYTES, MAX_JSON_BYTES,
@@ -20,6 +20,10 @@ from .client import (API_TIMEOUT, CHUNK_SIZE, MAX_ERROR_BYTES, MAX_JSON_BYTES,
 MEDIA_TASKS = ("image.thumbnail", "video.thumbnail")
 COMPRESSION_TASKS = ("image.compress", "video.compress")
 AI_TASKS = ("image.ocr", "image.caption", "image.classification", "image.object_detection", "image.embedding", "face.analysis")
+AI_SCHEMA_VERSION = 3
+_PINNED_AI_TASKS = ("face.analysis", "image.embedding")
+_MODEL_PART = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
+_PROFILE_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(slots=True)
@@ -35,7 +39,8 @@ class NativeClient:
     AI credentials must first be exchanged for a session with ``session``;
     use a new client with that session token for subsequent calls.
     """
-    def __init__(self, url: str, token: str, namespace: str, *, allow_insecure_http: bool = False):
+    def __init__(self, url: str, token: str, namespace: str, *, allow_insecure_http: bool = False,
+                 profile_digest_for: Callable[[tuple[str, str, str]], str | None] | None = None):
         if namespace not in ("media", "compression", "ai"):
             raise ValidationError("Unsupported worker namespace.")
         if not _is_secret(token):
@@ -56,6 +61,7 @@ class NativeClient:
         object.__setattr__(self._config, "token", token)
         object.__setattr__(self._config, "allow_insecure_http", allow_insecure_http)
         self.namespace = namespace
+        self._profile_digest_for = profile_digest_for
 
     def _connection(self, timeout: float):
         from .client import Client
@@ -120,10 +126,14 @@ class NativeClient:
     def register(self, enrollment_token: str, grants: list[dict[str, str]]) -> dict[str, Any]:
         if self.namespace != "ai" or not _is_secret(enrollment_token):
             raise ValidationError("Invalid AI enrollment.")
-        return self._json("POST", "/register", {"enrollmentToken": enrollment_token, "protocolVersion": 2, "grants": grants})
+        return self._json("POST", "/register", {"enrollmentToken": enrollment_token, "protocolVersion": 2,
+            "aiSchemaVersion": AI_SCHEMA_VERSION, "grants": grants})
 
     def heartbeat(self, capabilities: dict[str, Any]) -> dict[str, Any]:
-        return self._json("POST", "/heartbeat", {"protocolVersion": 2, "capabilities": capabilities})
+        payload = {"protocolVersion": 2, "capabilities": capabilities}
+        if self.namespace == "ai":
+            payload["aiSchemaVersion"] = AI_SCHEMA_VERSION
+        return self._json("POST", "/heartbeat", payload)
 
     def claim(self, wait_seconds: int = 0) -> NativeLease | None:
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 20 or (self.namespace != "ai" and wait_seconds):
@@ -142,9 +152,26 @@ class NativeClient:
         tasks = {"media": MEDIA_TASKS, "compression": COMPRESSION_TASKS, "ai": AI_TASKS}[self.namespace]
         if job.get("task") not in tasks or not isinstance(job.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job["id"]):
             raise ProtocolError()
+        if self.namespace == "ai":
+            self._validate_ai_claim(job)
         # Use the start of the request as a conservative local deadline.
         # Server checks are authoritative; no proof is ever reused on loss.
         return NativeLease(job, token, started + self._lease_seconds(job))
+
+    def _validate_ai_claim(self, job: dict[str, Any]) -> None:
+        if (job.get('task') not in AI_TASKS or type(job.get('schemaVersion')) is not int
+                or job['schemaVersion'] != AI_SCHEMA_VERSION):
+            raise ProtocolError()
+        if job['task'] not in _PINNED_AI_TASKS:
+            if 'profileDigest' in job:
+                raise ProtocolError()
+            return
+        model, revision = job.get('modelId'), job.get('modelRevision')
+        digest = job.get('profileDigest')
+        if (not self._profile_digest_for or type(digest) is not str or not _PROFILE_DIGEST.fullmatch(digest)
+                or not all(type(value) is str and _MODEL_PART.fullmatch(value) for value in (model, revision))
+                or digest != self._profile_digest_for((job['task'], model, revision))):
+            raise ProtocolError()
 
     def _lease_seconds(self, job: dict[str, Any]) -> int:
         return 50 if self.namespace == "media" and job.get("task") == "image.thumbnail" else 100
@@ -155,11 +182,18 @@ class NativeClient:
         lease.expires_at = started + self._lease_seconds(lease.job)
         return result
 
+    def _input_path(self, lease: NativeLease) -> str:
+        path = self._path(lease, "/input")
+        if self.namespace == "ai":
+            self._validate_ai_claim(lease.job)
+        return path
+
     def input(self, lease: NativeLease, *, max_bytes: int) -> tuple[bytes, str | None]:
         """Read a bounded input. For large sources use ``download_input``."""
         if type(max_bytes) is not int or max_bytes <= 0:
             raise ValidationError("A positive input limit is required.")
-        _, data, headers = self._request("GET", self._path(lease, "/input"), lease=lease, timeout=TRANSFER_TIMEOUT, limit=max_bytes)
+        path = self._input_path(lease)
+        _, data, headers = self._request("GET", path, lease=lease, timeout=TRANSFER_TIMEOUT, limit=max_bytes)
         if headers.get("content-encoding", "identity").lower() not in ("", "identity"):
             raise ProtocolError()
         return data, headers.get("content-type")
@@ -168,7 +202,7 @@ class NativeClient:
         """Stream input to a binary file; caller must discard it on failure."""
         if type(max_bytes) is not int or max_bytes <= 0 or not hasattr(destination, "write"):
             raise ValidationError("A binary destination and positive input limit are required.")
-        path = self._path(lease, "/input")
+        path = self._input_path(lease)
         conn = self._connection(TRANSFER_TIMEOUT)
         try:
             conn.request("GET", urlsplit(self.config.url).path + path, headers={"Authorization": "Bearer " + self.config.token, "X-Worker-Lease": lease.token, "Accept-Encoding": "identity", "Connection": "close"})
@@ -202,6 +236,10 @@ class NativeClient:
         allowed = {"media": {"fail", "cancel", "retry"}, "compression": {"fail", "cancel", "retry", "skip", "complete"}, "ai": {"fail", "cancel", "retry", "complete"}}
         if action not in allowed[self.namespace]:
             raise ValidationError("Unsupported worker action.")
+        if self.namespace == "ai" and action == "complete" and (
+                type(payload) is not dict or payload.keys() != {"schemaVersion", "result"}
+                or type(payload["schemaVersion"]) is not int or payload["schemaVersion"] != AI_SCHEMA_VERSION):
+            raise ValidationError("Unsupported AI completion schema.")
         result = self._json("POST", self._path(lease, "/" + action), payload or {}, lease)
         lease.expires_at = 0
         return result

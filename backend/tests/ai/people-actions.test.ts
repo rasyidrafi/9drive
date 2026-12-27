@@ -20,7 +20,7 @@ function makePerson(overrides: Partial<Person> = {}): Person {
 function makeFace(overrides: Partial<Face> & { id: string }): Face {
   return {
     fileId: `file-${overrides.id.slice(0, 1)}`,
-    jobId: `job-${overrides.id.slice(0, 1)}`,
+    resultId: `result-${overrides.id.slice(0, 1)}`,
     slot: 0,
     space: 'space-test',
     personId: null,
@@ -309,16 +309,20 @@ test('skip only marks skipped and never confirms, rejects, or moves a face', () 
   assert.deepEqual(result.people[personA], andi)
 })
 
-test('split ungroups the selected faces with a rejection of their current person', () => {
-  const andi = makePerson({ id: personA, coverId: face1 })
+test('split makes a new unlinked cluster while preserving rejection of the original cluster', () => {
+  const andi = makePerson({ id: personA, coverId: face1, identityId: newPersonId })
   const first = makeFace({ id: face1, personId: personA, confirmed: true, suggestion: personA })
   const second = makeFace({ id: face2, personId: personA, confirmed: false })
   const ungrouped = makeFace({ id: face3, suggestion: personB })
   const book = makeBook([andi], [first, second, ungrouped])
   const result = applyChecked(book, { type: 'split', ids: [face1, face3] }, activeSet(first, second, ungrouped))
 
+  const splitId = result.faces[face1].personId
+  assert.ok(splitId && splitId !== personA)
+  assert.equal(result.people[splitId].identityId ?? null, null)
+  assert.equal(result.people[splitId].name, null)
   assert.deepEqual(result.faces[face1], {
-    ...first, personId: null, confirmed: false, rejected: [personA], suggestion: null, skipped: false,
+    ...first, personId: splitId, confirmed: true, rejected: [personA], suggestion: null, skipped: false,
   })
   assert.deepEqual(result.faces[face2], second)
   assert.deepEqual(result.faces[face3], ungrouped)

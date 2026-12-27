@@ -16,17 +16,46 @@ To disable, revoke unwanted workers and consent first. Stop external workers and
 
 [Enroll a worker](../worker/README.md) · [Protocol](../contracts/worker/v2/AI.md) · [Similarity index](vector-index.md) · [People](people.md)
 
+## Configure profiles and deploy matching workers
+
+The built-in pinned descriptors are in [`contracts/ai/profiles.json`](../contracts/ai/profiles.json). Operators can append reviewed descriptors with `AI_PROFILES` (a JSON array, default `[]`). A worker cannot introduce a profile just by advertising a tuple. Apply the application migrations and keep the API, provisioning tools and dedicated indexer on the same configuration. The active catalog controls new work; stored historical descriptors remain available for reading results. See [descriptor and index configuration](vector-index.md#profile-descriptors).
+
+Build inference images from the application root (`9drive/` if using the deployment checkout). Select the real-model target only when you have prepared the model artifacts for that adapter:
+
+```sh
+docker build -f worker/Dockerfile -t nine-drive-ai-worker .
+docker build -f worker/Dockerfile.real -t nine-drive-ai-real .
+```
+
+Roll the AI API and workers together: shared transport stays v2, but AI registration and heartbeat require `aiSchemaVersion: 3`, and claims and completions use `schemaVersion: 3`. Configure the same reviewed `AI_PROFILES` descriptors on SDK workers that use those extras. Reuse only credentials and grants that are still valid, and confirm workers have handlers for the exact tuples they are granted. Do not treat a matching grant as verification of external weights.
+
 ## Upload processing and consent
 
 Only owner-admins can opt in for their own future uploads. Manual jobs, backfill, retry and registration do not grant ongoing consent. Register workers in **Settings → Workers → AI**. Configure automatic tasks in **Settings → Processing → AI features**:
 
-- OCR, captions, classification and object detection can use any approved worker for that task. Revoke untrusted workers before enabling. Pin the exact model and revision for embeddings. Face analysis automatically selects the one supported [People pipeline](people.md).
+- OCR, captions, classification and object detection can use any approved worker for that task and retain one published result per file and task. Image embeddings and Face analysis each use one chosen profile for new automatic uploads. Historical profiles can coexist on the same file. A Face profile without a People policy can analyze faces but does not populate [People](people.md).
 - Face analysis requires biometric consent. Video supports only `face.analysis` and requires `VIDEO_FACE_ANALYSIS_ENABLED=true` plus separate video consent. Manual video requests, retries, reprocessing and each backfill batch require both `faceConsent` and `videoFaceConsent`. Automatic work also requires general consent and the enabled task.
 - GIF/WebP and eligible videos use up to four sampled frames, not exhaustive coverage. Captioning and managed cloud classification use one. Deploy API, native helper and SDK together. AI workers receive stripped WebP previews, never originals.
 - In the private viewer, open **File details → AI results** to load sampled detections. A marker or **Show** pauses the player at that sample. Boxes use the sample’s own coordinates and appear only on its presented frame; gaps are not interpolated. The timeline is not an exhaustive record. Videos show consented faces only. GIF/WebP can also show object detections. Low-confidence objects stay collapsed until requested.
 - **Use current frame as thumbnail** saves a frame from the original, without overlays. The player uses browser image decoding for animated GIF/WebP; unsupported or oversized animations retain ordinary image playback without timeline controls. Static images use the image viewer.
-- Changing a pinned model applies to future uploads. Sync and historical files need explicit backfill. Withdrawing permission cancels queued automatic work and affected video leases. Already delivered image jobs can finish. Manual jobs and prior results remain.
-- File details shows status and model history. Completed labels and objects can match owner searches without Qdrant. Trash retains results; delete results explicitly or permanently delete the file. Reprocessing replaces prior results.
+- Changing the default applies after the server's upload-time boundary. An upload scheduled later still uses the profile effective at upload time. If no worker can run that profile, the backlog waits for an exact worker or explicit cancellation; it does not fall through to the new default. The switch does not backfill, erase data, or change consent. Choose a target profile explicitly when backfilling historical media.
+- Stopping automatic work or withdrawing consent can revoke affected jobs; a revoked job cannot deliver inputs or publish a late result. Revocation is not an erase operation. Video permission and biometric indexing permission are separate controls.
+- File details shows each job and its published result, with `multiFrame` on that job rather than a task-wide flag. Select a single result for overlays. Completed labels and objects can match owner searches without Qdrant. Trash retains results; delete results explicitly or permanently delete the file. A replacement attempt does not itself remove the previous eligible result. Replacing a published result can invalidate its dependent People observations.
+
+## Archive or erase a profile
+
+Switching a default, uninstalling a worker, archiving a profile, releasing its index, resetting People and erasing results are separate operations. An absent worker does not erase anything. Check the owner-scoped `GET /system/ai/profiles` and `GET /system/ai/profiles/:id/status` (`/api` prefix through nginx) for disposition and result, backlog and index counts.
+
+The detail endpoint also returns a read-only `diagnostics` object:
+
+- `registered`, `online`, `routable`: enrolled workers (including paused workers) with an exact grant for the owner and profile, the subset with a fresh active heartbeat, and workers that can currently take routed work. Routability checks the profile disposition, active session, concurrency configuration, executor mode and owner task routing. It does not promise a free slot; preferred routes still permit a fallback.
+- `queued`, `leased`, `failed`: separate job-state counts. `activeFiles` counts distinct current files with an eligible published result; `activeResults` counts those results. Deleted, trashed, outdated or no-longer-consented media are not active.
+- `pendingIndex`, `failedIndex`, `cleanup`: result-level checkpoint counts, not a Qdrant health check. Cleanup includes orphaned checkpoints whose source or permission no longer exists.
+- `faces`, `identities`, `peopleEnabled`: live People observations, distinct linked identities, and whether automatic grouping is enabled for this profile. Counts are zero when People or face-index consent is off, and permitted historical counts remain readable after archive.
+- `blockedReason`: `profile_erasing`, `profile_archived`, `profile_retired`, `no_registered_worker`, `no_available_worker`, `routing_blocked`, or `null` when inference routing is available.
+
+- To archive, first change or stop the default and finish or cancel remaining jobs. Archiving suppresses older automatic upload windows for that profile; reopening does not resume them. `PUT /system/ai/profiles/:id` uses `{disposition,scopeEpoch,retainIndex}` with the last read epoch. Choose whether to retain the index separately from the decision to archive. Archiving does not delete published results or eligible curated People data.
+- To erase, stop using the profile as a default and request `POST /system/ai/profiles/:id/erase-preview` with `{}`. Review the `results`, `clusters`, `queued` and `leased` counts before submitting the short-lived token as `{token}` to `POST /system/ai/profiles/:id/erase`. If the snapshot changes, obtain a fresh preview. Erase removes that profile's results and affected People data and cancels work; it does not remove originals or other profiles' results. Treat `erasing` as incomplete until physical index cleanup is acknowledged. Backups have a separate retention policy.
 
 ## Local development and builds
 

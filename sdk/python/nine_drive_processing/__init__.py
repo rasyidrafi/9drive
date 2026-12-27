@@ -30,10 +30,11 @@ from .runner import (
     ProcessingWorker,
     process_job,
 )
-from .native import AI_TASKS, COMPRESSION_TASKS, MEDIA_TASKS, NativeClient, NativeLease
+from .native import AI_SCHEMA_VERSION, AI_TASKS, COMPRESSION_TASKS, MEDIA_TASKS, NativeClient, NativeLease
 
 __all__ = [
     "API_TIMEOUT",
+    "AI_SCHEMA_VERSION",
     "AI_TASKS",
     "COMPRESSION_TASKS",
     "MEDIA_TASKS",

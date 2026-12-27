@@ -1,23 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, Layers, Eye, EyeOff, Captions } from 'lucide-react'
+import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, ScanFace, Layers, Eye, EyeOff, Captions } from 'lucide-react'
 import { useToast } from '@/components/ui/toast'
 import { formatDate } from '@/lib/api'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { useTimedDetections, type TimedBox } from '@/components/drive/timed-detections'
 import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
-import { jobStatusLabels, jobStatusText, jobModelText, type Task } from './machine-learning'
+import { jobStatusText, jobModelText, publishedModelText, type Task } from './machine-learning'
 import { taskName } from './task-names'
-import { detectionTask, displayBoxes, jobMessage, sectionOrder, taskSections, useFileImageTaskState, type DetectionFrame, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
+import { FileImageSimilarity } from './file-image-similarity'
+import { displayBoxes, jobMessage, sectionOrder, selectedJob, useFileImageTaskState, type DetectionFrame, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
 
 const icons = new Map<Task, typeof Tags>([
   ['image.classification', Tags], ['image.ocr', ScanText], ['image.caption', Captions],
-  [detectionTask, Scan], ['image.embedding', Layers],
+  ['image.object_detection', Scan], ['face.analysis', ScanFace], ['image.embedding', Layers],
 ])
-const statusLabels = new Map<string, string>(Object.entries(jobStatusLabels))
-function sectionName(task: Task, video = false) {
-  if (task !== detectionTask) return taskName(task)
-  return video ? 'Face detection' : 'Face & object detection'
-}
 const matchScoreSignificantDigits = 3
 const matchScore = (score: number) => Number(score.toPrecision(matchScoreSignificantDigits)).toString()
 const percent = (score: number) => score.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 })
@@ -167,7 +163,7 @@ function timelineRows(groups: DetectionGroup[]) {
   return rows.concat(groups.filter(group => !group.frames.length))
 }
 
-function useDetectionBoxes(groups: DetectionGroup[]) {
+function useDetectionBoxes({ groups, showing }: { groups: DetectionGroup[]; showing: boolean }) {
   const [lowOpen, setLowOpen] = useState(false)
   const { playable, setMarkers, show, enabled, setEnabled } = useTimedDetections()
   const { high, low } = useMemo(() => ({
@@ -178,28 +174,33 @@ function useDetectionBoxes(groups: DetectionGroup[]) {
   const boxes = useMemo(() => visible.map(group => group.box), [visible])
   const markers = useMemo(() => playable ? rows.flatMap(group => group.frames.map(frame => timedBox(group, frame))) : [], [playable, rows])
   useEffect(() => {
-    if (!playable) return
+    if (!playable || !showing) return
     setMarkers(markers)
     return () => setMarkers([])
-  }, [playable, markers, setMarkers])
+  }, [playable, showing, markers, setMarkers])
   return { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame: playable ? show : undefined, enabled: enabled && markers.length > 0, setEnabled }
 }
 
-function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame, open }: BoxToggleProps & {
-  groups: DetectionGroup[]; multiFrame: boolean; open: boolean
+function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame, activate }: BoxToggleProps & {
+  groups: DetectionGroup[]; multiFrame: boolean; activate: () => void
 }) {
-  const { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame, enabled, setEnabled } = useDetectionBoxes(groups)
+  const { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame, enabled, setEnabled } = useDetectionBoxes({ groups, showing })
   const showStatic = showing && !playable
   useBoxOverlay({ boxes, showing: showStatic, onBoxes })
-  if (!open) return null
-  const active = playable ? enabled : showing
+  const active = playable ? showing && enabled : showing
   const hasBoxes = playable ? markers.length > 0 : boxes.length > 0
   const canToggle = playable || Boolean(onBoxes)
+  const seek: ShowFrame | undefined = showFrame && (box => { activate(); showFrame(box) })
+  function toggleBoxes() {
+    if (playable) setEnabled(!active)
+    if (active) toggle()
+    else activate()
+  }
   return <>
-    <DetectionRows groups={rows} showing={showStatic} offset={0} multiFrame={multiFrame} show={showFrame} />
+    <DetectionRows groups={rows} showing={showStatic} offset={0} multiFrame={multiFrame} show={seek} />
     <LowConfidenceRows groups={low} showing={showStatic} offset={rows.length} multiFrame={multiFrame}
-      show={showFrame} disclosed={lowOpen} changeDisclosure={setLowOpen} />
-    {canToggle && (hasBoxes || active) && <BoxToggle timed={playable} showing={active} toggle={playable ? () => setEnabled(!enabled) : toggle} />}
+      show={seek} disclosed={lowOpen} changeDisclosure={setLowOpen} />
+    {canToggle && (hasBoxes || active) && <BoxToggle timed={playable} showing={active} toggle={toggleBoxes} />}
   </>
 }
 
@@ -210,92 +211,128 @@ function FileTasksLoading() {
     </div>
     {sectionOrder.map(task => <div key={task} className="flex h-11 items-center gap-2 border-t border-line">
       <Bone w={16} h={16} />
-      <div className="grow"><Bone w={`${sectionName(task).length}ch`} h={13} /></div>
+      <div className="grow"><Bone w={`${taskName(task).length}ch`} h={13} /></div>
       <Bone w={15} h={15} /><Bone w={15} h={15} />
     </div>)}
   </LoadingRegion>
 }
 
-type Overlay = { active: Output | null; multiFrame: boolean; onBoxes?: ImageTaskProps['onBoxes']; toggle: (output: Output) => void }
+type Overlay = { active: string | null; onBoxes?: ImageTaskProps['onBoxes']; select: (id: string | null) => void }
 
-function JobResult({ job, task, now, overlay }: { job: DisplayJob; task: Task; now: number; overlay: Overlay }) {
-  const { output } = job
+function PublishedOutput({ job, overlay }: { job: DisplayJob; overlay: Overlay }) {
+  const { output, resultId } = job
+  if (!output || resultId === null) return null
+  const showing = overlay.active === resultId
+  const controls = {
+    showing, onBoxes: job.multiFrame ? undefined : overlay.onBoxes,
+    toggle: () => overlay.select(showing ? null : resultId),
+  }
+  if (!('detections' in output)) return <Result output={output} {...controls} />
+  if (!output.detections.length) return <p>{job.task === 'face.analysis' ? 'No faces detected.' : 'No objects detected.'}</p>
+  return <DetectionResult groups={output.detections} multiFrame={job.multiFrame} activate={() => overlay.select(resultId)} {...controls} />
+}
+
+function JobResult({ job, now, overlay }: { job: DisplayJob; now: number; overlay: Overlay }) {
+  const { output, published } = job
   return <div className="space-y-2 pb-3 pl-6">
-    {output ? <Result output={output} onBoxes={overlay.onBoxes} showing={overlay.active === output}
-      toggle={() => overlay.toggle(output)}/> : <p>{jobMessage(job, now)}</p>}
-    <details className="text-xs text-dim"><summary className="cursor-pointer">{jobModelText(job)} · {jobStatusText(job, now)}</summary>
-      <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}{task === 'image.classification' && ` · Taxonomy v${job.taxonomyVersion}`}</p>
+    {output && published && <>
+      <p className="text-xs text-dim">Published result · {publishedModelText(job)} · {formatDate(published.completedAt)}{job.task === 'image.classification' && ` · Taxonomy v${published.taxonomyVersion}`}</p>
+      <PublishedOutput key={job.resultId} job={job} overlay={overlay} />
+      <EmbeddingSimilarity job={job} />
+    </>}
+    {!output && <p>{jobMessage(job, now)}</p>}
+    {output && job.status !== 'completed' && <p role="status">Latest attempt: {jobMessage(job, now)}. The previous result is still shown.</p>}
+    <details className="text-xs text-dim"><summary className="cursor-pointer">Attempt: {jobStatusText(job, now)} · {jobModelText(job)}</summary>
+      <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}</p>
     </details>
   </div>
 }
 
-function MergedResult({ merged, now, overlay, open }: { merged: NonNullable<TaskSection['merged']>; now: number; overlay: Overlay; open: boolean }) {
-  const { jobs, output } = merged
-  const { video } = useTimedDetections()
-  return <div className="space-y-2 pb-3 pl-6" hidden={!open}>
-    <DetectionResult groups={output.detections} multiFrame={overlay.multiFrame} open={open} onBoxes={overlay.onBoxes} showing={overlay.active === output} toggle={() => overlay.toggle(output)}/>
-    {open && <>
-    {jobs.length === 0 && <p>No results yet.</p>}
-    {jobs.length > 0 && output.detections.length === 0 && jobs.every(job => job.output) && <p>{video ? 'No faces detected.' : 'No faces or objects detected.'}</p>}
-    {jobs.filter(job => !job.output).map(job => <p key={job.id}>{taskName(job.task)}: {jobMessage(job, now)}</p>)}
-    <details className="text-xs text-dim"><summary className="cursor-pointer">Model details</summary>
-      {jobs.map(job => <div key={job.id} className="mt-2">
-        <p>{job.task === 'face.analysis' ? 'Faces' : 'Objects'} · {jobModelText(job)} · {jobStatusText(job, now)}</p>
-        <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}</p>
-      </div>)}
-    </details></>}
-  </div>
+function EmbeddingSimilarity({ job }: { job: DisplayJob }) {
+  const { task, profileId, resultId, published } = job
+  if (task !== 'image.embedding' || profileId === null || resultId === null || !published) return null
+  return <FileImageSimilarity key={resultId} resultId={resultId} profileId={profileId} model={`${published.modelId} · ${published.modelRevision}`} />
 }
 
-function hasActiveResult({ merged, jobs }: TaskSection, active: Output | null) {
-  return merged ? active === merged.output : jobs.some(job => job.output === active)
-}
-
-function TaskResultSection({ section, now, expanded, toggle, overlay }: {
-  section: TaskSection; now: number; expanded: boolean | undefined; toggle: (open: boolean) => void; overlay: Overlay
+function ResultPicker({ section, job, now, select }: {
+  section: TaskSection; job: DisplayJob; now: number; select: (id: string) => void
 }) {
-  const { task, state, statusJob } = section
-  const { video } = useTimedDetections()
-  const completed = state === 'completed'
-  const open = expanded ?? (completed && (task === 'image.classification' || task === 'image.ocr'))
-  const Icon = icons.get(task) ?? Scan
-  const label = statusJob ? jobStatusText(statusJob, now) : statusLabels.get(state)
+  if (section.jobs.length < 2) return null
+  return <label className="storage-field mb-2 pl-6">
+    {taskName(section.task)} profile
+    <select value={job.id} onChange={event => select(event.target.value)}>
+      {section.jobs.map(entry => <option key={entry.id} value={entry.id}>
+        {publishedModelText(entry) ?? jobModelText(entry)} · {jobStatusText(entry, now)}
+      </option>)}
+    </select>
+  </label>
+}
+
+function TaskResultSection({ section, now, overlay }: {
+  section: TaskSection; now: number; overlay: Overlay
+}) {
+  const { jobs } = section
+  const { playable, setEnabled } = useTimedDetections()
+  const [expanded, setExpanded] = useState<boolean>()
+  const [selection, setSelection] = useState<string | null>(null)
+  const job = selectedJob(jobs, selection)
+  const open = expanded ?? opensByDefault(job)
+  function toggle() {
+    if (open && job?.resultId === overlay.active) overlay.select(null)
+    if (!open && playable && job?.output && 'detections' in job.output) {
+      setEnabled(true)
+      overlay.select(job.resultId)
+    }
+    setExpanded(!open)
+  }
+  function select(id: string) {
+    if (job?.resultId === overlay.active && overlay.active !== null) {
+      overlay.select(playable ? jobs.find(entry => entry.id === id)?.resultId ?? null : null)
+    }
+    setSelection(id)
+  }
   return <section className="border-t border-line">
-    <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left" onClick={() => toggle(open)}>
-      <Icon size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">{sectionName(task, video)}</span>
-      {completed ? <Check aria-label="Completed" size={15} className="text-accent"/> : <span className="text-xs text-dim">{label}</span>}
-      <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
-    </button>
-    {section.merged ? <MergedResult merged={section.merged} open={open} now={now} overlay={overlay} />
-      : open && <TaskResultBody section={section} now={now} overlay={overlay} />}
+    <ResultDisclosure task={section.task} count={jobs.length} job={job} now={now} open={open} toggle={toggle} />
+    {open && (job ? <>
+      <ResultPicker section={section} job={job} now={now} select={select} />
+      <JobResult key={job.id} job={job} now={now} overlay={overlay} />
+    </> : <p className="pb-3 pl-6 text-dim">No results yet.</p>)}
   </section>
 }
 
-function TaskResultBody({ section: { jobs, task }, now, overlay }: { section: TaskSection; now: number; overlay: Overlay }) {
-  if (jobs.length === 0) return <p className="pb-3 pl-6 text-dim">No results yet.</p>
-  return jobs.map(job => <JobResult key={job.id} job={job} task={task} now={now} overlay={overlay} />)
+function opensByDefault(job: DisplayJob | undefined) {
+  return job?.status === 'completed' && (job.task === 'image.classification' || job.task === 'image.ocr')
+}
+
+function ResultDisclosure({ task, count, job, now, open, toggle }: {
+  task: Task; count: number; job: DisplayJob | undefined; now: number; open: boolean; toggle: () => void
+}) {
+  const Icon = icons.get(task) ?? Scan
+  const label = job ? jobStatusText(job, now) : 'Not started'
+  return <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left" onClick={toggle}>
+    <Icon size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">{taskName(task)}</span>
+    {count > 1 && <span className="text-xs text-dim">{count} profiles</span>}
+    {job?.status === 'completed' ? <Check aria-label="Completed" size={15} className="text-accent"/> : <span className="text-xs text-dim">{label}</span>}
+    <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
+  </button>
 }
 
 export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
-  const { active, setActive, rows, status, now, multiFrame, refresh } = useFileImageTaskState(fileId)
+  return <FileResults key={fileId} fileId={fileId} onBoxes={onBoxes} />
+}
+
+function FileResults({ fileId, onBoxes }: ImageTaskProps) {
+  const { active, setActive, rows, status, now, refresh } = useFileImageTaskState(fileId)
   const { playable } = useTimedDetections()
-  const [expanded, setExpanded] = useState<ReadonlyMap<Task, boolean>>(() => new Map())
-  const sections = useMemo(() => taskSections(rows), [rows])
   const overlay: Overlay = {
-    active, multiFrame, onBoxes: multiFrame || playable ? undefined : onBoxes,
-    toggle: output => setActive(active === output ? null : output),
-  }
-  function toggleSection(section: TaskSection, open: boolean) {
-    if (open && hasActiveResult(section, active)) setActive(null)
-    setExpanded(previous => new Map(previous).set(section.task, !open))
+    active, onBoxes: playable ? undefined : onBoxes, select: setActive,
   }
   if (status === 'loading') return <FileTasksLoading />
   return <div className="text-[13px] [overflow-wrap:anywhere]">
     <div className="flex items-center justify-between py-2 text-xs text-dim">
-      <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.filter(row => row.status === 'completed').length} of ${rows.length} tasks completed`}</span>
+      <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.flatMap(row => row.jobs).filter(job => job.resultId !== null).length} published results`}</span>
       <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" onClick={refresh}><RefreshCw size={15}/></button>
     </div>
-    {status === 'ready' && sections.map(section => <TaskResultSection key={section.task} section={section} now={now}
-      expanded={expanded.get(section.task)} toggle={open => toggleSection(section, open)} overlay={overlay} />)}
+    {status === 'ready' && rows.map(section => <TaskResultSection key={section.task} section={section} now={now} overlay={overlay} />)}
   </div>
 }

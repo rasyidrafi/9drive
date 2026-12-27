@@ -3,10 +3,13 @@ import { Prisma } from '@prisma/client'
 import { isVideo, mediaAllowsTask, videoFaceEnabled } from './media-task-policy.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { defaultPolicy, grantApplies, policyChanges, taskSettingsSchema, type Policy } from './automation-policy.js'
+import { defaultPolicy, grantApplies, policyChanges, samePolicy, taskSettingsSchema, type Policy } from './automation-policy.js'
 import { loadCurrentTaxonomy } from './taxonomy-repository.js'
-import { queueProfile } from './tasks.js'
+import { isModelAgnostic } from './tasks.js'
 import { delayAiForFiles } from './compression.js'
+import { getProfile, historicalProfile } from './profiles.js'
+import { automationSnapshot } from './automation-snapshot.js'
+import { lockOwnerProfile, profileUnavailable } from './owner-profile.js'
 
 type Tx = Prisma.TransactionClient
 const FILE_BATCH = 64
@@ -38,21 +41,32 @@ async function lockPolicy(tx: Tx, userId: string) {
   return rows.length === 0 ? undefined : await tx.aiAutomationPolicy.findUniqueOrThrow({ where: { userId } })
 }
 
-function visiblePolicy(row: { consent: boolean; faceConsent: boolean; videoFaceConsent: boolean; tasks: Prisma.JsonValue }): Policy {
-  return { consent: row.consent, faceConsent: row.faceConsent, videoFaceConsent: row.videoFaceConsent, tasks: taskSettingsSchema.parse(row.tasks) }
+function visiblePolicy(row: AutomationPolicyRow): Policy {
+  const { policyVersion, consent, faceConsent, videoFaceConsent } = row
+  return { policyVersion, consent, faceConsent, videoFaceConsent, tasks: taskSettingsSchema.parse(row.tasks) }
 }
 
-export async function readPolicy(userId: string) {
-  const row = await prisma.aiAutomationPolicy.findUnique({ where: { userId } })
-  return { ...(row ? visiblePolicy(row) : defaultPolicy()), videoFaceEnabled: videoFaceEnabled() }
+async function policyResponse(tx: Tx, { userId, policy, effectiveAt }: { userId: string; policy: Policy; effectiveAt?: Date }) {
+  return {
+    ...policy,
+    videoFaceEnabled: videoFaceEnabled(),
+    ...await automationSnapshot(tx, userId),
+    ...(effectiveAt !== undefined ? { effectiveAt } : {}),
+  }
 }
 
-async function videoConsentStart(tx: Tx, { policy, current }: { policy: Policy; current: NonNullable<Awaited<ReturnType<typeof lockPolicy>>> }) {
+export function readPolicy(userId: string) {
+  return prisma.$transaction(async tx => {
+    const row = await tx.aiAutomationPolicy.findUnique({ where: { userId } })
+    return await policyResponse(tx, { userId, policy: row ? visiblePolicy(row) : defaultPolicy() })
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+function videoConsentStart({ policy, current, now }: { policy: Policy; current: AutomationPolicyRow; now: Date }) {
   if (!policy.videoFaceConsent) return null
-  if (!videoFaceEnabled()) throw new HttpError(HTTP.BAD_REQUEST, 'VIDEO_FACE_DISABLED', 'Video face analysis is disabled.')
   if (current.videoFaceConsent) return current.videoFaceEffectiveAfter
-  const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-  return ts
+  if (!videoFaceEnabled()) throw new HttpError(HTTP.BAD_REQUEST, 'VIDEO_FACE_DISABLED', 'Video face analysis is disabled.')
+  return now
 }
 
 async function revokeAutomaticWork(tx: Tx, options: {
@@ -83,31 +97,62 @@ function revokedConsent(current: Pick<Policy, 'consent' | 'faceConsent'>, { poli
   return revokeVideo || (current.consent && !policy.consent) || (current.faceConsent && !policy.faceConsent)
 }
 
+async function validatePolicyProfiles(tx: Tx, { userId, before, policy, started }: {
+  userId: string; before: Policy; policy: Policy; started: ReturnType<typeof policyChanges>['started']
+}) {
+  const profiles = policy.tasks.flatMap(row => {
+    if (!('profileId' in row) || row.profileId === null) return []
+    const previous = before.tasks.find(old => old.task === row.task)
+    return previous && 'profileId' in previous && row.profileId === previous.profileId &&
+      !started.some(grant => grant.task === row.task) ? [] : [{ task: row.task, id: row.profileId }]
+  })
+  for (const { id, task } of profiles.sort((left, right) => left.id.localeCompare(right.id))) {
+    if (getProfile(id)?.task !== task) {
+      throw new HttpError(HTTP.BAD_REQUEST, 'AI_PROFILE_NOT_ALLOWED', 'Choose a catalog profile for this task.')
+    }
+    const scope = await lockOwnerProfile(tx, { userId, profileId: id })
+    if (scope.disposition !== 'available') throw profileUnavailable()
+  }
+}
+
+async function applyPolicy(tx: Tx, { userId, current, policy }: { userId: string; current: AutomationPolicyRow; policy: Policy }) {
+  const before = visiblePolicy(current)
+  const { stopped, changed, started } = policyChanges(before, policy)
+  await validatePolicyProfiles(tx, { userId, before, policy, started })
+  const [{ ts: now }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
+  const videoFaceEffectiveAfter = videoConsentStart({ policy, current, now })
+  const revokeVideo = current.videoFaceConsent && !policy.videoFaceConsent
+  await revokeAutomaticWork(tx, { userId, stopped, revokeVideo })
+  if (revokedConsent(current, { policy, revokeVideo })) await tx.aiCanonicalPreview.deleteMany({ where: { userId } })
+  if (changed.length) {
+    const { count } = await tx.aiAutomationGrant.updateMany({
+      where: { userId, task: { in: changed }, effectiveUntil: null, effectiveAfter: { lt: now } },
+      data: { effectiveUntil: now },
+    })
+    if (count !== changed.length) {
+      throw new HttpError(HTTP.CONFLICT, 'AI_POLICY_BOUNDARY_CONFLICT', 'Retry the policy change on a new clock tick.')
+    }
+  }
+  if (started.length) await tx.aiAutomationGrant.createMany({
+    data: started.map(grant => ({ userId, ...grant, effectiveAfter: now })),
+  })
+  const updated = { ...policy, policyVersion: current.policyVersion + 1 }
+  await tx.aiAutomationPolicy.update({ where: { userId }, data: { ...updated, videoFaceEffectiveAfter } })
+  return await policyResponse(tx, { userId, policy: updated, effectiveAt: now })
+}
+
 export function replacePolicy(userId: string, policy: Policy) {
   return write(async tx => {
     if (!await activeAdmin(tx, userId)) throw new HttpError(HTTP.FORBIDDEN, 'ADMIN_REQUIRED', 'Administrator access required.')
     await tx.aiAutomationPolicy.createMany({ data: [{ userId, ...defaultPolicy() }], skipDuplicates: true })
     const current = await lockPolicy(tx, userId)
     if (current === undefined) throw new Error('Automation policy missing after creation')
-    const { stopped, changed, started } = policyChanges(visiblePolicy(current), policy)
-
-    const videoFaceEffectiveAfter = await videoConsentStart(tx, { policy, current })
-    const revokeVideo = current.videoFaceConsent && (!policy.videoFaceConsent || stopped.includes('face.analysis'))
-    await revokeAutomaticWork(tx, { userId, stopped, revokeVideo })
-    if (revokedConsent(current, { policy, revokeVideo })) {
-      await tx.aiCanonicalPreview.deleteMany({ where: { userId } })
+    if (current.policyVersion !== policy.policyVersion) {
+      throw new HttpError(HTTP.CONFLICT, 'AI_POLICY_CONFLICT', 'Automation settings changed. Refresh and try again.')
     }
-    if (changed.length || started.length) {
-      const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-      if (changed.length) await tx.aiAutomationGrant.updateMany({
-        where: { userId, task: { in: changed }, effectiveUntil: null }, data: { effectiveUntil: ts },
-      })
-      if (started.length) await tx.aiAutomationGrant.createMany({
-        data: started.map(grant => ({ userId, ...grant, effectiveAfter: ts })),
-      })
-    }
-    await tx.aiAutomationPolicy.update({ where: { userId }, data: { ...policy, videoFaceEffectiveAfter } })
-    return { ...policy, videoFaceEnabled: videoFaceEnabled() }
+    const before = visiblePolicy(current)
+    if (samePolicy(before, policy)) return await policyResponse(tx, { userId, policy: before })
+    return await applyPolicy(tx, { userId, current, policy })
   })
 }
 
@@ -129,26 +174,51 @@ function permitsVideoUpload(policy: AutomationPolicyRow, uploadedAt: Date) {
     uploadedAt > policy.videoFaceEffectiveAfter
 }
 
-async function buildUploadJobs(tx: Tx, options: { userId: string; files: PendingUpload[]; policy: AutomationPolicyRow }) {
-  const { userId, files, policy } = options
+async function automationProfiles(tx: Tx, userId: string) {
+  const grants = await tx.aiAutomationGrant.findMany({ where: { userId, profileId: { not: null } },
+    distinct: ['profileId'], select: { profileId: true } })
+  const profiles = new Map<string, ReturnType<typeof getProfile>>()
+  for (const profileId of grants.flatMap(grant => grant.profileId ?? []).sort()) {
+    const profile = getProfile(profileId) ?? historicalProfile(profileId)
+    if (!profile) throw new Error('Automation grant refers to a missing catalog profile')
+    const scope = await lockOwnerProfile(tx, { userId, profileId })
+    profiles.set(profileId, scope.disposition === 'available' ? profile : undefined)
+  }
+  return profiles
+}
+
+type AutomationProfiles = Awaited<ReturnType<typeof automationProfiles>>
+
+function uploadQueueTarget({ task, profileId }: { task: string; profileId: string | null }, { profiles, video }: {
+  profiles: AutomationProfiles; video: boolean
+}) {
+  if (profileId === null) return isModelAgnostic(task) ? { task, profileId, modelId: '', modelRevision: '' } : null
+  const profile = profiles.get(profileId)
+  if (profile?.task !== task || (video && !profile.video)) return null
+  return { task, profileId, modelId: profile.modelId, modelRevision: profile.modelRevision }
+}
+
+async function buildUploadJobs(tx: Tx, options: {
+  userId: string; files: PendingUpload[]; policy: AutomationPolicyRow; profiles: AutomationProfiles
+}) {
+  const { userId, files, policy, profiles } = options
   const grants = await tx.aiAutomationGrant.findMany({
     where: {
       userId, effectiveAfter: { lt: files[files.length - 1].uploadedAt },
       OR: [{ effectiveUntil: null }, { effectiveUntil: { gte: files[0].uploadedAt } }],
     },
-    select: { task: true, modelId: true, modelRevision: true, effectiveAfter: true, effectiveUntil: true },
+    select: { task: true, profileId: true, effectiveAfter: true, effectiveUntil: true },
   })
   const taxonomyVersion = (await loadCurrentTaxonomy(tx)).version
   const jobs: Prisma.AiJobCreateManyInput[] = []
   for (const file of files) {
     const video = isVideo(file.mimeType)
     if (video && !permitsVideoUpload(policy, file.uploadedAt)) continue
-    for (const { task, modelId, modelRevision, ...window } of grants) {
-      if (!mediaAllowsTask(file.mimeType, task) || !grantApplies(window, file.uploadedAt)) continue
-      jobs.push({
-        videoFaceConsent: video,
-        userId, fileId: file.id, ...queueProfile({ task, modelId, modelRevision }), automatic: true, taxonomyVersion,
-      })
+    for (const grant of grants) {
+      if (!mediaAllowsTask(file.mimeType, grant.task) || !grantApplies(grant, file.uploadedAt)) continue
+      const target = uploadQueueTarget(grant, { profiles, video })
+      if (target === null) continue
+      jobs.push({ ...target, videoFaceConsent: video, userId, fileId: file.id, automatic: true, taxonomyVersion })
     }
   }
   return jobs
@@ -163,6 +233,7 @@ export function reconcileUploads(userId: string) {
       where: { userId }, orderBy: { effectiveAfter: 'asc' }, select: { effectiveAfter: true },
     })
     if (!start) return { queued: 0, more: false }
+    const profiles = await automationProfiles(tx, userId)
 
     const files = await tx.$queryRaw<PendingUpload[]>`
       SELECT id, mime_type AS mimeType, uploaded_at AS uploadedAt FROM files
@@ -171,7 +242,7 @@ export function reconcileUploads(userId: string) {
       ORDER BY uploaded_at, id LIMIT ${FILE_BATCH} FOR UPDATE SKIP LOCKED
     `
     if (files.length === 0) return { queued: 0, more: false }
-    const jobs = await buildUploadJobs(tx, { userId, files, policy })
+    const jobs = await buildUploadJobs(tx, { userId, files, policy, profiles })
     const { count: queued } = jobs.length ? await tx.aiJob.createMany({ data: jobs, skipDuplicates: true }) : { count: 0 }
     await delayAiForFiles({ tx, userId, fileIds: [...new Set(jobs.map(job => job.fileId))] })
     await tx.$executeRaw(Prisma.sql`

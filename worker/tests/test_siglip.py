@@ -257,7 +257,7 @@ def _heavy_ready():
         return False
     directory = siglip.models_dir()
     return all((directory / name).is_file()
-               for name in (siglip.VISION_FILE, siglip.TEXT_FILE, siglip.TOKENIZER_FILE))
+               for name in (siglip.VISION_FILE, siglip.PREPROCESSOR_FILE, siglip.TEXT_FILE, siglip.TOKENIZER_FILE))
 
 
 @unittest.skipUnless(_heavy_ready(), "SigLIP int8 models or CPU runtime unavailable")
@@ -272,9 +272,11 @@ class RealModelTests(unittest.TestCase):
         cat = CAT_FIXTURE.read_bytes()
         job = make_job("image.classification", version=1, doc=siglip._DEFAULT_TAXONOMY_V1)
         result = siglip.run(job, cat)
-        with patch.object(siglip, '_run_vision', side_effect=AssertionError('duplicate vision pass')):
-            shared = siglip.run(make_job('image.embedding'), cat)
-            self.assertEqual(len(shared['vector']), 768)
+        # Classification keeps its own cache without trusting its vision session for embedding.
+        with patch.object(siglip, '_run_vision', wraps=siglip._run_vision) as vision:
+            embedding = siglip.run(make_job('image.embedding'), cat)
+            self.assertEqual(len(embedding['vector']), 768)
+            vision.assert_called_once()
         validated = validate_result(result, "image.classification", job)
         self.assertEqual(validated, result)
         self.assertEqual(result["taxonomyVersion"], 1)

@@ -8,7 +8,7 @@ import { StorageNotice } from '@/modules/storage/storage-ui'
 import { SettingsJobCounts, SettingsJobRow, SettingsRefresh } from '@/modules/settings/detail'
 import {
   delayDescription, describeJob, faceDisclosure, jobModelText, jobStatusText, reprocessDescription,
-  taskNames, workerErrorText, type ImageJob, type ImageJobs, type JobAction,
+  taskNames, workerErrorText, type AiProfile, type ImageJob, type ImageJobs, type JobAction,
 } from './machine-learning'
 import { animationNotice, videoNotice } from './settings-ml-notices'
 import {
@@ -62,6 +62,7 @@ function JobsList({ jobs, statusFilter, loading, failed, videoEnabled, now, busy
       status={jobStatusText(job, now)} tone={job.status}
       note={delayDescription(job, now) ?? (job.status === 'failed' ? workerErrorText(job.errorCode) : undefined)}>
       <p className="storage-meta">{job.isVideo ? 'Video' : 'Image'} ID {job.fileId} · Updated <time dateTime={job.updatedAt}>{formatDate(job.updatedAt)}</time> · {jobModelText(job)} · Attempts: {job.attempt}</p>
+      {job.resultId !== null && job.status !== 'completed' && <p className="storage-meta">Previous result is still published.</p>}
       <JobActionButtons job={job} videoEnabled={videoEnabled} disabled={loading || failed} busy={busyId === job.id} onAction={onAction} />
     </SettingsJobRow>)}
   </ul>
@@ -80,8 +81,12 @@ function ReprocessConsents({ actions, pending, busy }: { actions: JobActionsStat
   return <>
     <label className="storage-check items-start">
       <input type="checkbox" checked={confirmConsent} disabled={busy} onChange={event => actions.setConfirmConsent(event.target.checked)} />
-      <span>I explicitly want to reprocess this job. Its previous result will be replaced when the new run completes.</span>
+      <span>I explicitly want to reprocess this job.</span>
     </label>
+    {pending.job.resultId !== null && <label className="storage-check items-start">
+      <input type="checkbox" checked={actions.confirmReplace} disabled={busy} onChange={event => actions.setConfirmReplace(event.target.checked)} />
+      <span>I confirm replacement of the published result when the new run succeeds.{face && ' This can invalidate People decisions based on that result.'}</span>
+    </label>}
     {face && <label className="storage-check items-start">
       <input type="checkbox" checked={faceConfirm} disabled={busy || !confirmConsent} onChange={event => actions.setFaceConfirm(event.target.checked)} />
       <span>I consent to face analysis for this reprocessing. {videoNote} {faceDisclosure}</span>
@@ -110,10 +115,10 @@ function JobConsentFields({ actions, pending, busy }: { actions: JobActionsState
 }
 
 function JobActionDialog({ actions }: { actions: JobActionsState }) {
-  const { pending, busyId, confirmConsent, faceConfirm } = actions
+  const { pending, busyId, confirmConsent, faceConfirm, confirmReplace } = actions
   if (pending === null) return null
   const busy = busyId !== null
-  const confirmDisabled = busy || pendingConfirmDisabled({ pending, confirmConsent, faceConfirm })
+  const confirmDisabled = busy || pendingConfirmDisabled({ pending, confirmConsent, faceConfirm, confirmReplace })
   return <Dialog open busy={busy} title={`${jobActionLabel(pending.action)}?`} className="storage-dialog" onClose={actions.closeAction} description={jobDialogDescription(pending)}>
     <div className="storage-stack">
       <p className="storage-inset font-semibold [overflow-wrap:anywhere]">{describeJob(pending.job)} · File {pending.job.fileId}</p>
@@ -127,9 +132,19 @@ function JobActionDialog({ actions }: { actions: JobActionsState }) {
   </Dialog>
 }
 
-export function ImageJobsPanel({ snapshot, videoEnabled }: { snapshot: Snapshot<ImageJobs>; videoEnabled: boolean }) {
+function ProfileFilter({ profiles, value, change }: { profiles: readonly AiProfile[]; value: string; change: (id: string) => void }) {
+  return <label className="storage-field"><span className="sr-only">Profile</span>
+    <select value={value} onChange={event => change(event.target.value)}>
+      <option value="">All profiles</option>
+      {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label} · {profile.modelRevision}</option>)}
+    </select>
+  </label>
+}
+
+export function ImageJobsPanel({ snapshot, videoEnabled, profiles }: { snapshot: Snapshot<ImageJobs>; videoEnabled: boolean; profiles: readonly AiProfile[] }) {
   const { data, loading, failed, reload } = snapshot
   const [statusFilter, setStatusFilter] = useState<AiJobStatusFilter>('')
+  const [profileFilter, setProfileFilter] = useState('')
   const [now, setNow] = useState(Date.now)
   const actions = useJobActions({ reload, videoEnabled })
   useEffect(() => {
@@ -137,11 +152,12 @@ export function ImageJobsPanel({ snapshot, videoEnabled }: { snapshot: Snapshot<
     const timer = window.setInterval(() => setNow(Date.now()), JOB_CLOCK_INTERVAL_MS)
     return () => window.clearInterval(timer)
   }, [data])
-  const jobs = data === null ? [] : statusFilter === '' ? data.jobs : data.jobs.filter(job => job.status === statusFilter)
+  const jobs = (data?.jobs ?? []).filter(job => (statusFilter === '' || job.status === statusFilter) && (profileFilter === '' || job.profileId === profileFilter))
   return <div className="storage-stack">
     <SettingsRefresh scope="jobs-ai" disabled={loading} busy={loading} onClick={reload} />
     <div className="storage-row">
       <h4 className="font-semibold">Recent jobs</h4>
+      {profiles.length > 0 && <ProfileFilter profiles={profiles} value={profileFilter} change={setProfileFilter} />}
       <label className="storage-field"><span className="sr-only">Status</span>
         <select value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
           <option value="">All statuses</option>

@@ -1,4 +1,4 @@
-# AI worker protocol v2
+# AI worker protocol: transport v2, AI schema 3
 
 Companion machine-readable contract: [`openapi.json`](./openapi.json) (OpenAPI 3.1, JSON).
 This guide is normative where the schema cannot express server-side rules (uniqueness, state machines, timing).
@@ -27,6 +27,7 @@ Internal test override `http://frontend/api/worker/v2/ai` is allowed **only** vi
 The server never supplies base URLs; clients must not follow redirects to arbitrary hosts.
 
 Conventions: all JSON is camelCase; errors are `{code, message}` (§8); `task`/`modelId`/`modelRevision` match **exactly, case-sensitive**.
+Discovery advertises `namespaces.ai.aiSchemaVersion: 3`. Use AI schema 3 for all AI tasks; the other worker namespaces keep their existing transport contracts.
 
 ## 3. Trust model
 
@@ -56,27 +57,34 @@ Rules:
 | `GET /workers` | — | `{workers: Worker[]}` (own workers only) |
 | `POST /workers` | `{name, grants, maxConcurrency, faceConsent?}` | `201 {worker, enrollmentToken}` |
 | `PATCH /workers/{id}` | `{status: active\|paused\|revoked}` | `{worker}` |
-| `POST /jobs` | `{workerId?, grant, fileIds[1..100], faceConsent?, videoFaceConsent?}` | `202 {queued, skipped?}` |
-| `POST /backfill` | `{workerId?, grant, cursor?, faceConsent?, videoFaceConsent?}` | `202 {queued, skipped?, nextCursor}` (one batch of 100, ID keyset) |
-| `GET /policy` | — | `200 {consent, faceConsent, videoFaceConsent, videoFaceEnabled, tasks}` |
-| `PUT /policy` | `{consent, faceConsent, videoFaceConsent, tasks}` (all required) | `200` saved policy |
-| `GET /jobs?workerId=` | `workerId` optional (filters by worker capabilities) | `{counts:{queued,leased,completed,failed}, jobs[≤50 newest]}` |
+| `POST /jobs` | A job target (see below) plus `fileIds[1..100]` | `202 {queued, skipped?}` |
+| `POST /backfill` | A job target plus optional `cursor` | `202 {queued, skipped?, nextCursor}` (one batch of at most 100; opaque cursor bound to the target and cutoff) |
+| `GET /profiles` | — | `200 {profiles:[…]}`; approved and owner-visible historical profiles |
+| `GET /policy` | — | `200 {policyVersion, consent, faceConsent, videoFaceConsent, videoFaceEnabled, tasks, activeGrants, backlog, backlogTruncated}` |
+| `PUT /policy` | `{policyVersion, consent, faceConsent, videoFaceConsent, tasks}` (all required) | `200` saved policy snapshot, with `effectiveAt` on a change; `409` on conflict |
+| `GET /jobs?workerId=` | `workerId` optional (filters by worker capabilities) | `{counts:{queued,leased,completed,failed,cancelled,deleted}, jobs[≤50 newest]}` |
 | `GET /jobs/{id}` | — | `{job}` |
+| `GET /files/{fileId}/tasks`, `GET /files/{fileId}/results` | — | `{tasks:[{task,jobs}]}`; `/results` adds allowlisted `output` and `multiFrame` on each job |
 | `GET /taxonomy?version=` | `version` optional (admin only; defaults to current/highest) | `{taxonomy}` — immutable catalogue document |
 | `GET /taxonomy/versions` | — | `{versions:[…]}` ascending |
 | `POST /jobs/{id}/retry` | failed jobs only; `faceConsent:true` required for faces, also `videoFaceConsent:true` for videos | `200 {queued: 1}` |
+| `POST /jobs/{id}/reprocess` | `{consent:true,expectedResultId?,confirmReplace?,faceConsent?,videoFaceConsent?}`; use the current published result ID when present and confirm replacement if People observations exist | `200 {queued: 1}` |
 
 An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevision}`. Revoke and enroll again to change them. Queue routing, including retries of previously queued jobs, depends on the task:
 
-- **Open within the owner:** `image.ocr`, `image.caption`, `image.classification`, `image.object_detection`. For `/jobs` and `/backfill`, send e.g. `"grant":{"task":"image.ocr"}` without `workerId`, even before a worker exists. Older requests with a worker ID and concrete grant are still checked but do not reserve work for that model. Admin job model fields are empty while queued. On each claim the server selects a concrete grant of the claiming worker and records it with the job. A retry can use another model.
-- **Pinned:** `image.embedding` and `face.analysis` require a `workerId` and one exact grant for manual jobs. Only workers with that entire triple may claim them. Never combine models or revisions across grants.
-- The only face grant is `{ "task": "face.analysis", "modelId": "nine-drive/yunet-edgeface-s-gamma", "modelRevision": "yunet23mar-edgeface-s-gamma-v1" }`. Treat the revision as an immutable pipeline identifier: changes to artifact hashes, rendition, sampling, alignment, preprocessing or normalization require a new revision. People matching and decision policies are versioned separately.
+- **Open within the owner:** `image.ocr`, `image.caption`, `image.classification`, `image.object_detection`. For `/jobs` and `/backfill`, send only a task-only target (e.g. `{"grant":{"task":"image.ocr"}}`), even before a worker exists. A worker ID or concrete model fields on an open target are rejected. On each claim the server selects a concrete grant of the claiming worker and records it with the job. A retry can use another model.
+- **Pinned:** `image.embedding` and `face.analysis` use approved profiles. For `/jobs` and `/backfill`, supply `{workerId,grant:{task,modelId,modelRevision},faceConsent?,videoFaceConsent?}` for the chosen profile. Only a worker granted that entire tuple may claim a job for it. Never combine fields from separate grants. Worker dispatch and completion use the leased tuple, not the current upload default.
+- Profile descriptors live in [`contracts/ai/profiles.json`](../../ai/profiles.json); operators may append approved extras via `AI_PROFILES`. Changes to artifacts, rendition, sampling, alignment, preprocessing, tracking or normalization require a new revision. People matching policy is versioned separately. A Face profile with no approved People policy is analysis-only for People purposes.
+
+Submit the last read integer `policyVersion` on PUT. Send exactly one row per task: `{task,enabled,profileId}` for pinned tasks (`null` is allowed only while disabled), `{task,enabled}` for open tasks. On `409`, fetch the policy again before retrying. A switch uses the server upload timestamp: files at or before the boundary keep their prior eligibility, including work not yet reconciled. Switching does not change consent, backfill, replace results, or route earlier work to the new model.
+
+`activeGrants` lists current windows as `{task, profileId, effectiveAfter}`; uploads must be strictly later than `effectiveAfter`. `backlog` contains `{task, profileId, queued, leased}` for outstanding non-revoked automatic jobs owned by the requester, including work for previous defaults. Open tasks use `profileId: null`. If the bounded snapshot omits any groups, `backlogTruncated` is true; counts for returned groups are still complete. A no-op PUT returns a fresh snapshot without a new `effectiveAt`. These fields are response-only.
 
 For `POST /workers`, the admin can approve an open task by task name alone (model fields omitted or empty). Do not combine that approval with other grants for the same task. Explicit concrete enrollments still work, including multiple models per task.
 
 Example worker configuration:
 ```json
-{"name":"Local worker","maxConcurrency":1,"grants":[{"task":"image.embedding","modelId":"local/encoder","modelRevision":"v1"},{"task":"image.ocr","modelId":"local/reader","modelRevision":"v2"}]}
+{"name":"Local worker","maxConcurrency":1,"grants":[{"task":"image.embedding","modelId":"xenova/clip-vit-base-patch32","modelRevision":"quantized-6b7c52"},{"task":"image.ocr","modelId":"local/reader","modelRevision":"v2"}]}
 ```
 
 `face.analysis` is off by default: **separate** `faceConsent:true` is required when granting it and for each explicit face enqueue, backfill batch, reprocessing or manual retry. Disclose retention of biometric vectors and face locations before obtaining consent. Omit the flag for other grants and enqueues. Automatic lease recovery uses the original job. With ongoing permission via `/policy`, the reconciler queues eligible uploads independently of worker availability.
@@ -85,9 +93,9 @@ Validation: `name` trimmed 1..80; `maxConcurrency` integer 1..8;
 `modelId`/`modelRevision` match `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$` (case-sensitive).
 `POST /jobs` enqueues only owned, active media. Enqueue/backfill deduplicate by file and task for open jobs, and additionally by model and revision for pinned jobs.
 
-Only `face.analysis` accepts videos on the server's code allowlist, and only with `VIDEO_FACE_ANALYSIS_ENABLED=true` (default off). `videoFaceEnabled` reports this switch; it is not a consent setting. Automatic video jobs require the enabled face task and all three consent booleans. For manual video enqueue, each backfill batch including videos, retry or reprocessing, supply both `faceConsent:true` and `videoFaceConsent:true`. Reprocessing also requires `consent:true`.
+Only a video-capable `face.analysis` profile accepts videos, and only with `VIDEO_FACE_ANALYSIS_ENABLED=true` (default off). `videoFaceEnabled` reports this switch; it is not a consent setting. Automatic video jobs require the enabled face task and all three consent booleans. For manual video enqueue, each backfill batch including videos, retry or reprocessing, supply both `faceConsent:true` and `videoFaceConsent:true`. Reprocessing also requires `consent:true`.
 `Worker = {id, name, grants, status, lastSeenAt, createdAt, maxConcurrency, enrollmentExpiresAt}` with `status ∈ pending|active|paused|revoked`.
-`AdminJob = {id, fileId, isVideo:boolean, task, status, attempt, modelId, modelRevision, taxonomyVersion, errorCode, updatedAt, result}` with `status ∈ queued|leased|completed|failed`, `attempt ≤ 3`, `result = {taxonomyVersion, labels:[…]} | null` (only classification results are returned; `taxonomyVersion` is provenance, and non-classification results stay `null`).
+Admin job metadata distinguishes current attempt state from `resultId` and `published`, which describe the current eligible result. Open jobs have `profileId:null`; pinned jobs carry their profile ID. The job list and detail expose result payloads only for classification (`{taxonomyVersion,labels:[…]}` or `null`), while file `/results` returns display fields but never vectors. A queued or failed replacement may still have a published result.
 
 ## 5. Worker API (`/api/worker/v2/ai`)
 
@@ -95,12 +103,12 @@ Only `face.analysis` accepts videos on the server's code allowlist, and only wit
 
 | Method & path | Auth | Body | Returns |
 |---|---|---|---|
-| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:2, grants}` | `201 {workerId, credential}` |
+| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:2, aiSchemaVersion:3, grants}` | `201 {workerId, credential}` |
 | `POST /session` | `Bearer <credential>` | — | `200 {accessToken, expiresAt, workerId}` |
-| `POST /heartbeat` | `Bearer <session>` | `{protocolVersion:2, capabilities:{}}` | `200 {status:"active"}` |
+| `POST /heartbeat` | `Bearer <session>` | `{protocolVersion:2, aiSchemaVersion:3, capabilities:{}}` | `200 {status:"active"}`; `capabilities.resources` is optional |
 | `GET /taxonomy` | `Bearer <session>` | — | `200 {taxonomy}` (current/highest version) |
 
-Supply one concrete grant per enrollment entry, ignoring order. For task-only approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Malformed registration, incorrect protocol version, or grants → `400`. A used/expired token → `401`.
+Supply one concrete grant per enrollment entry, ignoring order. For task-only open approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Missing or wrong versions and malformed registrations → `400`. A used/expired token → `401`.
 Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open a new session before 15m elapse; a superseded/expired session fails every call with `401`.
 
 ### 5.2 Job loop (session bearer **and** `X-Worker-Lease`)
@@ -113,9 +121,12 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | `POST /jobs/{id}/cancel` `{}` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
 | `POST /jobs/{id}/retry` `{}` | `200 {status: queued\|failed\|cancelled}` | Retryable temporary failure |
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
-| `POST /jobs/{id}/complete` `{schemaVersion:2, result}` | `200 {status:"completed"}` | §7 |
+| `POST /jobs/{id}/complete` `{schemaVersion:3, result}` | `200 {status:"completed"}` | §7 |
 
-`ClaimedJob = {id, task, schemaVersion:2, modelId, modelRevision, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
+`ClaimedJob = {id, task, schemaVersion:3, modelId, modelRevision, profileDigest?, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
+
+For pinned tasks (`face.analysis` and `image.embedding`), `profileDigest` is required and consists of exactly 64 lowercase hexadecimal characters. It is absent for open tasks. To compute it, remove the top-level `id`, `label` and `peoplePolicy` fields from the approved profile descriptor, recursively sort all object keys, and serialize as compact JSON with array order unchanged. Hash the UTF-8 bytes with SHA-256 and encode the digest as lowercase hex. The SDK resolves the local descriptor by the exact claimed tuple and compares its digest before fetching input. Reject a missing, unexpected or mismatched digest; do not fetch input or run inference for the claim.
+
 The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `preview-384` for all other tasks. The suffix is the maximum longer edge in pixels, not a guaranteed size: previews preserve aspect ratio after orientation and never upscale. Workers cannot request a different rendition.
 `{job:null}` means "nothing available in the wait window or worker at capacity" — it is not an error; loop with backoff. Claim itself needs only the session bearer; the other five require `X-Worker-Lease`.
 
@@ -130,7 +141,7 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 - **TTL 120s** from claim (`leaseExpiresAt`). Long inference must call `renew` before expiry; renewing after expiry → `409`.
 - **Atomic claim, serialized per worker.** At most one job per claim, enforcing `maxConcurrency` (1..8) **including simultaneous claims**. Expired leases are reclaimed on demand; `waitSeconds>0` long-polls for a wakeup but must also work with no Redis present.
 - **Attempt cap 3.** Each claim increments `attempt`. On expiry/release/failure the job requeues after 5s then 10s while attempts remain and the failure is retryable, becomes `failed` at the cap, and at the cap an expired lease is *not* auto-reclaimable — an admin must `POST /jobs/{id}/retry`.
-- **Revoked automation:** an existing lease may complete, but on expiry/release/failure the revoked job becomes `cancelled` instead of retrying. Revoked jobs cannot be claimed.
+- **Revoked automation:** a revoked job cannot be claimed, fetch input, renew or publish a result. On expiry/release/failure it becomes `cancelled` instead of retrying. Switching profiles is not revocation.
 - **Stale-lease safety:** renew/release/fail/complete/input with an expired, superseded, completed, or foreign lease → `409 LEASE_STALE` (input, missing or foreign jobs → `404`). Stale calls never overwrite stored results. Pause/revoke releases leases the same way.
 - **Idempotent completion:** repeating `complete` with the identical result from the same accepted lease returns `200 {status:"completed"}` again; a *different* result under that lease → `409`.
 - **Frame transport:** The claim describes each frame, not the HTTP envelope. Inspect the input response `Content-Type`. One frame is raw `image/webp`; 2–4 frames are `application/json` of the form `{"frames":["<base64 WebP>","<base64 WebP>"]}` (12 MiB maximum JSON). Each metadata-stripped WebP is at most 2 MiB decoded. Animated GIF/WebP automatically supply up to four distinct frames, except captioning selects one representative frame. Videos supply sampled frames, never a video stream.
@@ -139,7 +150,7 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 
 ## 7. Results & failures
 
-Send `{"schemaVersion":2,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
+Send `{"schemaVersion":3,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
 
 Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
 
@@ -148,19 +159,19 @@ Face and object entries may also carry `observations`: 2–4 plain `{frameIndex,
 | `task` | Inner `result` | Limits |
 |---|---|---|
 | `image.classification` | `{taxonomyVersion, labels:[{label,score,children?:[{label,score}]}]}` | pinned-version hierarchy, see §7.1 |
-| `image.embedding` | `{vector:[number,…]}` | 1..2048 components |
-| `face.analysis` | `{faces:[{frameIndex,box,score,quality,vector}]}` | 0..16 representatives; 512 finite numbers per embedding with L2 norm within 0.001 of 1; no identities or attributes |
+| `image.embedding` | `{vector:[number,…]}` | Exact leased profile dimension (1..2048) and norm rule (`l2` or `nonzero`) |
+| `face.analysis` | `{faces:[{frameIndex,box,score,quality,vector}]}` | Up to the profile's representative cap (at most 16); exact profile dimension (1..2048), L2 norm within 0.001 of 1; no identities or attributes |
 | `image.object_detection` | `{objects:[{frameIndex,box,score,label}]}` | 0..64 detections |
 | `image.ocr` | `{text:string,lines?:{frameIndex,text:string,box,score}[]}` | 0..8192 units; if supplied, 1..256 trimmed nonempty single lines joined with LF must equal `text` exactly. Score is recognition confidence. |
 | `image.caption` | `{caption:string}` | 1..1024 |
 
 Face `quality` contains exactly `size`, `sharpness`, `exposure`, `pose`, and `visibility`, each a finite number in [0,1], higher is better. These signals describe suitability for recognition (including clipping in visibility); neither these signals nor `score` are identity confidence. Associate only unambiguous faces across frames, preserve co-visible faces, and rank and cap after tracking.
 
-MySQL `ai_jobs.result` stores the full validated inner object for every task. Embeddings retain component order; negative zero becomes zero. The separate [optional similarity index](../../../docs/vector-index.md) reads completed results with owner consent. No indexing runs on the worker completion path. Only classification labels are returned to the owner-admin. All other completed jobs have `result:null` in list and detail. Workers never receive stored outputs. Never log results. Protect database access and backups as sensitive data, including biometric vectors and private text. Revocation, pausing, disabling AI and moving an image to Trash do not erase results. Permanent image deletion cascades the job and result; backups have their own retention policy.
+The server resolves the leased profile even for `faces:[]`; the worker does not choose the profile through its payload. MySQL stores the published result separately from queue state. `resultId` identifies the published source; slots are local to that result. The separate [optional similarity index](../../../docs/vector-index.md) reads eligible results with owner consent. No indexing runs on the worker completion path. Workers never receive stored outputs. Never log results. Protect database access and backups as sensitive data, including biometric vectors and private text. Pausing a worker, disabling AI and moving an image to Trash do not erase results. Permanent image deletion removes the job and result; backups have their own retention policy.
 
 Malformed or wrong-task results return 400 without closing a valid lease. Replaying the same validated result on the same lease succeeds. A changed valid result returns 409 without overwriting the original.
 
-Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":2,"result":{…}}`.
+Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":3,"result":{…}}`.
 
 ### 7.1 Classification taxonomy (pinned per job)
 
@@ -191,6 +202,6 @@ All errors: `{"code": "<STABLE>", "message": "<safe human text>"}` — branch on
 | 401 | `AUTH_REQUIRED`, `AUTH_INVALID_TOKEN`, `AUTH_SESSION_EXPIRED`, `WORKER_AUTH_INVALID` | Missing/invalid/expired/superseded token |
 | 403 | `ADMIN_REQUIRED` | Not an active administrator |
 | 404 | `NOT_FOUND` | Missing or foreign resource (indistinguishable) |
-| 409 | `LEASE_STALE`, `AI_JOB_NOT_FAILED`, `AI_WORKER_STATUS_CONFLICT` | Stale lease / wrong state |
+| 409 | `LEASE_STALE`, `AI_JOB_NOT_FAILED`, `AI_WORKER_STATUS_CONFLICT`, `AI_POLICY_CONFLICT`, `AI_POLICY_BOUNDARY_CONFLICT` | Stale lease, wrong state or policy conflict |
 | 413 | `INVALID_REQUEST` | JSON body exceeds the limit |
 | 500 | `INTERNAL_SERVER_ERROR` | Unexpected; no details leaked |

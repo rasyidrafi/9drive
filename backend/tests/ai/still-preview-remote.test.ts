@@ -198,6 +198,29 @@ test('remote ai.preview sends originals only to the dedicated processing task an
   await assert.rejects(lstat(call.input), { code: 'ENOENT' })
 })
 
+test('metadata changes during preview dispatch do not invalidate the authorized content', async t => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  let current = file
+  stubFileLookup(t, () => current)
+  const frames = await createVisualFrames({
+    file,
+    task: 'image.ocr',
+    edge: 1536,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      current = { ...file, name: 'renamed.png', updatedAt: new Date(file.updatedAt.getTime() + 5_000) }
+      assert.equal(await options.check?.(), true, 'same content remains authorized through dispatch')
+      const result = await execute({ task: options.task, input: options.input, outputDir: options.outputDir,
+        params: options.params, signal: options.signal })
+      current = { ...current, updatedAt: new Date(current.updatedAt.getTime() + 5_000) }
+      return result
+    },
+  })
+  assert.equal(frames.length, 1)
+})
+
 test('dispatch failure does not fall back to local preview generation', async (t) => {
   const source = await pngFixture()
   const file = makeFile(source)

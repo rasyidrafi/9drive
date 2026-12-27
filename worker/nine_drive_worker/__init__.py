@@ -1,6 +1,12 @@
 """Public interface for trusted 9Drive image worker plugins."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .profiles import Profile
 
 __all__ = ["Job", "PluginError"]
 
@@ -23,6 +29,11 @@ class Job:
     # server's current catalogue is that version. Private: plugins should treat
     # master labels as opaque server-owned values; read-only metadata only.
     _taxonomy: dict | None = field(default=None, repr=False, compare=False)
+    _profile: Profile | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.task, self.model_id, self.model_revision
 
 
 class PluginError(Exception):

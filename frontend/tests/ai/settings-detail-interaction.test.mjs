@@ -9,6 +9,11 @@ let root, container, calls, builtins, policy
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
 const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
+const profile = (id, task, fields) => ({ id, task, label: id, dimension: 512, approved: true, disposition: 'available',
+  peoplePolicy: task === 'face.analysis' ? 'matcher-a' : null, video: task === 'face.analysis', scopeEpoch: 4,
+  retainIndex: true, queued: 0, results: 5, clusters: 2, indexed: 3, ...fields })
+const catalog = [profile('embedding-a', 'image.embedding', { modelId: 'model/1', modelRevision: 'v1' }),
+  profile('embedding-b', 'image.embedding', { modelId: 'model/1', modelRevision: 'v2' }), profile('face-a', 'face.analysis', faceModel)]
 
 before(async () => {
   process.env.NODE_ENV = 'development'
@@ -38,7 +43,7 @@ test('AI results reserve a row per visible section and announce loading without 
   assert.equal(announcement?.textContent, 'Loading AI results…')
   announcement.remove()
   assert.equal(panel.textContent.trim(), '')
-  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, (tasks.length - 1) + 1)
+  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, tasks.length + 1)
 })
 
 async function render(panel, jobs = [], options = {}) {
@@ -49,8 +54,9 @@ async function render(panel, jobs = [], options = {}) {
     { provider: 'cloudflare', modelId: 'two', modelName: 'Cloud two', fields: ['accountId'] },
     { provider: 'custom', modelId: 'custom', modelName: 'Custom endpoint', fields: ['baseUrl', 'modelId', 'modelName'] },
   ] }
-  policy = { consent: true, faceConsent: false, videoFaceEnabled: false, videoFaceConsent: false, tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
-    modelId: i === 1 ? worker.modelId : '', modelRevision: i === 1 ? 'v1' : '' })) }
+  policy = { policyVersion: 8, consent: true, faceConsent: false, videoFaceEnabled: false, videoFaceConsent: false,
+    tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
+      ...(i === 1 ? { profileId: 'embedding-a' } : i === 5 ? { profileId: null } : {}) })) }
   options.preparePolicy?.(policy)
   globalThis.fetch = async (input, request = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
@@ -58,15 +64,19 @@ async function render(panel, jobs = [], options = {}) {
     const body = request.body ? JSON.parse(request.body) : undefined
     calls.push({ path, method: request.method || 'GET', body })
     if (url.pathname.endsWith('/system/ai/builtins') && request.method === 'PATCH') {
-      builtins.local = builtins.local.map(worker => !body.task || worker.task === body.task ? { ...worker, enabled: body.enabled } : worker)
+      builtins.local = builtins.local.map(worker => !body.workerId || worker.workerId === body.workerId ? { ...worker, enabled: body.enabled } : worker)
       return Response.json({})
     }
     if (url.pathname.endsWith('/system/ai/builtins')) return Response.json(builtins)
     if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? [] : (options.workers || []) })
     if (url.pathname.endsWith('/system/ai/policy')) {
-      if (request.method === 'PUT') policy = { ...body, videoFaceEnabled: policy.videoFaceEnabled }
+      if (request.method === 'PUT') policy = { ...body, policyVersion: body.policyVersion + 1, videoFaceEnabled: policy.videoFaceEnabled }
       return Response.json(policy)
     }
+    if (url.pathname.endsWith('/system/ai/profiles')) return Response.json({ profiles: options.profiles ?? catalog })
+    if (url.pathname.includes('/system/ai/profiles/') && url.pathname.endsWith('/status') && options.profileStatus) return options.profileStatus(url.pathname, request.signal)
+    if (url.pathname.endsWith('/erase-preview')) return Response.json({ token: 'synthetic-erase', results: 5, clusters: 2, queued: 1, leased: 2 })
+    if (url.pathname.endsWith('/erase') || url.pathname.includes('/system/ai/profiles/')) return Response.json({})
     if (path === '/gallery?kind=video&limit=20') return Response.json({ files: [{ id: 'v1', name: 'clip.mp4', galleryAt: '2026-01-01T00:00:00Z' }] })
     if (url.pathname.endsWith('/system/ai/jobs')) return Response.json(request.method === 'POST' ? { queued: 1 } : { jobs, counts: {} })
     if (options.disableIndex && (url.pathname.endsWith('/system/ai/vector/status') || url.pathname.endsWith('/system/ai/people/status'))) return new Response('{}', { status: 404 })
@@ -88,15 +98,15 @@ async function choose(select, value) {
 test('worker registration prefills the pinned face pipeline without opting the owner in', async () => {
   const { RegisterWorker } = await vite.ssrLoadModule('/src/modules/ai/settings-ml-register.tsx')
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-  await act(async () => root.render(createElement(RegisterWorker, { onClose() {}, onRegistered() {}, onUnconfirmed() {} })))
+  await act(async () => root.render(createElement(RegisterWorker, { profiles: catalog, onClose() {}, onRegistered() {}, onUnconfirmed() {} })))
   const select = container.querySelector('form select')
   await choose(select, 'face.analysis')
-  const modelFields = () => [...container.querySelectorAll('input[maxlength="96"]')].map(input => [input.value, input.readOnly])
-  assert.deepEqual(modelFields(), [[faceModel.modelId, true], [faceModel.modelRevision, true]])
+  const profileField = () => container.querySelectorAll('form select')[1]
+  assert.equal(profileField().value, 'face-a')
   assert.equal(container.querySelector('input[type="checkbox"]').checked, false)
   assert.equal(container.querySelector('button[type="submit"]').disabled, true)
   await choose(select, 'image.embedding')
-  assert.deepEqual(modelFields(), [['', false], ['', false]])
+  assert.deepEqual([...profileField().options].map(option => option.value), ['', 'embedding-a', 'embedding-b'])
 })
 
 test('pagehide scrubs a revealed worker token before the dialog close commits', async () => {
@@ -107,7 +117,7 @@ test('pagehide scrubs a revealed worker token before the dialog close commits', 
   })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   function onClose() { root.render(null) }
-  await act(async () => root.render(createElement(RegisterWorker, { onClose, onRegistered() {}, onUnconfirmed() {} })))
+  await act(async () => root.render(createElement(RegisterWorker, { profiles: catalog, onClose, onRegistered() {}, onUnconfirmed() {} })))
   const form = container.querySelector('form')
   const name = form.querySelector('input')
   await act(async () => {
@@ -168,11 +178,11 @@ test('AI built-ins keep classification and initially collapsed cloud controls to
   assert.equal(cloudSelect.value, 'custom:custom')
   const switchInput = section.querySelector('input[aria-label="Image classification"]')
   await act(async () => switchInput.click())
-  assert.ok(calls.some(call => call.path === '/system/ai/builtins' && call.method === 'PATCH' && call.body.task === 'image.classification' && call.body.enabled === false))
+  assert.ok(calls.some(call => call.path === '/system/ai/builtins' && call.method === 'PATCH' && call.body.workerId === 'worker-0' && call.body.enabled === false))
 })
 
 test('video retries require deployment, a face task and explicit biometric authorization', async () => {
-  const job = { id: 'video-job', isVideo: true, fileId: 'video', task: 'face.analysis', status: 'failed', attempt: 1,
+  const job = { id: 'video-job', resultId: null, isVideo: true, fileId: 'video', task: 'face.analysis', status: 'failed', attempt: 1,
     modelId: 'model/5', modelRevision: 'v1', updatedAt: '2026-01-01T00:00:00Z' }
   await render('jobs-ai', [job, { ...job, id: 'invalid', task: 'image.caption' }], { preparePolicy: value => { value.videoFaceEnabled = true } })
   assert.equal([...container.querySelectorAll('button')].filter(node => node.textContent === 'Retry job').length, 1)
@@ -188,7 +198,7 @@ test('video retries require deployment, a face task and explicit biometric autho
 
 test('AI job diagnostics and face reprocessing preserve both explicit consents', async () => {
   await render('jobs-ai', [{ id: 'face-job', fileId: 'file-1', task: 'face.analysis', status: 'completed', attempt: 1,
-    modelId: 'model/5', modelRevision: 'v1', taxonomyVersion: 0, errorCode: null, updatedAt: '2026-01-01T00:00:00Z', result: null, delay: null }])
+    modelId: 'model/5', modelRevision: 'v1', profileId: 'face-a', resultId: 'published-face', taxonomyVersion: 0, errorCode: null, updatedAt: '2026-01-01T00:00:00Z', published: null, delay: null }])
   const row = container.querySelector('.settings-job-row details')
   assert.ok(row && !row.open)
   assert.match(row.querySelector('summary').textContent, /Image.*Face analysis.*Completed/)
@@ -199,36 +209,72 @@ test('AI job diagnostics and face reprocessing preserve both explicit consents',
   assert.ok(dialog)
   const confirm = [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === 'Reprocess job')
   assert.equal(confirm.disabled, true)
-  const [general, face] = dialog.querySelectorAll('input[type="checkbox"]')
+  const [general, replace, face] = dialog.querySelectorAll('input[type="checkbox"]')
   await act(async () => general.click())
   assert.equal(confirm.disabled, true)
   await act(async () => face.click())
+  assert.equal(confirm.disabled, true)
+  await act(async () => replace.click())
   assert.equal(confirm.disabled, false)
   await act(async () => confirm.click())
-  assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs/face-job/reprocess')?.body, { consent: true, faceConsent: true })
+  assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs/face-job/reprocess')?.body, { consent: true, faceConsent: true, expectedResultId: 'published-face', confirmReplace: true })
+})
+
+test('AI feature rows disclose model and worker details independently of switches', async () => {
+  const worker = { id: 'worker-0', name: 'Local classifier', status: 'active', online: false,
+    grants: [{ task: 'image.classification', modelId: 'model/0', modelRevision: 'v1' }] }
+  await render('processing-ai', [], { workers: [worker,
+    { ...worker, id: 'paused', status: 'paused', name: 'Paused worker', online: true },
+    { ...worker, id: 'external', name: 'External detector', grants: [{ task: 'image.object_detection' }] },
+  ] })
+  const grid = container.querySelector('.ai-policy-grid')
+  assert.doesNotMatch(container.textContent, /Task details & worker availability/)
+  const [classification, detection, ocr] = grid.querySelectorAll('button[aria-expanded]')
+  const toggle = grid.querySelector('input[role=switch]')
+  const details = document.getElementById(classification.getAttribute('aria-controls'))
+  assert.match(classification.textContent, /Label images by category/)
+  assert.match(classification.textContent, /1 online/)
+  assert.match(detection.textContent, /1 offline/)
+  assert.match(ocr.textContent, /No workers/)
+  assert.ok(details.hidden)
+  await act(async () => classification.click())
+  assert.ok(!details.hidden && toggle.checked)
+  assert.match(details.textContent, /Built-in: Classifier/)
+  assert.match(details.textContent, /2 workers registered/)
+  assert.match(details.textContent, /Local classifier/)
+  assert.match(details.textContent, /Paused/)
+  assert.doesNotMatch(details.textContent, /External detector/)
+  assert.equal(button('Save automatic processing'), undefined)
+  await act(async () => toggle.click())
+  assert.ok(!details.hidden && !toggle.checked)
+  assert.match(details.textContent, /Automatic processing is off/)
+  await act(async () => detection.click())
+  assert.ok(details.hidden && !toggle.checked)
+  assert.equal(detection.getAttribute('aria-expanded'), 'true')
+  await act(async () => detection.click())
+  assert.equal(detection.getAttribute('aria-expanded'), 'false')
 })
 
 test('automatic face analysis uses the pinned model and keeps face and video opt-ins separate', async () => {
   await render('processing-ai', [], { preparePolicy: value => { value.videoFaceEnabled = true } })
   const grid = container.querySelector('.ai-policy-grid')
   assert.equal(grid.children.length, 4)
-  assert.equal(grid.querySelectorAll('select, button[aria-expanded]').length, 0)
+  assert.equal(grid.querySelectorAll('select').length, 0)
+  assert.equal(grid.querySelectorAll('button[aria-expanded=false]').length, 4)
   assert.match(grid.textContent, /Classifier/)
   assert.match(grid.textContent, /Detector/)
   const embed = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   const face = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
   const embedRow = embed.closest('li'), faceRow = face.closest('li')
   const embedToggle = embedRow.querySelector('button[aria-expanded]')
-  assert.match(embedToggle.textContent, /Embedding/)
+  assert.match(embedToggle.textContent, /Image embedding/)
   assert.equal(face.checked, false)
   assert.equal(faceRow.querySelectorAll('input').length, 1)
   assert.equal(button('Save automatic processing'), undefined)
   await act(async () => embedToggle.click())
-  assert.match(embedRow.querySelector('select').textContent, /Custom…/)
+  assert.match(embedRow.querySelector('select').textContent, /embedding-a/)
   await act(async () => face.click())
-  await act(async () => face.click())
-  assert.equal(button('Save automatic processing'), undefined)
-  await act(async () => face.click())
+  await act(async () => faceRow.querySelector('button[aria-expanded]').click())
   assert.ok(faceRow.querySelector('select, input[maxlength="96"]') === null)
   assert.ok(faceRow.textContent.includes(faceModel.modelRevision))
   const [, consent, video] = faceRow.querySelectorAll('input[type="checkbox"]')
@@ -243,26 +289,73 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   assert.equal(save.body.faceConsent, true)
   assert.equal(save.body.videoFaceConsent, false)
   assert.equal('videoFaceEnabled' in save.body, false)
-  assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, ...faceModel })
+  assert.equal(save.body.policyVersion, 8)
+  assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, profileId: 'face-a' })
   assert.ok(button('Try one image'))
 })
 
-test('embedding presets can be inspected while off without changing its saved vector space', async () => {
+test('embedding disclosure matches exact catalog grants when switching default', async () => {
+  const grant = { task: 'image.embedding', modelId: 'model/1', modelRevision: 'v1' }
+  const worker = { id: 'worker-1', name: 'Local encoder', status: 'active', online: true, grants: [grant] }
+  await render('processing-ai', [], { workers: [worker,
+    { ...worker, id: 'other', name: 'Other revision', grants: [{ ...grant, modelRevision: 'v2' }] },
+  ] })
+  const toggle = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
+  const row = toggle.closest('li')
+  const header = row.querySelector('button[aria-expanded]')
+  const details = document.getElementById(header.getAttribute('aria-controls'))
+  assert.ok(details.hidden)
+  await act(async () => header.click())
+  assert.ok(!details.hidden && toggle.checked)
+  assert.match(header.textContent, /1 online/)
+  assert.match(details.textContent, /Local encoder/)
+  assert.doesNotMatch(details.textContent, /Other revision/)
+  assert.match(details.textContent, /model\/1 · v1/)
+  const select = details.querySelector('select')
+  const fields = () => [...details.querySelectorAll('input')]
+  assert.equal(fields().length, 0)
+  await choose(select, 'embedding-b')
+  assert.equal(fields().length, 0)
+  assert.match(details.textContent, /Other revision/)
+  assert.doesNotMatch(details.textContent, /Local encoder/)
+  await act(async () => button('Save automatic processing').click())
+  const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
+  assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: grant.task, enabled: true, profileId: 'embedding-b' })
+  await choose(select, 'embedding-a')
+  assert.equal(fields().length, 0)
+  assert.match(header.textContent, /1 online/)
+})
+
+test('turning off embedding preserves its stored profile', async () => {
   await render('processing-ai')
   const embedding = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
   await act(async () => embedding.click())
   const row = embedding.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  await choose(row.querySelector('select'), 'dinov2s')
   assert.equal(embedding.checked, false)
-  assert.equal(row.querySelector('input[maxlength="96"]').value, 'facebook/dinov2-small')
-  assert.match(row.textContent, /Preview only/)
+  assert.ok(!row.querySelector('input[maxlength="96"]'))
+  assert.equal(row.querySelector('select').value, 'embedding-a')
   await act(async () => button('Save automatic processing').click())
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
-  assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: 'image.embedding', enabled: false, modelId: 'model/1', modelRevision: 'v1' })
+  assert.deepEqual(saved.tasks.find(task => task.task === 'image.embedding'), { task: 'image.embedding', enabled: false, profileId: 'embedding-a' })
 })
 
-test('preset inspection remains available with global automatic processing off', async () => {
+test('a refreshed version cannot silently rebase an edited upload default', async () => {
+  await render('processing-ai')
+  const embedding = container.querySelector('input[role="switch"][aria-label="Image embedding"]')
+  const row = embedding.closest('li')
+  await act(async () => row.querySelector('button[aria-expanded]').click())
+  await choose(row.querySelector('select'), 'embedding-b')
+  policy.policyVersion += 1
+  await act(async () => button('Refresh').click())
+  assert.match(container.textContent, /saved settings changed while you were editing/)
+  assert.equal(button('Save automatic processing').disabled, true)
+  await act(async () => button('Reset changes').click())
+  assert.equal(row.querySelector('select').value, 'embedding-a')
+  assert.equal(calls.some(call => call.path === '/system/ai/policy' && call.method === 'PUT'), false)
+})
+
+test('details remain visible but defaults cannot change with global processing off', async () => {
   await render('processing-ai')
   const general = [...container.querySelectorAll('label')].find(label => label.textContent.includes('I allow automatic image processing for new uploads.')).querySelector('input')
   await act(async () => general.click())
@@ -272,13 +365,72 @@ test('preset inspection remains available with global automatic processing off',
   assert.equal(embed.disabled, true)
   const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
-  await choose(row.querySelector('select'), 'dinov2s')
+  assert.equal(row.querySelector('select').disabled, true)
   assert.equal(face.checked, false)
-  assert.match(row.textContent, /Preview only/)
+  assert.match(row.textContent, /existing albums and results stay available/i)
   await act(async () => button('Save automatic processing').click())
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
   assert.equal(saved.consent, false)
-  assert.deepEqual(saved.tasks.find(task => task.task === 'face.analysis'), { task: 'face.analysis', enabled: false, modelId: '', modelRevision: '' })
+  assert.deepEqual(saved.tasks.find(task => task.task === 'face.analysis'), { task: 'face.analysis', enabled: false, profileId: null })
+})
+
+test('archive and erase disclose distinct impact and only confirm the selected profile', async () => {
+  await render('processing-ai')
+  const historical = [...container.querySelectorAll('li')].find(item => item.querySelector('h5')?.textContent === 'embedding-b')
+  const action = text => [...historical.querySelectorAll('button')].find(item => item.textContent === text)
+  await act(async () => action('Archive profile').click())
+  let dialog = container.querySelector('dialog')
+  assert.match(dialog.textContent, /even if you restore it later/)
+  const confirm = (title) => [...dialog.querySelectorAll('button')].find(item => item.textContent === title)
+  await act(async () => confirm('Archive profile').click())
+  assert.deepEqual(calls.find(call => call.path.endsWith('/profiles/embedding-b') && call.method === 'PUT').body,
+    { scopeEpoch: 4, disposition: 'archived', retainIndex: true })
+  await act(async () => action('Erase results').click())
+  dialog = container.querySelector('dialog')
+  assert.match(dialog.textContent, /5 results, 2 clusters, 1 queued jobs and 2 running jobs/)
+  assert.doesNotMatch(dialog.textContent, /synthetic-erase/)
+  assert.equal(calls.filter(call => call.path.endsWith('/erase')).length, 0)
+  await act(async () => confirm('Erase results').click())
+  assert.deepEqual(calls.find(call => call.path.endsWith('/profiles/embedding-b/erase')).body, { token: 'synthetic-erase' })
+})
+
+test('profile diagnostics load only on demand, abort when collapsed, and show separate workload counts', async () => {
+  const diagnostics = { registered: 4, online: 2, routable: 1, queued: 2, leased: 3, failed: 4,
+    activeFiles: 5, activeResults: 5, pendingIndex: 2, failedIndex: 1, cleanup: 6, faces: 7, identities: 3,
+    peopleEnabled: true, blockedReason: 'routing_blocked' }
+  const profileA = { ...catalog[0], queued: 5 }
+  let firstSignal
+  let resolveFirst
+  await render('processing-ai', [], { profiles: [profileA, catalog[1]], profileStatus: (path, signal) => {
+    assert.equal(path, '/system/ai/profiles/embedding-a/status')
+    if (!firstSignal) {
+      firstSignal = signal
+      return new Promise(resolve => { resolveFirst = resolve })
+    }
+    return Response.json({ ...profileA, diagnostics })
+  } })
+  const requests = () => calls.filter(call => call.path.includes('/profiles/') && call.path.endsWith('/status'))
+  assert.equal(requests().length, 0)
+  const disclosure = container.querySelector('button[aria-label^="Show diagnostics for embedding-a"]')
+  const card = disclosure.closest('li')
+  assert.match(card.textContent, /5 queued or running/)
+  await act(async () => disclosure.click())
+  const panel = document.getElementById(disclosure.getAttribute('aria-controls'))
+  assert.match(panel.textContent, /Checking profile diagnostics/)
+  assert.equal(requests()[0].path, '/system/ai/profiles/embedding-a/status')
+  assert.equal(firstSignal.aborted, false)
+  await act(async () => disclosure.click())
+  assert.equal(firstSignal.aborted, true)
+  await act(async () => { resolveFirst(Response.json({ ...profileA, diagnostics })); await Promise.resolve() })
+  assert.equal(panel.textContent, '')
+  await act(async () => disclosure.click())
+  assert.equal(panel.hidden, false)
+  assert.match(panel.textContent, /Registered4Online2Routable1/)
+  assert.match(panel.textContent, /Queued2Running3Failed4/)
+  assert.match(panel.textContent, /Pending2Failed1Awaiting cleanup6/)
+  assert.match(panel.textContent, /People grouping enabledFaces7Identities3/)
+  assert.match(panel.textContent, /Blocked: Current routing rules do not allow an available matching worker/)
+  assert.deepEqual(requests().map(call => call.path), Array(2).fill('/system/ai/profiles/embedding-a/status'))
 })
 
 test('the legacy queue deep link opens Existing library without starting a run', async () => {
@@ -292,7 +444,7 @@ test('the legacy queue deep link opens Existing library without starting a run',
 
 test('existing-library runs keep consent, show progress while collapsed and reveal completion', async () => {
   let finish
-  const worker = { id: 'worker-0', name: 'Worker', status: 'active', lastSeenAt: new Date().toISOString(), grants: [{ task: 'image.classification' }] }
+  const worker = { id: 'worker-0', name: 'Worker', status: 'active', online: true, lastSeenAt: new Date().toISOString(), grants: [{ task: 'image.classification' }] }
   await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }) })
   const disclosure = button('Run tasks')
   const panel = container.querySelector('#ml-backfill-content')
@@ -362,7 +514,7 @@ test('each active admin tab has one title Refresh bound only to its own panel', 
   await act(async () => root.unmount()); root = undefined; container.remove()
   const cases = [
     ['processing', '#processing-thumbnails', ['/system/media/overview']],
-    ['processing', '#processing-ai', ['/system/ai/builtins', '/system/ai/policy', '/system/ai/workers', '/system/ai/workers?external=true']],
+    ['processing', '#processing-ai', ['/system/ai/builtins', '/system/ai/policy', '/system/ai/profiles', '/system/ai/workers', '/system/ai/workers?external=true']],
     ['workers', '#workers-thumbnails', ['/system/media/overview']],
     ['workers', '#workers-compression', ['/compression']],
     ['workers', '#workers-ai', ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true']],
@@ -472,17 +624,17 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
 
 for (const video of [false, true]) test(`face library runs require scoped consent (videos: ${video}) and reveal failures after collapsing`, async () => {
   let finish
-  const worker = { id: 'worker-5', name: 'Face worker', status: 'active', lastSeenAt: new Date().toISOString(),
+  const worker = { id: 'worker-5', name: 'Face worker', status: 'active', online: true,
     grants: [{ task: 'face.analysis', ...faceModel }] }
   await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
     preparePolicy: value => {
       value.videoFaceEnabled = video
-      Object.assign(value.tasks.find(row => row.task === 'face.analysis'), faceModel)
+      value.tasks.find(row => row.task === 'face.analysis').profileId = 'face-a'
     } })
   const disclosure = button('Run tasks'), panel = container.querySelector('#ml-backfill-content')
   await act(async () => disclosure.click())
   const select = panel.querySelector('select')
-  await choose(select, 'face.analysis')
+  await choose(select, JSON.stringify(['face-a', 'worker-5']))
   assert.equal(Boolean(button('Try one video')), video)
   assert.match(panel.textContent, /Animated GIF and WebP/)
   if (video) {
@@ -568,6 +720,16 @@ function detection(box, frames = [{ frameIndex: 0, score: box.score, box: box.bo
   return { box: { label: 'Face', ...box }, isFace: !box.label, frames }
 }
 
+function resultJob(task, output, fields = {}) {
+  const id = fields.id ?? task
+  const now = '2026-01-01T00:00:00Z'
+  const modelId = fields.modelId ?? 'model/current'
+  return { id, task, output, modelId, modelRevision: 'v1', status: output ? 'completed' : 'leased', updatedAt: now,
+    profileId: task === 'face.analysis' || task === 'image.embedding' ? id : null,
+    resultId: output ? `${id}:result` : null, multiFrame: false,
+    published: output ? { modelId, modelRevision: 'v1', completedAt: now, taxonomyVersion: 1 } : null, ...fields }
+}
+
 test('OCR and faces share one overlay and classification displays raw match scores', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const box = [0, 0, 1, 1]
@@ -577,8 +739,8 @@ test('OCR and faces share one overlay and classification displays raw match scor
     'face.analysis': { detections: [detection({ box, score: 0.8 })] },
   }
   let multiFrame = false
-  globalThis.fetch = async () => Response.json({ multiFrame, tasks: Object.entries(outputs).map(([task, output]) => ({
-    task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }],
+  globalThis.fetch = async () => Response.json({ tasks: Object.entries(outputs).map(([task, output]) => ({
+    task, jobs: [resultJob(task, output, { multiFrame })],
   })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
@@ -586,7 +748,7 @@ test('OCR and faces share one overlay and classification displays raw match scor
   assert.match(container.textContent, /Raw match scores, not detection confidence.*Cat 0\.43/)
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Hello', box, score: 0.9 }])
-  const face = [...container.querySelectorAll('button')].find(el => el.textContent.includes('Face & object detection'))
+  const face = button('Face analysis')
   await act(async () => face.click())
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Face', box, score: 0.8 }])
@@ -601,38 +763,55 @@ test('OCR and faces share one overlay and classification displays raw match scor
 
 const person = { label: 'Person', box: [0.1, 0.1, 0.9, 0.9], score: 0.78 }
 const detectedFace = { box: [0.3, 0.2, 0.5, 0.4], score: 0.92 }
-for (const [scenario, objects, faces] of [
-  ['both', [person], [detectedFace]], ['objects only', [person], []],
-  ['faces only', [], [detectedFace]], ['neither', [], []], ['face pending', [person], null],
-]) test(`merged detection panel: ${scenario}`, async () => {
+test('face profiles never mix overlays or frame metadata while a replacement is in flight', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
-  function row(task, output, modelId) {
-    const status = output ? 'completed' : 'leased'
-    return { task, status, jobs: [{ id: task, task, status, output, modelId, modelRevision: 'v1', attempt: 1,
-      updatedAt: new Date().toISOString() }] }
-  }
-  globalThis.fetch = async () => Response.json({ multiFrame: false, tasks: [
-    row('face.analysis', faces && { detections: faces.map(face => detection(face)) }, 'face-model'),
-    row('image.object_detection', { detections: objects.map(object => detection(object)) }, 'object-model'),
+  const task = 'face.analysis'
+  const a = resultJob(task, { detections: [detection(detectedFace)] }, { id: 'face-a', modelId: 'pipeline/A', status: 'leased' })
+  const b = resultJob(task, { detections: [detection({ ...detectedFace, score: 0.31 })] }, { id: 'face-b', modelId: 'pipeline/B', multiFrame: true })
+  globalThis.fetch = async () => Response.json({ tasks: [
+    { task, jobs: [a, b] },
+    { task: 'image.object_detection', jobs: [resultJob('image.object_detection', { detections: [detection(person)] })] },
   ] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
-  assert.equal(container.querySelectorAll('section').length, 1)
-  const header = container.querySelector('button[aria-expanded]')
-  assert.match(header.textContent, /Face & object detection/)
+  assert.equal(container.querySelectorAll('section').length, 2)
+  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.includes('Face analysis'))
   await act(async () => header.click())
-  assert.match(container.textContent, /object-model.*face-model/)
-  if (!faces) assert.match(container.textContent, /Face analysis: In progress/)
-  const expected = [...objects, ...(faces ?? []).map(face => ({ ...face, label: 'Face' }))]
-  assert.equal(container.querySelectorAll('li').length, expected.length)
-  assert.equal(container.querySelectorAll('button[aria-pressed]').length, expected.length ? 1 : 0)
-  if (!expected.length) return assert.match(container.textContent, /No faces or objects detected/)
-  assert.doesNotMatch(container.textContent, /No (faces|objects)/)
+  assert.match(container.textContent, /Latest attempt: In progress. The previous result is still shown./)
+  assert.equal(container.querySelectorAll('li').length, 1)
+  assert.doesNotMatch(container.textContent, /Face31%|Detected in 1 frame/)
   await act(async () => button('Show on image').click())
-  assert.deepEqual(boxes, expected)
-  await act(async () => button('Hide boxes').click())
+  assert.deepEqual(boxes, [{ ...detectedFace, label: 'Face' }])
+  await choose(container.querySelector('select'), 'face-b')
   assert.deepEqual(boxes, [])
+  assert.match(container.textContent, /Face31%Detected in 1 frame/)
+  assert.doesNotMatch(container.textContent, /Face92%|Latest attempt:/)
+  assert.equal(button('Show on image'), undefined)
+})
+
+test('similarity uses only the selected image embedding result and clears matches when profiles change', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const task = 'image.embedding'
+  const jobs = [resultJob(task, { dimensions: 512 }, { id: 'embedding-a' }), resultJob(task, { dimensions: 768 }, { id: 'embedding-b' })]
+  const queries = []
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).endsWith('/vector/search')) return Response.json({ tasks: [{ task, jobs }] })
+    queries.push(JSON.parse(options.body))
+    const source = jobs.find(job => job.resultId === queries.at(-1).resultId)
+    return Response.json({ profileId: source.profileId, matches: [{ fileId: `match-${source.id}`, resultId: 'match', slot: 0, score: 0.8 }] })
+  }
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file' })))
+  await act(async () => [...container.querySelectorAll('button')].find(el => el.textContent.includes('Image embedding')).click())
+  await act(async () => button('Find similar images').click())
+  assert.match(container.querySelector('a').getAttribute('href'), /match-embedding-a/)
+  await choose(container.querySelector('select'), 'embedding-b')
+  assert.ok(container.querySelector('a') === null)
+  assert.equal(queries.length, 1)
+  await act(async () => button('Find similar images').click())
+  assert.match(container.querySelector('a').getAttribute('href'), /match-embedding-b/)
+  assert.deepEqual(queries, jobs.map(job => ({ resultId: job.resultId, slot: 0, limit: 12 })))
 })
 
 test('detection summaries show separate tracks, ordered frame details and low-confidence objects', async () => {
@@ -644,13 +823,14 @@ test('detection summaries show separate tracks, ordered frame details and low-co
     detection(person), detection(person),
     detection({ ...person, label: 'Bike', score: 0.49 }, [frame(0, 0.49), frame(1, 0.38)]),
   ]
-  globalThis.fetch = async () => Response.json({ multiFrame: true, tasks: [
+  globalThis.fetch = async () => Response.json({ tasks: [
     ['image.object_detection', { detections }],
     ['face.analysis', { detections: [detection({ box: person.box, score: 0.4 }, [frame(3, 0.4)])] }],
-  ].map(([task, output]) => ({ task, status: 'completed', jobs: [{ id: task, task, status: 'completed', output, updatedAt: new Date().toISOString() }] })) })
+  ].map(([task, output]) => ({ task, jobs: [resultJob(task, output, { multiFrame: true })] })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => button('Object detection').click())
+  await act(async () => button('Face analysis').click())
   assert.match(container.textContent, /Dog96%Detected in 3 frames/)
   assert.match(container.textContent, /Dog63%Detected in 1 frame/)
   assert.match(container.textContent, /Face40%Detected in 1 frame/)
@@ -668,13 +848,13 @@ test('detection overlay numbers follow visible groups when low-confidence object
   const low = { ...person, label: 'Bike', score: 0.49 }
   const threshold = { ...person, score: 0.5 }
   const task = 'image.object_detection'
-  globalThis.fetch = async () => Response.json({ multiFrame: false, tasks: [{ task, status: 'completed', jobs: [
-    { id: task, task, status: 'completed', output: { detections: [detection(low), detection(threshold)] }, updatedAt: new Date().toISOString() },
+  globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [
+    resultJob(task, { detections: [detection(low), detection(threshold)] }),
   ] }] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => button('Object detection').click())
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [threshold])
   assert.equal(container.querySelector('li').textContent, '1Person50%')
@@ -693,15 +873,15 @@ for (const video of [true, false]) {
     const detections = [detection(detectedFace, [frame(3, 9000), frame(0, 0)]),
       detection({ ...detectedFace, score: 0.85 }, [frame(2, 5000), frame(1, 2000)])]
     const task = 'face.analysis'
-    globalThis.fetch = async () => Response.json({ multiFrame: true, tasks: [{ task, status: 'completed', jobs: [
-      { id: task, task, status: 'completed', output: { detections }, updatedAt: new Date().toISOString() },
+    globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [
+      resultJob(task, { detections }, { multiFrame: true }),
     ] }] })
     container = document.createElement('div'); document.body.append(container); root = createRoot(container)
     let observed
     function Observe() { observed = useTimedDetections(); return null }
     await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video },
       createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
-    await act(async () => button(video ? 'Face detection' : 'Face & object detection').click())
+    await act(async () => button('Face analysis').click())
     const times = []
     for (const show of container.querySelectorAll('button[aria-label^="Show Face at"]')) {
       await act(async () => show.click())
@@ -718,8 +898,8 @@ test('playable single-frame results register disclosed markers and Show seeks us
   const frame = { frameIndex: 0, timestampMs: 1234, score: 0.8, box: [0.2, 0.3, 0.6, 0.7] }
   const low = { ...frame, score: 0.2 }
   const task = 'image.object_detection'
-  globalThis.fetch = async () => Response.json({ multiFrame: false, tasks: [{ task, status: 'completed', jobs: [
-    { id: task, task, status: 'completed', output: { detections: [detection(person, [frame]), detection({ ...person, label: 'Bike', score: 0.2 }, [low])] }, updatedAt: new Date().toISOString() },
+  globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [
+    resultJob(task, { detections: [detection(person, [frame]), detection({ ...person, label: 'Bike', score: 0.2 }, [low])] }),
   ] }] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let observed
@@ -728,10 +908,10 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
     createElement(Observe), createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { staticBoxes = value } }))))
   const expected = { label: 'Person', isFace: false, timestampMs: frame.timestampMs, box: frame.box, score: frame.score }
-  assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'false')
-  assert.deepEqual(observed.markers, [expected])
+  assert.equal(button('Object detection').getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(observed.markers, [])
 
-  await act(async () => button('Face & object detection').click())
+  await act(async () => button('Object detection').click())
   assert.match(container.textContent, /Detected in 1 frame/)
   assert.match(container.textContent, /Frame 1 · 1\.234 s · 80%/)
   container.querySelector('details').open = true
@@ -752,8 +932,8 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => button('Low-confidence objects (1)').click())
   assert.deepEqual(observed.markers, [expected, { ...expected, label: 'Bike', score: low.score }])
   await act(async () => button('Low-confidence objects (1)').click())
-  await act(async () => button('Face & object detection').click())
-  assert.deepEqual(observed.markers, [expected])
+  await act(async () => button('Object detection').click())
+  assert.deepEqual(observed.markers, [])
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false }, createElement(Observe))))
   assert.deepEqual(observed.markers, [])
 })

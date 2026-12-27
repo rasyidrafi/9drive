@@ -1,11 +1,23 @@
 import { isCount, validStatus } from './people-status-contract.ts'
-import { root } from './people-paths.ts'
+import { root, type GroupingScope } from './people-paths.ts'
 
 export type PeopleSettingsAction = 'enable' | 'disable' | 'reset' | 'retry'
 
 type FetchJson = <T>(path: string, options?: RequestInit) => Promise<T>
 type SettingsRead = { signal: AbortSignal }
-type SettingsChange = SettingsRead & { action: PeopleSettingsAction; revision: number }
+type SettingsChange = SettingsRead & { action: PeopleSettingsAction; revision: number; groupingScope?: GroupingScope }
+
+export function isGroupingScopeAction(action: PeopleSettingsAction): action is 'reset' | 'retry' {
+  return action === 'reset' || action === 'retry'
+}
+
+function settingsChangeRequest({ action, revision, signal, groupingScope }: SettingsChange) {
+  if (!isGroupingScopeAction(action)) {
+    return { endpoint: 'policy', options: { method: 'PUT', signal, body: JSON.stringify({ enabled: action === 'enable', revision }) } }
+  }
+  if (groupingScope === undefined) throw new Error('Choose a grouping scope')
+  return { endpoint: action, options: { method: 'POST', signal, body: JSON.stringify({ revision, ...groupingScope }) } }
+}
 
 export function createPeopleSettingsApi({ fetchJson, onWithdrawal }: { fetchJson: FetchJson; onWithdrawal?: () => void }) {
   return {
@@ -17,20 +29,16 @@ export function createPeopleSettingsApi({ fetchJson, onWithdrawal }: { fetchJson
       if (!validStatus(data)) throw new Error('Invalid People status')
       return data
     },
-    async mutate({ action, revision, signal }: SettingsChange) {
-      if (['disable', 'reset'].includes(action)) onWithdrawal?.()
-      const policy = action === 'enable' || action === 'disable'
-      const result = await fetchJson<{ revision?: number } | null | undefined>(
-        `${root}/${policy ? 'policy' : action}`,
-        {
-          method: policy ? 'PUT' : 'POST',
-          signal,
-          body: JSON.stringify(policy ? { enabled: action === 'enable', revision } : { revision }),
-        },
-      )
+    async mutate(change: SettingsChange) {
+      const { action, revision } = change
+      const { endpoint, options } = settingsChangeRequest(change)
+      const invalidates = action === 'disable' || action === 'reset'
+      if (invalidates) onWithdrawal?.()
+      const result = await fetchJson<{ revision?: number } | null | undefined>(`${root}/${endpoint}`, options)
       const confirmedRevision = result?.revision
       if (!isCount(confirmedRevision) || confirmedRevision < revision)
         throw new Error('Unconfirmed People change')
+      if (invalidates) onWithdrawal?.()
     },
   }
 }

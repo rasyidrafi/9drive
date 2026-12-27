@@ -10,14 +10,15 @@ import { encryptText } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { setWorkerStatus } from './admin-service.js'
 import { cloudModels, cloudConfigSchema, type CloudConfig } from './cloud.js'
-import { grantSchema, grantsSchema, taskSchema } from './tasks.js'
+import { grantSchema } from './tasks.js'
 import { cloudSchedules, readCloudSchedule } from './cloud-scheduler.js'
+import { managedLocalGrant } from './routing.js'
 
 export const builtinRouter = Router()
 const WORKER_ONLINE_MS = 120_000
 const GRANT_HASH_PREFIX_CHARS = 16
 const MAX_GRANT_MODEL_ID_CHARS = 96
-const toggle = z.strictObject({ task: taskSchema.optional(), enabled: z.boolean() })
+const toggle = z.strictObject({ workerId: z.uuid().optional(), enabled: z.boolean() })
 const localOnly = { startsWith: 'local:' }
 function setPrivateCache(res: Response) {
   res.set('Cache-Control', 'private, no-store')
@@ -36,19 +37,21 @@ builtinRouter.get('/', async (req: AuthRequest, res) => {
     where: {
       userId: authenticatedUser(req).id,
       managedKey: { not: null },
+      processingGrants: { equals: Prisma.DbNull },
       compressionGrants: { equals: Prisma.DbNull },
     },
     orderBy: { createdAt: 'asc' },
   })
-  const local = rows
-    .filter((worker) => worker.managedKey?.startsWith('local:'))
-    .map((worker) => ({
-      ...grantsSchema.parse(worker.grants)[0],
+  const local = rows.flatMap((worker) => {
+    const grant = managedLocalGrant(worker)
+    return grant === undefined ? [] : [{
+      ...grant,
       workerId: worker.id,
       modelName: worker.name,
       enabled: worker.status === 'active',
       online: online(worker, WORKER_ONLINE_MS),
-    }))
+    }]
+  })
   const row = rows.find((worker) => worker.managedKey === 'cloud' && worker.status === 'active')
   let cloud = null
   if (row != null && row.cloudConfig != null && row.cloudConfig !== '') {
@@ -81,18 +84,21 @@ builtinRouter.patch('/', async (req: AuthRequest, res) => {
   setPrivateCache(res)
   const parsed = toggle.safeParse(req.body)
   if (!parsed.success) throw invalid()
-  const { task, enabled } = parsed.data
+  const { workerId, enabled } = parsed.data
   const userId = authenticatedUser(req).id
   const rows = await prisma.registeredWorker.findMany({
     where: {
       userId,
-      managedKey: task ? `local:${task}` : localOnly,
+      id: workerId,
+      managedKey: localOnly,
+      processingGrants: { equals: Prisma.DbNull },
       compressionGrants: { equals: Prisma.DbNull },
     },
-    select: { id: true },
+    select: { id: true, managedKey: true, grants: true },
   })
-  if (!rows.length) throw invalid()
-  for (const row of rows)
+  const local = rows.filter((row) => managedLocalGrant(row) !== undefined)
+  if (!local.length) throw invalid()
+  for (const row of local)
     await setWorkerStatus({
       userId,
       id: row.id,

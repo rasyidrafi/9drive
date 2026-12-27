@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ProfileSpec } from './profile-catalog.js'
 
 const BYTES_PER_MIB = 1_048_576
 const PREVIEW_LIMIT_MIB = 2
@@ -14,9 +15,9 @@ export function frameDigest(frame: Buffer): string {
 
 /* WHY: The leased task alone selects the rendition. Workers cannot request a size
  * or choose a different rendition by changing the input URL or headers. */
-export function inputRendition(task: string) {
+export function inputRendition(task: string, profile?: ProfileSpec) {
   // DESIGN: Only call after matching the job's task/model/revision to a valid grant.
-  const detailed = task === 'image.ocr' || task === 'face.analysis'
+  const detailed = profile ? profile.rendition === 'preview-1536' : task === 'image.ocr' || task === 'face.analysis'
   return {
     edge: detailed ? DETAILED_EDGE_PX : COMPACT_EDGE_PX,
     descriptor: {

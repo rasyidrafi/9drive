@@ -1,31 +1,33 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { classificationNodeCount, createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions, modelPresets, findModelPreset, presetSelectValue, validatePolicyDraft } from '../../src/modules/ai/machine-learning.ts'
+import { classificationNodeCount, createBackfillRunner, createMachineLearningApi, validateWorkerDraft, workerActions } from '../../src/modules/ai/machine-learning.ts'
 
 const grant = { task: 'image.embedding', modelId: 'Owner/Model_A', modelRevision: 'v1.2-rc' }
-const target = workerId => ({ workerId, grant })
-const validDraft = { name: ' Home worker ', grants: [grant, { ...grant, modelId: 'Model_B' }], maxConcurrency: '4' }
-const config = { ...validDraft, name: 'Home worker', maxConcurrency: 4 }
+const target = workerId => ({ workerId, grant, profileId: 'profile-a' })
+const secondGrant = { ...grant, modelId: 'Model_B' }
+const profiles = [grant, secondGrant].map((entry, index) => ({ ...entry, id: `profile-${index + 1}`, approved: true, disposition: 'available' }))
+const validDraft = { name: ' Home worker ', grants: profiles.map(({ id, task }) => ({ task, profileId: id })), maxConcurrency: '4' }
+const config = { name: 'Home worker', grants: [grant, secondGrant], maxConcurrency: 4 }
 const noDelay = async () => {}
 
 test('worker setup validates limits and preserves the exact model pairing', () => {
-  assert.deepEqual(validateWorkerDraft(validDraft), config)
+  assert.deepEqual(validateWorkerDraft(validDraft, profiles), config)
   for (const draft of [
-    { name: '   ' }, { name: 'x'.repeat(81) }, { grants: [] }, { grants: [grant, grant] },
-    ...[{ task: '' }, { modelId: 'Model A' }, { modelId: '/Model' }, { modelRevision: 'x'.repeat(97) }, { modelRevision: 'rev?1' }]
-      .map(fields => ({ grants: [{ ...grant, ...fields }] })),
+    { name: '   ' }, { name: 'x'.repeat(81) }, { grants: [] }, { grants: [validDraft.grants[0], validDraft.grants[0]] },
+    ...[{ task: '' }, { task: 'face.analysis' }, { profileId: 'unknown' }]
+      .map(fields => ({ grants: [{ ...validDraft.grants[0], ...fields }] })),
     { maxConcurrency: '' }, { maxConcurrency: '4.5' }, { maxConcurrency: '0' }, { maxConcurrency: '9' },
-  ]) assert.equal(typeof validateWorkerDraft({ ...validDraft, ...draft }), 'string')
+  ]) assert.equal(typeof validateWorkerDraft({ ...validDraft, ...draft }, profiles), 'string')
+  assert.match(validateWorkerDraft(validDraft, [{ ...profiles[0], disposition: 'archived' }, profiles[1]]), /approved, available profile/)
 })
 
 test('any-model grants enroll with empty model fields; exact grants keep their pairing', () => {
   const base = { name: 'Home worker', maxConcurrency: '2' }
-  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.ocr', modelId: 'ignored', modelRevision: 'v9' }] }),
+  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.ocr', profileId: '' }] }, profiles),
     { name: 'Home worker', grants: [{ task: 'image.ocr', modelId: '', modelRevision: '' }], maxConcurrency: 2 })
-  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.classification', modelId: '', modelRevision: '' }] }),
+  assert.deepEqual(validateWorkerDraft({ ...base, grants: [{ task: 'image.classification', profileId: '' }] }, profiles),
     { name: 'Home worker', grants: [{ task: 'image.classification', modelId: '', modelRevision: '' }], maxConcurrency: 2 })
-  assert.match(validateWorkerDraft({ ...base, grants: [{ task: 'image.embedding', modelId: '', modelRevision: '' }] }), /Model ID and revision/)
-  assert.match(validateWorkerDraft({ ...base, grants: [{ task: 'face.analysis', modelId: 'bad model', modelRevision: 'v1' }] }), /Model ID and revision/)
+  assert.match(validateWorkerDraft({ ...base, grants: [{ task: 'image.embedding', profileId: '' }] }, profiles), /approved, available profile/)
 })
 
 test('worker actions do not allow bypassing enrollment or undoing revocation', () => {
@@ -87,7 +89,7 @@ test('backfill does nothing without consent and follows cursors even across empt
   await runner.run(target('worker-a'), true)
   await runner.run(target('worker-a'), true)
   assert.deepEqual(calls, [['worker-a', undefined], ['worker-a', 'batch-1'], ['worker-a', 'batch-2']])
-  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: target('worker-a'), queued: 109, batches: 3 })
+  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: target('worker-a'), queued: 109, skipped: 0, failed: 0, batches: 3 })
 })
 
 test('task-only backfill runs with no worker selected and sends no workerId or model fields', async () => {
@@ -98,7 +100,7 @@ test('task-only backfill runs with no worker selected and sends no workerId or m
   }, noDelay)
   await runner.run({ grant: { task: 'image.caption' } }, true)
   assert.deepEqual(calls, [[{ grant: { task: 'image.caption' } }, undefined]])
-  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: { grant: { task: 'image.caption' } }, queued: 3, batches: 1 })
+  assert.deepEqual(runner.getSnapshot(), { phase: 'complete', target: { grant: { task: 'image.caption' } }, queued: 3, skipped: 0, failed: 0, batches: 1 })
 })
 
 test('pause drains the current batch only; resume is confirmed and bound to the original worker', async () => {
@@ -116,10 +118,11 @@ test('pause drains the current batch only; resume is confirmed and bound to the 
   pending.resolve({ queued: 42, nextCursor: 'confirmed-id' })
   await run
   assert.equal(calls.length, 1)
-  assert.deepEqual(runner.getSnapshot(), { phase: 'paused', target: target('worker-a'), queued: 42, batches: 1 })
+  assert.deepEqual(runner.getSnapshot(), { phase: 'paused', target: target('worker-a'), queued: 42, skipped: 0, failed: 0, batches: 1 })
   await runner.run(target('worker-a'), false)
   await runner.run(target('worker-b'), true)
-  await runner.run({ workerId: 'worker-a', grant: validDraft.grants[1] }, true)
+  await runner.run({ ...target('worker-a'), grant: secondGrant }, true)
+  await runner.run({ ...target('worker-a'), profileId: 'profile-b' }, true)
   assert.equal(calls.length, 1)
   await runner.run(target('worker-a'), true)
   assert.equal(calls[1].cursor, 'confirmed-id')
@@ -140,7 +143,7 @@ test('failed or invalid batches retain the last confirmed cursor without exposin
     if (cursors.length === 4) return { queued: 101, nextCursor: 'unexpected-id' }
     return { queued: 7, nextCursor: null }
   }, noDelay)
-  const failed = { phase: 'failed', target: target('worker'), queued: 5, batches: 1 }
+  const failed = { phase: 'failed', target: target('worker'), queued: 5, skipped: 0, failed: 0, batches: 1 }
   for (let i = 0; i < 3; i++) {
     await runner.run(target('worker'), true)
     assert.deepEqual(runner.getSnapshot(), failed)
@@ -165,58 +168,7 @@ test('leaving Settings aborts the request and ignores a stale response', async (
   pending.resolve({ queued: 10, nextCursor: 'unused' })
   await run
   assert.equal(calls, 1)
-  assert.deepEqual(runner.getSnapshot(), { phase: 'idle', target: null, queued: 0, batches: 0 })
-})
-
-test('model presets are valid, pinned (never a moving branch), and unique per task', () => {
-  const part = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}$/
-  assert.ok(modelPresets['image.embedding'].length >= 2)
-  assert.deepEqual(modelPresets['face.analysis'].map(({ modelId, modelRevision }) => [modelId, modelRevision]), [
-    ['nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1'],
-  ])
-  for (const [task, presets] of Object.entries(modelPresets)) {
-    assert.equal(new Set(presets.map(p => p.value)).size, presets.length, `${task} values unique`)
-    assert.equal(new Set(presets.map(p => `${p.modelId}@${p.modelRevision}`)).size, presets.length, `${task} triples unique`)
-    for (const p of presets) {
-      assert.match(p.modelId, part, `${task}/${p.value} modelId`)
-      assert.match(p.modelRevision, part, `${task}/${p.value} modelRevision`)
-      assert.notEqual(p.modelRevision, 'main', `${task}/${p.value} must pin a concrete revision, not a moving branch`)
-      assert.ok(p.label && p.meta, `${task}/${p.value} needs label + meta`)
-    }
-  }
-  // Agnostic tasks never get presets; the selector derives value from the draft text alone.
-  assert.deepEqual(Object.keys(modelPresets).sort(), ['face.analysis', 'image.embedding'])
-})
-
-test('preset selector derives its value from the draft text and Custom preserves typed values', () => {
-  const clip = modelPresets['image.embedding'][0]
-  const lookup = { task: 'image.embedding', modelId: clip.modelId, modelRevision: clip.modelRevision }
-  assert.equal(findModelPreset(lookup)?.value, clip.value)
-  assert.equal(presetSelectValue(lookup), clip.value)
-  assert.equal(presetSelectValue({ ...lookup, modelId: ` ${clip.modelId} ` }), clip.value) // trimmed, like save
-  assert.equal(presetSelectValue({ ...lookup, modelId: '', modelRevision: '' }), '')
-  assert.equal(presetSelectValue({ ...lookup, modelId: 'my/model', modelRevision: '' }), '__custom')
-  assert.equal(presetSelectValue({ ...lookup, modelRevision: 'other-rev' }), '__custom') // edited revision -> custom
-  assert.equal(findModelPreset({ ...lookup, modelId: clip.modelId.toUpperCase() }), undefined) // case-sensitive, like grants
-  assert.equal(findModelPreset({ ...lookup, task: 'face.analysis' }), undefined) // task-scoped
-})
-
-test('a preset-filled policy validates exactly like the same custom strings', () => {
-  const emb = modelPresets['image.embedding'][0]
-  const face = modelPresets['face.analysis'][0]
-  const base = { consent: true, faceConsent: true, tasks: [
-    { task: 'image.classification', enabled: false, modelId: '', modelRevision: '' },
-    { task: 'image.embedding', enabled: true, modelId: emb.modelId, modelRevision: emb.modelRevision },
-    { task: 'image.object_detection', enabled: false, modelId: '', modelRevision: '' },
-    { task: 'image.ocr', enabled: false, modelId: '', modelRevision: '' },
-    { task: 'image.caption', enabled: false, modelId: '', modelRevision: '' },
-    { task: 'face.analysis', enabled: true, modelId: face.modelId, modelRevision: face.modelRevision },
-  ] }
-  const result = validatePolicyDraft(base)
-  assert.equal(typeof result, 'object')
-  assert.deepEqual(result.tasks.find(t => t.task === 'image.embedding'), base.tasks[1])
-  assert.deepEqual(result.tasks.find(t => t.task === 'face.analysis'), base.tasks[5])
-  assert.equal(result.faceConsent, true)
+  assert.deepEqual(runner.getSnapshot(), { phase: 'idle', target: null, queued: 0, skipped: 0, failed: 0, batches: 0 })
 })
 
 test('hierarchical classification counts roots and children for the labels summary', () => {

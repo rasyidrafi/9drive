@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import { after, before, test } from 'node:test'
+import { catalogFixture } from './ai/profile-management-catalog-fixture.js'
 
 const MEDIA_TOKEN = `${'A'.repeat(42)}A`
 const COMPRESSION_TOKEN = `${'B'.repeat(42)}A`
@@ -13,12 +14,14 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
   AI_ENABLED: 'true',
   AI_REDIS_HOST: '',
+  AI_PROFILES: '[]',
+  AI_VECTOR_ENABLED: 'false',
   MEDIA_WORKER_TOKEN: MEDIA_TOKEN,
   COMPRESSION_WORKER_TOKEN: COMPRESSION_TOKEN,
 })
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
-const { app } = require('../src/app.js') as typeof import('../src/app.js')
+const { app, initializeExtensions } = require('../src/app.js') as typeof import('../src/app.js')
 const { issueToken, tokenHash } = require('../src/modules/ai/worker-auth.js') as typeof import('../src/modules/ai/worker-auth.js')
 const { tasks: aiTasks } = require('../src/modules/ai/tasks.js') as typeof import('../src/modules/ai/tasks.js')
 
@@ -28,6 +31,15 @@ let base: string
 let heartbeatUpdate: { data: { aiResources: unknown } } | undefined
 
 before(async () => {
+  const catalog = catalogFixture()
+  const savedTransaction = prisma.$transaction
+  Reflect.set(prisma, '$transaction', async (run: (db: typeof catalog) => Promise<unknown>) => run(catalog))
+  try {
+    await initializeExtensions()
+  } finally {
+    Reflect.set(prisma, '$transaction', savedTransaction)
+  }
+
   const now = new Date()
   const worker = {
     id: 'worker-ai',
@@ -85,6 +97,8 @@ test('optional AI mounts under v2 and discovery reports its tasks', async () => 
   assert.equal(text.includes(MEDIA_TOKEN), false)
   assert.equal(text.includes(COMPRESSION_TOKEN), false)
   const discovery = JSON.parse(text)
+  assert.equal(discovery.protocolVersion, 2)
+  assert.equal(discovery.namespaces.ai.aiSchemaVersion, 3)
   assert.equal(discovery.namespaces.ai.available, true)
   assert.equal(discovery.namespaces.ai.optional, true)
   assert.deepEqual(
@@ -119,7 +133,7 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
   const heartbeat = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, capabilities: { resources: { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 } } }),
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: { resources: { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 } } }),
   })
   assert.equal(heartbeat.status, 200)
   assert.deepEqual(await heartbeat.json(), { status: 'active' })
@@ -129,14 +143,14 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
   const invalidHeartbeat = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, capabilities: { resources: { cpuPercent: 101 } } }),
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: { resources: { cpuPercent: 101 } } }),
   })
   assert.equal(invalidHeartbeat.status, 400)
 
   const noResources = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, capabilities: {} }),
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: {} }),
   })
   assert.equal(noResources.status, 200)
   assert.notDeepEqual(heartbeatUpdate?.data.aiResources, { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 })

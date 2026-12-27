@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { before, test } from 'node:test'
 import { faceGrant } from './face-fixture.js'
 import type { Prisma, RegisteredWorker } from '@prisma/client'
 
@@ -8,13 +8,15 @@ process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/ai_compression_tes
 const { compressionDelay, delayMilliseconds, delayAi, retireAi } = require('../../src/modules/ai/compression.js') as typeof import('../../src/modules/ai/compression.js')
 const { sourceVersion } = require('../../src/modules/media/version.js') as typeof import('../../src/modules/media/version.js')
 const { defaultPolicy } = require('../../src/modules/ai/automation-policy.js') as typeof import('../../src/modules/ai/automation-policy.js')
+const { loadProfileCatalog, profileId } = require('../../src/modules/ai/profile-catalog.js') as typeof import('../../src/modules/ai/profile-catalog.js')
 const { DEFAULT_TAXONOMY_V1 } = require('../../src/modules/ai/taxonomy/seed.js') as typeof import('../../src/modules/ai/taxonomy/seed.js')
 const at = new Date('2026-01-01T00:00:00Z')
 const file = { id: 'file', userId: 'owner', provider: 's3', connectedAccountId: 'account', providerFileId: 'object',
-  checksum: 'checksum', sizeBytes: 123n, mimeType: 'image/jpeg' }
+  checksum: 'checksum', sizeBytes: 123n, mimeType: 'image/jpeg', compressedVersion: null }
 const compression = { fileId: file.id, userId: file.userId, sourceVersion: sourceVersion(file), status: 'queued', createdAt: at }
 const job = { createdAt: at, compressionDeadline: null }
 const later = (milliseconds: number) => new Date(at.getTime() + milliseconds)
+before(loadProfileCatalog)
 
 test('delay is version and owner scoped, bounded, and released on terminal statuses', () => {
   assert.equal(delayMilliseconds('image/jpeg'), 5 * 60_000)
@@ -58,10 +60,13 @@ test('enqueue hook stamps only a matching version and preserves an earlier deadl
   assert.equal(writes.length, 3)
 })
 
-test('replacement deletes stale jobs and requeues only upload-eligible current consent', async () => {
+test('replacement deletes stale jobs and respects current consent without switching the upload profile', async () => {
+  const uploadProfile = { task: 'image.embedding', modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52' }
+  const currentProfile = { task: 'image.embedding', modelId: 'google/siglip2-base-patch16-224', modelRevision: 'cpu-v1' }
   let policy = { ...defaultPolicy(), consent: true, faceConsent: false,
-    tasks: defaultPolicy().tasks.map(row => row.task === 'face.analysis' ? { ...faceGrant, enabled: true } : row.task === 'image.classification'
-      ? { ...row, enabled: true, modelId: 'current', modelRevision: 'v2' } : row) }
+    tasks: defaultPolicy().tasks.map(row => row.task === 'face.analysis' ? { ...row, profileId: profileId(faceGrant), enabled: true }
+      : row.task === 'image.embedding' ? { ...row, profileId: profileId(currentProfile), enabled: true }
+        : row.task === 'image.classification' ? { ...row, enabled: true } : row) }
   const events: Array<[string, any]> = []
   const tx = {
     $queryRaw: async () => [{ userId: file.userId }],
@@ -70,9 +75,12 @@ test('replacement deletes stale jobs and requeues only upload-eligible current c
     user: { findFirst: async () => ({ id: file.userId }) },
     aiAutomationPolicy: { findUnique: async () => policy },
     aiAutomationGrant: { findMany: async () => [
-      { task: 'image.classification', effectiveAfter: at, effectiveUntil: null },
-      { task: 'face.analysis', effectiveAfter: at, effectiveUntil: null },
+      { task: 'image.classification', profileId: null, effectiveAfter: at, effectiveUntil: null },
+      { task: 'face.analysis', profileId: profileId(faceGrant), effectiveAfter: at, effectiveUntil: null },
+      { task: 'image.embedding', profileId: profileId(uploadProfile), effectiveAfter: at, effectiveUntil: later(2000) },
+      { task: 'image.embedding', profileId: profileId(currentProfile), effectiveAfter: later(2000), effectiveUntil: null },
     ] },
+    aiOwnerProfile: { findMany: async () => [{ profileId: profileId(uploadProfile) }] },
     aiLabelTaxonomy: { findFirst: async () => ({ version: 1, document: DEFAULT_TAXONOMY_V1 }) },
     aiJob: { deleteMany: async (input: unknown) => { events.push(['delete', input]) },
       createMany: async (input: unknown) => { events.push(['create', input]) } },
@@ -80,9 +88,11 @@ test('replacement deletes stale jobs and requeues only upload-eligible current c
   await retireAi({ tx, userId: file.userId, fileId: file.id })
   assert.equal(events[0][0], 'delete')
   assert.deepEqual(events[0][1].where, { fileId: file.id, userId: file.userId })
-  assert.equal(events[1][1].data.length, 1)
+  assert.equal(events[1][1].data.length, 2)
   assert.equal(events[1][1].data[0].task, 'image.classification')
   assert.equal(events[1][1].data[0].automatic, true)
+  assert.equal(events[1][1].data[1].profileId, profileId(uploadProfile))
+  assert.equal(events[1][1].data[1].modelId, uploadProfile.modelId)
   policy = { ...policy, consent: false }
   events.length = 0
   await retireAi({ tx, userId: file.userId, fileId: file.id })
@@ -95,7 +105,8 @@ test('local and cloud claim scan past a full delayed page without leasing or spe
   const grant = { task: 'image.classification', modelId: 'model', modelRevision: 'v1' }
   const rows = Array.from({ length: 65 }, (_, i) => {
     const id = `file-${String(i).padStart(3, '0')}`
-    return { ...file, id, fileId: id, jobId: `job-${String(i).padStart(3, '0')}`, ...grant,
+    return { ...file, id, fileId: id, jobId: `job-${String(i).padStart(3, '0')}`, task: grant.task,
+      modelId: '', modelRevision: '', profileId: null, sourceVersion: null, scopeEpoch: null,
       priority: 10, availableAt: at, createdAt: at, compressionDeadline: null }
   })
   for (const managedKey of [null, 'cloud']) {
@@ -116,11 +127,12 @@ test('local and cloud claim scan past a full delayed page without leasing or spe
         throw new Error(`unexpected query: ${sql}`)
       },
       registeredWorker: { findUniqueOrThrow: async () => worker },
+      workerPolicy: { findUnique: async () => null },
       compressionJob: { findMany: async ({ where }: any) => where.fileId.in
         ? rows.slice(0, 64).map(row => ({ ...compression, fileId: row.fileId, sourceVersion: sourceVersion(row) })) : [] },
       aiJob: { count: async () => 0, update: async (input: any) => {
         writes.push(input)
-        return { id: input.where.id, ...grant, attempt: 1, taxonomyVersion: 1,
+        return { id: input.where.id, ...grant, attempt: 1, taxonomyVersion: 1, profileId: null,
           executionModelId: grant.modelId, executionModelRevision: grant.modelRevision }
       } },
     }

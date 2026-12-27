@@ -1,39 +1,52 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { FACE_DIMENSION } from '../../src/modules/ai/face-pipeline.js'
+import test, { before } from 'node:test'
+import { findProfile, loadProfileCatalog, profileId } from '../../src/modules/ai/profile-catalog.js'
 import { match } from '../../src/modules/ai/people/match.js'
 import { cosine } from '../../src/modules/ai/people/match-evidence.js'
 import { createRetriever } from '../../src/modules/ai/people/sync-matching.js'
 import { observe } from '../../src/modules/ai/people/sync-observations.js'
+import { withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import type { Face, Person } from '../../src/modules/ai/people/types.js'
-import { derivePoints, parseSpaces } from '../../src/modules/ai/vector/points.js'
+import { derivePoints, profileSpace } from '../../src/modules/ai/vector/points.js'
 import type { Store } from '../../src/modules/ai/vector/types.js'
 import type { CurrentSource } from '../../src/modules/ai/vector-source.js'
-import { faceGrant, faceVector } from './face-fixture.js'
+import { faceGrant, faceProfileId, faceVector } from './face-fixture.js'
 
-const [space] = parseSpaces([{ ...faceGrant, dimension: FACE_DIMENSION }])
+before(loadProfileCatalog)
 const userId = 'owner'
+const foreignProfileId = profileId({ ...faceGrant, modelId: 'test/foreign-face' })
 const person = (id: string): Person => ({ id, name: null, hidden: false, coverId: null, provisional: false })
 
+function faceSpace() {
+  const profile = findProfile(faceGrant)
+  assert.ok(profile)
+  const space = profileSpace(profile)
+  assert.ok(space)
+  return space
+}
+
 function fixture() {
+  const space = faceSpace()
   const sources: CurrentSource[] = []
   const faces: Face[] = []
   const searches: { vector: number[]; offset: number }[] = []
   const people: Record<string, Person> = {}
   let indexCurrent = true
   let unavailable = false
+  let foreignHit = false
 
   function add(score: number, changes: Partial<Face> = {}) {
-    const id = `job-${String(sources.length).padStart(4, '0')}`
+    const id = `result-${String(sources.length).padStart(4, '0')}`
     const source = {
-      ...faceGrant, id, userId, fileId: changes.fileId ?? `file-${id}`, updatedAt: new Date(0),
+      ...faceGrant, id, profileId: faceProfileId, indexCollection: space.collection, scopeEpoch: 2,
+      userId, fileId: changes.fileId ?? `file-${id}`, completedAt: new Date(0),
       result: { faces: [{
         frameIndex: 0, box: [0.1, 0.2, 0.8, 0.9], score: 0.9,
         quality: { size: 1, sharpness: 1, exposure: 1, pose: 1, visibility: 1 },
         vector: faceVector(score, Math.sqrt(1 - score * score)),
       }] },
     }
-    const observed = observe(space, source)[0]
+    const observed = withPeoplePolicy(faceProfileId, () => observe(space, source))[0]
     assert.ok(observed)
     const face = { ...observed.face, ...changes }
     faces.push(face)
@@ -46,17 +59,22 @@ function fixture() {
     async healthy() { return true },
     async ensure() {},
     async replace() {},
-    async collections() { return [] },
-    async drop() {},
-    async search({ vector, offset, limit, ownerId, scoreThreshold }) {
+    async inspect() { return { state: 'ready', points: sources.length } },
+    async remove() {},
+    async contains() { return true },
+    async count() { return sources.length },
+    async search({ space: searchSpace, vector, offset, limit, ownerId, scoreThreshold }) {
       assert.equal(ownerId, userId)
+      assert.equal(searchSpace.profileId, faceProfileId)
       searches.push({ vector, offset })
       if (unavailable) throw new Error('index unavailable')
-      return sources.flatMap((source) => derivePoints(space, source))
+      const hits = sources.flatMap((source) => derivePoints(space, source))
         .map(({ vector: candidate, ...point }) => ({ ...point, score: cosine(vector, candidate) ?? -1 }))
         .filter((hit) => hit.score >= (scoreThreshold ?? -1))
         .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
         .slice(offset, offset + limit)
+      if (foreignHit && hits[1]) hits[1] = { ...hits[1], payload: { ...hits[1].payload, profileId: foreignProfileId } }
+      return hits
     },
   }
   const retrieve = createRetriever({
@@ -72,30 +90,33 @@ function fixture() {
       return faces.filter((face) => face.personId !== null && personIds.includes(face.personId) &&
         (face.confirmed || face.core)).map((face) => ({ ...face, provisional: false }))
     },
-    async readJobFaces(scope, jobIds) {
+    async readResultFaces(scope, resultIds) {
       assert.equal(scope.userId, userId)
-      assert.ok(jobIds.length <= 64)
-      return faces.filter(({ jobId }) => jobIds.includes(jobId))
+      assert.equal(scope.space.profileId, faceProfileId)
+      assert.ok(resultIds.length <= 64)
+      return faces.filter(({ resultId }) => resultIds.includes(resultId))
     },
     async readFileFaces(scope, { fileIds, limit }) {
       assert.equal(scope.userId, userId)
       return faces.filter(({ fileId }) => fileIds.includes(fileId)).slice(0, limit)
     },
-    async loadSources(ownerId, jobIds) {
+    async loadSources(ownerId, resultIds) {
       assert.equal(ownerId, userId)
-      assert.ok(jobIds.length <= 64)
-      return sources.filter(({ id }) => jobIds.includes(id))
+      assert.ok(resultIds.length <= 64)
+      return sources.filter(({ id }) => resultIds.includes(id))
     },
   })
 
-  async function run(target: Face) {
-    const evidence = await retrieve({ userId, config: { spaces: [space], store, intervalMs: 1000 } }, target)
-    const scoped = faces.filter((face) => evidence.jobIds.includes(face.jobId))
+  async function run(target: Face, scopeEpoch = 2) {
+    const config = { spaces: [{ ...space, profileId: foreignProfileId }, space], store, intervalMs: 1000 }
+    const evidence = await withPeoplePolicy(faceProfileId, () => retrieve({ userId, space, revision: 1, scopeEpoch, config }, target))
+    const scoped = faces.filter((face) => evidence.resultIds.includes(face.resultId))
     const book = { people, faces: Object.fromEntries(scoped.map((face) => [face.id, face])) }
     const decision = match(book, { target: target.id, ...evidence })
     return { evidence, book, decision, placement: decision.faces[target.id]?.personId }
   }
-  return { add, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true } }
+  return { add, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true },
+    addForeignHit() { foreignHit = true } }
 }
 
 function largePerson() {
@@ -213,7 +234,7 @@ test('incomplete index does not authorize a placement; same-file conflict still 
   conflict.offline()
   const result = await conflict.run(target)
   assert.equal(result.evidence.complete, false)
-  assert.equal(result.evidence.jobIds.length, 2)
+  assert.equal(result.evidence.resultIds.length, 2)
   assert.equal(result.placement, null)
 })
 
@@ -239,4 +260,20 @@ test('equal known competitors do not choose a winner in either arrival order', a
     assert.equal(evidence.complete, true)
     assert.equal(placement, null)
   }
+})
+
+test('a perfect hit from another profile does not produce complete matching evidence', async () => {
+  const setup = largePerson()
+  setup.addForeignHit()
+  const { evidence, placement } = await setup.run(setup.target)
+  assert.equal(evidence.complete, false)
+  assert.equal(placement, null)
+})
+
+test('a source seen after the matching snapshot changed epochs cannot be used as a query', async () => {
+  const setup = largePerson()
+  const { evidence } = await setup.run(setup.target, 1)
+  assert.equal(evidence.complete, false)
+  assert.equal(evidence.retry, true)
+  assert.equal(setup.searches.length, 0)
 })

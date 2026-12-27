@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  runChoices, policyPresets, registeredForTask, buildCloudConfig, cloudCronPresets, cloudFieldLabel, cloudModelFields, cloudModelKey,
+  runChoices, registeredForTask, buildCloudConfig, cloudCronPresets, cloudFieldLabel, cloudModelFields, cloudModelKey,
   cloudModelNotice, cloudProviderLabel, createMachineLearningApi, findCloudModel, isRetiredCloudModel,
 } from '../../src/modules/ai/machine-learning.ts'
 
@@ -11,7 +11,7 @@ const models = [
   { provider: 'custom', modelId: 'custom', modelName: 'Custom endpoint', fields: ['baseUrl', 'modelId', 'modelName'] },
 ]
 
-test('built-in APIs use /builtins, omit task for the all-local toggle, keep external workers optional and never send consent', async () => {
+test('built-in APIs toggle an exact instance or all local instances and never send consent', async () => {
   const calls = []
   const api = createMachineLearningApi(async (path, options) => {
     calls.push([path, options])
@@ -22,8 +22,8 @@ test('built-in APIs use /builtins, omit task for the all-local toggle, keep exte
   await api.workers(signal, true)
   await api.externalWorkers(signal)
   await api.builtins(signal)
-  await api.setBuiltin('image.classification', false)
-  await api.setBuiltin(undefined, true)
+  await api.setBuiltin({ workerId: 'builtin-a', enabled: false })
+  await api.setBuiltin({ enabled: true })
   await api.saveCloud({ provider: 'google', modelId: 'gemini-decision-2', apiKey: 'fresh-key', cron: '0 2 * * *' })
   await api.deleteCloud()
   assert.deepEqual(calls.map(([url, options]) => [url, options?.method ?? 'GET', options?.body && JSON.parse(options.body)]), [
@@ -31,7 +31,7 @@ test('built-in APIs use /builtins, omit task for the all-local toggle, keep exte
     ['/system/ai/workers?external=true', 'GET', undefined],
     ['/system/ai/workers?external=true', 'GET', undefined],
     ['/system/ai/builtins', 'GET', undefined],
-    ['/system/ai/builtins', 'PATCH', { task: 'image.classification', enabled: false }],
+    ['/system/ai/builtins', 'PATCH', { workerId: 'builtin-a', enabled: false }],
     ['/system/ai/builtins', 'PATCH', { enabled: true }],
     ['/system/ai/builtins/cloud', 'PUT', { provider: 'google', modelId: 'gemini-decision-2', apiKey: 'fresh-key', cron: '0 2 * * *' }],
     ['/system/ai/builtins/cloud', 'DELETE', undefined],
@@ -105,20 +105,6 @@ test('retired cloud models are disabled and notices are preserved', () => {
   assert.equal(cloudModelNotice(noticed), 'Image input is experimental.')
 })
 
-test('active local grants take precedence over duplicate catalogue presets and disappear on pause', () => {
-  const face = { task: 'face.analysis', enabled: true, workerId: 'face', modelName: 'YuNet + EdgeFace-S GAMMA', modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
-  const embedding = { task: 'image.embedding', enabled: true, workerId: 'embed', modelName: 'Installed embedding', modelId: 'example/embedding', modelRevision: 'v3' }
-  for (const worker of [face, embedding]) {
-    const choices = policyPresets(worker.task, [face, embedding])
-    assert.equal(choices[0].builtin, true)
-    assert.equal(choices[0].label, worker.modelName)
-    assert.equal(choices[0].modelId, worker.modelId)
-    assert.equal(choices[0].modelRevision, worker.modelRevision)
-    assert.equal(choices.filter(p => p.modelId === worker.modelId && p.modelRevision === worker.modelRevision).length, 1)
-    assert.ok(!policyPresets(worker.task, [{ ...worker, enabled: false }]).some(p => p.builtin))
-  }
-})
-
 test('registered workers are counted once per task, including paused but not pending or revoked workers', () => {
   const task = 'image.ocr'
   const workers = ['active', 'paused', 'pending', 'revoked'].map(status => ({ status, grants: [{ task }, { task }] }))
@@ -126,32 +112,36 @@ test('registered workers are counted once per task, including paused but not pen
   assert.deepEqual(registeredForTask('image.caption', workers), [])
 })
 
-const now = Date.parse('2026-12-25T14:00:00Z')
-const worker = (id, grant) => ({ id, name: id, status: 'active', lastSeenAt: new Date(now).toISOString(), grants: [grant] })
+const worker = (id, grant) => ({ id, name: id, status: 'active', online: true, grants: [grant] })
 const empty = { local: [], cloud: null, cloudModels: [] }
 test('Run tasks always shows six rows, counts live workers once and queues by task', () => {
   const grant = { task: 'image.ocr', modelId: 'OCR', modelRevision: '1' }
   const one = worker('a', grant)
   const rows = runChoices({
     workers: [{ ...one, grants: [grant, grant] }, { ...one, status: 'paused' },
-      { ...one, lastSeenAt: new Date(now - 120000).toISOString() }],
-    policy: null, builtins: empty, now,
+      { ...one, online: false }],
+    profiles: [], builtins: empty,
   })
   assert.equal(rows.length, 6)
   assert.equal(rows.filter(r => r.target).length, 1)
   const row = rows.find(r => r.target)
-  assert.equal(row.badge, '1 Worker Available (OCR)')
+  assert.equal(row.badge, '1 online')
   assert.deepEqual(row.target, { grant: { task: 'image.ocr' } })
-  assert.equal(runChoices({ workers: [one, worker('b', grant)], policy: null, builtins: empty, now }).find(r => r.target).badge, '2 Workers Available')
+  assert.equal(runChoices({ workers: [one, worker('b', grant)], profiles: [], builtins: empty }).find(r => r.target).badge, '2 online')
 })
-for (const task of ['image.embedding', 'face.analysis']) test(`Run tasks requires saved ID and revision for ${task}`, () => {
+for (const task of ['image.embedding', 'face.analysis']) test(`Run tasks chooses an exact worker per approved available ${task} profile`, () => {
   const grant = { task, modelId: 'demo', modelRevision: 'v1' }
-  const policy = { tasks: [grant] }
+  const profile = { ...grant, id: 'p1', label: 'Profile', approved: true, disposition: 'available' }
+  const archived = { ...profile, id: 'p0', modelRevision: 'v0', disposition: 'archived' }
   const wrong = [worker('different', { ...grant, modelId: 'Demo' }), worker('older', { ...grant, modelRevision: 'v0' })]
-  const choice = (workers, saved) => runChoices({ workers, policy: saved, builtins: empty, now }).find(r => r.task === task)
-  assert.equal(choice(wrong, policy).target, undefined)
-  assert.equal(choice([worker('a', grant)], null).target, undefined)
-  const match = choice([...wrong, worker('a', grant), worker('b', grant)], policy)
-  assert.equal(match.badge, '2 Workers Match (demo)')
-  assert.deepEqual(match.target, { workerId: 'a', grant })
+  const choices = (workers, profiles, local = []) => runChoices({ workers, profiles, builtins: { ...empty, local } }).filter(r => r.task === task)
+  assert.ok(choices(wrong, [profile, archived]).every(choice => choice.target === undefined))
+  assert.equal(choices([worker('a', grant)], [])[0].target, undefined)
+  const active = [...wrong, worker('a', grant), worker('b', grant)]
+  const matches = choices(active, [archived, profile])
+  assert.equal(matches[0].badge, 'archived')
+  assert.deepEqual(matches.slice(1).map(choice => choice.target), [
+    { workerId: 'a', profileId: profile.id, grant }, { workerId: 'b', profileId: profile.id, grant },
+  ])
+  assert.deepEqual(choices(active, [profile], [{ workerId: 'a', enabled: false, online: true }]).map(choice => choice.target.workerId), ['b'])
 })

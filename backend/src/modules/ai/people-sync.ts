@@ -1,38 +1,46 @@
-import { Prisma, type AiPeopleState } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { access, conflict, inventory, save, writer, type Tx } from './people-repository.js'
+import { conflict, inventory, save, type Tx } from './people-repository.js'
+import { eligibleResultSql } from './media-task-policy.js'
 import { applyMerge, proposeMerge } from './people/auto-merge.js'
 import { GroupingDispatchError, externalMergeProposal, type ExternalProposal, type GroupingPairing, samePairing } from './people-remote.js'
 import { askAboutNames } from './people/questions.js'
-import type { PeopleConfig } from './people/config.js'
+import { matchingSpace, type PeopleConfig } from './people/config.js'
 import { match } from './people/match.js'
 import { pruneHistory, recordOperation } from './people/operations.js'
-import { cleanSources, hasIncompleteIndex, prepare, reconcileAvailability } from './people-source-work.js'
+import { hasIncompleteIndex, prepare, reconcileAvailability } from './people-source-work.js'
 import { getFace } from './people/match-evidence.js'
 import type { Book } from './people/types.js'
 import { batchRetriever } from './people/sync-matching.js'
-import { claim, defer, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
+import { claim, decisionKey, defer, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
 import { gatherAvailable } from './people/grouping-deferral.js'
+import { withPeoplePolicy } from './people/policy.js'
+import { lockWorkScope, scopeWhere, type ScopeKey, type WorkSnapshot } from './people/scope-work.js'
+import type { Space } from './vector/types.js'
 
-const OWNER_PAGE_SIZE = 16
+const SCOPE_PAGE_SIZE = 16
 const GROUPING_TIMEOUT_MS = 30_000
-type Context = { config: PeopleConfig; userId: string }
+const readCommitted = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
+type Context = WorkSnapshot & { config: PeopleConfig; space: Space }
 type Evidence = Awaited<ReturnType<ReturnType<typeof batchRetriever>>>
 type Gathered = { target: Target; evidence: Evidence; external: ExternalProposal | null; personId: string | null }
-type Decision = Context & Gathered & { revision: number }
+type Decision = Context & Gathered & { nextRevision: number }
 
 function groupingSignal(): AbortSignal {
   return AbortSignal.timeout(GROUPING_TIMEOUT_MS)
 }
 
-async function hasConsent(userId: string): Promise<boolean> {
-  const owner = await access(prisma, userId)
-  return owner.enabled && owner.indexing
+async function hasConsent(context: Context): Promise<boolean> {
+  const { userId, profileId, revision, scopeEpoch } = context
+  const rows = await prisma.$queryRaw<{ userId: string }[]>`
+    SELECT s.user_id AS userId ${eligibleScopes()}
+    AND s.user_id=${userId} AND s.profile_id=${profileId} AND o.revision=${revision} AND p.scope_epoch=${scopeEpoch}`
+  return rows.length === 1
 }
 
 async function gather(context: Context, batch: Target[]) {
-  const jobIds = batch.map(row => row.jobId)
-  const { book, active, indexed } = await inventory(prisma, { ...context, jobIds })
+  const resultIds = batch.map(row => row.resultId)
+  const { book, indexed } = await inventory(prisma, { ...context, resultIds })
   const retrieve = batchRetriever(context)
   return await gatherAvailable(batch, async (target, proposalUnavailable): Promise<Gathered> => {
     const face = getFace(book.faces, target.id)
@@ -40,57 +48,82 @@ async function gather(context: Context, batch: Target[]) {
     if (proposalUnavailable && face.personId !== null) throw new GroupingDispatchError()
     const evidence = await retrieve(face)
     if (evidence.retry) throw new Error('People evidence temporarily unavailable')
-    const external = face.personId === null ? null
-      : await externalMergeProposal({
-        userId: context.userId,
-        book,
-        input: {
-          target: face.personId,
-          mergePeers: evidence.mergePeers,
-          vectors: evidence.vectors,
-          complete: evidence.complete,
-          active,
-        },
-        signal: groupingSignal(),
-        check: () => hasConsent(context.userId),
-      })
+    const external = face.personId === null ? null : await proposeExternal(context, { target, evidence, personId: face.personId })
     return { target, evidence, external, personId: face.personId }
   })
 }
 
-async function lockEvidence(tx: Tx, { userId, evidence }: Decision) {
-  const ids = [...new Set(evidence.jobIds)]
-  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT j.id FROM ai_jobs j JOIN files f ON f.id=j.file_id AND f.user_id=j.user_id
-    JOIN ai_people_sources s ON s.job_id=j.id AND s.user_id=j.user_id AND s.version=j.updated_at
-    JOIN ai_vector_entries e ON e.job_id=j.id AND e.user_id=j.user_id AND e.source_updated_at=j.updated_at
-    WHERE j.user_id=${userId} AND j.id IN (${Prisma.join(ids)}) AND f.status='active' AND f.deleted_at IS NULL
-    AND j.status='completed' AND e.state='indexed' AND e.collection=s.space FOR SHARE`
-  if (rows.length !== ids.length) throw conflict()
+async function proposeExternal(context: Context, { evidence, target, personId }: Omit<Gathered, 'external' | 'personId'> & { personId: string }) {
+  const current = await inventory(prisma, { ...context, resultIds: evidence.resultIds })
+  assertCurrent(current, { target, evidence })
+  if (getFace(current.book.faces, target.id)?.personId !== personId) throw conflict()
+  const check = async () => await hasConsent(context) &&
+    await evidenceCurrent(prisma, { ...context, resultIds: evidence.resultIds, lock: false })
+  return await externalMergeProposal({
+    userId: context.userId,
+    book: current.book,
+    input: { target: personId, mergePeers: evidence.mergePeers, vectors: evidence.vectors,
+      complete: evidence.complete, active: current.active },
+    signal: groupingSignal(),
+    check,
+  })
+}
+
+async function evidenceCurrent(tx: Tx, { userId, profileId, space, resultIds, lock }: Context & {
+  resultIds: string[]; lock: boolean
+}) {
+  const ids = [...new Set(resultIds)]
+  if (!ids.length) return false
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT r.id
+    FROM ai_results r JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
+    JOIN ai_people_sources s ON s.result_id=r.id AND s.user_id=r.user_id AND s.profile_id=r.profile_id
+      AND s.file_id=r.file_id AND s.version=r.completed_at AND s.available=TRUE
+    JOIN ai_vector_entries e ON e.result_id=r.id AND e.user_id=r.user_id AND e.profile_id=r.profile_id
+      AND e.source_updated_at=r.completed_at
+    WHERE r.user_id=${userId} AND r.profile_id=${profileId} AND r.id IN (${Prisma.join(ids)})
+      AND r.task='face.analysis' AND ${eligibleResultSql()} AND e.state='indexed' AND e.collection=${space.collection}
+    ${lock ? Prisma.sql`FOR SHARE` : Prisma.empty}`
+  return rows.length === ids.length
+}
+
+async function hasUnavailableMergeReferences(tx: Tx, { userId, profileId, pairing }: ScopeKey & { pairing: GroupingPairing }) {
+  const { sourceId } = pairing
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM ai_people_faces a
+    JOIN ai_results r ON r.id=a.result_id AND r.user_id=a.user_id AND r.profile_id=a.profile_id AND r.file_id=a.file_id
+    JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
+    WHERE a.user_id=${userId} AND a.profile_id=${profileId} AND NOT COALESCE(${eligibleResultSql()}, FALSE)
+    AND (a.cluster_id=${sourceId} OR a.suggestion=${sourceId} OR a.alternative=${sourceId}
+      OR EXISTS (SELECT 1 FROM ai_people_rejections rej WHERE rej.user_id=a.user_id AND rej.profile_id=a.profile_id
+        AND rej.face_id=a.id AND rej.cluster_id=${sourceId})) LIMIT 1`
+  return rows.length > 0
 }
 
 async function commitMerge(
   tx: Tx,
   decision: Decision & { personId: string; pairing: GroupingPairing },
 ) {
-  const { userId, config, evidence, revision, pairing } = decision
+  const { userId, profileId, config, evidence, nextRevision: revision, pairing } = decision
   // WHY: Re-derive on the locked book; an external pairing is applied only when it still matches.
-  const data = await inventory(tx, { userId, config })
+  const data = await inventory(tx, { userId, profileId, config })
   const { book, active } = data
   const current = proposeMerge(book, { ...evidence, target: decision.personId, active })
   if (current === undefined || !samePairing(pairing, { personId: current.personId, sourceId: current.sourceId })) return false
-  if (current.needsReview) return await askAboutNames(tx, { userId, data, proposal: current })
+  if (current.needsReview) return await askAboutNames(tx, { userId, profileId, data, proposal: current })
+  if (await hasUnavailableMergeReferences(tx, decision)) return false
   const after = applyMerge(book, { active, merge: pairing })
-  const delta = await save(tx, { userId, before: book, after })
-  await recordOperation(tx, { userId, revision, kind: 'auto-merge', before: book, after, merge: pairing })
-  await scheduleEdit(tx, { userId, revision, active, ids: Object.keys(delta.faces) })
+  const resultIds = Object.values(book.faces).filter(face => getFace(after.faces, face.id) !== face).map(face => face.resultId)
+  if (!await evidenceCurrent(tx, { ...decision, resultIds, lock: true })) return false
+  const delta = await save(tx, { userId, profileId, before: book, after })
+  await recordOperation(tx, { userId, profileId, revision, kind: 'auto-merge', before: book, after, merge: pairing })
+  await scheduleEdit(tx, { userId, profileId, revision, active, ids: Object.keys(delta.faces) })
   return true
 }
 
 type Current = { book: Book; active: Set<string>; indexed: Set<string> }
 
-function assertCurrent({ book, indexed }: Current, { evidence, target }: Decision): void {
+function assertCurrent({ book, indexed }: Current, { evidence, target }: Pick<Gathered, 'evidence' | 'target'>): void {
   const face = getFace(book.faces, target.id)
-  if (!face || !indexed.has(target.id) || [...evidence.candidates].some((id) => !indexed.has(id))) throw conflict()
+  if (!face || !indexed.has(target.id) || [...evidence.vectors.keys()].some((id) => !indexed.has(id))) throw conflict()
 }
 
 function mergeCandidate(
@@ -104,65 +137,108 @@ function mergeCandidate(
 }
 
 async function decide(tx: Tx, decision: Decision): Promise<boolean | null> {
-  const { userId, evidence, revision, target } = decision
-  await lockEvidence(tx, decision)
-  const current = await inventory(tx, { ...decision, jobIds: evidence.jobIds })
+  const { userId, profileId, evidence, nextRevision: revision, target } = decision
+  if (!await evidenceCurrent(tx, { ...decision, resultIds: evidence.resultIds, lock: true })) throw conflict()
+  const current = await inventory(tx, { ...decision, resultIds: evidence.resultIds })
   assertCurrent(current, decision)
   if (getFace(current.book.faces, target.id)?.personId !== decision.personId) return null
-  if (!await claim(tx, { userId, target })) return null
+  if (!await claim(tx, { userId, profileId, target })) return null
   const candidate = mergeCandidate(current, decision)
   if (candidate && await commitMerge(tx, { ...decision, ...candidate })) return true
   const next = match(current.book, { ...evidence, target: target.id })
-  const delta = await save(tx, { userId, before: current.book, after: next })
+  const delta = await save(tx, { userId, profileId, before: current.book, after: next })
   const changed = Object.keys(delta.faces).length > 0 || Object.keys(delta.people).length > 0
   if (changed || target.pass === 0) {
     const ids = [...evidence.candidates].filter((id) => id !== target.id && !getFace(current.book.faces, id)?.skipped)
-    await enqueue(tx, { userId, revision, ids, pass: target.pass + 1 })
+    await enqueue(tx, { userId, profileId, revision, ids, pass: target.pass + 1 })
   }
   return changed
 }
 
-async function runBatch(config: PeopleConfig, state: AiPeopleState) {
-  const { userId, revision } = state
-  const batch = await targets(prisma, userId)
-  if (!batch.length || await hasIncompleteIndex(prisma, userId)) return
-  const { ready, deferred } = await gather({ userId, config }, batch)
+async function runBatch(context: Context) {
+  const { userId, profileId, revision } = context
+  const batch = await targets(prisma, context)
+  if (!batch.length || !await hasConsent(context) || await hasIncompleteIndex(prisma, context)) return
+  const { ready, deferred } = await gather(context, batch)
   await prisma.$transaction(async tx => {
-    const owner = await writer(tx, { userId, revision })
-    if (!owner.enabled || !owner.indexing || await hasIncompleteIndex(tx, userId)) return
-    await defer(tx, { userId, batch: deferred })
+    const state = await lockWorkScope(tx, context)
+    if (!state || state.workKey !== decisionKey(context) || state.cursor !== null || await hasIncompleteIndex(tx, context)) return
+    await defer(tx, { userId, profileId, batch: deferred })
     let nextRevision = revision
     for (const decision of ready) {
-      const changed = await decide(tx, { userId, config, revision: nextRevision + 1, ...decision })
+      const changed = await decide(tx, { ...context, nextRevision: nextRevision + 1, ...decision })
       if (changed === null) continue
       if (changed) nextRevision++
     }
-    await tx.aiPeopleState.update({ where: { userId }, data: { revision: nextRevision, failed: false, lastSyncAt: new Date() } })
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
+    if (nextRevision !== revision) await tx.aiPeopleState.update({ where: { userId }, data: { revision: nextRevision } })
+    await tx.aiPeopleScope.update({ where: scopeWhere(context), data: { failed: false, lastSyncAt: new Date() } })
+  }, readCommitted)
 }
 
-export async function syncOwner(config: PeopleConfig, userId: string) {
-  await cleanSources(userId)
-  await pruneHistory(prisma, userId)
-  const owner = await access(prisma, userId)
-  if (!owner.enabled || !owner.indexing || !owner.state) return
-  if (await reconcileAvailability(owner.state)) return
-  if (!await prepare(config, owner.state)) await runBatch(config, owner.state)
+function eligibleScopes(includeMissing = false) {
+  return Prisma.sql`FROM ai_owner_profiles p JOIN ai_people_states o ON o.user_id=p.user_id AND o.enabled=TRUE
+    LEFT JOIN ai_people_scopes s ON s.user_id=p.user_id AND s.profile_id=p.profile_id
+    JOIN users u ON u.id=p.user_id AND u.role='admin' AND u.status='active'
+    JOIN ai_vector_policies v ON v.user_id=p.user_id AND v.face=TRUE
+    WHERE p.retain_index=TRUE AND p.disposition='available'
+      AND (s.enabled=TRUE ${includeMissing ? Prisma.sql`OR s.user_id IS NULL` : Prisma.empty})`
+}
+
+async function syncScope(context: Context) {
+  if (await reconcileAvailability(context)) return
+  if (!await prepare(context)) await runBatch(context)
+}
+
+async function seedScope(context: Context) {
+  await prisma.$transaction(async tx => {
+    await lockWorkScope(tx, { ...context, createMissing: true })
+  }, readCommitted)
+}
+
+async function markFailed(context: Context) {
+  await prisma.$transaction(async tx => {
+    const state = await lockWorkScope(tx, context)
+    if (state && !state.failed) await tx.aiPeopleScope.update({ where: scopeWhere(context), data: { failed: true } })
+  }, readCommitted)
+}
+
+async function runScope(config: PeopleConfig, key: ScopeKey) {
+  const space = matchingSpace(config, key.profileId)
+  if (!space) return
+  // WHY: A prior scope on this page may have advanced the same owner's revision.
+  const snapshots = await prisma.$queryRaw<(WorkSnapshot & { unseeded: number })[]>`
+    SELECT p.user_id AS userId, p.profile_id AS profileId, o.revision, p.scope_epoch AS scopeEpoch, (s.user_id IS NULL) AS unseeded
+    ${eligibleScopes(true)} AND p.user_id=${key.userId} AND p.profile_id=${key.profileId}`
+  const snapshot = snapshots.at(0)
+  if (snapshot === undefined) return
+  const context = { ...snapshot, config, space }
+  try {
+    if (snapshot.unseeded) await seedScope(context)
+    await withPeoplePolicy(key.profileId, () => syncScope(context))
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'PEOPLE_CONFLICT')) await markFailed(context)
+  }
 }
 
 export function startPeople(config: PeopleConfig) {
-  let after = ''
+  let after: ScopeKey = { userId: '', profileId: '' }
   async function tick() {
     try {
-      const owners = await prisma.aiPeopleState.findMany({ where: { userId: { gt: after }, user: { role: 'admin', status: 'active' } },
-        orderBy: { userId: 'asc' }, take: OWNER_PAGE_SIZE, select: { userId: true, revision: true } })
-      for (const { userId, revision } of owners) {
-        after = userId
-        try { await syncOwner(config, userId) } catch {
-          await prisma.aiPeopleState.updateMany({ where: { userId, revision, enabled: true, failed: false }, data: { failed: true } })
-        }
+      const spaces = config.spaces.filter(space => matchingSpace(config, space.profileId))
+      if (!spaces.length) return
+      const scopes = await prisma.$queryRaw<ScopeKey[]>`
+        SELECT p.user_id AS userId, p.profile_id AS profileId ${eligibleScopes(true)}
+        AND p.profile_id IN (${Prisma.join(spaces.map(space => space.profileId))})
+        AND (p.user_id>${after.userId} OR (p.user_id=${after.userId} AND p.profile_id>${after.profileId}))
+        ORDER BY p.user_id, p.profile_id LIMIT ${SCOPE_PAGE_SIZE}`
+      const owners = new Set<string>()
+      for (const scope of scopes) {
+        after = scope
+        try { await runScope(config, scope) } catch { console.warn('{"event":"ai_people_sync_unavailable"}') }
+        owners.add(scope.userId)
       }
-      if (owners.length < OWNER_PAGE_SIZE) after = ''
+      for (const userId of owners) await pruneHistory(prisma, userId)
+      if (scopes.length < SCOPE_PAGE_SIZE) after = { userId: '', profileId: '' }
     } catch { console.warn('{"event":"ai_people_sync_unavailable"}') }
     finally { setTimeout(() => { void tick() }, config.intervalMs).unref() }
   }

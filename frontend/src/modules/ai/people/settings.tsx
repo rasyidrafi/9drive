@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
@@ -7,10 +7,14 @@ import { apiFetch } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { createVectorIndexSettings } from '../vector-index-settings'
 import { PeopleSettingsLoading } from './loading'
-import { createPeopleSettingsApi, type PeopleSettingsAction } from './settings-api'
+import { createPeopleSettingsApi, isGroupingScopeAction, type PeopleSettingsAction } from './settings-api'
 import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
 import { GroupingProgress, GroupingSummary } from './settings-grouping-status'
-import { canChangePeopleSettings, createPeopleSettings } from './settings-state'
+import { canChangePeopleSettings, createPeopleSettings, hasGroupingWorkToRetry } from './settings-state'
+import { peopleApi, type PeopleProfile } from './api'
+import type { GroupingScope } from './people-paths'
+import { profileLabel } from './profile-label-context'
+import { DetachedPeopleManager } from './detached-people-manager'
 
 const api = createPeopleSettingsApi({ fetchJson: apiFetch, onWithdrawal: discardPeopleThumbnails })
 const actions = {
@@ -33,10 +37,10 @@ const actions = {
     notice: 'People data deleted and grouping turned off.',
   },
   retry: {
-    label: 'Retry failed People work',
+    label: 'Retry or resume grouping',
     description:
-      'Retry failed grouping work using saved face analysis results. This does not run new face analysis or delete existing groups and corrections.',
-    notice: 'Retry requested for failed People work.',
+      'Resume grouping in the selected scope using saved face analysis results. This does not run new face analysis or delete existing groups and corrections.',
+    notice: 'People grouping requested for the selected scope.',
   },
 } satisfies Record<PeopleSettingsAction, { label: string; description: string; notice: string }>
 
@@ -134,7 +138,7 @@ function GroupingActions({ settings, snapshot }: { settings: Settings; snapshot:
   const { status } = snapshot
   if (!status) return null
   const available: PeopleSettingsAction[] = [status.enabled ? 'disable' : 'enable']
-  if (status.failed > 0) available.push('retry')
+  if (hasGroupingWorkToRetry(status)) available.push('retry')
   available.push('reset')
   return (
     <div className="storage-actions">
@@ -156,11 +160,57 @@ function GroupingActions({ settings, snapshot }: { settings: Settings; snapshot:
 
 type ConfirmationProps = { confirmation: PeopleSettingsAction; settings: Settings; saving: boolean; notify: (message: string) => void }
 
+function GroupingScopeField({ action, value, setValue, saving, scopes }: {
+  action: 'reset' | 'retry'; value: string; setValue: (value: string) => void; saving: boolean; scopes: NonNullable<Snapshot['status']>['scopes']
+}) {
+  const field = useId()
+  const [profiles, setProfiles] = useState<PeopleProfile[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    peopleApi.listProfiles({ signal }).then(items => {
+      if (!signal.aborted) setProfiles(items.filter(item => item.peoplePolicy !== null || item.clusters > 0))
+    }).catch(() => { if (!signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [])
+  return <div className="mb-3 grid gap-2">
+    <label htmlFor={field} className="text-sm font-semibold">Grouping scope</label>
+    <select id={field} className="rounded-md border border-line bg-surface px-2 py-2" value={value} disabled={saving} onChange={event => setValue(event.target.value)}>
+      <option value="">Choose a scope</option>
+      {profiles?.filter(profile => (scopes === undefined || scopes.some(scope => scope.profileId === profile.id)) &&
+        profile.disposition !== 'erasing' && (action === 'reset' || profile.disposition === 'available')).map(profile =>
+        <option key={profile.id} value={profile.id}>{profileLabel(profile)}</option>)}
+      <option value="all">All models</option>
+    </select>
+    {failed && <p role="status" className="text-sm text-dim">Couldn’t load the model list. Close and reopen this dialog to try again.</p>}
+    {action === 'reset' && value !== '' && value !== 'all' && <p className="text-sm text-dim">Only this model’s groups, links and corrections will be removed. Grouping stops for this model. Other models and saved face analysis remain.</p>}
+  </div>
+}
+
+function parseGroupingScope(value: string): GroupingScope | undefined {
+  if (value === '') return undefined
+  return value === 'all' ? { scope: 'all' } : { scope: 'profile', profileId: value }
+}
+
+function confirmationDetails(action: PeopleSettingsAction, scope: GroupingScope | undefined) {
+  const details = getActionDetails(action)
+  if (action !== 'reset' || scope?.scope === 'all') return details
+  return {
+    ...details,
+    description: 'Choose a model to delete its People grouping data, or choose All models to delete all People data. Files, analysis results and the index are kept.',
+    notice: 'People data deleted for the selected model.',
+  }
+}
+
 function ConfirmPeopleChange({ confirmation, settings, saving, notify }: ConfirmationProps) {
-  const { label, description } = getActionDetails(confirmation)
+  const [value, setValue] = useState('')
+  const scope = parseGroupingScope(value)
+  const { label, description, notice } = confirmationDetails(confirmation, scope)
+  const needsScope = isGroupingScopeAction(confirmation)
   async function submit() {
-    await settings.confirm()
-    if (settings.getSnapshot().notice === confirmation) notify(getActionDetails(confirmation).notice)
+    await settings.confirm(scope)
+    if (settings.getSnapshot().notice === confirmation) notify(notice)
   }
   return (
     <Dialog
@@ -171,6 +221,7 @@ function ConfirmPeopleChange({ confirmation, settings, saving, notify }: Confirm
       className="storage-dialog"
       onClose={settings.close}
     >
+      {needsScope && <GroupingScopeField action={confirmation} value={value} setValue={setValue} saving={saving} scopes={settings.getSnapshot().status?.scopes} />}
       <div className="storage-actions storage-actions--end">
         <Button type="button" variant="outline" disabled={saving} onClick={settings.close}>
           Cancel
@@ -179,6 +230,7 @@ function ConfirmPeopleChange({ confirmation, settings, saving, notify }: Confirm
           type="button"
           variant={confirmation === 'reset' ? 'danger' : 'default'}
           loading={saving}
+          disabled={needsScope && scope === undefined}
           onClick={() => void submit()}
         >
           {label}
@@ -186,6 +238,14 @@ function ConfirmPeopleChange({ confirmation, settings, saving, notify }: Confirm
       </div>
     </Dialog>
   )
+}
+
+function SavedNameManagement({ settings, snapshot }: { settings: Settings; snapshot: Snapshot }) {
+  const { status, phase, indexUpdating } = snapshot
+  if (status?.enabled !== true || !status.indexing || indexUpdating) return null
+  return <div className="storage-actions">
+    <DetachedPeopleManager disabled={phase !== 'ready'} onChange={() => { void settings.refresh() }} />
+  </div>
 }
 
 type PeopleSettingsProps = { vectorSettings: ReturnType<typeof createVectorIndexSettings> }
@@ -216,6 +276,7 @@ export function PeopleSettings({ vectorSettings }: PeopleSettingsProps) {
           <GroupingSummary status={status} isCurrent={phase === 'ready' && !indexUpdating} />
           <GroupingProgress status={status} />
           <GroupingActions settings={settings} snapshot={snapshot} />
+          <SavedNameManagement settings={settings} snapshot={snapshot} />
         </>
       )}
       {confirmation && <ConfirmPeopleChange confirmation={confirmation} settings={settings} saving={phase === 'saving'} notify={notify} />}

@@ -26,10 +26,11 @@ const {
 } = await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
 
 const person = (overrides = {}) => ({
-  id: 'person-1', name: 'Andi', hidden: false, coverId: 'face-cover', photoCount: 3, manualCover: false, provisional: false, ...overrides,
+  id: 'person-1', kind: 'cluster', identityId: null, profileIds: ['model-a'], clusterIds: [overrides.id ?? 'person-1'],
+  name: 'Andi', hidden: false, coverId: 'face-cover', photoCount: 3, manualCover: false, provisional: false, ...overrides,
 })
 const face = (overrides = {}) => ({
-  id: 'face-1', fileId: 'file-1', personId: null, confirmed: false, suggestion: null, alternative: null, skipped: false,
+  id: 'face-1', fileId: 'file-1', profileId: 'model-a', personId: null, confirmed: false, suggestion: null, alternative: null, skipped: false,
   date: '2026-01-02T03:04:05.000Z', slot: 0, ...overrides,
 })
 const status = (overrides = {}) => ({
@@ -41,11 +42,14 @@ const status = (overrides = {}) => ({
 test('people and face list paths keep hidden, search, view and paging explicit', () => {
   assert.equal(root, '/system/ai/people')
   assert.equal(PEOPLE_PAGE_SIZE, 40)
-  assert.equal(peoplePath({ hidden: false, query: ' andi ', offset: 0 }), '/system/ai/people/people/search?hidden=0&offset=0&limit=40')
-  assert.equal(peoplePath({ hidden: true, query: '', offset: 80, limit: 20 }), '/system/ai/people/people?hidden=1&offset=80&limit=20')
+  assert.equal(peoplePath({ hidden: false, query: ' andi ', offset: 0 }), '/system/ai/people/people/search?hidden=0&offset=0&limit=40&mode=unified')
+  assert.equal(peoplePath({ hidden: true, query: '', offset: 80, limit: 20 }), '/system/ai/people/people?hidden=1&offset=80&limit=20&mode=unified')
+  assert.equal(peoplePath({ hidden: false, query: '', mode: 'byProfile', profileId: 'model-s', offset: 40, revision: 3 }),
+    '/system/ai/people/people?hidden=0&offset=40&limit=40&revision=3&mode=byProfile&profileId=model-s')
   assert.equal(facesPath({ view: 'review', personId: null, offset: 0 }), '/system/ai/people/faces?view=review&offset=0&limit=40')
   assert.equal(facesPath({ view: 'unassigned', personId: null, offset: 40 }), '/system/ai/people/faces?view=unassigned&offset=40&limit=40')
   assert.equal(facesPath({ view: 'person', personId: 'p/1', offset: 0 }), '/system/ai/people/faces?view=person&offset=0&limit=40&personId=p%2F1')
+  assert.equal(facesPath({ view: 'identity', personId: 'p/1', offset: 40, revision: 3 }), '/system/ai/people/faces?view=identity&offset=40&limit=40&revision=3&personId=p%2F1')
   assert.throws(() => facesPath({ view: 'person', personId: null, offset: 0 }), /person is required/i)
   assert.equal(faceThumbnailPath({ id: 'face/1' }), '/system/ai/people/faces/face%2F1/thumbnail')
 })
@@ -69,7 +73,7 @@ test('people api validates payloads and keeps names out of URLs', async () => {
   assert.deepEqual(await api.getStatus({ signal }), status())
   assert.deepEqual(await api.postAction({ revision: 9, action: { type: 'undo' } }), { revision: 10 })
   assert.deepEqual(calls.map(([url, options]) => [url, options?.method ?? 'GET', options?.body && JSON.parse(options.body)]), [
-    ['/system/ai/people/people/search?hidden=0&offset=0&limit=40', 'POST', { q: 'andi' }],
+    ['/system/ai/people/people/search?hidden=0&offset=0&limit=40&mode=unified', 'POST', { q: 'andi' }],
     ['/system/ai/people/faces?view=review&offset=0&limit=40', 'GET', undefined],
     ['/system/ai/people/status', 'GET', undefined],
     ['/system/ai/people/actions', 'POST', { revision: 9, action: { type: 'undo' } }],
@@ -119,15 +123,30 @@ test('named request options preserve uncached availability, paging and revision 
   await api.getAvailability({ signal })
   await api.listPeople({ hidden: true, query: '   ', offset: 20, limit: 10, signal })
   assert.deepEqual(await api.setPolicy({ enabled: false, revision: 1 }), { revision: 2 })
-  assert.deepEqual(await api.reset({ revision: 1 }), { revision: 2 })
-  assert.deepEqual(await api.retry({ revision: 1 }), { revision: 2 })
+  assert.deepEqual(await api.reset({ revision: 1, scope: 'profile', profileId: 'model-s' }), { revision: 2 })
+  assert.deepEqual(await api.retry({ revision: 1, scope: 'all' }), { revision: 2 })
   assert.deepEqual(calls, [
     ['/system/ai/people/availability', { signal, cache: 'no-store' }],
-    ['/system/ai/people/people?hidden=1&offset=20&limit=10', { signal, cache: 'no-store' }],
+    ['/system/ai/people/people?hidden=1&offset=20&limit=10&mode=unified', { signal, cache: 'no-store' }],
     ['/system/ai/people/policy', { method: 'PUT', cache: 'no-store', body: '{"enabled":false,"revision":1}' }],
-    ['/system/ai/people/reset', { method: 'POST', cache: 'no-store', body: '{"revision":1}' }],
-    ['/system/ai/people/retry', { method: 'POST', cache: 'no-store', body: '{"revision":1}' }],
+    ['/system/ai/people/reset', { method: 'POST', cache: 'no-store', body: '{"revision":1,"scope":"profile","profileId":"model-s"}' }],
+    ['/system/ai/people/retry', { method: 'POST', cache: 'no-store', body: '{"revision":1,"scope":"all"}' }],
   ])
+})
+
+test('catalog keeps historical face profiles; link and unlink send IDs rather than names', async () => {
+  const calls = []
+  const archived = { id: 'model-a', task: 'face.analysis', modelId: 'face-a', modelRevision: '1', label: 'Face A',
+    dimension: 512, peoplePolicy: 'a-v1', video: true, approved: false, disposition: 'archived', results: 3, clusters: 1 }
+  const api = createPeopleApi({ fetchJson: async (path, options) => {
+    calls.push([path, options])
+    return path.endsWith('/profiles') ? { profiles: [archived, { ...archived, id: 'embedding', task: 'image.embedding' }] } : { revision: 2 }
+  } })
+  assert.deepEqual(await api.listProfiles(), [archived])
+  const actions = [{ type: 'link', clusterId: 'local', identityId: 'person' }, { type: 'unlink', clusterId: 'local', revealHidden: true }]
+  for (const action of actions) await api.postAction({ revision: 1, action })
+  assert.equal(calls[0][0], '/system/ai/profiles')
+  assert.deepEqual(calls.slice(1).map(([, options]) => JSON.parse(options.body)), actions.map(action => ({ revision: 1, action })))
 })
 
 test('labels stay neutral and dates never invent a capture time', () => {
@@ -143,7 +162,7 @@ test('timeline grouping keeps one entry per photo and preserves first-seen order
   const faces = [
     face({ id: 'a1', fileId: 'file-a' }),
     face({ id: 'b1', fileId: 'file-b' }),
-    face({ id: 'a2', fileId: 'file-a', slot: 1 }),
+    face({ id: 'a2', fileId: 'file-a', profileId: 'model-s' }),
     face({ id: 'c1', fileId: 'file-c' }),
     face({ id: 'b2', fileId: 'file-b', slot: 1 }),
   ]
@@ -180,4 +199,31 @@ test('stale writes are distinguishable from other failures', () => {
   assert.equal(isStaleError(new Error('network')), false)
   assert.equal(errorStatus(Object.assign(new Error('gone'), { status: 404 })), 404)
   assert.equal(errorStatus(null), null)
+})
+
+
+test('saved names use private POST search with revision and an ID-only delete', async () => {
+  const calls = []
+  const result = { items: [{ id: 'detached-id', name: 'Ada', hidden: false }], total: 1, revision: 3 }
+  const api = createPeopleApi({ fetchJson: async (path, options) => {
+    calls.push([path, options.method, options.cache, JSON.parse(options.body)])
+    return path.endsWith('/search') ? result : { revision: 4 }
+  } })
+  assert.deepEqual(await api.searchDetached({ query: ' Ada ', offset: 40, limit: 40, revision: 3 }), result)
+  assert.deepEqual(await api.deleteDetached({ identityId: 'detached-id', revision: 3 }), { revision: 4 })
+  assert.deepEqual(calls, [
+    ['/system/ai/people/detached/search', 'POST', 'no-store', { q: 'Ada', offset: 40, limit: 40, revision: 3 }],
+    ['/system/ai/people/detached/delete', 'POST', 'no-store', { identityId: 'detached-id', revision: 3 }],
+  ])
+})
+
+
+test('link impact is an uncached, abortable POST keyed by revision and IDs only', async () => {
+  const calls = []
+  const result = { revision: 5, sourceFiles: 2, targetFiles: 3, overlap: 1, uniqueFiles: 4, conflict: false }
+  const api = createPeopleApi({ fetchJson: async (path, options) => { calls.push([path, options]); return result } })
+  const { signal } = new AbortController()
+  const selection = { revision: 5, clusterId: 'local', identityId: 'saved' }
+  assert.deepEqual(await api.previewLink({ ...selection, signal }), result)
+  assert.deepEqual(calls, [['/system/ai/people/link-preview', { method: 'POST', signal, cache: 'no-store', body: JSON.stringify(selection) }]])
 })

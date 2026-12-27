@@ -16,6 +16,8 @@ const SUCCESS_TEXT = new Map<Exclude<Action['type'], 'hide'>, string>([
   ['cover', 'Cover updated.'],
   ['merge', 'People merged.'],
   ['separate', 'Albums kept separate.'],
+  ['link', 'Model group linked to the person.'],
+  ['unlink', 'Model group unlinked.'],
 ])
 
 export function successText(action: Action): string {
@@ -38,20 +40,11 @@ const HISTORY_LABELS = new Map<string, string>([
   ['create', 'Created an album'], ['confirm', 'Confirmed faces'], ['reject', 'Rejected a match'],
   ['move', 'Moved faces'], ['split', 'Split faces'], ['skip', 'Dismissed a suggestion'],
   ['rename', 'Changed a name'], ['hide', 'Changed album visibility'], ['cover', 'Changed a cover'],
+  ['link', 'Linked a model group'], ['unlink', 'Unlinked a model group'],
 ])
 
 export function historyLabel(kind: string): string {
   return HISTORY_LABELS.get(kind) ?? 'Updated People'
-}
-
-export function faceViewFor(
-  detailPersonId: string | null,
-  view: MainView,
-): 'person' | 'review' | 'unassigned' | null {
-  if (detailPersonId !== null) return 'person'
-  if (view === 'review') return 'review'
-  if (view === 'unassigned') return 'unassigned'
-  return null
 }
 
 export function peopleLiveSummary({

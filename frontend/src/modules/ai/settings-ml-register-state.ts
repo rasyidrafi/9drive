@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type FormEvent, type RefObject, type SetStateAction } from 'react'
-import { validateWorkerDraft, type DraftGrant, type ImageWorker } from './machine-learning'
+import { validateWorkerDraft, type AiProfile, type DraftGrant, type ImageWorker } from './machine-learning'
 import { api } from './settings-ml-api'
 
 export type GrantForm = DraftGrant & { formId: number }
@@ -7,7 +7,7 @@ export type WorkerDraftState = { name: string; grants: GrantForm[]; maxConcurren
 export type Registration = { expiresAt: string; token: string | null }
 
 const initialDraft = (): WorkerDraftState => ({
-  name: '', grants: [{ task: '', modelId: '', modelRevision: '', formId: 0 }], maxConcurrency: '1',
+  name: '', grants: [fieldsWithId(0)], maxConcurrency: '1',
 })
 
 export function useWorkerDraft() {
@@ -36,17 +36,18 @@ export function useWorkerDraft() {
 }
 
 function fieldsWithId(formId: number): GrantForm {
-  return { task: '', modelId: '', modelRevision: '', formId }
+  return { task: '', profileId: '', formId }
 }
 
 type RequestOptions = {
   draft: WorkerDraftState
+  profiles: readonly AiProfile[]
   faceConsent: boolean
   onRegistered: (worker: ImageWorker) => void
   onUnconfirmed: () => void
 }
 
-export function useRegistrationRequest({ draft, faceConsent, onRegistered, onUnconfirmed }: RequestOptions) {
+export function useRegistrationRequest({ draft, profiles, faceConsent, onRegistered, onUnconfirmed }: RequestOptions) {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [attemptFailed, setAttemptFailed] = useState(false)
@@ -57,7 +58,7 @@ export function useRegistrationRequest({ draft, faceConsent, onRegistered, onUnc
   async function register(event: FormEvent) {
     event.preventDefault()
     if (request.current !== null || attemptFailed || registration !== null) return
-    const config = validateWorkerDraft(draft)
+    const config = validateWorkerDraft(draft, profiles)
     if (typeof config === 'string') { setError(config); return }
     await submitRegistration({
       config, faceConsent, request, setError, setSaving, setAttemptFailed, setRegistration,

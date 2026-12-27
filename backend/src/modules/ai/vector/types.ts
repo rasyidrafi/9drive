@@ -1,5 +1,6 @@
 export type VectorTask = 'image.embedding' | 'face.analysis'
 export type Space = {
+  profileId: string
   task: VectorTask
   modelId: string
   modelRevision: string
@@ -8,23 +9,27 @@ export type Space = {
 }
 export type Source = {
   id: string
+  profileId: string
   userId: string
   fileId: string
   task: string
   modelId: string
   modelRevision: string
+  completedAt: Date
   result: unknown
 }
 export type Payload = {
   ownerId: string
-  jobId: string
+  profileId: string
+  resultId: string
   fileId: string
   slot: number
   fingerprint: string
 }
 export type Point = { id: string; payload: Payload; vector: number[] }
 export type Hit = Omit<Point, 'vector'> & { score: number }
-export type ReplaceOptions = { space: Space; jobId: string; points: Point[] }
+export type IndexAddress = Pick<Payload, 'ownerId' | 'profileId' | 'resultId'> & { collection: string }
+export type ReplaceOptions = Omit<IndexAddress, 'collection'> & { space: Space; points: Point[] }
 export type SearchOptions = {
   space: Space
   ownerId: string
@@ -35,11 +40,13 @@ export type SearchOptions = {
 }
 export type Store = {
   healthy(): Promise<boolean>
+  inspect(space: Space): Promise<{ state: 'missing' | 'ready' | 'offline'; points: number | null }>
   ensure(space: Space): Promise<void>
   replace(options: ReplaceOptions): Promise<void>
+  remove(address: IndexAddress): Promise<void>
   search(options: SearchOptions): Promise<Hit[]>
-  collections(): Promise<string[]>
-  drop(collection: string): Promise<void>
+  contains(options: { space: Space; point: Point }): Promise<boolean>
+  count(options: { space: Space; ownerId: string }): Promise<number>
 }
 export type VectorConfig = { spaces: Space[]; store: Store; intervalMs: number }
 export type VectorIndexingMode = 'embedded' | 'dedicated'

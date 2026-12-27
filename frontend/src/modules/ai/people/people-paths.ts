@@ -1,34 +1,42 @@
 export const PEOPLE_PAGE_SIZE = 40
 export const root = '/system/ai/people'
 
-export type FaceView = 'review' | 'unassigned' | 'person'
+export type FaceView = 'review' | 'unassigned' | 'person' | 'identity'
+export type PeopleMode = 'unified' | 'byProfile'
 
-type Paging = { offset: number; limit?: number }
-export type PeoplePathOptions = Paging & { hidden: boolean; query: string }
-export type FacesPathOptions = Paging & { view: FaceView; personId: string | null }
+type Paging = { offset: number; limit?: number; revision?: number }
+type ProfileFilter = { profileId?: string }
+export type PeoplePathOptions = Paging & ProfileFilter & { hidden: boolean; query: string; mode?: PeopleMode }
+export type FacesPathOptions = Paging & ProfileFilter & { view: FaceView; personId: string | null }
+export type GroupingScope = { scope: 'all' } | { scope: 'profile'; profileId: string }
 
-function pageParams({ offset, limit = PEOPLE_PAGE_SIZE }: Paging) {
+function pageParams({ offset, limit = PEOPLE_PAGE_SIZE, revision }: Paging) {
   return {
     offset: String(Math.max(0, Math.floor(offset))),
     limit: String(Math.max(1, Math.floor(limit))),
+    ...(revision === undefined ? {} : { revision: String(revision) }),
   }
 }
 
-export function peoplePath({ hidden, query, offset, limit }: PeoplePathOptions): string {
+export function peoplePath({ hidden, query, mode = 'unified', profileId, ...paging }: PeoplePathOptions): string {
+  if (mode === 'byProfile' && (profileId === undefined || profileId === '')) throw new Error('A profile is required to list model groups')
   const params = new URLSearchParams({
     hidden: hidden ? '1' : '0',
-    ...pageParams({ offset, limit }),
+    ...pageParams(paging),
   })
+  params.set('mode', mode)
+  if (profileId !== undefined && profileId !== '') params.set('profileId', profileId)
   return `${root}/people${query.trim() ? '/search' : ''}?${params}`
 }
 
-export function facesPath({ view, personId, offset, limit }: FacesPathOptions): string {
-  const params = new URLSearchParams({ view, ...pageParams({ offset, limit }) })
-  if (view === 'person') {
+export function facesPath({ view, personId, profileId, ...paging }: FacesPathOptions): string {
+  const params = new URLSearchParams({ view, ...pageParams(paging) })
+  if (view === 'person' || view === 'identity') {
     if (typeof personId !== 'string' || personId === '')
       throw new Error('A person is required to list their faces')
     params.set('personId', personId)
   }
+  if (profileId !== undefined && profileId !== '') params.set('profileId', profileId)
   return `${root}/faces?${params}`
 }
 

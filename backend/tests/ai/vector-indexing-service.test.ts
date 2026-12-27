@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import test, { type TestContext } from 'node:test'
+import test, { before, type TestContext } from 'node:test'
 import { prisma } from '../../src/config/prisma.js'
+import { getProfile, loadHistoricalProfiles, profileDigest, profiles } from '../../src/modules/ai/profiles.js'
 import { vectorConfig } from '../../src/modules/ai/vector/config.js'
 import { runVectorIndexer } from '../../src/modules/ai/vector/indexer.js'
-import { parseSpaces } from '../../src/modules/ai/vector/points.js'
 import { startSync } from '../../src/modules/ai/vector-sync.js'
-import type { Store, VectorConfig } from '../../src/modules/ai/vector/types.js'
+import type { VectorConfig } from '../../src/modules/ai/vector/types.js'
+import { fakeStore, imageSpace, loadVectorCatalog, substitute } from './vector-fixture.js'
 
-const profile = { task: 'image.embedding', modelId: 'test', modelRevision: 'v1', dimension: 2 }
-const spaces = parseSpaces([profile])
+const spaces = [imageSpace]
 const WAIT_TURNS = 100
 const STOP_SETTLE_MS = 20
 
-function substitute(t: TestContext, target: object, key: string, value: unknown) {
-  const original = Reflect.get(target, key)
-  Reflect.set(target, key, value)
-  t.after(() => { Reflect.set(target, key, original) })
-}
+before(loadVectorCatalog)
 
 async function waitFor(predicate: () => boolean) {
   for (let turn = 0; turn < WAIT_TURNS; turn++) {
@@ -29,28 +25,29 @@ async function waitFor(predicate: () => boolean) {
 
 function installSyncFixture(t: TestContext) {
   const state = { collectionScans: 0, ensured: 0, leaseDeletes: 0 }
-  const store: Store = {
-    async collections() { state.collectionScans += 1; return [spaces[0].collection] },
+  const store = fakeStore({
+    async inspect() { state.collectionScans += 1; return { state: 'ready', points: 1 } },
     async ensure() { state.ensured += 1 },
     async healthy() { return true },
     async replace() { throw new Error('unexpected replace') },
     async search() { throw new Error('unexpected search') },
-    async drop() { throw new Error('unexpected drop') },
-  }
-  const config: VectorConfig = { spaces, store, intervalMs: 1000 }
-  substitute(t, prisma, '$executeRaw', async (sql: TemplateStringsArray) => {
-    if (sql.join('?').includes('DELETE FROM ai_vector_leases')) state.leaseDeletes += 1
-    return 1
+    async remove() { throw new Error('unexpected removal') },
   })
-  substitute(t, prisma, '$queryRaw', async () => [])
-  substitute(t, prisma.aiVectorEntry, 'findMany', async () => [])
+  const config: VectorConfig = { spaces, store, intervalMs: 1000 }
+  substitute(t, prisma, {
+    $executeRaw: async (sql: TemplateStringsArray) => {
+      if (sql.join('?').includes('DELETE FROM ai_vector_leases')) state.leaseDeletes += 1
+      return 1
+    },
+    $queryRaw: async (sql: TemplateStringsArray) => sql.join('?').includes('SELECT DISTINCT r.profile_id')
+      ? [{ profileId: imageSpace.profileId }] : [],
+  })
   return { config, state }
 }
 
 test('indexing mode defaults to embedded and rejects unknown values without touching inline config', t => {
   const base = {
     AI_VECTOR_ENABLED: 'true',
-    AI_VECTOR_SPACES: JSON.stringify([profile]),
     AI_QDRANT_URL: 'http://qdrant:6333',
     AI_QDRANT_API_KEY: 'test',
   }
@@ -58,7 +55,7 @@ test('indexing mode defaults to embedded and rejects unknown values without touc
   assert.equal(vectorConfig({ ...base, AI_VECTOR_INDEXING_MODE: 'embedded' })?.indexingMode, 'embedded')
   const dedicated = vectorConfig({ ...base, AI_VECTOR_INDEXING_MODE: 'dedicated' })
   assert.equal(dedicated?.indexingMode, 'dedicated')
-  assert.deepEqual(dedicated?.spaces, spaces)
+  assert.deepEqual(dedicated?.spaces.find(space => space.profileId === imageSpace.profileId), imageSpace)
   t.mock.method(console, 'warn', () => {})
   assert.equal(vectorConfig({ ...base, AI_VECTOR_INDEXING_MODE: 'unknown' }), undefined)
 })
@@ -85,4 +82,22 @@ test('dedicated indexer syncs until aborted and refuses missing configuration', 
   await running
   assert.equal(state.collectionScans, 1)
   assert.equal(state.leaseDeletes, 1)
+})
+
+test('the vector config getter retains persisted historical spaces after retirement', async t => {
+  const config = vectorConfig({ AI_VECTOR_ENABLED: 'true', AI_QDRANT_URL: 'http://qdrant:6333', AI_QDRANT_API_KEY: 'test' })
+  assert.ok(config)
+  const rows = profiles().map(({ id, ...spec }) => ({
+    id, task: spec.task, modelId: spec.modelId, modelRevision: spec.modelRevision, spec, specDigest: profileDigest(spec),
+  }))
+  substitute(t, prisma.aiProfile, { findMany: async () => rows })
+  const original = process.env.AI_PROFILES
+  t.after(() => {
+    if (original === undefined) delete process.env.AI_PROFILES
+    else process.env.AI_PROFILES = original
+  })
+  process.env.AI_PROFILES = '[]'
+  await loadHistoricalProfiles()
+  assert.equal(getProfile(imageSpace.profileId), undefined)
+  assert.deepEqual(config.spaces.find(space => space.profileId === imageSpace.profileId), imageSpace)
 })

@@ -8,4 +8,7 @@ export const aiConfig = {
   get videoFaceAnalysis() {
     return process.env.VIDEO_FACE_ANALYSIS_ENABLED === 'true'
   },
+  get additionalProfiles() {
+    return process.env.AI_PROFILES ?? '[]'
+  },
 }

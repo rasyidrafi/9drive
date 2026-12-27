@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { FACE_DIMENSION } from '../../src/modules/ai/face-pipeline.js'
+import test, { before } from 'node:test'
+import { getProfile, loadProfileCatalog, profileId } from '../../src/modules/ai/profile-catalog.js'
+import { faceProfileId, faceVector } from './face-fixture.js'
 import type { MatchInput } from '../../src/modules/ai/people/match-evidence.js'
 import { match } from '../../src/modules/ai/people/match.js'
+import { proposeMerge } from '../../src/modules/ai/people/auto-merge.js'
+import { peoplePolicy, withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import { representatives } from '../../src/modules/ai/people/representatives.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
 
+before(loadProfileCatalog)
+
 function face(id: string, fields: Partial<Face> = {}): Face {
-  return { id, fileId: id, jobId: id, slot: 0, space: 'face', confirmed: false, personId: null,
+  return { id, fileId: id, resultId: id, slot: 0, space: faceProfileId, confirmed: false, personId: null,
     quality: 0.9, skipped: false, rejected: [], suggestion: null, ...fields }
 }
 
@@ -22,7 +27,7 @@ function book(faces: Face[], people: Person[] = []): Book {
 
 function direction(degrees: number): number[] {
   const angle = degrees * Math.PI / 180
-  return [Math.cos(angle), Math.sin(angle), ...Array<number>(FACE_DIMENSION - 2).fill(0)]
+  return faceVector(Math.cos(angle), Math.sin(angle))
 }
 
 function input(target: string, angles: Record<string, number>): MatchInput {
@@ -69,7 +74,7 @@ test('incomplete, omitted, or malformed vectors cannot authorize a new decision'
   const data = book([face('a'), face('b'), face('c', { confirmed: true, personId: 'known' })], [person('known')])
   const evidence = input('a', { a: 0, b: 14, c: 29 })
   assert.equal(match(data, { ...evidence, complete: false }), data)
-  for (const vector of [undefined, [1], direction(0).map(() => 0), direction(0).map(() => Number.NaN)]) {
+  for (const vector of [undefined, [1], faceVector(2), direction(0).map(() => 0), direction(0).map(() => Number.NaN)]) {
     const vectors = new Map(evidence.vectors)
     if (vector) vectors.set('c', vector)
     else vectors.delete('c')
@@ -152,7 +157,7 @@ test('manual decisions and exclusions win; inherited dictionary entries are not 
   assert.equal(match(manual, input('t', { t: 90, a: 0, b: 0 })), manual)
 })
 
-test('representatives prefer confirmed independent sources and bound both reference sets per space', () => {
+test('representatives prefer confirmed independent sources and reject mixed profiles', () => withPeoplePolicy(faceProfileId, () => {
   const confirmed = face('confirmed', { confirmed: true, personId: 'p', quality: 0.5, evidenceKey: 'burst' })
   const core = face('core', { core: true, personId: 'p', quality: 1, evidenceKey: 'burst' })
   const peripheral = face('peripheral', { personId: 'p', quality: 1 })
@@ -167,5 +172,58 @@ test('representatives prefer confirmed independent sources and bound both refere
   assert.ok(!selected.positive.includes(core) && !selected.positive.includes(peripheral))
   assert.deepEqual(representatives([...faces].reverse(), 'p'), selected)
   const other = face('other', { personId: 'p', core: true, space: 'other' })
-  assert.ok(representatives([...faces, other], 'p').positive.includes(other))
+  assert.deepEqual(representatives([...faces, other], 'p'), { positive: [], negative: [] })
+}))
+
+test('identical vectors cannot bridge profiles and an unknown profile has no fallback', () => {
+  const data = book([face('a'), face('b', { space: 'other' })])
+  assert.equal(match(data, input('a', { a: 0, b: 0 })), data)
+  assert.throws(() => withPeoplePolicy('other', () => assert.fail()), /not approved/)
+})
+
+test('approved synthetic profiles use their own exact dimensions; analysis-only profiles cannot group', t => {
+  const base = getProfile(faceProfileId)
+  assert.ok(base?.task === 'face.analysis')
+  const { id: _id, ...contract } = base
+  const synthetic = { ...contract, modelId: 'test/synthetic-face', dimension: 256,
+    label: 'Synthetic Face', adapter: 'external', releaseLock: null }
+  const analysisOnly = { ...synthetic, modelId: 'test/analysis-only', peoplePolicy: null }
+  const sameDimension = { ...synthetic, modelId: 'test/another-face', dimension: 512 }
+  const previous = process.env.AI_PROFILES
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_PROFILES
+    else process.env.AI_PROFILES = previous
+  })
+  process.env.AI_PROFILES = JSON.stringify([synthetic, analysisOnly, sameDimension])
+  const data = book(['a', 'b'].map(id => face(id, { space: profileId(synthetic) })))
+  const request = input('a', { a: 0, b: 0 })
+  assert.equal(match(data, request), data)
+  const vectors = new Map([...request.vectors].map(([id, vector]) => [id, vector.slice(0, 256)]))
+  assert.equal(Object.keys(match(data, { ...request, vectors }).people).length, 1)
+  const unapproved = book(['a', 'b'].map(id => face(id, { space: profileId(analysisOnly) })))
+  assert.equal(match(unapproved, { ...request, vectors }), unapproved)
+  const mixed = book([face('a'), face('b', { space: profileId(sameDimension) })])
+  assert.equal(match(mixed, request), mixed)
+})
+
+test('async policy scope stays active only inside its callback', async () => {
+  assert.throws(peoplePolicy, /requires a profile/)
+  await withPeoplePolicy(faceProfileId, async () => {
+    await Promise.resolve()
+    assert.ok(peoplePolicy().merge > peoplePolicy().create)
+    assert.throws(() => withPeoplePolicy('other', () => assert.fail()), /scope mismatch/)
+  })
+  assert.throws(peoplePolicy, /requires a profile/)
+})
+
+test('even very strong local merge evidence needs review when identity links differ', () => {
+  const people = [person('p'), person('q')]
+  const faces = ['a', 'b', 'c', 'd'].map((id, index) => face(id, { personId: index < 2 ? 'p' : 'q', core: true }))
+  const mergeInput = { target: 'p', active: new Set(faces.map(row => row.id)), complete: true,
+    vectors: new Map(faces.map(row => [row.id, direction(0)])) }
+  const identity = 'identity'
+  assert.equal(proposeMerge(book(faces, people), mergeInput)?.needsReview, false)
+  assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, person('q')]), mergeInput)?.needsReview, true)
+  assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, { ...person('q'), identityId: 'different' }]), mergeInput)?.needsReview, true)
+  assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, { ...person('q'), identityId: identity }]), mergeInput)?.needsReview, false)
 })

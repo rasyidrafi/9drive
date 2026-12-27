@@ -40,6 +40,18 @@ function createPerson(book: ActionBook, attributes: { ids: string[]; name?: stri
   book.assign(ids, id)
 }
 
+function splitPerson(book: ActionBook, ids: string[]) {
+  const groups = new Map<string, string[]>()
+  for (const id of ids) {
+    const source = book.assertEligible(id).personId
+    if (source === null) continue
+    const group = groups.get(source)
+    if (group) group.push(id)
+    else groups.set(source, [id])
+  }
+  for (const group of groups.values()) createPerson(book, { ids: group })
+}
+
 function applyFaceAction(book: ActionBook, act: FaceAction): void {
   if (act.type === 'create') return createPerson(book, act)
   if ('personId' in act) book.assertPerson(act.personId)
@@ -53,7 +65,7 @@ function applyFaceAction(book: ActionBook, act: FaceAction): void {
     case 'skip':
       for (const id of ids) book.mutableFace(id).skipped = true
       return
-    case 'split': return book.split(ids)
+    case 'split': return splitPerson(book, ids)
   }
 }
 

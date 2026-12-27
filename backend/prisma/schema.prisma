@@ -37,6 +37,7 @@ model User {
   workerPolicy WorkerPolicy?
   processingJobs ProcessingJob[]
   aiAutomationPolicy AiAutomationPolicy?
+  aiOwnerProfiles AiOwnerProfile[]
   aiVectorPolicy AiVectorPolicy?
   aiPeopleState  AiPeopleState?
   canonicalPreviews AiCanonicalPreview[]
@@ -272,6 +273,7 @@ model File {
   thumbnailOverride  ThumbnailOverride?
   canonicalPreviews  AiCanonicalPreview[]
 
+  @@unique([userId, id], map: "files_owner_key")
   @@index([userId])
   @@index([userId, status, createdAt])
   @@index([userId, status, folderId, createdAt])
@@ -609,7 +611,7 @@ model RegisteredWorker {
   mediaFormats        Json?
   mediaHeartbeatAt    DateTime?
   mediaOnlineSince    DateTime?
-  managedKey          String?   @map("managed_key") @db.VarChar(48)
+  managedKey          String?   @map("managed_key") @db.VarChar(96)
   cloudConfig         String?   @map("cloud_config") @db.Text
   cloudLastRun        DateTime? @map("cloud_last_run")
   cloudError          String?   @map("cloud_error") @db.VarChar(100)
@@ -635,12 +637,53 @@ model RegisteredWorker {
   @@map("workers")
 }
 
+model AiProfile {
+  id            String   @id @db.Char(64)
+  task          String   @db.VarChar(48)
+  modelId       String   @map("model_id") @db.VarChar(96)
+  modelRevision String   @map("model_revision") @db.VarChar(96)
+  spec          Json
+  specDigest    String   @map("spec_digest") @db.Char(64)
+  createdAt     DateTime @default(now()) @map("created_at")
+  owners        AiOwnerProfile[]
+  grants        AiAutomationGrant[]
+  jobs          AiJob[]
+  results       AiResult[]
+
+  @@unique([task, modelId, modelRevision], map: "ai_profile_model_key")
+  @@unique([task, id], map: "ai_profile_task_key")
+  @@unique([task, id, modelId, modelRevision], map: "ai_profile_exact_key")
+  @@map("ai_profiles")
+}
+
+enum AiProfileDisposition {
+  available
+  archived
+  erasing
+}
+
+model AiOwnerProfile {
+  userId      String               @map("user_id") @db.Char(36)
+  profileId   String               @map("profile_id") @db.Char(64)
+  disposition AiProfileDisposition @default(available)
+  scopeEpoch  Int                  @default(0) @map("scope_epoch")
+  retainIndex Boolean              @default(true) @map("retain_index")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profile     AiProfile            @relation(fields: [profileId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  peopleScope AiPeopleScope?
+
+  @@id([userId, profileId])
+  @@map("ai_owner_profiles")
+}
+
 model AiAutomationPolicy {
   userId      String               @id @map("user_id") @db.Char(36)
   consent     Boolean              @default(false)
   faceConsent Boolean              @default(false) @map("face_consent")
   videoFaceConsent Boolean         @default(false) @map("video_face_consent")
   videoFaceEffectiveAfter DateTime? @map("video_face_effective_after")
+  policyVersion Int                 @default(0) @map("policy_version")
   tasks       Json
   user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   grants      AiAutomationGrant[]
@@ -653,11 +696,11 @@ model AiAutomationGrant {
   id             String             @id @default(uuid()) @db.Char(36)
   userId         String             @map("user_id") @db.Char(36)
   task           String             @db.VarChar(48)
-  modelId        String             @map("model_id") @db.VarChar(96)
-  modelRevision  String             @map("model_revision") @db.VarChar(96)
+  profileId      String?            @map("profile_id") @db.Char(64)
   effectiveAfter DateTime           @map("effective_after")
   effectiveUntil DateTime?          @map("effective_until")
   policy         AiAutomationPolicy @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  profile        AiProfile?         @relation(fields: [task, profileId], references: [task, id], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([userId, effectiveAfter], map: "ai_automation_grant_start_idx")
   @@index([userId, effectiveUntil], map: "ai_automation_grant_end_idx")
@@ -677,6 +720,11 @@ model AiJob {
   task           String    @db.VarChar(48)
   modelId        String    @map("model_id") @db.VarChar(96)
   modelRevision  String    @map("model_revision") @db.VarChar(96)
+  profileId      String?   @map("profile_id") @db.Char(64)
+  baseResultId   String?   @map("base_result_id") @db.Char(36)
+  baseRevision   Int?      @map("base_revision")
+  sourceVersion  String?   @map("source_version") @db.Char(64)
+  scopeEpoch     Int?      @map("scope_epoch")
   executionModelId       String? @map("execution_model_id") @db.VarChar(96)
   executionModelRevision String? @map("execution_model_revision") @db.VarChar(96)
   taxonomyVersion        Int     @default(1) @map("taxonomy_version")
@@ -693,16 +741,18 @@ model AiJob {
   leaseExpiresAt DateTime? @map("lease_expires_at")
   completedAt    DateTime? @map("completed_at")
   errorCode      String?   @map("error_code") @db.VarChar(48)
-  result         Json?
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
-  peopleSource   AiPeopleSource?
+  published      AiResult? @relation("AiPublishedResult")
+  pinnedResult   AiResult? @relation("AiPinnedResult")
   worker         RegisteredWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
-  file           File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  file           File      @relation(fields: [userId, fileId], references: [userId, id], onDelete: Cascade, map: "ai_job_owner_file_fkey")
+  profile        AiProfile? @relation(fields: [task, profileId, modelId, modelRevision], references: [task, id, modelId, modelRevision], onDelete: Restrict, onUpdate: Restrict, map: "ai_job_exact_profile_fkey")
 
   @@unique([fileId, task, modelId, modelRevision])
-  @@unique([userId, id, fileId], map: "ai_job_people_source_key")
-  @@index([task, status, id], map: "ai_job_vector_scan_idx")
+  @@unique([userId, id, fileId, task], map: "ai_job_result_key")
+  @@unique([userId, id, fileId, task, profileId], map: "ai_job_pinned_result_key")
+  @@index([userId, fileId], map: "ai_job_owner_file_idx")
   @@index([userId, task, modelId, modelRevision, status, priority, availableAt, id], map: "ai_job_claim_idx")
   @@index([userId, task, status, priority, availableAt, id], map: "ai_job_task_claim_idx")
   @@index([workerId, status, leaseExpiresAt])
@@ -710,7 +760,38 @@ model AiJob {
   @@index([userId, updatedAt])
   @@index([userId, automatic, status, task], map: "ai_job_auto_revoke_idx")
   @@index([userId, modelId, modelRevision, updatedAt], map: "ai_job_profile_idx")
+  @@index([userId, profileId, updatedAt], map: "ai_job_owner_profile_idx")
   @@map("ai_jobs")
+}
+
+model AiResult {
+  id               String     @id @default(uuid()) @db.Char(36)
+  jobId            String     @unique @map("job_id") @db.Char(36)
+  userId           String     @map("user_id") @db.Char(36)
+  fileId           String     @map("file_id") @db.Char(36)
+  task             String     @db.VarChar(48)
+  profileId        String?    @map("profile_id") @db.Char(64)
+  modelId          String     @map("model_id") @db.VarChar(96)
+  modelRevision    String     @map("model_revision") @db.VarChar(96)
+  taxonomyVersion  Int        @default(1) @map("taxonomy_version")
+  sourceVersion    String     @map("source_version") @db.Char(64)
+  frameDigests     Json?      @map("frame_digests")
+  result           Json
+  completedAt      DateTime   @map("completed_at")
+  videoFaceConsent Boolean    @default(false) @map("video_face_consent")
+  job              AiJob      @relation("AiPublishedResult", fields: [userId, jobId, fileId, task], references: [userId, id, fileId, task], onDelete: Cascade, map: "ai_result_job_fkey")
+  // The publication transaction also checks null parity; nullable FKs do not.
+  pinnedJob        AiJob?     @relation("AiPinnedResult", fields: [userId, jobId, fileId, task, profileId], references: [userId, id, fileId, task, profileId], onDelete: Cascade, onUpdate: NoAction, map: "ai_result_pinned_job_fkey")
+  profile          AiProfile? @relation(fields: [task, profileId, modelId, modelRevision], references: [task, id, modelId, modelRevision], onDelete: Restrict, onUpdate: Restrict, map: "ai_result_exact_profile_fkey")
+  peopleSource     AiPeopleSource?
+
+  @@unique([userId, jobId, fileId, task], map: "ai_result_owner_job_key")
+  @@unique([userId, jobId, fileId, task, profileId], map: "ai_result_pinned_job_key")
+  @@unique([userId, profileId, id, fileId, completedAt], map: "ai_result_people_source_key")
+  @@index([userId, fileId, task, profileId], map: "ai_result_file_task_idx")
+  @@index([userId, profileId, completedAt, id], map: "ai_result_scope_scan_idx")
+  @@index([task, id], map: "ai_result_task_scan_idx")
+  @@map("ai_results")
 }
 
 model AiLabelTaxonomy {
@@ -732,8 +813,9 @@ model AiVectorPolicy {
 
 // No foreign key: deletion of the source must leave a durable cleanup record.
 model AiVectorEntry {
-  jobId           String    @id @map("job_id") @db.Char(36)
+  resultId        String    @id @map("result_id") @db.Char(36)
   userId          String    @map("user_id") @db.Char(36)
+  profileId       String    @map("profile_id") @db.Char(64)
   collection      String    @db.VarChar(76)
   sourceUpdatedAt DateTime  @map("source_updated_at")
   state           String    @db.VarChar(16)
@@ -741,6 +823,7 @@ model AiVectorEntry {
   syncedAt        DateTime? @map("synced_at")
 
   @@index([userId, state])
+  @@index([userId, profileId, state], map: "ai_vector_entry_scope_state_idx")
   @@index([collection])
   @@map("ai_vector_entries")
 }
@@ -758,63 +841,89 @@ model AiPeopleState {
   userId     String    @id @map("user_id") @db.Char(36)
   enabled    Boolean   @default(false)
   revision   Int       @default(0)
-  workKey    String?   @map("work_key") @db.Char(64)
-  cursor     String?   @db.Char(64)
-  failed     Boolean   @default(false)
-  lastSyncAt DateTime? @map("last_sync_at")
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  persons    AiPerson[]
-  sources    AiPeopleSource[]
+  scopes     AiPeopleScope[]
+  identities PeopleIdentity[]
   operations AiPeopleOperation[]
 
   @@map("ai_people_states")
 }
 
-model AiPerson {
+model AiPeopleScope {
+  userId     String    @map("user_id") @db.Char(36)
+  profileId  String    @map("profile_id") @db.Char(64)
+  workKey    String?   @map("work_key") @db.Char(64)
+  cursor     String?   @db.Char(64)
+  failed     Boolean   @default(false)
+  lastSyncAt DateTime? @map("last_sync_at")
+  enabled    Boolean   @default(false)
+  owner      AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  ownerProfile AiOwnerProfile @relation(fields: [userId, profileId], references: [userId, profileId], onDelete: Cascade)
+  clusters   AiCluster[]
+  sources    AiPeopleSource[]
+
+  @@id([userId, profileId])
+  @@map("ai_people_scopes")
+}
+
+model PeopleIdentity {
   id      String @id @db.Char(36)
   userId  String @map("user_id") @db.Char(36)
   name    String? @db.VarChar(191)
   hidden  Boolean @default(false)
   coverId String? @map("cover_id") @db.Char(64)
+  owner   AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  clusters AiCluster[]
+
+  @@unique([userId, id], map: "people_identity_owner_key")
+  @@index([userId, hidden], map: "people_identity_hidden_idx")
+  @@map("people_identities")
+}
+
+model AiCluster {
+  id      String @id @db.Char(36)
+  userId  String @map("user_id") @db.Char(36)
+  profileId String @map("profile_id") @db.Char(64)
+  identityId String? @map("identity_id") @db.Char(36)
   provisional Boolean @default(false)
   separated Json
-  owner   AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  scope   AiPeopleScope @relation(fields: [userId, profileId], references: [userId, profileId], onDelete: Cascade)
+  identity PeopleIdentity? @relation(fields: [userId, identityId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
   faces   AiPeopleFace[]
   rejections AiPeopleRejection[]
   firstQuestions AiPeopleQuestion[] @relation("AiPeopleQuestionFirst")
   secondQuestions AiPeopleQuestion[] @relation("AiPeopleQuestionSecond")
 
-  @@unique([userId, id], map: "ai_person_owner_key")
-  @@index([userId, hidden])
-  @@map("ai_people")
+  @@unique([userId, profileId, id], map: "ai_cluster_scope_key")
+  @@index([userId, identityId, profileId, id], map: "ai_cluster_identity_idx")
+  @@map("ai_clusters")
 }
 
 // The source version is checked on reads, even while reconciliation is offline.
 model AiPeopleSource {
-  jobId     String @id @map("job_id") @db.Char(36)
+  resultId  String @id @map("result_id") @db.Char(36)
   userId    String @map("user_id") @db.Char(36)
   fileId    String @map("file_id") @db.Char(36)
   version   DateTime
-  space     String @db.VarChar(76)
+  profileId String @map("profile_id") @db.Char(64)
   available Boolean @default(true)
   faces     AiPeopleFace[]
-  owner     AiPeopleState @relation(fields: [userId], references: [userId], onDelete: Cascade)
-  job       AiJob @relation(fields: [userId, jobId, fileId], references: [userId, id, fileId], onDelete: Cascade)
+  scope     AiPeopleScope @relation(fields: [userId, profileId], references: [userId, profileId], onDelete: Cascade)
+  result    AiResult @relation(fields: [userId, profileId, resultId, fileId, version], references: [userId, profileId, id, fileId, completedAt], onDelete: Cascade, onUpdate: NoAction, map: "ai_people_source_result_fkey")
 
-  @@unique([userId, jobId, fileId], map: "ai_people_source_job_key")
-  @@unique([userId, jobId, fileId, space], map: "ai_people_source_observation_key")
-  @@index([userId, space])
+  @@unique([userId, profileId, resultId, fileId], map: "ai_people_source_observation_key")
+  @@unique([userId, profileId, resultId, fileId, version], map: "ai_people_source_version_key")
   @@map("ai_people_sources")
 }
 
 model AiPeopleFace {
   id          String  @id @db.Char(64)
   userId      String  @map("user_id") @db.Char(36)
-  jobId       String  @map("job_id") @db.Char(36)
+  resultId    String  @map("result_id") @db.Char(36)
   fileId      String  @map("file_id") @db.Char(36)
   slot        Int
-  space       String  @db.VarChar(76)
-  personId    String? @map("person_id") @db.Char(36)
+  profileId   String  @map("profile_id") @db.Char(64)
+  clusterId   String? @map("cluster_id") @db.Char(36)
   confirmed   Boolean @default(false)
   core        Boolean @default(false)
   quality     Float   @default(0)
@@ -824,53 +933,56 @@ model AiPeopleFace {
   alternative String? @db.Char(36)
   skipped     Boolean @default(false)
   rejections  AiPeopleRejection[]
-  source      AiPeopleSource @relation(fields: [userId, jobId, fileId, space], references: [userId, jobId, fileId, space], onDelete: Cascade)
-  person      AiPerson? @relation(fields: [userId, personId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+  source      AiPeopleSource @relation(fields: [userId, profileId, resultId, fileId], references: [userId, profileId, resultId, fileId], onDelete: Cascade, map: "ai_people_face_source_fkey")
+  cluster     AiCluster? @relation(fields: [userId, profileId, clusterId], references: [userId, profileId, id], onDelete: NoAction, onUpdate: NoAction, map: "ai_people_face_cluster_fkey")
   work        AiPeopleWork?
   thumbnail   AiPeopleThumbnail?
 
-  @@unique([userId, id], map: "ai_people_face_owner_key")
-  @@unique([userId, jobId, slot], map: "ai_people_face_slot_key")
-  @@index([userId, jobId, fileId, space], map: "ai_people_face_source_idx")
-  @@index([userId, personId, space, confirmed, core], map: "ai_people_face_membership_idx")
+  @@unique([userId, profileId, id], map: "ai_people_face_scope_key")
+  @@unique([resultId, slot], map: "ai_people_face_slot_key")
+  @@index([userId, profileId, resultId, fileId], map: "ai_people_face_source_idx")
+  @@index([userId, profileId, clusterId, confirmed, core], map: "ai_people_face_membership_idx")
   @@index([userId, fileId], map: "ai_people_face_file_idx")
   @@map("ai_people_faces")
 }
 
 model AiPeopleThumbnail {
   userId     String @map("user_id") @db.Char(36)
+  profileId  String @map("profile_id") @db.Char(64)
   faceId     String @map("face_id") @db.Char(64)
   identity   String @db.Char(64)
   proof      String @db.Char(64)
   image      Bytes  @db.MediumBlob
-  face       AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade)
+  face       AiPeopleFace @relation(fields: [userId, profileId, faceId], references: [userId, profileId, id], onDelete: Cascade, map: "ai_people_thumbnail_face_fkey")
 
-  @@id([userId, faceId])
+  @@id([userId, profileId, faceId])
   @@map("ai_people_thumbnails")
 }
 
 model AiPeopleRejection {
   userId   String @map("user_id") @db.Char(36)
-  personId String @map("person_id") @db.Char(36)
+  profileId String @map("profile_id") @db.Char(64)
+  clusterId String @map("cluster_id") @db.Char(36)
   faceId   String @map("face_id") @db.Char(64)
-  person   AiPerson @relation(fields: [userId, personId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
-  face     AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+  cluster  AiCluster @relation(fields: [userId, profileId, clusterId], references: [userId, profileId, id], onDelete: Cascade, onUpdate: NoAction, map: "ai_people_rejection_cluster_fkey")
+  face     AiPeopleFace @relation(fields: [userId, profileId, faceId], references: [userId, profileId, id], onDelete: Cascade, onUpdate: NoAction, map: "ai_people_rejection_face_fkey")
 
-  @@id([userId, personId, faceId])
-  @@index([userId, faceId, personId], map: "ai_people_rejection_face_idx")
+  @@id([userId, profileId, clusterId, faceId])
+  @@index([userId, profileId, faceId, clusterId], map: "ai_people_rejection_face_idx")
   @@map("ai_people_rejections")
 }
 
 model AiPeopleQuestion {
   userId   String @map("user_id") @db.Char(36)
+  profileId String @map("profile_id") @db.Char(64)
   firstId  String @map("first_id") @db.Char(36)
   secondId String @map("second_id") @db.Char(36)
   evidence String @db.Char(64)
-  first    AiPerson @relation("AiPeopleQuestionFirst", fields: [userId, firstId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
-  second   AiPerson @relation("AiPeopleQuestionSecond", fields: [userId, secondId], references: [userId, id], onDelete: Cascade, onUpdate: NoAction)
+  first    AiCluster @relation("AiPeopleQuestionFirst", fields: [userId, profileId, firstId], references: [userId, profileId, id], onDelete: Cascade, onUpdate: NoAction, map: "ai_people_question_first_fkey")
+  second   AiCluster @relation("AiPeopleQuestionSecond", fields: [userId, profileId, secondId], references: [userId, profileId, id], onDelete: Cascade, onUpdate: NoAction, map: "ai_people_question_second_fkey")
 
-  @@id([userId, firstId, secondId])
-  @@index([userId, secondId], map: "ai_people_question_second_idx")
+  @@id([userId, profileId, firstId, secondId])
+  @@index([userId, profileId, secondId], map: "ai_people_question_second_idx")
   @@map("ai_people_questions")
 }
 
@@ -889,15 +1001,16 @@ model AiPeopleOperation {
 
 model AiPeopleWork {
   userId   String @map("user_id") @db.Char(36)
+  profileId String @map("profile_id") @db.Char(64)
   faceId   String @map("face_id") @db.Char(64)
   pass     Int    @default(0)
   revision Int
   readyAt  DateTime @default(now()) @map("ready_at") @db.DateTime(3)
-  face     AiPeopleFace @relation(fields: [userId, faceId], references: [userId, id], onDelete: Cascade)
+  face     AiPeopleFace @relation(fields: [userId, profileId, faceId], references: [userId, profileId, id], onDelete: Cascade, map: "ai_people_work_face_fkey")
 
-  @@id([userId, faceId])
-  @@index([userId, pass, faceId], map: "ai_people_work_pass_idx")
-  @@index([userId, readyAt, pass, faceId], map: "ai_people_work_ready_idx")
+  @@id([userId, profileId, faceId])
+  @@index([userId, profileId, pass, faceId], map: "ai_people_work_pass_idx")
+  @@index([userId, profileId, readyAt, faceId], map: "ai_people_work_ready_idx")
   @@map("ai_people_work")
 }
 

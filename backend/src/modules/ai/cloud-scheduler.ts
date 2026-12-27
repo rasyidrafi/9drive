@@ -9,7 +9,7 @@ import { classifyCloud, cloudConfigSchema } from './cloud.js'
 import { leasedFrames } from './input-service.js'
 import { allowsExecutor } from '../workers/executor-mode.js'
 import { claimJob, actOnLease } from './job-service.js'
-import { resultSchema } from './tasks.js'
+import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 import { loadTaxonomy } from './taxonomy-repository.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
@@ -47,14 +47,18 @@ export function due(cron: string, now: Date) {
 }
 
 async function completeCloudJob({ worker, config, signal }: CloudRun, job: CloudJob) {
-  if (job.taxonomyVersion == null) throw new Error('Missing taxonomy version')
+  if (job.task !== 'image.classification' || job.taxonomyVersion == null) throw new Error('Missing classification binding')
+  const remaining = Date.parse(job.leaseExpiresAt) - Date.now()
+  if (remaining <= 0) throw new Error('Cloud lease expired')
+  const leaseSignal = AbortSignal.any([signal, AbortSignal.timeout(remaining)])
   const taxonomy = await loadTaxonomy(job.taxonomyVersion)
-  const frames = await leasedFrames({ worker, id: job.id, leaseHash: tokenHash(job.leaseToken), signal })
+  const frames = await leasedFrames({ worker, id: job.id, leaseHash: tokenHash(job.leaseToken), signal: leaseSignal })
   if (frames?.length !== 1) throw new Error('Preview unavailable')
   const image = sharp(frames[0].encoded).flatten({ background: '#fff' })
   if (config.provider === 'typesafe') image.resize(TYPESAFE_IMAGE_SIDE_PX, TYPESAFE_IMAGE_SIDE_PX, { fit: 'contain', background: '#fff' })
   const jpeg = await image.jpeg({ quality: JPEG_QUALITY }).toBuffer()
-  const result = resultSchema.parse(await classifyCloud(config, { image: jpeg, taxonomy }))
+  const result = hierarchicalClassificationSchema.parse(await classifyCloud(config, { image: jpeg, taxonomy, signal: leaseSignal }))
+  leaseSignal.throwIfAborted()
   await actOnLease(worker, { id: job.id, rawToken: job.leaseToken, action: { kind: 'complete', result } })
 }
 

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import { boxColor, type DetailBox } from '@/lib/detail-box'
+import './timed-detections.css'
 
 export type TimedBox = DetailBox & { timestampMs: number; isFace: boolean }
 type Seek = { timestampMs: number; id: number; selected: TimedBox }
@@ -53,7 +54,7 @@ export function DetectionMarkers({ durationMs, currentMs }: { durationMs: number
     if (marker.timestampMs >= durationMs) continue
     points.set(`${marker.timestampMs}:${marker.isFace}`, marker)
   }
-  return <div data-testid="detection-markers" className="pointer-events-none absolute inset-0 z-[5]">
+  return <div data-testid="detection-markers" className="folio-detection-markers">
     {[...points].map(([key, marker]) => <button key={key} type="button"
       className="folio-detection-marker"
       data-paired={points.has(`${marker.timestampMs}:${!marker.isFace}`) ? (marker.isFace ? 'top' : 'bottom') : undefined}

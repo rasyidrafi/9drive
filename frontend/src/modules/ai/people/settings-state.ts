@@ -1,6 +1,7 @@
 import type { createVectorIndexSettings } from '../vector-index-settings'
 import type { Status as PeopleSettingsStatus } from './api'
-import type { createPeopleSettingsApi, PeopleSettingsAction } from './settings-api.ts'
+import type { GroupingScope } from './people-paths.ts'
+import { isGroupingScopeAction, type createPeopleSettingsApi, type PeopleSettingsAction } from './settings-api.ts'
 
 const HTTP_NOT_FOUND = 404
 const HTTP_CONFLICT = 409
@@ -43,8 +44,12 @@ function allowsAction(status: PeopleSettingsStatus, action: PeopleSettingsAction
     case 'reset':
       return true
     case 'retry':
-      return status.enabled && status.indexing && status.failed > 0
+      return status.enabled && status.indexing && hasGroupingWorkToRetry(status)
   }
+}
+
+export function hasGroupingWorkToRetry(status: PeopleSettingsStatus): boolean {
+  return status.failed > 0 || status.scopes?.some(scope => scope.disposition === 'available' && !scope.enabled) === true
 }
 
 function createSettingsStore() {
@@ -115,16 +120,17 @@ function pendingChange({ getSnapshot, requests }: SettingsRuntime) {
   return { confirmation, revision: status.revision }
 }
 
-async function confirmChange(runtime: SettingsRuntime) {
+async function confirmChange(runtime: SettingsRuntime, groupingScope?: GroupingScope) {
   const { api, requests, update } = runtime
   const change = pendingChange(runtime)
   if (!change) return
   const { confirmation, revision } = change
+  if (isGroupingScopeAction(confirmation) && groupingScope === undefined) return
   const controller = new AbortController()
   requests.write = controller
   update({ phase: 'saving', notice: null })
   try {
-    await api.mutate({ action: confirmation, revision, signal: controller.signal })
+    await api.mutate({ action: confirmation, revision, signal: controller.signal, groupingScope })
     if (!controller.signal.aborted) update({ notice: confirmation })
   } catch (error) {
     if (controller.signal.aborted) return
@@ -185,7 +191,7 @@ export function createPeopleSettings(api: SettingsApi) {
     close(this: void) {
       if (!requests.write && getSnapshot().confirmation) update({ confirmation: null })
     },
-    confirm: () => confirmChange(runtime),
+    confirm: (scope?: GroupingScope) => confirmChange(runtime, scope),
     cancel() {
       requests.read?.abort()
       requests.write?.abort()

@@ -2,7 +2,8 @@ import type { Prisma } from '@prisma/client'
 import type { CompressionAiFileOptions } from '../compression/dependencies.js'
 import { type MediaSource, mediaSourceSelect, sourceVersion } from '../media/version.js'
 import { grantApplies, taskSettingsSchema } from './automation-policy.js'
-import { queueProfile } from './tasks.js'
+import { getProfile, historicalProfile } from './profiles.js'
+import { isModelAgnostic } from './tasks.js'
 import { loadCurrentTaxonomy } from './taxonomy-repository.js'
 
 /* DESIGN: Waiting jobs have no worker and do not consume a lease or an attempt. A
@@ -167,9 +168,8 @@ export async function retireAi(
    * People sources. Do not delete the independent vector cleanup ledger. */
   await tx.aiJob.deleteMany({ where: { fileId, userId } })
   if (file) {
-    /* WHY: Replacement itself is the one reconsideration under today's policy. Do
-     * not let the upload reconciler later replay a historical model grant for
-     * a file whose original upload had not yet reached its checkpoint. */
+    /* WHY: Replacement already reconsiders the original upload under its exact
+     * window and current consent. The upload reconciler must not do it again. */
     await tx.$executeRaw`UPDATE files SET ai_automation_processed_at = UTC_TIMESTAMP(3)
       WHERE id = ${fileId} AND user_id = ${userId}`
   }
@@ -204,24 +204,38 @@ async function requeueReplacement(
   if (!parsed.success) return // WHY: Malformed policy must never grant consent.
   const grants = await tx.aiAutomationGrant.findMany({
     where: { userId },
-    select: { task: true, effectiveAfter: true, effectiveUntil: true },
+    select: { task: true, profileId: true, effectiveAfter: true, effectiveUntil: true },
   })
-  const eligible = parsed.data.filter(
-    (row) =>
-      row.enabled &&
-      (row.task !== 'face.analysis' || policy.faceConsent) &&
-      grants.some((grant) => grant.task === row.task && grantApplies(grant, uploadedAt)),
-  )
-  if (!eligible.length) return
+  const enabled = new Set<string>(parsed.data.filter(row => row.enabled &&
+    (row.task !== 'face.analysis' || policy.faceConsent)).map(row => row.task))
+  const matching = grants.filter(grant => enabled.has(grant.task) && grantApplies(grant, uploadedAt))
+  const targets = await replacementTargets(tx, { userId, matching })
+  if (!targets.length) return
   const taxonomyVersion = (await loadCurrentTaxonomy(tx)).version
   await tx.aiJob.createMany({
-    data: eligible.map((row) => ({
+    data: targets.map((target) => ({
       userId,
       fileId,
-      ...queueProfile(row),
+      ...target,
       automatic: true,
       taxonomyVersion,
     })),
     skipDuplicates: true,
+  })
+}
+
+async function replacementTargets(tx: Prisma.TransactionClient, { userId, matching }: {
+  userId: string; matching: Array<{ task: string; profileId: string | null }>
+}) {
+  const profileIds = matching.flatMap(grant => grant.profileId ?? [])
+  const scopes = profileIds.length ? await tx.aiOwnerProfile.findMany({
+    where: { userId, profileId: { in: profileIds }, disposition: 'available' }, select: { profileId: true },
+  }) : []
+  const available = new Set(scopes.map(scope => scope.profileId))
+  return matching.flatMap<Pick<Prisma.AiJobCreateManyInput, 'task' | 'profileId' | 'modelId' | 'modelRevision'>>(({ task, profileId }) => {
+    if (profileId === null) return isModelAgnostic(task) ? [{ task, profileId, modelId: '', modelRevision: '' }] : []
+    const profile = available.has(profileId) ? getProfile(profileId) ?? historicalProfile(profileId) : undefined
+    if (profile?.task !== task) return []
+    return [{ task, profileId, modelId: profile.modelId, modelRevision: profile.modelRevision }]
   })
 }

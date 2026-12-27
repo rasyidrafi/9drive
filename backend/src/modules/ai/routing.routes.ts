@@ -11,9 +11,10 @@ import { privateResponse } from '../../middleware/private-response.middleware.js
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { mergeOwnerPolicy } from '../workers/policy.js'
-import { enrollmentGrantsSchema } from './enrollment.js'
+import { approvedGrantsSchema } from './enrollment.js'
 import {
   MAX_ROUTING_WORKER_ID_LENGTH,
+  managedLocalGrant,
   mergeRoutingRecord,
   parseRouting,
   resolveRouting,
@@ -49,6 +50,7 @@ const workerSelect = {
   id: true,
   status: true,
   grants: true,
+  managedKey: true,
   compressionGrants: true,
   processingGrants: true,
 } as const
@@ -69,6 +71,13 @@ function publicRouting(routing: ResolvedRouting) {
   return { routing, tasks: [...tasks] }
 }
 
+function supportedTasks(row: { managedKey: string | null; grants: unknown; compressionGrants: unknown; processingGrants: unknown }) {
+  if (row.compressionGrants != null || row.processingGrants != null) return undefined
+  if (row.managedKey != null && row.managedKey !== 'cloud' && managedLocalGrant(row) === undefined) return undefined
+  const grants = approvedGrantsSchema.safeParse(row.grants)
+  return grants.success ? new Set(grants.data.map(grant => grant.task)) : undefined
+}
+
 async function validateSpecificRouting(userId: string, patch: RoutingMap): Promise<void> {
   const specific = Object.entries(patch).filter(
     (entry): entry is [Task, RoutingRule & { mode: 'specific'; workerId: string }] =>
@@ -82,10 +91,8 @@ async function validateSpecificRouting(userId: string, patch: RoutingMap): Promi
   })
   const supported = new Map<string, Set<string>>()
   for (const row of rows) {
-    if (row.compressionGrants != null || row.processingGrants != null) continue
-    const grants = enrollmentGrantsSchema.safeParse(row.grants)
-    if (!grants.success) continue
-    supported.set(row.id, new Set(grants.data.map((grant) => grant.task)))
+    const supportedByWorker = supportedTasks(row)
+    if (supportedByWorker) supported.set(row.id, supportedByWorker)
   }
   for (const [task, rule] of specific) {
     if (!supported.get(rule.workerId)?.has(task)) validationError()

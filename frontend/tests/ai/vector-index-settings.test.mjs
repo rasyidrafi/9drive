@@ -6,6 +6,25 @@ import {
 
 const off = { image: false, face: false }
 const status = (policy = off) => ({ healthy: true, indexed: 3, pending: 1, failed: 2, points: 8, policy, lastSyncAt: '2026-01-01T00:00:00.000Z' })
+
+test('index retry addresses one retained profile and refreshes coverage without changing consent', async () => {
+  const calls = []
+  const scope = { profileId: 'profile/a', retainIndex: true, state: 'failed', indexed: 3, pending: 1, failed: 2, cleanupPending: 0 }
+  const settings = createVectorIndexSettings(createVectorIndexApi(async (path, options) => {
+    calls.push([path, options.method ?? 'GET', options.body])
+    if (options.method === 'POST') return { profileId: scope.profileId, queued: true }
+    return { ...status(), profiles: [scope] }
+  }))
+  await settings.refresh()
+  await settings.retryProfile(scope.profileId)
+  assert.deepEqual(calls, [
+    ['/system/ai/vector/status', 'GET', undefined],
+    ['/system/ai/vector/profiles/profile%2Fa/retry', 'POST', '{}'],
+    ['/system/ai/vector/status', 'GET', undefined],
+  ])
+  assert.equal(settings.getSnapshot().notice, 'retry-queued')
+  assert.deepEqual(settings.getSnapshot().status.profiles, [scope])
+})
 const httpError = (status) => Object.assign(new Error('Unavailable'), { status })
 
 test('vector settings uses uncached status and the two-field policy contract', async () => {

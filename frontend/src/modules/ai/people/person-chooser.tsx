@@ -2,8 +2,11 @@ import { useEffect, useId, useState } from 'react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { PEOPLE_PAGE_SIZE, peopleApi, personLabel, type PeopleList, type Person } from './api'
+import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, peopleApi, personLabel, type PeopleList, type Person } from './api'
 import { plural } from './people-format'
+import { ProfileBadges } from './profile-labels'
+import { usePeopleWithdrawal } from './profile-label-context'
+import { isEligibleChoice, type ChoiceScope } from './person-choice-policy'
 import Thumbnail from './thumbnail'
 
 const SEARCH_DEBOUNCE_MS = 180
@@ -11,26 +14,31 @@ const pageSize = PEOPLE_PAGE_SIZE
 
 type PersonResult = { request: string; scope: string; page: PeopleList | null }
 
-function usePersonResults({ hidden, query, offset, request, scope }: {
-  hidden: boolean; query: string; offset: number; request: string; scope: string
+function usePersonResults({ hidden, query, offset, request, scope, profileId, revision }: {
+  hidden: boolean; query: string; offset: number; request: string; scope: string; profileId?: string; revision?: number
 }) {
   const [result, setResult] = useState<PersonResult>()
+  const withdraw = usePeopleWithdrawal()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     const timer = window.setTimeout(() => {
-      void peopleApi.listPeople({ hidden, query, offset, signal }).then(
+      void peopleApi.listPeople({ hidden, query, offset, signal, mode: profileId === undefined ? 'unified' : 'byProfile', profileId, revision }).then(
         (page) => { if (!signal.aborted) setResult({ request, scope, page }) },
-        () => { if (!signal.aborted) setResult({ request, scope, page: null }) },
+        (error: unknown) => {
+          if (signal.aborted) return
+          if (isPeopleAccessDenied(error)) withdraw?.()
+          setResult({ request, scope, page: null })
+        },
       )
     }, query !== '' ? SEARCH_DEBOUNCE_MS : 0)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [hidden, offset, query, request, scope])
+  }, [hidden, offset, query, request, scope, profileId, revision, withdraw])
   return { result, current: result?.request === request ? result : null }
 }
 
 function PersonChooserSearch({ query, hidden, onChangeQuery, onChangeHidden }: {
-  query: string; hidden: boolean; onChangeQuery: (value: string) => void; onChangeHidden: (checked: boolean) => void
+  query: string; hidden: boolean; onChangeQuery: (value: string) => void; onChangeHidden?: (checked: boolean) => void
 }) {
   const id = useId()
   return (
@@ -41,10 +49,10 @@ function PersonChooserSearch({ query, hidden, onChangeQuery, onChangeHidden }: {
         onChange={(event) => onChangeQuery(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }}
       />
-      <label className="flex min-h-9 items-center gap-2 text-sm">
+      {onChangeHidden && <label className="flex min-h-9 items-center gap-2 text-sm">
         <input type="checkbox" checked={hidden} className="accent-primary" onChange={(event) => onChangeHidden(event.target.checked)} />
         Search hidden people instead
-      </label>
+      </label>}
     </>
   )
 }
@@ -64,7 +72,8 @@ function PersonChoice({ name, person, checked, onSelect }: { name: string; perso
       )}
       <span className="min-w-0 flex-1 text-sm">
         <span className="block font-semibold break-words">{personLabel(person)}</span>
-        <span className="text-xs text-dim">{plural(person.photoCount, 'photo')}</span>
+        <span className="text-xs text-dim">{plural(person.photoCount, 'unique file')}</span>
+        <ProfileBadges profileIds={person.profileIds} />
       </span>
     </label>
   )
@@ -83,7 +92,7 @@ function PersonChooserOptions({ name, page, trimmedQuery, options, selected, onS
       <legend className="sr-only">Choose a destination person</legend>
       <div className="max-h-48 space-y-1 overflow-y-auto p-1">
         {options.map((person) => (
-          <PersonChoice key={person.id} name={name} person={person} checked={selected?.id === person.id} onSelect={onSelect} />
+          <PersonChoice key={`${person.kind}:${person.id}`} name={name} person={person} checked={selected?.id === person.id} onSelect={onSelect} />
         ))}
       </div>
     </fieldset>
@@ -108,36 +117,39 @@ function PersonChooserPager({ offset, result, current, scope, page, onOffset }: 
   )
 }
 
-export function PersonChooser({ exclude, selected, onSelect }: {
+export function PersonChooser({ exclude, selected, onSelect, profileId, linkFromProfileId, mergeFromIdentityId, allowHidden = false }: ChoiceScope & {
   exclude: string[]; selected: Person | null; onSelect: (person: Person | null) => void
+  allowHidden?: boolean
 }) {
   const groupId = useId()
   const [query, setQuery] = useState('')
   const [hidden, setHidden] = useState(false)
   const [offset, setOffset] = useState(0)
   const [retry, setRetry] = useState(0)
+  const [revision, setRevision] = useState<number | undefined>()
   const trimmedQuery = query.trim()
-  const scope = JSON.stringify([trimmedQuery, hidden])
+  const scope = JSON.stringify([trimmedQuery, hidden, profileId])
   const request = JSON.stringify([scope, offset, retry])
-  const { result, current } = usePersonResults({ hidden, query: trimmedQuery, offset, request, scope })
+  const { result, current } = usePersonResults({ hidden, query: trimmedQuery, offset, request, scope, profileId, revision })
   const page = current?.page ?? null
   const excludedIds = new Set(exclude)
-  const options = page?.items.filter((person) => !excludedIds.has(person.id)) ?? []
-  const changeQuery = (value: string) => { setQuery(value); if (value.trim() !== trimmedQuery) { setOffset(0); onSelect(null) } }
-  const changeHidden = (checked: boolean) => { setHidden(checked); setOffset(0); onSelect(null) }
+  const options = page?.items.filter((person) => !excludedIds.has(person.id) && isEligibleChoice(person, { profileId, linkFromProfileId, mergeFromIdentityId })) ?? []
+  const resetSelection = () => { setOffset(0); setRevision(undefined); onSelect(null) }
+  const changeQuery = (value: string) => { setQuery(value); if (value.trim() !== trimmedQuery) resetSelection() }
+  const changeHidden = (checked: boolean) => { setHidden(checked); resetSelection() }
 
   return (
     <div className="grid gap-2">
-      <PersonChooserSearch query={query} hidden={hidden} onChangeQuery={changeQuery} onChangeHidden={changeHidden} />
+      <PersonChooserSearch query={query} hidden={hidden} onChangeQuery={changeQuery} onChangeHidden={allowHidden ? changeHidden : undefined} />
       {current === null && <PersonChooserSkeleton />}
       {current !== null && page === null && (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-danger">Couldn’t load people.</p>
-          <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>Retry</Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => { setOffset(0); setRevision(undefined); onSelect(null); setRetry((value) => value + 1) }}>Retry</Button>
         </div>
       )}
       <PersonChooserOptions name={groupId} page={page} trimmedQuery={trimmedQuery} options={options} selected={selected} onSelect={onSelect} />
-      <PersonChooserPager offset={offset} result={result} current={current} scope={scope} page={page} onOffset={setOffset} />
+      <PersonChooserPager offset={offset} result={result} current={current} scope={scope} page={page} onOffset={value => { setRevision(value === 0 ? undefined : page?.revision); setOffset(value) }} />
     </div>
   )
 }

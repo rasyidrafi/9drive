@@ -3,7 +3,7 @@ services:
   frontend:
     build:
       args:
-        # The browser mocks only the AI results route; no AI backend or workers are needed.
+        # The browser mocks AI results and the video-face feature policy; no inference workers are needed.
         AI_ENABLED: 'true'
 
   rendition-image:

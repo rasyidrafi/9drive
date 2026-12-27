@@ -8,16 +8,16 @@ import {
   readAnchors,
   readDecisionSet,
   readFileFaces,
-  readJobFaces,
+  readResultFaces,
   type RetrievalScope,
 } from '../people-retrieval-rows.js'
-import { POLICY } from './policy.js'
+import { peoplePolicy } from './policy.js'
 import { isAnchor, representatives } from './representatives.js'
 import { isCoreCandidate } from './match-evidence.js'
 import { observe } from './sync-observations.js'
 import type { Face } from './types.js'
 
-const JOB_BATCH_SIZE = 64
+const RESULT_BATCH_SIZE = 64
 const MAX_CACHED_OBSERVATIONS = 4096
 const MAX_SHARED_OBSERVATIONS = 1024
 class EvidenceLimit extends Error {}
@@ -25,11 +25,11 @@ const MAX_CONFLICT_ROWS = 96
 const MAX_IDENTITIES = 24
 const MAX_UNGROUPED_EVIDENCE = 128
 const MAX_RECIPROCAL_ENDPOINTS = 6
-const EVIDENCE_FLOOR = POLICY.review - POLICY.margin
+const evidenceFloor = () => peoplePolicy().review - peoplePolicy().margin
 
-type Context = { userId: string; config: PeopleConfig }
+type Context = RetrievalScope & { config: PeopleConfig }
 type Retrieval = {
-  jobIds: string[]
+  resultIds: string[]
   vectors: Map<string, number[]>
   candidates: Set<string>
   expanded: Set<string>
@@ -43,21 +43,23 @@ type Dependencies = {
   readAnchors: typeof readAnchors
   readDecisionSet: typeof readDecisionSet
   readFileFaces: typeof readFileFaces
-  readJobFaces: typeof readJobFaces
+  readResultFaces: typeof readResultFaces
   loadSources: typeof loadSources
 }
 
-const dependencies = { isIndexCurrent, readAnchors, readDecisionSet, readFileFaces, readJobFaces, loadSources }
+const dependencies = { isIndexCurrent, readAnchors, readDecisionSet, readFileFaces, readResultFaces, loadSources }
 
 function samePoint(hit: Hit, point: Point) {
   return hit.id === point.id && hit.payload.ownerId === point.payload.ownerId &&
-    hit.payload.jobId === point.payload.jobId && hit.payload.fileId === point.payload.fileId &&
+    hit.payload.profileId === point.payload.profileId && hit.payload.resultId === point.payload.resultId &&
+    hit.payload.fileId === point.payload.fileId &&
     hit.payload.slot === point.payload.slot && hit.payload.fingerprint === point.payload.fingerprint
 }
 
-function belongsToScope(source: CurrentSource, { userId, space }: RetrievalScope) {
-  return source.userId === userId && source.task === space.task &&
-    source.modelId === space.modelId && source.modelRevision === space.modelRevision
+function belongsToScope(source: CurrentSource, { userId, space, scopeEpoch }: RetrievalScope) {
+  return source.userId === userId && source.profileId === space.profileId && source.task === space.task &&
+    source.modelId === space.modelId && source.modelRevision === space.modelRevision &&
+    source.scopeEpoch === scopeEpoch && source.indexCollection === space.collection
 }
 
 function canonicalFaces(source: CurrentSource, { scope, rows }: {
@@ -66,7 +68,7 @@ function canonicalFaces(source: CurrentSource, { scope, rows }: {
   const entries: Canonical[] = []
   for (const { face, point } of observe(scope.space, source)) {
     const row = rows.get(face.id)
-    if (row?.jobId === face.jobId && row.slot === face.slot && row.fileId === face.fileId) {
+    if (row?.resultId === face.resultId && row.space === scope.space.profileId && row.slot === face.slot && row.fileId === face.fileId) {
       entries.push({ face: row, point })
     }
   }
@@ -74,15 +76,15 @@ function canonicalFaces(source: CurrentSource, { scope, rows }: {
 }
 
 function canonicalReader(scope: RetrievalScope, deps: Dependencies) {
-  const jobs = new Set<string>()
+  const loaded = new Set<string>()
   const canonical = new Map<string, Canonical>()
   let decisionSet: ReturnType<typeof readDecisionSet> | undefined
 
-  async function loadBatch(jobIds: string[]) {
-    const rows = await deps.readJobFaces(scope, jobIds)
+  async function loadBatch(resultIds: string[]) {
+    const rows = await deps.readResultFaces(scope, resultIds)
     const byId = new Map(rows.map((face) => [face.id, face]))
-    for (const source of await deps.loadSources(scope.userId, jobIds)) {
-      if (!belongsToScope(source, scope) || !jobIds.includes(source.id)) continue
+    for (const source of await deps.loadSources(scope.userId, resultIds)) {
+      if (!belongsToScope(source, scope) || !resultIds.includes(source.id)) continue
       for (const entry of canonicalFaces(source, { scope, rows: byId })) {
         if (canonical.size >= MAX_CACHED_OBSERVATIONS) throw new EvidenceLimit()
         canonical.set(entry.point.id, entry)
@@ -96,11 +98,11 @@ function canonicalReader(scope: RetrievalScope, deps: Dependencies) {
       identities: MAX_IDENTITIES, observations: MAX_UNGROUPED_EVIDENCE,
     }),
     async load(ids: Iterable<string>) {
-      const missing = [...new Set(ids)].filter((id) => !jobs.has(id))
-      for (let offset = 0; offset < missing.length; offset += JOB_BATCH_SIZE) {
-        const batch = missing.slice(offset, offset + JOB_BATCH_SIZE)
+      const missing = [...new Set(ids)].filter((id) => !loaded.has(id))
+      for (let offset = 0; offset < missing.length; offset += RESULT_BATCH_SIZE) {
+        const batch = missing.slice(offset, offset + RESULT_BATCH_SIZE)
         await loadBatch(batch)
-        for (const id of batch) jobs.add(id)
+        for (const id of batch) loaded.add(id)
       }
     },
   }
@@ -112,7 +114,7 @@ type Expansion = { deps: Dependencies; scope: RetrievalScope; reader: Reader; co
 async function decisionNeighbors(reader: Reader, origin: Canonical) {
   const references = await reader.references()
   if (!references) return { entries: [], complete: false }
-  await reader.load(references.map(face => face.jobId))
+  await reader.load(references.map(face => face.resultId))
   const byFace = new Map([...reader.canonical.values()].map(ref => [ref.face.id, ref]))
   const entries = []
   for (const face of references) {
@@ -120,7 +122,7 @@ async function decisionNeighbors(reader: Reader, origin: Canonical) {
     const ref = byFace.get(face.id)
     if (!ref) return { entries: [], complete: false }
     const score = cosine(origin.point.vector, ref.point.vector)
-    if (score !== null && score >= EVIDENCE_FLOOR) entries.push({ ...ref, score })
+    if (score !== null && score >= evidenceFloor()) entries.push({ ...ref, score })
   }
   entries.sort((left, right) => right.score - left.score || left.face.id.localeCompare(right.face.id))
   return { entries, complete: true }
@@ -130,10 +132,10 @@ async function neighbors(reader: Reader, { scope, config, origin }: {
   scope: RetrievalScope; config: PeopleConfig; origin: Canonical
 }) {
   const page = await searchEvidence(config.store, {
-    space: scope.space, ownerId: scope.userId, vector: origin.point.vector, floor: EVIDENCE_FLOOR,
+    space: scope.space, ownerId: scope.userId, vector: origin.point.vector, floor: evidenceFloor(),
   })
   if (page.saturated) return await decisionNeighbors(reader, origin)
-  await reader.load(page.hits.map((hit) => hit.payload.jobId))
+  await reader.load(page.hits.map((hit) => hit.payload.resultId))
   const entries = []
   // WHY: The endpoint itself must be in the current index, even for an otherwise empty search.
   let complete = page.complete && page.hits.some((hit) => samePoint(hit, origin.point))
@@ -144,7 +146,7 @@ async function neighbors(reader: Reader, { scope, config, origin }: {
       continue
     }
     const score = cosine(origin.point.vector, ref.point.vector)
-    if (score !== null && score >= EVIDENCE_FLOOR && ref.face.id !== origin.face.id) entries.push({ ...ref, score })
+    if (score !== null && score >= evidenceFloor() && ref.face.id !== origin.face.id) entries.push({ ...ref, score })
   }
   entries.sort((left, right) => right.score - left.score || left.face.id.localeCompare(right.face.id))
   return { entries, complete }
@@ -152,7 +154,7 @@ async function neighbors(reader: Reader, { scope, config, origin }: {
 
 function include(result: Retrieval, refs: Iterable<Canonical>) {
   for (const { face, point } of refs) {
-    result.jobIds.push(face.jobId)
+    result.resultIds.push(face.resultId)
     result.candidates.add(face.id)
     result.vectors.set(face.id, point.vector)
   }
@@ -176,7 +178,7 @@ async function includeReferences(result: Retrieval, { scope, reader, deps, faces
     return [...positive, ...negative]
   })
   const provisionalIds = new Set(rows.filter((row) => row.provisional).map((row) => row.id))
-  await reader.load(chosen.map((face) => face.jobId))
+  await reader.load(chosen.map((face) => face.resultId))
   const byFace = new Map([...reader.canonical.values()].map((ref) => [ref.face.id, ref]))
   const provisional: Canonical[] = []
   for (const face of chosen) {
@@ -197,28 +199,33 @@ async function includeConflicts(result: Retrieval, { deps, scope, endpoints }: {
     fileIds: [...new Set(endpoints.map((face) => face.fileId))], limit: MAX_CONFLICT_ROWS + 1,
   })
   if (rows.length > MAX_CONFLICT_ROWS) result.complete = false
-  for (const row of rows.slice(0, MAX_CONFLICT_ROWS)) result.jobIds.push(row.jobId)
+  for (const row of rows.slice(0, MAX_CONFLICT_ROWS)) {
+    if (row.space !== scope.space.profileId) result.complete = false
+    else result.resultIds.push(row.resultId)
+  }
 }
 
 type Batch = { scope: RetrievalScope; reader: Reader }
 
 export function createRetriever(deps: Dependencies, batch?: Batch) {
   function readerFor(scope: RetrievalScope) {
-    if (!batch || batch.scope.userId !== scope.userId || batch.scope.space.collection !== scope.space.collection)
+    if (!batch || batch.scope.userId !== scope.userId || batch.scope.space.profileId !== scope.space.profileId ||
+      batch.scope.space.collection !== scope.space.collection || batch.scope.scopeEpoch !== scope.scopeEpoch ||
+      batch.scope.revision !== scope.revision)
       return canonicalReader(scope, deps)
     if (batch.reader.canonical.size > MAX_SHARED_OBSERVATIONS) batch.reader = canonicalReader(scope, deps)
     return batch.reader
   }
 
-  return async function retrieve({ userId, config }: Context, target: Face): Promise<Retrieval> {
-    const result: Retrieval = { jobIds: [target.jobId], vectors: new Map(), candidates: new Set(), expanded: new Set(),
+  return async function retrieve(context: Context, target: Face): Promise<Retrieval> {
+    const { space, config } = context
+    const result: Retrieval = { resultIds: [target.resultId], vectors: new Map(), candidates: new Set(), expanded: new Set(),
       mergePeers: new Set(), complete: false, retry: false }
-    const space = config.spaces.find((entry) => entry.collection === target.space && entry.task === 'face.analysis')
-    if (!space) return result
-    const scope = { userId, space }
+    if (space.profileId !== target.space || space.task !== 'face.analysis') return { ...result, retry: true }
+    const scope: RetrievalScope = context
     const reader = readerFor(scope)
     try {
-      await reader.load([target.jobId])
+      await reader.load([target.resultId])
       const origin = [...reader.canonical.values()].find(({ face }) => face.id === target.id)
       if (origin) await expand(result, { deps, scope, reader, config, origin })
       else result.retry = true
@@ -226,10 +233,10 @@ export function createRetriever(deps: Dependencies, batch?: Batch) {
       result.retry = !(error instanceof EvidenceLimit)
       result.complete = false
     }
-    result.jobIds = [...new Set(result.jobIds)]
-    const included = new Set(result.jobIds)
+    result.resultIds = [...new Set(result.resultIds)]
+    const included = new Set(result.resultIds)
     for (const { face, point } of reader.canonical.values()) {
-      if (included.has(face.jobId)) result.vectors.set(face.id, point.vector)
+      if (included.has(face.resultId)) result.vectors.set(face.id, point.vector)
     }
     return result
   }
@@ -241,7 +248,7 @@ function possibleSeed(face: Face) {
 }
 
 function meetsCreationFloor(origin: Canonical, candidate: Canonical) {
-  return (cosine(origin.point.vector, candidate.point.vector) ?? -1) >= POLICY.create
+  return (cosine(origin.point.vector, candidate.point.vector) ?? -1) >= peoplePolicy().create
 }
 
 async function expand(result: Retrieval, expansion: Expansion) {
@@ -253,7 +260,7 @@ async function expand(result: Retrieval, expansion: Expansion) {
   await includeReferences(result, { scope, reader, deps, faces: [origin.face] })
   await expandNeighbors(result, expansion)
   if (isAnchor(origin.face)) await expandMergeLinks(result, expansion)
-  await reader.load(result.jobIds)
+  await reader.load(result.resultIds)
   result.complete &&= await deps.isIndexCurrent(scope)
 }
 
@@ -263,7 +270,7 @@ async function expandMergeLinks(result: Retrieval, { scope, reader, config, orig
   if (!result.complete || own === null) return
   const refs = [...reader.canonical.values()].filter(({ face }) => result.candidates.has(face.id) && isAnchor(face))
   const peers = refs.filter(ref => ref.face.personId !== own &&
-    (cosine(origin.point.vector, ref.point.vector) ?? -1) >= POLICY.merge)
+    (cosine(origin.point.vector, ref.point.vector) ?? -1) >= peoplePolicy().merge)
   const albums = new Set(peers.map(({ face }) => face.personId))
   if (albums.size !== 1 || peers.length < 2) return
   const other = peers.at(0)?.face.personId
@@ -318,7 +325,7 @@ async function searchEndpoints(result: Retrieval, { endpoints, reader, scope, co
 }
 
 export function batchRetriever(context: Context) {
-  const scope = { userId: context.userId, space: context.config.spaces[0] }
+  const scope: RetrievalScope = context
   const deps = { ...dependencies, isIndexCurrent: () => current ??= isIndexCurrent(scope) }
   let current: Promise<boolean> | undefined
   const retrieve = createRetriever(deps, { scope, reader: canonicalReader(scope, deps) })

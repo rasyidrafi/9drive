@@ -1,0 +1,9 @@
+**
+!contracts/
+!contracts/ai/
+!contracts/ai/profiles.json
+!worker/
+!worker/nine_drive_worker/
+!worker/nine_drive_worker/*.py
+!worker/examples/
+!worker/examples/palette.py

@@ -9,7 +9,7 @@ import {
   isCoreCandidate,
   scorePeople,
 } from './match-evidence.js'
-import { POLICY } from './policy.js'
+import { peoplePolicy, peoplePolicyVersion, withPeoplePolicy } from './policy.js'
 import { isAnchor, isIndependent, quality } from './representatives.js'
 import type { Book, Face, Person } from './types.js'
 
@@ -123,7 +123,7 @@ function isUnassigned(face: Face): boolean {
     face.personId === null &&
     !face.skipped &&
     !face.confirmed &&
-    quality(face) >= POLICY.minimumQuality
+    quality(face) >= peoplePolicy().minimumQuality
   )
 }
 
@@ -141,7 +141,7 @@ function outsider(
     if (!isUnassigned(ref) || !isIndependent(face, ref)) continue
     // WHY: Further observations consistent with the entire proposed core are not rival identities.
     if (cohort.length >= CORE_SOURCES && cohort.every(member => !coVisible(member, ref) &&
-      decision.evidence.similarity(member, ref) >= POLICY.create)) continue
+      decision.evidence.similarity(member, ref) >= peoplePolicy().create)) continue
     if (
       cohort.some(
         (member) =>
@@ -176,7 +176,7 @@ function reciprocal(
     return (
       weakest >= threshold &&
       weakest - Math.max(rival, negative, outsider(decision, { face, cohort: members })) >=
-        POLICY.margin
+        peoplePolicy().margin
     )
   })
 }
@@ -190,13 +190,13 @@ function upgrade(
   const refs = decision.evidence.groups.get(person.id)?.positive ?? []
   if (
     refs.length !== 2 ||
-    refs.some((ref) => quality(ref) < POLICY.coreQuality || !isIndependent(ref, face))
+    refs.some((ref) => quality(ref) < peoplePolicy().coreQuality || !isIndependent(ref, face))
   )
     return
   if (
     reciprocal(decision, {
       members: [face, ...refs],
-      threshold: POLICY.create,
+      threshold: peoplePolicy().create,
       personId: person.id,
     })
   ) {
@@ -212,7 +212,7 @@ function bestPeers(decision: Decision, target: Face): Face[] {
         isCoreCandidate(face) &&
         decision.evidence.expanded.has(face.id) &&
         isIndependent(face, target) &&
-        similarity(target, face) >= POLICY.create,
+        similarity(target, face) >= peoplePolicy().create,
     )
     .sort(
       (left, right) =>
@@ -221,7 +221,7 @@ function bestPeers(decision: Decision, target: Face): Face[] {
   const unique: Face[] = []
   for (const face of ranked) {
     if (unique.every((peer) => isIndependent(peer, face))) unique.push(face)
-    if (unique.length === POLICY.representatives) break
+    if (unique.length === peoplePolicy().representatives) break
   }
   return unique
 }
@@ -235,23 +235,24 @@ function discover(
   for (const [index, first] of peers.entries()) {
     for (const second of peers.slice(index + 1)) {
       const members = [face, first, second]
-      if (reciprocal(decision, { members, threshold: POLICY.create }))
+      if (reciprocal(decision, { members, threshold: peoplePolicy().create }))
         return createPerson(book, members)
     }
   }
   const first = peers.at(0)
-  if (first && reciprocal(decision, { members: [face, first], threshold: POLICY.pair }))
+  if (first && reciprocal(decision, { members: [face, first], threshold: peoplePolicy().pair }))
     return createPerson(book, [face, first])
 }
 
 function hasSupport(face: Face, score: PersonScore): boolean {
-  const threshold = quality(face) >= POLICY.coreQuality ? POLICY.place : POLICY.weakPlace
+  const policy = peoplePolicy()
+  const threshold = quality(face) >= policy.coreQuality ? policy.place : policy.weakPlace
   return (
     !score.person.hidden &&
     !score.person.provisional &&
-    quality(face) >= POLICY.minimumQuality &&
+    quality(face) >= policy.minimumQuality &&
     score.support >= threshold &&
-    score.support - score.negative >= POLICY.margin
+    score.support - score.negative >= policy.margin
   )
 }
 
@@ -262,30 +263,31 @@ function decide(book: Book, { face, decision }: { face: Face; decision: Decision
     const upgraded = upgrade(book, { face, decision, score: best })
     if (upgraded) return upgraded
     const rival = scores.at(1)?.strongest ?? NO_SCORE
-    if (hasSupport(face, best) && best.support - rival >= POLICY.margin)
+    if (hasSupport(face, best) && best.support - rival >= peoplePolicy().margin)
       return place(book, { face, personId: best.person.id })
   }
   return discover(book, { face, decision }) ?? review(book, { face, scores })
 }
 
 function review(book: Book, { face, scores }: { face: Face; scores: PersonScore[] }): Book {
+  const policy = peoplePolicy()
   const incumbent = scores.find((score) => score.person.id === face.personId)
   if (
     face.personId !== null &&
     (!incumbent ||
-      (incumbent.strongest >= POLICY.review && incumbent.strongest > incumbent.negative))
+      (incumbent.strongest >= policy.review && incumbent.strongest > incumbent.negative))
   )
     return book
   const plausible = scores.filter(
     (score) =>
       !score.person.hidden &&
       !score.person.provisional &&
-      score.strongest >= POLICY.review &&
-      score.strongest - score.negative >= POLICY.margin,
+      score.strongest >= policy.review &&
+      score.strongest - score.negative >= policy.margin,
   )
   const first = plausible.at(0)
   const second = plausible.at(1)
-  if (first && second && first.strongest - second.strongest < POLICY.margin) {
+  if (first && second && first.strongest - second.strongest < policy.margin) {
     return place(book, {
       face,
       personId: null,
@@ -296,7 +298,7 @@ function review(book: Book, { face, scores }: { face: Face; scores: PersonScore[
   return place(book, { face, personId: null })
 }
 
-export function match(book: Book, input: MatchInput): Book {
+function scopedMatch(book: Book, input: MatchInput): Book {
   const original = getFace(book.faces, input.target)
   if (!original) return book
   const cleaned = cleanReferences(book, original)
@@ -318,4 +320,11 @@ export function match(book: Book, input: MatchInput): Book {
       },
     },
   })
+}
+
+export function match(book: Book, input: MatchInput): Book {
+  const target = getFace(book.faces, input.target)
+  if (!target || !peoplePolicyVersion(target.space) ||
+    Object.values(book.faces).some(face => face.space !== target.space)) return book
+  return withPeoplePolicy(target.space, () => scopedMatch(book, input))
 }

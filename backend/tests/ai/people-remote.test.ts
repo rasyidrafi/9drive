@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { gatherAvailable } from '../../src/modules/ai/people/grouping-deferral.js'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import {
   type Dispatch,
   type DispatchOptions,
@@ -13,19 +13,24 @@ import {
   samePairing,
 } from '../../src/modules/ai/people-remote.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
+import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
+import { groupingContract, parseGroupingRequest, type GroupingRequest } from '../../src/modules/ai/people-remote-contract.js'
+import { faceProfileId, faceVector } from './face-fixture.js'
+
+before(loadProfileCatalog)
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
 const LEFT = '22222222-2222-4222-8222-222222222222'
 const RIGHT = '33333333-3333-4333-8333-333333333333'
 
 function person(id: string): Person {
-  return { id, name: null, hidden: false, coverId: null }
+  return { id, name: 'private-name', identityId: 'private-identity', hidden: false, coverId: 'private-cover' }
 }
 
 function member(index: number, personId: string | null): Face {
   const id = index.toString(16).padStart(64, '0')
   return {
-    id, fileId: `file-${index}`, jobId: `job-${index}`, slot: 0, space: 'test', personId,
+    id, fileId: `file-${index}`, resultId: `result-${index}`, slot: 0, space: faceProfileId, personId,
     confirmed: false, core: true, rejected: [], suggestion: null, skipped: false,
   }
 }
@@ -38,7 +43,7 @@ function album(): { book: Book; active: Set<string>; vectors: Map<string, number
       faces: Object.fromEntries(faces.map((face) => [face.id, face])),
     },
     active: new Set(faces.map((face) => face.id)),
-    vectors: new Map(faces.map((face) => [face.id, [1, 0]] as [string, number[]])),
+    vectors: new Map(faces.map((face) => [face.id, faceVector(1)] as const)),
   }
 }
 
@@ -84,10 +89,10 @@ test('thumbnail dispatch failure does not fall back to local rendering', async (
 
 test('external grouping stages bounded evidence and returns the worker pairing', async () => {
   const { book, active, vectors } = album()
-  let staged: unknown
+  let staged: GroupingRequest | undefined
   const fake = recordingDispatch(async ({ input, outputDir }) => {
-    staged = JSON.parse(await readFile(input, 'utf8'))
-    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ personId: LEFT, sourceId: RIGHT }))
+    staged = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
+    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope: staged.scope, pairing: { personId: LEFT, sourceId: RIGHT } }))
     return { file: 'proposal.json' }
   })
   const result = await externalMergeProposal({
@@ -100,17 +105,12 @@ test('external grouping stages bounded evidence and returns the worker pairing',
   assert.ok(call)
   assert.equal(call.task, 'people.grouping')
   assert.equal(call.priority, 1)
-  const projected = staged as { book: { people: Record<string, { name: string | null }> } }
-  assert.ok(Object.values(projected.book.people).every((person) => person.name === null))
-  assert.deepEqual(staged, {
-    book: {
-      people: Object.fromEntries(Object.entries(book.people).map(([id, person]) => [id, {
-        id, name: null, hidden: person.hidden, coverId: null,
-      }])),
-      faces: book.faces,
-    },
-    input: { target: RIGHT, vectors: [...vectors.entries()], complete: true, active: [...active] },
-  })
+  assert.ok(staged)
+  const { snapshot, ...contract } = staged.scope
+  assert.equal(typeof snapshot, 'string')
+  assert.deepEqual(contract, groupingContract(faceProfileId))
+  assert.deepEqual(staged.book.people, { [LEFT]: { id: LEFT, hidden: false }, [RIGHT]: { id: RIGHT, hidden: false } })
+  assert.deepEqual(staged.input, { target: RIGHT, vectors: [...vectors.entries()], complete: true, active: [...active] })
 })
 
 test('grouping dispatch failure does not fall back to local computation', async () => {
@@ -125,8 +125,9 @@ test('grouping dispatch failure does not fall back to local computation', async 
 
 test('a worker null proposal is a successful decision', async () => {
   const { book, active, vectors } = album()
-  const fake = recordingDispatch(async ({ outputDir }) => {
-    await writeFile(join(outputDir, 'proposal.json'), 'null')
+  const fake = recordingDispatch(async ({ input, outputDir }) => {
+    const { scope } = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
+    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope, pairing: null }))
     return { file: 'proposal.json' }
   })
   assert.deepEqual(await externalMergeProposal({
@@ -134,6 +135,37 @@ test('a worker null proposal is a successful decision', async () => {
     input: { target: RIGHT, vectors, active, complete: true },
     signal: new AbortController().signal, dispatch: fake.dispatch,
   }), { pairing: null })
+})
+
+test('remote grouping rejects foreign evidence before dispatch', async () => {
+  const { book, active, vectors } = album()
+  const fake = recordingDispatch(async () => assert.fail('should not dispatch'))
+  const args = { userId: OWNER, book, input: { target: RIGHT, vectors, active, complete: true },
+    signal: new AbortController().signal, dispatch: fake.dispatch }
+  const foreign = member(5, RIGHT)
+  await assert.rejects(externalMergeProposal({ ...args, book: { ...book,
+    faces: { ...book.faces, [foreign.id]: { ...foreign, space: 'different-model' } } } }), /scoped People evidence/)
+  vectors.set(foreign.id, faceVector(1))
+  await assert.rejects(externalMergeProposal(args), /scoped People evidence/)
+  assert.equal(fake.calls.length, 0)
+})
+
+test('remote grouping rejects a stale snapshot, an unrelated pairing, or revoked dispatch', async () => {
+  const { book, active, vectors } = album()
+  for (const variant of ['snapshot', 'pair', 'revoke']) {
+    let allowed = true
+    const fake = recordingDispatch(async ({ input, outputDir }) => {
+      const { scope } = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
+      if (variant === 'snapshot') scope.snapshot = OWNER
+      if (variant === 'revoke') allowed = false
+      const pairing = { personId: variant === 'pair' ? OWNER : LEFT, sourceId: RIGHT }
+      await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope, pairing }))
+      return {}
+    })
+    await assert.rejects(externalMergeProposal({ userId: OWNER, book,
+      input: { target: RIGHT, vectors, active, complete: true },
+      signal: new AbortController().signal, dispatch: fake.dispatch, check: async () => allowed }), GroupingDispatchError)
+  }
 })
 
 test('missing and malformed proposals defer only the affected target', async () => {

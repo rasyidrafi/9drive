@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, act, createElement, createRoot, renderToStaticMarkup
+let dom, vite, act, createElement, createRoot, renderToStaticMarkup, MemoryRouter
 before(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/people' })
@@ -24,6 +24,7 @@ before(async () => {
   ;({ act, createElement } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   ;({ renderToStaticMarkup } = await import('react-dom/server'))
+  ;({ MemoryRouter } = await import('react-router'))
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -37,7 +38,8 @@ after(async () => {
   dom?.window.close()
 })
 
-const ada = { id: 'person-1', name: 'Ada', provisional: false, hidden: false, coverId: null, manualCover: false, photoCount: 3 }
+const ada = { id: 'person-1', kind: 'identity', identityId: 'person-1', clusterIds: ['cluster-a', 'cluster-s'], profileIds: ['model-a', 'model-s'],
+  name: 'Ada', provisional: false, hidden: false, coverId: null, manualCover: false, photoCount: 3 }
 const baseStatus = {
   enabled: true, indexing: true, revision: 3, pending: 2, pendingIndex: 0, failed: 0, processed: 8,
   review: 4, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: true, undoConflict: null,
@@ -46,9 +48,14 @@ const baseStatus = {
 
 function mockPeopleFetch(t, status = baseStatus) {
   const searches = []
+  const requests = []
   t.mock.method(globalThis, 'fetch', async (input, options = {}) => {
     const url = String(input)
+    requests.push(url)
     if (url.includes('/status')) return Response.json(status)
+    if (url.endsWith('/profiles')) return Response.json({ profiles: ['a', 's'].map(model => ({ id: `model-${model}`, task: 'face.analysis',
+      label: `Face ${model.toUpperCase()}`, modelId: model, modelRevision: 'revision-1', dimension: 512, peoplePolicy: 'grouping',
+      video: false, approved: model === 's', disposition: model === 'a' ? 'archived' : 'available', results: 1, clusters: 1 })) })
     if (url.includes('/people/search')) {
       searches.push(JSON.parse(String(options.body)))
       return Response.json({ items: [ada], total: 1, revision: 3 })
@@ -59,10 +66,10 @@ function mockPeopleFetch(t, status = baseStatus) {
     }
     return Response.json({ items: [ada], total: 1, revision: 3 })
   })
-  return { searches }
+  return { searches, requests }
 }
 
-async function renderPage(t) {
+async function renderPage(t, path = '/people') {
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const host = dom.window.document.createElement('div')
   dom.window.document.body.append(host)
@@ -71,7 +78,7 @@ async function renderPage(t) {
     await act(async () => root.unmount())
     host.remove()
   })
-  await act(async () => root.render(createElement(PeoplePage)))
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [path] }, createElement(PeoplePage))))
   return { root, window: dom.window, document: dom.window.document }
 }
 
@@ -160,7 +167,7 @@ test('header search, refresh and tab bar keep one stable geometry across People,
 })
 
 test('person detail keeps title and refresh aligned and hides search until back to people', async (t) => {
-  mockPeopleFetch(t)
+  const { requests } = mockPeopleFetch(t)
   const { document } = await renderPage(t)
   const card = document.querySelector('button[aria-label="View Ada: 3 files"]')
   assert.ok(card)
@@ -171,11 +178,21 @@ test('person detail keeps title and refresh aligned and hides search until back 
   assert.ok(header.querySelector('.people-search') === null, 'search is hidden')
   assert.ok(header.querySelector('.people-header-actions button[aria-label="Refresh people"]'))
   assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
+  assert.ok(requests.some(url => url.includes('view=identity') && url.includes('personId=person-1')))
   assert.ok(document.querySelector('.people-tab-bar') === null, 'detail hides the tab bar')
 
   await clickButton(document, 'Back to people')
   assert.ok(header.querySelector('input[aria-label="Search people by name"]'))
   assert.ok(document.querySelector('.people-tab-bar'))
+})
+
+test('an identity deep link opens by ID and can switch to archived local model groups', async (t) => {
+  const { requests } = mockPeopleFetch(t)
+  const { document } = await renderPage(t, '/people?identityId=person-1')
+  assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
+  await clickButton(document, 'Browse groups: Face A · revision-1')
+  assert.ok(requests.some(url => url.includes('mode=byProfile&profileId=model-a')))
+  assert.ok(document.querySelector('#people-detail-title') === null)
 })
 
 test('people loading skeleton reserves matching header and tab bar geometry', async () => {

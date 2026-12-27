@@ -42,34 +42,26 @@ export function jobCountFor(counts: Partial<Record<JobStatus, number>>, status: 
 }
 
 export function visibleJobActions({ job, videoEnabled }: { job: ImageJob; videoEnabled: boolean }): JobAction[] {
-  return jobActions(job.status).filter(action => !job.isVideo || (videoEnabled && job.task === FACE_TASK) || action === 'cancel' || action === 'deleteResult')
+  const actions: JobAction[] = jobActions(job.status).filter(action => action !== 'deleteResult')
+  if (job.resultId !== null && job.status !== 'queued' && job.status !== 'leased') actions.push('deleteResult')
+  return actions.filter(action => !job.isVideo || (videoEnabled && job.task === FACE_TASK) || action === 'cancel' || action === 'deleteResult')
 }
 
-function canRunPending({ pending, confirmConsent, faceConfirm, videoEnabled }: {
+type JobConfirmation = {
   pending: PendingJobAction
   confirmConsent: boolean
   faceConfirm: boolean
-  videoEnabled: boolean
-}): boolean {
-  const { job, action } = pending
-  if (action === 'reprocess' && !confirmConsent) return false
-  if (action !== 'retry' && action !== 'reprocess') return true
-  if (job.isVideo && (!videoEnabled || job.task !== FACE_TASK)) return false
-  return job.task !== FACE_TASK || faceConfirm
+  confirmReplace: boolean
 }
 
-export function pendingConfirmDisabled({ pending, confirmConsent, faceConfirm }: {
-  pending: PendingJobAction
-  confirmConsent: boolean
-  faceConfirm: boolean
-}): boolean {
+export function pendingConfirmDisabled({ pending, confirmConsent, faceConfirm, confirmReplace }: JobConfirmation): boolean {
   if (pending.action === 'reprocess') {
-    return !confirmConsent || (pending.job.task === FACE_TASK && !faceConfirm)
+    return !confirmConsent || (pending.job.task === FACE_TASK && !faceConfirm) || (pending.job.resultId !== null && !confirmReplace)
   }
   return pending.action === 'retry' && pending.job.task === FACE_TASK && !faceConfirm
 }
 
-async function performJobAction({ job, action }: { job: ImageJob; action: JobAction }): Promise<string> {
+async function performJobAction({ job, action, confirmReplace }: PendingJobAction & { confirmReplace: boolean }): Promise<string> {
   switch (action) {
     case 'retry':
       await api.retry(job.id, {
@@ -83,6 +75,8 @@ async function performJobAction({ job, action }: { job: ImageJob; action: JobAct
     case 'reprocess':
       await api.reprocess(job.id, {
         consent: true,
+        expectedResultId: job.resultId,
+        confirmReplace,
         faceConsent: job.task === FACE_TASK ? true : undefined,
         videoFaceConsent: job.isVideo ? true : undefined,
       })
@@ -100,12 +94,14 @@ export function useJobActions({ reload, videoEnabled }: { reload: () => void; vi
   const [pending, setPending] = useState<PendingJobAction | null>(null)
   const [confirmConsent, setConfirmConsent] = useState(false)
   const [faceConfirm, setFaceConfirm] = useState(false)
+  const [confirmReplace, setConfirmReplace] = useState(false)
 
   function openAction(job: ImageJob, action: JobAction) {
     if (busyId !== null) return
     setFeedback(null)
     setConfirmConsent(false)
     setFaceConfirm(false)
+    setConfirmReplace(false)
     setPending({ job, action })
   }
 
@@ -114,20 +110,23 @@ export function useJobActions({ reload, videoEnabled }: { reload: () => void; vi
     setPending(null)
     setConfirmConsent(false)
     setFaceConfirm(false)
+    setConfirmReplace(false)
   }
 
   async function runPending() {
     if (pending === null || busyId !== null) return
-    if (!canRunPending({ pending, confirmConsent, faceConfirm, videoEnabled })) return
+    if (pendingConfirmDisabled({ pending, confirmConsent, faceConfirm, confirmReplace })) return
+    if (!visibleJobActions({ job: pending.job, videoEnabled }).includes(pending.action)) return
     const { job } = pending
     setBusyId(job.id)
     setFeedback(null)
     try {
-      const text = await performJobAction({ job, action: pending.action })
+      const text = await performJobAction({ ...pending, confirmReplace })
       notify(text)
       setPending(null)
       setConfirmConsent(false)
       setFaceConfirm(false)
+      setConfirmReplace(false)
       reload()
     } catch {
       setFeedback({ text: 'That action could not be completed. Refresh the jobs list to check the current status before trying again.', error: true })
@@ -136,5 +135,5 @@ export function useJobActions({ reload, videoEnabled }: { reload: () => void; vi
     }
   }
 
-  return { busyId, feedback, toast, pending, confirmConsent, faceConfirm, setConfirmConsent, setFaceConfirm, openAction, closeAction, runPending }
+  return { busyId, feedback, toast, pending, confirmConsent, faceConfirm, confirmReplace, setConfirmReplace, setConfirmConsent, setFaceConfirm, openAction, closeAction, runPending }
 }

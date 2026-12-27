@@ -1,13 +1,33 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import { ActionError, applyAction } from '../../src/modules/ai/people/actions.js'
-import { autoMerge } from '../../src/modules/ai/people/auto-merge.js'
+import { autoMerge as mergeWithPolicy, proposeMerge } from '../../src/modules/ai/people/auto-merge.js'
 import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
+import { withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
+import { loadProfileCatalog, profiles } from '../../src/modules/ai/profile-catalog.js'
+
+before(loadProfileCatalog)
 
 const a = '11111111-1111-4111-8111-111111111111'
 const b = '22222222-2222-4222-8222-222222222222'
 const c = '33333333-3333-4333-8333-333333333333'
+const p1 = '44444444-4444-4444-8444-444444444444'
+const p2 = '55555555-5555-4555-8555-555555555555'
+
+function faceProfile() {
+  const profile = profiles().find(profile => profile.task === 'face.analysis' && profile.peoplePolicy)
+  assert.ok(profile)
+  return profile
+}
+
+function autoMerge(book: Book, input: Parameters<typeof mergeWithPolicy>[1]) {
+  return withPeoplePolicy(faceProfile().id, () => mergeWithPolicy(book, input))
+}
+
+function vector(x: number, y: number) {
+  return [x, y, ...new Array<number>(faceProfile().dimension - 2).fill(0)]
+}
 
 function person(id: string): Person {
   return { id, name: null, hidden: false, coverId: null }
@@ -15,7 +35,7 @@ function person(id: string): Person {
 
 function member(n: number, personId: string | null): Face {
   const id = n.toString(16).padStart(64, '0')
-  return { id, fileId: `file-${n}`, jobId: `job-${n}`, slot: 0, space: 'test', personId,
+  return { id, fileId: `file-${n}`, resultId: `result-${n}`, slot: 0, space: faceProfile().id, personId,
     confirmed: false, core: true, rejected: [], suggestion: null, skipped: false }
 }
 
@@ -23,7 +43,7 @@ function duplicateAlbums() {
   const left = member(1, a), right = member(2, a), one = member(3, b), two = member(4, b)
   const faces = [left, right, one, two]
   const book: Book = { people: { [a]: person(a), [b]: person(b) }, faces: Object.fromEntries(faces.map((face) => [face.id, face])) }
-  const vectors = new Map(faces.map((face) => [face.id, [1, 0]]))
+  const vectors = new Map(faces.map((face) => [face.id, vector(1, 0)]))
   const active = new Set(vectors.keys())
   return { book, input: { active, vectors, complete: true, target: b }, left, right, one, two }
 }
@@ -46,9 +66,9 @@ test('duplicate albums merge reciprocally with the same canonical ID and preserv
 
 test('a bridge, incomplete evidence, a burst, and a competing identity defer merging', () => {
   const { book, input, one, two } = duplicateAlbums()
-  input.vectors.set(two.id, [0, 1])
+  input.vectors.set(two.id, vector(0, 1))
   assert.equal(autoMerge(book, input), undefined)
-  input.vectors.set(two.id, [1, 0])
+  input.vectors.set(two.id, vector(1, 0))
   assert.equal(autoMerge(book, { ...input, complete: false }), undefined)
   one.evidenceKey = two.evidenceKey = 'burst'
   assert.equal(autoMerge(book, input), undefined)
@@ -56,19 +76,24 @@ test('a bridge, incomplete evidence, a burst, and a competing identity defer mer
   const challenger = member(5, c)
   book.people[c] = person(c)
   book.faces[challenger.id] = challenger
-  input.vectors.set(challenger.id, [1, 0])
+  input.vectors.set(challenger.id, vector(1, 0))
   input.active.add(challenger.id)
   assert.equal(autoMerge(book, input), undefined)
 })
 
-test('conflicting visibility, names, prior rejection, separation and inactive co-visibility block auto-merge', () => {
+test('linked identity conflicts, rejection, separation and inactive co-visibility block auto-merge', () => {
   const { book, input, one, left } = duplicateAlbums()
   book.people[b].hidden = true
   assert.equal(autoMerge(book, input), undefined)
   book.people[b].hidden = false
-  book.people[a].name = 'Andi'
-  book.people[b].name = 'Budi'
+  book.people[a].identityId = p1
+  book.people[b].identityId = p2
+  book.people[a].name = book.people[b].name = 'Andi'
   assert.equal(autoMerge(book, input), undefined)
+  assert.equal(withPeoplePolicy(faceProfile().id, () => proposeMerge(book, input)?.needsReview), true)
+  delete book.people[a].identityId
+  delete book.people[b].identityId
+  book.people[a].name = null
   book.people[b].name = null
   one.rejected = [a]
   assert.equal(autoMerge(book, input), undefined)
@@ -87,21 +112,21 @@ test('a nearby negative vetoes a merge outside the sampled references', () => {
     const veto = { ...member(i + 5, null), core: false, rejected: [a] }
     book.faces[veto.id] = veto
     input.active.add(veto.id)
-    input.vectors.set(veto.id, i === 12 ? [1, 0] : [0, 1])
+    input.vectors.set(veto.id, i === 12 ? vector(1, 0) : vector(0, 1))
   }
   assert.equal(autoMerge(book, input), undefined)
 })
 
 test('a merged album cannot absorb a near-neighbor that only agrees with half its anchors', () => {
   const { book, input, one, two } = duplicateAlbums()
-  input.vectors.set(one.id, [0.92, 0.392])
-  input.vectors.set(two.id, [0.92, 0.392])
+  input.vectors.set(one.id, vector(0.92, 0.392))
+  input.vectors.set(two.id, vector(0.92, 0.392))
   const first = autoMerge(book, input)
   assert.ok(first)
   first.book.people[c] = person(c)
   for (const face of [member(5, c), member(6, c)]) {
     first.book.faces[face.id] = face
-    input.vectors.set(face.id, [0.69, 0.724])
+    input.vectors.set(face.id, vector(0.69, 0.724))
     input.active.add(face.id)
   }
   assert.equal(autoMerge(first.book, { ...input, target: c }), undefined)

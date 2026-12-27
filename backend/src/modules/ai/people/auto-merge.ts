@@ -1,7 +1,8 @@
 import { ActionBook, conflictsWithMerge, mergePeople, type Merge } from './action-book.js'
+import { getProfile } from '../profile-catalog.js'
 import { isSeparated } from './feedback.js'
 import { coVisible, cosine, getPerson } from './match-evidence.js'
-import { POLICY } from './policy.js'
+import { matchingVector, peoplePolicy, peoplePolicyVersion, withPeoplePolicy } from './policy.js'
 import { isIndependent, representatives } from './representatives.js'
 import type { Book, Face, Person } from './types.js'
 
@@ -82,6 +83,10 @@ function hasAlbumConflict(left: Person, right: Person): boolean {
   return left.hidden !== right.hidden || isSeparated(left, right)
 }
 
+function needsIdentityReview(left: Person, right: Person): boolean {
+  return (left.identityId ?? null) !== (right.identityId ?? null)
+}
+
 function compatible(left: Group, right: Group): boolean {
   if (hasAlbumConflict(left.person, right.person)) return false
   const space = left.positive.at(0)?.space
@@ -109,21 +114,21 @@ function passesSide({ from, to, others, score }: { from: Group; to: Group; other
     let weakest = 1
     for (const ref of to.positive) {
       const value = score(face, ref)
-      if (value === null || value < POLICY.merge) return false
+      if (value === null || value < peoplePolicy().merge) return false
       weakest = Math.min(weakest, value)
     }
     const alternatives = [...competing, ...to.negative, ...from.negative]
     return alternatives.every((ref) => {
       if (ref.space !== face.space) return true
       const value = score(face, ref)
-      return value !== null && weakest - value >= POLICY.margin
+      return value !== null && weakest - value >= peoplePolicy().margin
     })
   })
 }
 
 function coherent(group: Group, score: Score): boolean {
   return group.positive.every((face, index) => group.positive.slice(index + 1)
-    .every((other) => (score(face, other) ?? -1) >= POLICY.merge))
+    .every((other) => (score(face, other) ?? -1) >= peoplePolicy().merge))
 }
 
 function findPartner(target: Group, { groups, score }: { groups: Group[]; score: Score }): Group | undefined {
@@ -136,8 +141,7 @@ function findPartner(target: Group, { groups, score }: { groups: Group[]; score:
   return eligible.length === 1 ? eligible[0] : undefined
 }
 
-export function proposeMerge(book: Book, input: Input) {
-  if (!input.complete) return
+function scopedProposal(book: Book, input: Input) {
   const groups = evidence(book, input)
   const target = groups.find((group) => group.person.id === input.target)
   if (!target) return
@@ -146,15 +150,34 @@ export function proposeMerge(book: Book, input: Input) {
   const left = target.person.id
   const right = partner.person.id
   const [personId, sourceId] = left < right ? [left, right] : [right, left]
-  const needsReview = target.person.name !== null && partner.person.name !== null &&
-    target.person.name !== partner.person.name
-  return { personId, sourceId, needsReview }
+  return { personId, sourceId, needsReview: needsIdentityReview(target.person, partner.person) }
+}
+
+function bookProfile(book: Book) {
+  const faces = Object.values(book.faces)
+  const profileId = faces.at(0)?.space
+  if (profileId !== undefined && peoplePolicyVersion(profileId) !== undefined &&
+    faces.every(face => face.space === profileId)) return profileId
+}
+
+export function proposeMerge(book: Book, input: Input) {
+  if (!input.complete) return
+  const profileId = bookProfile(book)
+  if (profileId === undefined) return
+  const dimension = getProfile(profileId)?.dimension
+  if (dimension === undefined || [...input.vectors].some(([id, value]) =>
+    !Object.hasOwn(book.faces, id) || !matchingVector(value, dimension))) return
+  return withPeoplePolicy(profileId, () => scopedProposal(book, input))
 }
 
 export function applyMerge(
   book: Book,
   { active, merge }: { active: ReadonlySet<string>; merge: Merge },
 ): Book {
+  const left = getPerson(book.people, merge.personId)
+  const right = getPerson(book.people, merge.sourceId)
+  if (bookProfile(book) === undefined || !left || !right || needsIdentityReview(left, right))
+    throw new Error('People grouping requires review or has an invalid scope.')
   const result = new ActionBook(book, active)
   mergePeople(result, merge)
   const canonical = result.mutablePerson(merge.personId)

@@ -87,3 +87,10 @@ ENV MEDIA_OUTPUT_DIR=/var/lib/9drive/media \
 EXPOSE 4000
 
 ENTRYPOINT ["/usr/local/bin/9drive-backend-entrypoint"]
+
+# AI images need the reviewed shared catalog; compose supplies the named context.
+FROM base AS with-contracts
+COPY --from=contracts --chmod=0644 /ai/profiles.json /contracts/ai/profiles.json
+
+FROM base AS core-only
+RUN test "$AI_ENABLED" = false || { echo "AI_ENABLED=true requires the with-contracts target and contracts build context" >&2; exit 1; }

@@ -1,16 +1,11 @@
-import type { Hit, Payload, Point, ReplaceOptions, SearchOptions, Space } from './types.js'
+import type { Hit, IndexAddress, Payload, Point, ReplaceOptions, SearchOptions, Space } from './types.js'
 
 const MAX_DIMENSION = 16_384
-const MAX_POINTS = 1_024
+const MAX_POINTS = 16
 const MAX_STRING_LENGTH = 256
 const MAX_SLOT = 1_000_000
 const MAX_SEARCH_LIMIT = 1_000
 const MAX_SEARCH_OFFSET = 100_000
-const SCROLL_PAGE_SIZE = 100
-const MAX_SCROLL_POINTS = 10_000
-const MAX_SCROLL_PAGES = MAX_SCROLL_POINTS / SCROLL_PAGE_SIZE
-const UPSERT_CHUNK_SIZE = 128
-const DELETE_CHUNK_SIZE = 256
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 const INVALID_RESPONSE = 'Invalid Qdrant response'
 const INVALID_SPACE = 'Invalid vector space'
@@ -54,24 +49,28 @@ export function validateSpace(value: unknown): Space {
   if (task !== 'image.embedding' && task !== 'face.analysis') fail(INVALID_SPACE)
   const modelId = readBoundedString(value.modelId)
   const modelRevision = readBoundedString(value.modelRevision)
-  if (modelId === null || modelRevision === null) fail(INVALID_SPACE)
+  const profileId = readBoundedString(value.profileId)
+  if (modelId === null || modelRevision === null || profileId === null) fail(INVALID_SPACE)
   const dimension = readDimension(value.dimension)
   if (typeof collection !== 'string' || !COLLECTION_PATTERN.test(collection))
     fail('Invalid collection name')
-  return { task, modelId, modelRevision, dimension, collection }
+  return { profileId, task, modelId, modelRevision, dimension, collection }
+}
+
+function readSlot(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SLOT ? value : null
 }
 
 function readPayload(value: unknown): Payload | null {
   if (!isRecord(value)) return null
   const ownerId = readBoundedString(value.ownerId)
-  const jobId = readBoundedString(value.jobId)
+  const resultId = readBoundedString(value.resultId)
+  const profileId = readBoundedString(value.profileId)
   const fileId = readBoundedString(value.fileId)
   const fingerprint = readBoundedString(value.fingerprint)
-  const slot = value.slot
-  if (ownerId === null || jobId === null || fileId === null || fingerprint === null) return null
-  if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0 || slot > MAX_SLOT)
-    return null
-  return { ownerId, jobId, fileId, slot, fingerprint }
+  const slot = readSlot(value.slot)
+  if (ownerId === null || resultId === null || profileId === null || fileId === null || fingerprint === null || slot === null) return null
+  return { ownerId, profileId, resultId, fileId, slot, fingerprint }
 }
 
 function readVector(value: unknown, dimension: number): number[] | null {
@@ -100,6 +99,7 @@ function readResponseId(value: unknown): string | number | null {
 }
 
 export function collectionPath({ collection }: Pick<Space, 'collection'>): string {
+  if (!COLLECTION_PATTERN.test(collection)) fail('Invalid collection name')
   return `/collections/${encodeURIComponent(collection)}`
 }
 
@@ -110,17 +110,19 @@ export type Request = (
 
 function validatePoints(
   value: unknown,
-  { dimension, jobId }: { dimension: number; jobId: string },
+  scope: Omit<IndexAddress, 'collection'> & { dimension: number },
 ) {
   if (!Array.isArray(value) || value.length > MAX_POINTS) fail('Invalid points')
   const ids = new Set<string>()
   const slots = new Set<number>()
   const points: Point[] = []
   for (const raw of value as unknown[]) {
-    const point = readPoint(raw, dimension)
+    const point = readPoint(raw, scope.dimension)
     if (
       !point ||
-      point.payload.jobId !== jobId ||
+      point.payload.resultId !== scope.resultId ||
+      point.payload.ownerId !== scope.ownerId ||
+      point.payload.profileId !== scope.profileId ||
       ids.has(point.id) ||
       slots.has(point.payload.slot)
     )
@@ -132,79 +134,37 @@ function validatePoints(
   return { points, ids }
 }
 
-function readExistingId(raw: unknown, jobId: string): string | number {
-  if (!isRecord(raw)) fail(INVALID_RESPONSE)
-  const id = readResponseId(raw.id)
-  if (id === null) fail(INVALID_RESPONSE)
-  if (raw.payload == null) return id
-  if (!isRecord(raw.payload)) fail(INVALID_RESPONSE)
-  const payloadJobId = raw.payload.jobId
-  if (typeof payloadJobId === 'string' && payloadJobId !== jobId) fail(INVALID_RESPONSE)
-  return id
+function condition(key: string, candidate: string) {
+  const value = readBoundedString(candidate) ?? fail('Invalid vector scope')
+  return { key, match: { value } }
 }
 
-async function readScrollPage(
-  request: Request,
-  { path, jobId, offset }: { path: string; jobId: string; offset: string | number | undefined },
-) {
-  const body: Record<string, unknown> = {
-    filter: { must: [{ key: 'jobId', match: { value: jobId } }] },
-    limit: SCROLL_PAGE_SIZE,
-    with_payload: true,
-    with_vector: false,
+export function pointDeletion(address: IndexAddress, exceptIds: string[] = []) {
+  return {
+    path: `${collectionPath(address)}/points/delete?wait=true&ordering=strong`,
+    body: { filter: {
+      must: [condition('ownerId', address.ownerId), condition('profileId', address.profileId), condition('resultId', address.resultId)],
+      ...(exceptIds.length ? { must_not: [{ has_id: exceptIds }] } : {}),
+    } },
   }
-  if (offset !== undefined) body.offset = offset
-  const data = await request(`${path}/points/scroll`, { method: 'POST', body })
-  if (!isRecord(data) || !isRecord(data.result) || !Array.isArray(data.result.points))
-    fail(INVALID_RESPONSE)
-  return { points: data.result.points as unknown[], next: data.result.next_page_offset }
 }
 
-async function scrollExisting(request: Request, { path, jobId }: { path: string; jobId: string }) {
-  const existing = new Map<string, string | number>()
-  const seenOffsets = new Set<string>()
-  let offset: string | number | undefined
-  for (let page = 0; page <= MAX_SCROLL_PAGES; page++) {
-    const { points, next } = await readScrollPage(request, { path, jobId, offset })
-    for (const raw of points) {
-      const id = readExistingId(raw, jobId)
-      const key = String(id)
-      if (!existing.has(key)) existing.set(key, id)
-      if (existing.size > MAX_SCROLL_POINTS) fail(INVALID_RESPONSE)
-    }
-    if (next == null) return [...existing.values()]
-    const nextId = readResponseId(next)
-    if (nextId === null || seenOffsets.has(String(nextId))) fail(INVALID_RESPONSE)
-    seenOffsets.add(String(nextId))
-    offset = nextId
-  }
-  return fail(INVALID_RESPONSE)
+export function assertMutation(data: unknown) {
+  if (!isRecord(data) || !isRecord(data.result) || data.result.status !== 'completed') fail(INVALID_RESPONSE)
 }
 
 export async function replacePoints(request: Request, input: ReplaceOptions) {
   const space = validateSpace(input.space)
-  const jobId = readBoundedString(input.jobId)
-  if (jobId === null) fail('Invalid job ID')
-  const { points, ids } = validatePoints(input.points, { dimension: space.dimension, jobId })
-  const path = collectionPath(space)
-  // WHY: Discover stale slots before writing, but remove them only after replacements are stored.
-  const existing = await scrollExisting(request, { path, jobId })
-  for (let start = 0; start < points.length; start += UPSERT_CHUNK_SIZE) {
-    await request(`${path}/points?wait=true`, {
-      method: 'PUT',
-      body: { points: points.slice(start, start + UPSERT_CHUNK_SIZE) },
-    })
-  }
-  const stale = existing.filter((id) => !ids.has(String(id)))
-  for (let start = 0; start < stale.length; start += DELETE_CHUNK_SIZE) {
-    await request(`${path}/points/delete?wait=true`, {
-      method: 'POST',
-      body: { points: stale.slice(start, start + DELETE_CHUNK_SIZE) },
-    })
-  }
+  if (input.profileId !== space.profileId) fail(INVALID_SPACE)
+  const { points, ids } = validatePoints(input.points, { ...input, dimension: space.dimension })
+  const { path, body } = pointDeletion({ ...input, collection: space.collection }, [...ids])
+  if (points.length) assertMutation(await request(`${collectionPath(space)}/points?wait=true&ordering=strong`, {
+    method: 'PUT', body: { points },
+  }))
+  assertMutation(await request(path, { method: 'POST', body }))
 }
 
-function readHit(raw: unknown, ownerId: string): Hit {
+function readHit(raw: unknown, scope: { ownerId: string; profileId: string }): Hit {
   if (!isRecord(raw)) fail(INVALID_RESPONSE)
   const id = readResponseId(raw.id)
   const payload = readPayload(raw.payload)
@@ -213,7 +173,7 @@ function readHit(raw: unknown, ownerId: string): Hit {
   if (
     id === null ||
     !payload ||
-    payload.ownerId !== ownerId ||
+    payload.ownerId !== scope.ownerId || payload.profileId !== scope.profileId ||
     typeof score !== 'number' ||
     !Number.isFinite(score)
   )
@@ -221,12 +181,12 @@ function readHit(raw: unknown, ownerId: string): Hit {
   return { id: String(id), payload, score }
 }
 
-function readHits(data: unknown, ownerId: string): Hit[] {
+function readHits(data: unknown, scope: { ownerId: string; profileId: string }): Hit[] {
   if (!isRecord(data) || !Array.isArray(data.result)) fail(INVALID_RESPONSE)
   const seenIds = new Set<string>()
   const hits: Hit[] = []
   for (const raw of data.result as unknown[]) {
-    const hit = readHit(raw, ownerId)
+    const hit = readHit(raw, scope)
     if (seenIds.has(hit.id)) fail(INVALID_RESPONSE)
     seenIds.add(hit.id)
     hits.push(hit)
@@ -262,7 +222,7 @@ export async function searchPoints(request: Request, input: SearchOptions) {
     method: 'POST',
     body: {
       vector,
-      filter: { must: [{ key: 'ownerId', match: { value: ownerId } }] },
+      filter: { must: [condition('ownerId', ownerId), condition('profileId', space.profileId)] },
       limit,
       offset,
       ...(scoreThreshold === undefined ? {} : { score_threshold: scoreThreshold }),
@@ -271,8 +231,43 @@ export async function searchPoints(request: Request, input: SearchOptions) {
       with_vector: false,
     },
   })
-  const hits = readHits(data, ownerId)
+  const hits = readHits(data, { ownerId, profileId: space.profileId })
   if (scoreThreshold !== undefined && hits.length > limit) fail(INVALID_RESPONSE)
   // WHY: A server honoring limit/offset never returns more than limit hits; slice defensively otherwise.
   return hits.length > limit ? hits.slice(offset, offset + limit) : hits
+}
+
+export async function countPoints(request: Request, options: { space: Space; ownerId: string }): Promise<number> {
+  const space = validateSpace(options.space)
+  const body = { exact: true, filter: { must: [condition('ownerId', options.ownerId), condition('profileId', space.profileId)] } }
+  const data = await request(`${collectionPath(space)}/points/count`, { method: 'POST', body })
+  if (!isRecord(data) || !isRecord(data.result)) fail(INVALID_RESPONSE)
+  const count = data.result.count
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) fail(INVALID_RESPONSE)
+  return count
+}
+
+export async function containsPoint(request: Request, options: { space: Space; point: Point }) {
+  const space = validateSpace(options.space)
+  const { id, payload } = options.point
+  if (payload.profileId !== space.profileId) fail(INVALID_SPACE)
+  const body = { limit: 1, with_payload: true, with_vector: false, filter: { must: [
+    condition('ownerId', payload.ownerId), condition('profileId', payload.profileId),
+    condition('resultId', payload.resultId), { has_id: [id] },
+  ] } }
+  const data = await request(`${collectionPath(space)}/points/scroll`, { method: 'POST', body })
+  const row = readSample(data)
+  return row !== null && row.id === id && matchesPayload(readPayload(row.payload), payload)
+}
+
+function readSample(data: unknown) {
+  if (!isRecord(data) || !isRecord(data.result) || !Array.isArray(data.result.points) || data.result.points.length > 1)
+    fail(INVALID_RESPONSE)
+  const row: unknown = data.result.points.at(0)
+  return isRecord(row) ? row : null
+}
+
+function matchesPayload(hit: Payload | null, payload: Payload) {
+  return hit !== null && hit.ownerId === payload.ownerId && hit.profileId === payload.profileId &&
+    hit.resultId === payload.resultId && hit.fileId === payload.fileId && hit.slot === payload.slot && hit.fingerprint === payload.fingerprint
 }

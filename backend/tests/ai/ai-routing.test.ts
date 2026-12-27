@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import {
   builtinMayClaim,
@@ -6,12 +7,14 @@ import {
   DEFAULT_ROUTING,
   defersToBuiltin,
   externalMayClaim,
+  localWorkerKey,
+  managedLocalGrant,
   mergeRoutingRecord,
   parseRouting,
   permitsWorker,
   resolveRouting,
 } from '../../src/modules/ai/routing.js'
-import { tasks } from '../../src/modules/ai/tasks.js'
+import { tasks, type Grant } from '../../src/modules/ai/tasks.js'
 
 const builtin = { id: 'builtin-ocr', builtin: true }
 const external = { id: 'external-ocr', builtin: false }
@@ -86,6 +89,22 @@ test('AI routing modes gate built-in and external workers without strict fallbac
   assert.ok(permitsWorker(specificBuiltin, builtin))
   assert.ok(!permitsWorker(specificBuiltin, external))
   assert.ok(builtinMayClaim(specificBuiltin, builtin.id))
+})
+
+test('managed worker identity is per pinned tuple but per task for open workers', () => {
+  const a = { task: 'face.analysis', modelId: 'example/Face', modelRevision: 'A' } satisfies Grant
+  const s = { ...a, modelRevision: 'S' }
+  const digest = createHash('sha256').update(JSON.stringify([a.task, a.modelId, a.modelRevision])).digest('hex')
+  const managedKey = localWorkerKey(a)
+  assert.equal(managedKey, `local:${digest}`)
+  assert.notEqual(managedKey, localWorkerKey(s))
+  assert.notEqual(managedKey, localWorkerKey({ ...a, modelId: a.modelId.toLowerCase() }))
+  assert.deepEqual(managedLocalGrant({ managedKey, grants: [a] }), a)
+  assert.equal(managedLocalGrant({ managedKey, grants: [s] }), undefined)
+  assert.equal(managedLocalGrant({ managedKey, grants: [a, s] }), undefined)
+  assert.equal(managedLocalGrant({ managedKey: 'local:face.analysis', grants: [a] }), undefined)
+  assert.equal(localWorkerKey({ ...a, task: 'image.ocr' }), 'local:image.ocr')
+  assert.equal(localWorkerKey({ ...s, task: 'image.ocr' }), 'local:image.ocr')
 })
 
 test('partial AI routing updates preserve other AI and processing task entries', () => {

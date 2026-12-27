@@ -252,7 +252,7 @@ function extractAnswers(payload: unknown, provider: CloudProvider): Record<strin
  * before it can be stored as an image.classification job result. */
 export async function classifyCloud(
   config: CloudConfig,
-  { image, taxonomy }: { image: Buffer; taxonomy: TaxonomyDocument },
+  { image, taxonomy, signal }: { image: Buffer; taxonomy: TaxonomyDocument; signal?: AbortSignal },
 ): Promise<HierarchicalClassification> {
   const parsedConfig = cloudConfigSchema.safeParse(config)
   if (!parsedConfig.success) fail('Invalid cloud configuration.')
@@ -261,7 +261,7 @@ export async function classifyCloud(
   const questions = buildQuestions(doc)
   if (Object.keys(questions).length === 0) return buildClassification(doc, {})
   const request = buildRequest({ config: parsedConfig.data, image: imagePayload, questions })
-  const payload = await postJson(request)
+  const payload = await postJson(request, signal)
   const answers = extractAnswers(payload, parsedConfig.data.provider)
   return buildClassification(doc, answers)
 }

@@ -50,6 +50,9 @@ from io import BytesIO
 from pathlib import Path
 
 from nine_drive_worker import Job, PluginError
+from nine_drive_worker.edgeface import KEY as FACE_KEY
+from nine_drive_worker.embedding_artifacts import verified_vision_bytes
+from nine_drive_worker.profiles import job_profile
 if __package__:
     from .face_pipeline import FacePipeline, MAX_PREVIEW_SIDE
 else:
@@ -62,7 +65,6 @@ MODELS_DIR = Path(os.environ.get("NINE_DRIVE_REAL_MODELS_DIR", str(HERE / "model
 CLASSIFICATION_KEY = ("image.classification", "opencv-zoo/mobilenetv2", "2022apr-fp32")
 EMBEDDING_KEY = ("image.embedding", "xenova/clip-vit-base-patch32", "quantized-6b7c52")
 DETECTION_KEY = ("image.object_detection", "opencv-zoo/yolox-s", "2022nov-fp32")
-FACE_KEY = ("face.analysis", "nine-drive/yunet-edgeface-s-gamma", "yunet23mar-edgeface-s-gamma-v1")
 OCR_KEY = ("image.ocr", "tesseract-5.5.0/eng", "5.5.0-1b1")
 CAPTION_KEY = ("image.caption", "xenova/clip-vit-base-patch32", "quantized-6b7c52")
 
@@ -420,6 +422,14 @@ def _classify(rgb) -> dict:
 
 
 # --- CLIP (embedding + caption retrieval) ---------------------------------
+def _clip_options(ort):
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+    opts.inter_op_num_threads = 1
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return opts
+
+
 def _clip_sessions():
     if "clip" not in _cache:
         import onnxruntime as ort
@@ -428,10 +438,7 @@ def _clip_sessions():
         _need(clip_dir / "onnx" / "vision_model_quantized.onnx")
         _need(clip_dir / "onnx" / "text_model_quantized.onnx")
         _need(clip_dir / "tokenizer.json")
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
-        opts.inter_op_num_threads = 1
-        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts = _clip_options(ort)
         vis = ort.InferenceSession(
             str(clip_dir / "onnx" / "vision_model_quantized.onnx"),
             sess_options=opts, providers=["CPUExecutionProvider"],
@@ -444,11 +451,29 @@ def _clip_sessions():
     return _cache["clip"]
 
 
-def _clip_image_vector(rgb):
+def _clip_embedding_session(job):
+    profile = job_profile(job, job.task)
+    if profile.adapter != 'clip-vit-b32-v1':
+        raise PluginError('UNSUPPORTED')
+    clip_dir = MODELS_DIR / 'clip'
+    # Caption retrieval can load its own pair without an embedding grant.
+    # A pinned embedding must never reuse that unverified vision session.
+    key = ('clip_embedding', clip_dir, profile.digest)
+    if key not in _cache:
+        import onnxruntime as ort
+
+        model = verified_vision_bytes(profile, model=('clip-quantized-vision', clip_dir / 'onnx/vision_model_quantized.onnx'),
+                                      preprocessor=('clip-preprocessor', clip_dir / 'preprocessor_config.json'))
+        _cache[key] = ort.InferenceSession(model, sess_options=_clip_options(ort), providers=['CPUExecutionProvider'])
+    return _cache[key]
+
+
+def _clip_image_vector(rgb, *, vision=None):
     import cv2
     import numpy as np
 
-    vis, _ = _clip_sessions()
+    if vision is None:
+        vision, _ = _clip_sessions()
     h, w = rgb.shape[:2]
     scale = 224 / min(h, w)
     resized = cv2.resize(rgb, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_CUBIC)
@@ -457,7 +482,7 @@ def _clip_image_vector(rgb):
     mean = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
     std = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
     blob = ((crop - mean) / std).transpose(2, 0, 1)[None].astype(np.float32)
-    vec = vis.run(None, {"pixel_values": blob})[0][0].astype(np.float64)
+    vec = vision.run(None, {"pixel_values": blob})[0][0].astype(np.float64)
     norm = float(np.linalg.norm(vec)) or 1.0
     return vec / norm
 
@@ -481,8 +506,8 @@ def _clip_text_vectors(texts):
     return out / norms
 
 
-def _embed(rgb) -> dict:
-    vec = _clip_image_vector(rgb)
+def _embed(rgb, job) -> dict:
+    vec = _clip_image_vector(rgb, vision=_clip_embedding_session(job))
     return {"vector": [float(v) for v in vec]}
 
 
@@ -621,7 +646,7 @@ def process(preview: bytes, job: Job) -> dict:
         raise PluginError("UNSUPPORTED")
     handler = {
         CLASSIFICATION_KEY: _classify,
-        EMBEDDING_KEY: _embed,
+        EMBEDDING_KEY: lambda rgb: _embed(rgb, job),
         DETECTION_KEY: _yolox,
         FACE_KEY: _faces,
         OCR_KEY: _ocr,

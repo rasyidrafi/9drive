@@ -114,6 +114,7 @@ services:
       context: ../backend
       dockerfile: ../workers/Dockerfile
       target: processing
+      additional_contexts: {contracts: ../contracts}
     depends_on:
       backend: {condition: service_healthy}
     read_only: true

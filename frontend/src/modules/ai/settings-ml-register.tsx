@@ -4,8 +4,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatDate } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { faceDisclosure, isModelAgnosticTask, taskNames, type DraftGrant, type ImageWorker } from './machine-learning'
-import { faceAnalysisPreset } from './machine-learning-workers'
+import { faceDisclosure, isModelAgnosticTask, profileCanRun, taskNames, type AiProfile, type DraftGrant, type ImageWorker } from './machine-learning'
 import {
   usePagehideClose, useRegistrationRequest, useTokenExpiry, useWorkerDraft,
   type Registration, type WorkerDraftState,
@@ -13,41 +12,43 @@ import {
 
 const MAX_GRANTS = 32
 
-function registrationTask(task: DraftGrant['task']): DraftGrant {
-  if (task !== 'face.analysis') return { task, modelId: '', modelRevision: '' }
-  const { modelId, modelRevision } = faceAnalysisPreset
-  return { task, modelId, modelRevision }
-}
-
-function GrantRow({ grant, index, grantsLength, onUpdate, onRemove }: {
+function GrantRow({ grant, index, grantsLength, profiles, onUpdate, onRemove }: {
   grant: WorkerDraftState['grants'][number]
   index: number
   grantsLength: number
+  profiles: readonly AiProfile[]
   onUpdate: (formId: number, fields: Partial<DraftGrant>) => void
   onRemove: (formId: number) => void
 }) {
-  const fixedModel = grant.task === 'face.analysis'
+  const options = profiles.filter(profile => profile.task === grant.task && profileCanRun(profile))
   return <fieldset className="storage-stack">
     <legend>Grant {index + 1}</legend>
     <label className="storage-field">Image task
-      <select required value={grant.task} onChange={event => onUpdate(grant.formId, registrationTask(event.target.value as DraftGrant['task']))}>
+      <select required value={grant.task} onChange={event => {
+        const task = event.target.value as DraftGrant['task']
+        const candidates = profiles.filter(profile => profile.task === task && profileCanRun(profile))
+        onUpdate(grant.formId, { task, profileId: candidates.length === 1 ? candidates[0]?.id ?? '' : '' })
+      }}>
         <option value="">Choose a task</option>
         {Object.entries(taskNames).map(([task, name]) => <option key={task} value={task}>{name}</option>)}
       </select>
     </label>
     {grant.task !== '' && (isModelAgnosticTask(grant.task)
       ? <p className="storage-meta">The worker reports its model when it connects.</p>
-      : <div className="storage-columns">
-        <label className="storage-field">Model ID<Input required={!fixedModel} readOnly={fixedModel} maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelId} onChange={fixedModel ? undefined : event => onUpdate(grant.formId, { modelId: event.target.value })} /></label>
-        <label className="storage-field">Model revision<Input required={!fixedModel} readOnly={fixedModel} maxLength={96} autoCapitalize="off" spellCheck={false} value={grant.modelRevision} onChange={fixedModel ? undefined : event => onUpdate(grant.formId, { modelRevision: event.target.value })} /></label>
-      </div>)}
+      : <label className="storage-field">Model profile
+        <select required value={grant.profileId} onChange={event => onUpdate(grant.formId, { profileId: event.target.value })}>
+          <option value="">{options.length ? 'Choose a profile' : 'No approved profiles available'}</option>
+          {options.map(profile => <option key={profile.id} value={profile.id}>{profile.label} · {profile.modelRevision}</option>)}
+        </select>
+      </label>)}
     {grantsLength > 1 && <Button type="button" variant="ghost" onClick={() => onRemove(grant.formId)}>Remove grant {index + 1}</Button>}
   </fieldset>
 }
 
-function RegisterWorkerForm({ draft, request, onClose }: {
+function RegisterWorkerForm({ draft, request, profiles, onClose }: {
   draft: ReturnType<typeof useWorkerDraft>
   request: ReturnType<typeof useRegistrationRequest>
+  profiles: readonly AiProfile[]
   onClose: () => void
 }) {
   const { error, saving, attemptFailed } = request
@@ -56,7 +57,7 @@ function RegisterWorkerForm({ draft, request, onClose }: {
     <fieldset className="storage-stack" disabled={saving || attemptFailed}>
       <label className="storage-field">Worker name<Input required maxLength={80} value={draft.draft.name} onChange={event => draft.changeField('name', event.target.value)} /></label>
       <label className="storage-field">Maximum concurrent jobs<Input required type="number" min={1} max={8} step={1} value={draft.draft.maxConcurrency} onChange={event => draft.changeField('maxConcurrency', event.target.value)} /></label>
-      {draft.draft.grants.map((grant, index) => <GrantRow key={grant.formId} grant={grant} index={index} grantsLength={draft.draft.grants.length} onUpdate={draft.updateGrant} onRemove={draft.removeGrant} />)}
+      {draft.draft.grants.map((grant, index) => <GrantRow key={grant.formId} grant={grant} index={index} grantsLength={draft.draft.grants.length} profiles={profiles} onUpdate={draft.updateGrant} onRemove={draft.removeGrant} />)}
       <Button type="button" variant="outline" disabled={draft.draft.grants.length >= MAX_GRANTS} onClick={draft.addGrant}>Add grant</Button>
       {draft.grantsFace && <label className="storage-check">
         <input type="checkbox" required checked={draft.faceConsent} onChange={event => draft.setFaceConsent(event.target.checked)} />
@@ -96,13 +97,14 @@ function EnrollmentToken({ registration, saving, confirmation, tokenField, onClo
   </div>
 }
 
-export function RegisterWorker({ onClose, onRegistered, onUnconfirmed }: {
+export function RegisterWorker({ profiles, onClose, onRegistered, onUnconfirmed }: {
+  profiles: readonly AiProfile[]
   onClose: () => void
   onRegistered: (worker: ImageWorker) => void
   onUnconfirmed: () => void
 }) {
   const draft = useWorkerDraft()
-  const request = useRegistrationRequest({ draft: draft.draft, faceConsent: draft.faceConsent, onRegistered, onUnconfirmed })
+  const request = useRegistrationRequest({ draft: draft.draft, profiles, faceConsent: draft.faceConsent, onRegistered, onUnconfirmed })
   const confirmation = useRef<HTMLParagraphElement>(null)
   const tokenField = useRef<HTMLLabelElement>(null)
   usePagehideClose({ onClose, abort: request.abort, tokenField })
@@ -113,6 +115,6 @@ export function RegisterWorker({ onClose, onRegistered, onUnconfirmed }: {
     description={registration !== null ? 'The worker is pending until it enrolls. Registering it does not queue or process any images.' : 'Register a worker you trust. Any-model tasks enroll by task only; the worker supplies its actual model on its host. Image embedding and Face analysis must match exactly.'}>
     {registration !== null
       ? <EnrollmentToken registration={registration} saving={request.saving} confirmation={confirmation} tokenField={tokenField} onClose={close} />
-      : <RegisterWorkerForm draft={draft} request={request} onClose={close} />}
+      : <RegisterWorkerForm draft={draft} request={request} profiles={profiles} onClose={close} />}
   </Dialog>
 }

@@ -1,33 +1,70 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import { applyAction } from '../../src/modules/ai/people/actions.js'
-import { peopleConfig } from '../../src/modules/ai/people/config.js'
+import { matchingSpace, peopleConfig } from '../../src/modules/ai/people/config.js'
 import { match } from '../../src/modules/ai/people/match.js'
-import { digest } from '../../src/modules/ai/people-repository.js'
+import { digest, type Tx } from '../../src/modules/ai/people-repository.js'
+import { hasIncompleteIndex } from '../../src/modules/ai/people-source-work.js'
+import { decisionKey } from '../../src/modules/ai/people/work.js'
 import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
-import { faceGrant, faceVector } from './face-fixture.js'
+import { faceGrant, faceProfileId, faceVector } from './face-fixture.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 import { views } from '../../src/modules/ai/people/views.js'
-import { parseSpaces } from '../../src/modules/ai/vector/points.js'
+import { findProfile, loadProfileCatalog, profileId, profiles } from '../../src/modules/ai/profile-catalog.js'
+import { profileSpace } from '../../src/modules/ai/vector/points.js'
 import type { VectorConfig } from '../../src/modules/ai/vector/types.js'
 
-const profile = { ...faceGrant, dimension: 512 }
-const spaces = parseSpaces([profile])
-const space = spaces[0].collection
+before(loadProfileCatalog)
 
-test('People requires activation and only accepts the exact built-in face pipeline', () => {
+function faceSpace() {
+  const profile = findProfile(faceGrant)
+  assert.ok(profile)
+  const space = profileSpace(profile)
+  assert.ok(space)
+  return space
+}
+
+test('People requires activation but can start without an eligible matching space', () => {
+  const spaces: VectorConfig['spaces'] = []
   const config = { spaces, intervalMs: 1000, store: {} } as VectorConfig
   const enabled = { AI_PEOPLE_ENABLED: 'true' }
   assert.equal(peopleConfig(config, {}), undefined)
   assert.equal(peopleConfig(undefined, enabled), undefined)
   assert.deepEqual(peopleConfig(config, enabled)?.spaces, spaces)
-  assert.throws(() => peopleConfig({ ...config, spaces: [] }, enabled), /face vector space/)
-  assert.throws(() => parseSpaces([{ ...profile, dimension: 3 }]), /vector spaces/)
+})
+
+test('matching selects the requested approved profile, never the first space', () => {
+  const space = faceSpace()
+  const embedding = profiles().find(profile => profile.task === 'image.embedding')
+  assert.ok(embedding)
+  const other = profileSpace(embedding)
+  assert.ok(other)
+  const config = { spaces: [other, space], intervalMs: 1000, store: {} } as VectorConfig
+  assert.equal(matchingSpace(config, other.profileId), undefined)
+  assert.deepEqual(matchingSpace(config, space.profileId), space)
+  config.spaces.reverse()
+  assert.deepEqual(matchingSpace(config, space.profileId), space)
+})
+
+test('an incomplete index is isolated to its owner/profile pair, and work keys change on epoch', async () => {
+  const space = faceSpace()
+  const second = { ...space, profileId: profileId({ ...faceGrant, modelId: 'test/other-face' }) }
+  const scope = { userId: 'owner', profileId: space.profileId, space, scopeEpoch: 1 }
+  const secondScope = { ...scope, profileId: second.profileId, space: second }
+  const tx = { $queryRaw: (_sql: TemplateStringsArray, ...values: unknown[]) => {
+    const fragment = values[0] as { values: unknown[] }
+    assert.ok(fragment.values.includes('owner'))
+    return fragment.values.includes(second.profileId) ? [{ id: 'pending-result' }] : []
+  } } as unknown as Tx
+  assert.equal(await hasIncompleteIndex(tx, secondScope), true)
+  assert.equal(await hasIncompleteIndex(tx, scope), false)
+  assert.notEqual(decisionKey(scope), decisionKey(secondScope))
+  assert.notEqual(decisionKey(scope), decisionKey({ ...scope, scopeEpoch: 2 }))
 })
 
 function photo(n: number): Face {
-  return { id: digest(n), fileId: randomUUID(), jobId: randomUUID(), slot: 0, space, quality: 1,
+  return { id: digest(n), fileId: randomUUID(), resultId: randomUUID(), slot: 0, space: faceProfileId, quality: 1,
     personId: null, confirmed: false, rejected: [], suggestion: null, skipped: false }
 }
 

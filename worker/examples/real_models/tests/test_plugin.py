@@ -33,8 +33,8 @@ FIXTURE = HERE / "fixture"
 
 
 def _job(key):
-    return Job(id="test", task=key[0], schema_version=1, model_id=key[1],
-               model_revision=key[2], attempt=1, rendition="preview-384", mime_type="image/webp",
+    return Job(id="test", task=key[0], schema_version=3, model_id=key[1],
+               model_revision=key[2], attempt=1, rendition="preview-1536" if key[0] == "face.analysis" else "preview-384", mime_type="image/webp",
                taxonomy_version=1 if key[0] == "image.classification" else None)
 
 
@@ -71,16 +71,19 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "UNSUPPORTED")
 
 
-@unittest.skipUnless(_have("clip/onnx/vision_model_quantized.onnx", "clip/onnx/text_model_quantized.onnx",
-                           "clip/tokenizer.json"), "CLIP weights not downloaded")
 class ClipTests(unittest.TestCase):
+    @unittest.skipUnless(_have("clip/onnx/vision_model_quantized.onnx", "clip/preprocessor_config.json"),
+                         "Pinned CLIP embedding artifacts not downloaded")
     def test_embedding_is_unit_512(self):
-        result = real_models.process(_preview("cat-preview-384.webp"), _job(real_models.EMBEDDING_KEY))
-        validate_result(result, "image.embedding")
+        job = _job(real_models.EMBEDDING_KEY)
+        result = real_models.process(_preview("cat-preview-384.webp"), job)
+        validate_result(result, "image.embedding", job)
         vec = result["vector"]
         self.assertEqual(len(vec), 512)
         self.assertAlmostEqual(math.sqrt(sum(v * v for v in vec)), 1.0, places=5)
 
+    @unittest.skipUnless(_have("clip/onnx/vision_model_quantized.onnx", "clip/onnx/text_model_quantized.onnx",
+                               "clip/tokenizer.json"), "CLIP caption artifacts not downloaded")
     def test_caption_retrieval_picks_cat_sentence(self):
         result = real_models.process(_preview("cat-preview-384.webp"), _job(real_models.CAPTION_KEY))
         validate_result(result, "image.caption")

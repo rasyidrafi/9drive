@@ -6,18 +6,22 @@ import { routingModes as mediaRoutingModes } from '../media/types.js'
 import { workerMode } from './executor-mode.js'
 import { parseProcessingRoutingRecord, parseStoredRoutingRecord, resolveProcessingRouting } from './processing-admin-routing.js'
 import { availableProcessingTasks } from './processing-store.js'
-import type { RegistryWorker } from './registry.js'
+import type { RegistryAiGrant, RegistryWorker } from './registry.js'
 
 type Rule = { mode: string; workerId?: string }
 type Entry = { task: string; ready: boolean; reason: string | null }
 type AiRoutingModule = { parseRouting(value: unknown): unknown; resolveRouting(value: unknown): Record<string, Rule> }
-type AiTasksModule = { grantsSchema: { safeParse(value: unknown): { success: boolean } } }
+type AiEnrollmentModule = {
+  approvedGrantsSchema: { safeParse(value: unknown): { success: true; data: RegistryAiGrant[] } | { success: false } }
+}
+type AiProfilesModule = { findProfile(grant: RegistryAiGrant): { peoplePolicy: string | null } | undefined }
 type Inputs = {
   workers: RegistryWorker[]
   routing: Record<string, Rule>
   media: { imageEnabled: boolean; videoEnabled: boolean; imageRouting: string; videoRouting: string }
   processingTasks: readonly string[]
   aiTasks: readonly string[]
+  isGroupingProfile?: (grant: RegistryAiGrant) => boolean
   now: Date
 }
 
@@ -65,6 +69,14 @@ function aiSupports({ worker, task, input }: WorkerTask): boolean {
     ai.grants.some(grant => grant.task === task && grant.modelId !== '' && grant.modelRevision !== '')
 }
 
+function hasGroupingProfile(input: Inputs): boolean {
+  const { isGroupingProfile } = input
+  if (!isGroupingProfile) return true
+  const task = 'face.analysis'
+  return input.workers.some(worker => !worker.managed && aiSupports({ worker, task, input }) &&
+    worker.ai?.grants.some(grant => grant.task === task && isGroupingProfile(grant)))
+}
+
 function workerSupports(options: WorkerTask): boolean {
   const { worker, task, input } = options
   if (worker.managed) return false
@@ -108,6 +120,11 @@ export function assessReadiness(input: Inputs): Entry[] {
   for (const task of tasks) entries.set(task, assessTask(task, input))
   const context = { entries, aiTasks: input.aiTasks, resolved: new Set<string>() }
   for (const entry of entries.values()) resolveDependency(entry, context)
+  const grouping = entries.get('people.grouping')
+  if (grouping?.ready && !hasGroupingProfile(input)) {
+    grouping.ready = false
+    grouping.reason = 'No eligible face profile with an approved People policy'
+  }
   return [...entries.values()]
 }
 
@@ -125,23 +142,29 @@ export async function ownerReadiness({ userId, workers }: { userId: string; work
     tasks: processingTasks,
   })
   const aiRoutingModule = '../ai/routing.js'
-  const aiTasksModule = '../ai/tasks.js'
+  const aiEnrollmentModule = '../ai/enrollment.js'
+  const aiProfilesModule = '../ai/profiles.js'
   const ai = env.AI_ENABLED ? await import(aiRoutingModule) as AiRoutingModule : null
   const aiRouting = ai ? ai.resolveRouting(ai.parseRouting(stored)) : {}
-  const aiTasks = env.AI_ENABLED ? await import(aiTasksModule) as AiTasksModule : null
+  const enrollment = env.AI_ENABLED ? await import(aiEnrollmentModule) as AiEnrollmentModule : null
+  const profiles = env.AI_ENABLED ? await import(aiProfilesModule) as AiProfilesModule : null
   const now = new Date()
   const eligibleCredentials = new Map(credentials.filter(row => row.credentialHash !== null && row.credentialHash !== '').map(row => [row.id, row]))
   const validatedWorkers = workers.filter(worker => eligibleCredentials.has(worker.id)).map(worker => {
     const credential = eligibleCredentials.get(worker.id)
     if (worker.ai === null) return worker
-    if (aiTasks !== null && credential && Boolean(credential.sessionHash) && credential.sessionExpiresAt && credential.sessionExpiresAt > now &&
-        aiTasks.grantsSchema.safeParse(credential.grants).success) return worker
+    if (enrollment && credential && credential.sessionHash !== null && credential.sessionHash !== '' &&
+      credential.sessionExpiresAt !== null && credential.sessionExpiresAt > now) {
+      const grants = enrollment.approvedGrantsSchema.safeParse(credential.grants)
+      if (grants.success) return { ...worker, ai: { ...worker.ai, grants: grants.data } }
+    }
     return { ...worker, ai: null }
   })
   return {
     mode: workerMode(),
     tasks: assessReadiness({
       workers: validatedWorkers, processingTasks, aiTasks: Object.keys(aiRouting), now,
+      isGroupingProfile: grant => profiles?.findProfile(grant)?.peoplePolicy != null,
       routing: { ...resolveRouting(parseRouting(compression?.routing)), ...processing, ...aiRouting },
       media: media ?? { imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external', videoRouting: 'prefer-external' },
     }),

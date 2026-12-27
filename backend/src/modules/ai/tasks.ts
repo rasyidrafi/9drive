@@ -1,12 +1,14 @@
 import { z } from 'zod'
-import { FACE_DIMENSION, isFacePipeline, isUnitFaceVector } from './face-pipeline.js'
-import { MAX_INPUT_FRAMES } from './input-rendition.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
+import { isUnitNorm } from './face-pipeline.js'
 import { parseFrameSamples } from './frame-samples.js'
+import { MAX_INPUT_FRAMES } from './input-rendition.js'
+import type { ProfileSpec } from './profile-catalog.js'
+import { MAX_EMBEDDING_COMPONENTS, MAX_FACES, modelPart } from './profile-spec.js'
 import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 
 const MAX_LABEL_LENGTH = 80
-const MAX_EMBEDDING_COMPONENTS = 2048
-const MAX_FACES = 16
 const MAX_OBJECTS = 64
 const MAX_OCR_TEXT_LENGTH = 8192
 const MAX_OCR_LINES = 256
@@ -16,7 +18,7 @@ export const MAX_WORKER_GRANTS = 32
 const label = z.string().normalize('NFC').trim().min(1).max(MAX_LABEL_LENGTH)
   .refine(value => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value), 'Expected a printable label')
 
-const component = z.number()
+const vector = z.array(z.number()).min(1).max(MAX_EMBEDDING_COMPONENTS)
 const unit = z.number().min(0).max(1)
 const box = z.tuple([unit, unit, unit, unit]).refine(([left, top, right, bottom]) => left < right && top < bottom)
 const detection = z.strictObject({ box, score: unit, frameIndex: z.int().min(0).lt(MAX_INPUT_FRAMES) })
@@ -38,10 +40,10 @@ const faceQuality = z.strictObject({ size: unit, sharpness: unit, exposure: unit
 
 export const resultPayloads = {
   'image.classification': hierarchicalClassificationSchema,
-  'image.embedding': z.strictObject({ vector: z.array(component).min(1).max(MAX_EMBEDDING_COMPONENTS) }),
+  'image.embedding': z.strictObject({ vector }),
   'face.analysis': z.strictObject({
     faces: z.array(detection.extend({
-      vector: z.array(component).length(FACE_DIMENSION).refine(isUnitFaceVector),
+      vector,
       quality: faceQuality,
       observations,
     }).refine(hasValidObservations)).max(MAX_FACES),
@@ -71,9 +73,7 @@ const modelAgnosticSet: ReadonlySet<string> = new Set(modelAgnosticTasks)
 export function isModelAgnostic(task: string): boolean {
   return modelAgnosticSet.has(task)
 }
-const modelPart = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}(?![\s\S])/)
 export const grantSchema = z.strictObject({ task: taskSchema, modelId: modelPart, modelRevision: modelPart })
-  .refine(row => row.task !== 'face.analysis' || isFacePipeline(row), 'Unsupported face pipeline')
 export type Grant = z.infer<typeof grantSchema>
 export const grantsSchema = z.array(grantSchema).min(1).max(MAX_WORKER_GRANTS)
   .refine(rows => new Set(rows.map(row => JSON.stringify(row))).size === rows.length)
@@ -108,6 +108,41 @@ export const resultSchema = z.union(Object.entries(resultPayloads).map(([key, sc
 }))
 export type Completion = z.infer<typeof resultSchema>
 
+function matchesVector(profile: ProfileSpec, components: number[]) {
+  if (components.length !== profile.dimension) return false
+  const length = Math.hypot(...components)
+  return profile.norm === 'l2' ? isUnitNorm(length) : Number.isFinite(length) && length > 0
+}
+
+function matchesProfile(profile: ProfileSpec, payload: unknown) {
+  if (profile.task === 'image.embedding') {
+    const parsed = resultPayloads['image.embedding'].safeParse(payload)
+    return parsed.success && matchesVector(profile, parsed.data.vector)
+  }
+  const parsed = resultPayloads['face.analysis'].safeParse(payload)
+  if (!parsed.success || parsed.data.faces.length > profile.maxFaces) return false
+  function allowedFrame({ frameIndex }: Detection) {
+    return frameIndex < profile.maxFrames
+  }
+  return parsed.data.faces.every(face => matchesVector(profile, face.vector) && allowedFrame(face) &&
+    (face.observations?.every(allowedFrame) ?? true))
+}
+
+function decodeCompletion({ json }: Completion): unknown {
+  try {
+    return JSON.parse(json)
+  } catch {
+    return null
+  }
+}
+
+// WHY: A result, including one with no faces, cannot identify the trusted spec for the lease.
+export function validateProfileResult(profile: ProfileSpec, result: Completion): void {
+  if (profile.task !== result.task || !matchesProfile(profile, decodeCompletion(result))) {
+    throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Result does not match the leased AI profile.')
+  }
+}
+
 const frameReference = z.object({ frameIndex: z.int().min(0) })
 const trackedFrameReference = frameReference.extend({ observations: z.array(frameReference).optional() })
 const frameReferences = z.object({
@@ -119,7 +154,7 @@ const frameReferences = z.object({
 // WHY: A result can reference only frames retrieved by this exact lease.
 export function validFrameReferences(result: Completion, frameDigests: unknown): boolean {
   if (!['face.analysis', 'image.object_detection', 'image.ocr'].includes(result.task)) return true
-  const payload: unknown = JSON.parse(result.json)
+  const payload = decodeCompletion(result)
   const parsed = frameReferences.safeParse(payload)
   if (!parsed.success) return false
   const { faces, objects, lines } = parsed.data

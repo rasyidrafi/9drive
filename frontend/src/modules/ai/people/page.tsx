@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ArrowLeft, Eye, EyeOff, RefreshCw, Undo2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { FetchedFileInfo } from '@/components/drive/FileDetailsDrawer'
@@ -9,8 +9,10 @@ import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { API_URL, apiFetch } from '@/lib/api'
+import { getSessionId, isSessionStorageChange, onSessionChange } from '@/lib/auth'
+import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
 import { PersonControls, FaceControls } from './controls'
-import { PEOPLE_PAGE_SIZE, isStaleError, peopleApi, personLabel, type Action, type Face, type Person, type Run } from './api'
+import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, personLabel, type Action, type Face, type Person, type Run } from './api'
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
 import { PeopleViewContent } from './people-face-parts'
@@ -18,6 +20,8 @@ import { PeopleHistory, PeopleNotice, PeopleSaving, PeopleStatusBanners, PeopleU
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
 import { NamedAlbumQuestions } from './named-album-questions'
+import { ProfileBadges, ProfileLabelProvider } from './profile-labels'
+import { profileLabel, useProfileLabels } from './profile-label-context'
 import './people.css'
 
 const MAX_PEOPLE_QUERY_LENGTH = 191
@@ -41,40 +45,63 @@ function actionRevision({ type, questionRevision, statusRevision, listRevision }
   return type === 'undo' ? statusRevision : listRevision
 }
 
+function peopleActionState({ allowed, status, people, faces, faceView }: PeopleCollections) {
+  const statusReady = allowed && !status.error && !status.loading
+  const currentPage = faceView === null ? people.data : faces.data
+  return {
+    statusReady, canUndo: status.status?.canUndo === true,
+    statusRevision: statusReady ? status.status?.revision ?? null : null,
+    listRevision: currentPage?.revision ?? null,
+  }
+}
+
+async function savePeopleEdit({ revision, action, signal, data, actions, notify }: {
+  revision: number; action: Action; signal: AbortSignal; data: PeopleCollections; actions: PeopleInteractions; notify: (text: string) => void
+}) {
+  try {
+    await peopleApi.postAction({ revision, action, signal })
+    if (signal.aborted) return false
+    actions.handleActionSuccess(action)
+    notify(successText(action))
+    return true
+  } catch (error) {
+    if (signal.aborted) return false
+    if (isPeopleAccessDenied(error)) {
+      data.status.withdraw()
+      return false
+    }
+    const failure = actionFailureNotice(error)
+    if (failure.clearSelection) data.selection.clearSelection()
+    data.nav.setNotice({ text: failure.text, error: true })
+    actions.refreshAll()
+    return false
+  }
+}
+
 function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
   const { toast, notify } = useToast()
   const [busy, setBusy] = useState(false)
-  const busyRef = useRef(false)
-  const { nav, selection, status } = data
-  const statusReady = data.allowed && !status.error && !status.loading
-  const statusRevision = statusReady ? status.status?.revision ?? null : null
-  const canUndo = statusReady && status.status?.canUndo === true
-  const updateBusy = useCallback((value: boolean) => { busyRef.current = value; setBusy(value) }, [])
+  const write = useRef<AbortController | null>(null)
+  useEffect(() => () => write.current?.abort(), [])
+  const { statusReady, canUndo, statusRevision, listRevision } = peopleActionState(data)
   const run: Run = useCallback(async (action, questionRevision) => {
-    if (busyRef.current || (action.type === 'undo' && !canUndo)) return false
-    const revision = actionRevision({ type: action.type, questionRevision, statusRevision, listRevision: nav.revisionRef.current })
+    if (!statusReady || write.current !== null || (action.type === 'undo' && !canUndo)) return false
+    const revision = actionRevision({ type: action.type, questionRevision, statusRevision, listRevision })
     if (revision === null) {
-      nav.setNotice({ text: 'People status has not loaded yet. Refresh and try again.', error: true })
+      data.nav.setNotice({ text: 'People status has not loaded yet. Refresh and try again.', error: true })
       return false
     }
-    updateBusy(true)
-    nav.setNotice(null)
+    const controller = new AbortController()
+    write.current = controller
     try {
-      const result = await peopleApi.postAction({ revision, action })
-      nav.revisionRef.current = result.revision
-      actions.handleActionSuccess(action)
-      notify(successText(action))
-      return true
-    } catch (error) {
-      const failure = actionFailureNotice(error)
-      if (failure.clearSelection) selection.setSelectedIds(new Set<string>())
-      nav.setNotice({ text: failure.text, error: true })
-      actions.refreshAll()
-      return false
+      setBusy(true)
+      data.nav.setNotice(null)
+      return await savePeopleEdit({ revision, action, signal: controller.signal, data, actions, notify })
     } finally {
-      updateBusy(false)
+      write.current = null
+      setBusy(false)
     }
-  }, [actions, canUndo, nav, notify, selection, statusRevision, updateBusy])
+  }, [actions, canUndo, data, listRevision, notify, statusReady, statusRevision])
   return { busy, run, toast }
 }
 
@@ -96,7 +123,7 @@ function PeopleHeader({ data, actions, action, controlsBusy }: {
   data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
 }) {
   const { nav, status, people, faces } = data
-  const showSearch = nav.detailPerson === null && nav.view === 'people'
+  const showSearch = nav.detailPersonId === null && nav.view === 'people'
   const spinning = status.loading || people.loading || faces.loading
   const canUndo = status.status?.canUndo === true
   return (
@@ -124,7 +151,7 @@ function HiddenToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => v
 
 function PeopleViewTabs({ data, actions }: { data: PeopleCollections; actions: PeopleInteractions }) {
   const { nav, status } = data
-  const reviewCount = status.status?.review
+  const reviewCount = nav.profileId === undefined ? status.status?.review : status.status?.scopes?.find(scope => scope.profileId === nav.profileId)?.review
   const reviewLabel = reviewCount !== undefined ? `Review (${reviewCount.toLocaleString()})` : 'Review'
   return (
     <div className="people-tab-bar">
@@ -141,6 +168,42 @@ function PeopleViewTabs({ data, actions }: { data: PeopleCollections; actions: P
   )
 }
 
+function ModelGroupingSummary({ data }: { data: PeopleCollections }) {
+  const { nav, status } = data
+  const scope = status.status?.scopes?.find(item => item.profileId === nav.profileId)
+  if (!scope) return null
+  const state = scope.disposition === 'archived' ? 'Archived · saved albums remain available' : scope.enabled ? 'Grouping enabled' : 'Grouping paused'
+  const counts = [plural(scope.processed, 'processed observation'), plural(scope.pending, 'pending face'), plural(scope.failed, 'failure')]
+  return <p role="status" className="mb-3 text-sm text-dim">{state} · {counts.join(' · ')}{!scope.workerAvailable && ' · No compatible worker online'}</p>
+}
+
+function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boolean }) {
+  const { nav, profiles } = data
+  const first = profiles.items.at(0)?.id
+  const changeMode = (value: string) => nav.setScope({
+    mode: value === 'byProfile' ? 'byProfile' : 'unified',
+    profileId: value === 'byProfile' ? nav.profileId ?? first : nav.profileId,
+  })
+  const unknown = nav.profileId !== undefined && !profiles.items.some(item => item.id === nav.profileId)
+  return <div className="my-3 flex flex-wrap items-center gap-3" role="group" aria-label="Face model filters">
+    {nav.view === 'people' && <label className="flex items-center gap-2 text-sm">Group by
+      <select className="rounded-md border border-line bg-surface p-2" value={nav.mode} disabled={busy} onChange={event => changeMode(event.target.value)}>
+        <option value="unified">All people</option>
+        <option value="byProfile" disabled={first === undefined && nav.profileId === undefined}>Per model</option>
+      </select>
+    </label>}
+    <label className="flex items-center gap-2 text-sm">Face model
+      <select className="rounded-md border border-line bg-surface p-2" value={nav.profileId ?? ''} disabled={busy}
+        onChange={event => nav.setScope({ mode: nav.mode, profileId: event.target.value === '' ? undefined : event.target.value })}>
+        {(nav.mode === 'unified' || nav.view !== 'people') && <option value="">All models</option>}
+        {unknown && <option value={nav.profileId}>Selected model</option>}
+        {profiles.items.map(profile => <option key={profile.id} value={profile.id}>{profileLabel(profile)}</option>)}
+      </select>
+    </label>
+    {profiles.failed && <Button type="button" variant="outline" size="sm" onClick={profiles.retry}>Retry loading models</Button>}
+  </div>
+}
+
 function DetailFaceSelection({ chosenFaces, person, run, busy, controlsBusy, onClear }: {
   chosenFaces: Face[]; person: Person; run: Run; busy: boolean; controlsBusy: boolean; onClear: () => void
 }) {
@@ -151,7 +214,8 @@ function DetailFaceSelection({ chosenFaces, person, run, busy, controlsBusy, onC
         <p className="text-sm font-semibold" aria-live="polite">{plural(chosenFaces.length, 'face')} selected</p>
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClear}>Clear selection</Button>
       </div>
-      <FaceControls faces={chosenFaces} person={person} run={run} busy={controlsBusy} />
+      {person.kind === 'cluster' ? <FaceControls faces={chosenFaces} person={person} run={run} busy={controlsBusy} /> :
+        <p className="text-sm text-dim">Open a model group to edit its face decisions.</p>}
     </section>
   )
 }
@@ -162,7 +226,12 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
   const { nav, derived, selection } = data
   const { run, busy } = action
   const detailPerson = nav.detailPerson
-  if (detailPerson === null) return null
+  if (detailPerson === null) {
+    return <section aria-label="Person album">
+      <Button type="button" variant="ghost" size="sm" onClick={actions.backToPeople}><ArrowLeft size={16} aria-hidden="true" /> Back to people</Button>
+      {data.faces.loading ? <p role="status">Loading album…</p> : <p role="status">This album is not available.</p>}
+    </section>
+  }
   return (
     <section aria-labelledby="people-detail-title">
       <Button type="button" variant="ghost" size="sm" className="-ml-2 mb-3" onClick={actions.backToPeople}><ArrowLeft size={16} aria-hidden="true" /> Back to people</Button>
@@ -172,12 +241,21 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
         {detailPerson.provisional && <span className="text-sm text-dim">· Candidate pair</span>}
         {detailPerson.hidden && <span className="text-sm text-dim">· Hidden</span>}
         {detailPerson.manualCover && <span className="text-sm text-dim">· Manual cover</span>}
+        <ProfileBadges profileIds={detailPerson.profileIds} />
       </div>
-      <div className="mb-5"><PersonControls person={detailPerson} run={run} busy={controlsBusy} /></div>
+      <div className="mb-5"><PersonControls person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy} /></div>
+      {detailPerson.kind === 'identity' && <div className="mb-4 flex flex-wrap gap-2">
+        {detailPerson.profileIds.map(id => <ModelGroupsButton key={id} profileId={id} onClick={() => nav.setScope({ mode: 'byProfile', profileId: id })} />)}
+      </div>}
       <DetailFaceSelection chosenFaces={derived.chosenFaces} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />
       <PersonPhotos data={data} interactions={actions} busy={busy} onSelectFace={onSelectFace} />
     </section>
   )
+}
+
+function ModelGroupsButton({ profileId, onClick }: { profileId: string; onClick: () => void }) {
+  const labelFor = useProfileLabels()
+  return <Button type="button" size="sm" variant="outline" onClick={onClick}>Browse groups: {labelFor(profileId)}</Button>
 }
 
 function handlePhotoViewerKeyDown(event: ReactKeyboardEvent<HTMLDialogElement>, navigate: (delta: number) => void) {
@@ -198,6 +276,11 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
   const { dimensions, measureOriginal } = useImageDimensions(fileId)
   const index = fileIds.indexOf(fileId)
   const faces = facesByFile.get(fileId) ?? []
+  const [selectedProfile, setSelectedProfile] = useState<string | undefined>()
+  const profiles = [...new Set(faces.map(face => face.profileId))]
+  const profile = profiles.find(id => id === selectedProfile) ?? profiles[0]
+  const visibleFaces = faces.filter(face => face.profileId === profile)
+  const labelFor = useProfileLabels()
   const title = photoViewerTitle(faces.at(0))
   useLayoutEffect(() => {
     const dialog = dialogRef.current
@@ -214,7 +297,7 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
     <dialog ref={dialogRef} aria-labelledby="people-photo-title"
       className="m-auto max-h-[calc(100dvh-2rem)] w-[94%] max-w-4xl overflow-y-auto rounded-[14px] border border-line bg-surface p-4 text-ink shadow-[var(--shadow-menu)] backdrop:bg-black/50 sm:p-5"
       onCancel={(event) => { event.preventDefault(); onClose() }} onKeyDown={(event) => handlePhotoViewerKeyDown(event, step)}>
-      <PhotoViewerHeader title={title} index={index} total={fileIds.length} faceCount={faces.length} onClose={onClose} />
+      <PhotoViewerHeader title={title} index={index} total={fileIds.length} faceCount={visibleFaces.length} onClose={onClose} />
       <div className="flex max-h-[62dvh] items-center justify-center overflow-hidden rounded-xl bg-inset"><ViewerPreview key={fileId} fileId={fileId} alt={title} measure={measureOriginal} /></div>
       <div className="mt-3 flex gap-2" role="group" aria-label="Photo information">
         <Button size="sm" variant="ghost" aria-pressed={!details} onClick={() => setDetails(false)}>People</Button>
@@ -222,10 +305,15 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
         <a className="ml-auto self-center text-sm underline" href={`/gallery?photo=${encodeURIComponent(fileId)}`} target="_blank" rel="noopener noreferrer">Open in Gallery</a>
       </div>
       {details && <FetchedFileInfo key={fileId} fileId={fileId} file={{ id: fileId, name: title, dimensions }} />}
-      {!details && faces.length > 0 && (
+      {!details && visibleFaces.length > 0 && (
         <div className="mt-4">
           <h3 className="mb-2 text-sm font-semibold">Faces in this photo</h3>
-          <PhotoViewerFaceList faces={faces} selectedIds={selectedIds} onToggleFace={onToggleFace} />
+          {profiles.length > 1 && <label className="mb-2 flex items-center gap-2 text-sm">Face model
+            <select className="rounded-md border border-line bg-surface p-2" value={profile} onChange={event => setSelectedProfile(event.target.value)}>
+              {profiles.map(id => <option key={id} value={id}>{labelFor(id)}</option>)}
+            </select>
+          </label>}
+          <PhotoViewerFaceList faces={visibleFaces} selectedIds={selectedIds} onToggleFace={onToggleFace} />
         </div>
       )}
       <PhotoViewerNav index={index} total={fileIds.length} onPrevious={() => step(-1)} onNext={() => step(1)} />
@@ -257,24 +345,53 @@ function ViewerPreview({ fileId, alt, measure }: { fileId: string; alt: string; 
   )
 }
 
+function subscribePeopleSession(change: () => void) {
+  const reset = () => { discardPeopleThumbnails(); change() }
+  const stop = onSessionChange(reset)
+  const storage = (event: StorageEvent) => { if (isSessionStorageChange(event.key)) reset() }
+  window.addEventListener('storage', storage)
+  return () => { stop(); window.removeEventListener('storage', storage) }
+}
+
 export default function PeoplePage() {
+  const sessionId = useSyncExternalStore(subscribePeopleSession, getSessionId, () => null)
+  return <PeopleWorkspace key={sessionId ?? 'no-session'} />
+}
+
+function arePeopleControlsBusy({ faces, faceView, status }: PeopleCollections, saving: boolean) {
+  return saving || faces.loading || (faceView !== null && faces.error) || status.loading || status.error
+}
+
+function ActivePeoplePhoto({ data }: { data: PeopleCollections }) {
+  const { viewer, derived, selection } = data
+  const fileId = visibleViewerFile(viewer.viewerFileId, derived.viewerFileIds)
+  if (fileId === null) return null
+  return <PhotoViewer fileIds={derived.viewerFileIds} fileId={fileId}
+    facesByFile={new Map(derived.fileGroups.map(group => [group.fileId, group.faces]))}
+    selectedIds={selection.selectedIds} onSelect={viewer.setViewerFileId}
+    onToggleFace={selection.toggleFace} onClose={viewer.closePhoto} />
+}
+
+function PeopleWorkspace() {
   const data = usePeopleCollections()
   const actions = usePeopleInteractions(data)
   const action = usePeopleAction(data, actions)
   const { status, nav, allowed } = data
   if (!allowed) return <PeopleUnavailableScreen data={data} busy={action.busy} />
   if (status.status === null) return null
-  const controlsBusy = action.busy || data.faces.loading || (data.faceView !== null && data.faces.error) || status.loading
-  const visibleViewer = visibleViewerFile(data.viewer.viewerFileId, data.derived.viewerFileIds)
+  const controlsBusy = arePeopleControlsBusy(data, action.busy)
   const onSelectFace = (face: Face) => selectFaceByClick(face, data)
-  const isDetail = nav.detailPerson !== null
+  const isDetail = nav.detailPersonId !== null
   return (
+    <ProfileLabelProvider profiles={data.profiles.items} onWithdrawal={status.withdraw}>
     <div className="people-page">
       <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
-      {!isDetail && <PeopleViewTabs data={data} actions={actions} />}
+      {!isDetail && <><PeopleViewTabs data={data} actions={actions} /><PeopleModelFilters data={data} busy={action.busy} /></>}
+      <ModelGroupingSummary data={data} />
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
       <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
+      {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshAll}>Reload from the first page</Button></div>}
       {action.toast}
       {isDetail ? (
         <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} onSelectFace={onSelectFace} />
@@ -284,21 +401,20 @@ export default function PeoplePage() {
           <PeopleViewContent data={data} interactions={actions} busy={action.busy} controlsBusy={controlsBusy} run={action.run} onSelectFace={onSelectFace} />
         </>
       )}
-      {visibleViewer !== null && (
-        <PhotoViewer fileIds={data.derived.viewerFileIds} fileId={visibleViewer}
-          facesByFile={new Map(data.derived.fileGroups.map((group) => [group.fileId, group.faces]))}
-          selectedIds={data.selection.selectedIds} onSelect={data.viewer.setViewerFileId}
-          onToggleFace={data.selection.toggleFace} onClose={data.viewer.closePhoto} />
-      )}
+      <ActivePeoplePhoto data={data} />
       <PeopleSaving busy={action.busy} />
     </div>
+    </ProfileLabelProvider>
   )
 }
 
 function ReviewAlbumQuestions({ data, action }: { data: PeopleCollections; action: PeopleActionState }) {
   const { nav, status } = data
   if (nav.view !== 'review' || status.status === null) return null
-  return <NamedAlbumQuestions questions={status.status.mergeQuestions} revision={status.status.revision}
+  const questions = status.status.mergeQuestions.filter(({ first, second }) =>
+    first.kind === 'cluster' && second.kind === 'cluster' && first.profileIds[0] === second.profileIds[0] &&
+    (nav.profileId === undefined || first.profileIds.includes(nav.profileId)))
+  return <NamedAlbumQuestions questions={questions} revision={status.status.revision}
     busy={action.busy || status.loading || status.error} run={action.run} />
 }
 

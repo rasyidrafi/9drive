@@ -1,10 +1,9 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { jobDelays, jobNotFound, type JobRow, jobSelect, newestJobFirst, ownedJobs, publicJob } from './admin-jobs.js'
+import { jobDelays, jobNotFound, type JobRow, jobSelect, newestJobFirst, ownedJobs, publicJob, publishedResults } from './admin-jobs.js'
 import { ownedWorker } from './admin-workers.js'
 import { enrollmentGrantsSchema } from './enrollment.js'
-import { mediaAllowsTask } from './media-task-policy.js'
-import { isModelAgnostic } from './tasks.js'
+import { isModelAgnostic, resultPayloads } from './tasks.js'
 
 export { backfillJobs, enqueueJobs } from './admin-enqueue.js'
 export { cancelJob, deleteJobResult, reprocessJob, retryJob } from './admin-job-actions.js'
@@ -14,32 +13,28 @@ export { createWorker, listWorkers, setWorkerStatus } from './admin-workers.js'
 // WHY: Never load OCR, biometric data or vectors into an admin response query.
 // WHY: Retrieve only classification outputs in one bounded lookup per snapshot.
 async function publicJobs(tx: Prisma.TransactionClient, { userId, jobs }: { userId: string; jobs: JobRow[] }) {
+  const published = await publishedResults(tx, { userId, jobs })
   const ids = jobs
-    .filter(
-      (job) =>
-        job.task === 'image.classification' &&
-        job.status === 'completed' &&
-        mediaAllowsTask(job.file.mimeType, job.task),
-    )
-    .map((job) => job.id)
+    .flatMap(job => job.task === 'image.classification' ? published.get(job.id)?.id ?? [] : [])
   const labels = ids.length
-    ? await tx.aiJob.findMany({
+    ? await tx.aiResult.findMany({
         where: {
           userId,
-          file: { userId },
           id: { in: ids },
           task: 'image.classification',
-          status: 'completed',
         },
         select: { id: true, result: true },
       })
     : []
-  const results = new Map(labels.map((job) => [job.id, job.result]))
+  const results = new Map(labels.map(({ id, result }) => [id, resultPayloads['image.classification'].safeParse(result).data]))
   const delays = await jobDelays(tx, { userId, jobs })
-  return jobs.map((job) => ({
-    ...publicJob(job, delays.get(job.id) ?? null),
-    result: results.get(job.id) ?? null,
-  }))
+  return jobs.map(job => {
+    const result = published.get(job.id)
+    return {
+      ...publicJob(job, { delay: delays.get(job.id), result }),
+      result: (result && results.get(result.id)) ?? null,
+    }
+  })
 }
 
 export function listJobs(userId: string, workerId?: string) {

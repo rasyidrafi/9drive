@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
-import { test } from 'node:test'
+import { before, test } from 'node:test'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import type { ConnectedAccount } from '@prisma/client'
 import { S3Client } from '@aws-sdk/client-s3'
@@ -9,6 +9,8 @@ import express from 'express'
 import sharp from 'sharp'
 import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
 import { installPeopleEngineDispatch } from './people-engine-dispatch-fixture.js'
+import { faceGrant, faceProfileId } from './face-fixture.js'
+import type { createPeopleThumbnailCache as CreateThumbnailCache } from '../../src/modules/ai/people-thumbnail-cache.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -25,19 +27,23 @@ const { encryptText } = require('../../src/utils/crypto.js')
 const { signAccessToken } = require('../../src/utils/jwt.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js')
 const { frameDigest } = require('../../src/modules/ai/input-rendition.js')
-const { FACE_MODEL_ID, FACE_MODEL_REVISION } = require('../../src/modules/ai/face-pipeline.js')
+const { loadProfileCatalog } = require('../../src/modules/ai/profile-catalog.js')
+const { resultSourceVersion } = require('../../src/modules/ai/result-source.js')
 const { createVisualFrames } = require('../../src/modules/ai/still-preview.js')
 const {
-  createPeopleThumbnailCache,
+  createPeopleThumbnailCache: productionCache,
   peopleThumbnailCache,
 } = require('../../src/modules/ai/people-thumbnail-cache.js')
 const { peopleRouter } = require('../../src/modules/ai/people.routes.js')
+
+before(loadProfileCatalog)
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
 const FILE_ID = '33333333-3333-4333-8333-333333333333'
 const ACCOUNT_ID = '55555555-5555-4555-8555-555555555555'
 const SPACE = 'people-cache-faces'
+const RESULT_ID = 'result-1'
 const FACE_ID_A = 'a'.repeat(64)
 const FACE_ID_B = 'b'.repeat(64)
 const GREEN_BOX = [0.55, 0.1, 0.85, 0.4] as const
@@ -55,6 +61,11 @@ type FixtureState = {
   peopleEnabled: boolean
   indexing: boolean
   jobStatus: string
+  resultAvailable: boolean
+  resultId: string
+  scopeEpoch: number
+  disposition: 'available' | 'archived' | 'erasing'
+  sourceVersion: string
   modelRevision: string
   jobUpdatedAt: Date
   peopleSourceVersion: Date
@@ -168,12 +179,23 @@ async function dominantColor(buffer: Buffer): Promise<string> {
 }
 
 let stateDigest = ''
+let fixtureSourceVersion = ''
+
+function createPeopleThumbnailCache(options: { maxFlights?: number } = {}) {
+  const cache = (productionCache as typeof CreateThumbnailCache)({ ...options, authorize: async () => undefined })
+  type Arguments = Parameters<typeof cache.get>
+  type Identity = 'fileId' | 'profileId' | 'resultId' | 'scopeEpoch' | 'sourceVersion'
+  return { ...cache, get: (key: Arguments[0], input: Omit<Arguments[1], Identity> & Partial<Pick<Arguments[1], Identity>>) =>
+    cache.get(key, { fileId: key.fileId, profileId: faceProfileId, resultId: RESULT_ID, scopeEpoch: 0,
+      sourceVersion: fixtureSourceVersion, ...input }) }
+}
 
 async function makeState(source: Buffer): Promise<FixtureState> {
   stateDigest = await expectedDigest(source)
   const updatedAt = new Date('2025-01-02T00:00:00.000Z')
+  const file = makeFile(source)
   return {
-    file: makeFile(source),
+    file,
     source,
     etag: '"etag-v1"',
     missing: false,
@@ -183,10 +205,15 @@ async function makeState(source: Buffer): Promise<FixtureState> {
     peopleEnabled: true,
     indexing: true,
     jobStatus: 'completed',
-    modelRevision: FACE_MODEL_REVISION,
+    resultAvailable: true,
+    resultId: RESULT_ID,
+    scopeEpoch: 0,
+    disposition: 'available',
+    sourceVersion: resultSourceVersion(file),
+    modelRevision: faceGrant.modelRevision,
     jobUpdatedAt: updatedAt,
     peopleSourceVersion: updatedAt,
-    sourceSpace: SPACE,
+    sourceSpace: faceProfileId,
     reads: 0,
     heads: 0,
     getSignals: [],
@@ -195,13 +222,16 @@ async function makeState(source: Buffer): Promise<FixtureState> {
 }
 
 function installStubs(state: FixtureState) {
+  if (state.file) fixtureSourceVersion = resultSourceVersion(state.file)
   const crops = new Map<string, { image: Uint8Array; identity: string; proof: string }>()
+  const cropKey = ({ userId, profileId, faceId }: { userId: string; profileId: string; faceId: string }) =>
+    `${userId}:${profileId}:${faceId}`
   Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async () => null)
-  Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', async ({ where }: any) => crops.get(where.userId_faceId.faceId) ?? null)
+  Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', async ({ where }: any) => crops.get(cropKey(where.userId_profileId_faceId)) ?? null)
   Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async ({ data: [crop] }: any) => {
-    if (!crops.has(crop.faceId)) crops.set(crop.faceId, crop)
+    if (!crops.has(cropKey(crop))) crops.set(cropKey(crop), crop)
   })
-  Reflect.set(prisma.aiPeopleThumbnail, 'deleteMany', async ({ where }: any) => { crops.delete(where.faceId) })
+  Reflect.set(prisma.aiPeopleThumbnail, 'deleteMany', async ({ where }: any) => { crops.delete(cropKey(where)) })
   let fileLoads = 0
   Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
     fileLoads += 1
@@ -251,12 +281,15 @@ function installStubs(state: FixtureState) {
       findFirst: async ({ where }: any) => {
         const slot = where.id === FACE_ID_A ? 0 : where.id === FACE_ID_B ? 1 : -1
         if (slot < 0) return null
-        return { jobId: 'job-1', fileId: FILE_ID, slot, space: SPACE }
+        return { id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId }
       },
     },
-    aiJob: {
+    aiOwnerProfile: {
+      findUnique: async () => ({ disposition: state.disposition, scopeEpoch: state.scopeEpoch }),
+    },
+    aiResult: {
       findFirst: async () =>
-        state.jobStatus === 'completed'
+        state.resultAvailable && state.file
           ? {
               result: {
                 faces: [
@@ -264,18 +297,25 @@ function installStubs(state: FixtureState) {
                   { box: BLUE_BOX, frameIndex: 0 },
                 ],
               },
-              updatedAt: state.jobUpdatedAt,
+              id: state.resultId,
+              userId: OWNER_ID,
+              profileId: faceProfileId,
+              sourceVersion: state.sourceVersion,
+              completedAt: state.jobUpdatedAt,
               fileId: FILE_ID,
-              modelId: FACE_MODEL_ID,
+              modelId: faceGrant.modelId,
               modelRevision: state.modelRevision,
               peopleSource: {
                 userId: OWNER_ID,
                 version: state.peopleSourceVersion,
-                space: state.sourceSpace,
+                resultId: state.resultId,
+                fileId: FILE_ID,
+                profileId: state.sourceSpace,
+                available: true,
               },
               frameDigests: [{ digest: stateDigest, timestampMs: 0 }],
               videoFaceConsent: true,
-              file: { mimeType: state.file?.mimeType ?? 'image/png' },
+              job: { file: state.file, status: state.jobStatus },
             }
           : null,
     },
@@ -565,7 +605,7 @@ test('source flight shares complete frame set across callers selecting different
   assert.equal(state.reads, 1, 'multi-digest concurrent callers share one complete rendition decode')
 })
 
-test('post-render race on full identity fields (updatedAt or compressedVersion) fails closed', async (t) => {
+test('post-render metadata updates preserve crops, but content replacement fails closed', async (t) => {
   const source = await quadrantPng()
   for (const field of ['updatedAt', 'compressedVersion'] as const) {
     const state = await makeState(source)
@@ -575,22 +615,18 @@ test('post-render race on full identity fields (updatedAt or compressedVersion) 
       if (mutated) return
       mutated = true
       const base = state.file!
-      state.file =
-        field === 'updatedAt'
-          ? makeFile(source, { updatedAt: new Date(base.updatedAt.getTime() + 5_000) })
-          : makeFile(source, { compressedVersion: 'compressed-replacement' })
+      state.file = field === 'updatedAt'
+        ? { ...base, name: 'renamed.png', updatedAt: new Date(base.updatedAt.getTime() + 5_000) }
+        : { ...base, compressedVersion: 'compressed-replacement' }
     }
     stubS3(t, state, { delayMs: 10 })
     const cache = createPeopleThumbnailCache()
-    await assert.rejects(
-      cache.get({ userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }, {
-        box: GREEN_BOX,
-        digest: stateDigest,
-        version: 1,
-      }),
-      (error: any) => error.status === 404,
-      `${field} change during render must reject`,
-    )
+    const crop = cache.get({ userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }, {
+      box: GREEN_BOX, digest: stateDigest, version: 1,
+    })
+    if (field === 'updatedAt') assert.equal(await dominantColor(await crop), 'green')
+    else await assert.rejects(crop, (error: any) => error.status === 404)
+    assert.ok(mutated)
   }
 })
 
@@ -796,8 +832,9 @@ function peopleConfig() {
     spaces: [
       {
         task: 'face.analysis',
-        modelId: FACE_MODEL_ID,
-        modelRevision: FACE_MODEL_REVISION,
+        modelId: faceGrant.modelId,
+        modelRevision: faceGrant.modelRevision,
+        profileId: faceProfileId,
         dimension: 512,
         collection: SPACE,
       },
@@ -807,12 +844,12 @@ function peopleConfig() {
   }
 }
 
-test('HTTP route enforces auth/admin, People/job/consent/source checks and version races on cached crops', async (t) => {
+test('HTTP route reads archived results independently of an unavailable worker or queue state', async (t) => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
   stubS3(t, state, { delayMs: 15 })
-  const { base } = await startPeopleServer(t, peopleConfig())
+  const { base } = await startPeopleServer(t, { ...peopleConfig(), spaces: [] })
   const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
   const getFace = (id: string, headers: Record<string, string> = {}) =>
     fetch(`${base}/${id}/thumbnail`, {
@@ -835,6 +872,8 @@ test('HTTP route enforces auth/admin, People/job/consent/source checks and versi
   assert.equal(await dominantColor(Buffer.from(await resB.arrayBuffer())), 'blue')
   assert.equal(state.reads, 1, 'first HTTP page uses stored crops without loading the original')
 
+  state.disposition = 'archived'
+  state.jobStatus = 'failed'
   const hit = await getFace(FACE_ID_A)
   assert.equal(hit.status, 200)
   await hit.arrayBuffer()
@@ -845,28 +884,20 @@ test('HTTP route enforces auth/admin, People/job/consent/source checks and versi
     () => { state.indexing = false },
     () => { state.modelRevision = 'stale-model-revision' },
     () => { state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 1_000) },
-    () => { state.jobStatus = 'processing' },
+    () => { state.resultAvailable = false },
+    () => { state.disposition = 'erasing' },
+    () => { state.sourceSpace = 'foreign-profile' },
+    () => { state.sourceVersion = 'wrong-version' },
     () => { state.file = makeFile(source, { status: 'deleted' }) },
     () => { state.file = makeFile(source, { connectedAccount: makeAccount({ status: 'disconnected' }) }) },
   ]
   for (const mutate of denyChecks) {
-    const snapshot = {
-      peopleEnabled: state.peopleEnabled,
-      indexing: state.indexing,
-      modelRevision: state.modelRevision,
-      jobUpdatedAt: state.jobUpdatedAt,
-      jobStatus: state.jobStatus,
-      file: state.file,
-    }
+    const snapshot = { ...state }
     mutate()
     const denied = await getFace(FACE_ID_A)
     assert.equal(denied.status, 404, 'cached thumbnail must still fail closed on fresh checks')
-    state.peopleEnabled = snapshot.peopleEnabled
-    state.indexing = snapshot.indexing
-    state.modelRevision = snapshot.modelRevision
-    state.jobUpdatedAt = snapshot.jobUpdatedAt
-    state.jobStatus = snapshot.jobStatus
-    state.file = snapshot.file
+    const { reads, heads, userLookups } = state
+    Object.assign(state, snapshot, { reads, heads, userLookups })
   }
 
   state.ownerAdmin = false
@@ -881,6 +912,11 @@ test('HTTP route enforces auth/admin, People/job/consent/source checks and versi
   state.onRead = () => { state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 60_000) }
   const raced = await getFace(FACE_ID_A)
   assert.equal(raced.status, 404)
+  state.jobUpdatedAt = state.peopleSourceVersion
+  state.onRead = () => { state.scopeEpoch += 1 }
+  assert.equal((await getFace(FACE_ID_A)).status, 404)
+  state.onRead = () => { state.resultId = 'replaced-result' }
+  assert.equal((await getFace(FACE_ID_A)).status, 404)
   state.onRead = undefined
 })
 

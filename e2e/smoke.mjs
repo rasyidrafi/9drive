@@ -27,9 +27,22 @@ await request('/connected-accounts/s3', owner, 'POST', {
 await request('/system/health', other, 'GET', null, 403)
 await request('/system/media/overview', other, 'GET', null, 403)
 const ai = process.env.AI_ENABLED === 'true'
-if (ai) await request('/system/ai/workers', other, 'GET', null, 403)
+const discovery = await request('/worker/v2/tasks', null)
+assert.equal(discovery.protocolVersion, 2)
+assert.equal(discovery.namespaces.ai.available, ai)
+assert.equal(discovery.namespaces.ai.aiSchemaVersion, 3)
+if (ai) {
+  await request('/system/ai/workers', other, 'GET', null, 403)
+  await request('/system/ai/profiles', other, 'GET', null, 403)
+  if (!process.env.AI_QDRANT_URL) {
+    const response = await fetch(`${origin}/api/system/ai/vector/status`, {
+      headers: { Authorization: `Bearer ${owner}` },
+    })
+    assert.equal(response.status, 404)
+  }
+}
 else {
-  for (const path of ['/system/ai/workers', '/worker/v2/ai/register']) {
+  for (const path of ['/system/ai/workers', '/system/ai/profiles', '/worker/v2/ai/register']) {
     const response = await fetch(`${origin}/api${path}`, {
       method: path.includes('register') ? 'POST' : 'GET', headers: { Authorization: `Bearer ${owner}` },
     })

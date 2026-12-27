@@ -28,10 +28,17 @@ For compression, advertise `{tasks, concurrency}` and use `openOutput` and
 `putOutput` with the server's acknowledged offset; `complete` queues trusted
 validation, not final acceptance. For AI, register with concrete grants, open
 a session with the long-lived credential, then call `setToken` with the session
-access token; heartbeat capabilities are `{}`. Renew sessions before expiry.
-AI completion is `{schemaVersion: 2, result}`; fail uses an allowlisted code
+access token; heartbeat capabilities can be `{}`. Renew sessions before expiry.
+Registration and heartbeat keep `protocolVersion: 2` and send `aiSchemaVersion: 3`,
+advertised in discovery at `namespaces.ai.aiSchemaVersion`. AI claims require
+`schemaVersion: 3`. AI completion is `{schemaVersion: 3, result}`; fail uses an allowlisted code
 and `retryable`. `cancel` voluntarily releases an AI lease, while `retry`
-reports a retryable failure. Consult the actual v2 routes and
+reports a retryable failure. For `face.analysis` and `image.embedding`, pass a
+`profileDigestFor` option that looks up the expected digest in your trusted local
+catalog by exact grant tuple, or returns `undefined` for an unknown tuple. The
+client requires a match before returning the claim or requesting input. A digest
+on an open-task claim is rejected. The client does not validate profile-specific
+result content. Consult the actual v2 routes and
 `contracts/worker/v2/AI.md` for task-specific result and input contracts.
 
 This low-level API does **not** run handlers, renew leases, reconcile uploads,

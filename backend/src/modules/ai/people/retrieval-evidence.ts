@@ -1,4 +1,4 @@
-import { POLICY } from './policy.js'
+import { peoplePolicy } from './policy.js'
 import { coVisible, cosine, isCoreCandidate } from './match-evidence.js'
 import { isAnchor, isIndependent, quality } from './representatives.js'
 import type { Face } from './types.js'
@@ -10,7 +10,7 @@ type Entry = { face: Face; score: number }
 export function reciprocalEndpoints<T extends Entry>(entries: readonly T[], target: Face): T[] {
   if (!isCoreCandidate(target)) return []
   return entries.filter(({ face, score }) =>
-    score >= POLICY.create && isCoreCandidate(face) && isIndependent(face, target))
+    face.space === target.space && score >= peoplePolicy(target.space).create && isCoreCandidate(face) && isIndependent(face, target))
 }
 
 function roles(face: Face) {
@@ -23,6 +23,7 @@ export function diverseEvidence<T extends Entry>(entries: readonly T[], origin: 
   const seen = new Set<string>()
   const unassigned = new Map<string, Face[]>()
   return entries.filter(({ face }) => {
+    if (face.space !== origin.space) return false
     let distinct = isIndependent(origin, face) && addUnassigned(unassigned, face)
     for (const key of roles(face)) {
       const tag = JSON.stringify([...key, evidenceSource(face)])
@@ -35,7 +36,7 @@ export function diverseEvidence<T extends Entry>(entries: readonly T[], origin: 
 }
 
 function addUnassigned(sources: Map<string, Face[]>, face: Face) {
-  if (face.personId !== null || face.confirmed || face.skipped || quality(face) < POLICY.minimumQuality) return false
+  if (face.personId !== null || face.confirmed || face.skipped || quality(face) < peoplePolicy(face.space).minimumQuality) return false
   const key = evidenceSource(face)
   const current = sources.get(key) ?? []
   if (current.length > 0 && !current.some((other) => coVisible(face, other))) return false

@@ -28,6 +28,10 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
   const { dispatch } = await import('../../src/modules/workers/dispatch.js')
   const { ProcessingWorkerClient } = await import('../../src/modules/processing-worker/client.js')
   const { processProcessingJob } = await import('../../src/modules/processing-worker/runner.js')
+  const { loadProfileCatalog } = await import('../../src/modules/ai/profile-catalog.js')
+  const { groupingContract } = await import('../../src/modules/ai/people-remote-contract.js')
+  const { faceProfileId } = await import('./face-fixture.js')
+  await loadProfileCatalog()
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const userId = randomUUID()
@@ -73,7 +77,8 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10:duration=1', '-c:v', 'mpeg4', '-threads:v', '1', movie])
   const grouping = join(root, 'grouping.json')
   const target = randomUUID()
-  await writeFile(grouping, JSON.stringify({ book: { people: { [target]: { id: target, name: null, hidden: false, coverId: null } }, faces: {} },
+  const scope = { ...groupingContract(faceProfileId), snapshot: randomUUID() }
+  await writeFile(grouping, JSON.stringify({ scope, book: { people: { [target]: { id: target, hidden: false } }, faces: {} },
     input: { target, vectors: [], active: [], complete: false } }))
   const cases = [
     { task: 'image.rendition', input: image, params: {}, artifact: 'preview.webp' },
@@ -102,7 +107,7 @@ test('trusted processing platform: six engines through real HTTP leases and a sh
     const names = await readdir(outputDir)
     assert.ok(names.length && (!item.artifact || names.includes(item.artifact)), `artifacts: ${item.task}`)
     if (item.artifact?.endsWith('.webp')) assert.equal((await sharp(join(outputDir, item.artifact)).metadata()).format, 'webp')
-    if (item.task === 'people.grouping') assert.equal(JSON.parse(await readFile(join(outputDir, 'proposal.json'), 'utf8')), null)
+    if (item.task === 'people.grouping') assert.deepEqual(JSON.parse(await readFile(join(outputDir, 'proposal.json'), 'utf8')), { scope, pairing: null })
     assert.deepEqual(await readdir(join(root, 'processing-v2')), [])
   }
   const report = await admin('', 'GET')

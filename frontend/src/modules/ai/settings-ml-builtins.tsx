@@ -63,7 +63,7 @@ function BuiltinFilter({ local, taskFilter, onFilter }: {
 }) {
   return <label><span className="sr-only">Filter built-in workers by job type</span><select className={compactSelect} value={taskFilter} onChange={event => onFilter(event.target.value)}>
     <option value="all">All job types</option>
-    {local.map(worker => <option key={worker.task} value={worker.task}>{builtinTaskLabel(worker.task)}</option>)}
+    {[...new Set(local.map(worker => worker.task))].map(task => <option key={task} value={task}>{builtinTaskLabel(task)}</option>)}
   </select></label>
 }
 
@@ -142,11 +142,11 @@ function BuiltinGrid({ data, visibleLocal, taskFilter, loading, disabled, busy, 
   const otherLocal = visibleLocal.filter(worker => worker.task !== CLASSIFICATION_TASK)
   const models = Array.isArray(data.cloudModels) ? data.cloudModels : []
   return <div aria-busy={loading || busy !== null}>
-    <div hidden={!showClassification}>{classification.map(worker => <BuiltinWorkerRow key={worker.task} worker={worker} disabled={disabled} onToggle={() => onToggleWorker(worker)} />)}
+    <div hidden={!showClassification}>{classification.map(worker => <BuiltinWorkerRow key={worker.workerId} worker={worker} disabled={disabled} onToggle={() => onToggleWorker(worker)} />)}
       <CloudDecisionPanel models={models} cloud={data.cloud} disabled={disabled}
         saving={busy === 'cloud'} deleting={busy === 'cloud-delete'} onSave={saveCloud} onDelete={deleteCloud} />
     </div>
-    <div className="ai-builtin-grid">{otherLocal.map(worker => <BuiltinWorkerRow key={worker.task} worker={worker} disabled={disabled} onToggle={() => onToggleWorker(worker)} />)}</div>
+    <div className="ai-builtin-grid">{otherLocal.map(worker => <BuiltinWorkerRow key={worker.workerId} worker={worker} disabled={disabled} onToggle={() => onToggleWorker(worker)} />)}</div>
     {data.local.length === 0 && <div className="border-t border-line pt-3"><CompactEmptyState illustration="workers" title="No built-in workers reported" description="Built-in worker settings are unavailable." /></div>}
   </div>
 }
@@ -176,8 +176,8 @@ function useBuiltinWorkers(snapshot: Snapshot<Builtins>, onChanged: () => void) 
   const mutate = useBuiltinMutation({ reload, onChanged, setBusy, setFeedback, busy })
   const saveCloud = (input: CloudConfigInput) => mutate({ key: 'cloud', action: () => api.saveCloud(input), success: 'Cloud decision schedule saved.' })
   const deleteCloud = () => mutate({ key: 'cloud-delete', action: () => api.deleteCloud(), success: 'Cloud decision schedule disabled.' })
-  const toggleAllLocal = () => { void mutate({ key: 'all', action: () => api.setBuiltin(undefined, !summary.allLocalEnabled) }) }
-  const toggleWorker = (worker: Builtins['local'][number]) => { void mutate({ key: worker.task, action: () => api.setBuiltin(worker.task, !worker.enabled) }) }
+  const toggleAllLocal = () => { void mutate({ key: 'all', action: () => api.setBuiltin({ enabled: !summary.allLocalEnabled }) }) }
+  const toggleWorker = (worker: Builtins['local'][number]) => { void mutate({ key: worker.workerId, action: () => api.setBuiltin({ workerId: worker.workerId, enabled: !worker.enabled }) }) }
   return { data, loading, failed, reload, feedback, taskFilter, setTaskFilter, disabled, busy, ...summary, saveCloud, deleteCloud, toggleAllLocal, toggleWorker }
 }
 

@@ -1,9 +1,9 @@
 export type Person = {
   id: string; name: string | null; hidden: boolean; coverId: string | null
-  provisional?: boolean; separated?: string[]
+  identityId?: string | null; provisional?: boolean; separated?: string[]
 }
 export type Face = {
-  id: string; fileId: string; jobId: string; slot: number; space: string
+  id: string; fileId: string; resultId: string; slot: number; space: string
   core?: boolean; quality?: number; evidenceKey?: string; frames?: number[]; alternative?: string | null
   personId: string | null; confirmed: boolean; rejected: string[]; suggestion: string | null; skipped: boolean
 }

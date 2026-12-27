@@ -1,0 +1,71 @@
+[
+  {
+    "task": "face.analysis",
+    "modelId": "nine-drive/yunet-edgeface-s-gamma",
+    "modelRevision": "yunet23mar-edgeface-s-gamma-v1",
+    "label": "YuNet + EdgeFace-S GAMMA",
+    "contract": "face-tracks-v1",
+    "rendition": "preview-1536",
+    "sampling": "face-diversity-v1",
+    "maxFrames": 4,
+    "maxFaces": 16,
+    "dimension": 512,
+    "norm": "l2",
+    "metric": "cosine",
+    "adapter": "yunet-edgeface-s-gamma-v1",
+    "photo": true,
+    "video": true,
+    "peoplePolicy": "edgeface-s-heuristic-v1",
+    "artifacts": [
+      { "key": "yunet-2023mar", "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4" },
+      { "key": "edgeface-s-gamma-checkpoint", "sha256": "dc59abda2e8580399fd115a1eeb07e1f21156196db604b884407bcf0f17efb07" }
+    ],
+    "releaseLock": "edgeface-release-v1"
+  },
+  {
+    "task": "image.embedding",
+    "modelId": "xenova/clip-vit-base-patch32",
+    "modelRevision": "quantized-6b7c52",
+    "label": "CLIP ViT-B/32",
+    "contract": "image-vector-v1",
+    "rendition": "preview-384",
+    "sampling": "single-v1",
+    "maxFrames": 1,
+    "maxFaces": 0,
+    "dimension": 512,
+    "norm": "l2",
+    "metric": "cosine",
+    "adapter": "clip-vit-b32-v1",
+    "photo": true,
+    "video": false,
+    "peoplePolicy": null,
+    "artifacts": [
+      { "key": "clip-quantized-vision", "sha256": "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299" },
+      { "key": "clip-preprocessor", "sha256": "6f638fb9401a6d6296feff533ee7efe657b787c49f954f82f5906b36ef2a1b1f" }
+    ],
+    "releaseLock": null
+  },
+  {
+    "task": "image.embedding",
+    "modelId": "google/siglip2-base-patch16-224",
+    "modelRevision": "cpu-v1",
+    "label": "SigLIP 2 Base · 768 dimensions",
+    "contract": "image-vector-v1",
+    "rendition": "preview-384",
+    "sampling": "single-v1",
+    "maxFrames": 1,
+    "maxFaces": 0,
+    "dimension": 768,
+    "norm": "l2",
+    "metric": "cosine",
+    "adapter": "siglip2-cpu-v1",
+    "photo": true,
+    "video": false,
+    "peoplePolicy": null,
+    "artifacts": [
+      { "key": "siglip2-int8-vision", "sha256": "0dd31785a2713f1113ef2272472165c69d580473dae38d7b47568ac587795e70" },
+      { "key": "siglip2-preprocessor", "sha256": "9b36b57ebaf20f09bf4c22100ccc21877ea6bfe5aead0c00c59f8af8ccefacfc" }
+    ],
+    "releaseLock": null
+  }
+]

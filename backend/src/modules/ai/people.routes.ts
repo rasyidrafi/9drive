@@ -1,33 +1,28 @@
+import { Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requireAdmin, requireAuth, authenticatedUser, type AuthRequest } from '../../middleware/auth.middleware.js'
+import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { authorizedThumbnailSource } from './people-thumbnail-access.js'
-import { actionSchema, ActionError, applyAction } from './people/actions.js'
-import type { PeopleConfig } from './people/config.js'
-import { access, conflict, inventory, locked, missing, save, writer, type Tx } from './people-repository.js'
 import { listWorkers } from './admin-workers.js'
-import { historyStatus, latest, recordOperation } from './people/operations.js'
-import { mergeQuestions } from './people/questions.js'
-import { undoOperation } from './people/history.js'
-import { indexingStatus } from './people-source-work.js'
-import { scheduleEdit } from './people/work.js'
-import type { Action, Book } from './people/types.js'
+import { conflict, locked, missing, writer } from './people-repository.js'
+import { authorizedThumbnailSource, sameThumbnailSource } from './people-thumbnail-access.js'
 import { peopleThumbnailCache } from './people-thumbnail-cache.js'
-import { views } from './people/views.js'
+import { ActionError } from './people/actions.js'
+import type { PeopleConfig } from './people/config.js'
+import { deleteDetachedIdentity, searchDetachedIdentities } from './people/detached.js'
+import { detachedDelete, detachedQuery, facesQuery, linkPreviewRequest, MAX_NAME_SEARCH_LENGTH, peopleAction, peopleQuery, revision, scopeAction } from './people/identity-contract.js'
+import { editPeople } from './people/identity-edits.js'
+import { changePeopleScope, peopleStatus, setPeopleEnabled } from './people/identity-scopes.js'
+import { previewLink } from './people/link-preview.js'
+import { readFacesPage, readPeoplePage } from './people/read.js'
 
-const MAX_PAGE_SIZE = 100
-const DEFAULT_PAGE_SIZE = 40
-const MAX_NAME_SEARCH_LENGTH = 191
-const revision = z.int().nonnegative()
-const version = z.strictObject({ revision })
-const policy = version.extend({ enabled: z.boolean() })
-const edit = version.extend({ action: actionSchema })
-const page = { offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE) }
-const peopleQuery = z.strictObject({ ...page, hidden: z.enum(['0','1']).default('0') })
-const facesQuery = z.strictObject({ ...page, view: z.enum(['person','review','unassigned']), personId: z.uuid().optional() })
+const snapshot = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
+const policy = z.strictObject({ revision, enabled: z.boolean() })
+const edit = z.strictObject({ revision, action: peopleAction })
+
 function parse<T>(schema: z.ZodType<T>, data: unknown) {
   const parsed = schema.safeParse(data)
   if (!parsed.success) throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid People request.')
@@ -38,71 +33,25 @@ function statusHandler(config: PeopleConfig) {
   return async (req: AuthRequest, res: Response) => {
     const userId = authenticatedUser(req).id
     const [healthy, workers] = await Promise.all([config.store.healthy().catch(() => false), listWorkers(userId)])
-    const workerAvailable = workers.some(worker => worker.online && worker.grants.some(grant => grant.task === 'face.analysis'))
-    res.json(await prisma.$transaction(async tx => {
-      const { enabled, indexing, state, revision } = await access(tx, userId)
-      const basic = { enabled, indexing, revision, healthy, workerAvailable,
-        lastSyncAt: state?.lastSyncAt ?? null, failed: state?.failed ? 1 : 0 }
-      if (!enabled || !indexing || !state) return { ...basic, pending: 0, pendingIndex: 0, processed: 0, review: 0,
-        history: [], mergeQuestions: [], undoConflict: null, canUndo: false }
-      const data = await inventory(tx, { userId, config })
-      const queued = await tx.aiPeopleWork.count({ where: { userId } })
-      const { pendingIndex, failed } = await indexingStatus(tx, userId)
-      const { people, review } = views(data)
-      const questions = await mergeQuestions(tx, { userId, data, people })
-      return { ...basic, pending: queued + data.need.length, pendingIndex, failed: failed + basic.failed,
-        processed: data.active.size, review: review + questions.length, mergeQuestions: questions,
-        ...await historyStatus(tx, { userId, data }) }
-    }))
+    res.json(await prisma.$transaction(tx => peopleStatus(tx, { userId, config, healthy, workers })))
   }
 }
 
-function registerPolicyRoutes(router: Router) {
-  for (const kind of ['policy','reset','retry'] as const) {
-    const register = kind === 'policy' ? router.put.bind(router) : router.post.bind(router)
-    register(`/${kind}`, async (req: AuthRequest, res) => {
+function registerPolicyRoutes(router: Router, config: PeopleConfig) {
+  router.put('/policy', async (req: AuthRequest, res) => {
+    const userId = authenticatedUser(req).id
+    const input = parse(policy, req.body)
+    await prisma.$transaction(tx => setPeopleEnabled(tx, { userId, config, ...input }))
+    res.json({ revision: input.revision + 1 })
+  })
+  for (const kind of ['reset', 'retry'] as const) {
+    router.post(`/${kind}`, async (req: AuthRequest, res) => {
       const userId = authenticatedUser(req).id
-      const { revision, enabled } = kind === 'policy'
-        ? parse(policy, req.body)
-        : { ...parse(version, req.body), enabled: kind === 'retry' }
-      await prisma.$transaction(async tx => {
-        const owner = await writer(tx, { userId, revision })
-        if (enabled && (!owner.indexing || (kind === 'retry' && !owner.enabled))) throw locked()
-        if (kind === 'reset') {
-          await tx.aiPeopleOperation.deleteMany({ where: { userId } })
-          await tx.aiPeopleSource.deleteMany({ where: { userId } })
-          await tx.aiPerson.deleteMany({ where: { userId } })
-        }
-        await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 }, enabled,
-          workKey: null, cursor: null, failed: false, ...(kind === 'reset' ? { lastSyncAt: null } : {}) } })
-      })
-      res.json({ revision: revision + 1 })
+      const selection = parse(scopeAction, req.body)
+      await prisma.$transaction(tx => changePeopleScope(tx, { userId, config, selection, kind }))
+      res.json({ revision: selection.revision + 1 })
     })
   }
-}
-
-function affectedFaces(next: Book, delta: Awaited<ReturnType<typeof save>>) {
-  const affected = new Set(Object.keys(delta.faces))
-  const people = new Set(Object.keys(delta.people))
-  for (const face of Object.values(next.faces)) {
-    if (face.personId !== null && people.has(face.personId) && (face.confirmed || face.core)) affected.add(face.id)
-  }
-  return affected
-}
-
-async function editBook(tx: Tx, { userId, revision, config, action }: {
-  userId: string; revision: number; config: PeopleConfig; action: Action
-}) {
-  const { book, active } = await inventory(tx, { userId, config })
-  const operation = action.type === 'undo' ? await latest(tx, userId) : null
-  if (action.type === 'undo' && !operation) throw conflict()
-  const next = operation ? undoOperation(book, { active, entry: operation.entry }) : applyAction(book, { action, active })
-  const delta = await save(tx, { userId, before: book, after: next })
-  if (operation) await tx.aiPeopleOperation.delete({ where: { userId, id: operation.id } })
-  else await recordOperation(tx, { userId, revision, kind: action.type, before: book, after: next,
-    merge: action.type === 'merge' ? action : undefined })
-  if (action.type !== 'cover' && action.type !== 'skip')
-    await scheduleEdit(tx, { userId, revision, active, ids: affectedFaces(next, delta) })
 }
 
 function actionHandler(config: PeopleConfig) {
@@ -112,7 +61,7 @@ function actionHandler(config: PeopleConfig) {
     await prisma.$transaction(async tx => {
       const owner = await writer(tx, { userId, revision })
       if (!owner.enabled || !owner.indexing) throw locked()
-      try { await editBook(tx, { userId, revision: revision + 1, config, action }) }
+      try { await editPeople(tx, { userId, revision: revision + 1, config, action }) }
       catch (error) {
         if (error instanceof ActionError && action.type === 'undo') throw new HttpError(HTTP.CONFLICT, 'PEOPLE_UNDO_CONFLICT', error.message)
         if (error instanceof ActionError) throw conflict()
@@ -124,41 +73,48 @@ function actionHandler(config: PeopleConfig) {
   }
 }
 
-function registerListRoutes(router: Router, config: PeopleConfig) {
-  async function read(userId: string) {
-    return await prisma.$transaction(async tx => {
-      const owner = await access(tx, userId)
-      if (!owner.enabled || !owner.indexing) throw locked()
-      return { revision: owner.revision, ...views(await inventory(tx, { userId, config })) }
-    })
-  }
+function registerListRoutes(router: Router) {
   async function listPeople(req: AuthRequest, res: Response) {
-    const { offset, limit, hidden } = parse(peopleQuery, req.query)
+    const { hidden, ...page } = parse(peopleQuery, req.query)
     const query = req.method === 'POST' ? parse(z.strictObject({ 'q': z.string().max(MAX_NAME_SEARCH_LENGTH) }), req.body).q : ''
-    const normalizedQuery = query.trim().toLowerCase()
-    const { people, revision } = await read(authenticatedUser(req).id)
-    const matches = people.filter(person => person.hidden === (hidden === '1') && (person.name ?? '').toLowerCase().includes(normalizedQuery))
-    res.json({ revision, total: matches.length, items: matches.slice(offset, offset + limit) })
+    const userId = authenticatedUser(req).id
+    res.json(await prisma.$transaction(tx => readPeoplePage(tx, {
+      ...page, userId, hidden: hidden === '1', query: query.trim().toLowerCase(),
+    }), snapshot))
   }
   router.get('/people', listPeople)
   // WHY: POST keeps names out of proxy access logs and browser URL history.
   router.post('/people/search', listPeople)
-  router.get('/faces', async (req: AuthRequest, res) => {
-    const { view, personId, offset, limit } = parse(facesQuery, req.query)
-    const { list, revision } = await read(authenticatedUser(req).id)
-    res.json({ revision, ...list({ view, personId, offset, limit }) })
+  router.get('/faces', async (req: AuthRequest, res: Response) => {
+    const page = parse(facesQuery, req.query)
+    const userId = authenticatedUser(req).id
+    res.json(await prisma.$transaction(tx => readFacesPage(tx, { ...page, userId }), snapshot))
+  })
+}
+
+function linkPreviewHandler(config: PeopleConfig) {
+  return async (req: AuthRequest, res: Response) => {
+    const input = parse(linkPreviewRequest, req.body)
+    const userId = authenticatedUser(req).id
+    res.json(await prisma.$transaction(tx => previewLink(tx, { userId, config, ...input }), snapshot))
+  }
+}
+
+function registerDetachedRoutes(router: Router) {
+  router.post('/detached/search', async (req: AuthRequest, res: Response) => {
+    const { 'q': query, ...page } = parse(detachedQuery, req.body)
+    const userId = authenticatedUser(req).id
+    res.json(await prisma.$transaction(tx => searchDetachedIdentities(tx, { userId, query, ...page }), snapshot))
+  })
+  router.post('/detached/delete', async (req: AuthRequest, res: Response) => {
+    const input = parse(detachedDelete, req.body)
+    const userId = authenticatedUser(req).id
+    res.json(await prisma.$transaction(tx => deleteDetachedIdentity(tx, { userId, ...input })))
   })
 }
 
 function canSendThumbnail(res: Response, signal: AbortSignal): boolean {
   return !signal.aborted && !res.destroyed && !res.writableEnded
-}
-
-function sameThumbnailSource(
-  left: { version: number; fileId: string; digest: string },
-  right: { version: number; fileId: string; digest: string },
-): boolean {
-  return left.version === right.version && left.fileId === right.fileId && left.digest === right.digest
 }
 
 function thumbnailHandler(config: PeopleConfig) {
@@ -176,7 +132,7 @@ function thumbnailHandler(config: PeopleConfig) {
       if (!canSendThumbnail(res, abort.signal)) return
       const image = await peopleThumbnailCache.get(
         { userId, fileId: source.fileId, faceId: id },
-        { box: source.box, digest: source.digest, version: source.version, signal: abort.signal },
+        { ...source, signal: abort.signal },
       )
       if (!canSendThumbnail(res, abort.signal)) return
       const current = await authorizedThumbnailSource(config, lookup)
@@ -193,12 +149,15 @@ function thumbnailHandler(config: PeopleConfig) {
 
 export function peopleRouter(config: PeopleConfig) {
   const router = Router()
+  router.use(privateResponse())
   router.use(requireAuth, requireAdmin)
   router.get('/availability', (_req, res) => { res.json({ available: true }) })
   router.get('/status', statusHandler(config))
-  registerPolicyRoutes(router)
+  registerPolicyRoutes(router, config)
   router.post('/actions', actionHandler(config))
-  registerListRoutes(router, config)
+  router.post('/link-preview', linkPreviewHandler(config))
+  registerListRoutes(router)
+  registerDetachedRoutes(router)
   router.get('/faces/:id/thumbnail', thumbnailHandler(config))
   return router
 }

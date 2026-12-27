@@ -37,10 +37,18 @@ function revertIds(current: readonly string[], { before, after }: Saved<readonly
 }
 
 function canonicalPerson(person: Person): Person {
-  return { ...person, provisional: person.provisional ?? false, separated: person.separated ?? [] }
+  return { ...person, identityId: person.identityId ?? null, provisional: person.provisional ?? false, separated: person.separated ?? [] }
+}
+
+function restoreLink(current: Person, { before, after }: Saved<Person>) {
+  const previous = before.identityId ?? null
+  const applied = after.identityId ?? null
+  if (previous !== applied && (current.identityId ?? null) !== applied) conflict('a later edit changed this identity link.')
+  return revertField(current.identityId, [before.identityId, after.identityId])
 }
 
 function restorePersonFields(current: Person, { before, after }: Saved<Person>): Person {
+  const identityId = restoreLink(current, { before, after })
   const provisional = revertField(current.provisional, [before.provisional, after.provisional])
   const separated = current.separated !== undefined && !isDeepStrictEqual(current.separated, after.separated)
     ? revertIds(current.separated, { before: before.separated ?? [], after: after.separated ?? [] })
@@ -50,6 +58,7 @@ function restorePersonFields(current: Person, { before, after }: Saved<Person>):
     name: revertField(current.name, [before.name, after.name]),
     hidden: revertField(current.hidden, [before.hidden, after.hidden]),
     coverId: revertField(current.coverId, [before.coverId, after.coverId]),
+    ...(identityId !== undefined && { identityId }),
     ...(provisional !== undefined && { provisional }),
     ...(separated !== undefined && { separated }),
   }
@@ -76,7 +85,7 @@ function restorePeople(people: Map<string, Person>, { before, after, merge }: Op
 }
 
 function sameSource(left: Face, right: Face): boolean {
-  return left.id === right.id && left.fileId === right.fileId && left.jobId === right.jobId &&
+  return left.id === right.id && left.fileId === right.fileId && left.resultId === right.resultId &&
     left.slot === right.slot && left.space === right.space
 }
 
@@ -182,6 +191,8 @@ function repairPeople(people: Map<string, Person>, { book, active, faces }: {
 export function undoOperation(book: Book, { active, entry }: { active: ReadonlySet<string>; entry: unknown }): Book {
   const operation = parseOperation(entry)
   if (!operation) conflict('the operation record is invalid.')
+  if (operation.activeFaceIds?.some(id => !active.has(id) || !Object.hasOwn(book.faces, id)))
+    conflict('the original faces are no longer available.')
   const people = new Map(Object.entries(book.people).map(([id, person]) => [id, { ...person }]))
   restorePeople(people, operation)
   const faces = restoreFaces(book, { operation, people, active })

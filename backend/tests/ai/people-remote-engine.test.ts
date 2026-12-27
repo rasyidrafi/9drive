@@ -2,36 +2,41 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import sharp from 'sharp'
 import { execute, PROPOSAL_FILE, THUMBNAIL_FILE } from '../../src/modules/ai/people-remote-engine.js'
-import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
+import { groupingContract, type GroupingRequest } from '../../src/modules/ai/people-remote-contract.js'
+import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
+import { faceProfileId, faceVector } from './face-fixture.js'
+
+before(loadProfileCatalog)
 
 const LEFT = '11111111-1111-4111-8111-111111111111'
 const RIGHT = '22222222-2222-4222-8222-222222222222'
 
-function person(id: string): Person {
-  return { id, name: null, hidden: false, coverId: null }
+function person(id: string) {
+  return { id, hidden: false }
 }
 
-function member(index: number, personId: string | null): Face {
+function member(index: number, personId: string | null) {
   const id = index.toString(16).padStart(64, '0')
   return {
-    id, fileId: `file-${index}`, jobId: `job-${index}`, slot: 0, space: 'test', personId,
-    confirmed: false, core: true, rejected: [], suggestion: null, skipped: false,
+    id, fileId: `file-${index}`, resultId: `result-${index}`, slot: 0, space: faceProfileId, personId,
+    confirmed: false, core: true, rejected: [], skipped: false,
   }
 }
 
-function duplicateAlbums(): { book: Book; vectors: [string, number[]][]; active: string[] } {
+function duplicateAlbums(complete: boolean): GroupingRequest {
   const faces = [member(1, LEFT), member(2, LEFT), member(3, RIGHT), member(4, RIGHT)]
-  const book: Book = {
+  const book = {
     people: { [LEFT]: person(LEFT), [RIGHT]: person(RIGHT) },
     faces: Object.fromEntries(faces.map((face) => [face.id, face])),
   }
   return {
+    scope: { ...groupingContract(faceProfileId), snapshot: LEFT },
     book,
-    vectors: faces.map((face) => [face.id, [1, 0]] as [string, number[]]),
-    active: faces.map((face) => face.id),
+    input: { target: RIGHT, complete, vectors: faces.map((face) => [face.id, faceVector(1)]),
+      active: faces.map((face) => face.id) },
   }
 }
 
@@ -86,18 +91,15 @@ test('external thumbnail rejects an invalid face box', async () => {
 test('external grouping proposes the reciprocal album merge', async () => {
   const { root, outputDir } = await workspace()
   try {
-    const { book, vectors, active } = duplicateAlbums()
+    const request = duplicateAlbums(true)
     const input = join(root, 'grouping.json')
-    await writeFile(input, JSON.stringify({
-      book,
-      input: { target: RIGHT, vectors, active, complete: true },
-    }))
+    await writeFile(input, JSON.stringify(request))
     const result = await execute({
       task: 'people.grouping', input, outputDir, params: {}, signal: new AbortController().signal,
     })
     assert.equal(result['file'], PROPOSAL_FILE)
     const proposal: unknown = JSON.parse(await readFile(join(outputDir, PROPOSAL_FILE), 'utf8'))
-    assert.deepEqual(proposal, { personId: LEFT, sourceId: RIGHT })
+    assert.deepEqual(proposal, { scope: request.scope, pairing: { personId: LEFT, sourceId: RIGHT } })
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -106,15 +108,36 @@ test('external grouping proposes the reciprocal album merge', async () => {
 test('external grouping reports no proposal when evidence is incomplete', async () => {
   const { root, outputDir } = await workspace()
   try {
-    const { book, vectors, active } = duplicateAlbums()
+    const request = duplicateAlbums(false)
     const input = join(root, 'grouping.json')
-    await writeFile(input, JSON.stringify({
-      book,
-      input: { target: RIGHT, vectors, active, complete: false },
-    }))
+    await writeFile(input, JSON.stringify(request))
     await execute({ task: 'people.grouping', input, outputDir, params: {}, signal: new AbortController().signal })
     const proposal: unknown = JSON.parse(await readFile(join(outputDir, PROPOSAL_FILE), 'utf8'))
-    assert.equal(proposal, null)
+    assert.deepEqual(proposal, { scope: request.scope, pairing: null })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('grouping engine fails closed on any wrong dimension, norm, scope, version or duplicate ID', async () => {
+  const { root, outputDir } = await workspace()
+  const input = join(root, 'grouping.json')
+  try {
+    const invalid: ((request: GroupingRequest) => void)[] = [
+      ({ input }) => { input.vectors[0]![1] = [1, 0] },
+      ({ input }) => { input.vectors[0]![1] = faceVector(2) },
+      ({ input }) => { input.vectors.push(input.vectors[0]!) },
+      ({ book }) => { Object.values(book.faces)[0]!.space = 'a'.repeat(64) },
+      ({ scope }) => { scope.policyVersion = 'wrong-policy' },
+      ({ input }) => { input.active.push('not-in-book') },
+    ]
+    for (const edit of invalid) {
+      const request = duplicateAlbums(true)
+      edit(request)
+      await writeFile(input, JSON.stringify(request))
+      await assert.rejects(execute({ task: 'people.grouping', input, outputDir, params: {}, signal: new AbortController().signal }), /Invalid People grouping evidence/)
+    }
+    await assert.rejects(readFile(join(outputDir, PROPOSAL_FILE)))
   } finally {
     await rm(root, { recursive: true, force: true })
   }

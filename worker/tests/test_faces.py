@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -9,7 +10,7 @@ from nine_drive_worker.runner import _infer_frames, _synthetic, validate_result
 
 
 TASK = 'face.analysis'
-JOB = Job('test', TASK, 1, 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1',
+JOB = Job('test', TASK, 3, 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1',
           1, 'preview-1536', 'image/webp')
 
 
@@ -40,14 +41,21 @@ class FaceTests(unittest.TestCase):
         grant, = [row['grant'] for row in manifest() if row['grant']['task'] == TASK]
         client = Client(Config('https://example.invalid/api/worker/v2/ai', parse_grants(json.dumps([grant]))),
                         Credential('test-worker', 'test-credential'))
+        golden = Path(__file__).resolve().parents[2] / 'contracts/ai/profile-digests.fixture.json'
+        digest, = [row['profileDigest'] for row in json.loads(golden.read_text(encoding='utf-8'))
+                   if row['task'] == TASK]
         job = {**grant, 'id': 'fb885c72-c2a9-4634-b26c-28606181e8ee', 'leaseToken': 'fixture',
-               'schemaVersion': 2, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
+               'profileDigest': digest,
+               'schemaVersion': 3, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
                'input': {'type': 'image', 'mimeType': 'image/webp', 'rendition': 'preview-384'}}
         with patch.object(client, '_authorized', return_value={'job': job}):
             with self.assertRaises(ProtocolError):
                 client.claim(0)
             job['input']['rendition'] = 'preview-1536'
             self.assertEqual(client.claim(0).job.rendition, 'preview-1536')
+            job['schemaVersion'] = 2
+            with self.assertRaises(ProtocolError):
+                client.claim(0)
 
     def test_moves_without_overlap_and_picks_best_quality_not_detector_score(self):
         a = candidate(0.1)
@@ -108,7 +116,7 @@ class FaceTests(unittest.TestCase):
         with self.assertRaises(PluginError):
             infer([face] * 65)
         with self.assertRaises(PluginError):
-            validate_result({'faces': [{key: value for key, value in face.items() if key != 'quality'}]}, TASK)
+            validate_result({'faces': [{key: value for key, value in face.items() if key != 'quality'}]}, TASK, JOB)
 
     def test_rejects_malformed_assembled_observations(self):
         a, b = candidate(0.2), candidate(0.25)

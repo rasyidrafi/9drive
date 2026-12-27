@@ -7,9 +7,10 @@ from threading import Lock, Thread
 import time
 
 from . import Job, PluginError
-from .client import Client, Config, Credential, Grant, WorkerError
-from .faces import MODEL_ID as FACE_MODEL_ID, MODEL_REVISION as FACE_MODEL_REVISION
-from .runner import process_job, validate_result
+from .client import Client, Config, Credential, Grant, WorkerError, grant_profile
+from .edgeface import KEY as EDGEFACE_KEY
+from .profiles import AI_SCHEMA_VERSION
+from .runner import _check_completion_size, _infer_frames, process_job
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = Path(os.getenv('NINE_MODELS', Path.home() / '.local/share/9drive/models'))
@@ -38,32 +39,39 @@ def caption(job, preview):
 
 # The same registry supplies both the server registration and the SDK dispatch.
 REGISTRY = {
-    'image.classification': ('SigLIP 2 Base · 224 px', 'google/siglip2-base-patch16-224', 'cpu-v1', siglip),
-    'image.ocr': ('PP-OCRv6 Small', 'paddleocr/PP-OCRv6_small', 'cpu-v1', detection),
-    'image.caption': ('Florence-2 Base', 'microsoft/Florence-2-base', 'cpu-v1', caption),
-    'image.object_detection': ('RTMDet-S', 'openmmlab/rtmdet-s', 'cpu-v1', detection),
-    'image.embedding': ('SigLIP 2 Base · 768 dimensions', 'google/siglip2-base-patch16-224', 'cpu-v1', siglip),
-    'face.analysis': ('YuNet + EdgeFace-S GAMMA', FACE_MODEL_ID, FACE_MODEL_REVISION, face),
+    ('image.classification', 'google/siglip2-base-patch16-224', 'cpu-v1'): ('SigLIP 2 Base · 224 px', siglip),
+    ('image.ocr', 'paddleocr/PP-OCRv6_small', 'cpu-v1'): ('PP-OCRv6 Small', detection),
+    ('image.caption', 'microsoft/Florence-2-base', 'cpu-v1'): ('Florence-2 Base', caption),
+    ('image.object_detection', 'openmmlab/rtmdet-s', 'cpu-v1'): ('RTMDet-S', detection),
+    ('image.embedding', 'google/siglip2-base-patch16-224', 'cpu-v1'): ('SigLIP 2 Base · 768 dimensions', siglip),
+    EDGEFACE_KEY: ('YuNet + EdgeFace-S GAMMA', face),
 }
 FAST = Lock()
 SLOW = Lock()
 
 
 def manifest():
-    return [dict(name=name, grant=Grant(task, model, revision).payload())
-            for task, (name, model, revision, _) in REGISTRY.items()]
+    entries = []
+    for key, (name, _) in REGISTRY.items():
+        grant = Grant(*key)
+        grant_profile(grant)
+        entries.append(dict(name=name, grant=grant.payload()))
+    return entries
 
 
 def infer(preview, job):
-    _, model, revision, plugin = REGISTRY[job.task]
-    if (job.model_id, job.model_revision) != (model, revision):
+    entry = REGISTRY.get(job.key)
+    if entry is None:
         raise PluginError('UNSUPPORTED')
+    _, plugin = entry
     with SLOW if plugin is caption else FAST:
         return plugin(job, preview)
 
 
 def _classify_frames(frames, job):
     from .siglip import classify_frames
+    if (entry := REGISTRY.get(job.key)) is None or entry[1] is not siglip:
+        raise PluginError('UNSUPPORTED')
     with FAST:
         return classify_frames(frames, job)
 
@@ -94,16 +102,30 @@ def serve(row):
 
 
 def smoke(taxonomy, tasks):
-    for task in tasks or REGISTRY:
-        _, model, revision, _ = REGISTRY[task]
+    if set(tasks) - {key[0] for key in REGISTRY}:
+        raise ValueError('Unknown smoke task')
+    for key in REGISTRY:
+        task, model, revision = key
+        if tasks and task not in tasks:
+            continue
+        profile = grant_profile(Grant(*key))
         fixture = {'face.analysis': 'face', 'image.ocr': 'text'}.get(task, 'cat')
         preview = (ROOT / f'examples/real_models/fixture/{fixture}-preview-384.webp').read_bytes()
-        rendition = 'preview-1536' if task in ('face.analysis', 'image.ocr') else 'preview-384'
-        job = Job('fixture', task, 1, model, revision, 1, rendition, 'image/webp',
+        rendition = profile.rendition if profile else 'preview-1536' if task == 'image.ocr' else 'preview-384'
+        job = Job('fixture', task, AI_SCHEMA_VERSION, model, revision, 1, rendition, 'image/webp', _profile=profile,
                   **({'taxonomy_version': taxonomy['version'], '_taxonomy': taxonomy} if task == 'image.classification' else {}))
         start = time.monotonic()
-        validate_result(infer(preview, job), task, job)
+        _check_completion_size(_infer_frames([preview], job, infer))
         print(task, 'ok', round(time.monotonic() - start, 3), flush=True)
+
+
+def _validate_credential_rows(rows):
+    known = [entry['grant'] for entry in manifest()]
+    grants = [row['grant'] for row in rows]
+    if not grants or any(grant not in known for grant in grants):
+        raise ValueError('Reinstall workers after changing the registry')
+    if len({Grant(grant['task'], grant['modelId'], grant['modelRevision']) for grant in grants}) != len(grants):
+        raise ValueError('Duplicate built-in grant')
 
 
 def main():
@@ -116,10 +138,7 @@ def main():
         if path.stat().st_mode & 0o077:
             raise PermissionError('Private worker file required')
         rows = json.loads(path.read_text())
-        if not rows or any(row['grant'] not in [entry['grant'] for entry in manifest()] for row in rows):
-            raise ValueError('Reinstall workers after changing the registry')
-        if sum(row['grant']['task'] == 'face.analysis' for row in rows) > 1:
-            raise ValueError('Only one built-in face grant may run per worker process')
+        _validate_credential_rows(rows)
         threads = [Thread(target=serve, args=(row,), daemon=True) for row in rows]
         for thread in threads:
             thread.start()

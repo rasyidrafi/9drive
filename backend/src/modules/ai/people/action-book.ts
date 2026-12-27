@@ -126,14 +126,6 @@ export class ActionBook {
     }
   }
 
-  split(ids: string[]) {
-    for (const id of ids) {
-      const face = this.mutableFace(id)
-      const previousId = face.personId
-      if (previousId === null) continue
-      this.reject([id], previousId)
-    }
-  }
 }
 
 export type Merge = { personId: string; sourceId: string }
@@ -172,16 +164,24 @@ function referencesMerge(face: Face, { personId, sourceId }: Merge): boolean {
     face.alternative === sourceId || face.alternative === personId
 }
 
-export function mergePeople(book: ActionBook, merge: Merge) {
+function assertMergeAllowed(book: ActionBook, merge: Merge) {
   const { personId, sourceId } = merge
   const source = book.assertPerson(sourceId)
   const target = book.assertPerson(personId)
   if (personId === sourceId) throw new ActionError('A person cannot be merged into itself.')
+  if (source.identityId != null && target.identityId != null && source.identityId !== target.identityId)
+    throw new ActionError('Unlink one of the identities before merging these clusters.')
   if (isSeparated(source, target)) throw new ActionError('Merge conflicts with a separation.')
   for (const face of book.faces.values()) {
     if (conflictsWithMerge(face, merge))
       throw new ActionError('Merge conflicts with an active rejection.')
   }
+  return source
+}
+
+export function mergePeople(book: ActionBook, merge: Merge) {
+  const { personId, sourceId } = merge
+  const source = assertMergeAllowed(book, merge)
   migrateSeparation(book, merge)
   book.people.delete(sourceId)
   for (const face of book.faces.values()) {
@@ -191,6 +191,10 @@ export function mergePeople(book: ActionBook, merge: Merge) {
     normalizeSuggestion(mutable, book.people)
   }
   const canonical = book.mutablePerson(personId)
+  if (canonical.identityId == null && source.identityId != null) {
+    canonical.identityId = source.identityId
+    canonical.hidden = source.hidden
+  }
   canonical.name ??= source.name
   canonical.coverId ??= source.coverId
   book.repairCover(personId)

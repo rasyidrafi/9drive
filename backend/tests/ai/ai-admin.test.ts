@@ -3,7 +3,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { after, before, beforeEach, test } from 'node:test'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
-import { Prisma } from '@prisma/client'
 import express from 'express'
 import { DEFAULT_TAXONOMY_V1 } from '../../src/modules/ai/taxonomy/seed.js'
 
@@ -17,6 +16,8 @@ const { signAccessToken } = require('../../src/utils/jwt.js') as typeof import('
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 const { aiAdminRouter } = require('../../src/modules/ai/admin.routes.js') as typeof import('../../src/modules/ai/admin.routes.js')
 const { sourceVersion } = require('../../src/modules/media/version.js') as typeof import('../../src/modules/media/version.js')
+const { resultSourceVersion } = require('../../src/modules/ai/result-source.js') as typeof import('../../src/modules/ai/result-source.js')
+const { loadProfileCatalog, profileId } = require('../../src/modules/ai/profile-catalog.js') as typeof import('../../src/modules/ai/profile-catalog.js')
 
 const owner = randomUUID()
 const other = randomUUID()
@@ -24,18 +25,24 @@ const member = randomUUID()
 const adminToken = signAccessToken({ sub: owner, sid: 'owner-session' })
 const memberToken = signAccessToken({ sub: member, sid: 'member-session' })
 const grant = { task: 'image.classification', modelId: 'local/Vision', modelRevision: 'v1' }
+const embedding = { task: 'image.embedding', modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52' }
+const alternateEmbedding = { task: 'image.embedding', modelId: 'google/siglip2-base-patch16-224', modelRevision: 'cpu-v1' }
 const workerInput = { name: 'vision', grants: [grant], maxConcurrency: 2 }
+const openClassification = { grant: { task: 'image.classification' } }
 
 type Row = Record<string, any>
 const workers = new Map<string, Row>()
 const files = new Map<string, Row>()
 const jobs = new Map<string, Row>()
+const results = new Map<string, Row>()
+const scopes = new Map<string, Row>()
+const jobLocks = new Map<string, Promise<void>>()
 let compressions: Row[] = []
 let beforeJobUpdate: ((where: Row) => void) | undefined
 
 function addWorker(over: Row = {}): Row {
   const row = {
-    ...workerInput, id: randomUUID(), userId: owner, status: 'active', createdAt: new Date(), lastSeenAt: null,
+    ...workerInput, id: randomUUID(), userId: owner, status: 'active', createdAt: new Date(), lastSeenAt: null, managedKey: null,
     enrollmentExpiresAt: null, credentialHash: 'credential-hash', sessionHash: 'session-hash', sessionExpiresAt: new Date(),
     ...over,
   }
@@ -45,21 +52,33 @@ function addWorker(over: Row = {}): Row {
 
 function addFile(over: Row = {}): Row {
   const row = { id: randomUUID(), userId: owner, status: 'active', mimeType: 'image/webp', provider: 's3',
-    connectedAccountId: 'account', providerFileId: randomUUID(), checksum: null, sizeBytes: 1n, ...over }
+    connectedAccountId: 'account', providerFileId: randomUUID(), checksum: null, sizeBytes: 1n, compressedVersion: null,
+    createdAt: new Date(Date.now() - 1000), deletedAt: null, ...over }
   files.set(row.id, row)
   return row
 }
 
-function addJob(over: Row = {}): Row {
+function addJob({ result, frameDigests, ...over }: Row = {}): Row {
+  const tuple = over.task === 'face.analysis' ? faceGrant : over.task === 'image.embedding' ? embedding : undefined
   const row = {
     id: randomUUID(), userId: owner, fileId: over.fileId ?? addFile().id, workerId: null,
-    // Agnostic classification queues on the '' key; exact tasks stay concrete.
-    ...(over.task === 'face.analysis' ? faceGrant : over.task === 'image.embedding' ? grant : { task: 'image.classification', modelId: '', modelRevision: '' }),
+    ...(tuple ?? { task: 'image.classification', modelId: '', modelRevision: '' }),
+    profileId: tuple ? profileId(tuple) : null,
     executionModelId: null, executionModelRevision: null, taxonomyVersion: 1,
-    status: 'queued', attempt: 0, result: null, errorCode: null, updatedAt: new Date(), createdAt: new Date(), compressionDeadline: null, ...over,
+    sourceVersion: null, baseResultId: null, baseRevision: null,
+    status: 'queued', attempt: 0, errorCode: null, updatedAt: new Date(), createdAt: new Date(), compressionDeadline: null, ...over,
     automatic: over.automatic ?? false, automaticRevoked: over.automaticRevoked ?? false,
   }
   jobs.set(row.id, row)
+  if (row.profileId) scopes.set(`${row.userId}:${row.profileId}`, { disposition: 'available', scopeEpoch: 0 })
+  if (result) {
+    results.set(row.id, {
+      id: randomUUID(), jobId: row.id, userId: row.userId, fileId: row.fileId, task: row.task, profileId: row.profileId,
+      modelId: row.executionModelId ?? (row.modelId || grant.modelId), modelRevision: row.executionModelRevision ?? (row.modelRevision || grant.modelRevision),
+      taxonomyVersion: row.taxonomyVersion, completedAt: new Date(), result, frameDigests, videoFaceConsent: over.videoFaceConsent ?? false,
+      sourceVersion: resultSourceVersion(files.get(row.fileId) as any),
+    })
+  }
   return row
 }
 
@@ -67,10 +86,15 @@ function select(row: Row, fields: Row) {
   return Object.fromEntries(Object.keys(fields).map((key) => [key, key === 'file' ? files.get(row.fileId) : row[key]]))
 }
 
+function scopeRow(userId: string, profile: string) {
+  return scopes.get(`${userId}:${profile}`)
+}
+
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (key === 'processingGrants' || key === 'compressionGrants') return row[key] == null
     if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
+    if (key === 'published' && value?.is === null) return !results.has(row.id)
     if (value?.in) return value.in.includes(row[key])
     if (value?.startsWith && typeof value === 'object') return row[key].startsWith(value.startsWith)
     if (key === 'file') {
@@ -96,9 +120,9 @@ Reflect.set(prisma.registeredWorker, 'findFirst', async ({ where, select: fields
 Reflect.set(prisma.registeredWorker, 'create', async ({ data, select: fields }: Row) => select(addWorker({
   credentialHash: null, sessionHash: null, sessionExpiresAt: null, ...data,
 }), fields))
-Reflect.set(prisma.aiJob, 'findFirst', async ({ where, select: fields }: Row) => {
+Reflect.set(prisma.aiJob, 'findFirst', async ({ where, select: fields, include }: Row) => {
   const [row] = find(jobs, where)
-  return row ? select(row, fields) : null
+  return row ? fields ? select(row, fields) : { ...row, ...(include?.published && { published: results.get(row.id) ?? null }) } : null
 })
 // Taxonomy catalogue reads go through the global client (not the enqueue tx);
 // serve seed v1 like MySQL would on a deployed instance.
@@ -112,12 +136,41 @@ Reflect.set(prisma.aiLabelTaxonomy, 'createMany', async () => ({ count: 0 }))
 Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, options: Row) => {
   const workerLocks = new Set<string>()
   const fileLocks = new Set<string>()
+  const unlock: (() => void)[] = []
   return run({
-    $queryRaw: async (query: TemplateStringsArray | { sql: string; values: string[] }, ...params: string[]) => {
+    $queryRaw: async (query: TemplateStringsArray | { sql: string; values: any[] }, ...params: string[]) => {
       const sql = ('sql' in query ? query.sql : query.join('?')).replace(/\s+/g, ' ').trim()
       if (sql.includes('UTC_TIMESTAMP(3) AS ts')) return [{ ts: new Date() }]
-      assert.equal(options.isolationLevel, 'ReadCommitted')
       const values = 'sql' in query ? query.values : params
+      if (sql.includes('FROM ai_results r')) {
+        assert.equal(options.isolationLevel, 'RepeatableRead')
+        assert.match(sql, /r.source_version = SHA2/)
+        assert.doesNotMatch(sql, /j\.status/)
+        const [userId, ...jobIds] = values
+        return [...results.values()].filter(result => {
+          const file = files.get(result.fileId)
+          return result.userId === userId && jobIds.includes(result.jobId) && file?.userId === userId && file?.status === 'active' &&
+            file?.deletedAt === null && result.sourceVersion === resultSourceVersion(file as any)
+        })
+      }
+      assert.equal(options.isolationLevel, 'ReadCommitted')
+      if (sql.includes('FROM users')) return [{ id: values[0] }]
+      if (sql.includes('FROM ai_people_states')) return []
+      if (sql.includes('FROM ai_owner_profiles')) return [scopeRow(values[0], values[1])].filter(Boolean)
+      if (sql.includes('FROM ai_jobs')) {
+        const [id] = values
+        const previous = jobLocks.get(id)
+        let release: () => void = () => undefined
+        const lock = new Promise<void>(resolve => { release = resolve })
+        jobLocks.set(id, lock)
+        unlock.push(() => {
+          if (jobLocks.get(id) === lock) jobLocks.delete(id)
+          release()
+        })
+        await previous
+        beforeJobUpdate?.({ id })
+        return giveJob(id)
+      }
       if (sql.includes('FROM workers')) {
         assert.equal(sql, 'SELECT id FROM workers WHERE id = ? AND user_id = ? FOR UPDATE')
         const [id, userId] = values
@@ -125,11 +178,19 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         for (const row of rows) workerLocks.add(row.id)
         return rows
       }
-      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND \(mime_type LIKE 'image\/%' OR mime_type LIKE 'video\/%'\)/)
+      if (sql === 'SELECT id FROM files WHERE id = ? AND user_id = ? FOR SHARE') {
+        fileLocks.add(values[0])
+        return [{ id: values[0] }]
+      }
+      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND deleted_at IS NULL AND \(mime_type LIKE 'image\/%' OR mime_type LIKE 'video\/%'\)/)
       assert.match(sql, /ORDER BY id ASC LIMIT \? FOR SHARE$/)
       const [userId, ...rest] = values
       const limit = Number(rest.pop())
-      let eligible = find(files, { userId, status: 'active' }).filter((file) => /^(image|video)\//.test(file.mimeType))
+      let eligible = find(files, { userId, status: 'active', deletedAt: null }).filter((file) => /^(image|video)\//.test(file.mimeType))
+      if (sql.includes('created_at <')) {
+        const cutoff = rest.shift()
+        eligible = eligible.filter(file => file.createdAt < cutoff)
+      }
       if (sql.includes('id >')) eligible = eligible.filter((file) => file.id > rest[0])
       if (sql.includes('AND id IN') || sql.includes('AND id =')) eligible = eligible.filter((file) => rest.includes(file.id))
       const rows = eligible.sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit)
@@ -154,6 +215,26 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
     },
     compressionJob: { findMany: async ({ where, select: fields }: Row) =>
       compressions.filter(row => matches(row, where)).map(row => select(row, fields)) },
+    aiOwnerProfile: { createMany: async ({ data }: Row) => {
+      for (const { userId, profileId } of data) {
+        if (!scopeRow(userId, profileId)) scopes.set(`${userId}:${profileId}`, { disposition: 'available', scopeEpoch: 0 })
+      }
+    } },
+    aiPeopleFace: { findFirst: async () => null },
+    aiVectorEntry: { updateMany: async () => ({ count: 0 }) },
+    aiResult: {
+      findMany: async ({ where, select: fields }: Row) => {
+        assert.equal(options.isolationLevel, 'RepeatableRead')
+        assert.equal(where.userId, owner)
+        if (!where.fileId) assert.equal(where.task, 'image.classification')
+        return find(results, where).map(row => select(row, fields))
+      },
+      deleteMany: async ({ where }: Row) => {
+        const rows = find(results, where)
+        for (const row of rows) results.delete(row.jobId)
+        return { count: rows.length }
+      },
+    },
     aiLabelTaxonomy: {
       findFirst: async () => ({ version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 }),
       findUnique: async ({ where }: Row) => where.version === DEFAULT_TAXONOMY_V1.version
@@ -163,14 +244,12 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
     aiJob: {
       findFirst: prisma.aiJob.findFirst,
       findMany: async ({ where, take, orderBy, select: fields }: Row) => {
-        assert.equal(options.isolationLevel, 'RepeatableRead')
-        if (fields.result) {
-          if (where.fileId) {
-            assert.equal(where.userId, owner)
-            assert.equal(where.status, 'completed')
-          } else assert.equal(where.task, 'image.classification')
+        if (options.isolationLevel === 'ReadCommitted') {
+          assert.deepEqual(fields, { fileId: true })
           return find(jobs, where).map(row => select(row, fields))
         }
+        assert.equal(options.isolationLevel, 'RepeatableRead')
+        assert.ok(!fields.result && !fields.published)
         assert.deepEqual(orderBy, [{ updatedAt: 'desc' }, { id: 'desc' }])
         return find(jobs, where).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
           .slice(0, take).map((row) => select(row, fields))
@@ -196,7 +275,6 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       },
       updateMany: async ({ where, data }: Row) => {
         assert.equal(options.isolationLevel, 'ReadCommitted')
-        beforeJobUpdate?.(where)
         const rows = find(jobs, where)
         if (where.workerId) assert.ok(where.status === 'leased' && workerLocks.has(where.workerId))
         else if (!where.fileId) assert.ok(where.file.userId && where.updatedAt instanceof Date)
@@ -206,13 +284,23 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         }
         return { count: rows.length }
       },
+      update: async ({ where, data }: Row) => {
+        const row = jobs.get(where.id)
+        assert.ok(row && jobLocks.has(row.id) && fileLocks.has(row.fileId))
+        return Object.assign(row, data, { updatedAt: new Date(row.updatedAt.getTime() + 1) })
+      },
     },
-  })
+  }).finally(() => { for (const release of unlock) release() })
 })
+
+function giveJob(id: string) {
+  return jobs.has(id) ? [{ id }] : []
+}
 
 let base: string
 let server: ReturnType<ReturnType<typeof express>['listen']>
 before(async () => {
+  await loadProfileCatalog()
   const app = express()
   app.use(express.json())
   app.use('/system/ai', aiAdminRouter)
@@ -223,7 +311,7 @@ before(async () => {
   assert.ok(address && typeof address !== 'string')
   base = `http://127.0.0.1:${address.port}/system/ai`
 })
-beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); compressions = []; beforeJobUpdate = undefined })
+beforeEach(() => { workers.clear(); files.clear(); jobs.clear(); results.clear(); scopes.clear(); compressions = []; beforeJobUpdate = undefined })
 after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())))
 
 async function call(method: string, path: string, data?: unknown, token: string | null = adminToken) {
@@ -273,7 +361,7 @@ test('compression-only workers are absent from AI administration and cannot be t
   assert.deepEqual(listed.body.workers, [])
   assert.equal((await call('PATCH', `/workers/${compressionWorker.id}`, { status: 'paused' })).status, 404)
   const image = addFile()
-  assert.equal((await call('POST', '/jobs', { workerId: compressionWorker.id, grant, fileIds: [image.id] })).status, 404)
+  assert.equal((await call('POST', '/jobs', { workerId: compressionWorker.id, grant: embedding, fileIds: [image.id] })).status, 404)
 })
 
 test('job and file task views report the live owner/version-scoped compression delay', async () => {
@@ -305,7 +393,7 @@ test('video jobs require face grants and fresh consent for enqueue, backfill, re
   const input = { ...target, fileIds: [video.id] }
   assert.equal((await call('POST', '/jobs', { ...input, ...consent })).status, 400)
   process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [video.id] })).status, 400)
+  assert.equal((await call('POST', '/jobs', { ...openClassification, fileIds: [video.id] })).status, 400)
   assert.equal((await call('POST', '/jobs', input)).status, 400)
   assert.equal((await call('POST', '/backfill', target)).body.skipped, 1)
   assert.equal((await call('POST', '/backfill', { ...target, ...consent })).body.queued, 1)
@@ -321,48 +409,75 @@ test('video jobs require face grants and fresh consent for enqueue, backfill, re
   }
 })
 
-test('enqueue scopes workers and active images, deduplicates concurrent batches by task queue key', async () => {
-  const worker = addWorker()
-  const sameProfile = addWorker()
-  const caseVariant = addWorker({ grants: [{ ...grant, modelId: 'local/vision' }] })
-  const revisionVariant = addWorker({ grants: [{ ...grant, modelRevision: 'V1' }] })
-  const foreign = addWorker({ userId: other })
+test('open enqueue scopes active images and deduplicates concurrent batches without a worker', async () => {
   const valid = addFile()
   const fileIds = [valid.id, valid.id, addFile({ userId: other }).id, addFile({ status: 'deleted' }).id,
     addFile({ mimeType: 'imagefake/png' }).id, addFile({ mimeType: 'video/mp4' }).id, randomUUID()]
-  const send = (workerId: string, ids = fileIds) => call('POST', '/jobs', { workerId, grant: workers.get(workerId)!.grants[0], fileIds: ids })
-  assert.equal((await send(foreign.id)).status, 404)
-  assert.equal((await send(worker.id, [])).status, 400)
-  assert.equal((await send(worker.id, Array(101).fill(valid.id))).status, 400)
-  const results = await Promise.all([send(worker.id), send(sameProfile.id)])
-  assert.ok(results.every((result) => result.status === 202))
-  assert.deepEqual(results.map((result) => result.body.queued).sort(), [0, 1])
-  assert.deepEqual((await send(caseVariant.id)).body, { queued: 0, skipped: 1 }, 'agnostic classification queues on "" regardless of model casing')
-  assert.deepEqual((await send(revisionVariant.id)).body, { queued: 0, skipped: 1 })
+  const send = (ids = fileIds) => call('POST', '/jobs', { ...openClassification, fileIds: ids })
+  assert.equal((await send([])).status, 400)
+  assert.equal((await send(Array(101).fill(valid.id))).status, 400)
+  const responses = await Promise.all([send(), send()])
+  assert.ok(responses.every(result => result.status === 202))
+  assert.deepEqual(responses.map(result => result.body.queued).sort(), [0, 1])
   assert.equal(jobs.size, 1)
-  assert.deepEqual([...jobs.values()].map(job => [job.modelId, job.modelRevision]), [['', '']])
-  for (const job of jobs.values()) {
-    assert.equal(job.fileId, valid.id)
-    assert.equal(job.userId, owner)
-    assert.equal(job.workerId, null)
-  }
+  const [saved] = jobs.values()
+  assert.deepEqual([saved.modelId, saved.modelRevision], ['', ''])
+  assert.equal(saved.fileId, valid.id)
+  assert.equal(saved.userId, owner)
+  assert.equal(saved.workerId, null)
 })
 
-test('backfill advances by file ID despite duplicates and a removed cursor file', async () => {
-  const worker = addWorker()
+test('jobs and backfill reject crossed open and pinned target shapes', async () => {
+  const file = addFile()
+  const { id: workerId } = addWorker({ grants: [grant, embedding] })
+  for (const target of [
+    { grant, workerId }, { grant }, { ...openClassification, workerId },
+    { grant: embedding }, { grant: { task: embedding.task } }, { grant: { task: embedding.task }, workerId },
+  ]) {
+    for (const path of ['/jobs', '/backfill']) {
+      const input = path === '/jobs' ? { ...target, fileIds: [file.id] } : target
+      const response = await call('POST', path, input)
+      assert.equal(response.status, 400)
+      assert.equal(response.body.code, 'VALIDATION_ERROR')
+    }
+  }
+  assert.equal(jobs.size, 0)
+})
+
+test('backfill is missing-only and binds its snapshot cursor to an exact catalog target', async () => {
+  const worker = addWorker({ grants: [embedding, alternateEmbedding] })
+  const target = { grant: embedding, workerId: worker.id }
   const imageIds = Array.from({ length: 101 }, (_, i) => `12345678-abcd-4000-8000-${String(i).padStart(12, '0')}`)
   for (const id of imageIds.slice().reverse()) addFile({ id })
   addFile({ userId: other })
-  addJob({ fileId: imageIds[0], task: 'image.classification', modelId: '', modelRevision: '', status: 'completed', result: { taxonomyVersion: 1, labels: [{ label: 'person', score: 1 }] } })
-  const first = await call('POST', '/backfill', { grant, workerId: worker.id })
+  const foreign = addWorker({ userId: other, grants: [embedding] })
+  assert.equal((await call('POST', '/jobs', { ...target, workerId: foreign.id, fileIds: [imageIds[0]] })).status, 404)
+  assert.equal((await call('POST', '/backfill', { ...target, workerId: foreign.id })).status, 404)
+  const completed = addJob({ fileId: imageIds[0], ...embedding, status: 'failed', result: { vector: faceVector(1) } })
+  const resultId = results.get(completed.id)!.id
+  const first = await call('POST', '/backfill', target)
   assert.equal(first.status, 202)
-  assert.deepEqual(first.body, { queued: 99, nextCursor: imageIds[99] })
-  assert.deepEqual((await call('POST', '/backfill', { grant, workerId: worker.id })).body, { queued: 0, nextCursor: imageIds[99] })
-  files.delete(first.body.nextCursor)
-  const second = await call('POST', '/backfill', { grant, workerId: worker.id, cursor: first.body.nextCursor })
+  assert.equal(first.body.queued, 99)
+  assert.equal(first.body.skipped, 1)
+  const cursor = first.body.nextCursor
+  assert.equal(typeof cursor, 'string')
+  assert.equal((await call('POST', '/backfill', { ...target, cursor: imageIds[99] })).status, 400)
+  assert.equal((await call('POST', '/backfill', { ...target, grant: alternateEmbedding, cursor })).body.code, 'AI_BACKFILL_CURSOR_INVALID')
+  const peer = addWorker({ grants: [embedding] })
+  assert.equal((await call('POST', '/backfill', { ...target, workerId: peer.id, cursor })).body.code, 'AI_BACKFILL_CURSOR_INVALID')
+  addFile({ id: '12345678-abcd-4000-8000-999999999999', createdAt: new Date(Date.now() + 10_000) })
+  files.delete(imageIds[99])
+  const second = await call('POST', '/backfill', { ...target, cursor })
   assert.deepEqual(second.body, { queued: 1, nextCursor: null })
-  assert.deepEqual((await call('POST', '/backfill', { grant, workerId: worker.id, cursor: imageIds[100] })).body, { queued: 0, nextCursor: null })
-  assert.equal([...jobs.values()].find((job) => job.fileId === imageIds[0])!.result.labels[0].label, 'person')
+  assert.deepEqual((await call('POST', '/backfill', { ...target, cursor })).body, { queued: 0, skipped: 1, nextCursor: null })
+  assert.equal(results.get(completed.id)!.id, resultId)
+  const addProfile = await call('POST', '/jobs', { ...target, grant: alternateEmbedding, fileIds: [imageIds[0]] })
+  assert.equal(addProfile.body.queued, 1)
+  assert.deepEqual([...jobs.values()].filter(job => job.fileId === imageIds[0]).map(job => job.profileId),
+    [profileId(embedding), profileId(alternateEmbedding)])
+  assert.equal((await call('POST', '/jobs', { workerId: peer.id, grant: alternateEmbedding, fileIds: [imageIds[0]] })).status, 400)
+  assert.equal((await call('POST', '/jobs', { ...target, grant: { ...embedding, modelRevision: 'unknown' }, fileIds: [imageIds[0]] })).body.code,
+    'AI_PROFILE_NOT_ALLOWED')
 })
 
 test('job list counts all matching jobs but returns only the newest 50; detail and retry cannot cross owners', async () => {
@@ -390,7 +505,7 @@ test('job list counts all matching jobs but returns only the newest 50; detail a
     assert.equal((await call('POST', `/jobs/${job.id}/retry`)).status, 404)
   }
   const detail = await call('GET', `/jobs/${failed.id}`)
-  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'result', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+  assert.deepEqual(Object.keys(detail.body.job).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'profileId', 'published', 'result', 'resultId', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   const retried = await Promise.all([call('POST', `/jobs/${failed.id}/retry`), call('POST', `/jobs/${failed.id}/retry`)])
   assert.deepEqual(retried.map((response) => response.status).sort(), [200, 409])
   assert.deepEqual(retried.find((response) => response.status === 200)!.body, { queued: 1 })
@@ -423,7 +538,7 @@ test('face jobs require explicit grant and consent, including manual retry and b
 })
 
 test('pause and revoke invalidate sessions and held leases without touching completion results', async () => {
-  const worker = addWorker()
+  const worker = addWorker({ grants: [grant, embedding] })
   const peer = addWorker()
   const lease = { status: 'leased', leaseHash: 'lease-hash', leaseExpiresAt: new Date() }
   const first = addJob({ ...lease, workerId: worker.id, attempt: 1 })
@@ -457,14 +572,14 @@ test('pause and revoke invalidate sessions and held leases without touching comp
   assert.equal(otherLease.status, 'leased')
   assert.deepEqual((await call('GET', `/jobs/${complete.id}`)).body.job.result, result)
   assert.equal((await call('POST', `/jobs/${complete.id}/retry`)).status, 409)
-  assert.equal((await call('POST', '/jobs', { grant, workerId: worker.id, fileIds: [first.fileId] })).status, 409)
+  assert.equal((await call('POST', '/jobs', { grant: embedding, workerId: worker.id, fileIds: [first.fileId] })).status, 409)
 })
 
 test('per-image status includes six tasks and recent profiles without exposing any result or unrelated job', async () => {
   const file = addFile()
   const baseJob = { fileId: file.id }
-  const older = addJob({ ...baseJob, status: 'completed', result: { taxonomyVersion: 1, labels: [{ label: 'person', score: 1 }] }, updatedAt: new Date(1) })
-  const latest = addJob({ ...baseJob, status: 'queued', modelRevision: 'v2', updatedAt: new Date(2) })
+  const older = addJob({ ...baseJob, ...embedding, status: 'failed', result: { vector: faceVector(1) }, updatedAt: new Date(1) })
+  const latest = addJob({ ...baseJob, ...alternateEmbedding, profileId: profileId(alternateEmbedding), status: 'queued', updatedAt: new Date(2) })
   const face = addJob({ ...baseJob, task: 'face.analysis', status: 'completed', result: { faces: ['hidden'] }, leaseHash: 'hidden' })
   addJob({ ...baseJob, userId: other, task: 'image.ocr', status: 'completed' })
   addJob({ ...baseJob, task: 'unsupported', status: 'completed' })
@@ -478,19 +593,19 @@ test('per-image status includes six tasks and recent profiles without exposing a
     'face.analysis', 'image.caption', 'image.classification', 'image.embedding', 'image.object_detection', 'image.ocr',
   ])
   const states = Object.fromEntries(response.body.tasks.map((row: Row) => [row.task, row]))
-  assert.equal(states['image.classification'].status, 'queued')
-  assert.deepEqual(states['image.classification'].jobs.map(({ id }: Row) => id), [latest.id, older.id])
-  assert.equal(states['face.analysis'].status, 'completed')
+  assert.ok(!('status' in states['image.embedding']))
+  assert.deepEqual(states['image.embedding'].jobs.map(({ id, status, resultId }: Row) => [id, status, resultId]),
+    [[latest.id, 'queued', null], [older.id, 'failed', results.get(older.id)!.id]])
   assert.equal(states['face.analysis'].jobs[0].id, face.id)
-  for (const task of ['image.caption', 'image.embedding', 'image.object_detection', 'image.ocr']) {
-    assert.deepEqual(states[task], { task, status: 'not_started', jobs: [] })
+  for (const task of ['image.caption', 'image.classification', 'image.object_detection', 'image.ocr']) {
+    assert.deepEqual(states[task], { task, jobs: [] })
   }
   for (const row of response.body.tasks.flatMap(({ jobs }: Row) => jobs)) {
-    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
+    assert.deepEqual(Object.keys(row).sort(), ['attempt', 'delay', 'errorCode', 'fileId', 'id', 'isVideo', 'modelId', 'modelRevision', 'profileId', 'published', 'resultId', 'status', 'task', 'taxonomyVersion', 'updatedAt'])
   }
   const empty = await call('GET', `/files/${addFile().id}/tasks`)
   assert.equal(empty.status, 200)
-  assert.ok(empty.body.tasks.every((row: Row) => row.status === 'not_started' && !row.jobs.length))
+  assert.ok(empty.body.tasks.every((row: Row) => !row.jobs.length))
   for (const file of [addFile({ userId: other }), addFile({ status: 'deleted' }), addFile({ mimeType: 'video/mp4' }), { id: randomUUID() }]) {
     assert.equal((await call('GET', `/files/${file.id}/tasks`)).status, 404)
   }
@@ -514,11 +629,11 @@ test('cancel and delete result retain deduplication tombstones and do not touch 
   assert.equal(completed.completedAt, null)
   assert.equal(completed.workerId, null)
   assert.equal(completed.leaseHash, null)
-  assert.equal(completed.result, Prisma.DbNull)
+  assert.equal(results.has(completed.id), false)
   assert.equal(files.get(original.id), original)
   assert.equal(original.status, 'active')
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [queued.fileId, completed.fileId] })).body.queued, 0, 'tombstones keep the "" queue key reserved')
-  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, grant })).body, { queued: 0, nextCursor: null })
+  assert.equal((await call('POST', '/jobs', { ...openClassification, fileIds: [queued.fileId, completed.fileId] })).body.queued, 0, 'tombstones keep the "" queue key reserved')
+  assert.deepEqual((await call('POST', '/backfill', openClassification)).body, { queued: 0, skipped: 3, nextCursor: null })
   assert.equal(queued.status, 'cancelled')
   assert.equal(queued.automatic, true)
   assert.equal(completed.status, 'deleted')
@@ -534,14 +649,18 @@ test('reprocess requires per-action consent, resets terminal jobs as manual, and
     assert.equal((await call('POST', path, body)).status, 400)
   }
   assert.equal(face.status, 'completed')
-  const responses = await Promise.all([0, 1].map(() => call('POST', path, { consent: true, faceConsent: true })))
+  const resultId = results.get(face.id)!.id
+  const replacement = { consent: true, faceConsent: true, expectedResultId: resultId, confirmReplace: true }
+  assert.equal((await call('POST', path, { ...replacement, expectedResultId: randomUUID() })).body.code, 'AI_REPLACEMENT_STALE')
+  const responses = await Promise.all([0, 1].map(() => call('POST', path, replacement)))
   assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409])
   assert.deepEqual(responses.find(({ status }) => status === 200)?.body, { queued: 1 })
-  assert.deepEqual(select(face, { status: true, attempt: true, result: true, completedAt: true, leaseHash: true,
+  assert.deepEqual(select(face, { status: true, attempt: true, baseResultId: true, completedAt: true, leaseHash: true,
     workerId: true, automatic: true, automaticRevoked: true }), {
-    status: 'queued', attempt: 0, result: Prisma.DbNull, completedAt: null, leaseHash: null,
+    status: 'queued', attempt: 0, baseResultId: resultId, completedAt: null, leaseHash: null,
     workerId: null, automatic: false, automaticRevoked: false,
   })
+  assert.equal((await call('GET', `/jobs/${face.id}`)).body.job.resultId, resultId)
   for (const status of ['cancelled', 'deleted', 'failed']) {
     const job = addJob({ status })
     assert.equal((await call('POST', `/jobs/${job.id}/reprocess`, { consent: true })).status, 200)
@@ -558,27 +677,21 @@ test('reprocess requires per-action consent, resets terminal jobs as manual, and
   }
 })
 
-test('manual enqueue and backfill adopt only matching queued automatic jobs; retry adopts failed jobs', async () => {
-  const worker = addWorker()
+test('explicit enqueue adopts queued automatic jobs, while backfill does not touch existing jobs', async () => {
   const automatic = { automatic: true, automaticRevoked: true }
   const first = addJob(automatic)
   const second = addJob(automatic)
   const failed = addJob({ ...automatic, status: 'failed' })
   const cancelled = addJob({ ...automatic, status: 'cancelled' })
   const deleted = addJob({ ...automatic, status: 'deleted' })
-  const differentRevision = addJob({ ...automatic, modelRevision: 'v2', fileId: first.fileId })
-  // The explicit concrete grant canonicalizes to the '' queue key; adoption
-  // touches only the queued '' row for this file. The legacy concrete
-  // 'differentRevision' row is a different deduplication identity and is
-  // left automatic (it is claimable task-only, but not adopted here).
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant, fileIds: [first.fileId] })).body.queued, 0)
+  assert.equal((await call('POST', '/jobs', { ...openClassification, fileIds: [first.fileId] })).body.queued, 0)
   assert.equal(first.automatic, false)
   assert.equal(first.automaticRevoked, false)
   assert.equal(second.automatic, true)
-  assert.deepEqual((await call('POST', '/backfill', { workerId: worker.id, grant })).body, { queued: 0, nextCursor: null })
-  assert.equal(second.automatic, false)
-  assert.equal(second.automaticRevoked, false)
-  for (const untouched of [failed, cancelled, deleted, differentRevision]) assert.equal(untouched.automatic, true)
+  assert.deepEqual((await call('POST', '/backfill', openClassification)).body, { queued: 0, skipped: 5, nextCursor: null })
+  assert.equal(second.automatic, true)
+  assert.equal(second.automaticRevoked, true)
+  for (const untouched of [failed, cancelled, deleted]) assert.equal(untouched.automatic, true)
   assert.equal((await call('POST', `/jobs/${failed.id}/retry`)).status, 200)
   assert.equal(failed.automatic, false)
   assert.equal(failed.automaticRevoked, false)
@@ -589,16 +702,7 @@ test('task-only manual/backfill without workerId queues ""; execution display an
   assert.deepEqual((await call('POST', '/jobs', { grant: { task: 'image.ocr' }, fileIds: [file.id] })).body, { queued: 1 })
   const queued = [...jobs.values()].find(job => job.task === 'image.ocr')!
   assert.deepEqual([queued.modelId, queued.modelRevision], ['', ''])
-  assert.deepEqual((await call('POST', '/backfill', { grant: { task: 'image.ocr' } })).body, { queued: 0, nextCursor: null })
-  for (const body of [
-    { grant: { task: 'image.embedding' }, fileIds: [file.id] },
-    { grant: { task: 'image.ocr', modelId: 'M', modelRevision: 'R' }, fileIds: [file.id] },
-  ]) assert.equal((await call('POST', '/jobs', body)).status, 400)
-  assert.equal((await call('POST', '/backfill', { grant: { task: 'face.analysis' } })).status, 400)
-  // Explicit concrete requests are still validated exactly against the worker.
-  const worker = addWorker({ grants: [{ task: 'image.ocr', modelId: 'Reader', modelRevision: 'R1' }] })
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant: { task: 'image.ocr', modelId: 'Other', modelRevision: 'R1' }, fileIds: [file.id] })).status, 400)
-  assert.equal((await call('POST', '/jobs', { workerId: worker.id, grant: { task: 'image.ocr', modelId: 'Reader', modelRevision: 'R1' }, fileIds: [file.id] })).body.queued, 0, 'dedupes on the "" key')
+  assert.deepEqual((await call('POST', '/backfill', { grant: { task: 'image.ocr' } })).body, { queued: 0, skipped: 1, nextCursor: null })
   // Admin display reflects the executed model; queued agnostic rows show ''.
   const done = addJob({ task: 'image.ocr', modelId: '', modelRevision: '', status: 'completed', result: { text: 'x' },
     executionModelId: 'Reader', executionModelRevision: 'R1' })
@@ -630,7 +734,7 @@ test('built-in toggle is scoped, protects managed rows and leaves cloud and exte
   const foreign = addWorker({ managedKey: 'local:image.classification', userId: other })
   assert.equal((await call('PATCH', '/builtins', { enabled: false }, memberToken)).status, 403)
   assert.equal((await call('PATCH', `/workers/${builtin.id}`, { status: 'revoked' })).status, 404)
-  assert.equal((await call('PATCH', '/builtins', { task: grant.task, enabled: false })).status, 204)
+  assert.equal((await call('PATCH', '/builtins', { workerId: builtin.id, enabled: false })).status, 204)
   assert.equal(builtin.status, 'paused')
   assert.equal(builtin.sessionHash, null)
   assert.deepEqual([cloud.status, external.status, foreign.status], ['active', 'active', 'active'])
@@ -677,7 +781,8 @@ test('local scheduler observes UTC slots and never treats unknown schedules as d
 })
 
 test('file results are private read-only summaries without biometric or embedding vectors', async () => {
-  const fileId = addFile().id
+  const file = addFile()
+  const fileId = file.id
   const path = `/files/${fileId}/results`
   const spatial = { frameIndex: 0, box: [0, 0, 1, 1], score: 0.7 }
   const tracked = { ...spatial, observations: [spatial, { ...spatial, frameIndex: 1, score: 0.4 }] }
@@ -686,21 +791,29 @@ test('file results are private read-only summaries without biometric or embeddin
     'image.classification': { taxonomyVersion: 1, labels: [{ label: 'animal', score: 0.9, children: [{ label: 'cat', score: 0.81 }] }] },
     'image.caption': { caption: 'A cat' }, 'image.ocr': { text: 'Meet Milo', lines: [{ frameIndex: 0, text: 'Meet Milo', box: [0, 0, 1, 1], score: 0.9 }] },
     'image.object_detection': { objects: [{ ...tracked, label: 'cat' }] },
-    'image.embedding': { vector: [0.125, 0.875] },
+    'image.embedding': { vector: faceVector(1) },
     'face.analysis': { faces: [{ ...tracked, vector: faceVector(0.6, 0.8), quality: faceQuality }, { ...later, vector: faceVector(0.8, 0.6), quality: faceQuality }] },
   }
   const frameDigests = [0, 150, 330].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
-  for (const [task, result] of Object.entries(outputs)) addJob({ task, result, fileId, frameDigests, status: 'completed' })
-  addJob({ task: 'image.ocr', fileId, status: 'failed', result: { text: 'secret' } })
+  const jobIds = new Map<string, string>()
+  for (const [task, result] of Object.entries(outputs)) {
+    const trackedTask = task === 'face.analysis' || task === 'image.object_detection'
+    const status = task === 'face.analysis' ? 'queued' : task === 'image.ocr' ? 'failed' : 'completed'
+    const job = addJob({ task, result, fileId, frameDigests: trackedTask ? frameDigests : frameDigests.slice(0, 1), status })
+    jobIds.set(task, job.id)
+  }
+  const alternate = addJob({ ...alternateEmbedding, profileId: profileId(alternateEmbedding), fileId, status: 'completed',
+    result: { vector: Array.from({ length: 768 }, (_, i) => i ? 0 : 1) }, frameDigests: frameDigests.slice(0, 1) })
   addJob({ task: 'image.ocr', status: 'completed', result: { text: 'secret' } })
   assert.equal((await call('GET', path, undefined, memberToken)).status, 403)
   assert.equal((await call('GET', `/files/${addFile({ userId: other }).id}/results`)).status, 404)
   const response = await call('GET', path)
   assert.equal(response.status, 200)
-  assert.doesNotMatch(JSON.stringify(response.body), /vector|quality|secret|0\.875/)
+  assert.ok(!('multiFrame' in response.body))
+  assert.doesNotMatch(JSON.stringify(response.body), /vector|quality|secret/)
   for (const row of response.body.tasks) {
-    const output = row.jobs.find((job: Row) => job.status === 'completed').output
-    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 2 },
+    const job = row.jobs.find((job: Row) => job.id === jobIds.get(row.task))
+    const expected: Row = { ...outputs, 'image.embedding': { dimensions: 512 },
       'face.analysis': { detections: [
         { isFace: true, box: { label: 'Face', box: spatial.box, score: spatial.score },
           frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] },
@@ -710,6 +823,12 @@ test('file results are private read-only summaries without biometric or embeddin
       'image.object_detection': { detections: [{ isFace: false, box: { label: 'cat', box: spatial.box, score: spatial.score },
         frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] }] },
       'image.classification': { labels: outputs['image.classification'].labels } }
-    assert.deepEqual(output, expected[row.task])
+    assert.equal(job.resultId, results.get(job.id)!.id)
+    assert.equal(job.multiFrame, row.task === 'face.analysis' || row.task === 'image.object_detection')
+    assert.deepEqual(job.output, expected[row.task])
+    if (row.task === 'image.embedding') assert.deepEqual(row.jobs.find((job: Row) => job.id === alternate.id).output, { dimensions: 768 })
   }
+  file.checksum = 'updated content'
+  const stale = await call('GET', path)
+  assert.ok(stale.body.tasks.every(({ jobs }: Row) => jobs.every((job: Row) => job.resultId === null && job.output === null && !job.multiFrame)))
 })

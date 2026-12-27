@@ -21,13 +21,16 @@ test('People settings uses owner-scoped, uncached status and revision-guarded ac
   } })
   const { signal } = new AbortController()
   assert.deepEqual(await api.status({ signal }), status())
-  for (const action of ['enable', 'disable', 'reset', 'retry']) await api.mutate({ action, revision: 7, signal })
+  for (const action of ['enable', 'disable']) await api.mutate({ action, revision: 7, signal })
+  await assert.rejects(api.mutate({ action: 'reset', revision: 7, signal }), /Choose a grouping scope/)
+  await api.mutate({ action: 'reset', revision: 7, signal, groupingScope: { scope: 'profile', profileId: 'model-s' } })
+  await api.mutate({ action: 'retry', revision: 7, signal, groupingScope: { scope: 'all' } })
   assert.deepEqual(calls, [
     ['/system/ai/people/status', { signal, cache: 'no-store' }],
     ['/system/ai/people/policy', { signal, method: 'PUT', body: '{"enabled":true,"revision":7}' }],
     ['/system/ai/people/policy', { signal, method: 'PUT', body: '{"enabled":false,"revision":7}' }],
-    ['/system/ai/people/reset', { signal, method: 'POST', body: '{"revision":7}' }],
-    ['/system/ai/people/retry', { signal, method: 'POST', body: '{"revision":7}' }],
+    ['/system/ai/people/reset', { signal, method: 'POST', body: '{"revision":7,"scope":"profile","profileId":"model-s"}' }],
+    ['/system/ai/people/retry', { signal, method: 'POST', body: '{"revision":7,"scope":"all"}' }],
   ])
 })
 
@@ -116,9 +119,11 @@ test('blocked grouping can be disabled or reset, but failed work requires both c
   settings.open('reset')
   assert.equal(writes.length, 1, 'reset requires affirmative confirmation even when People is off')
   await settings.confirm()
+  assert.equal(writes.length, 1, 'reset never defaults to all models')
+  await settings.confirm({ scope: 'all' })
   assert.deepEqual(writes, [
     ['/system/ai/people/policy', { enabled: false, revision: 7 }],
-    ['/system/ai/people/reset', { revision: 8 }],
+    ['/system/ai/people/reset', { revision: 8, scope: 'all' }],
   ])
   assert.equal(settings.getSnapshot().notice, 'reset')
 })
@@ -137,13 +142,13 @@ test('a conflict reloads status but never repeats a retry without fresh confirma
   await settings.refresh()
   settings.open('retry')
   current = { ...current, revision: 8 }
-  await settings.confirm()
+  await settings.confirm({ scope: 'profile', profileId: 'model-s' })
   assert.equal(settings.getSnapshot().notice, 'conflict')
   assert.equal(settings.getSnapshot().status.revision, 8)
-  await settings.confirm()
+  await settings.confirm({ scope: 'profile', profileId: 'model-s' })
   assert.deepEqual(writes, [7])
   settings.open('retry')
-  await settings.confirm()
+  await settings.confirm({ scope: 'profile', profileId: 'model-s' })
   assert.deepEqual(writes, [7, 8])
   assert.equal(settings.getSnapshot().notice, 'retry')
   assert.equal(canChangePeopleSettings(settings.getSnapshot(), 'retry'), false)
@@ -161,7 +166,7 @@ test('404 clears status and disables actions, including when deployment changes 
   })
   await removed.refresh()
   removed.open('reset')
-  await removed.confirm()
+  await removed.confirm({ scope: 'all' })
   assert.deepEqual(removed.getSnapshot(), missing.getSnapshot())
   assert.equal(canChangePeopleSettings(removed.getSnapshot(), 'reset'), false)
 })

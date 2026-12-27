@@ -46,18 +46,13 @@ export function cropRect([left, top, right, bottom]: FaceBox, { width, height }:
   return { left: cropLeft, top: cropTop, width: cropRight - cropLeft, height: cropBottom - cropTop }
 }
 
-export function parseBox(box: readonly number[]): FaceBox {
-  const input: unknown = box
-  if (!Array.isArray(input) || box.length !== BOX_COORDINATE_COUNT) throw new Error('Invalid face region.')
-  const [left, top, right, bottom] = box
-  const values = [left, top, right, bottom]
-  if (
-    !values.every(
-      (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1,
-    )
-  ) {
+export function parseBox(box: unknown): FaceBox {
+  if (!Array.isArray(box) || box.length !== BOX_COORDINATE_COUNT) throw new Error('Invalid face region.')
+  const values: unknown[] = box
+  if (!values.every((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1)) {
     throw new Error('Invalid face region.')
   }
+  const [left, top, right, bottom] = values
   if (!(left < right && top < bottom)) throw new Error('Invalid face region.')
   return [left, top, right, bottom]
 }

@@ -7,7 +7,7 @@ import { views } from '../../src/modules/ai/people/views.js'
 
 const personId = '621ae668-9030-4fd5-8e52-c9cb61574f7b'
 const face: Face = {
-  id: digest('face'), fileId: 'file', jobId: 'job', slot: 0, space: 'space',
+  id: digest('face'), fileId: 'file', resultId: 'result', slot: 0, space: 'space',
   personId: null, confirmed: false, rejected: [], suggestion: null, skipped: false,
 }
 
@@ -47,7 +47,7 @@ test('People undo rejects malformed or mismatched persisted rows', () => {
 
 test('People undo does not restore decisions from a different source', () => {
   const book: Book = { people: {}, faces: { [face.id]: face } }
-  const before = { ...book, faces: { [face.id]: { ...face, skipped: true, jobId: 'another-job' } } }
+  const before = { ...book, faces: { [face.id]: { ...face, skipped: true, resultId: 'another-result' } } }
   const entry = operationEntry(before, { after: book })
   assert.deepEqual(undoOperation(book, { active: new Set([face.id]), entry }), book)
 })

@@ -1,20 +1,19 @@
 import { HttpError } from '../../utils/http-error.js'
 import { derivePoints, findSpace } from './vector/points.js'
-import { loadSources } from './vector-source.js'
+import { loadSources, type CurrentSource } from './vector-source.js'
 import type {
   Hit,
   Payload,
   Point,
   SearchOptions,
-  Source,
   Space,
   Store,
   VectorConfig,
 } from './vector/types.js'
 
-export type SimilarityInput = { jobId: string; slot: number; limit: number }
-export type SimilarityMatch = { fileId: string; jobId: string; slot: number; score: number }
-export type SimilarityResult = { matches: SimilarityMatch[] }
+export type SimilarityInput = { resultId: string; slot: number; limit: number }
+export type SimilarityMatch = { fileId: string; resultId: string; slot: number; score: number }
+export type SimilarityResult = { profileId: string; matches: SimilarityMatch[] }
 
 const MAX_LIMIT = 100
 const SEARCH_PAGE_SIZE = 100
@@ -38,14 +37,14 @@ const unavailable = () =>
 function isExactPayload(payload: Payload, point: Point) {
   return (
     payload.ownerId === point.payload.ownerId &&
-    payload.jobId === point.payload.jobId &&
+    payload.resultId === point.payload.resultId && payload.profileId === point.payload.profileId &&
     payload.fileId === point.payload.fileId &&
     payload.slot === point.payload.slot &&
     payload.fingerprint === point.payload.fingerprint
   )
 }
 
-async function current(userId: string, ids: string[]): Promise<Source[]> {
+async function current(userId: string, ids: string[]): Promise<CurrentSource[]> {
   try {
     return await loadSources(userId, ids)
   } catch {
@@ -54,9 +53,9 @@ async function current(userId: string, ids: string[]): Promise<Source[]> {
 }
 
 function validateInput(input: SimilarityInput) {
-  const { jobId, slot, limit } = input
+  const { resultId, slot, limit } = input
   if (
-    !jobId ||
+    !resultId ||
     !Number.isSafeInteger(slot) ||
     slot < 0 ||
     !Number.isSafeInteger(limit) ||
@@ -69,12 +68,12 @@ function validateInput(input: SimilarityInput) {
 
 async function loadReference(
   spaces: Space[],
-  { userId, jobId, slot }: Omit<SimilarityInput, 'limit'> & { userId: string },
+  { userId, resultId, slot }: Omit<SimilarityInput, 'limit'> & { userId: string },
 ) {
-  const source = (await current(userId, [jobId])).at(0)
-  if (!source) throw notFound()
+  const source = (await current(userId, [resultId])).at(0)
+  if (!source || source.userId !== userId || source.id !== resultId) throw notFound()
   const space = findSpace(spaces, source)
-  if (!space || source.userId !== userId || source.id !== jobId) throw notFound()
+  if (!space) throw unavailable()
   let reference: Point | undefined
   try {
     reference = derivePoints(space, source).find((point) => point.payload.slot === slot)
@@ -82,6 +81,7 @@ async function loadReference(
     throw notFound()
   }
   if (!reference) throw notFound()
+  if (source.indexCollection !== space.collection) throw unavailable()
   return { space, reference }
 }
 
@@ -93,35 +93,42 @@ async function searchPage(store: Store, options: SearchOptions) {
   }
 }
 
-function hasOwner(payload: Payload | null | undefined, userId: string) {
-  return payload?.ownerId === userId
+function hasScope(payload: Payload | null | undefined, scope: { ownerId: string; profileId: string }) {
+  return payload?.ownerId === scope.ownerId && payload.profileId === scope.profileId
+}
+
+function canonicalCandidates(rows: CurrentSource[], { userId, space }: { userId: string; space: Space }) {
+  const points = new Map<string, Point>()
+  for (const row of rows) {
+    if (row.userId !== userId || row.indexCollection !== space.collection || !findSpace([space], row)) continue
+    try {
+      for (const point of derivePoints(space, row)) points.set(point.id, point)
+    } catch {
+      continue
+    }
+  }
+  return points
 }
 
 async function recheckCandidates(
   candidates: Hit[],
   {
     userId,
-    spaces,
     space,
     reference,
   }: {
     userId: string
-    spaces: Space[]
     space: Space
     reference: Point
   },
 ) {
   // WHY: Recheck the reference and earlier pages in one current snapshot after every remote call.
-  const ids = [...new Set([reference.payload.jobId, ...candidates.map((hit) => hit.payload.jobId)])]
-  const canonical = new Map<string, Point>()
-  for (const row of await current(userId, ids)) {
-    if (row.userId !== userId || findSpace(spaces, row) !== space) continue
-    try {
-      for (const point of derivePoints(space, row)) canonical.set(point.id, point)
-    } catch {
-      continue
-    }
-  }
+  const ids = [...new Set([reference.payload.resultId, ...candidates.map((hit) => hit.payload.resultId)])]
+  const rows = await current(userId, ids)
+  const source = rows.find(row => row.id === reference.payload.resultId && row.userId === userId)
+  if (!source || !findSpace([space], source)) throw notFound()
+  if (source.indexCollection !== space.collection) throw unavailable()
+  const canonical = canonicalCandidates(rows, { userId, space })
   const fresh = canonical.get(reference.id)
   if (!fresh || !isExactPayload(reference.payload, fresh)) throw notFound()
   return candidates.filter((hit) => {
@@ -137,9 +144,11 @@ export async function searchSimilar(
   { userId, input }: { userId: string; input: SimilarityInput },
 ): Promise<SimilarityResult> {
   validateInput(input)
-  const { jobId, slot, limit } = input
-  const { space, reference } = await loadReference(spaces, { userId, jobId, slot })
-  if (!(await store.healthy().catch(() => false))) throw unavailable()
+  const { resultId, slot, limit } = input
+  const { space, reference } = await loadReference(spaces, { userId, resultId, slot })
+  if (!(await store.contains({ space, point: reference }).catch(() => false))) throw unavailable()
+  await recheckCandidates([], { userId, space, reference })
+  const scope = { ownerId: userId, profileId: space.profileId }
 
   let accepted: Hit[] = []
   for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
@@ -154,23 +163,23 @@ export async function searchSimilar(
       ...accepted,
       ...hits.filter(
         (hit) =>
-          hasOwner(hit.payload, userId) && hit.id !== reference.id && Number.isFinite(hit.score),
+          hasScope(hit.payload, scope) && hit.id !== reference.id && Number.isFinite(hit.score),
       ),
     ]
-    accepted = await recheckCandidates(candidates, { userId, spaces, space, reference })
+    accepted = await recheckCandidates(candidates, { userId, space, reference })
     if (accepted.length >= limit || hits.length < SEARCH_PAGE_SIZE) break
   }
-  const matches = accepted.map(({ payload: { jobId, fileId, slot }, score }) => ({
-    jobId,
+  const matches = accepted.map(({ payload: { resultId, fileId, slot }, score }) => ({
+    resultId,
     fileId,
     slot,
     score,
   }))
   matches.sort(
     (left, right) =>
-      right.score - left.score || left.jobId.localeCompare(right.jobId) || left.slot - right.slot,
+      right.score - left.score || left.resultId.localeCompare(right.resultId) || left.slot - right.slot,
   )
-  return { matches: matches.slice(0, limit) }
+  return { profileId: space.profileId, matches: matches.slice(0, limit) }
 }
 
 export async function searchEvidence(
@@ -178,6 +187,7 @@ export async function searchEvidence(
   options: Omit<SearchOptions, 'limit' | 'offset' | 'scoreThreshold'> & { floor: number },
 ): Promise<{ hits: Hit[]; complete: boolean; saturated?: boolean }> {
   const { floor, ...scope } = options
+  const payloadScope = { ownerId: scope.ownerId, profileId: scope.space.profileId }
   const hits: Hit[] = []
   const seen = new Set<string>()
   for (let page = 0; page < MAX_EVIDENCE_PAGES; page++) {
@@ -189,7 +199,7 @@ export async function searchEvidence(
     })
     if (next.length > EVIDENCE_PAGE_SIZE) return { hits, complete: false }
     for (const hit of next) {
-      if (seen.has(hit.id) || !hasOwner(hit.payload, scope.ownerId)) return { hits, complete: false }
+      if (seen.has(hit.id) || !hasScope(hit.payload, payloadScope)) return { hits, complete: false }
       seen.add(hit.id)
       hits.push(hit)
     }

@@ -4,14 +4,15 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { mediaGrants } from '../media/types.js'
 import { online, workerTransaction } from '../workers/runtime.js'
-import { clearedLease, clearedResult, wakeQueue } from './admin-job-write.js'
-import { enrollmentGrantsSchema } from './enrollment.js'
+import { clearedAttempt, clearedLease, wakeQueue } from './admin-job-write.js'
+import { enrollmentGrantsSchema, isApprovedGrant } from './enrollment.js'
+import { managedLocalGrant } from './routing.js'
 import type { Grant } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
 const MAX_ATTEMPTS = 3
 const ENROLLMENT_MS = 900_000
-const WORKER_ONLINE_MS = 120_000
+export const WORKER_ONLINE_MS = 120_000
 
 const workerSelect = {
   id: true,
@@ -80,6 +81,9 @@ export async function createWorker(
   userId: string,
   input: { name: string; maxConcurrency: number; grants: Grant[] },
 ) {
+  if (!input.grants.every(isApprovedGrant)) {
+    throw new HttpError(HTTP.BAD_REQUEST, 'WORKER_PROFILE_MISMATCH', 'Worker profile is not approved.')
+  }
   const enrollmentToken = issueToken()
   const worker = await prisma.registeredWorker.create({
     data: {
@@ -104,7 +108,7 @@ export async function setWorkerStatus({
 }: WorkerStatusOptions) {
   const { worker, released } = await workerTransaction(async (tx) => {
     const before = await lockWorker(tx, { userId, id })
-    if (Boolean(before.managedKey) !== managed || before.managedKey === 'cloud')
+    if (managed ? managedLocalGrant(before) === undefined : before.managedKey !== null)
       throw workerNotFound()
     if (before.status === status) return { worker: before, released: 0 }
     if (before.status === 'revoked' || (before.status === 'pending' && status !== 'revoked')) {
@@ -154,7 +158,7 @@ async function releaseWorkerLeases(
   })
   await tx.aiJob.updateMany({
     where: { ...leased, automaticRevoked: true },
-    data: { ...clearedResult, status: 'cancelled' },
+    data: { ...clearedAttempt, status: 'cancelled' },
   })
   return released
 }

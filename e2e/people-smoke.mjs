@@ -8,14 +8,15 @@ const hasFiles = (faces, files) => faces.length === files.length && files.every(
 
 // Synthetic geometry is chosen for deterministic decisions, not to validate recognition accuracy.
 // All requests target the disposable Compose network; never print response bodies or identifiers.
-export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, upload, deleteResult, putPolicy, pollSearch }) {
+export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, upload, jobOf, deleteResult, putPolicy, pollSearch }) {
+  let profileId
   const pp = (path, data, expected, method, token = A) =>
     call(`/system/ai/people${path}`, token, data, expected, undefined, method)
   const status = () => pp('/status')
   const policy = async (enabled, expected) => pp('/policy', { enabled, revision: (await status()).revision }, expected, 'PUT')
   const action = value => until(async () => pp('/actions', { action: value, revision: (await status()).revision }, [200, 409]), `People ${value.type}`)
   const faces = async (view, id) => (await pp(`/faces?view=${view}${id ? `&personId=${id}` : ''}`)).items
-  const albums = async (hidden = false) => (await pp(`/people?hidden=${Number(hidden)}`)).items
+  const albums = async (hidden = false) => (await pp(`/people?mode=byProfile&profileId=${profileId}&hidden=${Number(hidden)}`)).items
   const allAlbums = async () => [...await albums(), ...await albums(true)]
   const history = async () => (await status()).history
   const observation = (file, view) => until(async () => (await faces(view)).find(face => face.fileId === file.id), `${view} fixture`)
@@ -41,6 +42,7 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
     ...config, faceConsent: true, grants: [{ ...faceGrant, modelRevision: 'invalid-fixture' }],
   }, 400)
   const worker = await makeWorker(A, faceGrant.task, faceGrant.modelRevision)
+  profileId = worker.profile.id
   let next = 0
   async function fixture(components, weaker = false) {
     const name = `people-${++next}.png`
@@ -48,12 +50,13 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
     const result = faceResult([components])
     if (weaker) result.faces[0].quality = Object.fromEntries(Object.keys(result.faces[0].quality).map(key => [key, 0.5]))
     if (next === 1) await call('/system/ai/jobs', A, { fileIds: [id], workerId: worker.workerId, grant: faceGrant }, 400)
-    const jobId = await runJob(A, worker, name, result)
-    return { id, jobId }
+    const resultId = await runJob(A, worker, name, result)
+    const { jobId } = await jobOf(A, name, faceGrant.task, worker.revision)
+    return { id, jobId, resultId }
   }
 
   const first = await fixture(ordinary(0, 0))
-  await call('/system/ai/vector/search', A, { jobId: first.jobId, slot: 0, limit: 5 }, 404)
+  await call('/system/ai/vector/search', A, { resultId: first.resultId, slot: 0, limit: 5 }, 404)
   await putPolicy(A, false, true)
   await policy(true)
   await observation(first, 'unassigned')
@@ -130,9 +133,9 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   await putPolicy(A, false, true)
   await until(async () => (await faces('person', destination)).some(face => face.id === candidate.id && face.confirmed), 'correction after consent restored')
 
-  await pollSearch(A, first.jobId, 0, rows => rows.some(row => row.fileId === ambiguous.id), 'corrected face indexed')
+  await pollSearch(A, first.resultId, 0, rows => rows.some(row => row.fileId === ambiguous.id), 'corrected face indexed')
   await deleteResult(A, ambiguous.jobId)
-  await pollSearch(A, first.jobId, 0, rows => !rows.some(row => row.fileId === ambiguous.id), 'deleted face no longer searchable')
+  await pollSearch(A, first.resultId, 0, rows => !rows.some(row => row.fileId === ambiguous.id), 'deleted face no longer searchable')
   assert.ok(!(await faces('person', destination)).some(face => face.id === candidate.id), 'deleted result left the album')
   assert.equal((await thumbnail(candidate)).status, 404, 'deleted result thumbnail inaccessible')
   assert.ok((await call('/files?q=people-', A)).files.some(file => file.id === ambiguous.id), 'result deletion preserves original')
@@ -148,9 +151,11 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   await runJob(A, imageWorker, 'people-2.png', { vector: [0.8, 0.6, 0] })
   await putPolicy(A, true, true)
   await pollSearch(A, firstImage, 0, rows => rows.length === 1 && rows[0].fileId === second.id, 'unchanged image embedding')
-  await pp('/reset', { revision: (await status()).revision })
+  await pp('/reset', { revision: (await status()).revision }, 400)
+  await pp('/reset', { scope: 'all', revision: (await status()).revision })
   const cleared = await status()
   assert.ok(!cleared.enabled && !cleared.canUndo && !cleared.pending && !cleared.processed && !cleared.history.length)
   await pollSearch(A, firstImage, 0, rows => rows.some(row => row.fileId === second.id), 'People reset preserves image embeddings')
+  await call(`/system/ai/workers/${worker.workerId}`, A, { status: 'revoked' }, 200, undefined, 'PATCH')
   console.log('OK: People consent, discovery, review, correction, automatic merge and undo, deletion, and image embedding')
 }

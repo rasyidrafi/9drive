@@ -9,8 +9,9 @@ import { HTTP } from '../../utils/http-status.js'
 import { mediaGrants } from '../media/types.js'
 import { tokenHash } from '../workers/runtime.js'
 import { allowsExecutor } from '../workers/executor-mode.js'
-import { isBuiltinAiWorker } from './routing.js'
-import { enrollmentGrantsSchema, matchesEnrollment } from './enrollment.js'
+import { AI_SCHEMA_VERSION } from '../workers/v2.discovery.js'
+import { isBuiltinAiWorker, managedLocalGrant } from './routing.js'
+import { approvedGrantsSchema, enrollmentGrantsSchema, matchesEnrollment } from './enrollment.js'
 import { grantsSchema } from './tasks.js'
 
 export { tokenHash } from '../workers/runtime.js'
@@ -43,6 +44,7 @@ function isToken(raw: string): boolean {
 const registerSchema = z.strictObject({
   enrollmentToken: z.string().refine(isToken),
   protocolVersion: z.literal(2),
+  aiSchemaVersion: z.literal(AI_SCHEMA_VERSION),
   grants: grantsSchema,
 })
 
@@ -82,14 +84,21 @@ function matchesToken(row: RegisteredWorker, token: WorkerToken) {
   return matchesHash(row.sessionHash, token.sessionHash)
 }
 
+function hasWorkerScope(row: RegisteredWorker & { user: typeof owner }, status: string) {
+  // WHY: MySQL string comparisons can be case-insensitive.
+  return row.status === status && row.user.status === owner.status && row.user.role === owner.role &&
+    row.processingGrants == null && row.compressionGrants == null && mediaGrants(row.grants).length === 0
+}
+
 async function findWorker(where: Prisma.RegisteredWorkerWhereInput & { status: string } & WorkerToken): Promise<RegisteredWorker | null> {
   const row = await prisma.registeredWorker.findFirst({
     where: { ...where, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     include: { user: { select: { status: true, role: true } } },
   })
-  // WHY: MySQL string comparisons can be case-insensitive.
-  if (!row || row.processingGrants != null || row.compressionGrants != null || mediaGrants(row.grants).length || row.status !== where.status || row.user.status !== owner.status || row.user.role !== owner.role) return null
+  if (!row || !hasWorkerScope(row, where.status)) return null
   if (!matchesToken(row, where)) return null
+  if (row.status === 'active' && !approvedGrantsSchema.safeParse(row.grants).success) return null
+  if (row.managedKey != null && managedLocalGrant(row) === undefined) return null
   const { user: _owner, ...worker } = row
   return worker
 }
@@ -113,14 +122,14 @@ export const workerAuthRouter = Router()
 workerAuthRouter.post('/register', async (req, res) => {
   privateResponse(res)
   const input = registerSchema.safeParse(req.body)
-  if (!input.success) throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_WORKER_REGISTRATION', 'Invalid worker registration.')
+  if (!input.success) throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_WORKER_REGISTRATION', `Invalid worker registration. AI schema version ${AI_SCHEMA_VERSION} is required.`)
 
   const { enrollmentToken, grants } = input.data
   const enrollmentHash = tokenHash(enrollmentToken)
   const worker = await findWorker({ ...pending, enrollmentHash, enrollmentExpiresAt: { gt: new Date() } })
   if (!worker) rejectAuthentication()
-  const allowed = enrollmentGrantsSchema.parse(worker.grants)
-  if (!matchesEnrollment(allowed, grants)) {
+  const allowed = enrollmentGrantsSchema.safeParse(worker.grants)
+  if (!allowed.success || !matchesEnrollment(allowed.data, grants)) {
     throw new HttpError(HTTP.BAD_REQUEST, 'WORKER_PROFILE_MISMATCH', 'Worker profile does not match enrollment.')
   }
 
@@ -134,7 +143,7 @@ workerAuthRouter.post('/register', async (req, res) => {
       enrollmentExpiresAt: { gt: now },
     },
     data: {
-      status: 'active', grants, credentialHash: tokenHash(credential), lastSeenAt: now,
+      status: 'active', grants, credentialHash: tokenHash(credential), lastSeenAt: null,
       enrollmentHash: null, enrollmentExpiresAt: null, sessionHash: null, sessionExpiresAt: null,
     },
   })
@@ -155,7 +164,7 @@ workerAuthRouter.post('/session', async (req, res) => {
   const { count } = await prisma.registeredWorker.updateMany({
     where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash,
       processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
-    data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt, lastSeenAt: now },
+    data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt },
   })
   if (count !== 1) rejectAuthentication(res)
   res.json({ accessToken, expiresAt: expiresAt.toISOString(), workerId: worker.id })
@@ -172,9 +181,15 @@ const resourcesSchema = z.strictObject({
   hostId: z.string().min(1).max(MAX_HOST_ID_LENGTH).optional(),
 })
 
+const heartbeatSchema = z.strictObject({
+  protocolVersion: z.literal(2),
+  aiSchemaVersion: z.literal(AI_SCHEMA_VERSION),
+  capabilities: z.strictObject({ resources: resourcesSchema.optional() }),
+})
+
 workerAuthRouter.post('/heartbeat', requireWorker, async (req, res) => {
-  const heartbeat = z.strictObject({ protocolVersion: z.literal(2), capabilities: z.strictObject({ resources: resourcesSchema.optional() }) }).safeParse(req.body)
-  if (!heartbeat.success) throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid worker heartbeat.')
+  const heartbeat = heartbeatSchema.safeParse(req.body)
+  if (!heartbeat.success) throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', `Invalid worker heartbeat. AI schema version ${AI_SCHEMA_VERSION} is required.`)
   const { id, userId, sessionHash } = authenticatedWorker(req)
   if (sessionHash === null || sessionHash === '') rejectAuthentication(res)
   const now = new Date()

@@ -5,11 +5,14 @@ import { Module } from 'node:module'
 import { after, before, beforeEach, test } from 'node:test'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
+import type { AuthRequest } from '../../src/middleware/auth.middleware.js'
 import { enrollmentGrantsSchema } from '../../src/modules/ai/enrollment.js'
+import { loadProfileCatalog, profiles } from '../../src/modules/ai/profile-catalog.js'
+import { localWorkerKey } from '../../src/modules/ai/routing.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
-  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_PROFILES: '[]',
 })
 
 const prisma = { registeredWorker: {} }
@@ -20,6 +23,13 @@ prismaModule.loaded = true
 require.cache[prismaPath] = prismaModule
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 const { authenticatedWorker, issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
+const statusWrites: unknown[] = []
+const adminPath = require.resolve('../../src/modules/ai/admin-service.js')
+const adminModule = new Module(adminPath)
+adminModule.exports = { setWorkerStatus: async (input: unknown) => { statusWrites.push(input) } }
+adminModule.loaded = true
+require.cache[adminPath] = adminModule
+const { builtinRouter } = require('../../src/modules/ai/builtins.routes.js') as typeof import('../../src/modules/ai/builtins.routes.js')
 
 type Owner = { status: string; role: string }
 type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
@@ -37,6 +47,8 @@ let owner: Owner
 let enrollmentToken: string
 let readCount: number
 let afterRead: (() => void | Promise<void>) | undefined
+
+before(loadProfileCatalog)
 
 function matches({ user, enrollmentExpiresAt, sessionExpiresAt, processingGrants, compressionGrants, ...scalars }: Where) {
   // Match MySQL's usual case-insensitive collation so the model casing check
@@ -75,6 +87,10 @@ before(async () => {
   app.post('/worker/v2/ai/jobs/no-middleware', (req, res) => {
     res.json({ workerId: authenticatedWorker(req).id })
   })
+  app.use('/builtins-probe', (req: AuthRequest, _res, next) => {
+    req.user = { id: 'owner', sessionId: 'test' }
+    next()
+  }, builtinRouter)
   app.use(errorMiddleware)
   await new Promise<void>((resolve, reject) => {
     server = app.listen(0, '127.0.0.1', (error) => error ? reject(error) : resolve())
@@ -112,7 +128,7 @@ beforeEach(() => {
 })
 
 function call(path: string, options: { json?: object; authorization?: string | string[] } = {}) {
-  if (path === '/heartbeat' && options.json === undefined) options = { ...options, json: { protocolVersion: 2, capabilities: {} } }
+  if (path === '/heartbeat' && options.json === undefined) options = { ...options, json: { protocolVersion: 2, aiSchemaVersion: 3, capabilities: {} } }
   return new Promise<{ status: number; body: Record<string, string>; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
     const req = request({
       hostname: '127.0.0.1', port, path: `/worker/v2/ai${path}`, method: 'POST', agent: false,
@@ -137,7 +153,7 @@ function call(path: string, options: { json?: object; authorization?: string | s
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const register = (overrides = {}) => call('/register', { json: {
-  enrollmentToken, protocolVersion: 2, grants: [grant], ...overrides,
+  enrollmentToken, protocolVersion: 2, aiSchemaVersion: 3, grants: [grant], ...overrides,
 } })
 
 async function enroll() {
@@ -230,7 +246,10 @@ test('open enrollment accepts only unambiguous non-vector tasks', () => {
 })
 
 test('task-only enrollment binds concrete worker models atomically without opening other tasks or vectors', async () => {
-  const vector = { ...grant, task: 'image.embedding' }
+  const profile = profiles().find(row => row.task === 'image.embedding')
+  assert.ok(profile)
+  const { task, modelId, modelRevision } = profile
+  const vector = { task, modelId, modelRevision }
   worker.grants = [{ task: grant.task, modelId: '', modelRevision: '' }, vector]
   for (const grants of [
     [grant, { ...vector, modelRevision: 'wrong' }],
@@ -246,9 +265,67 @@ test('task-only enrollment binds concrete worker models atomically without openi
   assert.deepEqual(worker.grants, supplied)
 })
 
+test('matching an exact enrollment cannot authorize a vector profile outside the approved catalog', async () => {
+  const unknown = { ...grant, task: 'face.analysis', modelId: 'unregistered/model' }
+  worker.grants = [unknown]
+  const response = await register({ grants: [unknown] })
+  assert.equal(response.status, 400)
+  assert.equal(response.body.code, 'WORKER_PROFILE_MISMATCH')
+  assert.equal(worker.enrollmentHash, tokenHash(enrollmentToken))
+  assert.equal(worker.credentialHash, null)
+})
+
+test('one worker may enroll two approved Face revisions without conflating their grants', async (t) => {
+  const face = profiles().find(row => row.task === 'face.analysis')
+  assert.ok(face)
+  const { id: _id, task, modelId, modelRevision, ...spec } = face
+  const a = { task, modelId, modelRevision }
+  const s = { ...a, modelRevision: 'test-only-revision-S' }
+  process.env.AI_PROFILES = JSON.stringify([{
+    ...spec, ...s, dimension: 256, adapter: 'external', releaseLock: null, peoplePolicy: null,
+    video: false, maxFrames: 1, sampling: 'single-v1',
+  }])
+  t.after(() => { process.env.AI_PROFILES = '[]' })
+  worker.grants = [a, s]
+  assert.equal((await register({ grants: [a] })).status, 400)
+  assert.equal((await register({ grants: [a, { ...s, modelRevision: s.modelRevision.toLowerCase() }] })).status, 400)
+  assert.equal((await register({ grants: [s, a] })).status, 201)
+  assert.deepEqual(worker.grants, [s, a])
+})
+
+test('built-in controls target worker IDs, never every model of one task', async () => {
+  const a = { task: 'face.analysis', modelId: 'test/face', modelRevision: 'A' } as const
+  const s = { ...a, modelRevision: 'S' }
+  const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
+  const rows = [a, s].map((face, index) => ({
+    id: ids[index], userId: 'owner', grants: [face], managedKey: localWorkerKey(face), name: 'Face', status: 'paused', lastSeenAt: null,
+  }))
+  const cloud = { ...rows[0], id: '00000000-0000-4000-8000-000000000003', managedKey: 'cloud' }
+  Reflect.set(prisma.registeredWorker, 'findMany', async ({ where }: { where: { userId: string; id?: string; managedKey: { startsWith?: string } } }) =>
+    [...rows, cloud].filter(row => row.userId === where.userId && (where.id === undefined || row.id === where.id) &&
+      (where.managedKey.startsWith === undefined || row.managedKey.startsWith(where.managedKey.startsWith))))
+  const url = `http://127.0.0.1:${port}/builtins-probe`
+  const listing = await fetch(url)
+  assert.equal(listing.status, 200)
+  assert.deepEqual((await listing.json()).local.map(({ workerId }: { workerId: string }) => workerId), ids)
+  const toggle = async (json: object) => {
+    const result = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(json) })
+    await result.arrayBuffer()
+    return result.status
+  }
+  assert.equal(await toggle({ workerId: ids[1], enabled: true }), 204)
+  assert.deepEqual(statusWrites.splice(0), [{ userId: 'owner', id: ids[1], status: 'active', managed: true }])
+  assert.equal(await toggle({ task: 'face.analysis', enabled: false }), 400)
+  assert.equal(await toggle({ workerId: cloud.id, enabled: false }), 400)
+  assert.deepEqual(statusWrites, [])
+  assert.equal(await toggle({ enabled: false }), 204)
+  assert.deepEqual(statusWrites.splice(0), ids.map(id => ({ userId: 'owner', id, status: 'paused', managed: true })))
+})
+
 test('registration strictly validates the protocol, exact profile, and owner before consuming enrollment', async () => {
   for (const body of [
-    { protocolVersion: 1 }, { protocolVersion: '1' }, { grants: [] },
+    { protocolVersion: 1 }, { protocolVersion: '1' }, { aiSchemaVersion: undefined },
+    { aiSchemaVersion: 2 }, { aiSchemaVersion: '3' }, { grants: [] },
     { grants: [grant, grant] }, { grants: [{ ...grant, task: 'image.CLASSIFICATION' }] },
     { enrollmentToken: `${enrollmentToken}\n` }, { enrollmentToken: `${enrollmentToken}=` },
     { grants: [{ ...grant, modelId: `${grant.modelId}\n` }] }, { grants: [{ ...grant, modelRevision: '' }] }, { extra: enrollmentToken },
@@ -323,12 +400,18 @@ test('session exchange rotates the only live session and heartbeat does not exte
   assert.equal(worker.sessionHash, tokenHash(first.body.accessToken))
   assert.equal((await call('/heartbeat', bearer(credential))).status, 401)
   assert.equal((await call('/session', bearer(first.body.accessToken))).status, 401)
+  assert.equal(worker.lastSeenAt, null)
+  const legacy = await call('/heartbeat', { ...bearer(first.body.accessToken), json: { protocolVersion: 2, capabilities: {} } })
+  assert.equal(legacy.status, 400)
+  assert.equal(worker.lastSeenAt, null)
 
   worker.lastSeenAt = new Date(0)
   const heartbeat = await call('/heartbeat', bearer(first.body.accessToken))
   assert.equal(heartbeat.status, 200)
   assert.deepEqual(heartbeat.body, { status: 'active' })
-  for (const json of [{}, { protocolVersion: 1, capabilities: {} }, { protocolVersion: 2, capabilities: { extra: true } }]) {
+  for (const json of [{}, { protocolVersion: 1, aiSchemaVersion: 3, capabilities: {} },
+    { protocolVersion: 2, capabilities: {} }, { protocolVersion: 2, aiSchemaVersion: 2, capabilities: {} },
+    { protocolVersion: 2, aiSchemaVersion: 3, capabilities: { extra: true } }]) {
     assert.equal((await call('/heartbeat', { ...bearer(first.body.accessToken), json })).status, 400)
   }
   assert(worker.lastSeenAt.getTime() >= issuedAfter)

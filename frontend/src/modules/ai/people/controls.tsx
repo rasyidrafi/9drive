@@ -64,12 +64,14 @@ function FaceControlsBody({ faces, person, run, busy }: FaceProps) {
 }
 
 export function PersonControls(props: PersonProps) {
-  return <PersonButtons key={props.person.id} {...props} />
+  return <PersonButtons key={`${props.person.kind}:${props.person.id}`} {...props} />
 }
 
 export function FaceControls(props: FaceProps) {
   const { faces } = props
   if (faces.length === 0) return null
+  if (new Set(faces.map(face => face.profileId)).size !== 1)
+    return <p role="status" className="text-sm text-dim">Select faces from one model to make changes.</p>
   if (faces.length > MAX_SELECTED_FACES) return <p role="status" className="text-sm text-dim">Select at most 100 faces to make changes.</p>
   const context = JSON.stringify([props.person?.id, faces.map((face) => [face.id, face.personId, face.suggestion?.id, face.alternative?.id, face.skipped])])
   return <FaceControlsBody key={context} {...props} />

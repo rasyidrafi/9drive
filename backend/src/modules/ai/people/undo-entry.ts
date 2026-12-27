@@ -13,13 +13,14 @@ const undoPerson = z.strictObject({
   name: z.string().nullable(),
   hidden: z.boolean(),
   coverId: z.string().nullable(),
+  identityId: undoPersonId.nullable().optional(),
   provisional: z.boolean().optional(),
   separated: z.array(undoPersonId).optional(),
 })
 const undoFace = z.strictObject({
   id: undoFaceId,
   fileId: z.string(),
-  jobId: z.string(),
+  resultId: z.string(),
   slot: z.number(),
   space: z.string(),
   personId: z.string().nullable(),
@@ -45,7 +46,15 @@ const operation = z.strictObject({
   before: undoEntry,
   after: undoEntry,
   merge: z.strictObject({ sourceId: undoPersonId, personId: undoPersonId, targetMembers: z.array(undoFaceId) }).optional(),
+  profileId: z.string().optional(),
+  profileIds: z.array(z.string()).optional(),
+  activeFaceIds: z.array(undoFaceId).optional(),
+  identities: z.array(z.strictObject({ before: identityRow().nullable(), after: identityRow().nullable() })).optional(),
 })
+
+function identityRow() {
+  return z.strictObject({ id: undoPersonId, name: z.string().nullable(), hidden: z.boolean(), coverId: undoFaceId.nullable() })
+}
 
 export function parseOperation(entry: unknown) {
   const parsed = operation.safeParse(entry)

@@ -65,13 +65,7 @@ class FrameTests(unittest.TestCase):
             with self.assertRaises(InvalidPreview):
                 _read_frames(response)
 
-    def test_pool_and_caption(self):
-        vector = self.infer('image.embedding', {'vector': [2, 0]}, {'vector': [0, 3]})['vector']
-        for value in vector:
-            self.assertAlmostEqual(value, 0.5 ** 0.5)
-        for other in ([0, 0], [-1, 0], [1]):
-            with self.assertRaises(PluginError):
-                self.infer('image.embedding', {'vector': [1, 0]}, {'vector': other})
+    def test_caption_uses_first_frame(self):
         self.assertEqual(self.infer('image.caption', {'caption': 'first'}, AssertionError()), {'caption': 'first'})
 
     def test_objects(self):
@@ -175,7 +169,7 @@ class MockApi(BaseHTTPRequestHandler):
             self.reply(200, {"taxonomy": self.server.taxonomy})
         elif path == "/claim":
             job = {
-                "id": JOB, "task": self.server.task, "schemaVersion": 2,
+                "id": JOB, "task": self.server.task, "schemaVersion": 3,
                 "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
                 "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
                 "input": {"type": "image", "rendition": self.server.rendition, "mimeType": "image/webp",
@@ -235,7 +229,7 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("sensitive upstream diagnostic", result.stdout + result.stderr)
         self.assertEqual(self.server.sessions, 2)
         self.assertEqual(self.server.calls[0], ("/register", None, None, {
-            "enrollmentToken": "one-time-token", "protocolVersion": 2,
+            "enrollmentToken": "one-time-token", "protocolVersion": 2, "aiSchemaVersion": 3,
             "grants": self.config.grant_payload,
         }))
         self.assertIn(("/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
@@ -243,9 +237,10 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(heartbeats)
         self.assertEqual(heartbeats[0][1:3], ("Bearer session-1", None))
         self.assertEqual(heartbeats[0][3]["protocolVersion"], 2)
+        self.assertEqual(heartbeats[0][3]["aiSchemaVersion"], 3)
         self.assertIsInstance(heartbeats[0][3]["capabilities"].get("resources", {}), dict)
         self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
-            "schemaVersion": 2, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
+            "schemaVersion": 3, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
         }))
         self.assertIn(("/taxonomy", "Bearer session-2", None, None), self.server.calls)
 
@@ -394,7 +389,6 @@ class WorkerTests(unittest.TestCase):
     def test_task_specific_plugin_results(self):
         detection = {"box": [0, 0, 0.5, 1], "score": 0.7}
         for task, result in {
-            "image.embedding": {"vector": [0.5] * 1536},
             "image.ocr": {"text": ""},
             "image.caption": {"caption": "test"},
             "image.object_detection": {"objects": [{**detection, "label": "test"}]},
@@ -402,9 +396,6 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(validate_result(result, task), result)
             with self.assertRaises(PluginError):
                 validate_result({"labels": [{"label": "test", "score": 1}]}, task)
-        for vector in ([], [float("nan")], [True], [1] * 2049):
-            with self.assertRaises(PluginError):
-                validate_result({"vector": vector}, "image.embedding")
 
     def test_classification_attaches_catalog_and_rejects_semantic_mismatch(self):
         client = Client(self.config, Credential(WORKER, "test-credential"))

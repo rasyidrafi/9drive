@@ -15,11 +15,13 @@ export async function runVectorIndexer({
 async function main() {
   const { vectorConfig } = await import('./config.js')
   const { prisma } = await import('../../../config/prisma.js')
+  const { loadHistoricalProfiles } = await import('../profiles.js')
   const stop = new AbortController()
   const shutdown = () => stop.abort()
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
   try {
+    await loadHistoricalProfiles()
     await runVectorIndexer({ config: vectorConfig(), signal: stop.signal })
   } finally {
     await prisma.$disconnect()

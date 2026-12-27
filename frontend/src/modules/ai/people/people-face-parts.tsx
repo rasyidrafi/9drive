@@ -12,6 +12,7 @@ import { faceStateText, plural } from './people-format'
 import type { MainView } from './people-types'
 import { Pager, PeopleSection } from './people-view-parts'
 import Thumbnail from './thumbnail'
+import { ProfileBadges } from './profile-labels'
 
 function FaceViewSelection({ chosenFaces, view, run, busy, controlsBusy, onClear }: {
   chosenFaces: Face[]; view: MainView; run: Run; busy: boolean; controlsBusy: boolean; onClear: () => void
@@ -55,6 +56,7 @@ function FaceCard({ face, selected, selecting, onSelectFace, onToggleFace, onOpe
         <Eye size={13} aria-hidden="true" /> Photo
       </button>}
       <p className="mt-2 truncate text-sm font-semibold text-ink" title={stateText}>{stateText}</p>
+      <ProfileBadges profileIds={[face.profileId]} />
       {dateLabel !== null && <p className="text-xs text-dim"><time dateTime={face.date}>{dateLabel}</time></p>}
     </article>
   )
@@ -105,7 +107,7 @@ function FacesGridResult({ data, onSelectFace }: { data: PeopleCollections; onSe
 }
 
 function hideEmptyReviewFaces({ nav, faces, status }: PeopleCollections) {
-  if (nav.view !== 'review' || faces.faces.length > 0 || faces.error || faces.loading) return false
+  if (nav.view !== 'review' || nav.profileId !== undefined || faces.faces.length > 0 || faces.error || faces.loading) return false
   return status.loading || status.error || (status.status !== null && status.status.review > 0)
 }
 
@@ -128,7 +130,7 @@ function FaceViewSection({ data, interactions, busy, controlsBusy, run, onSelect
       <FaceViewSelection chosenFaces={derived.chosenFaces} view={view} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />
       <FacesGridResult data={data} onSelectFace={onSelectFace} />
       {faces.total > 0 && (
-        <Pager label={view === 'review' ? 'Review faces' : 'Unassigned faces'} offset={nav.facesOffset} total={faces.total}
+        <Pager label={view === 'review' ? 'Review faces' : 'Unassigned faces'} offset={faces.offset} total={faces.total}
           loading={faces.loading} busy={busy} onChange={interactions.changeFacesOffset} />
       )}
     </>

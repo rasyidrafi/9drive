@@ -3,8 +3,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { eligibleMediaSql } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy.js'
 import type { PeopleConfig } from './people/config.js'
+import type { ScopeKey } from './people/scope-work.js'
 import { faceData, faceDecision, personData, readFace, readPerson } from './people/storage-rows.js'
 import type { Book, Face, Person } from './people/types.js'
 
@@ -51,29 +52,28 @@ type SourceRow = {
   id: string
   fileId: string
   version: Date
-  modelId: string
-  modelRevision: string
   status: string
   deletedAt: Date | null
   date: Date
   saved: Date | null
-  space: string | null
   ready: number
 }
 
-type Scope = { userId: string; jobIds?: string[] }
+type Scope = ScopeKey & { resultIds?: string[] }
 
-function loadSources(tx: Tx, { userId, jobIds }: Scope) {
-  const scope = jobIds === undefined ? Prisma.empty : Prisma.sql`AND j.id IN (${Prisma.join(jobIds)})`
+function loadSources(tx: Tx, { userId, profileId, resultIds, collection }: Scope & { collection?: string }) {
+  const scope = resultIds === undefined ? Prisma.empty : Prisma.sql`AND r.id IN (${Prisma.join(resultIds)})`
   return tx.$queryRaw<SourceRow[]>`
-    SELECT j.id, j.file_id AS fileId, j.updated_at AS version, j.model_id AS modelId, j.model_revision AS modelRevision,
-      f.status, f.deleted_at AS deletedAt, f.gallery_at AS date, s.version AS saved, s.space,
-      IF(e.state='indexed' AND e.source_updated_at=j.updated_at AND e.collection=s.space,1,0) AS ready
-    FROM ai_jobs j JOIN files f ON f.id=j.file_id AND j.user_id=f.user_id
-    LEFT JOIN ai_people_sources s ON s.job_id=j.id AND s.user_id=j.user_id
-    LEFT JOIN ai_vector_entries e ON e.job_id=j.id AND e.user_id=j.user_id
-    WHERE j.user_id=${userId} AND j.task='face.analysis' AND j.status='completed' AND ${eligibleMediaSql()} ${scope}
-    ORDER BY j.id`
+    SELECT r.id, r.file_id AS fileId, r.completed_at AS version,
+      f.status, f.deleted_at AS deletedAt, f.gallery_at AS date, s.version AS saved,
+      IF(s.available=TRUE AND p.disposition='available' AND p.retain_index=TRUE AND e.state='indexed'
+        AND e.source_updated_at=r.completed_at AND e.collection=${collection ?? null},1,0) AS ready
+    FROM ai_results r JOIN files f ON f.id=r.file_id AND r.user_id=f.user_id
+    JOIN ai_owner_profiles p ON p.user_id=r.user_id AND p.profile_id=r.profile_id AND p.disposition<>'erasing'
+    LEFT JOIN ai_people_sources s ON s.result_id=r.id AND s.user_id=r.user_id AND s.profile_id=r.profile_id AND s.file_id=r.file_id
+    LEFT JOIN ai_vector_entries e ON e.result_id=r.id AND e.user_id=r.user_id AND e.profile_id=r.profile_id
+    WHERE r.user_id=${userId} AND r.profile_id=${profileId} AND r.task='face.analysis' AND ${eligibleResultSql()} ${scope}
+    ORDER BY r.id`
 }
 
 type SourceInventory = Omit<Inventory, 'book'> & { sources: Map<string, { live: boolean; ready: boolean }> }
@@ -83,22 +83,11 @@ function recordCurrentSource(data: SourceInventory, { row, live }: { row: Source
   data.sources.set(row.id, { live, ready: !!Number(row.ready) })
 }
 
-function recordSource(
-  data: SourceInventory,
-  { row, config }: { row: SourceRow; config: PeopleConfig },
-) {
-  const space = config.spaces.find(
-    (candidate) =>
-      candidate.modelId === row.modelId && candidate.modelRevision === row.modelRevision,
-  )
-  const live = row.status === 'active' && !row.deletedAt && !!space
-  if (
-    !row.saved ||
-    row.saved.getTime() !== row.version.getTime() ||
-    row.space !== space?.collection
-  ) {
-    if (row.saved && space) data.stale.push(row.id)
-    if (live) data.need.push(row.id)
+function recordSource(data: SourceInventory, { row, matchConfigured }: { row: SourceRow; matchConfigured: boolean }) {
+  const live = row.status === 'active' && !row.deletedAt
+  if (!row.saved || row.saved.getTime() !== row.version.getTime()) {
+    if (row.saved) data.stale.push(row.id)
+    if (live && matchConfigured) data.need.push(row.id)
     return
   }
   recordCurrentSource(data, { row, live })
@@ -125,7 +114,7 @@ function relevantPeople(faces: Face[]) {
 
 export async function inventory(
   tx: Tx,
-  { userId, config, jobIds }: Scope & { config: PeopleConfig },
+  { userId, profileId, config, resultIds }: Scope & { config: PeopleConfig },
 ): Promise<Inventory> {
   const data: SourceInventory = {
     sources: new Map(),
@@ -136,24 +125,27 @@ export async function inventory(
     indexed: new Set(),
   }
   const { sources, ...result } = data
-  if (jobIds?.length === 0) return { ...result, book: { people: {}, faces: {} } }
-  for (const row of await loadSources(tx, { userId, jobIds })) recordSource(data, { row, config })
+  if (resultIds?.length === 0) return { ...result, book: { people: {}, faces: {} } }
+  const collection = config.spaces.find((space) => space.profileId === profileId)?.collection
+  for (const row of await loadSources(tx, { userId, profileId, resultIds, collection }))
+    recordSource(data, { row, matchConfigured: collection !== undefined })
   const rows = await tx.aiPeopleFace.findMany({
-    where: { userId, jobId: jobIds === undefined ? undefined : { in: jobIds } },
-    orderBy: [{ jobId: 'asc' }, { slot: 'asc' }],
-    include: { rejections: { orderBy: { personId: 'asc' }, select: { personId: true } } },
+    where: { userId, profileId, resultId: resultIds === undefined ? undefined : { in: resultIds } },
+    orderBy: [{ resultId: 'asc' }, { slot: 'asc' }],
+    include: { rejections: { orderBy: { clusterId: 'asc' }, select: { clusterId: true } } },
   })
   const faces = rows.flatMap((row) => {
-    const source = sources.get(row.jobId)
+    const source = sources.get(row.resultId)
     if (!source) return []
     if (source.live) data.active.add(row.id)
     if (source.live && source.ready) data.indexed.add(row.id)
     return [readFace(row)]
   })
-  const ids = jobIds === undefined ? undefined : relevantPeople(faces)
-  const people = ids?.length === 0 ? [] : await tx.aiPerson.findMany({
-    where: { userId, id: ids === undefined ? undefined : { in: ids } },
+  const ids = resultIds === undefined ? undefined : relevantPeople(faces)
+  const people = ids?.length === 0 ? [] : await tx.aiCluster.findMany({
+    where: { userId, profileId, id: ids === undefined ? undefined : { in: ids } },
     orderBy: { id: 'asc' },
+    include: { identity: true },
   })
   return {
     ...result,
@@ -164,34 +156,34 @@ export async function inventory(
   }
 }
 
-type SourceInsert = { userId: string; jobId: string; version: Date; space: string; faces: Face[] }
+type SourceInsert = ScopeKey & { resultId: string; version: Date; faces: Face[] }
 
 function lockSources(tx: Tx, rows: SourceInsert[]) {
-  const ids = rows.map(({ userId, jobId }) => Prisma.sql`(j.user_id=${userId} AND j.id=${jobId})`)
-  return tx.$queryRaw<(Pick<SourceRow, 'id' | 'fileId' | 'version'> & { userId: string })[]>`
-    SELECT j.id, j.user_id AS userId, j.file_id AS fileId, j.updated_at AS version
-    FROM ai_jobs j JOIN files f ON f.id=j.file_id AND f.user_id=j.user_id
-    WHERE (${Prisma.join(ids, ' OR ')}) AND j.task='face.analysis' AND j.status='completed'
-      AND f.status='active' AND f.deleted_at IS NULL AND ${eligibleMediaSql()}
+  const ids = rows.map(({ userId, profileId, resultId }) => Prisma.sql`(r.user_id=${userId} AND r.profile_id=${profileId} AND r.id=${resultId})`)
+  return tx.$queryRaw<(Pick<SourceRow, 'id' | 'fileId' | 'version'> & ScopeKey)[]>`
+    SELECT r.id, r.user_id AS userId, r.profile_id AS profileId, r.file_id AS fileId, r.completed_at AS version
+    FROM ai_results r JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
+    WHERE (${Prisma.join(ids, ' OR ')}) AND r.task='face.analysis'
+      AND f.status='active' AND f.deleted_at IS NULL AND ${eligibleResultSql()}
     FOR SHARE`
 }
 
 export async function insertSources(tx: Tx, rows: SourceInsert[]) {
   if (rows.length === 0) return
   const current = new Map((await lockSources(tx, rows)).map((row) => [row.id, row]))
-  const sources = rows.map(({ userId, jobId, version, space, faces }) => {
-    const job = current.get(jobId)
-    if (!job || job.userId !== userId || job.version.getTime() !== version.getTime()) throw conflict()
-    const { fileId } = job
-    if (faces.some((face) => face.jobId !== jobId || face.fileId !== fileId || face.space !== space))
+  const sources = rows.map(({ userId, resultId, version, profileId, faces }) => {
+    const result = current.get(resultId)
+    if (!result || result.userId !== userId || result.profileId !== profileId || result.version.getTime() !== version.getTime()) throw conflict()
+    const { fileId } = result
+    if (faces.some((face) => face.resultId !== resultId || face.fileId !== fileId || face.space !== profileId))
       throw conflict()
-    return { userId, jobId, fileId, version, space }
+    return { userId, profileId, resultId, fileId, version }
   })
   await tx.aiPeopleSource.createMany({ data: sources })
   const faces = rows.flatMap((row) => row.faces.map((face) => faceData(row.userId, face)))
   if (faces.length > 0) await tx.aiPeopleFace.createMany({ data: faces })
-  const rejections = rows.flatMap(({ userId, faces: sourceFaces }) => sourceFaces.flatMap((face) =>
-    rejectionData(userId, { faceId: face.id, personIds: new Set(face.rejected) }),
+  const rejections = rows.flatMap(({ userId, profileId, faces: sourceFaces }) => sourceFaces.flatMap((face) =>
+    rejectionData({ userId, profileId }, { faceId: face.id, personIds: new Set(face.rejected) }),
   ))
   if (rejections.length > 0) await tx.aiPeopleRejection.createMany({ data: rejections })
 }
@@ -215,7 +207,7 @@ export function inverse(before: Book, after: Book): Inverse {
 function sameSource(face: Face, current: Face) {
   return (
     face.id === current.id &&
-    face.jobId === current.jobId &&
+    face.resultId === current.resultId &&
     face.fileId === current.fileId &&
     face.slot === current.slot &&
     face.space === current.space &&
@@ -225,36 +217,52 @@ function sameSource(face: Face, current: Face) {
   )
 }
 
-async function deletePeople(tx: Tx, { userId, ids }: { userId: string; ids: string[] }) {
+async function deletePeople(tx: Tx, { userId, profileId, ids }: ScopeKey & { ids: string[] }) {
   if (ids.length === 0) return
   // WHY: A scoped merge must not silently drop membership or vetoes from unloaded faces.
-  const where = { userId, personId: { in: ids } }
-  const assigned = await tx.aiPeopleFace.count({ where })
-  const rejected = await tx.aiPeopleRejection.count({ where })
-  if (assigned > 0 || rejected > 0) throw conflict()
-  await tx.aiPerson.deleteMany({ where: { userId, id: { in: ids } } })
+  const values = { in: ids }
+  const referenced = await tx.aiPeopleFace.count({ where: { userId, profileId,
+    OR: [{ clusterId: values }, { suggestion: values }, { alternative: values }] } })
+  const rejected = await tx.aiPeopleRejection.count({ where: { userId, profileId, clusterId: values } })
+  if (referenced > 0 || rejected > 0) throw conflict()
+  await tx.aiCluster.deleteMany({ where: { userId, profileId, id: { in: ids } } })
 }
 
-function rejectionData(userId: string, { faceId, personIds }: { faceId: string; personIds: Iterable<string> }) {
-  return Array.from(personIds, (personId) => ({ userId, faceId, personId }))
+function rejectionData({ userId, profileId }: ScopeKey, { faceId, personIds }: { faceId: string; personIds: Iterable<string> }) {
+  return Array.from(personIds, (clusterId) => ({ userId, profileId, faceId, clusterId }))
 }
 
-async function saveRejections(tx: Tx, { userId, face, previous }: { userId: string; face: Face; previous: Face }) {
+async function saveRejections(tx: Tx, { userId, profileId, face, previous }: ScopeKey & { face: Face; previous: Face }) {
   const before = new Set(previous.rejected)
   const after = new Set(face.rejected)
   const removed = [...before].filter((id) => !after.has(id))
   const added = [...after].filter((id) => !before.has(id))
   if (removed.length > 0) await tx.aiPeopleRejection.deleteMany({
-    where: { userId, faceId: face.id, personId: { in: removed } },
+    where: { userId, profileId, faceId: face.id, clusterId: { in: removed } },
   })
   if (added.length > 0) await tx.aiPeopleRejection.createMany({
-    data: rejectionData(userId, { faceId: face.id, personIds: added }),
+    data: rejectionData({ userId, profileId }, { faceId: face.id, personIds: added }),
   })
+}
+
+async function saveFace(tx: Tx, { userId, profileId, face, previous, people }: ScopeKey & {
+  face: Face | undefined; previous: Face; people: ReadonlyMap<string, Person>
+}) {
+  if (!face || previous.space !== profileId || !sameSource(face, previous)) throw conflict()
+  if ([face.suggestion, face.alternative].some(target => target != null &&
+    target !== previous.suggestion && target !== previous.alternative && !people.has(target))) throw conflict()
+  const { id, resultId, fileId, slot } = previous
+  const changed = await tx.aiPeopleFace.updateMany({
+    where: { userId, profileId, id, resultId, fileId, slot },
+    data: faceDecision(face),
+  })
+  if (changed.count !== 1) throw conflict()
+  await saveRejections(tx, { userId, profileId, face, previous })
 }
 
 export async function save(
   tx: Tx,
-  { userId, before, after }: { userId: string; before: Book; after: Book },
+  { userId, profileId, before, after }: ScopeKey & { before: Book; after: Book },
 ) {
   const delta = inverse(before, after)
   const people = new Map(Object.entries(after.people))
@@ -262,22 +270,15 @@ export async function save(
   for (const [id, previous] of Object.entries(delta.people)) {
     const person = people.get(id)
     if (!person) deleted.push(id)
-    else if (person.id !== id) throw conflict()
-    else if (previous === null) await tx.aiPerson.create({ data: { userId, id, ...personData(person) } })
-    else await tx.aiPerson.update({ where: { userId, id }, data: personData(person) })
+    else if (person.id !== id || person.separated?.some(other => !previous?.separated?.includes(other) && !people.has(other)))
+      throw conflict()
+    else if (previous === null) await tx.aiCluster.create({ data: { userId, profileId, id, ...personData(person) } })
+    else await tx.aiCluster.update({ where: { userId, profileId, id }, data: personData(person) })
   }
   const faces = new Map(Object.entries(after.faces))
   for (const previous of Object.values(delta.faces)) {
-    const face = faces.get(previous.id)
-    if (!face || !sameSource(face, previous)) throw conflict()
-    const { id, jobId, fileId, slot, space } = previous
-    const changed = await tx.aiPeopleFace.updateMany({
-      where: { userId, id, jobId, fileId, slot, space },
-      data: faceDecision(face),
-    })
-    if (changed.count !== 1) throw conflict()
-    await saveRejections(tx, { userId, face, previous })
+    await saveFace(tx, { userId, profileId, face: faces.get(previous.id), previous, people })
   }
-  await deletePeople(tx, { userId, ids: deleted })
+  await deletePeople(tx, { userId, profileId, ids: deleted })
   return delta
 }

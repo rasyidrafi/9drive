@@ -3,12 +3,22 @@ import test, { after, before } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
-import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { createServer } from 'vite'
 
-let vite
+let vite, createRoot
 before(async () => {
+  const { window } = new JSDOM()
+  const previous = { window: globalThis.window, document: globalThis.document }
+  Object.assign(globalThis, { window, document: window.document })
+  try {
+    ;({ createRoot } = await import('react-dom/client'))
+  } finally {
+    Object.assign(globalThis, previous)
+    window.close()
+  }
+
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -23,11 +33,12 @@ before(async () => {
 after(() => vite?.close())
 
 const person = (id, name, provisional = false) => ({
-  id, name, provisional, hidden: false, coverId: null, manualCover: false, photoCount: 2,
+  id, name, kind: 'cluster', identityId: null, profileIds: ['model-a'], clusterIds: [id],
+  provisional, hidden: false, coverId: null, manualCover: false, photoCount: 2,
 })
 const main = person('one', 'Ada')
 const alternative = person('two', 'Grace')
-const face = { id: 'face', fileId: 'file', personId: null, confirmed: false, skipped: false, suggestion: main, alternative }
+const face = { id: 'face', fileId: 'file', profileId: 'model-a', personId: null, confirmed: false, skipped: false, suggestion: main, alternative }
 
 test('review shows two named options with separate confirmation and rejection, plus correction and dismissal', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
@@ -84,6 +95,7 @@ test('named album review confirms either direction and saves using the status re
     review: 1, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: questions,
   }
   globalThis.fetch = async (path, options) => {
+    if (path.endsWith('/profiles')) return Response.json({ profiles: [] })
     if (path.endsWith('/status')) return statusError ? Response.json({}, { status: statusError }) : Response.json(status)
     if (path.endsWith('/actions')) {
       const change = JSON.parse(options.body)
@@ -103,7 +115,7 @@ test('named album review confirms either direction and saves using the status re
     assert.ok(button, label)
     await act(async () => button.click())
   }
-  await act(async () => root.render(createElement(PeoplePage)))
+  await act(async () => root.render(createElement(MemoryRouter, null, createElement(PeoplePage))))
   await click('Review (1)')
   assert.doesNotMatch(window.document.body.textContent, /Nothing to review/)
   await click('Merge into Ada')
@@ -130,15 +142,16 @@ test('named album review confirms either direction and saves using the status re
   const refresh = () => act(async () => window.document.querySelector('button[aria-label="Refresh people"]').click())
   statusError = 503
   await refresh()
-  assert.equal(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]').disabled, true)
+  assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
+  assert.match(window.document.body.textContent, /Couldn’t load People/)
   statusError = 403
-  await refresh()
+  await click('Try again')
   assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
 })
 
 test('provisional albums appear separately with counts of distinct source files', async () => {
   const { PeopleSection } = await vite.ssrLoadModule('/src/modules/ai/people/people-view-parts.tsx')
-  const data = { nav: { hidden: false }, people: { people: [person('pair', 'Provisional', true), main], total: 2 }, layout: {} }
+  const data = { nav: { hidden: false }, people: { people: [person('pair', 'Provisional', true), main], total: 2, offset: 0, setOffset() {} }, layout: {} }
   const html = renderToStaticMarkup(createElement(PeopleSection, { data, interactions: { openPerson() {} }, busy: false }))
   assert.match(html, /aria-label="Established people".*View Ada: 2 files.*Candidate pairs.*View Provisional: 2 files/)
 })
@@ -167,30 +180,179 @@ test('worker, indexing and processing errors are separate, and history explains 
   assert.match(history, /Automatically combined duplicate albums.*Changed a name/)
 })
 
-test('face tabs reuse results only for the current revision and clear on refresh', async t => {
+test('switching face tabs or model scope fetches fresh rows and never reuses another scope', async t => {
   const { root } = reviewDom(t)
   const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const calls = []
+  const paging = []
   let revision = 1
-  t.mock.method(peopleApi, 'listFaces', async ({ view }) => {
-    calls.push(view)
-    return { items: [face], total: 1, revision, person: null }
+  t.mock.method(peopleApi, 'listFaces', async ({ view, profileId, offset, revision: previous }) => {
+    calls.push(`${view}:${profileId}`)
+    paging.push({ offset, previous })
+    return { items: [face], total: 80, revision, person: null }
   })
   const noop = () => {}
-  const options = { allowed: true, offset: 0, personId: null, revisionRef: { current: null }, setOffset: noop, setNotice: noop, setDetailPerson: noop }
+  const options = { allowed: true, personId: null, onWithdrawal: noop }
   let state
-  function Panel({ view }) {
-    state = useFaceList({ ...options, faceView: view })
+  function Panel({ view, profileId }) {
+    state = useFaceList({ ...options, faceView: view, profileId })
     return null
   }
-  const show = view => act(async () => root.render(createElement(Panel, { view })))
-  await show('review')
-  await show('unassigned')
-  await show('review')
-  assert.deepEqual(calls, ['review', 'unassigned'])
+  const show = (view, profileId) => act(async () => root.render(createElement(Panel, { view, profileId })))
+  await show('review', 'model-a')
+  await show('unassigned', 'model-a')
+  await show('review', 'model-a')
+  assert.deepEqual(calls, ['review:model-a', 'unassigned:model-a', 'review:model-a'])
   revision++
   await act(async () => state.refresh())
-  await show('unassigned')
-  assert.deepEqual(calls, ['review', 'unassigned', 'review', 'unassigned'])
+  await act(async () => state.setOffset(40))
+  assert.deepEqual(paging.at(-1), { offset: 40, previous: revision })
+  await show('review', 'model-s')
+  assert.deepEqual(calls.slice(-2), ['review:model-a', 'review:model-s'])
+  assert.deepEqual(paging.at(-1), { offset: 0, previous: undefined })
+})
+
+test('face controls refuse edits spanning model scopes', async () => {
+  const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const html = renderToStaticMarkup(createElement(FaceControls, {
+    faces: [face, { ...face, id: 'other-face', profileId: 'model-s' }], person: null, busy: false, run: async () => true,
+  }))
+  assert.match(html, /Select faces from one model/)
+  assert.doesNotMatch(html, /<button/)
+})
+
+test('naming offers an explicit link only to a visible identity from another model', async t => {
+  const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom(t)
+  const source = person('local', null)
+  const identity = (id, profileId, hidden = false) => ({ ...person(id, 'Ada'), kind: 'identity', identityId: id,
+    clusterIds: [`cluster-${id}`], profileIds: [profileId], hidden })
+  const items = [identity('existing', 'model-s'), identity('same-scope', 'model-a'), identity('hidden', 'model-s', true)]
+  t.mock.method(peopleApi, 'listPeople', async () => ({ items, total: items.length, revision: 3 }))
+  t.mock.method(peopleApi, 'previewLink', async ({ revision }) => ({ revision, sourceFiles: 2, targetFiles: 3, overlap: 1, uniqueFiles: 4, conflict: false }))
+  const writes = []
+  await act(async () => root.render(createElement(PersonControls, { person: source, revision: 3, busy: false, run: async action => { writes.push(action); return true } })))
+  const click = async label => {
+    const node = [...window.document.querySelectorAll('button, label')].find(item => item.textContent.trim() === label)
+    assert.ok(node, label)
+    await act(async () => (node.querySelector('input') ?? node).click())
+  }
+  await click('Name group')
+  assert.match(window.document.querySelector('dialog').textContent, /same name without being linked/)
+  await click('Link to an existing person')
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  const options = window.document.querySelectorAll('fieldset[disabled] input[type=radio], fieldset legend.sr-only + div input[type=radio]')
+  assert.equal(options.length, 1)
+  assert.equal(writes.length, 0)
+  await act(async () => options[0].click())
+  const preview = window.document.querySelector('[aria-label="Link impact"]')
+  assert.match(preview.textContent, /Source group.*Model model-a.*Destination.*Model model-s/)
+  assert.match(preview.textContent, /Files in this group2.*Files in destination3.*Files in both1.*Unique files after linking4/)
+  await click('Link group')
+  assert.deepEqual(writes, [{ type: 'link', clusterId: 'local', identityId: 'existing' }])
+})
+
+test('unlinking a hidden group sends explicit reveal confirmation', async t => {
+  const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const { window, root } = reviewDom(t)
+  const writes = []
+  const linked = { ...main, identityId: 'identity', hidden: true }
+  await act(async () => root.render(createElement(PersonControls, { person: linked, revision: 3, busy: false, run: async action => { writes.push(action); return true } })))
+  const unlink = [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Unlink group')
+  await act(async () => unlink.click())
+  const dialog = window.document.querySelector('dialog')
+  const submit = dialog.querySelector('button[type=submit]')
+  assert.equal(submit.disabled, true)
+  await act(async () => dialog.querySelector('input[type=checkbox]').click())
+  await act(async () => submit.click())
+  assert.deepEqual(writes, [{ type: 'unlink', clusterId: main.id, revealHidden: true }])
+})
+
+
+async function chooseControl(window, label) {
+  const node = [...window.document.querySelectorAll('button, label')].find(item => item.textContent.trim() === label)
+  assert.ok(node, label)
+  await act(async () => (node.querySelector('input') ?? node).click())
+}
+
+async function waitForSavedNames() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+}
+
+test('linking a saved name requires a fresh nonconflicting preview, and hidden names cannot be chosen', async t => {
+  const { PersonControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom(t)
+  const calls = []
+  t.mock.method(peopleApi, 'searchDetached', async () => {
+    calls.push('read')
+    return { total: 3, revision: 3, items: [{ id: 'saved', name: 'Ada Saved', hidden: false }, { id: 'other', name: 'Other Saved', hidden: false }, { id: 'private', name: 'Hidden Saved', hidden: true }] }
+  })
+  const previews = []
+  t.mock.method(peopleApi, 'previewLink', selection => new Promise(resolve => { previews.push({ selection, resolve }) }))
+  const writes = []
+  const source = person('local', null)
+  const render = revision => act(async () => root.render(createElement(PersonControls, { person: source, revision, busy: false, run: async action => { writes.push(action); return true } })))
+  await render(3)
+  await chooseControl(window, 'Name group')
+  assert.deepEqual(calls, [])
+  await chooseControl(window, 'Link to a saved name without an album')
+  await waitForSavedNames()
+  assert.doesNotMatch(window.document.querySelector('dialog').textContent, /Hidden Saved/)
+  const submit = () => window.document.querySelector('dialog button[type="submit"]')
+  const impact = { revision: 3, sourceFiles: 2, targetFiles: 0, overlap: 0, uniqueFiles: 2, conflict: false }
+  await chooseControl(window, 'Ada Saved · No album')
+  assert.equal(submit().disabled, true, 'pending preview cannot be submitted')
+  await chooseControl(window, 'Other Saved · No album')
+  assert.equal(previews[0].selection.signal.aborted, true)
+  await act(async () => previews[0].resolve(impact))
+  assert.equal(submit().disabled, true, 'aborted preview cannot enable a different target')
+  await act(async () => previews[1].resolve({ ...impact, conflict: true }))
+  assert.equal(submit().disabled, true, 'conflicts prevent linking')
+  assert.match(window.document.querySelector('dialog').textContent, /conflicts with existing People decisions/)
+  await chooseControl(window, 'Ada Saved · No album')
+  await act(async () => previews[2].resolve(impact))
+  assert.equal(submit().disabled, false)
+  await render(4)
+  assert.equal(submit().disabled, true, 'a new revision requires a new preview')
+  await act(async () => previews[3].resolve({ ...impact, revision: 4 }))
+  assert.match(window.document.querySelector('[aria-label="Link impact"]').textContent, /No model group.*Files in destination0.*Files in both0/)
+  assert.deepEqual(writes, [], 'successful preview does not link until explicitly confirmed')
+  await chooseControl(window, 'Link group')
+  assert.deepEqual(writes, [{ type: 'link', clusterId: 'local', identityId: 'saved' }])
+})
+
+test('saved-name management is on demand and deletion requires irreversible confirmation', async t => {
+  const { DetachedPeopleManager } = await vite.ssrLoadModule('/src/modules/ai/people/detached-people-manager.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom(t)
+  let reads = 0
+  const writes = []
+  t.mock.method(peopleApi, 'searchDetached', async () => {
+    reads += 1
+    const items = writes.length ? [] : [{ id: 'saved', name: 'Ada Saved', hidden: true }]
+    return { total: items.length, items, revision: 3 + writes.length }
+  })
+  t.mock.method(peopleApi, 'deleteDetached', async ({ identityId, revision }) => {
+    writes.push({ identityId, revision })
+    return { revision: 4 }
+  })
+  let changes = 0
+  await act(async () => root.render(createElement(DetachedPeopleManager, { disabled: false, onChange: () => { changes += 1 } })))
+  assert.equal(reads, 0)
+  await chooseControl(window, 'Manage saved names')
+  await waitForSavedNames()
+  assert.match(window.document.querySelector('dialog').textContent, /Ada Saved · Hidden/)
+  await chooseControl(window, 'Delete')
+  assert.match(window.document.querySelector('dialog').textContent, /can’t be undone/)
+  assert.deepEqual(writes, [])
+  await chooseControl(window, 'Cancel')
+  await chooseControl(window, 'Delete')
+  await chooseControl(window, 'Delete permanently')
+  await waitForSavedNames()
+  assert.deepEqual(writes, [{ identityId: 'saved', revision: 3 }])
+  assert.equal(changes, 1)
+  assert.match(window.document.querySelector('dialog').textContent, /No saved names without an album/)
 })

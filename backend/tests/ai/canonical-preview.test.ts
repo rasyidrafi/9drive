@@ -12,7 +12,9 @@ import {
 } from '../../src/modules/ai/canonical-preview.js'
 
 const bytes = Buffer.from('524946460400000057454250', 'hex')
-const file = { id: 'file', userId: 'owner', mimeType: 'image/jpeg', updatedAt: new Date() } as import('@prisma/client').File
+const file = { id: 'file', userId: 'owner', mimeType: 'image/jpeg', updatedAt: new Date(),
+  connectedAccountId: 'account', provider: 's3', providerFileId: 'source', sizeBytes: 12n, checksum: null,
+  compressedVersion: null } as import('@prisma/client').File
 const key = { proof: 'verified-version', jobId: 'job', leaseHash: 'lease', userId: 'owner', fileId: 'file', sourceVersion: canonicalSourceVersion(file), digest: frameDigest(bytes) }
 
 test('reads scope owner, file, source and expiry and reject corrupt bytes', async () => {
@@ -33,8 +35,17 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
   const events: string[] = []
   let created: any
   let owned = true
+  let live = true
   const tx = {
-    $queryRaw: async () => { events.push('lock'); return [{ id: key.userId }] },
+    $queryRaw: async (sql: TemplateStringsArray) => {
+      events.push('lock')
+      if (sql.join('').includes('FROM ai_jobs')) {
+        assert.match(sql.join(''), /p\.scope_epoch = j\.scope_epoch/)
+        assert.match(sql.join(''), /p\.disposition = 'available'/)
+        if (!live) return []
+      }
+      return [{ id: key.userId }]
+    },
     file: { findFirst: async () => owned ? file : null },
     aiCanonicalPreview: {
       deleteMany: async () => { events.push('deleteMany'); return { count: 0 } },
@@ -51,6 +62,10 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
   assert.equal(events[0], 'lock')
   assert.ok(events.indexOf('evict') < events.indexOf('create'))
   assert.ok(created.expiresAt > created.createdAt)
+  live = false
+  const writes = events.filter(event => event === 'create').length
+  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
+  assert.equal(events.filter(event => event === 'create').length, writes)
   owned = false
   assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
 })

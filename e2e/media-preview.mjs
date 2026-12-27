@@ -219,21 +219,29 @@ async function centerPixel(locator) {
 
 const isBlue = ([red, green, blue]) => red < 70 && green < 70 && blue > 175
 
-function timedDetection(task, label, timestampMs) {
+function timedDetection(task, regions, revision = '1') {
   const box = [0.15, 0.2, 0.45, 0.5]
-  return { task, status: 'completed', jobs: [{
-    id: `fixture-${task}`, task, status: 'completed', attempt: 1,
-    modelId: 'synthetic', modelRevision: '1', updatedAt: '2026-01-01T00:00:00.000Z', output: { detections: [{
+  const updatedAt = '2026-01-01T00:00:00.000Z'
+  return {
+    id: `fixture-${task}-${revision}`, resultId: `result-${task}-${revision}`, task, status: 'completed', attempt: 1,
+    profileId: task === 'face.analysis' ? revision.padStart(64, '0') : null,
+    modelId: 'synthetic', modelRevision: revision, updatedAt, multiFrame: true,
+    published: { modelId: 'synthetic', modelRevision: revision, completedAt: updatedAt, taxonomyVersion: 1 },
+    output: { detections: regions.map(([label, timestampMs]) => ({
       box: { label, box, score: 0.95 }, isFace: task === 'face.analysis',
       frames: [{ frameIndex: 1, timestampMs, box, score: 0.95 }],
-    }] },
-  }] }
+    })) },
+  }
 }
 
 async function withTimedResults({ page, file, tasks, video, verify }) {
   const endpoint = `${api}/system/ai/files/${file.id}/results`
-  const handler = route => route.fulfill({ json: { tasks, multiFrame: true } })
+  const handler = route => route.fulfill({ json: { tasks } })
+  const policyEndpoint = `${api}/system/ai/policy`
+  const policyHandler = route => route.fulfill({ json: { videoFaceEnabled: true } })
+  const mockVideoPolicy = video && !state.useLiveVideoPolicy
   await page.route(endpoint, handler)
+  if (mockVideoPolicy) await page.route(policyEndpoint, policyHandler)
   try {
     await page.goto(origin + '/gallery')
     await page.getByRole('button', { name: `Preview ${video ? 'video' : 'photo'}: ${file.name}` }).click()
@@ -241,10 +249,13 @@ async function withTimedResults({ page, file, tasks, video, verify }) {
     try {
       await dialog.getByRole('button', { name: 'File details', exact: true }).click()
       await dialog.getByRole('button', { name: 'AI results', exact: true }).click()
-      await dialog.getByRole('button', { name: video ? /Face detection/i : /Face & object detection/i }).click()
+      await dialog.getByRole('button', { name: /^Face analysis/ }).click()
       await verify(dialog)
     } finally { await dialog.getByRole('button', { name: 'Close preview' }).click() }
-  } finally { await page.unroute(endpoint, handler) }
+  } finally {
+    if (mockVideoPolicy) await page.unroute(policyEndpoint, policyHandler)
+    await page.unroute(endpoint, handler)
+  }
 }
 
 async function showDetectionRow(dialog, label) {
@@ -675,9 +686,13 @@ for (const extension of ['gif', 'webp']) {
     assert.ok(isBlue(pixel), 'published thumbnail must match the chosen frame')
 
     await withTimedResults({ page, file, video: false, tasks: [
-      timedDetection('face.analysis', 'Synthetic face', 2000),
-      timedDetection('image.object_detection', 'Synthetic object', 4000),
-      timedDetection('image.object_detection', 'Same time', 2000),
+      { task: 'face.analysis', jobs: [
+        timedDetection('face.analysis', [['Synthetic face', 2000]]),
+        timedDetection('face.analysis', [['Alternate face', 4000]], '2'),
+      ] },
+      { task: 'image.object_detection', jobs: [timedDetection('image.object_detection', [
+        ['Synthetic object', 4000], ['Same time', 2000],
+      ])] },
     ], verify: async viewer => {
       const markers = viewer.getByTestId('detection-markers')
       const overlay = viewer.getByTestId('timed-overlay')
@@ -685,16 +700,23 @@ for (const extension of ['gif', 'webp']) {
       const object = markers.getByRole('button', { name: 'Show object at 2000 ms' })
       await face.waitFor()
       assert.ok(await face.evaluate(el => !!el.closest('.video-skin .media-time-slider')))
-      const top = await face.boundingBox()
-      const bottom = await object.boundingBox()
-      assert.equal(top.x, bottom.x)
-      assert.ok(bottom.y > top.y)
+      const facePosition = await face.boundingBox()
+      assert.equal(await markers.getByRole('button').count(), 1, 'only the selected face profile owns the timeline')
       assert.equal(await face.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(153, 237, 185)')
-      assert.equal(await object.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 208, 128)')
       await showDetectionRow(viewer, 'Synthetic face')
       await overlay.getByText('Synthetic face', { exact: true }).waitFor()
       await verifyPlayhead(face)
       assert.ok(isBlue(await centerPixel(canvas)), 'the face result must display the blue frame')
+      await viewer.getByLabel('Face analysis profile').selectOption('fixture-face.analysis-2')
+      await markers.getByRole('button', { name: 'Show face at 4000 ms' }).waitFor()
+      assert.equal(await face.count(), 0, 'switching face profiles removes previous markers')
+      await showDetectionRow(viewer, 'Alternate face')
+      await overlay.getByText('Alternate face', { exact: true }).waitFor()
+      assert.equal(await overlay.getByText('Synthetic face', { exact: true }).count(), 0)
+      await viewer.getByRole('button', { name: /^Object detection/ }).click()
+      await object.waitFor()
+      assert.equal((await object.boundingBox()).x, facePosition.x, 'markers for the same timestamp align across results')
+      assert.equal(await object.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 208, 128)')
       await markers.getByRole('button', { name: 'Show object at 4000 ms' }).click()
       await overlay.getByText('Synthetic object', { exact: true }).waitFor()
       await verifyPlayhead(markers.getByRole('button', { name: 'Show object at 4000 ms' }))
@@ -702,7 +724,7 @@ for (const extension of ['gif', 'webp']) {
       const [red, green, blue] = await centerPixel(canvas)
       assert.ok(red < 70 && green > 175 && blue < 70, 'the object marker must display the green frame')
       await viewer.locator('.video-skin .media-play-button:visible').first().waitFor()
-      await viewer.getByRole('button', { name: 'Hide boxes' }).click()
+      await viewer.getByRole('button', { name: 'Hide boxes', exact: true }).click()
       await overlay.waitFor({ state: 'hidden' })
     } })
   })
@@ -710,7 +732,7 @@ for (const extension of ['gif', 'webp']) {
 
 test('video face-only results seek to a paused frame, overlay it, and clear on seek away', { timeout: 90_000 }, async () => {
   await withTimedResults({ page: state.page, file: state.direct, video: true,
-    tasks: [timedDetection('face.analysis', 'Synthetic face', 2000)], verify: async dialog => {
+    tasks: [{ task: 'face.analysis', jobs: [timedDetection('face.analysis', [['Synthetic face', 2000]])] }], verify: async dialog => {
       const video = dialog.locator('video')
       const overlay = dialog.getByTestId('timed-overlay')
       const markers = dialog.getByTestId('detection-markers')

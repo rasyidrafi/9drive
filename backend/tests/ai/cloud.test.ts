@@ -82,6 +82,13 @@ function configFor(model: typeof cloudModels[number]): CloudConfig {
   return { provider: model.provider as CloudConfig['provider'], modelId: model.modelId, apiKey: KEY }
 }
 
+test('an aborted scheduled lease does not send a preview to the cloud provider', async t => {
+  const calls = dynamicHandler(t)
+  await assert.rejects(classifyCloud(configFor(cloudModels[0]), { image: PNG, taxonomy, signal: AbortSignal.abort() }),
+    /Cloud classification request failed/)
+  assert.equal(calls.length, 0)
+})
+
 test('cloudModels covers every requested provider/model and excludes retired Nace v1.1', () => {
   const byProvider = new Map<string, typeof cloudModels>()
   for (const model of cloudModels) {

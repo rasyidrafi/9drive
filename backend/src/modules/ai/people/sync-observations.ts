@@ -5,6 +5,7 @@ import type { z } from 'zod'
 import type { CurrentSource } from '../vector-source.js'
 import type { Space } from '../vector/types.js'
 import { digest } from '../people-repository.js'
+import { peoplePolicy } from './policy.js'
 import type { Face } from './types.js'
 
 const OBSERVATION_DIGEST_LENGTH = 32
@@ -16,32 +17,28 @@ function sourceKey(source: CurrentSource) {
   return `${content}:${source.capturedAt?.getTime() ?? ''}`
 }
 
-function recognitionQuality(signals: FaceResult['faces'][number]['quality']) {
-  const values = Object.values(signals)
-  return Math.sqrt(Math.min(...values) * values.reduce((sum, value) => sum + value, 0) / values.length)
-}
-
 export function observe(space: Space, source: CurrentSource) {
+  const policy = peoplePolicy()
   const evidenceKey = sourceKey(source)
   return derivePoints(space, source).map(point => {
     const { payload, vector } = point
     const detection = (source.result as FaceResult).faces.at(payload.slot)
     if (!detection) throw new Error('Face result does not contain the indexed observation')
-    const fingerprint = digest([payload.fingerprint, source.updatedAt, payload.slot]).slice(
+    const fingerprint = digest([payload.fingerprint, source.completedAt, payload.slot]).slice(
       0,
       OBSERVATION_DIGEST_LENGTH,
     )
     const face: Face = {
       id: source.id.replaceAll('-', '') + fingerprint,
-      quality: recognitionQuality(detection.quality),
+      quality: policy.recognitionQuality(detection.quality),
       evidenceKey,
       frames: (detection.observations ?? [detection]).map(({ frameIndex }) => frameIndex),
       core: false,
       alternative: null,
       fileId: source.fileId,
-      jobId: source.id,
+      resultId: source.id,
       slot: payload.slot,
-      space: space.collection,
+      space: space.profileId,
       personId: null,
       confirmed: false,
       rejected: [],

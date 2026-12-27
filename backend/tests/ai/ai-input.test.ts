@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { test } from 'node:test'
+import { before, test } from 'node:test'
 import { faceGrant } from './face-fixture.js'
 import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { Request, Response as ExpressResponse } from 'express'
@@ -21,6 +21,9 @@ Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { encryptText } = require('../../src/utils/crypto.js')
 const { inputRouter } = require('../../src/modules/ai/input.routes.js')
 const { MAX_PREVIEW_BYTES } = require('../../src/modules/ai/input-rendition.js')
+const { findProfile, loadProfileCatalog } = require('../../src/modules/ai/profile-catalog.js')
+before(loadProfileCatalog)
+const { resultSourceVersion } = require('../../src/modules/ai/result-source.js')
 const { issueToken, tokenHash } = require('../../src/modules/ai/worker-auth.js')
 
 const encrypted = encryptText('fixture')
@@ -49,7 +52,7 @@ function makeFile(overrides: Record<string, unknown> = {}) {
   return {
     id: FILE_ID, userId: OWNER_ID, connectedAccountId: ACCOUNT_ID, folderId: null,
     provider: 's3', providerFileId: 'provider-file-1', name: 'fixture-secret-name.png',
-    mimeType: 'image/png', sizeBytes: 10n, checksum: null, status: 'active',
+    mimeType: 'image/png', sizeBytes: 10n, checksum: null, compressedVersion: null, status: 'active',
     starred: false, capturedAt: null, galleryAt: new Date(), mediaIndexedAt: null,
     createdAt: new Date(), updatedAt: new Date(DEFAULT_UPDATED_AT), deletedAt: null,
     connectedAccount: makeConnectedAccount(), ...overrides,
@@ -63,7 +66,7 @@ function makeJob(overrides: Record<string, unknown> = {}) {
     status: 'leased', priority: 10, attempt: 1,
     availableAt: new Date(), workerId: WORKER_ID, leaseHash: LEASE_HASH,
     leaseExpiresAt: new Date(Date.now() + 120_000), completedAt: null, errorCode: null,
-    result: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
+    profileId: null, scopeEpoch: null, createdAt: new Date(), updatedAt: new Date(), ...overrides,
   }
 }
 
@@ -87,9 +90,12 @@ function makeWorkerFields(overrides: Record<string, unknown> = {}) {
 
 function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
   const workerRow = 'worker' in overrides ? overrides.worker : makeWorkerRow()
+  const file = 'file' in overrides ? overrides.file : makeFile()
+  const profile = overrides.job?.task === 'face.analysis' ? findProfile(overrides.job) : undefined
   return {
-    ...makeJob(overrides.job),
-    file: 'file' in overrides ? overrides.file : makeFile(),
+    ...makeJob({ sourceVersion: resultSourceVersion(file),
+      ...(profile && { profileId: profile.id, scopeEpoch: 0 }), ...overrides.job }),
+    file,
     worker: workerRow,
   }
 }
@@ -111,6 +117,7 @@ function stubDatabase(sequenceRows: any[]) {
     },
   }))
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 1 }))
+  Reflect.set(prisma.aiOwnerProfile, 'findFirst', async ({ where }: any) => where.scopeEpoch === 0 ? { profileId: where.profileId } : null)
   Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
     load += 1
     if (where.id !== JOB_ID) return null
@@ -381,7 +388,6 @@ test('re-checks after production: changes during production fail closed', async 
     { name: 'task changed despite a matching grant', after: makeContext({ file,
       job: { task: 'image.ocr' }, worker: makeWorkerRow({ grants: [{ task: 'image.ocr', modelId: 'model-a', modelRevision: 'rev-1' }] }),
     }) },
-    { name: 'file touched', after: makeContext({ file: { ...file, updatedAt: new Date('2025-01-01T00:00:01.000Z') } }) },
     { name: 'session replaced', after: makeContext({ file, worker: makeWorkerRow({ sessionHash: tokenHash(issueToken()) }) }) },
     { name: 'context gone', after: null },
   ]
@@ -392,6 +398,18 @@ test('re-checks after production: changes during production fail closed', async 
     assert.deepEqual(result.body, NOT_FOUND, name)
     assert.ok(loads() >= 2, name)
   }
+  stubDatabase([before, makeContext({ file: { ...file, name: 'renamed.png', updatedAt: new Date('2025-01-01T00:00:01.000Z') } })])
+  assert.equal((await get()).status, 200, 'rename and timestamp changes do not change content')
+})
+
+test('a profile epoch change blocks Face input before provider access', async t => {
+  const file = makeFile()
+  const worker = makeWorkerRow({ grants: [faceGrant] })
+  const job = { ...faceGrant, executionModelId: faceGrant.modelId, executionModelRevision: faceGrant.modelRevision, scopeEpoch: 1 }
+  stubDatabase([makeContext({ file, job, worker })])
+  const provider = t.mock.method(S3Client.prototype, 'send', async () => { throw new Error('unexpected provider request') })
+  assert.equal((await get()).status, 404)
+  assert.equal(provider.mock.callCount(), 0)
 })
 
 test('client disconnect during production sends nothing', async (t) => {

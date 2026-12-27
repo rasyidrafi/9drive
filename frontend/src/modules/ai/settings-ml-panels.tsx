@@ -8,7 +8,8 @@ import { LibraryBackfill } from './settings-ml-backfill'
 import type { BackfillRunner } from './settings-ml-backfill-model'
 import { BuiltinWorkersSection } from './settings-ml-builtins'
 import { AutomaticPolicyPanel } from './settings-ml-policy-panel'
-import type { AiPolicy, Builtins, ImageWorker } from './machine-learning'
+import type { AiPolicy, Builtins, ImageWorker, Profiles } from './machine-learning'
+import { ProfilesPanel } from './settings-ml-profiles'
 import type { Snapshot } from './settings-ml-snapshot'
 import type { useWorkerChanges } from './settings-ml-worker-state'
 import { WorkerList } from './settings-ml-worker-list'
@@ -30,18 +31,19 @@ function ProcessingStatus({ workers, builtins, policy, onRefresh }: {
   </>
 }
 
-function ProcessingBackfill({ workers, builtins, policy, runner, changing, hash, onJobsReload }: {
+function ProcessingBackfill({ workers, builtins, policy, profiles, runner, changing, hash, onJobsReload }: {
   workers: WorkersSnapshot
   builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
+  profiles: Snapshot<Profiles>
   runner: BackfillRunner
   changing: string | null
   hash: string
   onJobsReload: () => void
 }) {
   if (workers.data === null || builtins.data === null) return null
-  const unavailable = workers.failed || builtins.failed || policy.failed || changing !== null
-  return <LibraryBackfill builtins={builtins.data} policy={policy.data} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} />
+  const unavailable = workers.failed || builtins.failed || policy.failed || profiles.failed || changing !== null
+  return <LibraryBackfill builtins={builtins.data} policy={policy.data} profiles={profiles.data?.profiles ?? []} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} />
 }
 
 function processingLoading({ workers, externalWorkers, builtins, policy }: {
@@ -53,25 +55,27 @@ function processingLoading({ workers, externalWorkers, builtins, policy }: {
   return workers.loading || externalWorkers.loading || builtins.loading || policy.loading
 }
 
-export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, runner, changing, hash, onRefresh, onJobsReload }: {
+export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, profiles, runner, changing, hash, onRefresh, onJobsReload }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
   builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
+  profiles: Snapshot<Profiles>
   runner: BackfillRunner
   changing: string | null
   hash: string
   onRefresh: () => void
   onJobsReload: () => void
 }) {
-  const loading = processingLoading({ workers, externalWorkers, builtins, policy })
+  const loading = profiles.loading || processingLoading({ workers, externalWorkers, builtins, policy })
   return <>
     <SettingsRefresh scope="processing-ai" disabled={loading} busy={loading} onClick={onRefresh} />
-    <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
+    <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
     <div className="pt-4">
       <ProcessingStatus workers={workers} builtins={builtins} policy={policy} onRefresh={onRefresh} />
-      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} runner={runner} changing={changing} hash={hash} onJobsReload={onJobsReload} />
+      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} onJobsReload={onJobsReload} />
     </div>
+    <div className="pt-4"><ProfilesPanel snapshot={profiles} policy={policy} onSaved={onJobsReload} /></div>
   </>
 }
 

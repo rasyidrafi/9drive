@@ -83,6 +83,7 @@
                     "ai": {
                       "mount": "/worker/v2/ai",
                       "auth": "ai-worker-session",
+                      "aiSchemaVersion": 3,
                       "leaseHeader": "X-Worker-Lease",
                       "optional": true,
                       "available": true
@@ -1508,6 +1509,92 @@
         }
       }
     },
+    "/api/system/ai/profiles": {
+      "get": {
+        "operationId": "listAiProfiles",
+        "tags": ["Admin — Jobs"],
+        "security": [{ "humanAdmin": [] }],
+        "responses": {
+          "200": {
+            "description": "Approved and owner-visible historical AI profiles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["profiles"],
+                  "properties": {
+                    "profiles": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/AiProfile" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/ai/vector/search": {
+      "post": {
+        "operationId": "searchAiVectors",
+        "tags": ["Admin — Jobs"],
+        "security": [{ "humanAdmin": [] }],
+        "description": "Optional similarity search in the profile of one owned, eligible published result. Scores are comparable only within that profile and are not identity probabilities.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["resultId", "slot", "limit"],
+                "properties": {
+                  "resultId": { "type": "string", "format": "uuid" },
+                  "slot": { "type": "integer", "minimum": 0, "maximum": 15 },
+                  "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Eligible matches for the source profile, in descending cosine similarity order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["profileId", "matches"],
+                  "properties": {
+                    "profileId": { "type": "string" },
+                    "matches": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["resultId", "fileId", "slot", "score"],
+                        "properties": {
+                          "resultId": { "type": "string", "format": "uuid" },
+                          "fileId": { "type": "string", "format": "uuid" },
+                          "slot": { "type": "integer", "minimum": 0, "maximum": 15 },
+                          "score": { "type": "number" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "description": "Source index unavailable." }
+        }
+      }
+    },
     "/api/system/ai/policy": {
       "get": {
         "operationId": "readAutomationPolicy",
@@ -1542,7 +1629,7 @@
             "humanAdmin": []
           }
         ],
-        "description": "Model changes apply to later uploads. Withdrawing permission cancels queued automatic jobs in scope; active leases may finish.",
+        "description": "Replace the policy only if policyVersion equals the current owner policy version. A profile change applies to later uploads; it does not relabel old jobs or results.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1563,6 +1650,10 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Policy version or effective-boundary conflict. Read the current policy before retrying.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
           }
         }
       }
@@ -1591,7 +1682,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Six tasks for an owned active image. Job metadata only, newest first.",
+            "description": "Available tasks for owned active media. Job metadata only, newest first.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1603,6 +1694,21 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
+        }
+      }
+    },
+    "/api/system/ai/files/{fileId}/results": {
+      "get": {
+        "operationId": "listFileAiResults",
+        "tags": ["Admin — Jobs"],
+        "security": [{ "humanAdmin": [] }],
+        "parameters": [{ "in": "path", "name": "fileId", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": {
+            "description": "Tasks with jobs and allowlisted published outputs. multiFrame belongs to each job's published result.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FileResults" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
         }
       }
     },
@@ -1704,7 +1810,7 @@
             "humanAdmin": []
           }
         ],
-        "description": "Clear the old result and requeue the same profile. Face jobs require faceConsent:true. Video jobs additionally require videoFaceConsent:true.",
+        "description": "Requeue the same profile for replacement without clearing its existing eligible result. Supply expectedResultId when there is a published result, and confirmReplace:true if replacing People observations. Face jobs require faceConsent:true. Video jobs additionally require videoFaceConsent:true.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1718,6 +1824,13 @@
                 "properties": {
                   "consent": {
                     "const": true
+                  },
+                  "expectedResultId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "confirmReplace": {
+                    "type": "boolean"
                   },
                   "faceConsent": {
                     "const": true
@@ -1844,7 +1957,7 @@
         ],
         "operationId": "registerWorker",
         "summary": "Register with a one-time enrollment token; returns a long-lived credential",
-        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `grants` must match enrollment as a set, and `protocolVersion` must be 2; a mismatch is rejected. On success the worker becomes enrollable/active for sessions and the credential is shown **once** (only its hash is stored).",
+        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `grants` must match enrollment as a set. Requires transport `protocolVersion: 2` and `aiSchemaVersion: 3`; a mismatch is rejected. On success the worker becomes active and the credential is shown **once** (only its hash is stored).",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1856,6 +1969,7 @@
               "example": {
                 "enrollmentToken": "enroll_<opaque-secret>",
                 "protocolVersion": 2,
+                "aiSchemaVersion": 3,
                 "grants": [
                   {
                     "task": "image.classification",
@@ -2052,11 +2166,16 @@
                 "additionalProperties": false,
                 "required": [
                   "protocolVersion",
+                  "aiSchemaVersion",
                   "capabilities"
                 ],
                 "properties": {
                   "protocolVersion": {
                     "const": 2
+                  },
+                  "aiSchemaVersion": {
+                    "type": "integer",
+                    "const": 3
                   },
                   "capabilities": {
                     "type": "object",
@@ -2141,7 +2260,8 @@
                   "job": {
                     "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                     "task": "image.classification",
-                    "schemaVersion": 2,
+                    "schemaVersion": 3,
+                    "taxonomyVersion": 1,
                     "modelId": "clip/vit-b-32",
                     "modelRevision": "r2024-06-01",
                     "attempt": 1,
@@ -2454,16 +2574,13 @@
                 "$ref": "#/components/schemas/CompleteJobRequest"
               },
               "example": {
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "result": {
+                  "taxonomyVersion": 1,
                   "labels": [
                     {
-                      "label": "cat",
+                      "label": "person",
                       "score": 0.93
-                    },
-                    {
-                      "label": "indoor",
-                      "score": 0.21
                     }
                   ]
                 }
@@ -4272,6 +4389,7 @@
                     "ai": {
                       "mount": "/worker/v2/ai",
                       "auth": "ai-worker-session",
+                      "aiSchemaVersion": 3,
                       "leaseHeader": "X-Worker-Lease",
                       "optional": true,
                       "available": true
@@ -5083,7 +5201,7 @@
                 "$ref": "#/components/schemas/WorkerV2Namespace"
               },
               "ai": {
-                "$ref": "#/components/schemas/WorkerV2Namespace"
+                "$ref": "#/components/schemas/WorkerV2AiNamespace"
               }
             }
           },
@@ -5098,7 +5216,20 @@
       },
       "WorkerV2Namespace": {
         "type": "object",
-        "additionalProperties": false,
+        "unevaluatedProperties": false,
+        "allOf": [{ "$ref": "#/components/schemas/WorkerV2NamespaceFields" }]
+      },
+      "WorkerV2AiNamespace": {
+        "type": "object",
+        "allOf": [{ "$ref": "#/components/schemas/WorkerV2NamespaceFields" }],
+        "unevaluatedProperties": false,
+        "required": ["aiSchemaVersion"],
+        "properties": {
+          "aiSchemaVersion": { "type": "integer", "const": 3 }
+        }
+      },
+      "WorkerV2NamespaceFields": {
+        "type": "object",
         "required": [
           "mount",
           "auth",
@@ -5658,28 +5789,12 @@
       "Grant": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Exact case-sensitive tuple. For vector tasks the server requires an approved profile for the tuple.",
         "required": [
           "task",
           "modelId",
           "modelRevision"
         ],
-        "if": {
-          "properties": {
-            "task": {
-              "const": "face.analysis"
-            }
-          }
-        },
-        "then": {
-          "properties": {
-            "modelId": {
-              "const": "nine-drive/yunet-edgeface-s-gamma"
-            },
-            "modelRevision": {
-              "const": "yunet23mar-edgeface-s-gamma-v1"
-            }
-          }
-        },
         "properties": {
           "task": {
             "$ref": "#/components/schemas/Task"
@@ -5991,7 +6106,15 @@
         "then": {
           "properties": {
             "grant": {
-              "$ref": "#/components/schemas/Grant"
+              "$ref": "#/components/schemas/Grant",
+              "properties": {
+                "task": {
+                  "enum": [
+                    "image.embedding",
+                    "face.analysis"
+                  ]
+                }
+              }
             }
           }
         },
@@ -6036,8 +6159,17 @@
         },
         "else": {
           "not": {
-            "required": [
-              "faceConsent"
+            "anyOf": [
+              {
+                "required": [
+                  "faceConsent"
+                ]
+              },
+              {
+                "required": [
+                  "videoFaceConsent"
+                ]
+              }
             ]
           }
         },
@@ -6073,17 +6205,14 @@
           }
         },
         "example": {
-          "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
           "fileIds": [
             "f47ac10b-58cc-4372-a567-0e02b2c3d479"
           ],
           "grant": {
-            "task": "image.classification",
-            "modelId": "clip/vit-b-32",
-            "modelRevision": "r2024-06-01"
+            "task": "image.classification"
           }
         },
-        "description": "Send grant: {task} for an open task, or workerId and an exact grant. Face analysis requires separate consent."
+        "description": "Open tasks accept only grant: {task}, without workerId. Pinned tasks require workerId and an exact approved grant. Face analysis requires separate consent."
       },
       "EnqueueJobsResponse": {
         "type": "object",
@@ -6109,7 +6238,7 @@
         }
       },
       "BackfillRequest": {
-        "description": "Send grant: {task} for an open task, or workerId and an exact grant. Face analysis requires separate consent.",
+        "description": "Open tasks accept only grant: {task}, without workerId. Pinned tasks require workerId and an exact approved grant. Face analysis requires separate consent.",
         "allOf": [
           {
             "$ref": "#/components/schemas/JobTarget"
@@ -6128,8 +6257,9 @@
           "cursor": {
             "type": "string",
             "minLength": 1,
-            "description": "Opaque ID-keyset cursor from the previous batch. Omit for the first batch.",
-            "format": "uuid"
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$",
+            "description": "Opaque cursor bound to the owner, target and original cutoff. Omit for the first batch."
           },
           "grant": {
             "type": "object"
@@ -6144,9 +6274,9 @@
         "example": {
           "workerId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
           "grant": {
-            "task": "image.classification",
-            "modelId": "clip/vit-b-32",
-            "modelRevision": "r2024-06-01"
+            "task": "image.embedding",
+            "modelId": "xenova/clip-vit-base-patch32",
+            "modelRevision": "quantized-6b7c52"
           }
         },
         "if": {
@@ -6167,8 +6297,17 @@
         },
         "else": {
           "not": {
-            "required": [
-              "faceConsent"
+            "anyOf": [
+              {
+                "required": [
+                  "faceConsent"
+                ]
+              },
+              {
+                "required": [
+                  "videoFaceConsent"
+                ]
+              }
             ]
           }
         }
@@ -6205,8 +6344,31 @@
           }
         },
         "example": {
-          "queued": 100,
-          "nextCursor": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+          "queued": 76,
+          "nextCursor": null
+        }
+      },
+      "AiProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "task", "modelId", "modelRevision", "label", "dimension", "peoplePolicy", "video", "approved", "disposition", "scopeEpoch", "retainIndex", "results", "queued", "indexed", "clusters"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "task": { "enum": ["face.analysis", "image.embedding"] },
+          "modelId": { "$ref": "#/components/schemas/Grant/properties/modelId" },
+          "modelRevision": { "$ref": "#/components/schemas/Grant/properties/modelRevision" },
+          "label": { "type": "string" },
+          "dimension": { "type": "integer", "minimum": 1, "maximum": 2048 },
+          "peoplePolicy": { "type": ["string", "null"] },
+          "video": { "type": "boolean" },
+          "approved": { "type": "boolean" },
+          "disposition": { "enum": ["available", "archived", "erasing"] },
+          "scopeEpoch": { "type": "integer", "minimum": 0 },
+          "retainIndex": { "type": "boolean" },
+          "results": { "type": "integer", "minimum": 0 },
+          "queued": { "type": "integer", "minimum": 0 },
+          "indexed": { "type": "integer", "minimum": 0 },
+          "clusters": { "type": "integer", "minimum": 0 }
         }
       },
       "AutomationPolicy": {
@@ -6218,12 +6380,59 @@
         "type": "object",
         "unevaluatedProperties": false,
         "required": [
-          "videoFaceEnabled"
+          "videoFaceEnabled",
+          "activeGrants",
+          "backlog",
+          "backlogTruncated"
         ],
         "properties": {
           "videoFaceEnabled": {
             "type": "boolean",
             "readOnly": true
+          },
+          "activeGrants": {
+            "type": "array",
+            "maxItems": 6,
+            "readOnly": true,
+            "description": "Open automation windows. The upload must be strictly later than effectiveAfter.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["task", "profileId", "effectiveAfter"],
+              "properties": {
+                "task": { "$ref": "#/components/schemas/Task" },
+                "profileId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+                "effectiveAfter": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "backlog": {
+            "type": "array",
+            "maxItems": 128,
+            "readOnly": true,
+            "description": "Outstanding automatic, non-revoked work for this owner, including previous defaults. Open tasks have a null profileId.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["task", "profileId", "queued", "leased"],
+              "properties": {
+                "task": { "$ref": "#/components/schemas/Task" },
+                "profileId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+                "queued": { "type": "integer", "minimum": 0 },
+                "leased": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
+          "backlogTruncated": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "True when the bounded snapshot omits groups. Returned groups are not partial."
+          },
+          "effectiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "description": "Database timestamp of a changed PUT. Omitted on GET and no-op PUT."
           }
         }
       },
@@ -6238,12 +6447,19 @@
       "AutomationPolicyFields": {
         "type": "object",
         "required": [
+          "policyVersion",
           "consent",
           "faceConsent",
           "videoFaceConsent",
           "tasks"
         ],
         "properties": {
+          "policyVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Use the last read value for compare-and-swap on PUT."
+          },
           "videoFaceConsent": {
             "type": "boolean"
           },
@@ -6257,7 +6473,7 @@
             "type": "array",
             "minItems": 6,
             "maxItems": 6,
-            "description": "Each task must appear once. Open tasks ignore model fields and return empty strings.",
+            "description": "All six tasks must appear exactly once. Pinned tasks require a profileId field, which may be null only when disabled.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -6272,25 +6488,10 @@
                 "enabled": {
                   "type": "boolean"
                 },
-                "modelId": {
-                  "anyOf": [
-                    {
-                      "const": ""
-                    },
-                    {
-                      "$ref": "#/components/schemas/Grant/properties/modelId"
-                    }
-                  ]
-                },
-                "modelRevision": {
-                  "anyOf": [
-                    {
-                      "const": ""
-                    },
-                    {
-                      "$ref": "#/components/schemas/Grant/properties/modelRevision"
-                    }
-                  ]
+                "profileId": {
+                  "type": ["string", "null"],
+                  "minLength": 1,
+                  "maxLength": 96
                 }
               },
               "if": {
@@ -6304,10 +6505,7 @@
                 }
               },
               "then": {
-                "required": [
-                  "modelId",
-                  "modelRevision"
-                ],
+                "required": ["profileId"],
                 "if": {
                   "properties": {
                     "enabled": {
@@ -6317,14 +6515,12 @@
                 },
                 "then": {
                   "properties": {
-                    "modelId": {
-                      "minLength": 1
-                    },
-                    "modelRevision": {
-                      "minLength": 1
-                    }
+                    "profileId": { "type": "string" }
                   }
                 }
+              },
+              "else": {
+                "not": { "required": ["profileId"] }
               }
             }
           }
@@ -6338,28 +6534,17 @@
         "properties": {
           "tasks": {
             "type": "array",
-            "minItems": 6,
+            "minItems": 1,
             "maxItems": 6,
             "items": {
               "type": "object",
               "required": [
                 "task",
-                "status",
                 "jobs"
               ],
               "properties": {
                 "task": {
                   "$ref": "#/components/schemas/Task"
-                },
-                "status": {
-                  "anyOf": [
-                    {
-                      "const": "not_started"
-                    },
-                    {
-                      "$ref": "#/components/schemas/JobStatus"
-                    }
-                  ]
                 },
                 "jobs": {
                   "type": "array",
@@ -6384,9 +6569,44 @@
                       "attempt",
                       "modelId",
                       "modelRevision",
+                      "profileId",
+                      "resultId",
+                      "published",
                       "errorCode",
                       "updatedAt"
                     ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "FileResults": {
+        "type": "object",
+        "required": ["tasks"],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "required": ["task", "jobs"],
+              "properties": {
+                "task": { "$ref": "#/components/schemas/Task" },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "fileId", "task", "status", "profileId", "resultId", "published", "output", "multiFrame"],
+                    "properties": {
+                      "profileId": { "type": ["string", "null"] },
+                      "resultId": { "type": ["string", "null"], "format": "uuid" },
+                      "published": { "type": ["object", "null"] },
+                      "output": { "type": ["object", "null"], "description": "Task-specific display fields; no embeddings." },
+                      "multiFrame": { "type": "boolean" }
+                    }
                   }
                 }
               }
@@ -6572,6 +6792,11 @@
           "modelRevision",
           "errorCode",
           "updatedAt",
+          "profileId",
+          "resultId",
+          "published",
+          "taxonomyVersion",
+          "delay",
           "result"
         ],
         "properties": {
@@ -6642,6 +6867,21 @@
             "type": "string",
             "format": "date-time"
           },
+          "profileId": { "type": ["string", "null"] },
+          "resultId": { "type": ["string", "null"], "format": "uuid" },
+          "taxonomyVersion": { "type": "integer" },
+          "delay": { "type": ["object", "null"] },
+          "published": {
+            "type": ["object", "null"],
+            "description": "Saved result provenance, independent of the current attempt status.",
+            "required": ["modelId", "modelRevision", "taxonomyVersion", "completedAt"],
+            "properties": {
+              "modelId": { "$ref": "#/components/schemas/Grant/properties/modelId" },
+              "modelRevision": { "$ref": "#/components/schemas/Grant/properties/modelRevision" },
+              "taxonomyVersion": { "type": "integer" },
+              "completedAt": { "type": "string", "format": "date-time" }
+            }
+          },
           "result": {
             "anyOf": [
               {
@@ -6651,7 +6891,7 @@
                 "type": "null"
               }
             ],
-            "description": "Stored labels for completed classification only; otherwise null."
+            "description": "Stored labels from the eligible published classification result; otherwise null."
           }
         },
         "example": {
@@ -6665,15 +6905,22 @@
           "modelRevision": "r2024-06-01",
           "errorCode": null,
           "updatedAt": "2026-12-24T10:05:00Z",
+          "profileId": null,
+          "resultId": "bcd5edc1-d246-441c-88da-6d88a1d44fff",
+          "taxonomyVersion": 1,
+          "delay": null,
+          "published": {
+            "modelId": "clip/vit-b-32",
+            "modelRevision": "r2024-06-01",
+            "taxonomyVersion": 1,
+            "completedAt": "2026-12-24T10:05:00Z"
+          },
           "result": {
+            "taxonomyVersion": 1,
             "labels": [
               {
-                "label": "cat",
+                "label": "person",
                 "score": 0.93
-              },
-              {
-                "label": "indoor",
-                "score": 0.21
               }
             ]
           }
@@ -6736,6 +6983,7 @@
         "required": [
           "enrollmentToken",
           "protocolVersion",
+          "aiSchemaVersion",
           "grants"
         ],
         "properties": {
@@ -6748,6 +6996,10 @@
             "type": "integer",
             "const": 2
           },
+          "aiSchemaVersion": {
+            "type": "integer",
+            "const": 3
+          },
           "grants": {
             "$ref": "#/components/schemas/Grants"
           }
@@ -6755,6 +7007,7 @@
         "example": {
           "enrollmentToken": "enroll_<opaque-secret>",
           "protocolVersion": 2,
+          "aiSchemaVersion": 3,
           "grants": [
             {
               "task": "image.classification",
@@ -6901,6 +7154,15 @@
           "leaseExpiresAt",
           "input"
         ],
+        "allOf": [
+          {
+            "if": {
+              "properties": { "task": { "enum": ["face.analysis", "image.embedding"] } }
+            },
+            "then": { "required": ["profileDigest"] },
+            "else": { "not": { "required": ["profileDigest"] } }
+          }
+        ],
         "if": {
           "properties": {
             "task": {
@@ -6910,12 +7172,6 @@
         },
         "then": {
           "properties": {
-            "modelId": {
-              "const": "nine-drive/yunet-edgeface-s-gamma"
-            },
-            "modelRevision": {
-              "const": "yunet23mar-edgeface-s-gamma-v1"
-            },
             "input": {
               "properties": {
                 "rendition": {
@@ -6936,7 +7192,7 @@
           "schemaVersion": {
             "type": "integer",
             "enum": [
-              2
+              3
             ]
           },
           "modelId": {
@@ -6952,6 +7208,13 @@
             "minLength": 1,
             "maxLength": 96,
             "description": "Exact, case-sensitive model revision. Max 96 chars (1 + up to 95)."
+          },
+          "profileDigest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Required for face.analysis and image.embedding only. SHA-256 of the approved descriptor's UTF-8 compact JSON, excluding top-level id, label and peoplePolicy, with object keys sorted recursively and array order preserved. Compare to the local descriptor digest before fetching input."
           },
           "taxonomyVersion": {
             "type": "integer",
@@ -6979,7 +7242,8 @@
         "example": {
           "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
           "task": "image.classification",
-          "schemaVersion": 2,
+          "schemaVersion": 3,
+          "taxonomyVersion": 1,
           "modelId": "clip/vit-b-32",
           "modelRevision": "r2024-06-01",
           "attempt": 1,
@@ -7199,7 +7463,7 @@
       "FaceResult": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Only for nine-drive/yunet-edgeface-s-gamma at yunet23mar-edgeface-s-gamma-v1. Choose a track representative by recognition quality before applying the result cap; it need not have the highest detector score.",
+        "description": "Use the exact dimension, frame bound and representative cap of the leased Face profile. Choose a track representative by recognition quality before applying the cap; it need not have the highest detector score.",
         "required": [
           "faces"
         ],
@@ -7223,12 +7487,12 @@
                 },
                 "vector": {
                   "type": "array",
-                  "description": "512 finite numbers with L2 norm within 0.001 of 1 (checked by the server).",
+                  "description": "Exact length from the leased Face profile, with L2 norm within 0.001 of 1 (checked by the server).",
                   "items": {
                     "type": "number"
                   },
-                  "minItems": 512,
-                  "maxItems": 512
+                  "minItems": 1,
+                  "maxItems": 2048
                 }
               }
             }
@@ -7472,9 +7736,7 @@
         "properties": {
           "schemaVersion": {
             "type": "integer",
-            "enum": [
-              2
-            ]
+            "const": 3
           },
           "result": {
             "oneOf": [
@@ -7500,16 +7762,13 @@
           }
         },
         "example": {
-          "schemaVersion": 2,
+          "schemaVersion": 3,
           "result": {
+            "taxonomyVersion": 1,
             "labels": [
               {
-                "label": "cat",
+                "label": "person",
                 "score": 0.93
-              },
-              {
-                "label": "indoor",
-                "score": 0.21
               }
             ]
           }

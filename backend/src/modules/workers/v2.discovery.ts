@@ -3,6 +3,7 @@ import { availableProcessingTasks } from './processing-store.js'
 import { mediaTasks } from '../media/types.js'
 
 export type WorkerV2Family = 'media' | 'compression' | 'ai' | 'processing'
+export const AI_SCHEMA_VERSION = 3
 
 export type WorkerV2Namespace = {
   mount: string
@@ -19,7 +20,9 @@ export type WorkerV2Task = {
 
 export type WorkerV2Discovery = {
   protocolVersion: 2
-  namespaces: Record<WorkerV2Family, WorkerV2Namespace>
+  namespaces: Record<Exclude<WorkerV2Family, 'ai'>, WorkerV2Namespace> & {
+    ai: WorkerV2Namespace & { aiSchemaVersion: typeof AI_SCHEMA_VERSION }
+  }
   tasks: WorkerV2Task[]
 }
 
@@ -57,6 +60,7 @@ export function workerV2Discovery(
       },
       ai: {
         mount: '/worker/v2/ai',
+        aiSchemaVersion: AI_SCHEMA_VERSION,
         auth: 'ai-worker-session',
         leaseHeader: 'X-Worker-Lease',
         optional: true,

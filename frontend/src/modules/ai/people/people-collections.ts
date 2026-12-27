@@ -1,8 +1,10 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useSearchParams } from 'react-router'
 import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { useLayoutCount } from '@/components/ui/layout-counts'
-import { groupFacesByFile, isPeopleUnavailable, peopleApi, pruneFaceSelection, selectedFaces, toggleFaceSelection, uniqueFileIds, type Action, type Face, type Person, type Status } from './api'
-import { faceViewFor } from './people-format'
+import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
+import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
+import { groupFacesByFile, isPeopleUnavailable, peopleApi, pruneFaceSelection, selectedFaces, toggleFaceSelection, uniqueFileIds, type Action, type Face, type FaceView, type PeopleMode, type PeopleProfile, type Person, type Status } from './api'
 import { useFaceList, usePeopleList } from './people-list-hooks'
 import type { MainView, Notice } from './people-types'
 
@@ -14,54 +16,85 @@ export function usePeopleStatus() {
   const [error, setError] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
   const [reload, setReload] = useState(0)
+  const pending = useRef<AbortController | null>(null)
   const refresh = useCallback(() => { setLoading(true); setReload((value) => value + 1) }, [])
   const retry = useCallback(() => { setUnavailable(false); setReload((value) => value + 1) }, [])
+  const withdraw = useCallback(() => {
+    pending.current?.abort()
+    clearPeopleThumbnails()
+    setUnavailable(true)
+    setStatus(null)
+    setLoading(false)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
+    pending.current = controller
     setLoading(true)
     peopleApi.getStatus({ signal: controller.signal }).then((data) => {
       if (controller.signal.aborted) return
+      if (!data.enabled || !data.indexing) clearPeopleThumbnails()
       setStatus(data)
       setUnavailable(false)
       setError(false)
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return
       if (isPeopleUnavailable(failure)) {
-        setUnavailable(true)
-        setStatus(null)
+        withdraw()
       } else {
         setError(true)
+        setStatus(null)
       }
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [reload])
+  }, [reload, withdraw])
 
-  return { status, loading, error, unavailable, refresh, retry }
+  return { status, loading, error, unavailable, refresh, retry, withdraw }
 }
 
 export type PeopleStatusState = ReturnType<typeof usePeopleStatus>
 
+function idParam(params: URLSearchParams, key: string) {
+  const value = params.get(key)
+  return value === '' ? null : value
+}
+
+function readPeopleNavigation(params: URLSearchParams) {
+  const tab = params.get('view')
+  const view: MainView = tab === 'review' || tab === 'unassigned' ? tab : 'people'
+  const hidden = params.get('hidden') === '1'
+  const profileId = idParam(params, 'profileId') ?? undefined
+  const mode: PeopleMode = params.get('mode') === 'byProfile' && profileId !== undefined ? 'byProfile' : 'unified'
+  const identityId = idParam(params, 'identityId')
+  const detailPersonId = identityId ?? idParam(params, 'clusterId')
+  return { view, hidden, profileId, mode, identityId, detailPersonId }
+}
+
 export function usePeopleNavigation() {
-  const [view, setView] = useState<MainView>('people')
-  const [hidden, setHidden] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const navigation = readPeopleNavigation(params)
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
-  const [peopleOffset, setPeopleOffset] = useState(0)
-  const [facesOffset, setFacesOffset] = useState(0)
-  const [detailPerson, setDetailPerson] = useState<Person | null>(null)
-  const detailPersonId = detailPerson?.id ?? null
   const [notice, setNotice] = useState<Notice>(null)
-  const revisionRef = useRef<number | null>(null)
   const detailHeadingRef = useRef<HTMLHeadingElement>(null)
-  const updateQuery = useCallback((value: string) => { setQuery(value); setPeopleOffset(0) }, [])
-  const clearQuery = useCallback(() => { setQuery(''); setPeopleOffset(0) }, [])
-  const toggleHidden = useCallback(() => { setHidden((value) => !value); setPeopleOffset(0) }, [])
-  return { view, setView, hidden, query, deferredQuery, peopleOffset, setPeopleOffset, facesOffset, setFacesOffset,
-    detailPerson, detailPersonId, setDetailPerson, notice, setNotice, revisionRef, detailHeadingRef,
-    updateQuery, clearQuery, toggleHidden }
+  const updateUrl = useCallback((changes: Record<string, string | undefined>, replace = false) => {
+    const next = new URLSearchParams(params)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined) next.delete(key)
+      else next.set(key, value)
+    }
+    setParams(next, { replace })
+  }, [params, setParams])
+  const setView = (next: MainView) => updateUrl({ view: next === 'people' ? undefined : next, identityId: undefined, clusterId: undefined })
+  const setScope = (next: { mode: PeopleMode; profileId?: string }) => updateUrl({ profileId: next.profileId, mode: next.mode === 'unified' ? undefined : next.mode, identityId: undefined, clusterId: undefined })
+  const openPerson = (person: Person) => updateUrl({ identityId: person.kind === 'identity' ? person.id : undefined, clusterId: person.kind === 'cluster' ? person.id : undefined })
+  const closePerson = (replace = false) => updateUrl({ identityId: undefined, clusterId: undefined }, replace)
+  const clearQuery = useCallback(() => setQuery(''), [])
+  const toggleHidden = () => updateUrl({ hidden: navigation.hidden ? undefined : '1' })
+  return { ...navigation, setView, query, deferredQuery, setScope,
+    openPerson, closePerson, notice, setNotice, detailHeadingRef, updateQuery: setQuery, clearQuery, toggleHidden }
 }
 
 export type PeopleNavigationState = ReturnType<typeof usePeopleNavigation>
@@ -151,45 +184,45 @@ export function useDetailFocus(detailPersonId: string | null, headingRef: RefObj
 
 export function usePeopleInteractions(data: PeopleCollections) {
   const { status, nav, people, faces, selection, viewer } = data
+  const opener = useRef<string | null>(null)
+  useEffect(() => {
+    if (!people.loaded || nav.detailPersonId !== null || opener.current === null) return
+    const card = [...document.querySelectorAll<HTMLButtonElement>('[data-person-card]')].find(item => item.dataset.personCard === opener.current)
+    card?.focus({ preventScroll: true })
+    opener.current = null
+  }, [people.loaded, nav.detailPersonId])
+  const openPerson = (person: Person) => {
+    opener.current = `${person.kind}:${person.id}`
+    nav.openPerson(person)
+  }
   const refreshAll = useCallback(() => {
+    clearPeopleThumbnails()
     status.refresh()
     people.refresh()
     faces.refresh()
   }, [status.refresh, people.refresh, faces.refresh])
-  const clearFaces = useCallback(() => {
-    faces.clear()
-    nav.setFacesOffset(0)
-    selection.clearSelection()
-    viewer.clearViewer()
-  }, [faces.clear, nav.setFacesOffset, selection.clearSelection, viewer.clearViewer])
-  const switchView = useCallback((next: MainView) => {
-    if (next === nav.view && nav.detailPersonId === null) return
-    nav.setView(next)
-    nav.setDetailPerson(null)
-    clearFaces()
-  }, [nav.view, nav.detailPersonId, nav.setView, nav.setDetailPerson, clearFaces])
-  const openPerson = useCallback((person: Person) => {
-    nav.setDetailPerson(person)
-    clearFaces()
-  }, [nav.setDetailPerson, clearFaces])
-  const backToPeople = useCallback(() => {
-    nav.setDetailPerson(null)
-    clearFaces()
-  }, [nav.setDetailPerson, clearFaces])
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel('9drive:thumbnail-invalidation')
+    channel.onmessage = ({ data: message }) => { if (message === 'people-changed') refreshAll() }
+    return () => channel.close()
+  }, [refreshAll])
+  const switchView = (next: MainView) => { if (next !== nav.view || nav.detailPersonId !== null) nav.setView(next) }
+  const backToPeople = () => nav.closePerson()
   const changeFacesOffset = useCallback((offset: number) => {
-    nav.setFacesOffset(offset)
+    faces.setOffset(offset)
     selection.clearSelection()
-  }, [nav.setFacesOffset, selection.clearSelection])
-  const handleActionSuccess = useCallback((action: Action) => {
+  }, [faces.setOffset, selection.clearSelection])
+  const handleActionSuccess = (action: Action) => {
+    discardPeopleThumbnails()
     selection.clearSelection()
-    if (action.type === 'merge' || action.type === 'hide') {
-      nav.setDetailPerson(null)
-      faces.clearLoaded()
+    if (action.type === 'merge' || action.type === 'hide' || action.type === 'link' || action.type === 'unlink') {
+      if (nav.detailPersonId !== null) nav.closePerson(true)
       viewer.clearViewer()
     }
     refreshAll()
-  }, [selection.clearSelection, nav.setDetailPerson, faces.clearLoaded, viewer.clearViewer, refreshAll])
-  return { refreshAll, clearFaces, switchView, openPerson, backToPeople, changeFacesOffset, handleActionSuccess }
+  }
+  return { refreshAll, switchView, openPerson, backToPeople, changeFacesOffset, handleActionSuccess }
 }
 
 export type PeopleInteractions = ReturnType<typeof usePeopleInteractions>
@@ -198,27 +231,70 @@ function peopleAllowed(statusValue: Status | null, unavailable: boolean): boolea
   return statusValue?.enabled === true && statusValue.indexing === true && !unavailable
 }
 
-export function usePeopleCollections() {
-  const status = usePeopleStatus()
-  const nav = usePeopleNavigation()
-  const statusValue = status.status
-  const allowed = peopleAllowed(statusValue, status.unavailable)
-  const faceView = faceViewFor(nav.detailPersonId, nav.view)
-  const facePersonId = faceView === 'person' ? nav.detailPersonId : null
-  const people = usePeopleList({ allowed, hidden: nav.hidden, query: nav.deferredQuery, offset: nav.peopleOffset, setOffset: nav.setPeopleOffset })
-  const faces = useFaceList({ allowed, faceView, personId: facePersonId, offset: nav.facesOffset, setOffset: nav.setFacesOffset,
-    revisionRef: nav.revisionRef, setDetailPerson: nav.setDetailPerson, setNotice: nav.setNotice })
-  const selection = useFaceSelection(faces.faces, {
-    grouped: faceView === 'person', active: allowed && faceView !== null && !faces.loading,
-  })
-  const derived = useFaceDerived(faces.faces, selection.selectedIds)
+function usePeopleProfiles(allowed: boolean, onWithdrawal: () => void) {
+  const [profiles, setProfiles] = useState<PeopleProfile[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const retry = () => { setFailed(false); setAttempt(value => value + 1) }
+  useEffect(() => {
+    if (!allowed) { setProfiles(null); return }
+    const controller = new AbortController()
+    const { signal } = controller
+    peopleApi.listProfiles({ signal }).then(items => {
+      if (!signal.aborted) setProfiles(items.filter(item => item.peoplePolicy !== null || item.clusters > 0))
+    }).catch((error: unknown) => {
+      if (signal.aborted) return
+      setFailed(true)
+      if (isPeopleUnavailable(error)) onWithdrawal()
+    })
+    return () => controller.abort()
+  }, [allowed, attempt, onWithdrawal])
+  return { items: profiles ?? [], failed, retry }
+}
+
+function detailView({ detailPersonId, identityId, view }: PeopleNavigationState): FaceView | null {
+  if (detailPersonId !== null) return identityId === null ? 'person' : 'identity'
+  return view === 'people' ? null : view
+}
+
+function usePeoplePages({ nav, allowed, onWithdrawal }: { nav: PeopleNavigationState; allowed: boolean; onWithdrawal: () => void }) {
+  const faceView = detailView(nav)
+  const people = usePeopleList({ allowed: allowed && faceView === null, mode: nav.mode, profileId: nav.profileId,
+    hidden: nav.hidden, query: nav.deferredQuery, onWithdrawal })
+  const faces = useFaceList({ allowed, faceView, personId: nav.detailPersonId, profileId: nav.profileId, onWithdrawal })
+  return { faceView, people, faces }
+}
+
+function usePeopleLayout({ known, allowed, nav, people }: {
+  known: boolean; allowed: boolean; nav: PeopleNavigationState; people: ReturnType<typeof usePeopleList>
+}) {
+  const enabledSlots = useLayoutCount('people-enabled', { resolved: known ? Number(allowed) : undefined, fallback: 1 })
+  const defaultGrid = nav.profileId === undefined && !nav.hidden && nav.deferredQuery === '' && people.offset === 0
+  const peopleSlots = useLayoutCount(defaultGrid ? 'people' : null,
+    { resolved: people.loaded ? people.people.length : undefined, fallback: DEFAULT_PLACEHOLDER_COUNT })
+  return { enabledSlots, peopleSlots }
+}
+
+function usePeopleFaceWorkspace({ nav, faces, active }: { nav: PeopleNavigationState; faces: Face[]; active: boolean }) {
+  const selection = useFaceSelection(faces, { grouped: nav.detailPersonId !== null, active })
+  const derived = useFaceDerived(faces, selection.selectedIds)
   const viewer = usePhotoViewer(derived.viewerFileIds)
   useSelectionEscape(selection.selectedIds.size, selection.clearSelection)
-  useDetailFocus(nav.detailPersonId, nav.detailHeadingRef)
-  const enabledSlots = useLayoutCount('people-enabled', { resolved: statusValue !== null ? Number(allowed) : undefined, fallback: 1 })
-  const peopleSlots = useLayoutCount(!nav.hidden && nav.deferredQuery === '' && nav.peopleOffset === 0 ? 'people' : null,
-    { resolved: people.loaded && !people.error ? people.people.length : undefined, fallback: DEFAULT_PLACEHOLDER_COUNT })
-  return { status, nav, allowed, faceView, people, faces, selection, derived, viewer, layout: { enabledSlots, peopleSlots } }
+  return { selection, derived, viewer }
+}
+
+export function usePeopleCollections() {
+  const status = usePeopleStatus()
+  const navigation = usePeopleNavigation()
+  const allowed = peopleAllowed(status.status, status.unavailable)
+  const profiles = usePeopleProfiles(allowed, status.withdraw)
+  const { faceView, people, faces } = usePeoplePages({ nav: navigation, allowed, onWithdrawal: status.withdraw })
+  const detailPerson = faces.previous?.person ?? null
+  const nav = { ...navigation, detailPerson }
+  const workspace = usePeopleFaceWorkspace({ nav, faces: faces.faces, active: allowed && faceView !== null && !faces.loading })
+  useDetailFocus(detailPerson?.id ?? null, nav.detailHeadingRef)
+  const layout = usePeopleLayout({ known: status.status !== null, allowed, nav, people })
+  return { status, nav, allowed, faceView, people, faces, profiles, ...workspace, layout }
 }
 
 export type PeopleCollections = ReturnType<typeof usePeopleCollections>

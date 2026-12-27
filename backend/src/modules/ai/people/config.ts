@@ -1,23 +1,21 @@
-import { FACE_DIMENSION, FACE_MODEL_ID, FACE_MODEL_REVISION } from '../face-pipeline.js'
-import type { VectorConfig } from '../vector/types.js'
+import { historicalProfile } from '../profiles.js'
+import type { Space, VectorConfig } from '../vector/types.js'
+import { peoplePolicyVersion } from './policy.js'
 
 export type PeopleConfig = VectorConfig
 
 export function peopleConfig(vector?: VectorConfig, env = process.env): PeopleConfig | undefined {
   if (!vector || env.AI_PEOPLE_ENABLED !== 'true') return
-  const spaces = vector.spaces.filter((space) => space.task === 'face.analysis')
-  if (
-    spaces.length !== 1 ||
-    !spaces.every(
-      (space) =>
-        space.modelId === FACE_MODEL_ID &&
-        space.modelRevision === FACE_MODEL_REVISION &&
-        space.dimension === FACE_DIMENSION,
-    )
-  ) {
-    throw new Error(
-      `People requires exactly one face vector space for ${FACE_MODEL_ID}@${FACE_MODEL_REVISION} (${FACE_DIMENSION} dimensions); check the vector space configuration`,
-    )
+  return {
+    ...vector,
+    get spaces() {
+      return vector.spaces.filter((space) => space.task === 'face.analysis' &&
+        historicalProfile(space.profileId)?.peoplePolicy != null)
+    },
   }
-  return { ...vector, spaces }
+}
+
+export function matchingSpace(config: PeopleConfig, profileId: string): Space | undefined {
+  if (peoplePolicyVersion(profileId) === undefined) return undefined
+  return config.spaces.find((space) => space.profileId === profileId && space.task === 'face.analysis')
 }

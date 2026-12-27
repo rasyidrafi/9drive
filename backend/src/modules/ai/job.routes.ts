@@ -1,5 +1,6 @@
 import { readWorkerLease } from '../workers/lease-header.js'
 import { renewalProgress } from '../workers/progress.js'
+import { AI_SCHEMA_VERSION } from '../workers/v2.discovery.js'
 import { HTTP } from '../../utils/http-status.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Router, type Request } from 'express'
@@ -7,7 +8,6 @@ import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { actOnLease, claimJob, invalidLease, jobNotFound, type LeaseAction } from './job-service.js'
 import { waitForQueue } from './queue.js'
-import { resultSchema } from './tasks.js'
 import { authenticatedWorker, requireWorker } from './worker-auth.js'
 
 export const jobRouter = Router()
@@ -24,7 +24,7 @@ const failSchema = z.strictObject({
   code: z.enum(['UNSUPPORTED', 'INVALID_INPUT', 'TEMPORARY', 'INFERENCE_FAILED']),
   retryable: z.boolean(),
 })
-const completeSchema = z.strictObject({ schemaVersion: z.literal(2), result: resultSchema })
+const completeSchema = z.strictObject({ schemaVersion: z.literal(AI_SCHEMA_VERSION), result: z.record(z.string(), z.unknown()) })
 const emptySchema = z.strictObject({})
 const jobId = z.uuid()
 

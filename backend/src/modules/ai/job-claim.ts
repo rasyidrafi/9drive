@@ -1,12 +1,14 @@
 import { Prisma, type RegisteredWorker } from '@prisma/client'
 import { allowsExecutor } from '../workers/executor-mode.js'
+import { AI_SCHEMA_VERSION } from '../workers/v2.discovery.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import type { MediaSource } from '../media/version.js'
 import { activeCompressionStatuses, compressionDelay } from './compression.js'
 import { inputRendition } from './input-rendition.js'
 import { databaseTime, plusMs } from './job-transaction.js'
 import { eligibleMediaSql, isVideo, mediaAllowsTask, videoGrantSql } from './media-task-policy.js'
+import { getProfile, profileDigest } from './profile-catalog.js'
+import { type ResultSource, resultSourceVersion } from './result-source.js'
 import {
   builtinShouldYield,
   defersToBuiltin,
@@ -33,12 +35,15 @@ const CLAIM_PAGE = 64
 const PREFERRED_ONLINE_MS = 120_000
 
 type Tx = Prisma.TransactionClient
-type Candidate = MediaSource & {
+type Candidate = ResultSource & {
   fileId: string
   jobId: string
   task: string
   modelId: string
   modelRevision: string
+  profileId: string | null
+  sourceVersion: string | null
+  scopeEpoch: number | null
   priority: number
   availableAt: Date
   createdAt: Date
@@ -56,7 +61,7 @@ export function claimableProfile(worker: RegisteredWorker) {
   const profiles = grants.data
     .map(({ task, modelId, modelRevision }) =>
       isModelAgnostic(task)
-        ? Prisma.sql`(j.task = ${task})`
+        ? Prisma.sql`(j.task = ${task} AND j.profile_id IS NULL)`
         : Prisma.sql`(j.task = ${task} AND j.model_id = ${modelId} AND j.model_revision = ${modelRevision})`,
     )
   return Prisma.sql`j.user_id = ${worker.userId} AND (${Prisma.join(profiles, ' OR ')})`
@@ -265,14 +270,19 @@ function candidatePage(
   const after = cursor ? Prisma.sql`AND (${rank}, j.id) > (TIMESTAMPADD(SECOND, ${cursor.priority * PRIORITY_STEP_SECONDS}, ${cursor.availableAt}), ${cursor.jobId})` : Prisma.empty
   return tx.$queryRaw<Candidate[]>(Prisma.sql`
         SELECT j.id AS jobId, j.file_id AS fileId, j.task, j.model_id AS modelId,
-          j.model_revision AS modelRevision, j.priority, j.available_at AS availableAt,
+          j.model_revision AS modelRevision, j.profile_id AS profileId, j.source_version AS sourceVersion,
+          j.scope_epoch AS scopeEpoch, j.priority, j.available_at AS availableAt,
           j.created_at AS createdAt, j.compressionDeadline,
           f.id, f.user_id AS userId, f.provider, f.connected_account_id AS connectedAccountId,
-          f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes, f.mime_type AS mimeType
+          f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes, f.mime_type AS mimeType,
+          f.compressedVersion
         FROM ai_jobs j STRAIGHT_JOIN files f ON f.id = j.file_id AND f.user_id = j.user_id
+        JOIN connected_accounts a ON a.id = f.connected_account_id AND a.user_id = f.user_id AND a.status = 'connected'
         WHERE ${claimableProfile(worker)} AND j.status = 'queued' AND j.available_at <= ${now}
           ${route} AND j.automatic_revoked = FALSE AND j.attempt < ${MAX_ATTEMPTS}
-          AND f.status = 'active' AND ${eligibleMediaSql(worker.managedKey === 'cloud')}
+          AND f.status = 'active' AND f.deleted_at IS NULL AND ${eligibleMediaSql(worker.managedKey === 'cloud')}
+          AND (j.profile_id IS NULL OR EXISTS (SELECT 1 FROM ai_owner_profiles p
+            WHERE p.user_id = j.user_id AND p.profile_id = j.profile_id AND p.disposition = 'available'))
           ${after}
         ORDER BY ${rank}, j.id LIMIT ${CLAIM_PAGE}
       `)
@@ -320,21 +330,23 @@ async function lockClaimCandidate(
   { worker, now, route, routing, row }: ClaimQuery & { routing: ResolvedRouting; row: Candidate },
 ) {
   // WHY: File before job, matching replacement and completion lock ordering.
-  const files = await tx.$queryRaw<Array<MediaSource | null>>`
-          SELECT id, user_id AS userId, provider, connected_account_id AS connectedAccountId,
-            provider_file_id AS providerFileId, checksum, size_bytes AS sizeBytes, mime_type AS mimeType
-          FROM files WHERE id = ${row.fileId} AND user_id = ${worker.userId}
-            AND status = 'active' FOR SHARE SKIP LOCKED
+  const files = await tx.$queryRaw<Array<ResultSource | null>>`
+          SELECT f.id, f.user_id AS userId, f.provider, f.connected_account_id AS connectedAccountId,
+            f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes, f.mime_type AS mimeType, f.compressedVersion
+          FROM files f JOIN connected_accounts a ON a.id = f.connected_account_id AND a.user_id = f.user_id
+          WHERE f.id = ${row.fileId} AND f.user_id = ${worker.userId}
+            AND f.status = 'active' AND f.deleted_at IS NULL AND a.status = 'connected' FOR SHARE OF f, a SKIP LOCKED
         `
   const file = files.at(0)
   if (file == null || !mediaAllowsTask(file.mimeType, row.task)) return null
   const locks = await tx.$queryRaw<
     Array<Pick<
       Candidate,
-      'jobId' | 'task' | 'modelId' | 'modelRevision' | 'createdAt' | 'compressionDeadline'
+      'jobId' | 'task' | 'modelId' | 'modelRevision' | 'profileId' | 'sourceVersion' | 'scopeEpoch' | 'createdAt' | 'compressionDeadline'
     > | null>
   >(Prisma.sql`
           SELECT j.id AS jobId, j.task, j.model_id AS modelId, j.model_revision AS modelRevision,
+            j.profile_id AS profileId, j.source_version AS sourceVersion, j.scope_epoch AS scopeEpoch,
             j.created_at AS createdAt, j.compressionDeadline FROM ai_jobs j
           WHERE j.id = ${row.jobId} AND j.file_id = ${file.id} AND ${claimableProfile(worker)}
             ${isVideo(file.mimeType) ? Prisma.sql`AND ${videoGrantSql(worker.managedKey === 'cloud')}` : Prisma.empty}
@@ -343,6 +355,7 @@ async function lockClaimCandidate(
         `)
   const locked = locks.at(0)
   if (locked == null) return null
+  if (!await claimableScope(tx, { job: locked, file })) return null
   const current = await tx.compressionJob.findMany({
     where: {
       fileId: file.id,
@@ -364,6 +377,26 @@ async function lockClaimCandidate(
   const candidate = { ...row, ...locked, ...file }
   if (await yieldsToPreferred(tx, { worker, routing, job: candidate, now: lockedNow })) return null
   return candidate
+}
+
+async function claimableScope(tx: Tx, { job, file }: {
+  job: Pick<Candidate, 'jobId' | 'profileId' | 'sourceVersion' | 'task' | 'modelId' | 'modelRevision' | 'scopeEpoch'>
+  file: ResultSource
+}) {
+  if (job.sourceVersion !== null && job.sourceVersion !== resultSourceVersion(file)) {
+    await tx.aiJob.update({ where: { id: job.jobId }, data: { status: 'failed', errorCode: 'SOURCE_CHANGED' } })
+    return false
+  }
+  if (job.profileId === null) return isModelAgnostic(job.task)
+  const spec = getProfile(job.profileId)
+  if (!spec || !matchesGrant(spec, job) || (isVideo(file.mimeType) && !spec.video)) return false
+  const scopes = await tx.$queryRaw<{ scopeEpoch: number }[]>`
+    SELECT scope_epoch AS scopeEpoch FROM ai_owner_profiles WHERE user_id = ${file.userId}
+      AND profile_id = ${spec.id} AND disposition = 'available' FOR SHARE`
+  const scope = scopes.at(0)
+  if (!scope) return false
+  job.scopeEpoch = scope.scopeEpoch
+  return true
 }
 
 function bindExecutionGrant(worker: RegisteredWorker, candidate: Candidate) {
@@ -401,6 +434,8 @@ async function leaseCandidate(
       errorCode: null,
       executionModelId: bound.modelId,
       executionModelRevision: bound.modelRevision,
+      sourceVersion: resultSourceVersion(candidate),
+      scopeEpoch: candidate.scopeEpoch,
     },
     select: {
       id: true,
@@ -411,9 +446,12 @@ async function leaseCandidate(
       executionModelId: true,
       executionModelRevision: true,
       taxonomyVersion: true,
+      profileId: true,
     },
   })
   if (!permitsExecution(worker, leased)) throw invalidLease()
+  const profile = leased.profileId === null ? undefined : getProfile(leased.profileId)
+  if (leased.profileId !== null && !profile) throw invalidLease()
   return {
     id: leased.id,
     attempt: leased.attempt,
@@ -422,9 +460,10 @@ async function leaseCandidate(
     modelRevision: bound.modelRevision,
     // WHY: The SDK rejects taxonomy pins on non-classification tasks.
     ...(leased.task === 'image.classification' ? { taxonomyVersion: leased.taxonomyVersion } : {}),
-    schemaVersion: 2,
+    ...(profile === undefined ? {} : { profileDigest: profileDigest(profile) }),
+    schemaVersion: AI_SCHEMA_VERSION,
     leaseToken,
     leaseExpiresAt: leaseExpiresAt.toISOString(),
-    input: inputRendition(leased.task).descriptor,
+    input: inputRendition(leased.task, profile).descriptor,
   }
 }

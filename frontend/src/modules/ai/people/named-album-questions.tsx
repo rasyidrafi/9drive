@@ -5,8 +5,9 @@ import { plural } from './people-format'
 import type { MergeQuestion } from './people-status-contract'
 import { ActionDialog } from './person-dialogs'
 import Thumbnail from './thumbnail'
+import { ProfileBadges } from './profile-labels'
 
-function AlbumOption({ person, busy, onChoose }: { person: Person; busy: boolean; onChoose: () => void }) {
+function AlbumOption({ person, busy, onChoose }: { person: Person; busy: boolean; onChoose?: () => void }) {
   const name = personLabel(person)
   return (
     <div className="flex min-w-0 flex-col items-start gap-2">
@@ -18,30 +19,37 @@ function AlbumOption({ person, busy, onChoose }: { person: Person; busy: boolean
       <div className="min-w-0">
         <p className="break-words text-sm font-semibold">{name}</p>
         <p className="text-xs text-dim">{plural(person.photoCount, 'photo')}{person.hidden ? ' · Hidden' : ''}</p>
+        <ProfileBadges profileIds={person.profileIds} />
       </div>
-      <Button type="button" variant="outline" size="sm" className="mt-auto h-auto min-w-0 max-w-full whitespace-normal" disabled={busy} onClick={onChoose}>
+      {onChoose && <Button type="button" variant="outline" size="sm" className="mt-auto h-auto min-w-0 max-w-full whitespace-normal" disabled={busy} onClick={onChoose}>
         <span className="min-w-0 break-words">Merge into {name}</span>
-      </Button>
+      </Button>}
     </div>
   )
 }
 
+function hasIdentityConflict({ first, second }: MergeQuestion) {
+  return first.identityId !== null && second.identityId !== null && first.identityId !== second.identityId
+}
+
 function AlbumQuestion({ question, revision, busy, run }: { question: MergeQuestion; revision: number; busy: boolean; run: Run }) {
   const { first, second } = question
+  const conflicting = hasIdentityConflict(question)
   const [choice, setChoice] = useState<{ target: Person; source: Person; revision: number } | null>(null)
   const selected = choice?.revision === revision ? choice : null
   return (
     <article className="min-w-0 rounded-xl border border-line bg-surface p-4">
       <div className="grid grid-cols-2 gap-4">
-        <AlbumOption person={first} busy={busy} onChoose={() => setChoice({ target: first, source: second, revision })} />
-        <AlbumOption person={second} busy={busy} onChoose={() => setChoice({ target: second, source: first, revision })} />
+        <AlbumOption person={first} busy={busy} onChoose={conflicting ? undefined : () => setChoice({ target: first, source: second, revision })} />
+        <AlbumOption person={second} busy={busy} onChoose={conflicting ? undefined : () => setChoice({ target: second, source: first, revision })} />
       </div>
       <Button type="button" variant="outline" size="sm" className="mt-4" disabled={busy}
         aria-label={`Keep separate: ${personLabel(first)} and ${personLabel(second)}`}
         onClick={() => { void run({ type: 'separate', personId: first.id, sourceId: second.id }, revision) }}>
         Keep separate
       </Button>
-      {selected !== null && <ActionDialog title="Merge named albums?" submit="Merge albums"
+      {conflicting && <p className="mt-2 text-sm text-dim">These groups have different linked identities. To merge them, first unlink a group in Per model.</p>}
+      {!conflicting && selected !== null && <ActionDialog title="Merge named albums?" submit="Merge albums"
         impact={`“${personLabel(selected.source)}” will no longer appear separately. The merged album will keep the name “${personLabel(selected.target)}”${selected.target.hidden ? ' and stay hidden' : ''}. No photos are deleted.`}
         action={{ type: 'merge', personId: selected.target.id, sourceId: selected.source.id }}
         busy={busy} run={(action) => run(action, selected.revision)} onClose={() => setChoice(null)} />}

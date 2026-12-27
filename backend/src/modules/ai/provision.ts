@@ -3,10 +3,14 @@
 import { json } from 'node:stream/consumers'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
-import { grantSchema } from './tasks.js'
+import { isApprovedGrant } from './enrollment.js'
+import { MAX_ACTIVE_PROFILES } from './profile-spec.js'
+import { syncProfiles } from './profiles.js'
+import { localWorkerKey } from './routing.js'
+import { grantSchema, modelAgnosticTasks } from './tasks.js'
 
 const MAX_WORKER_NAME_LENGTH = 80
-const MAX_PROVISION_WORKERS = 6
+const MAX_PROVISION_WORKERS = MAX_ACTIVE_PROFILES + modelAgnosticTasks.length
 const schema = z.strictObject({
   owner: z.uuid().optional(),
   enable: z.boolean(),
@@ -23,8 +27,10 @@ const schema = z.strictObject({
 })
 async function provision() {
   const { owner, workers, enable } = schema.parse(await json(process.stdin))
-  if (new Set(workers.map((worker) => worker.grant.task)).size !== workers.length)
-    throw new Error('Duplicate task')
+  if (new Set(workers.map(({ grant }) => localWorkerKey(grant))).size !== workers.length)
+    throw new Error('Duplicate managed worker')
+  await syncProfiles()
+  if (!workers.every(({ grant }) => isApprovedGrant(grant))) throw new Error('Unapproved worker profile')
   return await prisma.$transaction(async (tx) => {
     const owners = await tx.user.findMany({
       where: { id: owner, status: 'active', role: 'admin' },
@@ -35,7 +41,7 @@ async function provision() {
     const userId = owners[0].id
     const installed = []
     for (const { name, grant, credentialHash } of workers) {
-      const managedKey = `local:${grant.task}`
+      const managedKey = localWorkerKey(grant)
       const fields = {
         name,
         grants: [grant],

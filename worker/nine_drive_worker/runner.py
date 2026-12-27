@@ -11,22 +11,26 @@ import unicodedata
 
 from . import PluginError
 from .aggregation import aggregate
-from .client import ApiError, InvalidPreview, TransportError, WorkerError
-from .faces import MAX_FACES, MAX_FRAME_CANDIDATES, QUALITY_FIELDS, UNIT_NORM_TOLERANCE, VECTOR_DIMENSION
+from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, TransportError, WorkerError,
+                     completion_envelope, encode_json)
+from .faces import MAX_FRAME_CANDIDATES, QUALITY_FIELDS
+from .profiles import MAX_INPUT_FRAMES, job_profile
 
 HEARTBEAT_INTERVAL = 60
 RENEW_INTERVAL = 30
+UNIT_NORM_TOLERANCE = 0.001
 
 
 def _synthetic(preview, job):
     # Deliberately synthetic fixtures, never selected implicitly.
+    profile = job_profile(job, job.task)
     if job.task == "image.embedding":
-        return {"vector": [1 / (i + 1) for i in range(1536)]}
+        return {"vector": [1.0] + [0.0] * (profile.dimension - 1)}
     if job.task == "face.analysis":
         # A multi-face fixture large enough to exercise the completion body cap.
         faces = []
-        for j in range(8):
-            vector = [1 / (i + j + 1) for i in range(VECTOR_DIMENSION)]
+        for j in range(min(8, profile.max_faces)):
+            vector = [1 / (i + j + 1) for i in range(profile.dimension)]
             norm = math.hypot(*vector)
             faces.append({"box": [j / 10, 0.2, (j + 0.8) / 10, 0.4], "score": 0.9,
                           "quality": dict.fromkeys(QUALITY_FIELDS, 0.9),
@@ -81,8 +85,11 @@ def _number(value):
             or type(value) is int and abs(value) <= sys.float_info.max)
 
 
-def _vector(value, maximum):
-    if type(value) is not list or not 1 <= len(value) <= maximum or not all(map(_number, value)):
+def _vector(value, profile):
+    if type(value) is not list or len(value) != profile.dimension or not all(map(_number, value)):
+        raise PluginError("INFERENCE_FAILED")
+    norm = math.hypot(*value)
+    if not math.isfinite(norm) or norm == 0 or (profile.norm == 'l2' and abs(norm - 1) > UNIT_NORM_TOLERANCE):
         raise PluginError("INFERENCE_FAILED")
 
 
@@ -94,21 +101,19 @@ def _validate_region(item):
         raise PluginError("INFERENCE_FAILED")
 
 
-def _validate_face(face):
+def _validate_face(face, profile):
     quality = face['quality']
     if (type(quality) is not dict or quality.keys() != set(QUALITY_FIELDS)
             or not all(_number(value) and 0 <= value <= 1 for value in quality.values())):
         raise PluginError('INFERENCE_FAILED')
-    vector = face['vector']
-    _vector(vector, VECTOR_DIMENSION)
-    if len(vector) != VECTOR_DIMENSION or abs(math.hypot(*vector) - 1) > UNIT_NORM_TOLERANCE:
-        raise PluginError('INFERENCE_FAILED')
+    _vector(face['vector'], profile)
 
 
 def validate_result(result, task, job=None):
     """Validate one plugin result.
 
-    ``job`` is required for classification: it supplies the taxonomy version
+    For pinned tasks ``job`` resolves the exact model profile. For
+    classification it supplies the taxonomy version
     pinned at claim time and, when a catalogue document is attached by the
     runner (``job._taxonomy`` — never part of the public Job surface), the
     semantic check against that exact version. Without a catalogue the SDK
@@ -118,6 +123,7 @@ def validate_result(result, task, job=None):
     without closing the lease."""
     if task == "image.classification":
         return _classification(result, job)
+    profile = job_profile(job, task)
     field = {"image.embedding": "vector", "face.analysis": "faces", "image.object_detection": "objects",
              "image.ocr": "text", "image.caption": "caption"}.get(task)
     if field == "text" and type(result) is dict and result.keys() == {"text", "lines"}:
@@ -143,7 +149,7 @@ def validate_result(result, task, job=None):
                 or (field == "caption" and not value.strip())):
             raise PluginError("INFERENCE_FAILED")
     elif field == "vector":
-        _vector(value, 2048)
+        _vector(value, profile)
     else:
         if type(value) is not list or len(value) > (MAX_FRAME_CANDIDATES if field == "faces" else 64):
             raise PluginError("INFERENCE_FAILED")
@@ -155,7 +161,7 @@ def validate_result(result, task, job=None):
             if field == "objects":
                 _label_value(item["label"], item["score"])
             else:
-                _validate_face(item)
+                _validate_face(item, profile)
     return result
 
 
@@ -372,7 +378,8 @@ def _validate_observations(region, index, frame_count, *, highest_score_required
 
 
 def _infer_frames(frames, job, plugin):
-    if not 1 <= len(frames) <= 4:
+    profile = job_profile(job, job.task)
+    if not 1 <= len(frames) <= (profile.max_frames if profile else MAX_INPUT_FRAMES):
         raise PluginError('INVALID_INPUT')
     if job.task == 'image.caption':
         frames = frames[:1]
@@ -385,7 +392,7 @@ def _infer_frames(frames, job, plugin):
     # Validate the assembled result without permitting plugins to supply frame IDs.
     for field in ('faces', 'objects', 'lines'):
         if field in result:
-            if field == 'faces' and len(result[field]) > MAX_FACES:
+            if field == 'faces' and len(result[field]) > profile.max_faces:
                 raise PluginError('INFERENCE_FAILED')
             regions = []
             for item in result[field]:
@@ -400,6 +407,11 @@ def _infer_frames(frames, job, plugin):
             validate_result({**result, field: regions}, job.task, job)
             return result
     return validate_result(result, job.task, job)
+
+
+def _check_completion_size(result):
+    if len(encode_json(completion_envelope(result))) > MAX_COMPLETION_BYTES:
+        raise PluginError('INFERENCE_FAILED')
 
 
 def process_job(client, lease, plugin):
@@ -426,6 +438,7 @@ def process_job(client, lease, plugin):
             job = _with_taxonomy(client, lease.job)
             with host_slot(job.task, lost=lambda: keeper.lost):
                 result = _infer_frames(frames, job, plugin)
+                _check_completion_size(result)
         except LeaseLost:
             return "lease lost"
         except PluginError as error:

@@ -14,17 +14,25 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import Job
-from .faces import MODEL_ID as FACE_MODEL_ID, MODEL_REVISION as FACE_MODEL_REVISION
+from .profiles import AI_SCHEMA_VERSION, MAX_INPUT_FRAMES, MODEL_PART, PINNED_TASKS, approved_profiles
 from .resources import ResourceReporter
 
 TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
 RENDITIONS = ("preview-384", "preview-1536")
-MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
 TOKEN = re.compile(r"[a-zA-Z0-9_.~+/-]{1,1024}={0,2}")
 ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_JSON = 64 * 1024
+MAX_COMPLETION_BYTES = 256 * 1024
 MAX_IMAGE = 2 * 1024 * 1024
 MAX_FRAMES_JSON = 12 * 1024 * 1024
+
+
+def encode_json(payload):
+    return json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('ascii')
+
+
+def completion_envelope(result):
+    return {"schemaVersion": AI_SCHEMA_VERSION, "result": result}
 
 
 class WorkerError(Exception):
@@ -68,7 +76,7 @@ def _read_frames(response):
             if type(doc) is not dict or doc.keys() != {'frames'}:
                 raise InvalidPreview
             values = doc['frames']
-            if type(values) is not list or not 2 <= len(values) <= 4:
+            if type(values) is not list or not 2 <= len(values) <= MAX_INPUT_FRAMES:
                 raise InvalidPreview
             frames = []
             for value in values:
@@ -168,9 +176,21 @@ class Grant:
     def payload(self):
         return {"task": self.task, "modelId": self.model_id, "modelRevision": self.model_revision}
 
-    def has_supported_pipeline(self):
-        return self.task != 'face.analysis' or (self.model_id, self.model_revision) == (
-            FACE_MODEL_ID, FACE_MODEL_REVISION)
+    @property
+    def key(self):
+        return self.task, self.model_id, self.model_revision
+
+
+def grant_profile(grant):
+    if grant.task not in PINNED_TASKS:
+        return None
+    try:
+        profile = approved_profiles().get(grant.key)
+    except ValueError as error:
+        raise WorkerError(str(error)) from None
+    if profile is None:
+        raise WorkerError('Pinned grant requires an exact approved AI profile.')
+    return profile
 
 
 def parse_grants(raw):
@@ -181,12 +201,11 @@ def parse_grants(raw):
         grants = set()
         for item in entries:
             if (type(item) is not dict or item.keys() != {"task", "modelId", "modelRevision"}
-                    or item["task"] not in TASKS or not matches(MODEL, item["modelId"])
-                    or not matches(MODEL, item["modelRevision"])):
+                    or item["task"] not in TASKS or not matches(MODEL_PART, item["modelId"])
+                    or not matches(MODEL_PART, item["modelRevision"])):
                 raise ValueError
             grant = Grant(item["task"], item["modelId"], item["modelRevision"])
-            if not grant.has_supported_pipeline():
-                raise WorkerError(f"Use {FACE_MODEL_ID} at revision {FACE_MODEL_REVISION} for face analysis.")
+            grant_profile(grant)
             grants.add(grant)
         if len(grants) != len(entries):
             raise ValueError
@@ -214,7 +233,7 @@ class Config:
             if (parts.scheme not in ("https", "http") or not parts.hostname
                     or parts.username is not None or "%" in parts.netloc
                     or parts.port == 0 or not re.fullmatch(r"/[a-zA-Z0-9_/-]+", parts.path)
-                    or "//" in parts.path):
+                    or "//" in parts.path or not parts.path.rstrip('/').endswith('/worker/v2/ai')):
                 raise ValueError
         except ValueError:
             raise WorkerError("Invalid NINE_DRIVE_WORKER_URL.") from None
@@ -262,6 +281,7 @@ class Client:
     def __init__(self, config, credential=None):
         self.config = config
         self.credential = credential
+        self._profiles = {grant: grant_profile(grant) for grant in config.grants}
         self._session = None
         self._session_lock = Lock()
         self._taxonomy_lock = Lock()
@@ -277,7 +297,7 @@ class Client:
             headers["X-Worker-Lease"] = lease.token
         body = None
         if payload is not None:
-            body = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii")
+            body = encode_json(payload)
             headers["Content-Type"] = "application/json"
         request = Request(self.config.url + path, body, headers, method=method)
         # No environment proxies or redirects; HTTPS uses the OS trust store.
@@ -306,7 +326,8 @@ class Client:
         if not matches(TOKEN, enrollment_token):
             raise WorkerError("Invalid enrollment token on stdin.")
         response = self._request("POST", "/register", payload={
-            "enrollmentToken": enrollment_token, "protocolVersion": 2, "grants": self.config.grant_payload,
+            "enrollmentToken": enrollment_token, "protocolVersion": 2, "aiSchemaVersion": AI_SCHEMA_VERSION,
+            "grants": self.config.grant_payload,
         })
         worker_id, credential = response.get("workerId"), response.get("credential")
         if not matches(ID, worker_id) or not matches(TOKEN, credential):
@@ -339,7 +360,8 @@ class Client:
     def heartbeat(self):
         resources = self._resources.sample()
         capabilities = {"resources": resources} if resources else {}
-        if self._authorized("POST", "/heartbeat", payload={"protocolVersion": 2, "capabilities": capabilities}).get("status") != "active":
+        payload = {"protocolVersion": 2, "aiSchemaVersion": AI_SCHEMA_VERSION, "capabilities": capabilities}
+        if self._authorized("POST", "/heartbeat", payload=payload).get("status") != "active":
             raise ProtocolError
 
     def taxonomy(self, refresh=False):
@@ -392,28 +414,36 @@ class Client:
         elif taxonomy_version is not None:
             raise ProtocolError
         if (not matches(ID, job_id) or not matches(TOKEN, token) or grant not in self.config.grants
-                or not grant.has_supported_pipeline()
-                or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 2
+                or type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != AI_SCHEMA_VERSION
                 or type(attempt) is not int or attempt < 1 or not isinstance(input_info, dict)
                 or input_info.get("type") != "image" or input_info.get("rendition") not in RENDITIONS
-                or grant.task == "face.analysis" and input_info.get("rendition") != "preview-1536"
                 or input_info.get("mimeType") != "image/webp"):
             raise ProtocolError
-        job = Job(job_id, grant.task, 2, grant.model_id, grant.model_revision, attempt,
-                  input_info["rendition"], "image/webp", taxonomy_version)
+        profile = self._profiles[grant]
+        if profile is None:
+            if 'profileDigest' in raw:
+                raise ProtocolError
+        elif input_info['rendition'] != profile.rendition or raw.get('profileDigest') != profile.digest:
+            raise ProtocolError
+        job = Job(job_id, grant.task, AI_SCHEMA_VERSION, grant.model_id, grant.model_revision, attempt,
+                  input_info["rendition"], "image/webp", taxonomy_version, _profile=profile)
         return Lease(job, token, deadline(raw.get("leaseExpiresAt")))
 
     def _job_request(self, action, lease, *, method="POST", **kwargs):
         return self._authorized(method, f"/jobs/{lease.job.id}/{action}", lease=lease, **kwargs)
 
     def frames(self, lease) -> list[bytes]:
-        return self._job_request("input", lease, method="GET", image=True, timeout=105)
+        frames = self._job_request("input", lease, method="GET", image=True, timeout=105)
+        profile = lease.job._profile
+        if profile is not None and len(frames) > profile.max_frames:
+            raise InvalidPreview
+        return frames
 
     def renew(self, lease):
         return deadline(self._job_request("renew", lease).get("leaseExpiresAt"))
 
     def complete(self, lease, result):
-        if self._job_request("complete", lease, payload={"schemaVersion": 2, "result": result}).get("status") != "completed":
+        if self._job_request("complete", lease, payload=completion_envelope(result)).get("status") != "completed":
             raise ProtocolError
 
     def fail(self, lease, code, retryable):

@@ -11,13 +11,14 @@ export async function prepareThumbnails(config: PeopleConfig, after: string) {
   const faces = await prisma.aiPeopleFace.findMany({
     where: {
       id: { gt: after }, thumbnail: null,
-      source: { available: true, owner: { enabled: true, user: {
-        role: 'admin', status: 'active', aiVectorPolicy: { face: true },
-      } } },
+      source: { available: true, scope: {
+        ownerProfile: { disposition: { not: 'erasing' } },
+        owner: { enabled: true, user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } } },
+      } },
     },
     orderBy: { id: 'asc' }, take: BATCH_SIZE, select: { id: true, userId: true },
   })
-  // WHY: Adjacent IDs share a job prefix, allowing group photos to share one source decode.
+  // WHY: Adjacent IDs share a result prefix, allowing group photos to share one source decode.
   const results = await Promise.allSettled(faces.map(async ({ id, userId }) => {
     const source = await authorizedThumbnailSource(config, { id, userId })
     await peopleThumbnailCache.get({ userId, faceId: id, fileId: source.fileId }, { ...source, background: true })

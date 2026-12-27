@@ -5,6 +5,7 @@ import { fileSearch, installEvidenceSearch } from '../../src/modules/files/searc
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
+  VIDEO_FACE_ANALYSIS_ENABLED: 'false',
 })
 
 test('file search adds scoped label evidence without replacing filename or media filters', async t => {
@@ -15,10 +16,11 @@ test('file search adds scoped label evidence without replacing filename or media
   t.after(() => { prisma.$queryRaw = original })
   prisma.$queryRaw = ((query: { sql: string; values: unknown[] }) => {
     assert.deepEqual(query.values, ['owner', '%cat!%!!!_%', '%cat!%!!!_%'])
-    for (const clause of ["u.role = 'admin'", "u.status = 'active'", 'j.user_id = ?',
-      'f.user_id = j.user_id', "f.status = 'active'", "j.status = 'completed'",
+    for (const clause of ["u.role = 'admin'", "u.status = 'active'", 'r.user_id = ?',
+      'FROM ai_results r', 'f.user_id = r.user_id', "f.status = 'active'", 'r.source_version = SHA2(',
       '$.labels[*].label', '$.labels[*].children[*].label', '$.objects[*].label',
-      'SELECT DISTINCT j.file_id AS fileId, j.task']) assert.ok(query.sql.includes(clause), clause)
+      'SELECT DISTINCT r.file_id AS fileId, r.task']) assert.ok(query.sql.includes(clause), clause)
+    assert.doesNotMatch(query.sql, /ai_jobs|\.status = 'completed'/)
     return [
       { fileId: 'both', task: 'image.classification' },
       { fileId: 'both', task: 'image.object_detection' },
@@ -29,7 +31,7 @@ test('file search adds scoped label evidence without replacing filename or media
   const { buildGalleryQuery } = await import('../../src/modules/gallery/gallery.routes.js')
   const gallery = buildGalleryQuery('owner', { q: 'Cat', kind: 'all', order: 'desc', limit: 60, tzOffset: 0 })
   assert.match(gallery.sql, /files.name LIKE .* OR EXISTS/)
-  assert.match(gallery.sql, /j.file_id = files.id/)
+  assert.match(gallery.sql, /r.file_id = files.id/)
   assert.ok(gallery.values.includes('%cat%'))
   const { evidence, filter } = await fileSearch('owner', 'Cat%!_')
   assert.deepEqual(evidence.get('both'), ['image.classification', 'image.object_detection'])

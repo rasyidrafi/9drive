@@ -24,9 +24,10 @@ if [[ ${1:-core} == core ]]; then
 fi
 compose up --wait --wait-timeout 150 frontend ai-redis
 if [[ $1 == visual ]]; then
-  compose cp face-fixture.mjs backend:/tmp/face-fixture.mjs
-  compose cp worker-smoke.mjs backend:/tmp/worker-smoke.mjs
-  compose exec -T -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node /tmp/worker-smoke.mjs visual
+  for fixture in ai-fixture.mjs face-fixture.mjs worker-smoke.mjs; do
+    compose cp "$fixture" "backend:/app/$fixture"
+  done
+  compose exec -T --workdir /app -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend node worker-smoke.mjs visual
   exit 0
 fi
 if [[ $1 == vector || $1 == people ]]; then
@@ -39,6 +40,12 @@ SQL
   vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node vector-smoke.mjs "$1"; }
   if [[ $1 == people ]]; then
     vector_test people
+    vector_test people-profiles
+    compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser node people-browser.mjs
+    compose stop qdrant
+    vector_test people-offline
+    compose start qdrant
+    vector_test people-recover
     exit 0
   fi
   vector_test setup
@@ -56,11 +63,16 @@ fi
 # Run transactional tests against a second schema in this stack only. Use
 # the test DB container's loopback, never a host port or inherited DB URL.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE ai_job_test"'
-tar -C ../backend -cf - tests/ai/{ai-jobs.test,face-fixture}.ts | docker run --rm -i --network "container:$(compose ps -q mysql)" \
+# Keep the digest fixture in the test sidecar, never in the built image.
+contracts_dir="$(cd ../contracts/ai && pwd -P)"
+tar -C ../backend -cf - tests/ai/{ai-jobs.test,face-fixture,vector-fixture}.ts | docker run --rm -i --network "container:$(compose ps -q mysql)" \
+  --mount "type=bind,src=$contracts_dir/profiles.json,dst=/contracts/ai/profiles.json,readonly" \
+  --mount "type=bind,src=$contracts_dir/profile-digests.fixture.json,dst=/contracts/ai/profile-digests.fixture.json,readonly" \
   -e DATABASE_URL=mysql://root:disposable-test-only@127.0.0.1:3306/ai_job_test \
   -e FRONTEND_URL=http://frontend -e JWT_ACCESS_SECRET=disposable-fixture-only-no-real-data-allowed \
   -e TOKEN_ENCRYPTION_KEY=isolated-ephemeral-fixture-only-12345 \
-  "$(compose images -q backend)" sh -ec '
+  -e AI_PROFILES="$(compose exec -T backend printenv AI_PROFILES)" \
+  --workdir /app --entrypoint sh "$(compose images -q backend)" -ec '
     tar -xf -
     npm run db:migrate:deploy >/dev/null
     AI_JOB_TEST_DATABASE_URL="$DATABASE_URL" node --import tsx --test tests/ai/ai-jobs.test.ts
@@ -94,18 +106,22 @@ worker_test multi-verify
 worker_test protocol
 # Inspect only booleans/counts, never print private data. Check all six tasks,
 # including preserved OCR whitespace and the original vector after replay.
-test "$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
+published=$(compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N isolated' <<'SQL'
 -- Agnostic tasks: queue key ''/'', execution_* = claiming (multi) worker.
 -- Exact tasks: queue key = execution_* = pinned model. Embedding fixture/A
 -- is the protocol-stage exact replay check and must stay exact.
-SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
+SELECT COUNT(*) FROM (SELECT j.*, r.result FROM ai_jobs j JOIN ai_results r ON r.job_id = j.id) published
+WHERE status = 'completed' AND (
   (task = 'image.classification' AND model_id = '' AND model_revision = ''
     AND execution_model_id = 'fixture/multi-0' AND execution_model_revision = 'v0'
     AND result->>'$.taxonomyVersion' = '1'
     AND result->>'$.labels[0].label' = 'other' AND result->>'$.labels[0].score' = 1) OR
-  (task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v1'
-    AND execution_model_id = 'fixture/multi-1' AND execution_model_revision = 'v1'
-    AND JSON_LENGTH(result->'$.vector') = 1536 AND result->'$.vector[1]' = 0.5) OR
+  (task = 'image.embedding'
+    AND ((model_id = 'fixture/multi-1' AND model_revision = 'v1')
+      OR (model_id = 'fixture/multi-alt' AND model_revision = 'v7'))
+    AND execution_model_id = model_id AND execution_model_revision = model_revision
+    AND JSON_LENGTH(result->'$.vector') = 1536
+    AND result->'$.vector[0]' = 1 AND result->'$.vector[1]' = 0) OR
   (task = 'face.analysis' AND model_id = 'nine-drive/yunet-edgeface-s-gamma'
     AND model_revision = 'yunet23mar-edgeface-s-gamma-v1'
     AND JSON_LENGTH(result->'$.faces') = 8
@@ -127,13 +143,15 @@ SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed' AND (
     AND JSON_LENGTH(result) = 1 AND JSON_LENGTH(result->'$.vector') = 1536
     AND result->'$.vector[0]' = 0 AND result->'$.vector[1]' = -0.25 AND result->'$.vector[1535]' = 0.75)
 );
--- The crossed embedding pair is not one of the multi worker's grants.
-SELECT COUNT(*) FROM ai_jobs WHERE status = 'queued'
-  AND task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v7'
-  AND execution_model_id IS NULL AND execution_model_revision IS NULL;
+-- The unregistered crossed tuple must never produce a job.
+SELECT COUNT(*) FROM ai_jobs WHERE task = 'image.embedding' AND model_id = 'fixture/multi-1' AND model_revision = 'v7';
 SQL
-)" = $'7\n1'
-echo 'OK: MySQL retained all six validated outputs including private vectors and exact OCR whitespace'
+)
+if [[ $published != $'8\n0' ]]; then
+  printf 'Published-result and crossed-tuple counts (expected 8 and 0):\n%s\n' "$published" >&2
+  exit 1
+fi
+echo 'OK: MySQL retained all eight validated outputs including private vectors and exact OCR whitespace'
 worker_test automation
 # No API response exposes private outputs. Verify persistence and denial by
 # joining the fixture uploads to their jobs, without printing values or IDs.
@@ -165,10 +183,12 @@ SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
     AND j.execution_model_id = 'fixture/auto-5' AND j.execution_model_revision = 'auto-v5'
     AND j.result->>'$.caption' = 'Synthetic preview'
   ELSE FALSE END
-FROM ai_jobs j JOIN files f ON f.id = j.file_id WHERE f.name = 'automation-all-tasks.png' ORDER BY j.task;
+FROM (SELECT q.*, r.result FROM ai_jobs q JOIN ai_results r ON r.job_id = q.id) j
+JOIN files f ON f.id = j.file_id WHERE f.name = 'automation-all-tasks.png' ORDER BY j.task;
 SELECT 'denied-and-deleted', COUNT(*) = 1 AND SUM(f.name = 'automation-selective.png' AND j.task = 'image.classification'
   AND j.status = 'deleted' AND j.result IS NULL AND j.model_id = '' AND j.model_revision = '') = 1
-FROM ai_jobs j JOIN files f ON f.id = j.file_id
+FROM (SELECT q.*, r.result FROM ai_jobs q LEFT JOIN ai_results r ON r.job_id = q.id) j
+JOIN files f ON f.id = j.file_id
 WHERE f.name IN ('automation-selective.png', 'automation-no-consent.png', 'automation-not-image.bin');
 SQL
 )

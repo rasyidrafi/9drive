@@ -3,7 +3,7 @@ import type { ZodType } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob } from './admin-jobs.js'
+import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob, publishedResults } from './admin-jobs.js'
 import { displayTracks } from './display-tracks.js'
 import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
@@ -49,7 +49,7 @@ async function ownedTaskFile(
   { userId, fileId }: { userId: string; fileId: string },
 ) {
   const file = await tx.file.findFirst({
-    where: { id: fileId, userId, status: 'active' },
+    where: { id: fileId, userId, status: 'active', deletedAt: null },
     select: { id: true, mimeType: true },
   })
   if (!file || !mediaAllowsTask(file.mimeType, 'face.analysis'))
@@ -59,6 +59,8 @@ async function ownedTaskFile(
 
 type FileTaskOptions = { userId: string; fileId: string; includeResults?: boolean }
 
+/* DESIGN: Both file endpoints return { tasks: [{ task, jobs }] }. Only /results adds
+   output and multiFrame to each job; there is no task-wide attempt or frame state. */
 export function listFileTasks({ userId, fileId, includeResults = false }: FileTaskOptions) {
   return prisma.$transaction(
     async (tx) => {
@@ -66,42 +68,39 @@ export function listFileTasks({ userId, fileId, includeResults = false }: FileTa
       const where = {
         ...ownedJobs(userId),
         fileId: file.id,
-        ...(isVideo(file.mimeType) ? { task: 'face.analysis', videoFaceConsent: true } : {}),
       }
 
       // WHY: Keep the status endpoint metadata-only; only the dedicated results view reads output.
       const rows = await tx.aiJob.findMany({
         where,
-        select: jobSelect,
+        select: { ...jobSelect, videoFaceConsent: true },
         orderBy: newestJobFirst,
       })
-      const results = includeResults
-        ? await tx.aiJob.findMany({
-            where: { ...where, status: 'completed' },
-            select: { id: true, task: true, result: true, frameDigests: true },
-          })
+      const published = await publishedResults(tx, { userId, jobs: rows })
+      const results = includeResults && published.size
+        ? await tx.aiResult.findMany({
+          where: { userId, fileId, id: { in: [...published.values()].map(({ id }) => id) } },
+          select: { id: true, task: true, result: true, frameDigests: true },
+        })
         : []
       const delays = await jobDelays(tx, { userId, jobs: rows })
-      const outputs = new Map(results.map((row) => [row.id, displayResult(row)]))
-      const multiFrame = results.some(
-        (row) => Array.isArray(row.frameDigests) && row.frameDigests.length > 1,
-      )
+      const outputs = new Map(results.map((row) => [row.id, {
+        output: displayResult(row), multiFrame: parseFrameSamples(row.frameDigests).length > 1,
+      }]))
+      const video = isVideo(file.mimeType)
       return {
-        ...(includeResults && { multiFrame }),
         tasks: tasks
           .filter((task) => mediaAllowsTask(file.mimeType, task))
           .map((task) => {
             const jobs = rows
-              .filter((job) => job.task === task)
-              .map((job) =>
-                includeResults
-                  ? {
-                      ...publicJob(job, delays.get(job.id) ?? null),
-                      output: outputs.get(job.id) ?? null,
-                    }
-                  : publicJob(job, delays.get(job.id) ?? null),
-              )
-            return { task, status: jobs[0]?.status ?? 'not_started', jobs }
+              .filter((job) => job.task === task && (!video || job.videoFaceConsent || published.has(job.id)))
+              .map(({ videoFaceConsent: _videoFaceConsent, ...job }) => {
+                const result = published.get(job.id)
+                const visible = publicJob(job, { delay: delays.get(job.id), result })
+                const output = result && outputs.get(result.id)
+                return includeResults ? { ...visible, ...(output ?? { output: null, multiFrame: false }) } : visible
+              })
+            return { task, jobs }
           }),
       }
     },

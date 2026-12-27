@@ -13,11 +13,11 @@ The OpenAPI contract is [`openapi.json`](./openapi.json). The AI enrollment, tas
 
 Externally prefix these paths with `/api`. Credential planes are separate: worker credentials cannot access another namespace or human admin routes, and human admin credentials cannot access worker routes. AI is optional and unavailable when disabled.
 
-`GET /worker/v2` and `GET /worker/v2/tasks` provide unauthenticated static discovery: `protocolVersion: 2`, namespace entries (`mount`, `auth`, `leaseHeader`, `optional`, `available`), and currently available `{task, namespace}` entries. No credentials, owner data or queue state are included. Responses are private and non-cacheable.
+`GET /worker/v2` and `GET /worker/v2/tasks` provide unauthenticated static discovery: `protocolVersion: 2`, namespace entries (`mount`, `auth`, `leaseHeader`, `optional`, `available`), and currently available `{task, namespace}` entries. `namespaces.ai.aiSchemaVersion` is `3`, including when AI is unavailable. This is the AI payload revision, not a transport version. No credentials, owner data or queue state are included. Responses are private and non-cacheable.
 
 All namespaces use `POST /claim` and the lease token returned as `leaseToken` in the `X-Worker-Lease` header on job requests. Do not place proofs in URLs, bodies or logs. Never reuse a lease across attempts.
 
-All heartbeats use the strict envelope `{"protocolVersion":2,"capabilities":{...}}`. Capabilities are namespace-specific: media uses `formats` and `concurrency`; compression uses `tasks` and `concurrency`; processing uses the fields below; AI accepts optional `resources` (see [AI.md](AI.md)); enrollment binds its grants. Capabilities cannot add grants. Legacy worker mounts and legacy heartbeat shapes are not supported.
+Heartbeats use `{"protocolVersion":2,"capabilities":{...}}`, with one additional required top-level field, `"aiSchemaVersion":3`, in the AI namespace only. Capabilities are namespace-specific: media uses `formats` and `concurrency`; compression uses `tasks` and `concurrency`; processing uses the fields below; AI accepts optional `resources` (see [AI.md](AI.md)); enrollment binds its grants. Capabilities cannot add grants. Legacy worker mounts and legacy heartbeat shapes are not supported.
 
 `POST /jobs/{id}/cancel` and `POST /jobs/{id}/retry` require a current lease and `{}`. Both surrender the current attempt, not the owner's job; the backend determines requeue or terminal state. Stop work and discard unpublished outputs when the lease is stale or revoked.
 
@@ -162,7 +162,7 @@ Completion acknowledges transport, **not publication**. The consumer independent
 * `video.frame`: `{"thumbnail":"thumbnail.webp","poster":"poster.webp"}` requires both valid WebPs, each at most 8 MiB, with maximum edges 384 and 1280 px respectively. A missing poster is invalid.
 * `ai.preview`: `{"frames":[{"file":"frame-0.webp","timestampMs":0}]}` requires 1 through the requested maximum distinct flat files, ordered by nondecreasing nonnegative safe-integer timestamps. Each is a valid WebP at most 2 MiB within the requested edge, without EXIF, XMP, ICCP or animation chunks. Duplicate files, descending timestamps or missing files are invalid. The exact encoded bytes are digest-bound; visually identical re-encodings are not substitutes. Inference workers receive bounded verified frames, not originals or provider credentials.
 * `people.thumbnail`: upload `thumbnail.webp`, a valid WebP at most 256 KiB and 192 px per edge. `result` can be `{}`; a differently named output is invalid.
-* `people.grouping`: upload `proposal.json` containing either JSON `null` or `{"personId":"person-id","sourceId":"source-id"}` (at most 4096 bytes). `result` can be `{}`. A missing file or `{"pairing":null}` is invalid. Null is a valid no-proposal result, not a dispatch failure; the backend rechecks evidence and makes the final decision.
+* `people.grouping`: input is bounded unnamed evidence from one profile with a `scope` object (`profileId`, `contractDigest`, `policyVersion`, `matcherVersion`, `snapshot`). Upload `proposal.json` containing `{"scope":{…},"pairing":null}` or the same envelope with `"pairing":{"personId":"cluster-id","sourceId":"cluster-id"}` (at most 4096 bytes). Echo the exact scope, including the snapshot. These IDs are local clusters, not user-linked identities. `result` can be `{}`. A null pairing is a valid no-proposal response; a missing file or wrong scope is invalid. The backend rechecks evidence and makes the final decision.
 
 ### `POST /jobs/:id/fail`
 

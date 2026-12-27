@@ -139,16 +139,17 @@ export type JsonPostRequest = {
   maxBodyBytes: number
 }
 
-export async function postJson(request: JsonPostRequest): Promise<unknown> {
+export async function postJson(request: JsonPostRequest, signal?: AbortSignal): Promise<unknown> {
   const serialized = serializeBody(request.body, request.maxBodyBytes)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
+    signal?.throwIfAborted()
     const response = await fetchJsonResponse({
       url: request.url,
       headers: request.headers,
       serialized,
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
     })
     const text = await readBoundedBody(response)
     return parseResponseJson(text)

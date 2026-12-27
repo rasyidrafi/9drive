@@ -228,16 +228,11 @@ export function buildCloudConfig(model: CloudModel | null | undefined, values: C
   return { provider: model.provider, ...modelId, ...credentials, ...cloudConfigFields(inputs) }
 }
 
-type BuiltinToggle = { task?: string; enabled: boolean }
-function builtinPatchBody(taskOrInput: string | null | undefined | BuiltinToggle, enabledArg?: boolean) {
-  const { task, enabled } = typeof taskOrInput === 'object' && taskOrInput !== null
-    ? taskOrInput : { task: taskOrInput ?? undefined, enabled: Boolean(enabledArg) }
-  return JSON.stringify({ task, enabled })
-}
+type BuiltinToggle = { workerId?: string; enabled: boolean }
 
 export function builtinRequests(root: string, fetchJson: <T>(path: string, options?: RequestInit) => Promise<T>) {
-  const setBuiltin = (taskOrInput: string | undefined | BuiltinToggle, enabledArg?: boolean) =>
-    fetchJson<void>(`${root}/builtins`, { method: 'PATCH', body: builtinPatchBody(taskOrInput, enabledArg) })
+  const setBuiltin = (input: BuiltinToggle) =>
+    fetchJson<void>(`${root}/builtins`, { method: 'PATCH', body: JSON.stringify(input) })
   const saveCloud = (input: CloudConfigInput) => fetchJson<void>(`${root}/builtins/cloud`, {
     method: 'PUT', body: JSON.stringify(input),
   })
