@@ -1,5 +1,3 @@
-import { HardDrive } from 'lucide-react'
-import { formatBytes } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { CompressionJob, CompressionOverview } from './compression'
 import type { useCompressionBulk } from './compression-history-bulk'
@@ -37,10 +35,10 @@ export function CompressionHistorySection({
   const { loading, error, readBlocked } = overview
   const bulkBusy = Boolean(bulk.bulkAction)
   return (
-    <section className="storage-stack" aria-labelledby="compression-jobs-title">
+    <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
       <CompressionHistoryHeader
         review={review}
-        savedBytes={data.savedBytes}
+        populated={data.jobs.length > 0}
         status={status}
         bulkBusy={bulkBusy}
         changeStatus={changeStatus}
@@ -76,36 +74,23 @@ export function CompressionHistorySection({
 
 function CompressionHistoryHeader({
   review,
-  savedBytes,
+  populated,
   status,
   bulkBusy,
   changeStatus,
 }: {
   review: boolean
-  savedBytes: string
+  populated: boolean
   status: CompressionStatusFilter
   bulkBusy: boolean
   changeStatus: (status: CompressionStatusFilter) => void
 }) {
   return review ? (
-    <h4 id="compression-jobs-title" className="sr-only">
-      Review compressed copies
-    </h4>
+    <h4 id="compression-jobs-title" className={populated ? 'font-semibold' : 'sr-only'}>Awaiting review</h4>
   ) : (
-    <>
-      <div className="policy-row">
-        <HardDrive aria-hidden="true" size={18} />
-        <span>
-          Space saved<span className="storage-meta block">From completed replacements</span>
-        </span>
-        <span>{formatBytes(savedBytes)}</span>
-      </div>
-      <div className="storage-row">
-        <h4 id="compression-jobs-title" className="font-semibold">
-          History
-        </h4>
-        <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />
-      </div>
-    </>
+    <div className="storage-row">
+      <h4 id="compression-jobs-title" className="font-semibold">History</h4>
+      <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />
+    </div>
   )
 }

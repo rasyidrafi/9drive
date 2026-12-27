@@ -105,6 +105,8 @@ export type MediaOverview = {
   workers: MediaWorker[]
   counts: Record<string, number>
   outputBytes: number
+  thumbnailBytes?: { images: string; videos: string; faces: string; total: string }
+  faceThumbnailsEnabled?: boolean
   jobs: MediaJob[]
 }
 

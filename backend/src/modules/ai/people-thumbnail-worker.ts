@@ -32,7 +32,11 @@ export async function prepareThumbnails(config: PeopleConfig, after: string) {
 export function startThumbnailWorker(config: PeopleConfig) {
   let after = ''
   let sweepAt = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let running = false
+  let requested = false
   async function tick() {
+    running = true
     let delay = config.intervalMs
     try {
       if (Date.now() >= sweepAt) {
@@ -45,7 +49,26 @@ export function startThumbnailWorker(config: PeopleConfig) {
       if (batch.full) delay = BATCH_PAUSE_MS
       else sweepAt = Math.min(sweepAt, Date.now() + RETRY_SWEEP_MS)
     } catch { console.warn('{"event":"ai_people_thumbnail_worker_unavailable"}') }
-    setTimeout(() => { void tick() }, delay).unref()
+    running = false
+    if (requested) {
+      requested = false
+      after = ''
+      sweepAt = Number.POSITIVE_INFINITY
+      delay = 0
+    }
+    timer = setTimeout(() => { void tick() }, delay)
+    timer.unref()
   }
   void tick()
+  return () => {
+    if (running) {
+      requested = true
+      return
+    }
+    clearTimeout(timer)
+    after = ''
+    sweepAt = Number.POSITIVE_INFINITY
+    timer = setTimeout(() => { void tick() }, 0)
+    timer.unref()
+  }
 }

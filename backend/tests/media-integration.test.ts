@@ -130,6 +130,13 @@ test('worker protocol: MySQL, authenticated HTTP, external priority, image and v
   assert.equal(dashboard.counts.completed, 2)
   assert.equal(dashboard.workers[0].online, true)
   assert.ok(dashboard.outputBytes > 0)
+  const stored = await prisma.mediaJob.findMany({ where: { userId }, select: { task: true, outputBytes: true } })
+  const imageBytes = stored.filter(row => row.task === 'image.thumbnail').reduce((n, row) => n + (row.outputBytes ?? 0), 0)
+  const videoBytes = stored.filter(row => row.task === 'video.thumbnail').reduce((n, row) => n + (row.outputBytes ?? 0), 0)
+  assert.deepEqual(dashboard.thumbnailBytes, {
+    images: String(imageBytes), videos: String(videoBytes), faces: '0', total: String(imageBytes + videoBytes),
+  })
+  assert.equal(dashboard.faceThumbnailsEnabled, false)
   assert.ok(!JSON.stringify(dashboard).includes(token))
   const photo = await prisma.file.findFirstOrThrow({ where: { userId, mimeType: 'image/png' } })
   const replacement = await prisma.file.update({ where: { id: photo.id }, data: { checksum: 'changed' } })

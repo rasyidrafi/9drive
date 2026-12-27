@@ -1,0 +1,52 @@
+.compression-review-player,
+.compression-review-player-loading {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #121212;
+}
+
+.compression-review-player { position: relative; overflow: hidden; }
+.compression-review-player > img,
+.compression-review-player .compression-review-skin,
+.compression-review-skin video,
+.compression-review-skin canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.compression-review-skin.video-skin { aspect-ratio: auto; --media-spacing: 3px; border-radius: 0; --media-controls-before-start: visible; --media-accent-color: #a4d1ad; }
+.compression-review-player-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #ddd;
+  pointer-events: none;
+}
+.compression-review-skin :is(.video-controls-settings-button, .video-controls-captions-button,
+  .video-controls-pip-button, .media-volume, .media-mute-button, .video-controls-volume-button, .media-cast-button, .media-airplay-button, .media-pip-button,
+  .video-controls-center-seek) { display: none !important; }
+
+/* The default skin hides both seek and fullscreen at very small widths. */
+.compression-review-skin :is(.video-controls-time-slider, .video-controls-top-controls) { display: flex !important; }
+.compression-review-skin .video-time-slider-group { min-width: 0; gap: 4px; padding-inline: 4px; }
+
+@container media-root (width < 15rem) {
+  .compression-review-skin .video-time-slider-group { flex: 1; }
+  .compression-review-skin .video-controls-compact-primary { width: 100%; }
+  .compression-review-skin .video-controls-primary { width: calc(100% - 12px); min-width: 0; }
+  .compression-review-skin .video-controls-time-slider { min-width: 36px; }
+  .compression-review-skin .media-time { display: none; }
+}
+
+.compression-review-player-loading::before {
+  content: ''; width: 24px; height: 24px; border: 2px solid #ffffff4d;
+  border-radius: 50%; border-top-color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .compression-review-player-loading::before { animation: spin 1s linear infinite; }
+}

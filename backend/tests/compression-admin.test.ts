@@ -88,6 +88,7 @@ function addPolicy(userId: string, over: Row = {}) {
 function matchesJob(row: JobRow, where: Row = {}): boolean {
   if (where.userId !== undefined && row.userId !== where.userId) return false
   if (where.status !== undefined && row.status !== where.status) return false
+  if (typeof where.task === 'string' && row.task !== where.task) return false
   if (where.task?.in && !where.task.in.includes(row.task)) return false
   if (where.file?.userId !== undefined && row.fileUserId !== where.file.userId) return false
   if (where.outputBytes?.not === null && row.outputBytes === null) return false
@@ -146,13 +147,19 @@ Reflect.set(prisma.compressionJob, 'findMany', async ({ where, take }: Row) => {
     file: { name: row.fileName },
   }))
 })
-Reflect.set(prisma.compressionJob, 'aggregate', async ({ where }: Row) => {
-  const matched = [...jobs.values()].filter(row => matchesJob(row, where))
-  const withOutput = matched.filter(row => row.outputBytes !== null)
-  const originalBytes = withOutput.length ? withOutput.reduce((sum, row) => sum + row.originalBytes, 0n) : null
-  const outputBytes = withOutput.length ? withOutput.reduce((sum, row) => sum + row.outputBytes!, 0n) : null
-  return { _sum: { originalBytes, outputBytes } }
+Reflect.set(prisma.compressionJob, 'groupBy', async ({ by, where }: Row) => {
+  assert.deepEqual(by, ['task'])
+  const matched = [...jobs.values()].filter(row => matchesJob(row, where) && row.outputBytes !== null)
+  return [...new Set(matched.map(row => row.task))].map(task => {
+    const rows = matched.filter(row => row.task === task)
+    const originalBytes = rows.reduce((sum, row) => sum + row.originalBytes, 0n)
+    const outputBytes = rows.reduce((sum, row) => sum + row.outputBytes!, 0n)
+    return { task, _sum: { originalBytes, outputBytes } }
+  })
 })
+Reflect.set(prisma.compressionJob, 'count', async ({ where }: Row) =>
+  [...jobs.values()].filter(row => matchesJob(row, where)).length,
+)
 
 const router = createCompressionRouter({
   listWorkers: async (userId: string) => {
@@ -255,6 +262,9 @@ test('router export exists and owner routes require an active authenticated acco
     jobs: [],
     nextCursor: null,
     savedBytes: '0',
+    savedImageBytes: '0',
+    savedVideoBytes: '0',
+    reviewCount: 0,
   })
   assert.deepEqual(calls.listWorkers, [ownerId])
 })
@@ -293,6 +303,8 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   })
   addJob({ userId: otherId, status: 'completed', originalBytes: 9_999_999n, outputBytes: 1n })
   addJob({ userId: ownerId, fileUserId: otherId, status: 'completed', originalBytes: 500n, outputBytes: 1n })
+  addJob({ userId: otherId, status: 'review' })
+  addJob({ userId: ownerId, fileUserId: otherId, status: 'review' })
 
   const response = await call('GET', '', undefined, ownerToken)
   assert.equal(response.status, 200)
@@ -324,6 +336,9 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   ])
   assert.equal(response.body.nextCursor, null)
   assert.equal(response.body.savedBytes, '1500')
+  assert.equal(response.body.savedImageBytes, '1500')
+  assert.equal(response.body.savedVideoBytes, '0')
+  assert.equal(response.body.reviewCount, 1)
   assert.equal(jobFindCalls.at(-1)!.where.userId, ownerId)
   assert.deepEqual(jobFindCalls.at(-1)!.where.file, { userId: ownerId })
   assert.equal(jobFindCalls.at(-1)!.take, 51)
@@ -332,13 +347,34 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   assert.equal(filtered.status, 200)
   assert.deepEqual(filtered.body.jobs.map((job: Row) => job.id), [review.id])
   assert.equal(filtered.body.savedBytes, '1500')
+  assert.equal(filtered.body.reviewCount, 1)
   assert.equal(jobFindCalls.at(-1)!.where.status, 'review')
 
   const other = await call('GET', '', undefined, otherToken)
   assert.equal(other.status, 200)
-  assert.equal(other.body.jobs.length, 1)
-  assert.equal(other.body.jobs[0].id !== review.id, true)
+  assert.equal(other.body.jobs.length, 2)
+  assert.ok(other.body.jobs.every((job: Row) => job.id !== review.id))
   assert.equal(other.body.savedBytes, '9999998')
+  assert.equal(other.body.savedImageBytes, '9999998')
+  assert.equal(other.body.savedVideoBytes, '0')
+  assert.equal(other.body.reviewCount, 1)
+})
+
+test('GET savings split completed replacements by task and clamp each aggregate', async () => {
+  addJob({ status: 'completed', originalBytes: 9_007_199_254_741_000n, outputBytes: 100n })
+  addJob({ task: 'video.compress', status: 'completed', originalBytes: 1000n, outputBytes: 400n })
+  addJob({ task: 'video.compress', status: 'completed', originalBytes: 100n, outputBytes: 200n })
+  addJob({ task: 'video.compress', status: 'completed', originalBytes: 5000n, outputBytes: null })
+  addJob({ task: 'video.compress', status: 'review', originalBytes: 5000n, outputBytes: 1n })
+  const response = await call('GET', '?status=failed')
+  assert.equal(response.body.savedImageBytes, '9007199254740900')
+  assert.equal(response.body.savedVideoBytes, '500')
+  assert.equal(response.body.savedBytes, '9007199254741400')
+  assert.equal(response.body.reviewCount, 1)
+  addJob({ task: 'video.compress', status: 'completed', originalBytes: 1n, outputBytes: 1000n })
+  const clamped = await call('GET', '?status=failed')
+  assert.equal(clamped.body.savedVideoBytes, '0')
+  assert.equal(clamped.body.savedBytes, '9007199254740401')
 })
 
 test('GET paginates stable newest-first jobs and validates cursor, status and unknown query keys', async () => {
@@ -352,6 +388,7 @@ test('GET paginates stable newest-first jobs and validates cursor, status and un
   assert.equal(first.body.jobs.length, 50)
   assert.equal(typeof first.body.nextCursor, 'string')
   assert.equal(first.body.savedBytes, '0')
+  assert.equal(first.body.reviewCount, 25)
   const seen = new Set(first.body.jobs.map((job: Row) => job.id))
   assert.equal(seen.size, 50)
 
@@ -359,10 +396,12 @@ test('GET paginates stable newest-first jobs and validates cursor, status and un
   assert.equal(second.status, 200)
   assert.equal(second.body.jobs.length, 1)
   assert.equal(second.body.nextCursor, null)
+  assert.equal(second.body.reviewCount, 25)
   assert.equal(seen.has(second.body.jobs[0].id), false)
 
   const filtered = await call('GET', `?status=review&cursor=${encodeURIComponent(first.body.nextCursor)}`, undefined, ownerToken)
   assert.equal(filtered.status, 200)
+  assert.equal(filtered.body.reviewCount, 25)
   assert.equal(jobFindCalls.at(-1)!.where.status, 'review')
   assert.ok(jobFindCalls.at(-1)!.where.OR)
 

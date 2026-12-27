@@ -141,6 +141,7 @@ function statusFilter(
 }
 
 function readList({ userId, where }: { userId: string; where: Prisma.CompressionJobWhereInput }) {
+  const completed = { userId, status: 'completed', outputBytes: { not: null }, file: { userId } }
   return Promise.all([
     prisma.compressionJob.findMany({
       where,
@@ -148,11 +149,19 @@ function readList({ userId, where }: { userId: string; where: Prisma.Compression
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: PAGE_SIZE + 1,
     }),
-    prisma.compressionJob.aggregate({
-      where: { userId, status: 'completed', outputBytes: { not: null }, file: { userId } },
+    prisma.compressionJob.groupBy({
+      by: ['task'],
+      where: completed,
       _sum: { originalBytes: true, outputBytes: true },
     }),
+    prisma.compressionJob.count({ where: { userId, file: { userId }, status: 'review' } }),
   ])
+}
+
+function savedBytes(groups: { _sum: { originalBytes: bigint | null; outputBytes: bigint | null } }[]) {
+  const difference = groups.reduce((total, { _sum }) =>
+    total + (_sum.originalBytes ?? NO_SAVINGS_BYTES) - (_sum.outputBytes ?? NO_SAVINGS_BYTES), NO_SAVINGS_BYTES)
+  return (difference > NO_SAVINGS_BYTES ? difference : NO_SAVINGS_BYTES).toString()
 }
 
 export async function listCompression({
@@ -171,15 +180,12 @@ export async function listCompression({
     worker.online && !worker.paused && worker.tasks.includes(task) &&
     permitsWorker(rule, { id: worker.id, builtin: worker.id === builtinRoutingId }),
   )).map(([task]) => task))
-  const [rows, savings] = await readList({
+  const [rows, savings, reviewCount] = await readList({
     userId,
     where: { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination },
   })
   const page = rows.slice(0, PAGE_SIZE)
   const last = page.at(-1)
-  const originalBytes = savings._sum.originalBytes ?? NO_SAVINGS_BYTES
-  const outputBytes = savings._sum.outputBytes ?? NO_SAVINGS_BYTES
-  const savedBytes = originalBytes > outputBytes ? originalBytes - outputBytes : NO_SAVINGS_BYTES
   return {
     policy: publicPolicy(policyRow),
     workers: workers.map((worker) => ({
@@ -191,6 +197,9 @@ export async function listCompression({
     })),
     jobs: page.map((row) => publicJob(row, available)),
     nextCursor: rows.length > PAGE_SIZE && last ? encodeCursor(last) : null,
-    savedBytes: savedBytes.toString(),
+    savedBytes: savedBytes(savings),
+    savedImageBytes: savedBytes(savings.filter(group => group.task === 'image.compress')),
+    savedVideoBytes: savedBytes(savings.filter(group => group.task === 'video.compress')),
+    reviewCount,
   }
 }

@@ -1,3 +1,5 @@
+import type { CompressionTab } from './navigation'
+import { CompressionPolicySkeleton } from './compression-policy-panel'
 import { Button } from '@/components/ui/button'
 import { Bone, Lines, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -25,29 +27,37 @@ export function CompressionReadError({
   )
 }
 
-export function CompressionSettingsLoading() {
-  return (
-    <LoadingRegion label="Loading compression settings…" className="storage-stack">
-      <div className="settings-compression-facts">
-        {Array.from({ length: 3 }, (_item, index) => (
-          <Lines key={index} />
-        ))}
-      </div>
-      <div className="storage-stack">
-        <Bone w={172} h={21} />
-        <Lines width="78%" />
-        <Bone w={132} h={36} />
-      </div>
-    </LoadingRegion>
-  )
+export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
+  if (tab === 'settings') return <CompressionPolicySkeleton />
+  if (tab === 'review') return <CompressionReviewLoading />
+  return <div className="storage-stack">
+    <div className="storage-row"><Bone w={65} h={16} /><Bone w="32%" h={34} /></div>
+    <CompressionJobsLoading />
+  </div>
+}
+
+export function CompressionReviewLoading() {
+  return <LoadingRegion label="Loading copies awaiting review…">
+    <Bone w={126} h={20} />
+    <div className="settings-review-head"><Bone w={80} h={15} /></div>
+    {['first', 'second'].map(key => <div key={key} className="settings-review-row">
+      <Bone w={15} h={15} />
+      <div className="settings-review-file"><Bone w={44} h={44} /><Lines width="68%" /></div>
+      <div className="settings-review-sizes"><Lines width="58px" /></div>
+      <Bone w={70} h={32} />
+    </div>)}
+  </LoadingRegion>
 }
 
 export function CompressionJobsLoading() {
   return (
-    <LoadingRegion label="Loading compression jobs…" className="storage-stack">
-      <Lines width="72%" />
-      <Lines width="58%" />
-      <Lines width="64%" />
+    <LoadingRegion label="Loading compression jobs…">
+      {['first', 'second', 'third', 'fourth'].map(key => (
+        <div key={key} className="compression-history-placeholder">
+          <Bone w={42} h={32} /><Bone w="78%" h={14} /><Bone w="68%" h={12} />
+          <Bone w={62} h={12} /><Bone w={12} h={12} />
+        </div>
+      ))}
     </LoadingRegion>
   )
 }

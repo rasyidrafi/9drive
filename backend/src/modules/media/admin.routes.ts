@@ -11,6 +11,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { builtinStatus, MEDIA_HEARTBEAT_FRESH_MS } from './auth.js'
 import { leaseDigest, mediaGrants, mediaTasks, routingModes, type MediaTask } from './types.js'
+import { faceThumbnailsEnabled, generateMissingFaces } from './people-thumbnails.js'
 
 const MAX_ATTEMPTS = 3
 const JOB_LIMIT = 50
@@ -115,11 +116,19 @@ ownerMediaRouter.use(privateResponse({ vary: ['Authorization'], nosniff: true })
 
 ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
   const userId = authenticatedUser(req).id
-  const [policyRow, workers, grouped, jobs] = await Promise.all([
+  const [policyRow, workers, grouped, jobs, bytes, facesEnabled] = await Promise.all([
     prisma.mediaPolicy.findUnique({ where: { userId } }),
     prisma.registeredWorker.findMany({ where: { userId, managedKey: null }, select: workerSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     prisma.mediaJob.groupBy({ by: ['status'], where: { userId }, _count: { _all: true }, _sum: { outputBytes: true } }),
     prisma.mediaJob.findMany({ where: { userId }, select: jobSelect, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: JOB_LIMIT }),
+    prisma.$queryRaw<Array<{ images: string; videos: string; faces: string }>>`
+      SELECT
+        CAST(COALESCE(SUM(CASE WHEN task = 'image.thumbnail' THEN outputBytes ELSE 0 END), 0) AS CHAR) AS images,
+        CAST(COALESCE(SUM(CASE WHEN task = 'video.thumbnail' THEN outputBytes ELSE 0 END), 0) AS CHAR) AS videos,
+        (SELECT CAST(COALESCE(SUM(OCTET_LENGTH(image)), 0) AS CHAR) FROM ai_people_thumbnails WHERE user_id = ${userId}) AS faces
+      FROM media_jobs WHERE userId = ${userId}
+    `,
+    faceThumbnailsEnabled(userId),
   ])
 
   const policy = policyRow ?? {
@@ -134,6 +143,7 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
     outputBytes += row._sum.outputBytes ?? 0
   }
   const builtin = builtinStatus()
+  const { images, videos, faces } = bytes[0]
   res.json({
     policy: {
       imageEnabled: policy.imageEnabled,
@@ -153,6 +163,8 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
       .map(publicWorker),
     counts,
     outputBytes,
+    thumbnailBytes: { images, videos, faces, total: (BigInt(images) + BigInt(videos) + BigInt(faces)).toString() },
+    faceThumbnailsEnabled: facesEnabled,
     jobs: jobs.map(publicJob),
   })
 })
@@ -188,6 +200,7 @@ adminRouter.post('/backfill', async (req: AuthRequest, res) => {
     create: { userId, backfillActive: true, backfillCursor: null },
     update: { backfillActive: true, backfillCursor: null },
   })
+  await generateMissingFaces(userId)
   res.status(HTTP.NO_CONTENT).end()
 })
 

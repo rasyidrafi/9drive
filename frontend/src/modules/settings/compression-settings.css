@@ -263,3 +263,43 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.compression-subtabs {
+  display: inline-flex; justify-self: start; gap: 3.5px; padding: 3.5px;
+  border-radius: 10px; background: var(--inset); color: var(--dim);
+  font-size: 13px; font-weight: 600;
+}
+.compression-subtabs a { padding: 5.25px 10.5px; border-radius: 7px; }
+.compression-subtabs a:hover { color: var(--ink); }
+.compression-subtabs a[aria-current] { color: var(--accent); background: var(--surface); box-shadow: var(--shadow-sm); }
+.compression-subtabs span { margin-left: 6px; color: var(--accent); font-size: 12px; }
+.compression-owner-history .settings-job-row { border-bottom: 0; }
+.compression-owner-history.storage-stack { gap: 10.5px; }
+.compression-owner-history:has(.settings-review-head) { gap: 0; }
+.compression-owner-history > h4 { font-size: 15px; }
+.compression-empty-review { border-top: 1px solid var(--line); }
+.settings-compression .settings-review-head, .settings-compression .settings-review-row { border-bottom: 0; padding-inline: 0; }
+.settings-compression .settings-review-head { min-height: 44px; color: var(--ink); }
+.settings-compression .settings-review-row { gap: 18px; padding-block: 16px; }
+.settings-compression .settings-review-file { font-size: 14px; font-weight: 500; gap: 10.5px; }
+.settings-review-file .settings-file-thumbnail { width: 44px; height: 44px; border-radius: 7px; }
+.settings-compression .settings-review-file small { font-size: 13px; }
+.settings-compression .settings-review-sizes { width: auto; color: var(--accent); text-align: right; font-weight: 500; font-size: 12px; }
+.settings-compression .settings-review-sizes small { color: var(--dim); }
+.compression-history-placeholder { display: grid; grid-template-columns: 42px minmax(0, 1.3fr) minmax(0, 1fr) 82px 16px; align-items: center; gap: 10px; padding: 10px 0; }
+@media (max-width: 620px) {
+  .settings-compression .settings-review-row { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; gap: 4px 9px; }
+  .settings-compression .settings-review-sizes { grid-column: 2; text-align: left; }
+  .settings-compression .settings-review-sizes small { display: inline; margin-left: 5px; }
+  .settings-compression .settings-review-row > :last-child { grid-column: 3; grid-row: 1 / 3; }
+  .settings-review-file > :first-child { display: none; }
+  .settings-compression .settings-review-file small { font-size: 12px; }
+  .compression-history-placeholder { grid-template-columns: 42px minmax(0, 1fr) 70px 16px; }
+  .compression-history-placeholder > :nth-child(3) { grid-column: 2; grid-row: 2; }
+}
+
+@media (min-width: 620px) {
+  .compression-owner-history .settings-compression-job-meta { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.settings-review-row > button:last-child, .compression-review__actions button { min-height: 32px; height: 32px; padding-inline: 10.5px; }

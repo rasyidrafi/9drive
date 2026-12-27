@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { after, afterEach, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
@@ -42,6 +41,7 @@ async function render(hash, { paginated = false, component = CompressionSettings
       if (paginated && status === 'review') return Response.json({ ...overview(url.searchParams.has('cursor') ? rows.slice(1) : rows.slice(0, 1)), nextCursor: url.searchParams.has('cursor') ? null : 'next' })
       return Response.json(overview(rows))
     }
+    if (url.pathname.endsWith('/compression/policy')) return Response.json({})
     if (url.pathname.includes('/compression/jobs/') && options.method === 'POST') return Response.json({})
     return new Response('{}', { status: 404 })
   }
@@ -66,11 +66,10 @@ test('compression details explain current and legacy skips without guessing a re
   assert.match(container.textContent, /did not report/)
 })
 
-test('Compression title Refresh reloads the currently selected review query', async () => {
+test('Reselecting the review subtab reloads the currently selected review query', async () => {
   await render('#compression-review')
-  const header = container.querySelector('.settings-detail-header')
-  const refresh = header.querySelector('button')
-  assert.equal(refresh.textContent.trim(), 'Refresh')
+  const refresh = container.querySelector('.compression-subtabs a[aria-current]')
+  assert.equal(refresh.textContent.trim(), 'Review')
   calls.length = 0
   await act(async () => refresh.click())
   assert.deepEqual(calls, [{ path: '/compression?status=review', method: 'GET' }])
@@ -98,7 +97,7 @@ test('review pagination retains selections and selects only loaded rows', async 
   await act(async () => button('Load more').click())
   assert.ok(calls.some(call => call.path === '/compression?cursor=next&status=review'))
   assert.match(container.textContent, /two\.jpg/)
-  const selectAll = [...container.querySelectorAll('input[type="checkbox"]')].find(input => input.parentElement.textContent.includes('Select all review jobs'))
+  const selectAll = [...container.querySelectorAll('input[type="checkbox"]')].find(input => input.parentElement.textContent.includes('Select all'))
   assert.equal(selectAll.indeterminate, true)
   await act(async () => selectAll.click())
   assert.match(container.textContent, /2 selected/)
@@ -147,6 +146,19 @@ test('history exposes filter and expandable retry without mixing bulk review con
   assert.ok(calls.some(call => call.path === '/compression/jobs/failed/retry' && call.method === 'POST'))
 })
 
+test('History retains the status filter and full disclosure metadata without duplicating savings summary', async () => {
+  await render('#compression-history')
+  const select = container.querySelector('.settings-compression-filter select')
+  assert.equal(select.options[0].textContent, 'All statuses')
+  assert.doesNotMatch(container.textContent, /Space saved/)
+  const details = container.querySelector('.settings-job-row details')
+  await act(async () => details.querySelector('summary').click())
+  assert.equal(details.open, true)
+  assert.deepEqual([...details.querySelectorAll('dt')].map(node => node.textContent), [
+    'Format', 'Original', 'Output', 'Savings', 'Created', 'Queued', 'Started', 'Processing finished', 'Completed', 'Expires',
+  ])
+})
+
 test('admin jobs retry only failed jobs and keep review in personal Compression', async () => {
   await render('#jobs-compression', { component: CompressionJobsAdmin })
   assert.match(container.textContent, /Your account only/)
@@ -158,25 +170,17 @@ test('admin jobs retry only failed jobs and keep review in personal Compression'
   assert.deepEqual(calls.find(call => call.method === 'POST'), { path: '/compression/jobs/failed/retry', method: 'POST', body: {} })
 })
 
-test('policy dividers leave space before warnings and hints without spreading adjacent rows', async t => {
-  const style = document.createElement('style')
-  style.textContent = await readFile(new URL('../src/modules/storage/storage-ui.css', import.meta.url), 'utf8')
-  document.head.append(style)
-  t.after(() => style.remove())
-  await render('#compression', { isAdmin: false })
+test('compression mode autosaves and warns inline without manual save actions', async () => {
+  await render('#compression')
   const mode = container.querySelector('.policy-mode select')
-  const topGap = selector => dom.window.getComputedStyle(container.querySelector(selector)).marginTop
-  const changeMode = async value => act(async () => {
-    mode.value = value
+  await act(async () => {
+    mode.value = 'replace'
     mode.dispatchEvent(new Event('change', { bubbles: true }))
   })
-  await changeMode('replace')
-  assert.equal(topGap('.policy-rows > [role="note"]'), '12px')
-  assert.equal(topGap('.policy-rows > .storage-meta'), '12px')
-  assert.equal(parseFloat(topGap('.policy-row + .policy-row')) || 0, 0)
-  await changeMode('review')
-  await act(async () => container.querySelector('.policy-switch').click())
-  assert.equal(topGap('.policy-row + .storage-meta'), '12px')
+  assert.match(container.querySelector('.policy-mode').textContent, /cannot be undone/)
+  assert.match(container.textContent, /Changes apply to future jobs only/)
+  assert.doesNotMatch(container.textContent, /Save changes|Save policy|Discard/)
+  assert.equal(calls.find(call => call.method === 'PATCH').body.mode, 'replace')
 })
 
 test('owner retains last known policy after a refresh error and pauses writes', async () => {
@@ -185,12 +189,12 @@ test('owner retains last known policy after a refresh error and pauses writes', 
   assert.equal(automatic.checked, true)
   assert.doesNotMatch(container.textContent, /Manage workers|View jobs/)
   await act(async () => automatic.click())
-  assert.equal(button('Save policy').disabled, false)
+  assert.equal(calls.find(call => call.method === 'PATCH').body.automatic, false)
   globalThis.fetch = async () => new Response('{}', { status: 503 })
-  await act(async () => button('Refresh').click())
+  await act(async () => container.querySelector('.compression-subtabs a[aria-current]').click())
   assert.match(container.textContent, /Showing the last known values/)
   assert.equal(automatic.checked, false)
-  assert.equal(button('Save policy').disabled, true)
+  assert.equal(automatic.matches(':disabled'), true)
 })
 
 async function renderMedia(component, empty = false) {

@@ -1,7 +1,6 @@
 import { useState } from 'react'
-import { ArrowRight, Film, Image as ImageIcon } from 'lucide-react'
+import { ArrowRight, Film, Image as ImageIcon, ScanFace } from 'lucide-react'
 import { Link } from 'react-router'
-import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { apiFetch } from '@/lib/api'
 import { SettingsRefresh } from './detail'
@@ -29,6 +28,7 @@ import { MediaJobsList, MediaJobsRetry } from './media-settings-jobs-parts'
 import { useAutomationEditor, useBackfillAction } from './media-settings-processing'
 import { MediaBackfillSection, MediaStorageCacheSection } from './media-settings-processing-parts'
 import './media-settings.css'
+import './media-settings-thumbnails.css'
 
 async function loadMediaOverview(signal: AbortSignal) {
   return await apiFetch<MediaOverview>('/system/media/overview', { signal, cache: 'no-store' })
@@ -140,41 +140,35 @@ export function MediaProcessing() {
   const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
   const backfill = useBackfillAction({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', savingAutomation: automation.saving, refresh: overview.refresh, start: startMediaBackfill })
   return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
-    <SettingsRefresh scope="processing-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
-    <h4 id="media-automation-title" className="font-semibold">New uploads &amp; imports</h4>
     {overview.loading && overview.data === null && <ProcessingLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
-    {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
-      <form className="settings-media-section storage-stack" onSubmit={event => void automation.save(event)} aria-labelledby="media-automation-title">
-        {automation.automation && <fieldset className="policy-rows" disabled={automation.disabled}>
+    {overview.data && <div className="thumbnail-settings" aria-busy={overview.loading}>
+      <h4 id="media-automation-title" className="thumbnail-heading">Automatic thumbnail generation</h4>
+      <div className="thumbnail-generation" aria-labelledby="media-automation-title">
+        {automation.automation && <fieldset className="thumbnail-rows" disabled={automation.disabled}>
           <label className="policy-row">
             <ImageIcon size={18} aria-hidden="true" />
             <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.imageEnabled}
-              onChange={(event) => automation.change('imageEnabled', event.target.checked)} />
+              onChange={(event) => void automation.change('imageEnabled', event.target.checked)} />
           </label>
           <label className="policy-row">
             <Film size={18} aria-hidden="true" />
             <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" checked={automation.automation.videoEnabled}
-              onChange={(event) => automation.change('videoEnabled', event.target.checked)} />
+              onChange={(event) => void automation.change('videoEnabled', event.target.checked)} />
           </label>
         </fieldset>}
-        <p className="storage-meta">384 px WebP previews · Originals stay unchanged.</p>
-        {automation.turningOff && <p className="storage-meta">Turning off automatic generation stops queuing new jobs for that type. Queued jobs may finish, and existing thumbnails stay available.</p>}
+        <div className="policy-row">
+          <ScanFace size={18} aria-hidden="true" />
+          <span>Face thumbnails<span className="storage-meta block">Show cropped faces in People when face analysis is enabled.</span></span>
+          <span className="thumbnail-status">{overview.data.faceThumbnailsEnabled ? 'Enabled' : 'Off'}</span>
+        </div>
         <StorageNotice feedback={automation.feedback} />
-        {automation.automationDirty && <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={automation.disabled} onClick={automation.reset}>Reset changes</Button>
-          <Button type="submit" disabled={automation.disabled}>{automation.saving ? 'Saving…' : 'Save automatic generation'}</Button>
-        </div>}
-      </form>
-      <MediaBackfillSection policy={overview.data.policy} busy={backfill.busy} disabled={backfill.actionsDisabled} onStart={() => void backfill.startBackfill()} />
+      </div>
+      <MediaBackfillSection policy={overview.data.policy} faceEnabled={overview.data.faceThumbnailsEnabled === true} busy={backfill.busy} disabled={backfill.actionsDisabled} onStart={() => void backfill.startBackfill()} />
       <StorageNotice feedback={backfill.feedback} />
-      <MediaStorageCacheSection outputBytes={overview.data.outputBytes} />
+      <MediaStorageCacheSection data={overview.data} />
     </div>}
-    <div className="flex gap-5 flex-wrap">
-      <Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link>
-      <Link className="settings-link" to={filteredHash('jobs', 'thumbnails')}>View jobs <ArrowRight size={15} /></Link>
-    </div>
   </section>
 }

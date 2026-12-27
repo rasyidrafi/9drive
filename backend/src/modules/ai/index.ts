@@ -21,6 +21,8 @@ import { peopleConfig } from './people/config.js'
 import { peopleRouter } from './people.routes.js'
 import { startPeople } from './people-sync.js'
 import { startThumbnailWorker } from './people-thumbnail-worker.js'
+import { installPeopleThumbnails } from '../media/people-thumbnails.js'
+import { prisma } from '../../config/prisma.js'
 
 import { ensureDefaultTaxonomy } from './taxonomy-repository.js'
 import { taxonomyAdminRouter, taxonomyWorkerRouter } from './taxonomy.routes.js'
@@ -31,6 +33,7 @@ export const workerTasks: readonly string[] = tasks
 const vectors = vectorConfig()
 const people = peopleConfig(vectors)
 const workerMount = '/worker/v2/ai'
+let wakeThumbnailWorker: (() => void) | undefined
 export function start() {
   // DESIGN: Seed at startup; reads also recover an empty taxonomy table.
   void ensureDefaultTaxonomy().catch(() => undefined)
@@ -39,11 +42,18 @@ export function start() {
   if (vectors && vectors.indexingMode !== 'dedicated') startSync(vectors)
   if (people) {
     startPeople(people)
-    startThumbnailWorker(people)
+    wakeThumbnailWorker = startThumbnailWorker(people)
   }
 }
 
 export function mount(app: express.Express) {
+  if (people) installPeopleThumbnails({
+    enabled: async userId => !!(await prisma.user.findFirst({
+      where: { id: userId, role: 'admin', status: 'active', aiVectorPolicy: { face: true }, aiPeopleState: { enabled: true } },
+      select: { id: true },
+    })),
+    generateMissing: () => wakeThumbnailWorker?.(),
+  })
   installDependencies({ delayAi, retireAi })
   installEvidenceSearch(searchLabels, galleryLabels)
   // WHY: Enrollment, credentials, leases and analysis must remain private, even on errors.

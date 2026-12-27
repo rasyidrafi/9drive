@@ -26,7 +26,7 @@ const read = (name) => readFileSync(fileURLToPath(new URL(name, here)), 'utf8')
 test('canonical sections, processing tabs and admin filters', () => {
   assert.deepEqual([...adminFilters], ['all', 'thumbnails', 'compression', 'ai'])
   assert.deepEqual(Object.keys(adminFilterLabels), [...adminFilters])
-  assert.deepEqual([...processingTabs], ['thumbnails', 'ai', 'index'])
+  assert.deepEqual([...processingTabs], ['thumbnails', 'compression', 'ai', 'index'])
   assert.equal(processingTabLabels.ai, 'AI features')
   assert.equal(processingTabLabels.index, 'Index & people')
   assert.deepEqual(parseSettingsHash('processing'), { section: 'processing', tab: 'thumbnails', filter: 'all' })
@@ -68,8 +68,8 @@ test('legacy hashes keep resolving without rewriting the URL', () => {
 })
 
 test('AI capabilities gate tabs and filters; non-admins never land on admin sections', () => {
-  assert.deepEqual([...processingTabsFor(true)], ['thumbnails', 'ai', 'index'])
-  assert.deepEqual([...processingTabsFor(false)], ['thumbnails'])
+  assert.deepEqual([...processingTabsFor(true)], ['thumbnails', 'compression', 'ai', 'index'])
+  assert.deepEqual([...processingTabsFor(false)], ['thumbnails', 'compression'])
   assert.deepEqual([...adminFiltersFor(true)], ['thumbnails', 'compression', 'ai'])
   assert.deepEqual([...adminFiltersFor(false)], ['thumbnails', 'compression'])
   assert.equal(resolveSettingsSection('jobs-ai', { isAdmin: true, adminReady: true }), 'jobs')
@@ -87,7 +87,8 @@ test('compression tabs have navigable owner-only hashes and legacy all uses a co
   for (const tab of compressionTabs) {
     const hash = compressionHash(tab)
     assert.equal(compressionTabForHash(hash), tab)
-    assert.equal(parseSettingsHash(hash).section, 'compression')
+    assert.equal(parseSettingsHash(hash).tab, 'compression')
+    assert.equal(resolveSettingsSection(hash, { isAdmin: true, adminReady: true }), 'processing')
     assert.equal(resolveSettingsSection(hash, { isAdmin: false, adminReady: true }), 'compression')
   }
   assert.equal(compressionTabForHash('#compression/review'), 'review')

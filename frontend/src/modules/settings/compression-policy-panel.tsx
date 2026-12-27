@@ -1,99 +1,79 @@
-import { AlertTriangle, Film, Image as ImageIcon, Minimize2, Replace } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { Film, Image as ImageIcon, Minimize2, Replace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { apiFetch } from '@/lib/api'
-import { errorMessage, type Feedback } from '@/modules/storage/storage-feedback'
+import { Bone, LoadingRegion } from '@/components/ui/skeleton'
+import { formatBytes } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import type { CompressionMode, CompressionPolicy, CompressionPolicyDraft } from './compression'
-import { isPolicyDirty, policyDraft, validatePolicyDraft } from './compression'
+import { useCompressionPolicyAutosave } from './compression-policy-autosave'
+import { ProcessingStorageSummary, ProcessingSummarySkeleton } from './processing-storage-summary'
+import './compression-policy-panel.css'
 
 type PolicyEditorProps = {
   policy: CompressionPolicy
   setPolicy: (value: CompressionPolicy) => void
   readBlocked: boolean
+  savedBytes: string
+  savedImageBytes: string
+  savedVideoBytes: string
 }
 
 export function CompressionPolicyPanel({
   visible,
   ...props
 }: PolicyEditorProps & { visible: boolean }) {
-  const { draft, updateDraft, feedback, pending, reset, save } = useCompressionPolicy(props)
+  const { draft, updateDraft, feedback, retry, validation } = useCompressionPolicyAutosave(props)
   if (!visible) return null
-  const changed = isPolicyDirty(draft, props.policy)
-  const disabled = pending || props.readBlocked
   return (
-    <form
-      className="settings-compression-section storage-stack"
-      onSubmit={(event) => void save(event)}
-      aria-labelledby="compression-policy-title"
+    <section
+      className="settings-compression-section compression-policy"
+      aria-label="Compression settings"
     >
-      <h4 id="compression-policy-title" className="sr-only">
-        New uploads
-      </h4>
-      <PolicyFields draft={draft} updateDraft={updateDraft} disabled={disabled} changed={changed} />
+      <PolicyFields draft={draft} updateDraft={updateDraft} disabled={props.readBlocked} />
+      {validation && <p role="alert" className="text-danger">{validation}</p>}
       <StorageNotice feedback={feedback} />
-      {changed && (
-        <div className="storage-actions storage-actions--end">
-          <Button type="button" variant="outline" disabled={disabled} onClick={reset}>
-            Reset changes
-          </Button>
-          <Button type="submit" disabled={disabled}>
-            {pending ? 'Saving…' : 'Save policy'}
-          </Button>
-        </div>
+      {feedback?.error && (
+        <Button type="button" variant="outline" disabled={props.readBlocked} onClick={retry}>
+          Retry saving
+        </Button>
       )}
-    </form>
+      <ProcessingStorageSummary
+        heading="Space saved"
+        label="Total saved"
+        description="From completed replacements"
+        total={formatBytes(props.savedBytes)}
+        rows={[
+          ['Images', formatBytes(props.savedImageBytes)],
+          ['Videos', formatBytes(props.savedVideoBytes)],
+        ]}
+      />
+    </section>
   )
 }
 
-function useCompressionPolicy({ policy, setPolicy, readBlocked }: PolicyEditorProps) {
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const [pending, setPending] = useState(false)
-  const [edit, setEdit] = useState<{
-    draft: CompressionPolicyDraft
-    base: CompressionPolicy
-  } | null>(null)
-  const draft =
-    edit && (edit.base === policy || isPolicyDirty(edit.draft, edit.base))
-      ? edit.draft
-      : policyDraft(policy)
-  function updateDraft(updates: Partial<CompressionPolicyDraft>) {
-    setFeedback(null)
-    setEdit({ draft: { ...draft, ...updates }, base: policy })
-  }
-  function reset() {
-    setEdit(null)
-    setFeedback(null)
-  }
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    if (pending || readBlocked) return
-    const result = validatePolicyDraft(draft)
-    if (typeof result === 'string') {
-      setFeedback({ text: result, error: true })
-      return
-    }
-    setPending(true)
-    setFeedback(null)
-    try {
-      await apiFetch('/compression/policy', { method: 'PATCH', body: JSON.stringify(result) })
-      setPolicy(result)
-      setEdit(null)
-      setFeedback({ text: 'Compression policy saved.' })
-    } catch (reason) {
-      setFeedback({
-        text: errorMessage(
-          reason,
-          'Could not save compression policy. Refresh to check the current settings.',
-        ),
-        error: true,
-      })
-    } finally {
-      setPending(false)
-    }
-  }
-  return { draft, updateDraft, feedback, pending, reset, save }
+export function CompressionPolicySkeleton() {
+  return (
+    <LoadingRegion label="Loading compression settings…" className="compression-policy-skeleton">
+      <h3>New uploads &amp; imports</h3>
+      <div className="compression-skeleton-automatic"><PolicySkeletonRow control={<Bone w={38} h={22} />} /></div>
+      <h3>File size limits</h3>
+      <PolicySkeletonRow control={<Bone w={102} h={35} />} />
+      <PolicySkeletonRow control={<Bone w={102} h={35} />} />
+      <PolicySkeletonRow control={<Bone w={168} h={35} />} />
+      <div className="compression-skeleton-note"><Bone w="35%" h={14} /></div>
+      <ProcessingSummarySkeleton heading="Space saved" rows={['Images', 'Videos']} />
+    </LoadingRegion>
+  )
+}
+
+function PolicySkeletonRow({ control }: { control: React.ReactNode }) {
+  return (
+    <div className="compression-policy-skeleton-row">
+      <Bone w={18} h={18} />
+      <span><Bone w="min(120px, 90%)" h={15} /><Bone w="min(220px, 95%)" h={12} /></span>
+      {control}
+    </div>
+  )
 }
 
 type DraftFields = {
@@ -105,15 +85,15 @@ function PolicyFields({
   draft,
   updateDraft,
   disabled,
-  changed,
-}: DraftFields & { disabled: boolean; changed: boolean }) {
+}: DraftFields & { disabled: boolean }) {
   return (
     <fieldset className="policy-rows" disabled={disabled}>
+      <h3>New uploads &amp; imports</h3>
       <label className="policy-row">
         <Minimize2 aria-hidden="true" size={18} />
         <span>
           Automatic compression
-          <span className="storage-meta block">Only files larger than the limits below.</span>
+          <span className="storage-meta block">Compress new files above the limits below.</span>
         </span>
         <input
           type="checkbox"
@@ -123,6 +103,7 @@ function PolicyFields({
           onChange={(event) => updateDraft({ automatic: event.target.checked })}
         />
       </label>
+      <h3>File size limits</h3>
       <PolicyLimit
         label="Images"
         icon={ImageIcon}
@@ -136,7 +117,7 @@ function PolicyFields({
         onChange={(videoMiB) => updateDraft({ videoMiB })}
       />
       <PolicyMode mode={draft.mode} onChange={(mode) => updateDraft({ mode })} />
-      {changed && <p className="storage-meta">Changes apply to future jobs only.</p>}
+      <p className="storage-meta compression-policy-future">Changes apply to future jobs only.</p>
     </fieldset>
   )
 }
@@ -159,8 +140,10 @@ function PolicyLimit({
         {label}
         <span className="storage-meta block">Larger than</span>
       </span>
-      <span className="policy-limit">
+      <span className="flex items-center gap-2 font-normal">
         <Input
+          className="w-20"
+          aria-label={label}
           inputMode="numeric"
           pattern="[0-9]+"
           value={value}
@@ -180,15 +163,18 @@ function PolicyMode({
   onChange: (mode: CompressionMode) => void
 }) {
   return (
-    <>
       <label className="policy-row policy-mode">
         <Replace aria-hidden="true" size={18} />
         <span>
           After compression
           <span className="storage-meta block">
-            {mode === 'review'
-              ? 'Review within seven days. Originals stay until you approve.'
-              : 'Verified outputs replace originals automatically.'}
+            {mode === 'review' ? (
+              'Review within seven days. Originals stay until you approve.'
+            ) : (
+              <span className="compression-policy-danger">
+                Verified files permanently replace originals. This cannot be undone.
+              </span>
+            )}
           </span>
         </span>
         <select value={mode} onChange={(event) => onChange(event.target.value as CompressionMode)}>
@@ -196,15 +182,5 @@ function PolicyMode({
           <option value="replace">Replace automatically</option>
         </select>
       </label>
-      {mode === 'replace' && (
-        <div className="settings-compression-warning" role="note">
-          <AlertTriangle size={17} aria-hidden="true" />
-          <p>
-            Automatic replacement permanently deletes originals after verification. This cannot be
-            undone.
-          </p>
-        </div>
-      )}
-    </>
   )
 }

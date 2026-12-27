@@ -81,7 +81,7 @@ const ownerSource = settingsSource('settings.tsx')
 const workerSources = ['admin.tsx', 'list.tsx', 'lifecycle.ts', 'registration.tsx', 'registration-state.ts', 'revoke.tsx']
   .map(name => settingsSource(`workers-${name}`)).join('\n')
 const source = [ownerSource, workerSources, ...[
-  'settings-overview.ts', 'settings-loading.tsx', 'policy-panel.tsx',
+  'settings-overview.ts', 'settings-loading.tsx', 'policy-panel.tsx', 'policy-autosave.ts',
   'history-bulk.ts', 'history-dialogs.tsx', 'history-queue.tsx', 'history-section.tsx',
   'jobs-admin.tsx', 'jobs-list.tsx', 'jobs-retry.ts',
 ].map(settingsSource)].join('\n')
@@ -217,9 +217,9 @@ test('settings page uses documented /compression endpoints and mounts the review
     'Keep original selected',
     'Replace selected',
     'Replace originals',
-    'Save policy',
+    'Retry saving',
     'Register worker',
-    'Select all review jobs',
+    'Select all',
     'permanently deletes originals',
   ]) assert.ok(source.includes(expected), `expected ${expected}`)
   assert.equal(source.includes('/api/compression'), false)
@@ -234,15 +234,14 @@ test('settings page uses documented /compression endpoints and mounts the review
 })
 
 test('settings navigation exposes Compression to owners and gates worker admin controls', () => {
-  assert.match(settingsPage, /\{ id: 'compression', label: 'Compression', icon: Minimize2 \}/)
+  assert.match(settingsPage, /\{ id: 'compression', label: 'Processing', icon: Images \}/)
   assert.match(settingsPage, /resolveSettingsSection\(hash/)
-  assert.match(settingsPage, /<CompressionSettings isAdmin=\{isAdmin\} \/>/)
+  assert.match(settingsPage, /<ProcessingPanel tab="compression"/)
   assert.doesNotMatch(ownerSource, /Register worker|CompressionRegistration/)
   assert.match(ownerSource, /export \{ CompressionWorkersAdmin \} from '\.\/compression-workers-admin'/)
   assert.match(workerSources, /export function CompressionWorkersAdmin[\s\S]*?Register worker/)
   assert.match(workerSources, /compressionWorkerActions\(worker\)/)
-  assert.match(ownerSource, /Manage workers/)
-  assert.match(ownerSource, /View jobs/)
+  assert.doesNotMatch(ownerSource, /Manage workers|View jobs/)
 })
 
 test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
@@ -256,12 +255,12 @@ test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
 
 test('compression page renders its loading shell without props', () => {
   const html = renderToString(withRouter(createElement(CompressionSettings)))
-  assert.match(html, /<h3[^>]*>Compression<\/h3>/)
-  assert.match(html, /Refresh/)
+  assert.match(html, /aria-label="Compression"/)
+  assert.match(html, /compression-subtabs/)
   assert.match(html, /Loading compression settings/)
   assert.match(html, /class="storage-stack settings-compression"/)
   const adminHtml = renderToString(withRouter(createElement(CompressionSettings, { isAdmin: true })))
-  assert.match(adminHtml, /<h3[^>]*>Compression<\/h3>/)
+  assert.match(adminHtml, /aria-label="Compression"/)
   const workersHtml = renderToString(withRouter(createElement(CompressionWorkersAdmin)))
   assert.match(workersHtml, /Loading compression workers/)
   assert.match(workersHtml, /Register worker/)

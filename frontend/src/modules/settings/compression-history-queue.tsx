@@ -1,11 +1,10 @@
 import { Button } from '@/components/ui/button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
-import { formatBytes } from '@/lib/api'
-import { type CompressionJob, compressionSavings } from './compression'
+import type { CompressionJob } from './compression'
 import type { useCompressionBulk } from './compression-history-bulk'
 import { compressionJobLabel } from './compression-job-model'
-import { CompressionJobTime } from './compression-job-presentation'
-import { CompressionJobsLoading } from './compression-settings-loading'
+import { compressionSavings, relativeExpiry, reviewBytes } from './compression-review-model'
+import { CompressionReviewLoading } from './compression-settings-loading'
 import { SettingsFileThumbnail } from './detail'
 
 type QueueProps = {
@@ -52,11 +51,6 @@ export function CompressionReviewQueue({
             />
           ))}
       </div>
-      {bulk.visibleReviewIds.length > 0 && (
-        <p className="storage-meta">
-          Unapproved copies expire after seven days. Originals stay unchanged.
-        </p>
-      )}
     </>
   )
 }
@@ -76,7 +70,6 @@ function CompressionBulkControls({
     toggleAllReview,
     bulkAction,
     selection,
-    visibleReviewIds,
   } = bulk
   return (
     <div className="settings-review-head" role="group" aria-label="Bulk review actions">
@@ -88,12 +81,11 @@ function CompressionBulkControls({
           onChange={toggleAllReview}
           disabled={Boolean(bulkAction)}
         />
-        Select all review jobs
+        Select all
       </label>
-      {selection.size ? (
+      {selection.size > 0 && (
         <CompressionBulkButtons bulk={bulk} disabled={disabled} clearFeedback={clearFeedback} />
-      ) : (
-        <span>{visibleReviewIds.length.toLocaleString()} awaiting review on this page</span>
+
       )}
     </div>
   )
@@ -127,7 +119,7 @@ function CompressionReviewRow({
         <span>
           {label}
           <small>
-            Expires <CompressionJobTime value={job.expiresAt} fallback="—" />
+            {reviewBytes(job.originalBytes)} → {job.outputBytes !== null && job.outputBytes !== '' ? reviewBytes(job.outputBytes) : '—'}
           </small>
         </span>
       </button>
@@ -147,14 +139,16 @@ function CompressionReviewRow({
 }
 
 function EmptyReviewQueue({ loading, error }: { loading: boolean; error: string }) {
-  if (loading) return <CompressionJobsLoading />
+  if (loading) return <CompressionReviewLoading />
   if (error) return null
   return (
+    <div className="compression-empty-review">
     <CompactEmptyState
       illustration="jobs"
       title="Nothing to review"
       description="Compressed copies awaiting approval appear here for seven days."
     />
+    </div>
   )
 }
 
@@ -199,15 +193,13 @@ const ZERO_BYTES = 0n
 
 function CompressionReviewSizes({ job }: { job: CompressionJob }) {
   const savings = compressionSavings(job.originalBytes, job.outputBytes)
+  const expiry = relativeExpiry(job.expiresAt)
   return (
     <span className="settings-review-sizes">
-      {formatBytes(job.originalBytes)} →{' '}
-      {job.outputBytes !== null && job.outputBytes !== '' ? formatBytes(job.outputBytes) : '—'}
-      <small>
-        {savings && savings.bytes > ZERO_BYTES
-          ? `Save ${formatBytes(savings.bytes)} (${savings.percent})`
-          : 'No savings recorded'}
-      </small>
+      {savings && savings.savedBytes > ZERO_BYTES ? `Save ${Math.round(savings.percent)}%` : 'No savings recorded'}
+      {expiry && <small title={job.expiresAt ?? undefined}>
+        {expiry.startsWith('in ') ? `${expiry.replace(/^in /, '')} left` : expiry}
+      </small>}
     </span>
   )
 }

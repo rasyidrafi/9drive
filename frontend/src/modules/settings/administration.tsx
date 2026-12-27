@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useLocation } from 'react-router'
+import { ProcessingLoading } from './media-settings-parts'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './media-settings'
-import { CompressionJobsAdmin, CompressionWorkersAdmin } from './compression-settings'
+import { CompressionSettings, CompressionJobsAdmin, CompressionWorkersAdmin } from './compression-settings'
 import { ProcessingWorkersDashboard } from './processing-workers-dashboard'
 import { adminFiltersFor, parseSettingsHash, processingHash, processingTabsFor, filteredHash, type AdminFilter, type ProcessingTab } from './navigation'
 import { AdminExtension, adminSection } from '@admin-extension'
@@ -47,9 +48,10 @@ function useAdministrationView(active: string) {
   const hash = useLocation().hash.slice(1)
   const parsed = parseSettingsHash(hash)
   const aiAvailable = Boolean(adminSection)
-  const tab: ProcessingTab = aiAvailable ? parsed?.tab ?? 'thumbnails' : 'thumbnails'
+  const requested = parsed?.tab ?? 'thumbnails'
   const filter: AdminFilter = parsed?.filter ?? 'all'
   const processingTabs = processingTabsFor(aiAvailable)
+  const tab = processingTabs.includes(requested) ? requested : 'thumbnails'
   const filters = active === 'workers'
     ? adminFiltersFor(aiAvailable, { includeAll: true })
     : adminFiltersFor(aiAvailable)
@@ -67,12 +69,19 @@ function FilterTabs({ section, value, available }: { section: 'workers' | 'jobs'
     items={available.map(id => ({ id, label: adminFilterLabel(id) }))} href={filter => filteredHash(section, filter)} />
 }
 
-function ProcessingPanel({ tab, tabs }: { tab: ProcessingTab; tabs: readonly ProcessingTab[] }) {
-  return <section className="storage-stack processing-view">
+export function ProcessingPanel({ tab, tabs, checkingAccess = false }: {
+  tab: ProcessingTab; tabs: readonly ProcessingTab[]; checkingAccess?: boolean
+}) {
+  return <section className="storage-stack processing-view processing-policies">
     <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />
     <SettingsTabs label="Processing" value={tab} items={tabs.map(id => ({ id, label: processingTabLabel(id) }))} href={id => processingHash(id)} />
-    <div hidden={tab !== 'thumbnails'}><MediaProcessing /></div>
+    {tab === 'thumbnails' && (checkingAccess ? <ProcessingLoading /> : <MediaProcessing />)}
+    {tab === 'compression' && <CompressionSettings />}
   </section>
+}
+
+export function ProcessingAccessLoading() {
+  return <ProcessingPanel tab="thumbnails" tabs={processingTabsFor(Boolean(adminSection))} checkingAccess />
 }
 
 function WorkersPanel({ filter, filters }: { filter: AdminFilter; filters: readonly AdminFilter[] }) {

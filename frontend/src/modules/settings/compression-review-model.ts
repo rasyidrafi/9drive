@@ -95,10 +95,8 @@ export function compressionSavings(
   return { savedBytes, percent, meetsThreshold }
 }
 
-function formatPercent(percent: number): string {
-  if (!Number.isFinite(percent)) return '0'
-  const rounded = Math.round(percent * PERCENT_PRECISION) / PERCENT_PRECISION
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+export function reviewBytes(value: string | bigint | null) {
+  return formatBytes(value).replace(/(\.\d)0 /, '$1 ')
 }
 
 export function describeSavings({
@@ -121,7 +119,7 @@ export function describeSavings({
     }
   const label =
     savings.savedBytes > ZERO_BYTES
-      ? `${formatBytes(savings.savedBytes)} (${formatPercent(savings.percent)}%)`
+      ? `${reviewBytes(savings.savedBytes)} (${Math.round(savings.percent)}%)`
       : 'No savings'
   return {
     label,

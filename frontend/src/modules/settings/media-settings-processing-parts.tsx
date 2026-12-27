@@ -1,15 +1,15 @@
-import { Database } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/api'
-import type { MediaPolicy } from './media'
+import type { MediaOverview, MediaPolicy } from './media'
+import { ProcessingStorageSummary } from './processing-storage-summary'
 
-export function MediaBackfillSection({ policy, busy, disabled, onStart }: {
-  policy: MediaPolicy; busy: boolean; disabled: boolean; onStart: () => void
+export function MediaBackfillSection({ policy, faceEnabled, busy, disabled, onStart }: {
+  policy: MediaPolicy; faceEnabled: boolean; busy: boolean; disabled: boolean; onStart: () => void
 }) {
-  return <div className="settings-media-section storage-row" aria-labelledby="media-backfill-title">
+  return <div className="thumbnail-backfill storage-row" aria-labelledby="media-backfill-title">
     <div className="settings-media-heading">
       <h4 id="media-backfill-title" className="font-semibold">Existing library</h4>
-      <p className="storage-meta">Generate missing previews for images and videos.</p>
+      <p className="storage-meta">{faceEnabled ? 'Generate missing thumbnails for images, videos, and detected faces.' : 'Generate missing thumbnails for images and videos.'}</p>
     </div>
     <Button type="button" size="sm" disabled={policy.backfillActive || disabled} onClick={onStart}>
       {busy ? 'Starting…' : policy.backfillActive ? 'Generating…' : 'Generate missing'}
@@ -17,13 +17,12 @@ export function MediaBackfillSection({ policy, busy, disabled, onStart }: {
   </div>
 }
 
-export function MediaStorageCacheSection({ outputBytes }: { outputBytes: number }) {
-  return <div aria-labelledby="media-storage-title">
-    <h4 id="media-storage-title" className="font-semibold">Storage</h4>
-    <div className="policy-row">
-      <Database size={18} aria-hidden="true" />
-      <span>Thumbnail cache<span className="storage-meta block">Stored on this server</span></span>
-      <span>{formatBytes(outputBytes)}</span>
-    </div>
-  </div>
+export function MediaStorageCacheSection({ data }: { data: MediaOverview }) {
+  const bytes = data.thumbnailBytes
+  return <ProcessingStorageSummary heading="Storage" label="Thumbnail cache" description="Total stored on this server"
+    total={formatBytes(bytes?.total ?? data.outputBytes)} rows={[
+      ['Images', bytes ? formatBytes(bytes.images) : '—'],
+      ['Videos', bytes ? formatBytes(bytes.videos) : '—'],
+      ['Faces (People)', bytes ? formatBytes(bytes.faces) : '—'],
+    ]} />
 }

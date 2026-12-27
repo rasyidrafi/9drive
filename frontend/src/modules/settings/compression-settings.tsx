@@ -1,4 +1,3 @@
-import { ArrowRight } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import type { CompressionJob, CompressionOverview, CompressionPolicy } from './compression'
@@ -12,34 +11,35 @@ import {
   type CompressionStatusFilter,
   useCompressionOverview,
 } from './compression-settings-overview'
-import { SettingsDetailHeader, SettingsRefresh, SettingsTabs } from './detail'
 import {
-  type CompressionTab,
   compressionHash,
   compressionTabForHash,
   compressionTabLabel,
   compressionTabs,
-  filteredHash,
 } from './navigation'
 import './compression-settings.css'
 
 export { CompressionJobsAdmin } from './compression-jobs-admin'
 export { CompressionWorkersAdmin } from './compression-workers-admin'
 
-export function CompressionSettings({ isAdmin = false }: { isAdmin?: boolean }) {
+export function CompressionSettings() {
   const state = useOwnerCompression()
   const { overview, bulk, reviewJob, closeReview, reviewChanged } = state
   const { data, loading, error, reload, readBlocked } = overview
   return (
     <div className="storage-stack settings-compression">
-      <CompressionSettingsHeader
-        tab={state.tab}
-        overview={overview}
-        bulkBusy={Boolean(bulk.bulkAction)}
-      />
+      <nav className="compression-subtabs" aria-label="Compression">
+        {compressionTabs.map(id => (
+          <Link key={id} to={compressionHash(id)} aria-current={state.tab === id ? 'page' : undefined}
+            onClick={() => { if (state.tab === id && !loading && !bulk.bulkAction) reload() }}>
+            {compressionTabLabel(id)}
+            {id === 'review' && data && data.reviewCount > 0 && <span>{data.reviewCount}</span>}
+          </Link>
+        ))}
+      </nav>
       <CompressionReadError error={error} hasData={Boolean(data)} reload={reload} />
-      {loading && !data && <CompressionSettingsLoading />}
-      {data && <CompressionOwnerSections state={state} data={data} isAdmin={isAdmin} />}
+      {loading && !data && <CompressionSettingsLoading tab={state.tab} />}
+      {data && <CompressionOwnerSections state={state} data={data} />}
       <CompressionBulkDialog bulk={bulk} readBlocked={readBlocked} />
       {bulk.toast}
       {reviewJob && (
@@ -99,49 +99,12 @@ function useOwnerCompression() {
   }
 }
 
-function CompressionSettingsHeader({
-  tab,
-  overview,
-  bulkBusy,
-}: {
-  tab: CompressionTab
-  overview: ReturnType<typeof useCompressionOverview>
-  bulkBusy: boolean
-}) {
-  const { reload, loading, loadingMore } = overview
-  return (
-    <>
-      <SettingsDetailHeader
-        id="settings-compression-title"
-        title="Compression"
-        description="Save space on your uploads."
-        actions={
-          <SettingsRefresh
-            scope="compression"
-            onClick={reload}
-            disabled={loading || loadingMore || bulkBusy}
-            busy={loading}
-          />
-        }
-      />
-      <SettingsTabs
-        label="Compression"
-        value={tab}
-        items={compressionTabs.map((id) => ({ id, label: compressionTabLabel(id) }))}
-        href={compressionHash}
-      />
-    </>
-  )
-}
-
 function CompressionOwnerSections({
   state,
   data,
-  isAdmin,
 }: {
   state: ReturnType<typeof useOwnerCompression>
   data: CompressionOverview
-  isAdmin: boolean
 }) {
   const { tab, setPolicy, status, changeStatus, bulk, overview, retry, setReviewJob } = state
   const { loading, readBlocked } = overview
@@ -149,6 +112,9 @@ function CompressionOwnerSections({
     <div className="storage-stack" aria-busy={loading}>
       <CompressionPolicyPanel
         policy={data.policy}
+        savedBytes={data.savedBytes}
+        savedImageBytes={data.savedImageBytes}
+        savedVideoBytes={data.savedVideoBytes}
         setPolicy={setPolicy}
         visible={tab === 'settings'}
         readBlocked={readBlocked}
@@ -165,20 +131,6 @@ function CompressionOwnerSections({
           openReview={setReviewJob}
         />
       )}
-      {isAdmin && <CompressionAdminLinks />}
-    </div>
-  )
-}
-
-function CompressionAdminLinks() {
-  return (
-    <div className="flex gap-5 flex-wrap">
-      <Link className="settings-link" to={filteredHash('workers', 'compression')}>
-        Manage workers <ArrowRight size={15} />
-      </Link>
-      <Link className="settings-link" to={filteredHash('jobs', 'compression')}>
-        View jobs <ArrowRight size={15} />
-      </Link>
     </div>
   )
 }

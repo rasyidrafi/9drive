@@ -1,14 +1,13 @@
 import { useState, type ReactNode } from 'react'
-import { HardDrive, Minimize2, UserRound, Cpu } from 'lucide-react'
+import { HardDrive, Images, UserRound, Cpu } from 'lucide-react'
 import { Link, useLocation } from 'react-router'
 import { Bone } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { adminSectionId, adminSections, SettingsAdministration } from '@/modules/settings/administration'
-import { resolveSettingsSection } from '@/modules/settings/navigation'
+import { adminSectionId, adminSections, ProcessingAccessLoading, ProcessingPanel, SettingsAdministration } from '@/modules/settings/administration'
+import { parseSettingsHash, resolveSettingsSection } from '@/modules/settings/navigation'
 import { SettingsDetailHeader } from '@/modules/settings/detail'
-import { CompressionSettings } from '@/modules/settings/compression-settings'
 import { StorageManagement } from '@/modules/settings/administration-settings-storage'
 import { useHashScroll, useSettingsProfile } from '@/modules/settings/administration-settings-profile-state'
 import { PersonalWorkers } from '@/modules/settings/personal-workers'
@@ -16,7 +15,6 @@ import { PersonalWorkers } from '@/modules/settings/personal-workers'
 const baseSections = [
   { id: 'profile', label: 'Profile', icon: UserRound },
   { id: 'storage', label: 'Storage', icon: HardDrive },
-  { id: 'compression', label: 'Compression', icon: Minimize2 },
 ]
 
 type SettingsProfile = ReturnType<typeof useSettingsProfile>
@@ -51,7 +49,7 @@ function AdminSectionPlaceholder({ profile }: { profile: SettingsProfile }) {
 }
 
 function SidebarNav({ profile, active }: { profile: SettingsProfile; active: string }) {
-  const sections = profile.isAdmin ? [...baseSections, ...adminSections] : [...baseSections, ...(profile.roleConfirmed ? [{ id: 'workers', label: 'Workers', icon: Cpu }] : [])]
+  const sections = profile.isAdmin ? [...baseSections, ...adminSections] : [...baseSections, { id: 'compression', label: 'Processing', icon: Images }, ...(profile.roleConfirmed ? [{ id: 'workers', label: 'Workers', icon: Cpu }] : [])]
   return <nav className="settings-nav" aria-label="Settings sections">
     <SidebarIdentity profile={profile} />
     <AdminSectionPlaceholder profile={profile} />
@@ -88,14 +86,21 @@ function ProfileErrorAlert({ profile }: { profile: SettingsProfile }) {
   </div>
 }
 
-function CompressionSection({ isAdmin }: { isAdmin: boolean }) {
-  return <section aria-label="Compression">
-    <CompressionSettings isAdmin={isAdmin} />
-  </section>
-}
-
 function PageLink({ to, className, children }: { to: string; className?: string; children: ReactNode }) {
   return <Link className={className} to={to}>{children}</Link>
+}
+
+function processingAccess(hash: string, profile: SettingsProfile) {
+  const section = adminSectionId(hash)
+  const checkingThumbnails = section === 'processing' && !profile.roleConfirmed && !profile.profileError && parseSettingsHash(hash)?.tab === 'thumbnails'
+  return { checkingThumbnails, admin: checkingThumbnails ? undefined : section }
+}
+
+function PersonalPanels({ active, profile }: { active: string; profile: SettingsProfile }) {
+  if (active === 'profile') return <ProfileSection profile={profile} />
+  if (active === 'compression') return <ProcessingPanel tab="compression" tabs={['compression']} />
+  if (active === 'workers' && profile.roleConfirmed && !profile.isAdmin) return <PersonalWorkers />
+  return null
 }
 
 export function SettingsPage() {
@@ -103,7 +108,7 @@ export function SettingsPage() {
   const profile = useSettingsProfile()
   const [googleAvailable, setGoogleAvailable] = useState<boolean | 'unknown' | null>(null)
   const active = resolveActiveSection(hash, profile)
-  const admin = adminSectionId(hash)
+  const { checkingThumbnails, admin } = processingAccess(hash, profile)
   const checkingGoogle = profile.profileError === '' && profile.user?.role === 'admin' && googleAvailable === null
   useHashScroll(hash)
   return <div className="storage-page">
@@ -111,9 +116,8 @@ export function SettingsPage() {
     <div className="settings-layout">
       <SettingsSidebar profile={profile} active={active} />
       <div className="settings-content">
-        {active === 'profile' && <ProfileSection profile={profile} />}
-        {active === 'compression' && <CompressionSection isAdmin={profile.isAdmin} />}
-        {active === 'workers' && profile.roleConfirmed && !profile.isAdmin && <PersonalWorkers />}
+        <PersonalPanels active={active} profile={profile} />
+        {checkingThumbnails && <ProcessingAccessLoading />}
         <StorageManagement active={active} admin={admin} isAdmin={profile.isAdmin} roleConfirmed={profile.roleConfirmed}
           profileError={profile.profileError} googleAvailable={googleAvailable} checkingGoogle={checkingGoogle} LinkComponent={PageLink} />
         {profile.isAdmin && <SettingsAdministration active={active} onGoogleAvailability={setGoogleAvailable} />}

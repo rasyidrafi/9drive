@@ -5,11 +5,11 @@ import type { ReviewAction, useReviewAction } from './compression-review-action-
 type ActionProps = {
   id: string
   blockedReason: string
+  previewsReady: boolean
   action: ReturnType<typeof useReviewAction>
-  onClose: () => void
 }
 
-export function ReviewActions({ id, blockedReason, action, onClose }: ActionProps) {
+export function ReviewActions({ id, blockedReason, previewsReady, action }: ActionProps) {
   const [confirming, setConfirming] = useState(false)
   const [actionError, setActionError] = useState('')
   const blockedNoteId = `${id}-blocked`
@@ -21,46 +21,47 @@ export function ReviewActions({ id, blockedReason, action, onClose }: ActionProp
   }
 
   function submit(choice: ReviewAction) {
-    if (busy !== null) return
+    if (busy !== null || (choice === 'replace' && (!previewsReady || blockedReason !== ''))) return
     setActionError('')
     void runAction(choice, setActionError)
   }
 
   return (
-    <>
+    <div className="compression-review__footer">
       {actionError && <p className="compression-review__error" role="alert">{actionError}</p>}
       {blockedReason && <p id={blockedNoteId} className="compression-review__blocked">{blockedReason}</p>}
       {confirming ? (
-        <ReplaceConfirmation id={`${id}-confirm`} busy={busy} onCancel={() => changeConfirmation(false)} onReplace={() => submit('replace')} />
+        <ReplaceConfirmation id={`${id}-confirm`} busy={busy} disabled={!previewsReady || blockedReason !== ''} onCancel={() => changeConfirmation(false)} onReplace={() => submit('replace')} />
       ) : (
-        <div className="compression-review__footer">
-          <Button type="button" variant="ghost" disabled={busy !== null} onClick={onClose}>Close</Button>
+        <>
+          <p className="compression-review__warning" role="note">Replacing permanently deletes the original.</p>
+          <p className="compression-review__description">Keeping the original discards the compressed copy.</p>
           <div className="compression-review__actions">
-            <Button type="button" variant="outline" loading={busy === 'discard'} disabled={busy !== null} onClick={() => submit('discard')}>
+            <Button type="button" size="sm" variant="outline" loading={busy === 'discard'} disabled={busy !== null} onClick={() => submit('discard')}>
               Keep original
             </Button>
-            <Button type="button" variant="danger" disabled={busy !== null || blockedReason !== ''}
+            <Button type="button" size="sm" disabled={busy !== null || blockedReason !== '' || !previewsReady}
               aria-describedby={blockedReason ? blockedNoteId : undefined} onClick={() => changeConfirmation(true)}>
               Replace original
             </Button>
           </div>
-        </div>
+        </>
       )}
-    </>
+    </div>
   )
 }
 
-type ConfirmationProps = { id: string; busy: ReviewAction | null; onCancel: () => void; onReplace: () => void }
+type ConfirmationProps = { id: string; busy: ReviewAction | null; disabled: boolean; onCancel: () => void; onReplace: () => void }
 
-function ReplaceConfirmation({ id, busy, onCancel, onReplace }: ConfirmationProps) {
+function ReplaceConfirmation({ id, busy, disabled, onCancel, onReplace }: ConfirmationProps) {
   return (
     <div className="compression-review__confirm" role="group" aria-labelledby={id}>
       <p id={id}>
-        <strong>Replace original permanently?</strong> The original file will be deleted and the compressed copy will take its place. This cannot be undone.
+        Permanently replace this file with the compressed copy? This cannot be undone.
       </p>
       <div className="compression-review__actions">
-        <Button type="button" variant="outline" disabled={busy !== null} onClick={onCancel}>Cancel</Button>
-        <Button type="button" variant="danger" loading={busy === 'replace'} disabled={busy !== null} onClick={onReplace}>
+        <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={onCancel}>Cancel</Button>
+        <Button type="button" size="sm" variant="danger" loading={busy === 'replace'} disabled={busy !== null || disabled} onClick={onReplace}>
           Replace permanently
         </Button>
       </div>

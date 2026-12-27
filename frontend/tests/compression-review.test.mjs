@@ -104,12 +104,13 @@ test('review renders original and compressed panes side by side with sizes, savi
   assert.equal(html.match(/class="compression-review__pane"/g)?.length, 2)
   assert.match(html, /JPEG/)
   assert.match(html, /WebP/)
-  assert.match(html, /1\.00 MB/)
-  assert.match(html, /716\.80 KB/)
-  assert.match(html, /Saved/)
-  assert.match(html, /307\.20 KB \(30%\)/)
-  assert.match(html, /Output expires/)
-  assert.match(html, /<time dateTime="2030-01-10T12:00:00\.000Z">/)
+  assert.match(html, /1\.0 MB/)
+  assert.match(html, /716\.8 KB/)
+  assert.match(html, /Save /)
+  assert.match(html, /307\.2 KB \(30%\)/)
+  assert.match(html, /<time dateTime="2030-01-10T12:00:00\.000Z"/)
+  assert.doesNotMatch(html, /compression-review__summary|compression-review__badge/)
+  assert.match(html, /Keeping the original discards the compressed copy/)
   assert.match(html, /Replacing permanently deletes the original/)
   assert.match(html, /Keep original/)
   assert.match(html, /Replace original/)
@@ -160,7 +161,7 @@ test('video review labels formats and savings', () => {
   }))
   assert.match(html, /MOV/)
   assert.match(html, /MP4/)
-  assert.match(html, /50\.00 MB \(50%\)/)
+  assert.match(html, /50\.0 MB \(50%\)/)
 })
 
 test('review modules do not access browser storage or bearer credentials', async () => {
@@ -173,12 +174,15 @@ test('review modules do not access browser storage or bearer credentials', async
   }
 })
 
-test('stylesheet is scoped to the review dialog, supports themes and stacks on mobile', async () => {
+test('stylesheet is scoped to the review dialog and keeps both previews side by side on mobile', async () => {
   const css = await readFile(cssPath, 'utf8')
   assert.match(css, /\.compression-review-dialog\[open\]/)
   assert.match(css, /\.compression-review__grid/)
   assert.match(css, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
-  assert.match(css, /@media \(max-width: 760px\)/)
+  assert.match(css, /@media \(max-width: 490px\)/)
+  assert.doesNotMatch(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+  assert.match(css, /background:\s*#121212/)
+  assert.match(css, /object-fit:\s*contain/)
   assert.match(css, /var\(--surface\)/)
   assert.match(css, /var\(--ink\)/)
   assert.match(css, /var\(--line\)/)

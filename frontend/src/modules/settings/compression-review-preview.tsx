@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatBytes } from '@/lib/api'
-import { compressionMediaKind, compressionPreviewUrl, formatCompressionMime, type CompressionReviewJob, type CompressionSide, type MediaKind } from './compression-review-model'
+import { compressionMediaKind, compressionPreviewUrl, formatCompressionMime, reviewBytes, type CompressionReviewJob, type CompressionSide, type MediaKind } from './compression-review-model'
+import { CompressionReviewPlayer, type Dimensions } from './compression-review-player'
 import type { usePreviewComparison } from './compression-review-preview-state'
 
 type Preview = ReturnType<typeof usePreviewComparison>
-type ComparisonProps = { id: string; job: CompressionReviewJob; preview: Preview; outputAvailable: boolean }
+type ComparisonProps = { id: string; job: CompressionReviewJob; preview: Preview; outputAvailable: boolean; onReadyChange: (side: CompressionSide, ready: boolean) => void; onDimensions: (dimensions: Dimensions) => void }
 
-export function PreviewComparison({ id, job, preview, outputAvailable }: ComparisonProps) {
+export function PreviewComparison({ id, job, preview, outputAvailable, onReadyChange, onDimensions }: ComparisonProps) {
   return (
     <>
       {preview.error && (
@@ -18,18 +18,25 @@ export function PreviewComparison({ id, job, preview, outputAvailable }: Compari
           <RetryPreview onClick={preview.retry} />
         </div>
       )}
-      <div className="compression-review__grid" key={preview.attempt}>
-        <PreviewPane side="original" headingId={`${id}-original`} job={job} preview={preview} available />
-        <PreviewPane side="output" headingId={`${id}-output`} job={job} preview={preview} available={outputAvailable} />
+      <div className="compression-review__grid" data-motion={/^(video\/|image\/gif)/i.test(job.mimeType)} key={preview.attempt}>
+        <PreviewPane side="original" headingId={`${id}-original`} job={job} preview={preview} available onReadyChange={onReadyChange} onDimensions={onDimensions} />
+        <PreviewPane side="output" headingId={`${id}-output`} job={job} preview={preview} available={outputAvailable} onReadyChange={onReadyChange} />
       </div>
     </>
   )
 }
 
-type PaneProps = { side: CompressionSide; headingId: string; job: CompressionReviewJob; preview: Preview; available: boolean }
-type Dimensions = { width: number; height: number }
+type PaneProps = { side: CompressionSide; headingId: string; job: CompressionReviewJob; preview: Preview; available: boolean; onReadyChange: (side: CompressionSide, ready: boolean) => void; onDimensions?: (dimensions: Dimensions) => void }
 
-function PreviewPane({ side, headingId, job, preview, available }: PaneProps) {
+function validDimensions({ width, height }: Dimensions) {
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+}
+
+function isLoadingPreview(state: { failed: boolean; dimensions: Dimensions | null; error: string; kind: MediaKind | null }) {
+  return !state.failed && !state.dimensions && !state.error && state.kind !== null
+}
+
+function PreviewPane({ side, headingId, job, preview, available, onReadyChange, onDimensions }: PaneProps) {
   const [failed, setFailed] = useState(false)
   const [dimensions, setDimensions] = useState<Dimensions | null>(null)
   const original = side === 'original'
@@ -37,36 +44,30 @@ function PreviewPane({ side, headingId, job, preview, available }: PaneProps) {
   const mime = original ? job.mimeType : job.outputMime
   const bytes = original ? job.originalBytes : job.outputBytes
   const kind = available ? compressionMediaKind(mime) : null
-  const format = available && Boolean(mime) ? formatCompressionMime(mime) : 'Unavailable'
+  const format = kind === null ? 'Unavailable' : formatCompressionMime(mime)
+  const loading = isLoadingPreview({ failed, dimensions, error: preview.error, kind })
 
-  function updateDimensions({ width, height }: Dimensions) {
-    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) setDimensions({ width, height })
+  function updateDimensions(value: Dimensions) {
+    if (validDimensions(value)) {
+      setDimensions(value)
+      onDimensions?.(value)
+      onReadyChange(side, true)
+    }
   }
 
   return (
     <section className="compression-review__pane" aria-labelledby={headingId}>
-      <header className="compression-review__pane-head">
-        <h3 id={headingId} className="compression-review__pane-title">{title}</h3>
-        <span className="compression-review__badge">{format}</span>
-      </header>
-      <div className="compression-review__stage" aria-busy={preview.loading || undefined}>
+      <div className="compression-review__stage" aria-busy={loading}>
         <PreviewStage available={available} kind={kind} preview={preview} failed={failed}
-          source={{ job, title, side }} onDimensions={updateDimensions} onError={() => setFailed(true)} />
+          source={{ job, title, side }} onDimensions={updateDimensions} onError={() => { setFailed(true); onReadyChange(side, false) }} />
+
       </div>
-      <dl className="compression-review__facts">
-        <div><dt>Format</dt><dd>{format}</dd></div>
-        <div><dt>Dimensions</dt><dd><DimensionsLabel dimensions={dimensions} unavailable={kind === null || preview.error !== ''} failed={failed} /></dd></div>
-        <div><dt>Size</dt><dd>{Boolean(bytes) ? formatBytes(bytes) : 'Unavailable'}</dd></div>
-      </dl>
+      <div className="compression-review__pane-head">
+        <h3 id={headingId} className="compression-review__pane-title">{title}</h3>
+        <span>{format} · {Boolean(bytes) ? reviewBytes(bytes) : 'Unavailable'}</span>
+      </div>
     </section>
   )
-}
-
-function DimensionsLabel({ dimensions, unavailable, failed }: { dimensions: Dimensions | null; unavailable: boolean; failed: boolean }) {
-  if (unavailable) return 'Unavailable'
-  if (dimensions !== null) return `${dimensions.width} × ${dimensions.height}`
-  if (failed) return 'Unavailable'
-  return <Skeleton variant="inline" label="Loading dimensions…" />
 }
 
 function RetryPreview({ onClick }: { onClick: () => void }) {
@@ -101,17 +102,17 @@ function PreviewStage({ available, kind, preview, failed, source, onDimensions, 
   }
   const { job, side, title } = source
   const url = compressionPreviewUrl(job.id, { side, token: preview.token })
-  return <ReviewMedia kind={kind} name={job.name} title={title} url={url} onDimensions={onDimensions} onError={onError} />
+  const mimeType = side === 'original' ? job.mimeType : job.outputMime
+  return <ReviewMedia kind={kind} mimeType={mimeType ?? ''} name={job.name} title={title} url={url} onDimensions={onDimensions} onError={onError} />
 }
 
-type ReviewMediaProps = MediaEvents & { kind: MediaKind; name: string; title: string; url: string }
+type ReviewMediaProps = MediaEvents & { kind: MediaKind; mimeType: string; name: string; title: string; url: string }
 
-function ReviewMedia({ kind, name, title, url, onDimensions, onError }: ReviewMediaProps) {
-  if (kind === 'video') {
+function ReviewMedia({ kind, mimeType, name, title, url, onDimensions, onError }: ReviewMediaProps) {
+  if (kind === 'video' || /^(image\/webp|image\/gif)(?:\s*;|$)/i.test(mimeType)) {
     return (
-      <video src={url} controls preload="metadata" playsInline aria-label={`${title} video: ${name}`}
-        onLoadedMetadata={({ currentTarget }) => onDimensions({ width: currentTarget.videoWidth, height: currentTarget.videoHeight })}
-        onError={onError} />
+      <CompressionReviewPlayer url={url} mimeType={mimeType} title={`${title}: ${name}`}
+        onDimensions={onDimensions} onError={onError} />
     )
   }
   return (

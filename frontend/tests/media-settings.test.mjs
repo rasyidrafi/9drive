@@ -165,8 +165,7 @@ test('MediaWorkers owns thumbnail routing while the parent owns the Workers head
   assert.match(jobs, /filteredHash\('workers', 'thumbnails'\)/)
   const processing = source.slice(source.indexOf('export function MediaProcessing'))
   assert.doesNotMatch(processing, /<h3 id="media-processing-title">Media processing<\/h3>/)
-  assert.match(processing, /filteredHash\('workers', 'thumbnails'\)/)
-  assert.match(processing, /filteredHash\('jobs', 'thumbnails'\)/)
+  assert.doesNotMatch(processing, /filteredHash\('(workers|jobs)', 'thumbnails'\)/)
 })
 
 test('CSS is scoped to .settings-media and uses Folio tokens', () => {
@@ -184,9 +183,9 @@ test('all three media panels render without props; Workers adds no second top-le
   const jobsHtml = renderToString(withRouter(createElement(MediaJobs)))
   assert.match(workersHtml, /Loading media workers/)
   assert.doesNotMatch(workersHtml, /<h3\b/)
-  assert.match(processingHtml, /New uploads &amp; imports/)
+  assert.match(processingHtml, /Automatic thumbnail generation/)
   assert.equal((source.match(/role="switch" className="policy-switch"/g) ?? []).length, 2)
-  assert.match(processingHtml, /Refresh/)
+  assert.match(processingHtml, /Automatic thumbnail generation/)
   assert.doesNotMatch(processingHtml, /<h3[^>]*>Media processing<\/h3>/)
   assert.match(jobsHtml, /Recent jobs/)
   assert.match(jobsHtml, /Refresh/)

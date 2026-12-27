@@ -199,6 +199,9 @@ export type CompressionOverview = {
   jobs: CompressionJob[]
   nextCursor: string | null
   savedBytes: string
+  savedImageBytes: string
+  savedVideoBytes: string
+  reviewCount: number
 }
 
 export function compressionListPath(

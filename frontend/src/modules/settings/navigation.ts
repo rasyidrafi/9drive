@@ -8,11 +8,12 @@ export const adminFilterLabels: Record<AdminFilter, string> = {
   ai: 'AI',
 }
 
-export const processingTabs = ['thumbnails', 'ai', 'index'] as const
+export const processingTabs = ['thumbnails', 'compression', 'ai', 'index'] as const
 export type ProcessingTab = (typeof processingTabs)[number]
 
 export const processingTabLabels: Record<ProcessingTab, string> = {
   thumbnails: 'Thumbnails',
+  compression: 'Compression',
   ai: 'AI features',
   index: 'Index & people',
 }
@@ -151,8 +152,8 @@ export function parseSettingsHash(rawHash: string): SettingsLocation | null {
   if (!hash) return null
   const legacy = legacyHashes.get(hash)
   if (legacy) return { ...legacy }
-  if (compressionTabs.some((tab) => matchesTab(hash, { prefix: 'compression', value: tab }))) {
-    return location({ section: 'compression' })
+  if (hash === 'compression' || compressionTabs.some((tab) => matchesTab(hash, { prefix: 'compression', value: tab }))) {
+    return location({ section: 'compression', tab: 'compression' })
   }
   if (personalSections.has(hash as SettingsSectionId)) {
     return location({ section: hash as SettingsSectionId })
@@ -166,6 +167,7 @@ export function resolveSettingsSection(
 ): SettingsSectionId {
   const parsed = parseSettingsHash(rawHash)
   if (!parsed) return 'storage'
+  if (parsed.tab === 'compression') return options.isAdmin ? 'processing' : 'compression'
   if (parsed.section === 'workers' && options.adminReady) return 'workers'
   if (!isAdminSection(parsed.section)) return parsed.section
   if (options.isAdmin) return parsed.section
@@ -177,6 +179,7 @@ export function settingsSectionHash(section: SettingsSectionId) {
 }
 
 export function processingHash(tab: ProcessingTab) {
+  if (tab === 'compression') return compressionHash('settings')
   return tab === 'thumbnails' ? '#processing' : `#processing-${tab}`
 }
 
@@ -185,7 +188,7 @@ export function filteredHash(section: 'workers' | 'jobs', filter: AdminFilter) {
 }
 
 export function processingTabsFor(aiAvailable: boolean): readonly ProcessingTab[] {
-  return aiAvailable ? processingTabs : processingTabs.filter((tab) => tab === 'thumbnails')
+  return aiAvailable ? processingTabs : processingTabs.filter((tab) => tab === 'thumbnails' || tab === 'compression')
 }
 
 export function adminFiltersFor(

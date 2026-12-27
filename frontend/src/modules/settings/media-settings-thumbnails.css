@@ -1,0 +1,12 @@
+.thumbnail-heading { font-size: 15px; font-weight: 600; margin: 21px 0 3px; }
+.thumbnail-rows { min-width: 0; border: 0; margin: 0; padding: 0; }
+.thumbnail-generation { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.thumbnail-settings .policy-row { padding: 12px 0; border: 0; }
+.thumbnail-settings .policy-row .storage-meta { font-size: 13px; margin-top: 2px; }
+.thumbnail-status { color: var(--accent); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.thumbnail-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.thumbnail-backfill { padding: 17.5px 0; border-bottom: 1px solid var(--line); }
+
+.thumbnail-backfill h4 { font-size: 15px; }
+.thumbnail-backfill .settings-media-heading { gap: 4px; }
+.thumbnail-backfill button { min-height: 32px; height: 32px; padding-inline: 10.5px; }

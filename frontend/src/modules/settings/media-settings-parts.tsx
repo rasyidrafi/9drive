@@ -1,10 +1,10 @@
+import { ProcessingSummarySkeleton } from './processing-storage-summary'
 import { Button } from '@/components/ui/button'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { formatMediaDate, type MediaOverview } from './media'
 
 const WORKER_SKELETON_LINES = 4
-const PROCESSING_SKELETON_LINES = 2
 
 export function TimeText({ value, fallback }: { value: string | null | undefined; fallback: string }) {
   if (value === null || value === undefined || value === '' || !Number.isFinite(Date.parse(value))) return <>{fallback}</>
@@ -38,15 +38,14 @@ export function WorkersLoading() {
 }
 
 export function ProcessingLoading() {
-  return <LoadingRegion label="Loading media processing…" className="storage-stack">
-    <Bone w={190} h={21} />
-    <div className="storage-stack">
-      <Lines width="68%" />
-      <Lines width="54%" />
+  return <LoadingRegion label="Loading media processing…" className="thumbnail-settings">
+    <h4 className="thumbnail-heading">Automatic thumbnail generation</h4>
+    <div className="thumbnail-generation">{[0, 1, 2].map(index => <div className="policy-row" key={index}>
+      <Bone w={18} h={18} /><Lines width="68%" /><Bone w={38} h={20} />
+    </div>)}</div>
+    <div className="thumbnail-backfill storage-row">
+      <div className="settings-media-heading"><Bone w={110} h={18} /><Bone w="min(330px, 65vw)" h={14} /></div><Bone w={135} h={32} />
     </div>
-    <div className="settings-media-facts">
-      {[...new Array(PROCESSING_SKELETON_LINES).keys()].map((index) => <Lines key={index} />)}
-    </div>
-    <Bone w={154} h={36} />
+    <ProcessingSummarySkeleton heading="Storage" rows={['Images', 'Videos', 'Faces (People)']} />
   </LoadingRegion>
 }

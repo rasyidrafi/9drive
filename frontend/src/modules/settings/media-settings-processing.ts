@@ -1,13 +1,6 @@
-import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import type { Feedback } from '@/modules/storage/storage-feedback'
-import {
-  buildAutomationPatch,
-  isAutomationDirty,
-  notifyMediaChanged,
-  type AutomationDraft,
-  type MediaOverview,
-  type PolicyPatch,
-} from './media'
+import { notifyMediaChanged, type AutomationDraft, type MediaOverview, type PolicyPatch } from './media'
 
 type AutomationEditorOptions = {
   data: MediaOverview | null
@@ -27,60 +20,22 @@ type BackfillOptions = {
   start: () => Promise<void>
 }
 
-function automationEditorDirty(data: MediaOverview | null, automation: AutomationDraft | null) {
-  if (data === null || automation === null) return false
-  return isAutomationDirty(automation, data.policy)
-}
-
-function automationTurnsOff(data: MediaOverview | null, automation: AutomationDraft | null) {
-  if (data === null || automation === null) return false
-  return (data.policy.imageEnabled && !automation.imageEnabled) || (data.policy.videoEnabled && !automation.videoEnabled)
-}
-
-function savedAutomation(data: MediaOverview | null): AutomationDraft | null {
-  return data ? { imageEnabled: data.policy.imageEnabled, videoEnabled: data.policy.videoEnabled } : null
-}
-
-function selectAutomationDraft(draft: AutomationDraft | null, saved: AutomationDraft | null) {
-  if (draft === null || saved === null) return saved
-  return isAutomationDirty(draft, saved) ? draft : saved
-}
-
-function changedAutomation({ automation, field, checked }: {
-  automation: AutomationDraft; field: keyof AutomationDraft; checked: boolean
-}) {
-  return field === 'imageEnabled' ? { ...automation, imageEnabled: checked } : { ...automation, videoEnabled: checked }
-}
-
-function useAutomationDraft(data: MediaOverview | null) {
-  const [draft, setDraft] = useState<AutomationDraft | null>(null)
-  const saved = savedAutomation(data)
-  return { automation: selectAutomationDraft(draft, saved), setDraft }
-}
-
 export function useAutomationEditor({ data, setData, loading, hasError, refresh, savePolicy }: AutomationEditorOptions) {
-  const { automation, setDraft } = useAutomationDraft(data)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [saving, setSaving] = useState(false)
-  const readBlocked = loading || hasError
-  const disabled = saving || readBlocked
-  const automationDirty = automationEditorDirty(data, automation)
-  const turningOff = automationTurnsOff(data, automation)
+  const disabled = saving || loading || hasError
 
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    if (data === null || automation === null || disabled) return
-    const patch = buildAutomationPatch(automation, data.policy)
-    if (Object.keys(patch).length === 0) return
+  async function change(field: keyof AutomationDraft, checked: boolean) {
+    if (!data || disabled) return
+    const patch: PolicyPatch = { [field]: checked }
     setSaving(true)
     setFeedback(null)
+    setData(previous => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
     try {
       await savePolicy(patch)
-      setData((previous) => previous ? { ...previous, policy: { ...previous.policy, ...patch } } : previous)
-      setDraft({ ...automation, ...patch })
-      setFeedback({ text: 'Automatic generation saved.' })
       notifyMediaChanged()
     } catch {
+      setData(previous => previous ? { ...previous, policy: { ...previous.policy, [field]: field === 'imageEnabled' ? data.policy.imageEnabled : data.policy.videoEnabled } } : previous)
       setFeedback({ text: 'Could not save automatic generation. Refresh to check the current policy.', error: true })
       void refresh()
     } finally {
@@ -88,19 +43,7 @@ export function useAutomationEditor({ data, setData, loading, hasError, refresh,
     }
   }
 
-  function reset() {
-    if (data === null) return
-    setDraft(savedAutomation(data))
-    setFeedback(null)
-  }
-
-  function change(field: keyof AutomationDraft, checked: boolean) {
-    if (automation === null) return
-    setFeedback(null)
-    setDraft(changedAutomation({ automation, field, checked }))
-  }
-
-  return { automation, automationDirty, turningOff, feedback, saving, disabled, save, reset, change }
+  return { automation: data?.policy ?? null, feedback, saving, disabled, change }
 }
 
 export function useBackfillAction({ data, loading, hasError, savingAutomation, refresh, start }: BackfillOptions) {

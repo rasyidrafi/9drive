@@ -31,8 +31,21 @@ before(async (context) => {
     configFile: false, envFile: false,
     plugins: [{
       name: 'mock-review-api', enforce: 'pre',
-      resolveId(id) { if (id === `${src}/lib/api`) return '\0review-api' },
+      resolveId(id) {
+        if (id === `${src}/lib/api`) return '\0review-api'
+        if (id === './compression-review-player') return '\0review-player'
+      },
       load(id) {
+        if (id === '\0review-player') return `
+          import { createElement } from 'react'
+          export function CompressionReviewPlayer({url, mimeType, title, onDimensions, onError}) {
+            return mimeType.startsWith('video/')
+              ? createElement('video', {src: url, controls: true, preload: 'metadata', playsInline: true,
+                  'aria-label': title, onLoadedMetadata: e => onDimensions({ width: e.currentTarget.videoWidth, height: e.currentTarget.videoHeight }), onError})
+              : createElement('img', {src: url, alt: title,
+                  onLoad: e => onDimensions({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight }), onError})
+          }
+        `
         if (id === '\0review-api') return `
           export { API_URL, formatBytes, formatDate } from '/src/lib/api.ts'
           export const apiFetch = (...args) => globalThis.compressionReviewTestFetch(...args)
@@ -100,7 +113,7 @@ test('preview POST supplies one short-lived token for correctly encoded image UR
   assertMediaUrl(media()[1], `${endpoint}/output`)
 })
 
-test('both video panes have native controls and display their own loaded metadata', async () => {
+test('both video players load independently and original dimensions appear in the description', async () => {
   await render({ ...job, name: 'Trip clip.mov', mimeType: 'video/quicktime', outputMime: 'video/mp4' })
   await resolve(calls[0], { token })
   const videos = media()
@@ -111,13 +124,13 @@ test('both video panes have native controls and display their own loaded metadat
     assert.equal(video.controls, true)
     assert.equal(video.preload, 'metadata')
     assert.equal(video.playsInline, true)
-    assert.equal(video.getAttribute('aria-label'), `${title} video: Trip clip.mov`)
+    assert.equal(video.getAttribute('aria-label'), `${title}: Trip clip.mov`)
     assertMediaUrl(video, `${endpoint}/${index === 0 ? 'original' : 'output'}`)
     const width = 640 - index * 320
     const height = 480 - index * 240
     Object.defineProperties(video, { videoWidth: { value: width }, videoHeight: { value: height } })
     await act(async () => video.dispatchEvent(new window.Event('loadedmetadata')))
-    assert.ok(video.closest('section').textContent.includes(`${width} × ${height}`))
+    if (index === 0) assert.match(container.querySelector('dialog [id$="-description"]').textContent, /Trip clip\.mov · 640 × 480 px/)
   }
 })
 
@@ -185,8 +198,13 @@ for (const action of ['replace', 'discard']) {
     await render()
     assert.match(container.querySelector('[role="note"]').textContent, /Replacing permanently deletes the original/)
     if (action === 'replace') {
+      await resolve(calls[0], { token })
+      for (const image of media()) {
+        Object.defineProperties(image, { naturalWidth: { value: 640 }, naturalHeight: { value: 480 } })
+        await act(async () => image.dispatchEvent(new window.Event('load')))
+      }
       await click('Replace original')
-      assert.match(container.querySelector('[role="group"]').textContent, /Replace original permanently\?.*This cannot be undone/)
+      assert.match(container.querySelector('[role="group"]').textContent, /Permanently replace this file.*This cannot be undone/)
       assert.equal(calls.length, 1)
       await click('Cancel')
       assert.equal(calls.length, 1)
@@ -204,3 +222,21 @@ for (const action of ['replace', 'discard']) {
     assert.deepEqual(events, ['changed', 'closed'])
   })
 }
+
+test('replacement waits for each preview independently and a failed preview blocks it', async () => {
+  await render()
+  const replace = () => [...container.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Replace original')
+  assert.equal(replace().disabled, true)
+  await resolve(calls[0], { token })
+  const [original, output] = media()
+  assert.equal(container.querySelectorAll('.compression-review__stage[aria-busy="true"]').length, 2)
+  Object.defineProperties(original, { naturalWidth: { value: 640 }, naturalHeight: { value: 480 } })
+  await act(async () => original.dispatchEvent(new window.Event('load')))
+  assert.equal(container.querySelectorAll('.compression-review__stage[aria-busy="true"]').length, 1)
+  assert.equal(replace().disabled, true)
+  Object.defineProperties(output, { naturalWidth: { value: 320 }, naturalHeight: { value: 240 } })
+  await act(async () => output.dispatchEvent(new window.Event('load')))
+  assert.equal(replace().disabled, false)
+  await act(async () => output.dispatchEvent(new window.Event('error')))
+  assert.equal(replace().disabled, true)
+})

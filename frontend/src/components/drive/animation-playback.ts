@@ -75,11 +75,13 @@ function useAnimationClock({ clip, durationMs, loop, rate, playing, onEnded }: A
   return { timeMs, seekToTime, waiting }
 }
 
-type AnimationClipOptions = { src?: string; delaysMs?: number[]; mimeType: string; onAnimated: (animated: boolean) => void }
+type AnimationClipOptions = { src?: string; delaysMs?: number[]; mimeType: string; onAnimated: (animated: boolean) => void; onReady?: (clip: AnimationClip) => void }
 
-function useAnimationClip({ src, mimeType, delaysMs, onAnimated }: AnimationClipOptions) {
+function useAnimationClip({ src, mimeType, delaysMs, onAnimated, onReady }: AnimationClipOptions) {
   const [clip, setClip] = useState<AnimationClip>()
   const [failed, setFailed] = useState(false)
+  const onReadyRef = useRef(onReady)
+  useEffect(() => { onReadyRef.current = onReady }, [onReady])
   const onAnimatedRef = useRef(onAnimated)
   useEffect(() => { onAnimatedRef.current = onAnimated }, [onAnimated])
   useEffect(() => {
@@ -98,7 +100,8 @@ function useAnimationClip({ src, mimeType, delaysMs, onAnimated }: AnimationClip
       }
       retained = loaded
       setClip(loaded)
-      if (!loaded) {
+      if (loaded) onReadyRef.current?.(loaded)
+      else {
         setFailed(true)
         onAnimatedRef.current(false)
       }

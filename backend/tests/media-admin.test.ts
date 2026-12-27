@@ -33,6 +33,9 @@ const files = new Map<string, Row>()
 const upsertCalls: Row[] = []
 const transactions: Row[] = []
 const rawQueries: string[] = []
+const faceBytes = new Map<string, bigint>()
+const { installPeopleThumbnails } = require('../src/modules/media/people-thumbnails.js') as typeof import('../src/modules/media/people-thumbnails.js')
+let wakeCount = 0
 
 const policyDefaults = {
   imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external',
@@ -169,6 +172,13 @@ Reflect.set(prisma.mediaJob, 'findMany', async ({ where, select, orderBy, take }
   return rows.map(row => pick(row, select))
 })
 
+Reflect.set(prisma, '$queryRaw', async (_sql: TemplateStringsArray, faceUserId: string, mediaUserId: string) => {
+  assert.equal(faceUserId, mediaUserId)
+  const sum = (task: string) => [...jobs.values()].filter(row => row.userId === mediaUserId && row.task === task)
+    .reduce((total, row) => total + BigInt(row.outputBytes ?? 0), 0n).toString()
+  return [{ images: sum('image.thumbnail'), videos: sum('video.thumbnail'), faces: (faceBytes.get(faceUserId) ?? 0n).toString() }]
+})
+
 Reflect.set(prisma.mediaJob, 'updateMany', async ({ where, data }: Row) => updateRows(jobs, where, data))
 
 Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, options: Row) => {
@@ -226,6 +236,8 @@ before(async () => {
 })
 beforeEach(() => {
   workers.clear(); policies.clear(); jobs.clear(); files.clear()
+  faceBytes.clear(); wakeCount = 0
+  installPeopleThumbnails({ enabled: async userId => userId === owner, generateMissing: () => { wakeCount++ } })
   upsertCalls.length = 0; transactions.length = 0; rawQueries.length = 0
 })
 after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
@@ -270,6 +282,7 @@ test('owner media routes isolate member settings and workers and exclude admin a
   assert.equal(overview.status, 200)
   const body = await overview.json() as Row
   assert.deepEqual(body.workers.map((worker: Row) => worker.id), [own.id])
+  assert.equal(body.faceThumbnailsEnabled, false)
   assert.equal((await request('PATCH', `/workers/${foreign.id}`, { status: 'paused' })).status, 404)
   assert.equal((await request('PATCH', `/workers/${own.id}`, { status: 'paused' })).status, 204)
   assert.equal((await request('PATCH', '/policy', { imageRouting: 'external-only' })).status, 204)
@@ -294,6 +307,8 @@ test('overview returns policy defaults and managed metadata with scoped workers 
   assert.deepEqual(empty.body.workers, [])
   assert.deepEqual(empty.body.counts, {})
   assert.equal(empty.body.outputBytes, 0)
+  assert.deepEqual(empty.body.thumbnailBytes, { images: '0', videos: '0', faces: '0', total: '0' })
+  assert.equal(empty.body.faceThumbnailsEnabled, true)
   assert.deepEqual(empty.body.jobs, [])
 
   policies.set(owner, {
@@ -348,6 +363,7 @@ test('overview returns policy defaults and managed metadata with scoped workers 
 
   assert.deepEqual(body.counts, { completed: 1, failed: 1 })
   assert.equal(body.outputBytes, 123)
+  assert.deepEqual(body.thumbnailBytes, { images: '123', videos: '0', faces: '0', total: '123' })
   assert.deepEqual(body.jobs, [
     {
       id: newer.id, task: 'image.thumbnail', status: 'failed', fileId: secondFile.id,
@@ -360,6 +376,19 @@ test('overview returns policy defaults and managed metadata with scoped workers 
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
   ])
+})
+
+test('thumbnail breakdown uses owner bytes and sums as integers without losing precision', async () => {
+  addJob({ task: 'image.thumbnail', outputBytes: 100 })
+  addJob({ task: 'video.thumbnail', outputBytes: 200 })
+  addJob({ userId: other, outputBytes: 999 })
+  faceBytes.set(owner, 9007199254740993n)
+  faceBytes.set(other, 500n)
+  const result = await call('GET', '/overview')
+  assert.deepEqual(result.body.thumbnailBytes, {
+    images: '100', videos: '200', faces: '9007199254740993', total: '9007199254741293',
+  })
+  assert.equal(result.body.outputBytes, 300)
 })
 
 test('PATCH policy validates only the four non-backfill fields and merges partial updates', async () => {
@@ -398,10 +427,12 @@ test('POST backfill starts a fresh owner checkpoint and rejects extra fields', a
   })
   const invalid = await call('POST', '/backfill', { cursor: 'old-cursor' })
   assert.equal(invalid.status, 400)
+  assert.equal(wakeCount, 0)
   assert.equal(policies.get(owner)!.backfillActive, false)
   assert.equal(policies.get(owner)!.backfillCursor, 'old-cursor')
 
   const started = await call('POST', '/backfill', {})
+  assert.equal(wakeCount, 1)
   assert.equal(started.status, 204)
   assert.equal(started.body, null)
   assert.equal(policies.get(owner)!.backfillActive, true)
