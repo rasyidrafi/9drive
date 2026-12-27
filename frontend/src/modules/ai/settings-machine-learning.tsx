@@ -110,7 +110,6 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
       refreshWorkers()
       refreshBuiltins()
     }
-    refresh()
     const timer = window.setInterval(refresh, WORKER_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
   }, [panel, refreshWorkers, refreshBuiltins])

@@ -1,3 +1,4 @@
+import { PanelContent } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
 import { RegisterWorkerButton } from './register-worker-button'
@@ -52,7 +53,7 @@ export function CompressionWorkersAdmin({ personal = false }: { personal?: boole
     onSuccess: setWorkerFeedback,
   })
   return (
-    <div className="storage-stack settings-compression">
+    <PanelContent><div className="storage-stack settings-compression">
       <SettingsRefresh
         scope="workers-compression"
         onClick={refreshWorkers}
@@ -87,7 +88,7 @@ export function CompressionWorkersAdmin({ personal = false }: { personal?: boole
       <CompressionJobsLink personal={personal} />
       <CompressionRegistrationDialogs registration={registration} />
       <CompressionRevokeDialog lifecycle={lifecycle} readBlocked={readBlocked} />
-    </div>
+    </div></PanelContent>
   )
 }
 

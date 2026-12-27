@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { SettingsPanel, useVisited } from './settings-panel'
 import { useLocation } from 'react-router'
 import { ProcessingLoading } from './media-settings-parts'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './media-settings'
@@ -33,12 +33,6 @@ function resolveRefreshScope({ active, tab, effectiveFilter }: { active: string;
   return 'inactive'
 }
 
-function useVisitedExtension(extensionOpen: boolean) {
-  const [visited, setVisited] = useState(extensionOpen)
-  if (extensionOpen && !visited) setVisited(true)
-  return visited || extensionOpen
-}
-
 function isExtensionOpen(active: string, aiAvailable: boolean) {
   return aiAvailable && (active === 'processing' || active === 'workers' || active === 'jobs')
 }
@@ -58,8 +52,8 @@ function useAdministrationView(active: string) {
   // WHY: Old unfiltered hashes remain valid, but resolve to one concrete type.
   const effectiveFilter: AdminFilter = filters.includes(filter) ? filter : 'thumbnails'
   const extensionOpen = isExtensionOpen(active, aiAvailable)
-  const visitedAi = useVisitedExtension(extensionOpen)
   const extensionPanel = resolveExtensionPanel({ active, tab, effectiveFilter })
+  const visitedAi = useVisited(extensionPanel !== null)
   const refreshScope = resolveRefreshScope({ active, tab, effectiveFilter })
   return { tab, processingTabs, filters, effectiveFilter, extensionOpen, visitedAi, extensionPanel, refreshScope }
 }
@@ -69,14 +63,14 @@ function FilterTabs({ section, value, available }: { section: 'workers' | 'jobs'
     items={available.map(id => ({ id, label: adminFilterLabel(id) }))} href={filter => filteredHash(section, filter)} />
 }
 
-export function ProcessingPanel({ tab, tabs, checkingAccess = false }: {
-  tab: ProcessingTab; tabs: readonly ProcessingTab[]; checkingAccess?: boolean
+export function ProcessingPanel({ tab, tabs, active = true, checkingAccess = false }: {
+  tab: ProcessingTab; tabs: readonly ProcessingTab[]; active?: boolean; checkingAccess?: boolean
 }) {
-  return <section className="storage-stack processing-view processing-policies">
-    <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />
+  return <section hidden={!active} className="storage-stack processing-view processing-policies">
+    {active && <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />}
     <SettingsTabs label="Processing" value={tab} items={tabs.map(id => ({ id, label: processingTabLabel(id) }))} href={id => processingHash(id)} />
-    {tab === 'thumbnails' && (checkingAccess ? <ProcessingLoading /> : <MediaProcessing />)}
-    {tab === 'compression' && <CompressionSettings />}
+    <SettingsPanel active={active && tab === 'thumbnails'}>{checkingAccess ? <ProcessingLoading /> : <MediaProcessing />}</SettingsPanel>
+    <SettingsPanel active={active && tab === 'compression'}><CompressionSettings /></SettingsPanel>
   </section>
 }
 
@@ -84,22 +78,22 @@ export function ProcessingAccessLoading() {
   return <ProcessingPanel tab="thumbnails" tabs={processingTabsFor(Boolean(adminSection))} checkingAccess />
 }
 
-function WorkersPanel({ filter, filters }: { filter: AdminFilter; filters: readonly AdminFilter[] }) {
-  return <section className="storage-stack processing-view">
-    <SettingsDetailHeader title="Workers" description="Manage where processing runs." />
+function WorkersPanel({ active, filter, filters }: { active: boolean; filter: AdminFilter; filters: readonly AdminFilter[] }) {
+  return <section hidden={!active} className="storage-stack processing-view">
+    {active && <SettingsDetailHeader title="Workers" description="Manage where processing runs." />}
     <FilterTabs section="workers" value={filter} available={filters} />
-    <div hidden={filter !== 'all'}><ProcessingWorkersDashboard /></div>
-    <div hidden={filter !== 'thumbnails'}><MediaWorkers /></div>
-    <div hidden={filter !== 'compression'}><CompressionWorkersAdmin /></div>
+    <SettingsPanel active={active && filter === 'all'}><ProcessingWorkersDashboard /></SettingsPanel>
+    <SettingsPanel active={active && filter === 'thumbnails'}><MediaWorkers /></SettingsPanel>
+    <SettingsPanel active={active && filter === 'compression'}><CompressionWorkersAdmin /></SettingsPanel>
   </section>
 }
 
-function JobsPanel({ filter, filters }: { filter: AdminFilter; filters: readonly AdminFilter[] }) {
-  return <section className="storage-stack processing-view">
-    <SettingsDetailHeader title="Jobs" description="Track progress and retry failed tasks." />
+function JobsPanel({ active, filter, filters }: { active: boolean; filter: AdminFilter; filters: readonly AdminFilter[] }) {
+  return <section hidden={!active} className="storage-stack processing-view">
+    {active && <SettingsDetailHeader title="Jobs" description="Track progress and retry failed tasks." />}
     <FilterTabs section="jobs" value={filter} available={filters} />
-    <div hidden={filter !== 'thumbnails'}><MediaJobs /></div>
-    <div hidden={filter !== 'compression'}><CompressionJobsAdmin /></div>
+    <SettingsPanel active={active && filter === 'thumbnails'}><MediaJobs /></SettingsPanel>
+    <SettingsPanel active={active && filter === 'compression'}><CompressionJobsAdmin /></SettingsPanel>
   </section>
 }
 
@@ -110,9 +104,9 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
   return <>
     <div hidden={active !== 'google-oauth'}><GoogleOAuthSettings onAvailability={onGoogleAvailability} /></div>
     <SettingsRefreshScope scope={refreshScope}>
-      {active === 'processing' && <ProcessingPanel tab={tab} tabs={processingTabs} />}
-      {active === 'workers' && <WorkersPanel filter={effectiveFilter} filters={filters} />}
-      {active === 'jobs' && <JobsPanel filter={effectiveFilter} filters={filters} />}
+      <ProcessingPanel active={active === 'processing'} tab={tab} tabs={processingTabs} />
+      <WorkersPanel active={active === 'workers'} filter={effectiveFilter} filters={filters} />
+      <JobsPanel active={active === 'jobs'} filter={effectiveFilter} filters={filters} />
       {visitedAi && <div className="processing-extension" hidden={!extensionOpen || extensionPanel === null}><AdminExtension panel={extensionPanel} /></div>}
     </SettingsRefreshScope>
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>

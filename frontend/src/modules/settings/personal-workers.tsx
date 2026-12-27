@@ -1,3 +1,4 @@
+import { SettingsPanel } from './settings-panel'
 import { useLocation } from 'react-router'
 import { SettingsDetailHeader, SettingsRefreshScope, SettingsTabs } from './detail'
 import { filteredHash, parseSettingsHash } from './navigation'
@@ -14,15 +15,16 @@ const filters = [
 
 export function PersonalWorkers() {
   const parsed = parseSettingsHash(useLocation().hash)
+  const active = parsed?.section === 'workers'
   const filter = parsed?.filter === 'thumbnails' || parsed?.filter === 'compression' ? parsed.filter : 'all'
   return <ProcessingWorkerScope.Provider value="me">
     <SettingsRefreshScope scope={`workers-${filter}`}>
-      <section className="storage-stack processing-view">
+      <section hidden={!active} className="storage-stack processing-view">
         <SettingsDetailHeader title="Workers" description="Manage your processing workers." />
         <SettingsTabs label="Worker types" value={filter} items={filters} href={id => filteredHash('workers', id)} />
-        {filter === 'all' && <ProcessingWorkersDashboard />}
-        {filter === 'thumbnails' && <MediaWorkers personal />}
-        {filter === 'compression' && <CompressionWorkersAdmin personal />}
+        <SettingsPanel active={active && filter === 'all'}><ProcessingWorkersDashboard /></SettingsPanel>
+        <SettingsPanel active={active && filter === 'thumbnails'}><MediaWorkers personal /></SettingsPanel>
+        <SettingsPanel active={active && filter === 'compression'}><CompressionWorkersAdmin personal /></SettingsPanel>
       </section>
     </SettingsRefreshScope>
   </ProcessingWorkerScope.Provider>

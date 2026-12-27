@@ -1,3 +1,4 @@
+import { PanelContent } from './settings-panel'
 import { useState } from 'react'
 import { ArrowRight, Film, Image as ImageIcon, ScanFace } from 'lucide-react'
 import { Link } from 'react-router'
@@ -97,7 +98,7 @@ export function MediaWorkers({ personal = false }: { personal?: boolean }) {
     notifyMediaChanged()
   }
 
-  return <div id="media-workers" className="storage-stack settings-media">
+  return <PanelContent><div id="media-workers" className="storage-stack settings-media">
     <SettingsRefresh scope="workers-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
     {overview.loading && overview.data === null && <WorkersLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
@@ -115,13 +116,13 @@ export function MediaWorkers({ personal = false }: { personal?: boolean }) {
       error={lifecycle.revokeError} onChange={(worker, status) => void lifecycle.changeStatus(worker, status)} onCancel={lifecycle.closeRevoke} />
     <WorkerTokenDialog tokenInputId="media-worker-token" copyState={token.copyState} onCopy={() => void token.copyToken()} onClose={token.close}
       worker={token.issued && { name: token.issued.worker.name, token: token.issued.token, detail: <>Active · Worker ID <code className="settings-media-code">{token.issued.worker.id}</code></> }} />
-  </div>
+  </div></PanelContent>
 }
 
 export function MediaJobs() {
   const overview = useMediaOverview(loadMediaOverview)
   const retry = useRetryFailedJobs({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, retry: retryFailedMediaJobs })
-  return <section className="storage-stack settings-media" aria-label="Media jobs">
+  return <PanelContent><section className="storage-stack settings-media" aria-label="Media jobs">
     <SettingsRefresh scope="jobs-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
     <h4 className="font-semibold">Recent jobs</h4>
     {overview.loading && overview.data === null && <WorkersLoading />}
@@ -132,14 +133,15 @@ export function MediaJobs() {
       <StorageNotice feedback={retry.feedback} />
     </div>}
     <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>
-  </section>
+  </section></PanelContent>
 }
 
 export function MediaProcessing() {
   const overview = useMediaOverview(loadMediaOverview)
   const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, savePolicy: saveMediaPolicy })
   const backfill = useBackfillAction({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', savingAutomation: automation.saving, refresh: overview.refresh, start: startMediaBackfill })
-  return <section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
+  return <PanelContent><section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
+    <SettingsRefresh scope="processing-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
     {overview.loading && overview.data === null && <ProcessingLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="thumbnail-settings" aria-busy={overview.loading}>
@@ -170,5 +172,5 @@ export function MediaProcessing() {
       <StorageNotice feedback={backfill.feedback} />
       <MediaStorageCacheSection data={overview.data} />
     </div>}
-  </section>
+  </section></PanelContent>
 }

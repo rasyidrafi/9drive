@@ -86,6 +86,12 @@ function applyFaceListPage(data: FaceList, setters: FacePageSetters) {
   }
 }
 
+function useFaceTabPages(allowed: boolean, reload: number) {
+  const [pages] = useState(() => new Map<FaceView, FaceList>())
+  useEffect(() => { pages.clear() }, [pages, allowed, reload])
+  return pages
+}
+
 export function useFaceList({ allowed, faceView, personId, offset, setOffset, revisionRef, setDetailPerson, setNotice }: FaceListOptions) {
   const [faces, setFaces] = useState<Face[]>([])
   const [total, setTotal] = useState(0)
@@ -95,14 +101,23 @@ export function useFaceList({ allowed, faceView, personId, offset, setOffset, re
   const refresh = useCallback(() => setReload((value) => value + 1), [])
   const clear = useCallback(() => { setFaces([]); setTotal(0) }, [])
   const clearLoaded = useCallback(() => setFaces([]), [])
+  const pages = useFaceTabPages(allowed, reload)
 
   useEffect(() => {
     if (faceView === null || !allowed) return
+    const setters = { offset, setFaces, setTotal, setError, setLoading, setOffset }
+    const cached = pages.get(faceView)
+    if (offset === 0 && cached && cached.revision === revisionRef.current) {
+      applyFaceListPage(cached, setters)
+      return
+    }
     const controller = new AbortController()
     const { signal } = controller
     setLoading(true)
     peopleApi.listFaces({ view: faceView, personId, offset, signal }).then((data) => {
       if (signal.aborted) return
+      if (revisionRef.current !== data.revision) pages.clear()
+      if (faceView !== 'person' && offset === 0) pages.set(faceView, data)
       revisionRef.current = data.revision
       if (faceView === 'person') {
         if (data.person === null) {
@@ -115,7 +130,7 @@ export function useFaceList({ allowed, faceView, personId, offset, setOffset, re
         }
         setDetailPerson(data.person)
       }
-      applyFaceListPage(data, { offset, setFaces, setTotal, setError, setLoading, setOffset })
+      applyFaceListPage(data, setters)
     }).catch(() => {
       if (signal.aborted) return
       setFaces([])
@@ -123,7 +138,7 @@ export function useFaceList({ allowed, faceView, personId, offset, setOffset, re
       setLoading(false)
     })
     return () => controller.abort()
-  }, [allowed, faceView, personId, offset, reload, revisionRef, setDetailPerson, setNotice, setOffset])
+  }, [allowed, faceView, personId, offset, reload, pages, revisionRef, setDetailPerson, setNotice, setOffset])
 
   return { faces, total, loading, error, refresh, clear, clearLoaded }
 }

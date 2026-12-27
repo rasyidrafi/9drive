@@ -1,3 +1,4 @@
+import { usePanelActive, useVisibleToken } from './settings-panel'
 import {
   type Dispatch,
   type FormEvent,
@@ -76,6 +77,7 @@ async function loadProcessingDashboard(
 }
 
 export function useProcessingDashboard() {
+  const active = usePanelActive()
   const base = useProcessingWorkerBase()
   const [revision, setRevision] = useState(0)
   const query = useMemo<DashboardQuery>(() => ({ revision }), [revision])
@@ -107,6 +109,7 @@ export function useProcessingDashboard() {
   }, [query, base])
 
   useEffect(() => {
+    if (!active) return
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') reload()
     }, PROCESSING_REFRESH_INTERVAL_MS)
@@ -118,7 +121,7 @@ export function useProcessingDashboard() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [reload])
+  }, [active, reload])
 
   const loading = settled?.query !== query
   const error = loading ? '' : settled.error
@@ -195,9 +198,10 @@ export function useProcessingRoutingEditor({
     setSaving(true)
     setFeedback(null)
     try {
+      const allowedTasks = new Set(availableTasks)
       const response = await apiFetch<unknown>(`${base}/processing/routing`, {
         method: 'PATCH',
-        body: JSON.stringify({ routing: Object.fromEntries(Object.entries(result).filter(([task]) => availableTasks.includes(task))) }),
+        body: JSON.stringify({ routing: Object.fromEntries(Object.entries(result).filter(([task]) => allowedTasks.has(task))) }),
       })
       const parsed = parseProcessingRoutingResponse(response)
       if (parsed === null) {
@@ -350,7 +354,7 @@ function useProcessingRegistrationAttempt({
 }
 
 function useIssuedProcessingToken() {
-  const [issued, setIssued] = useState<IssuedToken | null>(null)
+  const [issued, setIssued] = useVisibleToken<IssuedToken>()
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
 
   function show(value: IssuedToken | null) {

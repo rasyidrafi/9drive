@@ -1,3 +1,4 @@
+import { useVisited } from '@/modules/settings/settings-panel'
 import { Server } from 'lucide-react'
 import { Bone, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
@@ -149,13 +150,14 @@ export function WorkersAiPanel({ workers, externalWorkers, builtins, changes, ac
   onRegister: () => void
 }) {
   const loading = workers.loading || externalWorkers.loading || builtins.loading
+  const visited = useVisited(active)
   const builtinWorkerIds = (builtins.data?.local ?? []).map((worker) => worker.workerId)
   const routingWorkers = routingWorkersFor({ workers, externalWorkers, builtinWorkerIds })
   return <>
     <StorageNotice feedback={changes.feedback} />
     <SettingsRefresh scope="workers-ai" disabled={loading || changes.changing !== null} busy={loading} onClick={onReload} />
     <BuiltinWorkersSection onChanged={onReload} snapshot={builtins} />
-    {active && (
+    {visited && (
       <AiRoutingSection
         workers={routingWorkers}
         builtinWorkerIds={builtinWorkerIds}

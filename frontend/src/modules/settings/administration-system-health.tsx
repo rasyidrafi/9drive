@@ -1,3 +1,4 @@
+import { useVisited } from './settings-panel'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
@@ -75,16 +76,17 @@ function SystemHealthReport({ data, loading, checkedAt }: { data: SystemHealth; 
 }
 
 export function SystemHealthSettings({ active }: { active: boolean }) {
+  const visited = useVisited(active)
   const [loader] = useState(() => createSystemHealthLoader((signal) => apiFetch('/system/health', { signal })))
   const snapshot = useSyncExternalStore(loader.subscribe, loader.getSnapshot, loader.getSnapshot)
   const { phase, data, error, checkedAt } = snapshot
   const loading = phase === 'idle' || phase === 'loading'
 
   useEffect(() => {
-    if (!active) return
+    if (!visited) return
     void loader.refresh()
     return () => loader.cancel()
-  }, [active, loader])
+  }, [visited, loader])
 
   return <div className="storage-stack" id="system-health">
     <SettingsDetailHeader title="System health" actions={

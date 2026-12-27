@@ -166,3 +166,31 @@ test('worker, indexing and processing errors are separate, and history explains 
   assert.match(history, /An album was changed after the merge/)
   assert.match(history, /Automatically combined duplicate albums.*Changed a name/)
 })
+
+test('face tabs reuse results only for the current revision and clear on refresh', async t => {
+  const { root } = reviewDom(t)
+  const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const calls = []
+  let revision = 1
+  t.mock.method(peopleApi, 'listFaces', async ({ view }) => {
+    calls.push(view)
+    return { items: [face], total: 1, revision, person: null }
+  })
+  const noop = () => {}
+  const options = { allowed: true, offset: 0, personId: null, revisionRef: { current: null }, setOffset: noop, setNotice: noop, setDetailPerson: noop }
+  let state
+  function Panel({ view }) {
+    state = useFaceList({ ...options, faceView: view })
+    return null
+  }
+  const show = view => act(async () => root.render(createElement(Panel, { view })))
+  await show('review')
+  await show('unassigned')
+  await show('review')
+  assert.deepEqual(calls, ['review', 'unassigned'])
+  revision++
+  await act(async () => state.refresh())
+  await show('unassigned')
+  assert.deepEqual(calls, ['review', 'unassigned', 'review', 'unassigned'])
+})

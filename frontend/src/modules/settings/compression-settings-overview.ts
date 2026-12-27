@@ -11,6 +11,66 @@ import {
 export type CompressionStatusFilter = CompressionJobStatus | ''
 type Query = { status: CompressionStatusFilter; revision: number }
 
+type JobPage = Pick<CompressionOverview, 'jobs' | 'nextCursor'>
+type PageResult = { page?: JobPage; revision: number; error: string }
+type Results = Map<CompressionStatusFilter, PageResult>
+
+// DESIGN: Each status has its own cursor. Policy, totals and workers belong to the whole overview.
+function useCompressionResults(query: Query, failureMessage: string) {
+  const { status, revision } = query
+  const [data, commitData] = useState<CompressionOverview | null>(null)
+  const sequence = useRef(0)
+  const setData = useCallback((next: React.SetStateAction<CompressionOverview | null>) => {
+    sequence.current++
+    commitData(next)
+  }, [])
+  const [results, setResults] = useState<Results>(() => new Map())
+  const [requests] = useState(() => new Map<CompressionStatusFilter, AbortController>())
+  const current = results.get(status)
+  const loading = current?.revision !== revision
+
+  // WHY: Switching tabs must not abort a pending read. Refresh and mutations invalidate all pages.
+  useEffect(() => () => {
+    for (const controller of requests.values()) controller.abort()
+    requests.clear()
+  }, [requests, revision])
+
+  useEffect(() => {
+    if (!loading || requests.has(status)) return
+    const controller = new AbortController()
+    const attempt = ++sequence.current
+    requests.set(status, controller)
+    void apiFetch<CompressionOverview>(compressionListPath({ status }), {
+      signal: controller.signal,
+      cache: 'no-store',
+    }).then(result => {
+      if (controller.signal.aborted) return
+      // WHY: An earlier tab can finish after a newer read or a saved policy.
+      if (attempt === sequence.current) commitData(result)
+      else commitData(previous => previous ?? result)
+      const page = { jobs: result.jobs, nextCursor: result.nextCursor }
+      setResults(previous => new Map(previous).set(status, { page, revision, error: '' }))
+    }).catch(reason => {
+      if (controller.signal.aborted) return
+      const error = errorMessage(reason, failureMessage)
+      setResults(previous => new Map(previous).set(status, { page: previous.get(status)?.page, revision, error }))
+    }).finally(() => {
+      if (requests.get(status) === controller) requests.delete(status)
+    })
+  }, [loading, requests, status, revision, failureMessage])
+
+  function append(result: CompressionOverview) {
+    setData(result)
+    setResults(previous => {
+      const jobs = mergeCompressionJobs(previous.get(status)?.page?.jobs ?? [], result.jobs)
+      const page = { jobs, nextCursor: result.nextCursor }
+      return new Map(previous).set(status, { page, revision, error: '' })
+    })
+  }
+  const visible = data ? { ...data, ...(current?.page ?? { jobs: [], nextCursor: null }) } : null
+  return { data: visible, setData, loading, error: loading ? '' : current.error, append }
+}
+
 export function useCompressionOverview({
   status = '',
   failureMessage,
@@ -20,36 +80,11 @@ export function useCompressionOverview({
 }) {
   const [revision, setRevision] = useState(0)
   const query = useMemo<Query>(() => ({ status, revision }), [status, revision])
-  const [data, setData] = useState<CompressionOverview | null>(null)
-  const [settled, setSettled] = useState<{ query: Query; error: string } | null>(null)
-  const [dataStatus, setDataStatus] = useState(status)
-  const page = useCompressionPagination({ query, setData })
+  const { data, setData, loading, error, append } = useCompressionResults(query, failureMessage)
+  const page = useCompressionPagination({ query, append })
   const reload = useCallback(() => setRevision((value) => value + 1), [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void apiFetch<CompressionOverview>(compressionListPath({ status }), {
-      signal: controller.signal,
-      cache: 'no-store',
-    })
-      .then((result) => {
-        if (controller.signal.aborted) return
-        setData(result)
-        setDataStatus(status)
-        setSettled({ query, error: '' })
-      })
-      .catch((reason) => {
-        if (controller.signal.aborted) return
-        setSettled({ query, error: errorMessage(reason, failureMessage) })
-      })
-    return () => controller.abort()
-  }, [status, query, failureMessage])
-
-  const loading = settled?.query !== query
-  const error = loading ? '' : settled.error
-  const visible = data && dataStatus !== status ? { ...data, jobs: [], nextCursor: null } : data
   return {
-    data: visible,
+    data,
     setData,
     loading,
     error,
@@ -59,16 +94,16 @@ export function useCompressionOverview({
     loadingMore: page.loadingMore,
     paginating: page.paginating,
     moreError: page.moreError,
-    loadMore: () => void page.loadMore(loading ? null : (visible?.nextCursor ?? null)),
+    loadMore: () => void page.loadMore(loading ? null : (data?.nextCursor ?? null)),
   }
 }
 
 function useCompressionPagination({
   query,
-  setData,
+  append,
 }: {
   query: Query
-  setData: React.Dispatch<React.SetStateAction<CompressionOverview | null>>
+  append: (result: CompressionOverview) => void
 }) {
   const request = useRef<AbortController | null>(null)
   const [page, setPage] = useState<{ query: Query; loading: boolean; error: string } | null>(null)
@@ -90,9 +125,7 @@ function useCompressionPagination({
         },
       )
       if (controller.signal.aborted) return
-      setData((previous) =>
-        previous ? { ...result, jobs: mergeCompressionJobs(previous.jobs, result.jobs) } : result,
-      )
+      append(result)
       setPage({ query, loading: false, error: '' })
     } catch (reason) {
       if (controller.signal.aborted) return

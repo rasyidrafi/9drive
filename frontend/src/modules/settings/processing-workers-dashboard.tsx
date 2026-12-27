@@ -1,3 +1,4 @@
+import { PanelContent } from './settings-panel'
 import { RegisterWorkerButton } from './register-worker-button'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -49,7 +50,7 @@ export function ProcessingWorkersDashboard() {
   })
   const displayWorkers = data === null ? { builtin: null, external: [] } : processingDashboardWorkers(data.registry)
   return (
-    <div className="storage-stack settings-processing-workers">
+    <PanelContent><div className="storage-stack settings-processing-workers">
       <SettingsRefresh scope="workers-all" onClick={reload} disabled={loading} busy={loading} />
       <ProcessingDashboardReadError error={error} hasData={data !== null} reload={reload} />
       {loading && data === null && <ProcessingDashboardLoading />}
@@ -96,7 +97,7 @@ export function ProcessingWorkersDashboard() {
       <ProcessingRegistrationDialogs registration={registration} />
       <ProcessingRevokeDialog lifecycle={lifecycle} readBlocked={disabled} />
       {lifecycle.toast}
-    </div>
+    </div></PanelContent>
   )
 }
 

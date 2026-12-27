@@ -318,6 +318,45 @@ test('existing-library runs keep consent, show progress while collapsed and reve
   assert.equal(calls.filter(call => call.path === '/system/ai/backfill').length, 1)
 })
 
+test('visited settings sections and processing tabs do not reload on return', async () => {
+  await render('workers-ai')
+  await act(async () => root.unmount())
+  container.remove()
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  const onGoogleAvailability = () => {}
+  const show = active => act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing'] },
+    createElement(SettingsAdministration, { active, onGoogleAvailability }))))
+  const switchTab = async (group, name) => {
+    const links = container.querySelectorAll(`nav[aria-label="${group}"] a`)
+    await act(async () => [...links].find(link => link.textContent.trim() === name).click())
+  }
+  calls.length = 0
+  await show('processing')
+  assert.ok(!calls.some(call => call.path.startsWith('/compression') || call.path.startsWith('/system/ai/')))
+  await switchTab('Processing', 'Compression')
+  await switchTab('Processing', 'AI features')
+  await switchTab('Processing', 'Index & people')
+  await show('workers')
+  await switchTab('Worker types', 'Compression')
+  await switchTab('Worker types', 'AI')
+  await show('jobs')
+  await switchTab('Job types', 'Compression')
+  await show('system-health')
+  await show('system-update')
+  calls.length = 0
+  await show('system-health')
+  await show('system-update')
+  await show('workers')
+  await switchTab('Worker types', 'AI')
+  await switchTab('Worker types', 'Compression')
+  await show('jobs')
+  await show('processing')
+  for (const name of ['Thumbnails', 'Compression', 'AI features', 'Index & people']) await switchTab('Processing', name)
+  assert.deepEqual(calls.map(call => call.path), [])
+})
+
 test('each active admin tab has one title Refresh bound only to its own panel', async () => {
   await render('workers-ai') // install the mocked endpoints
   await act(async () => root.unmount()); root = undefined; container.remove()

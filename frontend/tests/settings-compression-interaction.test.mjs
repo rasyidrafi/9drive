@@ -79,6 +79,54 @@ test('compression tabs keep titles and the history filter in the same fixed-heig
   }
 })
 
+async function switchCompressionTab(name) {
+  const link = [...container.querySelectorAll('.compression-subtabs a')].find(item => item.textContent.startsWith(name))
+  await act(async () => link.click())
+}
+
+test('switching compression tabs reuses the overview and all loaded review pages', async () => {
+  await render('#compression', { paginated: true })
+  await switchCompressionTab('Review')
+  await act(async () => button('Load more').click())
+  await switchCompressionTab('History')
+  assert.match(container.textContent, /failed\.jpg/)
+  await switchCompressionTab('Settings')
+  await switchCompressionTab('Review')
+  assert.match(container.textContent, /two\.jpg/)
+  assert.doesNotMatch(container.textContent, /failed\.jpg/)
+  assert.deepEqual(calls.map(call => call.path), ['/compression', '/compression?status=review', '/compression?cursor=next&status=review'])
+})
+
+test('opening Settings from a Review deep link uses the existing policy', async () => {
+  await render('#compression-review')
+  await switchCompressionTab('Settings')
+  assert.match(container.textContent, /Automatic compression/)
+  await switchCompressionTab('Review')
+  assert.deepEqual(calls.map(call => call.path), ['/compression?status=review'])
+})
+
+test('a pending review read is shared across tab switches and a mutation invalidates history', async () => {
+  await render('#compression')
+  const originalFetch = globalThis.fetch
+  let finish, reads = 0
+  globalThis.fetch = async (input, options) => {
+    if (String(input).endsWith('/compression?status=review') && ++reads === 1) {
+      await new Promise(resolve => { finish = resolve })
+    }
+    return originalFetch(input, options)
+  }
+  await switchCompressionTab('Review')
+  await switchCompressionTab('History')
+  await switchCompressionTab('Review')
+  assert.equal(reads, 1)
+  await act(async () => finish())
+  await act(async () => container.querySelector('input[aria-label="Select one.jpg"]').click())
+  await act(async () => button('Keep original selected').click())
+  await switchCompressionTab('History')
+  assert.equal(calls.filter(call => call.path === '/compression').length, 2)
+  globalThis.fetch = originalFetch
+})
+
 test('review keeps its heading visible when the queue becomes empty', async () => {
   await render('#compression-review')
   const title = () => container.querySelector('#compression-jobs-title')

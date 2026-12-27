@@ -1,3 +1,4 @@
+import { useVisibleToken } from './settings-panel'
 import { type FormEvent, useState } from 'react'
 import { apiFetch } from '@/lib/api'
 import type { Feedback } from '@/modules/storage/storage-feedback'
@@ -129,10 +130,10 @@ function useRegistrationAttempt({
 type IssuedToken = { name: string; token: string }
 
 function useIssuedCompressionToken() {
-  const [session, setSession] = useState<{
+  const [session, setSession] = useVisibleToken<{
     issued: IssuedToken
     state: 'idle' | 'copied' | 'error'
-  } | null>(null)
+  }>()
   const issued = session?.issued ?? null
   function show(value: IssuedToken | null) {
     setSession(value ? { issued: value, state: 'idle' } : null)

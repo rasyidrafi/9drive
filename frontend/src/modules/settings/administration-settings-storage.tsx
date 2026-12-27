@@ -1,3 +1,4 @@
+import { useVisited } from './settings-panel'
 import type { ComponentType, ReactNode } from 'react'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import { loadRoutingPolicy, routingPath, modeDescription } from '@/modules/storage/routing'
@@ -141,11 +142,11 @@ function StorageContent({ active, admin, roleConfirmed, profileError, connection
   accountSlots: number; sync: QuotaSync; disconnect: DisconnectAccount; checkingGoogle: boolean; isAdmin: boolean
   googleAvailable: boolean | 'unknown' | null; google: GoogleConnection; onOpenS3: () => void; LinkComponent: StorageLinkComponent
 }) {
-  if (active === 'compression') return null
-  if (admin !== undefined && !roleConfirmed && profileError === '') return <AccessLoading admin={admin} />
-  if (active !== 'storage') return null
-  return <StorageConnectionsSection connections={connections} accountSlots={accountSlots} sync={sync} disconnect={disconnect}
-    checkingGoogle={checkingGoogle} isAdmin={isAdmin} googleAvailable={googleAvailable} google={google} onOpenS3={onOpenS3} LinkComponent={LinkComponent} />
+  const visited = useVisited(active === 'storage')
+  if (admin !== undefined && !roleConfirmed && profileError === '' && active !== 'compression') return <AccessLoading admin={admin} />
+  if (!visited) return null
+  return <div hidden={active !== 'storage'}><StorageConnectionsSection connections={connections} accountSlots={accountSlots} sync={sync} disconnect={disconnect}
+    checkingGoogle={checkingGoogle} isAdmin={isAdmin} googleAvailable={googleAvailable} google={google} onOpenS3={onOpenS3} LinkComponent={LinkComponent} /></div>
 }
 
 export function StorageManagement({ active, admin, isAdmin, roleConfirmed, profileError, googleAvailable, checkingGoogle, LinkComponent }: {

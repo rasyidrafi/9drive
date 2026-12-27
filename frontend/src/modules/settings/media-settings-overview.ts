@@ -1,3 +1,4 @@
+import { usePanelActive } from './settings-panel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '@/modules/storage/storage-feedback'
 import { MEDIA_CHANGED_EVENT, type MediaOverview } from './media'
@@ -5,6 +6,7 @@ import { MEDIA_CHANGED_EVENT, type MediaOverview } from './media'
 const REFRESH_INTERVAL_MS = 15_000
 
 export function useMediaOverview(load: (signal: AbortSignal) => Promise<MediaOverview>) {
+  const active = usePanelActive()
   const [data, setData] = useState<MediaOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -32,25 +34,29 @@ export function useMediaOverview(load: (signal: AbortSignal) => Promise<MediaOve
 
   useEffect(() => {
     void refresh()
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refresh()
-    }, REFRESH_INTERVAL_MS)
-    const onChanged = () => {
-      void refresh()
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void refresh()
-    }
+    const onChanged = () => { void refresh() }
     window.addEventListener(MEDIA_CHANGED_EVENT, onChanged)
-    document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      window.clearInterval(timer)
       window.removeEventListener(MEDIA_CHANGED_EVENT, onChanged)
-      document.removeEventListener('visibilitychange', onVisibility)
       request.current?.abort()
       sequence.current++
     }
   }, [refresh])
+
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refresh()
+    }, REFRESH_INTERVAL_MS)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [active, refresh])
 
   return { data, setData, loading, error, refresh }
 }

@@ -48,6 +48,7 @@ class GalleryFeedSession {
   private active: { mode: FetchMode; abort: AbortController; promise: Promise<void> } | null = null
   /* WHY: Maintain committed IDs incrementally on append instead of rebuilding the index. */
   private loadedIds = new Set<string>()
+  private readonly tabs = new Map<string, { state: GalleryFeedSnapshot; ids: Set<string> }>()
 
   constructor(options: CreateGalleryFeedControllerOptions) {
     this.fetchPage = options.fetchPage
@@ -129,14 +130,29 @@ class GalleryFeedSession {
     return promise
   }
 
+  private switchTab() {
+    const previous = this.appliedParams
+    const next = this.latestParams
+    if (previous.order !== next.order || previous.albumId !== next.albumId || previous.q !== next.q) {
+      this.tabs.clear()
+    } else if (!isWaitingForPage(this.state) && this.state.error === null) {
+      this.tabs.set(galleryFeedKey(previous), { state: this.snapshot, ids: this.loadedIds })
+    }
+    this.abortInFlight()
+    this.appliedParams = next
+    const cached = this.tabs.get(galleryFeedKey(next))
+    this.tabs.delete(galleryFeedKey(next))
+    this.state = cached?.state ?? initialGalleryFeedState()
+    this.loadedIds = cached?.ids ?? new Set()
+    return cached !== undefined
+  }
+
   private applyLatestAndLoadFirst(): Promise<void> {
     this.cancelDebounce()
-    // WHY: A cursor belongs to one filter set, even when the new first page fails.
-    if (galleryFeedKey(this.appliedParams) !== galleryFeedKey(this.latestParams)) {
-      this.state = initialGalleryFeedState()
-      this.loadedIds = new Set()
+    if (galleryFeedKey(this.appliedParams) !== galleryFeedKey(this.latestParams) && this.switchTab()) {
+      this.emit()
+      return Promise.resolve()
     }
-    this.appliedParams = this.latestParams
     return this.runFetch('first')
   }
 
@@ -188,6 +204,7 @@ class GalleryFeedSession {
   /* WHY: A bounded refresh cannot observe edits far below the first few
    * pages. Apply acknowledged edits to the suffix before refreshing. */
   reconcile(change: GalleryMutation): Promise<void> {
+    this.tabs.clear()
     if (this.destroyed) return Promise.resolve()
     if (this.debouncePending) return this.applyLatestAndLoadFirst()
     if ('removedFromAlbum' in change && change.removedFromAlbum !== this.appliedParams.albumId) return Promise.resolve()
@@ -199,6 +216,7 @@ class GalleryFeedSession {
   }
 
   reload(): Promise<void> {
+    this.tabs.clear()
     if (this.destroyed) return Promise.resolve()
     if (this.debouncePending) return this.applyLatestAndLoadFirst()
     this.cancelDebounce()
@@ -209,6 +227,7 @@ class GalleryFeedSession {
   }
 
   destroy() {
+    this.tabs.clear()
     this.destroyed = true
     this.started = false
     this.cancelDebounce()

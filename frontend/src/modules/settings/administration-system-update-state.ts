@@ -1,3 +1,4 @@
+import { useVisited } from './settings-panel'
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { apiFetch } from '@/lib/api'
 import { errorMessage } from '@/modules/storage/storage-feedback'
@@ -134,7 +135,8 @@ export function useSystemUpdate(active: boolean) {
   const timedOut = phase === 'unknown'
   const running = phase === 'starting' || phase === 'running'
 
-  useLatestUpdateLog({ active, running, timedOut, attempt, localOutput, setChecking, setReadError, setCanUpdate, setLog, setPhase })
+  const visited = useVisited(active)
+  useLatestUpdateLog({ active: visited, running, timedOut, attempt, localOutput, setChecking, setReadError, setCanUpdate, setLog, setPhase })
   useUpdatePolling({ phase, setLog, setRetries, setPhase })
   const startUpdate = useStartUpdate({ canUpdate, checking, readError, running, phase, localOutput, followLog, setLog, setRetries, setPhase })
 

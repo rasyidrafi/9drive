@@ -97,10 +97,11 @@ function processingAccess(hash: string, profile: SettingsProfile) {
 }
 
 function PersonalPanels({ active, profile }: { active: string; profile: SettingsProfile }) {
-  if (active === 'profile') return <ProfileSection profile={profile} />
-  if (active === 'compression') return <ProcessingPanel tab="compression" tabs={['compression']} />
-  if (active === 'workers' && profile.roleConfirmed && !profile.isAdmin) return <PersonalWorkers />
-  return null
+  return <>
+    {active === 'profile' && <ProfileSection profile={profile} />}
+    {!profile.isAdmin && <ProcessingPanel tab="compression" tabs={['compression']} active={active === 'compression'} />}
+    {profile.roleConfirmed && !profile.isAdmin && <PersonalWorkers />}
+  </>
 }
 
 export function SettingsPage() {
@@ -115,7 +116,7 @@ export function SettingsPage() {
     <ProfileErrorAlert profile={profile} />
     <div className="settings-layout">
       <SettingsSidebar profile={profile} active={active} />
-      <div className="settings-content">
+      <div className="settings-content" key={profile.user?.id}>
         <PersonalPanels active={active} profile={profile} />
         {checkingThumbnails && <ProcessingAccessLoading />}
         <StorageManagement active={active} admin={admin} isAdmin={profile.isAdmin} roleConfirmed={profile.roleConfirmed}

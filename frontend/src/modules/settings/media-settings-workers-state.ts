@@ -1,3 +1,4 @@
+import { useVisibleToken } from './settings-panel'
 import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import type { Feedback } from '@/modules/storage/storage-feedback'
 import { useToast } from '@/components/ui/toast'
@@ -32,7 +33,7 @@ function blankWorkerDraft(): MediaWorkerDraft {
 }
 
 export function useIssuedWorkerToken() {
-  const [issued, setIssued] = useState<MediaWorkerRegistration | null>(null)
+  const [issued, setIssued] = useVisibleToken<MediaWorkerRegistration>()
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
 
   async function copyToken() {

@@ -1,3 +1,4 @@
+import { PanelContent, usePanelActive } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -22,7 +23,7 @@ const changingStatuses = new Set(['waiting', 'queued', 'leased', 'validating'])
 
 function useJobRefresh(overview: ReturnType<typeof useCompressionOverview>, retrying: boolean) {
   const { reload, readBlocked, paginating, data } = overview
-  const active = data?.jobs.some(job => changingStatuses.has(job.status))
+  const active = usePanelActive() && data?.jobs.some(job => changingStatuses.has(job.status))
   useEffect(() => {
     if (!active || readBlocked || paginating || retrying) return
     const timer = window.setInterval(() => {
@@ -47,7 +48,7 @@ export function CompressionJobsAdmin() {
     setStatus(next)
   }
   return (
-    <div className="storage-stack settings-compression">
+    <PanelContent><div className="storage-stack settings-compression">
       <SettingsRefresh
         scope="jobs-compression"
         onClick={reload}
@@ -80,7 +81,7 @@ export function CompressionJobsAdmin() {
           Open personal Compression <ArrowRight size={15} />
         </Link>
       </p>
-    </div>
+    </div></PanelContent>
   )
 }
 

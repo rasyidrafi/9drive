@@ -108,6 +108,26 @@ test('controller paginates with cursors and de-dupes overlapping pages', async (
   c.destroy()
 })
 
+test('returning to a gallery tab restores its pages and cursor until refresh', async () => {
+  const { feed, requests } = scriptedFeed(
+    { files: [file(1)], nextCursor: 'second' }, { files: [file(2)], nextCursor: 'third' },
+    { files: [file(3)], nextCursor: null }, { files: [file(4)], nextCursor: null },
+    { files: [file(5)], nextCursor: null },
+  )
+  const videos = { ...base, kind: 'video' }
+  await feed.start()
+  await feed.loadMore()
+  await feed.setParams(videos)
+  await feed.setParams(base)
+  assert.equal(requests.length, 3)
+  assert.deepEqual(feed.getState().files.map(item => item.id), ['1', '2'])
+  assert.equal(feed.getState().nextCursor, 'third')
+  await feed.reload()
+  await feed.setParams(videos)
+  assert.equal(requests.length, 5)
+  assert.equal(feed.getState().files[0].id, '5')
+})
+
 test('duplicate loadMore while one is in flight never fires a second request', async () => {
   let calls = 0
   const gate = Promise.withResolvers()

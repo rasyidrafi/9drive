@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react'
+import { Activity, useCallback, useState } from 'react'
+import { PanelContent } from './settings-panel'
 import { Link, useLocation } from 'react-router'
 import type { CompressionJob, CompressionOverview, CompressionPolicy } from './compression'
 import { useCompressionBulk } from './compression-history-bulk'
@@ -27,7 +28,7 @@ export function CompressionSettings() {
   const { overview, bulk, reviewJob, closeReview, reviewChanged } = state
   const { data, loading, error, reload, readBlocked } = overview
   return (
-    <div className="storage-stack settings-compression">
+    <PanelContent><div className="storage-stack settings-compression">
       <nav className="compression-subtabs" aria-label="Compression">
         {compressionTabs.map(id => (
           <Link key={id} to={compressionHash(id)} aria-current={state.tab === id ? 'page' : undefined}
@@ -49,15 +50,17 @@ export function CompressionSettings() {
           reviewChanged={reviewChanged}
         />
       )}
-    </div>
+    </div></PanelContent>
   )
 }
 
 function useOwnerCompression() {
   const tab = compressionTabForHash(useLocation().hash)
+  const [list, setList] = useState<'review' | 'history' | null>(null)
+  if (tab !== 'settings' && list !== tab) setList(tab)
   const [status, setStatus] = useState<CompressionStatusFilter>('')
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
-  const queryStatus = tab === 'review' ? 'review' : status
+  const queryStatus = list === 'review' ? 'review' : status
   const overview = useCompressionOverview({
     status: queryStatus,
     failureMessage: 'Could not load compression settings.',
@@ -86,6 +89,7 @@ function useOwnerCompression() {
   }
   return {
     tab,
+    list,
     overview,
     bulk,
     status,
@@ -119,10 +123,10 @@ function CompressionOwnerSections({
         visible={tab === 'settings'}
         readBlocked={readBlocked}
       />
-      {tab !== 'settings' && (
+      {state.list && <Activity mode={tab === 'settings' ? 'hidden' : 'visible'}>
         <CompressionHistorySection
           data={data}
-          review={tab === 'review'}
+          review={state.list === 'review'}
           status={status}
           changeStatus={changeStatus}
           bulk={bulk}
@@ -130,7 +134,7 @@ function CompressionOwnerSections({
           retry={retry}
           openReview={setReviewJob}
         />
-      )}
+      </Activity>}
     </div>
   )
 }
