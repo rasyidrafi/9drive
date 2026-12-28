@@ -71,12 +71,12 @@ test('people api validates payloads and keeps names out of URLs', async () => {
   assert.deepEqual(await api.listPeople({ hidden: false, query: ' andi ', offset: 0, signal }), { items: [person()], total: 1, revision: 7 })
   assert.deepEqual((await api.listFaces({ view: 'review', personId: null, offset: 0, signal })).items, [reviewFace])
   assert.deepEqual(await api.getStatus({ signal }), status())
-  assert.deepEqual(await api.postAction({ revision: 9, action: { type: 'undo' } }), { revision: 10 })
+  assert.deepEqual(await api.postAction({ revision: 9, action: { type: 'rename', personId: 'person-1', name: 'Andi' } }), { revision: 10 })
   assert.deepEqual(calls.map(([url, options]) => [url, options?.method ?? 'GET', options?.body && JSON.parse(options.body)]), [
     ['/system/ai/people/people/search?hidden=0&offset=0&limit=40&mode=unified', 'POST', { q: 'andi' }],
     ['/system/ai/people/faces?view=review&offset=0&limit=40', 'GET', undefined],
     ['/system/ai/people/status', 'GET', undefined],
-    ['/system/ai/people/actions', 'POST', { revision: 9, action: { type: 'undo' } }],
+    ['/system/ai/people/actions', 'POST', { revision: 9, action: { type: 'rename', personId: 'person-1', name: 'Andi' } }],
   ])
   assert.ok(calls.slice(0, 3).every(([, options]) => options.signal === signal))
   assert.equal(JSON.stringify(calls).includes('Bearer'), false)

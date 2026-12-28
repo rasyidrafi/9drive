@@ -6,6 +6,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FileItem } from '@/data/drive-data'
 import { FileImageTasks, useMediaResultsAvailable } from '@file-image-tasks'
+import { FileAvailabilityState, useFileAvailability } from './file-availability'
 
 function DetailRow({ icon: Icon, label, value }: { icon: typeof Tag; label: string; value: ReactNode }) {
   return (
@@ -20,13 +21,16 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
   if (!file) return null
   return (
     <Dialog open={open} title="File details" onClose={onClose} className="my-0 mr-0 h-dvh max-h-dvh rounded-none border-y-0 border-r-0">
-      {open && (
-        <MediaCompression key={file.id} file={file}>
-          <FileDetails file={file} />
-        </MediaCompression>
-      )}
+      {open && <AvailableDetails key={file.id} file={file} />}
     </Dialog>
   )
+}
+
+function AvailableDetails({ file }: { file: FileItem }) {
+  const availability = useFileAvailability(file.id)
+  return availability.status === 'available' ? <MediaCompression file={file}>
+    <FileDetails file={file} />
+  </MediaCompression> : <FileAvailabilityState {...availability} />
 }
 
 type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem> & { capturedAt?: string | null; galleryAt?: string | null; dimensions?: string }

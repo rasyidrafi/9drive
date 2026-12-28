@@ -19,7 +19,8 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-beforeEach(async () => { await installPeopleEngineDispatch() })
+let cropRenders = 0
+beforeEach(async () => { cropRenders = 0; await installPeopleEngineDispatch(task => { if (task === 'people.thumbnail') cropRenders += 1 }) })
 const { prisma } = require('../../src/config/prisma.js')
 Reflect.set(prisma.workerPolicy, 'findUnique', async () => null)
 const { prepareThumbnails } = require('../../src/modules/ai/people-thumbnail-worker.js')
@@ -325,14 +326,6 @@ function installStubs(state: FixtureState) {
   return () => fileLoads
 }
 
-function purpleLikeReplacement(source: Buffer): Buffer {
-  // Exact same byte length as DB sizeBytes; content differs so frame digest mismatches.
-  const copy = Buffer.from(source)
-  for (let i = copy.length - 12; i < copy.length - 8; i++) copy[i] = 0x20
-  copy.fill(0x7f, 100, Math.min(200, copy.length))
-  return copy
-}
-
 function notFoundError() {
   return Object.assign(new Error('NotFound'), {
     name: 'NotFound',
@@ -390,7 +383,7 @@ function stubS3(
   })
 }
 
-test('sequential same-crop hits avoid provider content reads while revalidating provider proof and DB', async () => {
+test('sequential same-crop hits avoid all provider calls while revalidating DB', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   const loads = installStubs(state)
@@ -406,14 +399,64 @@ test('sequential same-crop hits avoid provider content reads while revalidating 
   const second = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.deepEqual(second, first)
   assert.equal(state.reads, 1, 'warm hit must not download provider content again')
-  assert.ok(state.heads > headsBeforeHit, 'warm hit revalidates live provider generation metadata')
+  assert.equal(state.heads, headsBeforeHit, 'warm hit skips provider metadata')
   assert.ok(loads() >= loadsAfterFirst + 2, 'warm hit still re-loads active file before and after')
 
   await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 })
   assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
 })
 
-test('provider overwrite with unchanged DB metadata or invisible delete never serves retained crop', async () => {
+for (const backgroundFirst of [true, false]) test(`worker and browser share actual crop with background first: ${backgroundFirst}`, async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  let writes = 0
+  const create = prisma.aiPeopleThumbnail.createMany
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async (args: any) => { writes += 1; return create(args) })
+  stubS3(state, { delayMs: 100 })
+  const cache = productionCache()
+  let started: () => void = () => {}
+  const downloading = new Promise<void>(resolve => { started = resolve })
+  state.onGet = started
+  const run = (background: boolean) => cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background })
+  const first = run(backgroundFirst)
+  await downloading
+  const second = run(!backgroundFirst)
+  const [a, b] = await Promise.all([first, second])
+  assert.deepEqual(a, b)
+  assert.equal(cropRenders, 1)
+  assert.equal(writes, 1)
+  const checks = state.userLookups
+  await run(true)
+  assert.equal(state.userLookups - checks, 2, 'warm worker checks eligibility before and after')
+  assert.equal(cropRenders, 1)
+})
+
+test('weak proof permits only foreground transient rendering and independently cancels callers', async () => {
+  const state = await makeState(await quadrantPng())
+  state.etag = 'W/"weak-etag"'
+  installStubs(state)
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  stubS3(state, { delayMs: 100 })
+  const cache = productionCache()
+  let started: () => void = () => {}
+  const downloading = new Promise<void>(resolve => { started = resolve })
+  state.onGet = started
+  const controller = new AbortController()
+  const first = cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, signal: controller.signal })
+  await downloading
+  const second = cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A })
+  const background = cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background: true })
+  await assert.rejects(background)
+  controller.abort()
+  await assert.rejects(first)
+  assert.equal(await dominantColor(await second), 'green')
+  assert.equal(cropRenders, 1)
+  assert.equal(writes, 0)
+  assert.equal(state.reads, 1)
+})
+
+test('provider changes remain stale until local invalidation', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   installStubs(state)
@@ -431,21 +474,11 @@ test('provider overwrite with unchanged DB metadata or invisible delete never se
   assert.ok(purple.length < source.length, 'replacement fixture smaller for exact padding')
   state.source = Buffer.concat([purple, Buffer.alloc(source.length - purple.length)])
   state.etag = '"etag-v2"'
-  await assert.rejects(
-    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
-    (error: any) => error.status === 404,
-    'ETag change on hit forces fresh render, which rejects mismatched frame digest',
-  )
-  assert.equal(state.reads, 2, 'stale cached bytes were not served; fresh render read provider')
-
-  // Re-seed cache on restored content, then simulate invisible deletion at the provider.
-  state.source = source
-  state.etag = '"etag-v1"'
-  await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
-  const beforeDeleteReads = state.reads
+  assert.deepEqual(await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }), original)
   state.missing = true
-  await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }))
-  assert.equal(state.reads, beforeDeleteReads, 'failed staging metadata check prevents reading deleted content')
+  assert.deepEqual(await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }), original)
+  assert.equal(state.reads, 1)
+  await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 }))
 })
 
 test('untrusted weak or missing S3 ETag retains nothing', async () => {
@@ -474,7 +507,7 @@ test('untrusted weak or missing S3 ETag retains nothing', async () => {
   assert.equal(state.reads, 0)
 })
 
-test('Google Drive numeric version proof supports warm hits and rejects version changes with unchanged DB', async () => {
+test('Google Drive warm hits skip provider calls and cold crops share proof', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)
   state.file = makeFile(source, {
@@ -482,9 +515,11 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
     mimeType: 'image/png',
     connectedAccount: makeAccount({ provider: 'google_drive', providerConfigId: 'config' }),
   })
+  state.sourceVersion = resultSourceVersion(state.file)
   installStubs(state)
   let mediaFetches = 0
   let metadataFetches = 0
+  let gate: Promise<void> | undefined
   const driveFetch = async (input: Parameters<typeof fetch>[0]) => {
     const url = input instanceof Request ? input.url : String(input)
     if (url.includes('alt=media')) {
@@ -496,6 +531,7 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
       })
     }
     metadataFetches += 1
+    await gate
     if (state.missing) return new Response('{}', { status: 404 })
     return new Response(
       JSON.stringify({
@@ -520,26 +556,40 @@ test('Google Drive numeric version proof supports warm hits and rejects version 
   const first = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.equal(await dominantColor(first), 'green')
   assert.equal(mediaFetches, 1)
+  const metadataBeforeHit = metadataFetches
   const hit = await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   assert.deepEqual(hit, first)
   assert.equal(mediaFetches, 1, 'Drive warm hit skips media download')
-  assert.ok(metadataFetches > 2, 'Drive hit checked Drive metadata version')
+  assert.equal(metadataFetches, metadataBeforeHit, 'Drive hit skips metadata too')
 
-  state.driveVersion = '101' // provider generation change without DB checksum/metadata sync
-  const afterVersionBump = await cache.get(key, {
-    box: GREEN_BOX,
-    digest: stateDigest,
-    version: 1,
-  })
-  assert.deepEqual(afterVersionBump, first)
-  assert.ok(mediaFetches > 1, 'Drive version change bypassed retained crop and re-downloaded media')
+  const secondKey = { ...key, faceId: FACE_ID_B }
+  await cache.get(secondKey, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  let release!: () => void
+  gate = new Promise<void>(resolve => { release = resolve })
+  const before = metadataFetches
+  const cancelled = new AbortController()
+  const firstPending = cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2, signal: cancelled.signal })
+  const secondPending = cache.get(secondKey, { box: BLUE_BOX, digest: stateDigest, version: 2 })
+  // Allow both callers to enter the shared metadata request before cancelling one.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(metadataFetches - before, 1, 'concurrent cold crops share the initial proof')
+  cancelled.abort()
+  release()
+  await assert.rejects(firstPending)
+  assert.equal(await dominantColor(await secondPending), 'blue')
+  gate = undefined
 
-  state.source = purpleLikeReplacement(source)
-  state.driveVersion = '102'
-  await assert.rejects(
-    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
-    (error: any) => error.status === 404 || error.status === 415 || error.status === 502,
-  )
+  const checkedCache = (productionCache as typeof CreateThumbnailCache)()
+  await checkedCache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A })
+  const checksBeforeHit = state.userLookups
+  assert.equal(await dominantColor(await checkedCache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A })), 'green')
+  assert.equal(state.userLookups - checksBeforeHit, 2, 'warm face lookup checks eligibility before and after work')
+
+  const callsBeforeChange = metadataFetches + mediaFetches
+  state.driveVersion = '101'
+  state.missing = true
+  assert.deepEqual(await checkedCache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), first)
+  assert.equal(metadataFetches + mediaFetches, callsBeforeChange)
 })
 
 test('concurrent different boxes and same-crop bursts coalesce source reconstruction', async () => {
@@ -876,10 +926,13 @@ test('HTTP route reads archived results independently of an unavailable worker o
 
   state.disposition = 'archived'
   state.jobStatus = 'failed'
+  const checksBeforeHit = state.userLookups
   const hit = await getFace(FACE_ID_A)
   assert.equal(hit.status, 200)
+  assert.equal(hit.headers.get('cache-control'), 'private, no-store')
   await hit.arrayBuffer()
   assert.equal(state.reads, 1)
+  assert.equal(state.userLookups - checksBeforeHit, 2, 'warm route checks eligibility before and after work')
 
   const denyChecks: Array<() => void> = [
     () => { state.peopleEnabled = false },
@@ -988,7 +1041,8 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   assert.deepEqual(await cache.get(key, options), cold)
   assert.equal(state.reads, 0)
   state.etag = '"changed"'
-  await assert.rejects(cache.get(key, options))
+  assert.deepEqual(await cache.get(key, options), cold)
+  await assert.rejects(cache.get(key, { ...options, version: 2 }))
   assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
 })
 

@@ -16,6 +16,7 @@ type PreviewOptions = {
   stars: ReadonlySet<string> | null
   loadingFiles: boolean
   filesError: string | undefined
+  reloadFiles: () => Promise<void>
   loadMore: () => void
   loadingMore: boolean | undefined
   moreError: string | undefined
@@ -104,13 +105,43 @@ function isPreviewAvailable({ options, previewId, linkedPending, selectedPreview
 function useMissingPreview(params: MissingPreviewOptions) {
   const { options, linkedError, selectPreview } = params
   const { notify } = options
+  const resolvedId = useRef<string | null>(null)
   const missing = !isPreviewAvailable(params)
   const message = linkedError !== undefined && linkedError !== '' ? linkedError : 'This file is no longer available in this view.'
   useEffect(() => {
-    if (!missing) return
+    if (params.previewId === null) {
+      resolvedId.current = null
+      return
+    }
+    if (params.selectedPreview !== undefined && !(params.isMedia && params.mediaIndex < 0)) {
+      resolvedId.current = params.previewId
+      return
+    }
+    if (!missing || resolvedId.current !== params.previewId) return
     notify(message, true)
     selectPreview(null)
-  }, [missing, notify, message, selectPreview])
+  }, [missing, notify, message, selectPreview, params.previewId, params.selectedPreview, params.isMedia, params.mediaIndex])
+  return missing
+}
+
+function useUnavailablePreview({ options, previewId, selectedPreview, missing, linkedPath, linkedPreview }: {
+  options: PreviewOptions
+  previewId: string | null
+  selectedPreview: FileItem | undefined
+  missing: boolean
+  linkedPath: string | null
+  linkedPreview: { error: string | undefined; reload: () => Promise<void> | undefined }
+}) {
+  const listingFailed = hasPreviewValue(previewId) && selectedPreview === undefined && !options.loadingFiles && (options.filesError ?? '') !== ''
+  const unavailable = missing || listingFailed
+  const unavailableError = listingFailed || (linkedPreview.error ?? '') !== ''
+  const { reload } = linkedPreview
+  const { reloadFiles } = options
+  const retryUnavailable = useCallback(() => {
+    if (linkedPath !== null && !listingFailed) void reload()
+    else void reloadFiles()
+  }, [linkedPath, reload, listingFailed, reloadFiles])
+  return { unavailable, unavailableError, retryUnavailable }
 }
 
 export function useFilePreview(options: PreviewOptions) {
@@ -126,10 +157,11 @@ export function useFilePreview(options: PreviewOptions) {
   const mediaIndex = isMedia && previewId !== null ? media.findIndex((file) => file.id === previewId) : -1
 
   useMediaPrefetch({ options, previewId, linkedFile, mediaIndex, mediaLength: media.length })
-  useMissingPreview({
+  const missing = useMissingPreview({
     options, previewId, linkedPending: linkedPreview.pending, linkedError: linkedPreview.error,
     selectedPreview, isMedia, mediaIndex, selectPreview,
   })
+  const { unavailable, unavailableError, retryUnavailable } = useUnavailablePreview({ options, previewId, selectedPreview, missing, linkedPath, linkedPreview })
 
   const openPreview = useCallback((file: FileItem) => {
     const id = file.id
@@ -153,6 +185,9 @@ export function useFilePreview(options: PreviewOptions) {
     media,
     mediaIndex,
     linkedFile,
+    unavailable,
+    unavailableError,
+    retryUnavailable,
     openPreview,
     closePreview,
     selectMediaAt,

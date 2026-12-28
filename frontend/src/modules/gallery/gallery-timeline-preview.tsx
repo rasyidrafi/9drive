@@ -6,6 +6,8 @@ import { apiFetch } from '@/lib/api'
 import { galleryDateInfo, type GalleryFile } from '@/lib/gallery'
 import { indexTimeline, timelineFileAt, type TimelineData } from '@/lib/gallery-virtualization'
 import type { UseGalleryFeedResult } from '@/lib/use-gallery-feed'
+import { FileQuestion } from 'lucide-react'
+import { ResourceState } from '@/components/drive/ResourceUI'
 
 type GalleryTimelinePreviewProps = {
   onLinkedStar?: (starred: boolean) => void
@@ -76,21 +78,26 @@ function loadLinkedPhoto(path: string, signal: AbortSignal) {
 }
 
 export function LinkedGalleryPhoto({ feed }: { feed: UseGalleryFeedResult }) {
-  const [star, setStar] = useState<{ id: string; starred: boolean }>()
   const [params, setParams] = useSearchParams()
+  const [attempt, setAttempt] = useState(0)
   const id = params.get('photo') ?? ''
-  const { data: file, error } = useDriveListing({ path: id ? `/files/${encodeURIComponent(id)}` : null,
-    load: loadLinkedPhoto, fallbackError: 'Photo unavailable.' })
   function close() {
     const next = new URLSearchParams(params)
     next.delete('photo')
     setParams(next, { replace: true })
   }
   if (!id) return null
+  return <LinkedPhoto key={`${id}:${attempt}`} id={id} feed={feed} close={close} retry={() => setAttempt(value => value + 1)} />
+}
+
+function LinkedPhoto({ id, feed, close, retry }: { id: string; feed: UseGalleryFeedResult; close: () => void; retry: () => void }) {
+  const [star, setStar] = useState<{ id: string; starred: boolean }>()
+  const { data: file, error } = useDriveListing({ path: `/files/${encodeURIComponent(id)}`,
+    load: loadLinkedPhoto, fallbackError: 'Photo unavailable.' })
   if (error !== undefined || (file && !file.mimeType.startsWith('image/'))) {
-    return <p role="alert">Photo unavailable. <button type="button" onClick={close}>Dismiss</button></p>
+    return <div><ResourceState icon={FileQuestion} title="Photo unavailable" description="This photo could not be opened." error onRetry={retry} /><button type="button" onClick={close}>Close</button></div>
   }
-  if (!file) return <p role="status">Opening photo…</p>
+  if (!file) return <div><p role="status">Opening photo…</p><button type="button" onClick={close}>Close</button></div>
   const preview = star?.id === id ? { ...file, starred: star.starred } : file
   const data = indexTimeline([preview], { dates: galleryDateInfo, cache: new WeakMap() })
   return <GalleryTimelinePreview onLinkedStar={starred => setStar({ id, starred })} preview={preview} previewIndex={0} data={data} feed={feed} setPreviewId={close} closePreview={close} />

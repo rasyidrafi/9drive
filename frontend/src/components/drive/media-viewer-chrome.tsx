@@ -1,8 +1,10 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useRef } from 'react'
 import { filmstripIndices } from '@/lib/media-viewer'
 import { FileCover } from './FileCover'
 import { FileDetails } from './FileDetailsDrawer'
 import type { MediaViewerController } from './media-viewer-controller'
+import { useRailCenter } from './media-viewer-navigation'
 
 type ViewerProps = { viewer: MediaViewerController }
 
@@ -37,10 +39,18 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
 }
 
 export function MediaViewerRail({ viewer }: ViewerProps) {
+  const strip = useRef<HTMLDivElement>(null)
+  useRailCenter({
+    rail: strip,
+    fileId: viewer.file.id,
+    count: viewer.count,
+    index: viewer.index,
+    editingNow: viewer.editingNow,
+  })
   return (
     <div className="media-rail" hidden={viewer.editingNow}>
       {viewer.multiple && (
-        <div className="media-strip" ref={viewer.strip} role="group" aria-label="Media thumbnails">
+        <div className="media-strip" ref={strip} role="group" aria-label="Media thumbnails">
           {filmstripIndices({ index: viewer.index, count: viewer.count }).map((position) => {
             const thumb = viewer.fileAt(position)
             return (

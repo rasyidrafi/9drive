@@ -28,7 +28,6 @@ export type Action =
   | { type: 'merge' | 'separate'; personId: string; sourceId: string }
   | { type: 'link'; clusterId: string; identityId: string }
   | { type: 'unlink'; clusterId: string; revealHidden?: boolean }
-  | { type: 'undo' }
 
 export type PeopleProfile = {
   id: string; task: string; modelId: string; modelRevision: string; label: string; dimension: number

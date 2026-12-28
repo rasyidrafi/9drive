@@ -11,7 +11,6 @@ import {
 import { useNavigationShortcuts, viewerDialogEvents } from './media-viewer-keyboard'
 import {
   useChoose,
-  useRailCenter,
   useViewerDirection,
 } from './media-viewer-navigation'
 import { useMediaPrefetch } from './media-viewer-prefetch'
@@ -23,7 +22,6 @@ function useViewerFrame(props: MediaViewerProps) {
   const { index, count, fileAt, hasMore } = props
   const title = useId()
   const dialog = useRef<HTMLDialogElement>(null)
-  const strip = useRef<HTMLDivElement>(null)
   const { toast, notify } = useToast()
   const file = fileAt(index)
   const video = !!file.mimeType?.startsWith('video/')
@@ -36,7 +34,7 @@ function useViewerFrame(props: MediaViewerProps) {
   }, [mediaKey])
   const last = index === count - 1
   const multiple = count > 1 || hasMore
-  const view = { title, dialog, strip, toast, file, video, animated, onAnimated, playable: video || animated, mediaKey, last, multiple, index, count }
+  const view = { title, dialog, toast, file, video, animated, onAnimated, playable: video || animated, mediaKey, last, multiple, index, count }
   return { view: { ...view, ...dimensions }, notify }
 }
 
@@ -79,13 +77,6 @@ function useViewerEditingFlow({ view, notify }: { view: ViewerFrameView; notify:
     mediaKey: view.mediaKey,
     editingNow: editing.editingNow,
     closeEditor: editing.closeEditor,
-  })
-  useRailCenter({
-    rail: view.strip,
-    fileId: view.file.id,
-    count: view.count,
-    index: view.index,
-    editingNow: editing.editingNow,
   })
   return { report, ...editing, ...crop, ...details }
 }

@@ -6,7 +6,7 @@ import { driveLocation, hasFileFilters } from '@/lib/drive-listing'
 import { useFileActions, useMoveShortcut } from '@/modules/files/actions'
 import { BrowserListing, BrowserPagination, BrowserSectionHeaders, BrowserSelectionBar } from '@/modules/files/browser-collection'
 import { BrowserCompressionDialog, useBrowserCompression } from '@/modules/files/browser-compression'
-import { BrowserDialogs } from '@/modules/files/browser-dialogs'
+import { BrowserDialogs, UnavailablePreviewDialog } from '@/modules/files/browser-dialogs'
 import { BrowserHeader, BrowserNotices } from '@/modules/files/browser-header'
 import { type BrowserView, useBrowserFiles, useBrowserFolders, useBrowserLocation } from '@/modules/files/browser-listing'
 import { BrowserEmptyMenu, BrowserFileMenu, BrowserFolderMenu } from '@/modules/files/browser-menus'
@@ -38,7 +38,7 @@ function useFileBrowser(view: BrowserView) {
   const { forgetSelection } = selection
   const actions = useFileActions({ setMessage, notify, loadFiles: reloadFiles, forgetSelection })
   const folders = useBrowserFolders({ location, listing, moveTarget: actions.moveTarget })
-  const preview = useFilePreview({ files, pagePath, hasNextCursor, numbered: numbered !== undefined, starredOnly, stars, loadingFiles, filesError, loadMore, loadingMore, moreError, notify })
+  const preview = useFilePreview({ files, pagePath, hasNextCursor, numbered: numbered !== undefined, starredOnly, stars, loadingFiles, filesError, reloadFiles, loadMore, loadingMore, moreError, notify })
   const menus = useFileContextMenus()
   const operations = useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage, notify })
   const preferences = useFileBrowserPreferences()
@@ -74,6 +74,7 @@ export function FileBrowser({ view }: { view: BrowserView }) {
       <BrowserFolderMenu menus={menus} actions={actions} operations={operations} />
       <BrowserCompressionDialog compression={compression} />
       <BrowserDialogs location={location} listing={listing} folders={folders} menus={menus} operations={operations} actions={actions} />
+      <UnavailablePreviewDialog open={preview.unavailable} error={preview.unavailableError} onClose={preview.closePreview} onRetry={preview.retryUnavailable} />
       <MediaPreview
         mediaIndex={preview.mediaIndex}
         media={preview.media}

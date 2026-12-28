@@ -167,11 +167,11 @@ class ThumbnailCache {
   }
 
   private sameSession(entry: Entry): boolean {
-    return entry.sessionId === undefined || entry.sessionId === this.currentSessionId()
+    return entry.sessionId === undefined || (entry.sessionId !== null && entry.sessionId === this.currentSessionId())
   }
 
   private pathIdentity(path: string): EntryIdentity | null {
-    if (this.options.endpoint === 'face') return this.sessionReusable() ? faceIdentity(path) : null
+    if (this.options.endpoint === 'face') return this.currentSessionId() !== null && this.sessionReusable() ? faceIdentity(path) : null
     return identity(path, this.options.endpoint ?? 'thumbnail')
   }
 
@@ -180,7 +180,9 @@ class ThumbnailCache {
     const face = this.options.endpoint === 'face'
     const id = this.pathIdentity(path)
     const versioned = id !== null && id.version !== null
-    if (versioned) this.lifecycle.discardOlderRevisions(id)
+    /* WHY: Face observation IDs include the revision, so no older revision
+     * can exist under the same identity. */
+    if (versioned && !face) this.lifecycle.discardOlderRevisions(id)
     const inflight = this.joinableInflight(path, versioned)
     const entry = versioned ? this.reusableEntry(path) : inflight ? this.inflightEntry(path) : undefined
     if (entry) return this.joinEntry(entry, priority)
@@ -237,7 +239,7 @@ class ThumbnailCache {
   /* WHY: A viewport probe must not allocate a lease or start a speculative request. */
   hasReady(path: string): boolean {
     const entry = this.lifecycle.shared.get(path)
-    return this.options.reuse && entry?.state === 'ready' && this.sessionReusable() &&
+    return this.options.reuse && entry?.state === 'ready' && this.sameSession(entry) && this.sessionReusable() &&
       this.lifecycle.shared.get(path) === entry
   }
 

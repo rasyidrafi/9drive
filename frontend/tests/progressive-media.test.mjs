@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -55,7 +55,7 @@ beforeAll(async () => {
 
 function setup() {
   harness = {
-    leases: [], requests: [], manifest: { state: 'ready' }, player: undefined, warm: {},
+    leases: [], requests: [], availability: [], available: true, availabilityGate: undefined, manifest: { state: 'ready' }, player: undefined, warm: {},
     lease(type, path, priority) {
       const result = Promise.withResolvers(), invalidation = Promise.withResolvers()
       const item = { type, path, priority, url: null, ready: result.promise, invalidated: invalidation.promise, released: false,
@@ -74,6 +74,14 @@ function setup() {
       return result.promise
     },
   }
+  spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
+    const url = new URL(input)
+    assert.equal(options.method ?? 'GET', 'GET')
+    assert.match(url.pathname, /^\/files\/[^/]+\/availability$/)
+    harness.availability.push(url.pathname)
+    if (harness.availabilityGate) await harness.availabilityGate.promise
+    return Response.json({ available: harness.available })
+  })
   window.__media = harness
   localStorage.setItem('9drive.user', JSON.stringify({ id: 'owner' }))
   container = document.createElement('div')
@@ -84,6 +92,7 @@ afterEach(async () => {
   if (root) await act(async () => root.unmount())
   root = undefined; container?.remove(); container = undefined
   localStorage.clear()
+  globalThis.fetch.mockRestore()
 })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
@@ -133,9 +142,30 @@ test('private images paint thumbnail then medium, and request the original only 
 test('a decoded warm thumbnail is visible immediately while the medium request is pending', async () => {
   setup()
   harness.warm['thumbnail:/files/a/thumbnail?v=v1'] = 'blob:warm'
+  harness.availabilityGate = Promise.withResolvers()
   await act(async () => root.render(createElement(MediaViewer, props([photo('a')]))))
+  assert.deepEqual(harness.availability, ['/files/a/availability'])
+  assert.equal(lease('thumbnail', 'a'), undefined)
+  assert.equal(lease('medium', 'a'), undefined)
+  assert.ok(container.querySelector('img[src="blob:warm"]') === null)
+  await act(async () => harness.availabilityGate.resolve())
   assert.equal(container.querySelector('img[src="blob:warm"]').dataset.visible, 'true')
   assert.equal(container.querySelector('.media-stage').dataset.ready, 'true')
+  assert.equal(harness.requests.length, 0)
+})
+
+test('viewer blocks media for a missing file and loads it after a successful retry', async () => {
+  setup()
+  harness.available = false
+  await act(async () => root.render(createElement(MediaViewer, props([photo('a')]))))
+  assert.match(container.textContent, /File unavailable/)
+  assert.equal(harness.leases.length, 0)
+  assert.equal(harness.requests.length, 0)
+  harness.available = true
+  await click('Try again')
+  assert.deepEqual(harness.availability, ['/files/a/availability', '/files/a/availability'])
+  assert.ok(lease('thumbnail', 'a'))
+  assert.ok(lease('medium', 'a'))
   assert.equal(harness.requests.length, 0)
 })
 

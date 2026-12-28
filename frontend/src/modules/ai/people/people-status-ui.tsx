@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import type { Status } from './api'
 import { PeopleLoading } from './loading'
 import type { PeopleCollections, PeopleStatusState } from './people-collections'
-import { historyLabel, plural } from './people-format'
+import { plural } from './people-format'
 import type { Notice } from './people-types'
 
 function StatusErrorBanner({ state, busy, onRetry }: { state: PeopleStatusState; busy: boolean; onRetry: () => void }) {
@@ -62,34 +62,6 @@ export function PeopleStatusBanners({ state, allowed, busy, showFailures = true 
       <StatusErrorBanner state={state} busy={busy} onRetry={state.retry} />
       <ProcessingBanners status={state.status} showFailures={showFailures} />
       <UnhealthyBanner status={state.status} allowed={allowed} />
-    </>
-  )
-}
-
-function keyedHistory(history: Status['history']) {
-  const occurrences = new Map<string, number>()
-  return history.map((entry) => {
-    const key = JSON.stringify([entry.kind, entry.createdAt])
-    const occurrence = (occurrences.get(key) ?? 0) + 1
-    occurrences.set(key, occurrence)
-    return { ...entry, key: `${key}:${occurrence}` }
-  })
-}
-
-export function PeopleHistory({ status }: { status: Status }) {
-  return (
-    <>
-      {!status.canUndo && status.undoConflict !== null && <p role="status" className="mb-4 text-sm text-dim">
-        Can’t undo the latest change: {status.undoConflict}
-      </p>}
-      {status.history.length > 0 && <details className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
-        <summary className="cursor-pointer font-semibold">People history</summary>
-        <ol className="mt-2 grid gap-1 text-dim">
-          {keyedHistory(status.history).map(({ kind, createdAt, key }) => <li key={key}>
-            {historyLabel(kind)} · <time dateTime={createdAt}>{new Date(createdAt).toLocaleString()}</time>
-          </li>)}
-        </ol>
-      </details>}
     </>
   )
 }

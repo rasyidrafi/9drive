@@ -1,6 +1,7 @@
-import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { Router } from 'express'
 import { requireAuth } from '../../middleware/auth.middleware.js'
+import { privateResponse } from '../../middleware/private-response.middleware.js'
+import { getFileAvailability } from './file-route-availability.js'
 import { moveBatchFiles, trashBatchFiles } from './file-route-batch.js'
 import { downloadBatchFiles } from './file-route-batch-download.js'
 import { getFile, syncGoogleFiles, updateFile } from './file-route-detail.js'
@@ -32,6 +33,7 @@ const cacheGuard = privateResponse({ vary: ['Authorization'] })
 fileRouter.get('/preview/:token', streamPreview)
 fileRouter.get('/preview/:token/*asset', deliverPreviewAsset)
 fileRouter.use('/:id/thumbnail', cacheGuard)
+fileRouter.use('/:id/availability', cacheGuard)
 
 fileRouter.use(requireAuth)
 fileRouter.use(thumbnailSettingsRouter)
@@ -46,6 +48,7 @@ fileRouter.delete('/batch/permanent', deleteBatchFilesPermanently)
 fileRouter.get('/shared-links', listSharedLinks)
 fileRouter.post('/sync-google', syncGoogleFiles)
 fileRouter.get('/:id', getFile)
+fileRouter.get('/:id/availability', getFileAvailability)
 fileRouter.patch('/:id', updateFile)
 fileRouter.post('/:id/share', createShareLink)
 fileRouter.post('/:id/public-permission', requireAuth, makeFilePublic)

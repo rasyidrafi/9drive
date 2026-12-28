@@ -81,6 +81,9 @@ async function mount(onMutation, initialPath = '/all-files', initialRootFiles = 
       return Response.json({ files, total: files.length, nextCursor: null })
     }
     if (method === 'POST' && url.pathname === '/files/guide/preview-token') return Response.json({ path: '/fixture-preview' })
+    if (method === 'GET' && [...rootFiles, ...folderFiles].some(row => url.pathname === `/files/${row.id}/availability`)) {
+      return Response.json({ available: true })
+    }
     const detailFile = rootFiles.find(row => url.pathname === `/files/${row.id}`)
     if (method === 'GET' && detailFile) return Response.json({ file: detailFile })
     unexpected.push(`${method} ${url.pathname}${url.search}`)
@@ -115,6 +118,7 @@ test('file details show stored original resolution without loading the source', 
   const video = { ...file('video', 'Video.mp4'), mimeType: 'video/mp4', thumbnailVersion: '', mediaWidth: 2560, mediaHeight: 1440 }
   const old = { ...video, id: 'old', name: 'Old.mp4', mediaWidth: null, mediaHeight: null }
   const { container, requests } = await mount(undefined, '/all-files', [video, old])
+  assert.deepEqual(requests.filter(({ url }) => url.pathname.endsWith('/availability')), [])
   async function openDetails(name) {
     await click(container, `[aria-label="Open ${name} menu"]`)
     const details = [...container.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Details')
@@ -125,7 +129,7 @@ test('file details show stored original resolution without loading the source', 
   assert.equal(await openDetails(video.name), '2560 × 1440 px')
   await click(container, 'dialog[open] [aria-label="Close dialog"]')
   assert.equal(await openDetails(old.name), 'Not available yet')
-  assert.deepEqual(requests.filter(({ url }) => url.pathname.startsWith('/files/')).map(({ url }) => url.pathname), ['/files/old'])
+  assert.deepEqual(requests.filter(({ url }) => url.pathname.startsWith('/files/')).map(({ url }) => url.pathname), ['/files/video/availability', '/files/old/availability', '/files/old'])
 })
 
 test('already-compressed media has no compress action in its menu or details', async () => {

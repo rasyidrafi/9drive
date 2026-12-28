@@ -92,7 +92,7 @@ test('named album review confirms either direction and saves using the status re
   let statusError = 0
   let status = {
     enabled: true, indexing: true, revision: 9, pending: 0, pendingIndex: 0, failed: 0, processed: 0,
-    review: 1, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: questions,
+    review: 1, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: 'Blocked', history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: questions,
   }
   globalThis.fetch = async (path, options) => {
     if (path.endsWith('/profiles')) return Response.json({ profiles: [] })
@@ -116,6 +116,7 @@ test('named album review confirms either direction and saves using the status re
     await act(async () => button.click())
   }
   await act(async () => root.render(createElement(MemoryRouter, null, createElement(PeoplePage))))
+  assert.doesNotMatch(window.document.body.textContent, /People history|Can’t undo the latest change/)
   await click('Review (1)')
   assert.doesNotMatch(window.document.body.textContent, /Nothing to review/)
   await click('Merge into Ada')
@@ -129,17 +130,19 @@ test('named album review confirms either direction and saves using the status re
   await click('Cancel')
   await click('Keep separate')
   assert.match(window.document.body.textContent, /Nothing to review/)
-  await click('Undo latest change')
+  assert.doesNotMatch(window.document.body.textContent, /Undo latest change|People history/)
+  status = { ...status, mergeQuestions: questions, review: 1 }
+  const refresh = () => act(async () => window.document.querySelector('button[aria-label="Refresh people"]').click())
+  await refresh()
   await click('Merge into Grace')
   await click('Merge albums')
   assert.deepEqual(actions, [
     { revision: 9, action: { type: 'merge', personId: 'one', sourceId: 'two' } },
     { revision: 10, action: { type: 'separate', personId: 'one', sourceId: 'two' } },
-    { revision: 11, action: { type: 'undo' } },
-    { revision: 12, action: { type: 'merge', personId: 'two', sourceId: 'one' } },
+    { revision: 11, action: { type: 'merge', personId: 'two', sourceId: 'one' } },
   ])
-  await click('Undo latest change')
-  const refresh = () => act(async () => window.document.querySelector('button[aria-label="Refresh people"]').click())
+  status = { ...status, mergeQuestions: questions, review: 1 }
+  await refresh()
   statusError = 503
   await refresh()
   assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
@@ -163,8 +166,8 @@ test('waiting, dismissed and ambiguous faces have different labels', async () =>
   assert.equal(faceStateText({ ...face, suggestion: null, alternative: null }), 'Waiting for evidence')
 })
 
-test('worker, indexing and processing errors are separate, and history explains blocked undo', async () => {
-  const { PeopleHistory, PeopleStatusBanners } = await vite.ssrLoadModule('/src/modules/ai/people/people-status-ui.tsx')
+test('worker, indexing and processing errors are separate', async () => {
+  const { PeopleStatusBanners } = await vite.ssrLoadModule('/src/modules/ai/people/people-status-ui.tsx')
   const status = {
     enabled: true, indexing: true, pending: 0, pendingIndex: 3, failed: 1, healthy: true, workerAvailable: false,
     canUndo: false, undoConflict: 'An album was changed after the merge.', history: [
@@ -175,9 +178,6 @@ test('worker, indexing and processing errors are separate, and history explains 
   assert.match(banners, /No compatible face analysis worker/)
   assert.match(banners, /Waiting for biometric indexing: 3 faces/)
   assert.match(banners, /People processing failed for 1 item/)
-  const history = renderToStaticMarkup(createElement(PeopleHistory, { status }))
-  assert.match(history, /An album was changed after the merge/)
-  assert.match(history, /Automatically combined duplicate albums.*Changed a name/)
 })
 
 test('switching face tabs or model scope fetches fresh rows and never reuses another scope', async () => {
@@ -393,6 +393,41 @@ test('saved-name management is on demand and deletion requires irreversible conf
   assert.deepEqual(writes, [{ identityId: 'saved', revision: 3 }])
   assert.equal(changes, 1)
   assert.match(window.document.querySelector('dialog').textContent, /No saved names without an album/)
+})
+
+test('People checks originals only in the photo viewer and recovers from a missing file', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
+  const rows = [{ ...face, date: null }, { ...face, id: 'face-two', fileId: 'file-two', date: null }]
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 1, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: rows, total: 2, revision: 1, person: main })
+  const requests = []
+  globalThis.fetch = async (path) => {
+    requests.push(String(path))
+    if (String(path).includes('/availability')) return Response.json({ available: String(path).includes('file-two') })
+    if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
+    return new Response('', { status: 404 })
+  }
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage))))
+  assert.equal(window.document.querySelectorAll('button[title="View original photo"]').length, 2)
+  assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
+  await act(async () => window.document.querySelector('button[title="View original photo"]').click())
+  let dialog = window.document.querySelector('dialog')
+  assert.match(dialog.textContent, /File unavailable/)
+  assert.ok(dialog.querySelector('img') === null)
+  assert.ok(dialog.querySelector('[aria-label="Photo information"]') === null)
+  assert.doesNotMatch(dialog.textContent, /Open in Gallery|Faces in this photo/)
+  assert.equal(requests.filter(path => path.includes('/preview-token')).length, 0)
+  await act(async () => dialog.querySelector('button[aria-label="Next photo"]').click())
+  dialog = window.document.querySelector('dialog')
+  assert.doesNotMatch(dialog.textContent, /File unavailable/)
+  assert.match(dialog.textContent, /Open in Gallery|Faces in this photo/)
+  assert.ok(requests.some(path => path.includes('/file-two/preview-token')))
+  await act(async () => dialog.querySelector('button[aria-label="Close photo"]').click())
+  assert.ok(window.document.querySelector('dialog') === null)
 })
 
 afterEach(() => mock.restore())

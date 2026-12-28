@@ -101,6 +101,47 @@ function makeJob(path, priority) {
   return job
 }
 
+test('versioned face crops share work and remain reusable only in their session', async () => {
+  const { createThumbnailCache } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  let session = 'first'
+  const cache = createThumbnailCache({
+    schedule: makeJob, endpoint: 'face', reuse: true, canReuse: () => true,
+    sessionId: () => session, profileEdge: 192, maxEntries: 100,
+    createUrl: () => 'blob:face', revokeUrl: () => {},
+    createImage: () => ({ src: '', naturalWidth: 192, naturalHeight: 192, decode: async () => {}, removeAttribute: () => {} }),
+  })
+  const path = facePath('a'.repeat(64))
+  const first = cache.acquire(path, 'prefetch')
+  const joined = cache.acquire(path, 'visible')
+  const other = cache.acquire(facePath('b'.repeat(64)), 'visible')
+  assert.equal(jobs().length, 2)
+  assert.equal(jobs()[0].promoted, 1)
+  const header = Buffer.from('524946461600000057454250565038580a00000000000000bf0000bf0000', 'hex')
+  jobs()[0].resolve(new Blob([header], { type: 'image/webp' }))
+  await first.ready
+  await joined.ready
+  first.release()
+  joined.release()
+  assert.equal(cache.hasReady(path), true)
+  const revisit = cache.acquire(path, 'visible')
+  assert.equal(jobs().length, 2)
+  revisit.release()
+  session = 'second'
+  assert.equal(cache.hasReady(path), false)
+  const next = cache.acquire(path, 'visible')
+  assert.equal(jobs().length, 3)
+  next.release()
+  session = null
+  const anonymous = cache.acquire(path, 'visible')
+  const anonymousAgain = cache.acquire(path, 'visible')
+  assert.equal(jobs().length, 5)
+  assert.equal(cache.hasReady(path), false)
+  anonymous.release()
+  anonymousAgain.release()
+  other.release()
+  cache.clear()
+})
+
 test('in-flight joining predicate accepts only exact People face thumbnail paths', async () => {
   const { isFaceThumbnailPath } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
   const { faceThumbnailPath } = await vite.ssrLoadModule('/src/modules/ai/people/people-paths.ts')

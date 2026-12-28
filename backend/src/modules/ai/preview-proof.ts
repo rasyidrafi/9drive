@@ -4,7 +4,7 @@ import { HeadObjectCommand, type HeadObjectCommandOutput } from '@aws-sdk/client
 import { abortable } from '../media-frames/abortable.js'
 import { normalizeHeaders } from '../files/stream-google-file.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
-import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 
 const PROOF_TIMEOUT_MS = 8_000
 const HTTP_OK_MIN = 200
@@ -53,15 +53,15 @@ function parseS3Proof(response: HeadObjectCommandOutput, expectedSize: bigint): 
 async function captureS3Proof(file: OwnedFile, signal: AbortSignal): Promise<string | null> {
   const config = await abortable(signal, () =>
     getS3ConfigForAccount(file.connectedAccountId, file.userId))
-  const client = createS3Client(config, { maxAttempts: 1 })
+  const { client, release } = acquireS3Client(config, { maxAttempts: 1 })
   try {
-    const response = await client.send(
+    const response = await abortable(signal, () => client.send(
       new HeadObjectCommand({ Bucket: config.bucket, Key: file.providerFileId }),
       { abortSignal: signal },
-    )
+    ))
     return parseS3Proof(response, file.sizeBytes)
   } finally {
-    client.destroy()
+    release({ retire: signal.aborted })
   }
 }
 

@@ -3,6 +3,7 @@ import { type CardList, gridCardPage } from './card-page.js'
 import { facePage } from './face-page.js'
 import { fromObservations, observationCluster, observationScope, type ReadScope } from './read-scope.js'
 import type { FaceList } from './views.js'
+import { hintVisibleCovers } from '../people-thumbnail-hints.js'
 
 type VersionedRead = ReadScope & { revision?: number | undefined }
 
@@ -23,7 +24,10 @@ export async function currentRevision(tx: Tx, { userId, revision }: VersionedRea
 
 export async function readPeoplePage(tx: Tx, options: VersionedRead & CardList) {
   const revision = await currentRevision(tx, options)
-  return { revision, ...await gridCardPage(tx, options) }
+  const page = await gridCardPage(tx, options)
+  if (!options.hidden) hintVisibleCovers(options.userId, page.items.flatMap(item =>
+    item.coverId !== null && item.coverId !== '' ? [item.coverId] : []))
+  return { revision, ...page }
 }
 
 export async function readFacesPage(tx: Tx, options: VersionedRead & FaceList) {

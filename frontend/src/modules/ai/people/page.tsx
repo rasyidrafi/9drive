@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ArrowLeft, Eye, EyeOff, RefreshCw, Undo2 } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { ArrowLeft, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { FetchedFileInfo } from '@/components/drive/FileDetailsDrawer'
+import { FileAvailabilityState, useFileAvailability } from '@/components/drive/file-availability'
 import { useImageDimensions } from '@/components/drive/use-image-dimensions'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
@@ -16,7 +17,7 @@ import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, person
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
 import { PeopleViewContent } from './people-face-parts'
-import { PeopleHistory, PeopleNotice, PeoplePendingStatus, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
+import { PeopleNotice, PeoplePendingStatus, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
 import { NamedAlbumQuestions } from './named-album-questions'
@@ -30,9 +31,6 @@ const MAX_PEOPLE_QUERY_LENGTH = 191
 type PeopleActionState = { busy: boolean; run: Run }
 
 function actionFailureNotice(error: unknown) {
-  if (error instanceof Error && 'code' in error && error.code === 'PEOPLE_UNDO_CONFLICT') {
-    return { clearSelection: false, text: `Couldn’t undo the latest People change. ${error.message}` }
-  }
   if (isStaleError(error)) return { clearSelection: true, text: 'These people changed before your edit could be saved. The lists were refreshed — review and try again.' }
   return { clearSelection: false, text: 'Couldn’t save that change. Nothing was changed — please try again.' }
 }
@@ -43,14 +41,14 @@ function actionRevision({ type, questionRevision, statusRevision, listRevision }
   if (questionRevision !== undefined || type === 'separate') {
     return questionRevision === statusRevision ? statusRevision : null
   }
-  return type === 'undo' ? statusRevision : listRevision
+  return listRevision
 }
 
 function peopleActionState({ allowed, status, people, faces, faceView }: PeopleCollections) {
   const statusReady = allowed && !status.error && !status.loading
   const currentPage = faceView === null ? people.data : faces.data
   return {
-    statusReady, canUndo: status.status?.canUndo === true,
+    statusReady,
     statusRevision: statusReady ? status.status?.revision ?? null : null,
     listRevision: currentPage?.revision ?? null,
   }
@@ -84,9 +82,9 @@ function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
   const [busy, setBusy] = useState(false)
   const write = useRef<AbortController | null>(null)
   useEffect(() => () => write.current?.abort(), [])
-  const { statusReady, canUndo, statusRevision, listRevision } = peopleActionState(data)
+  const { statusReady, statusRevision, listRevision } = peopleActionState(data)
   const run: Run = useCallback(async (action, questionRevision) => {
-    if (!statusReady || write.current !== null || (action.type === 'undo' && !canUndo)) return false
+    if (!statusReady || write.current !== null) return false
     const revision = actionRevision({ type: action.type, questionRevision, statusRevision, listRevision })
     if (revision === null) {
       data.nav.setNotice({ text: 'People status has not loaded yet. Refresh and try again.', error: true })
@@ -102,7 +100,7 @@ function usePeopleAction(data: PeopleCollections, actions: PeopleInteractions) {
       write.current = null
       setBusy(false)
     }
-  }, [actions, canUndo, data, listRevision, notify, statusReady, statusRevision])
+  }, [actions, data, listRevision, notify, statusReady, statusRevision])
   return { busy, run, toast }
 }
 
@@ -130,31 +128,23 @@ function RefreshPeopleButton({ data, actions, action }: {
   </Button>
 }
 
-function PeopleUndoButton({ data, action, controlsBusy }: {
-  data: PeopleCollections; action: PeopleActionState; controlsBusy: boolean
-}) {
-  if (data.status.status?.canUndo !== true) return null
-  return <Button type="button" variant="outline" disabled={controlsBusy || data.status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>
-}
-
-function PeopleHeaderActions({ data, actions, action, controlsBusy, showSearch = false }: {
-  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean; showSearch?: boolean
+function PeopleHeaderActions({ data, actions, action, showSearch = false }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; showSearch?: boolean
 }) {
   const { nav } = data
   return <div className="people-header-actions">
     {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} />}
-    <PeopleUndoButton data={data} action={action} controlsBusy={controlsBusy} />
     <RefreshPeopleButton data={data} actions={actions} action={action} />
   </div>
 }
 
-function PeopleHeader({ data, actions, action, controlsBusy }: {
-  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
+function PeopleHeader({ data, actions, action }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState
 }) {
   const { nav } = data
   const showSearch = nav.detailPersonId === null && nav.view === 'people'
   return (
-    <PageHeader title="People" actions={<PeopleHeaderActions data={data} actions={actions} action={action} controlsBusy={controlsBusy} showSearch={showSearch} />} />
+    <PageHeader title="People" actions={<PeopleHeaderActions data={data} actions={actions} action={action} showSearch={showSearch} />} />
   )
 }
 
@@ -265,7 +255,6 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
       </div>
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <PersonControls person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy} />
-        <PeopleUndoButton data={data} action={action} controlsBusy={controlsBusy} />
         <PeoplePendingStatus status={data.status.status} allowed={data.allowed} />
       </div>
       {detailPerson.kind === 'identity' && <div className="mb-4 flex flex-wrap gap-2">
@@ -322,6 +311,7 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
       className="m-auto max-h-[calc(100dvh-2rem)] w-[94%] max-w-4xl overflow-y-auto rounded-[14px] border border-line bg-surface p-4 text-ink shadow-[var(--shadow-menu)] backdrop:bg-black/50 sm:p-5"
       onCancel={(event) => { event.preventDefault(); onClose() }} onKeyDown={(event) => handlePhotoViewerKeyDown(event, step)}>
       <PhotoViewerHeader title={title} index={index} total={fileIds.length} faceCount={visibleFaces.length} onClose={onClose} />
+      <AvailablePhoto key={fileId} fileId={fileId}>
       <div className="flex max-h-[62dvh] items-center justify-center overflow-hidden rounded-xl bg-inset"><ViewerPreview key={fileId} fileId={fileId} alt={title} measure={measureOriginal} /></div>
       <div className="mt-3 flex gap-2" role="group" aria-label="Photo information">
         <Button size="sm" variant="ghost" aria-pressed={!details} onClick={() => setDetails(false)}>People</Button>
@@ -340,9 +330,15 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
           <PhotoViewerFaceList faces={visibleFaces} selectedIds={selectedIds} onToggleFace={onToggleFace} />
         </div>
       )}
+      </AvailablePhoto>
       <PhotoViewerNav index={index} total={fileIds.length} onPrevious={() => step(-1)} onNext={() => step(1)} />
     </dialog>
   )
+}
+
+function AvailablePhoto({ fileId, children }: { fileId: string; children: ReactNode }) {
+  const availability = useFileAvailability(fileId)
+  return availability.status === 'available' ? children : <FileAvailabilityState {...availability} />
 }
 
 function ViewerPreview({ fileId, alt, measure }: { fileId: string; alt: string; measure: (image: HTMLImageElement) => void }) {
@@ -413,11 +409,10 @@ function PeopleWorkspace() {
         <nav className="folio-path" aria-label="People path"><button type="button" onClick={actions.backToPeople}><ArrowLeft size={15} aria-hidden="true" /> Back to people</button></nav>
         <div className="mt-[15px]"><RefreshPeopleButton data={data} actions={actions} action={action} /></div>
       </div> :
-        <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />}
+        <PeopleHeader data={data} actions={actions} action={action} />}
       {!isDetail && <><PeopleViewTabs data={data} actions={actions} /><PeopleModelFilters data={data} busy={action.busy} /></>}
       <ModelGroupingSummary data={data} />
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} showFailures={!isDetail && nav.view === 'people'} />
-      <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
       {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshAll}>Reload from the first page</Button></div>}
       {action.toast}

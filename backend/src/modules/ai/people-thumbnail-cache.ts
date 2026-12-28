@@ -48,7 +48,6 @@ type CropIdentity = {
   file: OwnedFile
   region: FaceBox
   source: ThumbnailSource
-  background: boolean
 }
 
 function notFound() {
@@ -134,19 +133,19 @@ async function authorizeThumbnail(key: FaceKey, source: ThumbnailSource): Promis
 
 async function lookupCrop(
   { key: { userId, faceId }, file, source: { profileId } }: CropIdentity,
-  { cropKey, signal }: { cropKey: string; signal: AbortSignal },
+  { cropKey, signal, proof }: { cropKey: string; signal: AbortSignal; proof: (file: OwnedFile, signal: AbortSignal) => Promise<string | null> },
 ) {
-  const [stored, proofBefore] = await Promise.all([
-    prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId, profileId, faceId } } }),
-    captureProviderProof(file, signal),
-  ])
+  const stored = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId, profileId, faceId } } })
   if (isSignalAborted(signal)) throw unavailable()
-  if (stored && stored.identity === cropKey && proofBefore !== null && stored.proof === fingerprint(proofBefore)) {
-    return { image: Buffer.from(stored.image), proofBefore }
+  if (stored && stored.identity === cropKey) {
+    return { image: Buffer.from(stored.image), proofBefore: null }
   }
   if (stored) {
     await prisma.aiPeopleThumbnail.deleteMany({ where: { userId, profileId, faceId, identity: stored.identity, proof: stored.proof } })
   }
+  if (isSignalAborted(signal)) throw unavailable()
+  const proofBefore = await proof(file, signal)
+  if (isSignalAborted(signal)) throw unavailable()
   return { image: null, proofBefore }
 }
 
@@ -171,18 +170,22 @@ async function persistCrop(
 
 export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, authorize = authorizeThumbnail } = {}) {
   const sourceFlights = new Map<string, Flight<SelectedFrame[]>>()
-  const cropFlights = new Map<string, Flight<Buffer>>()
+  const cropFlights = new Map<string, Flight<Buffer | null>>()
+  const proofFlights = new Map<string, Flight<string | null>>()
 
-  async function produceCrop(
+  function freshProof(file: OwnedFile, signal: AbortSignal) {
+    const key = fingerprint([file.userId, file.id, file.provider, file.providerFileId, file.connectedAccountId,
+      file.sizeBytes.toString(), file.mimeType, contentKey(file), file.connectedAccount])
+    return coalesceFlight({ map: proofFlights, key, limit: maxFlights, callerSignal: signal,
+      produce: workSignal => captureProviderProof(file, workSignal) })
+  }
+
+  async function renderCrop(
     cropKey: string,
-    { identity, signal }: { identity: CropIdentity; signal: AbortSignal },
+    { identity, signal, proofBefore }: { identity: CropIdentity; signal: AbortSignal; proofBefore: string | null },
   ): Promise<Buffer> {
     const { key, file, region, source } = identity
     const { digest, version, profileId, resultId, scopeEpoch, sourceVersion } = source
-    const { image, proofBefore } = await lookupCrop(identity, { cropKey, signal })
-    if (image) return image
-    // WHY: Never repeatedly download originals that cannot be cached on background sweeps.
-    if (identity.background && proofBefore === null) throw unavailable()
     const sourceKey = JSON.stringify([key.userId, key.fileId, profileId, resultId, scopeEpoch, version, sourceVersion, contentKey(file)])
     const retained = proofBefore === null ? null : await getCanonicalPreview(prisma, {
       proof: proofBefore,
@@ -230,12 +233,38 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     return rendered
   }
 
-  async function get(
+  async function getCrop(cropKey: string, { identity, signal, background }: {
+    identity: CropIdentity; signal?: AbortSignal; background: boolean
+  }): Promise<Buffer> {
+    let image = await coalesceFlight<Buffer | null>({
+      map: cropFlights,
+      key: cropKey,
+      limit: maxFlights,
+      callerSignal: signal,
+      produce: async (workSignal) => {
+        const { image: stored, proofBefore } = await lookupCrop(identity, { cropKey, signal: workSignal, proof: freshProof })
+        if (stored || proofBefore === null) return stored
+        return await renderCrop(cropKey, { identity, signal: workSignal, proofBefore })
+      },
+    })
+    if (image === null) {
+      if (background) throw unavailable()
+      image = await coalesceFlight<Buffer | null>({
+        map: cropFlights, key: `transient:${cropKey}`, limit: maxFlights, callerSignal: signal,
+        produce: workSignal => renderCrop(cropKey, { identity, signal: workSignal, proofBefore: null }),
+      })
+      if (image === null) throw unavailable()
+    }
+    return image
+  }
+
+  async function getChecked(
     key: FaceKey,
-    { box, signal, background = false, ...fields }: Omit<ThumbnailSource, 'box'> & {
+    { box, signal, background = false, alreadyAuthorized, ...fields }: Omit<ThumbnailSource, 'box'> & {
       box: readonly number[]
       signal?: AbortSignal
       background?: boolean
+      alreadyAuthorized: boolean
     },
   ): Promise<Buffer> {
     const region = parseBox(box)
@@ -244,7 +273,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     if (!DIGEST_PATTERN.test(digest)) throw notFound()
     if (isSignalAborted(signal)) throw unavailable()
     if (source.fileId !== key.fileId) throw notFound()
-    await authorize(key, source)
+    if (!alreadyAuthorized) await authorize(key, source)
     const file = await loadOwnedActiveFile(key)
     if (!mediaAllowsTask(file.mimeType, 'face.analysis') || resultSourceVersion(file) !== source.sourceVersion) throw notFound()
     const cropKey = fingerprint([
@@ -261,31 +290,32 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       digest,
       region,
     ])
-    const image = await coalesceFlight<Buffer>({
-      map: cropFlights,
-      key: background ? `prepare:${cropKey}` : cropKey,
-      limit: maxFlights,
-      callerSignal: signal,
-      produce: (workSignal) =>
-        produceCrop(cropKey, {
-          identity: { key, file, region, source, background },
-          signal: workSignal,
-        }),
-    })
+    const image = await getCrop(cropKey, { identity: { key, file, region, source }, signal, background })
     await assertFileUnchanged(key, file)
     await authorize(key, source)
     if (isSignalAborted(signal)) throw unavailable()
     return image
   }
 
+  function get(key: FaceKey, options: Omit<Parameters<typeof getChecked>[1], 'alreadyAuthorized'>): Promise<Buffer> {
+    return getChecked(key, { ...options, alreadyAuthorized: false })
+  }
+
+  async function getForFace({ userId, faceId, signal, background }: { userId: string; faceId: string; signal?: AbortSignal; background?: boolean }) {
+    const source = await loadThumbnailSource({ id: faceId, userId })
+    return await getChecked({ userId, faceId, fileId: source.fileId }, { ...source, signal, background, alreadyAuthorized: true })
+  }
+
   function clear(): void {
     for (const flight of sourceFlights.values()) flight.controller.abort()
     for (const flight of cropFlights.values()) flight.controller.abort()
+    for (const flight of proofFlights.values()) flight.controller.abort()
     sourceFlights.clear()
     cropFlights.clear()
+    proofFlights.clear()
   }
 
-  return { get, clear }
+  return { get, getForFace, clear }
 }
 
 export const peopleThumbnailCache = createPeopleThumbnailCache()

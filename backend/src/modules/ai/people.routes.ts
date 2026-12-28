@@ -7,8 +7,7 @@ import { privateResponse } from '../../middleware/private-response.middleware.js
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { listWorkers } from './admin-workers.js'
-import { conflict, locked, missing, writer } from './people-repository.js'
-import { authorizedThumbnailSource, sameThumbnailSource } from './people-thumbnail-access.js'
+import { conflict, locked, writer } from './people-repository.js'
 import { peopleThumbnailCache } from './people-thumbnail-cache.js'
 import { ActionError } from './people/actions.js'
 import type { PeopleConfig } from './people/config.js'
@@ -117,7 +116,7 @@ function canSendThumbnail(res: Response, signal: AbortSignal): boolean {
   return !signal.aborted && !res.destroyed && !res.writableEnded
 }
 
-function thumbnailHandler(config: PeopleConfig) {
+function thumbnailHandler() {
   return async (req: AuthRequest, res: Response) => {
     const abort = new AbortController()
     const onClose = () => { if (!res.writableEnded) abort.abort() }
@@ -127,16 +126,7 @@ function thumbnailHandler(config: PeopleConfig) {
       if (!canSendThumbnail(res, abort.signal)) return
       const userId = authenticatedUser(req).id
       const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
-      const lookup = { id, userId }
-      const source = await authorizedThumbnailSource(config, lookup)
-      if (!canSendThumbnail(res, abort.signal)) return
-      const image = await peopleThumbnailCache.get(
-        { userId, fileId: source.fileId, faceId: id },
-        { ...source, signal: abort.signal },
-      )
-      if (!canSendThumbnail(res, abort.signal)) return
-      const current = await authorizedThumbnailSource(config, lookup)
-      if (!sameThumbnailSource(current, source)) throw missing()
+      const image = await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal })
       if (!canSendThumbnail(res, abort.signal)) return
       res.type('image/webp').send(image)
     } catch (error) {
@@ -158,6 +148,6 @@ export function peopleRouter(config: PeopleConfig) {
   router.post('/link-preview', linkPreviewHandler(config))
   registerListRoutes(router)
   registerDetachedRoutes(router)
-  router.get('/faces/:id/thumbnail', thumbnailHandler(config))
+  router.get('/faces/:id/thumbnail', thumbnailHandler())
   return router
 }

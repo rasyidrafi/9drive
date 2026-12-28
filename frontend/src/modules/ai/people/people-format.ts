@@ -5,7 +5,6 @@ export const plural = (amount: number, noun: string) =>
   `${amount} ${noun}${amount === 1 ? '' : 's'}`
 
 const SUCCESS_TEXT = new Map<Exclude<Action['type'], 'hide'>, string>([
-  ['undo', 'The latest People change was undone.'],
   ['create', 'A new person was created from the selected faces.'],
   ['confirm', 'Faces confirmed.'],
   ['reject', 'Faces rejected for that person.'],
@@ -32,19 +31,6 @@ export function faceStateText(face: Face): string {
   if (face.suggestion !== null) return `Suggested: ${personLabel(face.suggestion)}`
   if (face.personId !== null) return 'In a group'
   return 'Waiting for evidence'
-}
-
-const HISTORY_LABELS = new Map<string, string>([
-  ['auto-merge', 'Automatically combined duplicate albums'], ['merge', 'Merged albums'],
-  ['separate', 'Kept albums separate'],
-  ['create', 'Created an album'], ['confirm', 'Confirmed faces'], ['reject', 'Rejected a match'],
-  ['move', 'Moved faces'], ['split', 'Split faces'], ['skip', 'Dismissed a suggestion'],
-  ['rename', 'Changed a name'], ['hide', 'Changed album visibility'], ['cover', 'Changed a cover'],
-  ['link', 'Linked a model group'], ['unlink', 'Unlinked a model group'],
-])
-
-export function historyLabel(kind: string): string {
-  return HISTORY_LABELS.get(kind) ?? 'Updated People'
 }
 
 export function peopleLiveSummary({

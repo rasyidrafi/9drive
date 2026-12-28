@@ -2,7 +2,6 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
-import type { PeopleConfig } from './people/config.js'
 import { access, missing } from './people-repository.js'
 import type { Face } from './people/types.js'
 import { getProfile } from './profile-catalog.js'
@@ -88,22 +87,20 @@ export function loadThumbnailSource({ id, userId }: { id: string; userId: string
       where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true },
     })
     if (!face || face.id !== id || face.userId !== userId) throw missing()
-    const profile = await tx.aiOwnerProfile.findUnique({
-      where: { userId_profileId: { userId, profileId: face.profileId } },
-      select: { disposition: true, scopeEpoch: true },
-    })
+    const [profile, result] = await Promise.all([
+      tx.aiOwnerProfile.findUnique({
+        where: { userId_profileId: { userId, profileId: face.profileId } },
+        select: { disposition: true, scopeEpoch: true },
+      }),
+      thumbnailResult({ id: face.resultId, userId }, tx),
+    ])
     if (!profile || profile.disposition === 'erasing') throw missing()
-    const result = await thumbnailResult({ id: face.resultId, userId }, tx)
     if (!result || !isCurrentResult(result, { userId, face })) throw missing()
     return {
       resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch,
       sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...thumbnailFrame(result, face.slot),
     }
   })
-}
-
-export function authorizedThumbnailSource(_config: PeopleConfig, lookup: { id: string; userId: string }) {
-  return loadThumbnailSource(lookup)
 }
 
 export type ThumbnailSource = Awaited<ReturnType<typeof loadThumbnailSource>>

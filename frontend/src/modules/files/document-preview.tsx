@@ -5,6 +5,7 @@ import { createLatestDriveRequest } from '@/lib/drive-listing'
 import { requestPreviewAccess } from '@/lib/media-access'
 import { officeViewerUrl, type PreviewKind } from '@/lib/preview'
 import type { FileItem } from '@/data/drive-data'
+import { FileAvailabilityState, useFileAvailability } from '@/components/drive/file-availability'
 
 type DocumentPreviewProps = {
   previewFile: FileItem | undefined
@@ -58,8 +59,6 @@ function OfficeFrame({ name, url }: { name: string; url: string }) {
 }
 
 export function DocumentPreview({ previewFile, selectedKind, onClose }: DocumentPreviewProps) {
-  const fileId = previewFile?.id
-  const supported = selectedKind === 'office' || selectedKind === 'document'
   return (
     <Dialog
       open={previewFile !== undefined}
@@ -69,20 +68,15 @@ export function DocumentPreview({ previewFile, selectedKind, onClose }: Document
       className="overflow-hidden sm:max-w-[95vw] xl:max-w-[1400px]"
     >
       <div className="flex h-[72dvh] w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 sm:h-[80vh]">
-        {supported && fileId !== undefined && fileId !== '' ? (
-          // WHY: Switching documents must unmount the previous capability before requesting a new one.
-          <PreviewFrame
-            key={`${selectedKind}:${fileId}`}
-            fileId={fileId}
-            kind={selectedKind}
-            name={previewFile?.name ?? 'File preview'}
-          />
-        ) : (
-          <div className="p-6 text-center text-sm text-slate-500">
-            Preview not available for this file type. Use Download instead.
-          </div>
-        )}
+        {previewFile && <AvailableDocument key={previewFile.id} file={previewFile} kind={selectedKind} />}
       </div>
     </Dialog>
   )
+}
+
+function AvailableDocument({ file, kind }: { file: FileItem; kind: PreviewKind | null }) {
+  const availability = useFileAvailability(file.id)
+  if (availability.status !== 'available') return <FileAvailabilityState {...availability} />
+  if ((kind === 'office' || kind === 'document') && file.id !== undefined && file.id !== '') return <PreviewFrame key={kind} fileId={file.id} kind={kind} name={file.name} />
+  return <div className="p-6 text-center text-sm text-slate-500">Preview not available for this file type. Use Download instead.</div>
 }

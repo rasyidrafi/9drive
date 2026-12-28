@@ -20,6 +20,24 @@ import { UploadFilesDialog } from './upload-files-dialog'
 
 const MAX_FILE_NAME_LENGTH = 255
 
+export function UnavailablePreviewDialog({ open, error, onClose, onRetry }: {
+  open: boolean
+  error: boolean
+  onClose: () => void
+  onRetry: () => void
+}) {
+  return (
+    <Dialog open={open} title={error ? 'Unable to load file' : 'File unavailable'}
+      description={error ? 'There was a problem loading this file. Please try again.' : 'This file is no longer available in this view. It may have been moved, removed, or you may no longer have access.'}
+      onClose={onClose}>
+      <div className="flex justify-end gap-3">
+        <Button variant="outline" onClick={onClose}>Close</Button>
+        <Button onClick={onRetry}>Retry</Button>
+      </div>
+    </Dialog>
+  )
+}
+
 type Operations = ReturnType<typeof useBrowserOperations>
 
 type DialogProps = {
