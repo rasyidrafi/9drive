@@ -127,7 +127,7 @@ for (const [codec, tag] of [['libx264', 'avc1'], ['libx265', 'hvc1']] as const) 
         '-c:v', 'rawvideo', '-threads:v', '1', '-c:a', 'pcm_s16le', input])
       const source = await asset(input, 'video/x-msvideo')
       const encode = async (filter: string) => exec('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', filter,
-        '-c:v', codec, '-threads:v', '1', '-crf', '18', '-tag:v', tag, '-movflags', '+faststart',
+        '-c:v', codec, '-threads:v', '1', '-crf', '18', '-bsf:v', tag === 'hvc1' ? 'filter_units=remove_types=39|40' : 'filter_units=remove_types=6', '-tag:v', tag, '-movflags', '+faststart',
         ...(codec === 'libx265' ? ['-x265-params', 'pools=1:frame-threads=1'] : []),
         '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '160k', output])
       const verify = async (mime = 'video/mp4') => validate({ source, output: await asset(output, mime),

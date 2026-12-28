@@ -61,7 +61,11 @@ export function encoderArgs(settings: VideoSettings): string[] {
   const { encoder, preset, crf, threads } = settings
   if (encoder === 'libsvtav1') return ['-c:v', encoder, '-preset', preset, '-svtav1-params', `lp=${threads}`, '-crf', String(crf)]
   if (encoder === 'libaom-av1') return ['-c:v', encoder, '-row-mt', '1', '-cpu-used', preset, '-crf', String(crf)]
-  return ['-c:v', encoder, '-preset', preset, '-rc', 'vbr', '-cq', String(crf)]
+  const args = ['-c:v', encoder, '-preset', preset, '-rc', 'vbr', '-cq', String(crf)]
+  // WHY: Strip NVENC timing SEI from normalized copies rather than relaxing the verifier or changing preservation jobs.
+  if (encoder === 'hevc_nvenc') return [...args, '-bsf:v', 'filter_units=remove_types=39|40']
+  if (encoder === 'h264_nvenc') return [...args, '-bsf:v', 'filter_units=remove_types=6']
+  return args
 }
 
 const probeTimeoutMs = 10_000

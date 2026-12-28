@@ -16,7 +16,8 @@ test('video configuration validates encoder-specific limits and constructs encod
   for (const encoder of ['hevc_nvenc', 'h264_nvenc']) {
     const settings = videoSettings({ VIDEO_ENCODER: encoder, VIDEO_PRESET: 'p1' })
     assert.deepEqual(videoOutput(settings.encoder), { mime: 'video/mp4', audio: 'aac' })
-    assert.deepEqual(encoderArgs(settings), ['-c:v', encoder, '-preset', 'p1', '-rc', 'vbr', '-cq', '24'])
+    assert.deepEqual(encoderArgs(settings), ['-c:v', encoder, '-preset', 'p1', '-rc', 'vbr', '-cq', '24',
+      '-bsf:v', encoder === 'hevc_nvenc' ? 'filter_units=remove_types=39|40' : 'filter_units=remove_types=6'])
     assert.throws(() => videoSettings({ VIDEO_ENCODER: encoder, VIDEO_PRESET: '13' }))
   }
   const nvenc = videoSettings({ VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: 'p7', VIDEO_CRF: '40', VIDEO_THREADS: '3' })
