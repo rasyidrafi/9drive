@@ -1,0 +1,58 @@
+name: Native release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require a stable version and successful main CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
+            --jq '.workflow_runs[0].conclusion' | grep -qx success
+      - name: Build native AI release in Debian 13
+        run: |
+          mkdir source
+          git archive HEAD | tar -x -C source
+          rm source/frontend/.env
+          docker run --rm -v "$PWD/source:/src" -w /src debian:13-slim bash -euc '
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libavformat-dev libavcodec-dev libavutil-dev libswscale-dev openssl
+            curl -fsSL https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.5.0.tgz -o /tmp/bun.tgz
+            tar -xzf /tmp/bun.tgz -C /usr/local/bin --strip-components=2 package/bin/bun
+            echo "323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63  /usr/local/bin/bun" | sha256sum -c -
+            scripts/package-native.sh "$1"
+          ' bash "$GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native
+          path: source/9drive-debian13-amd64.tar.gz*
+          if-no-files-found: error
+          retention-days: 2
+  publish:
+    runs-on: ubuntu-24.04
+    needs: package
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: native
+      - name: Publish verified files for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c 9drive-debian13-amd64.tar.gz.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes 9drive-debian13-amd64.tar.gz{,.sha256}

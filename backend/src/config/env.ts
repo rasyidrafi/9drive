@@ -17,6 +17,7 @@ const envSchema = z.object({
     .optional()
     .transform((value) => value === 'true'),
   DATABASE_URL: z.string().min(1),
+  APP_HOST: z.ipv4().optional(),
   APP_PORT: z.coerce.number().default(DEFAULT_APP_PORT),
   FRONTEND_URL: z.string().url(),
   JWT_ACCESS_SECRET: z.string().min(MIN_SECRET_LENGTH),

@@ -88,7 +88,7 @@ server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 
 async function listen() {
   await initializeExtensions()
-  server.listen(env.APP_PORT, () => {
+  server.listen({ port: env.APP_PORT, host: env.APP_HOST }, () => {
     startExpirySweep()
     startContentVerification(server)
     process.stdout.write(`Backend listening on port ${env.APP_PORT}\n`)
