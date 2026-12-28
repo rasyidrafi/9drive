@@ -90,9 +90,12 @@ test('remote image rendition validates and publishes a flat preview', async () =
     return { state: 'ready', image: 'preview.webp' }
   }
   await requestRendition(source)
-  await processNext(root, source, dependencies(source, { dispatch }))
+  await processNext(root, source, dependencies(source, { dispatch, stageSource: async () => assert.fail('S3 must not be staged') }))
   assert.ok(call)
   assert.equal(call.task, 'image.rendition')
+  assert.equal(call.sourceRef?.id, source.id)
+  assert.equal(call.sourceRef?.size, Number(source.sizeBytes))
+  await assert.rejects(stat(call.input), { code: 'ENOENT' })
   assert.equal(path.isAbsolute(call.input), true)
   assert.equal(path.isAbsolute(call.outputDir), true)
   assert.equal(call.params.mimeType, 'image/jpeg')

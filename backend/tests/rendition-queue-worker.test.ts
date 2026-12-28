@@ -152,9 +152,9 @@ test('worker publishes relative paths atomically and keeps poster when video use
   assert.equal(result.poster, 'poster.webp')
 })
 
-test('video stages the full source before dispatch', async () => {
+test('non-S3 video stages the full source before dispatch', async () => {
   const root = await tempRoot()
-  const source = file('video-full', { mimeType: 'video/mp4', sizeBytes: 2_097_153n })
+  const source = file('video-full', { provider: 'google_drive', mimeType: 'video/mp4', sizeBytes: 2_097_153n })
   const staged: Array<bigint | undefined> = []
   const deps = dependencies(source, {
     stageSource: async (_file, { destination, prefixBytes }) => {
@@ -225,7 +225,7 @@ test('a worker that loses its lock cannot publish and its job is recoverable', a
 test('failures retry with a bound, release capacity, and recover abandoned running jobs', async () => {
   const root = await tempRoot()
   process.env.RENDITION_MAX_ATTEMPTS = '2'
-  const source = file()
+  const source = file('relay', { provider: 'google_drive' })
   await requestRendition(source)
   const fail = dependencies(source, { stageSource: async () => { throw new Error('private provider message') } })
   await processNext(root, source, fail)
@@ -251,7 +251,7 @@ test('deadline aborts cooperative staging and cannot publish', async () => {
   const root = await tempRoot()
   process.env.RENDITION_IMAGE_TIMEOUT_MS = '100'
   process.env.RENDITION_MAX_ATTEMPTS = '1'
-  const source = file()
+  const source = file('relay', { provider: 'google_drive' })
   await requestRendition(source)
   let aborted = false
   const deps = dependencies(source, { stageSource: async (_file, { signal }) => new Promise<void>((_resolve, reject) => {
