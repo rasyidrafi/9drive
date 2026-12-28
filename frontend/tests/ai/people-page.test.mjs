@@ -75,7 +75,7 @@ test('people page bundles offline and default-exports the component', () => {
 test('people page keeps the sibling controls contract and revision-safe writes', () => {
   assert.match(source, /import \{ FaceControls \} from '\.\/controls'/)
   assert.match(source, /<AlbumHeader person=\{detailPerson\} revision=\{data\.faces\.data\?\.revision \?\? null\} run=\{run\} busy=\{controlsBusy\}/)
-  assert.match(source, /<AlbumViewer\b[^>]*data=\{data\} person=\{person\} run=\{action\.run\}/)
+  assert.match(source, /<AlbumViewer\b[^>]*data=\{data\} person=\{person\}/)
   assert.match(source, /<FaceControls compact faces=\{chosenFaces\} person=\{owner\}/)
   assert.match(source, /peopleApi\.postAction\(\{ revision, action, signal \}\)/)
   assert.match(source, /isStaleError\(error\)/)

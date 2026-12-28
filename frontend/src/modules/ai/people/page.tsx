@@ -25,6 +25,7 @@ import { ProfileLabelProvider } from './profile-labels'
 import { profileLabel, useProfileLabels } from './profile-label-context'
 import { AlbumHeader } from './album-header'
 import { AlbumViewer } from './album-viewer'
+import { PersonAlbumLoading } from './loading'
 import '@/components/drive/folio-drive.css'
 import './people.css'
 
@@ -251,21 +252,25 @@ function DetailFaceSelection({ data, person, run, busy, controlsBusy }: {
 function PersonDetail({ data, actions, action, controlsBusy }: {
   data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
 }) {
-  const { nav } = data
+  const { nav, faces } = data
   const { run, busy } = action
   const { detailPerson, detailHeadingRef } = nav
   if (detailPerson === null) {
-    return <section aria-label="Person album">
-      {data.faces.loading ? <p role="status">Loading album…</p> : <p role="status">This album is not available.</p>}
-    </section>
+    if (faces.loading) return <PersonAlbumLoading frames={nav.frameMode} />
+    if (faces.error) return <div role="alert" className="grid justify-items-center gap-3 py-10 text-center">
+      <p className="text-sm text-danger">Couldn’t load this person’s album.</p>
+      <Button type="button" variant="outline" size="sm" onClick={faces.refresh}>Try again</Button>
+    </div>
+    return <p role="status">This album is not available.</p>
   }
+  const frameTotal = faces.albumInfo?.frameTotal
   return (
     <section aria-labelledby="people-detail-title">
       <AlbumHeader person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy}
         headingRef={detailHeadingRef} onBrowse={profileId => nav.setScope({ mode: 'byProfile', profileId })} />
       <div className="people-tabs album-tabs" role="group" aria-label="Album view">
         <button type="button" aria-pressed={!nav.frameMode} onClick={() => nav.setFrameMode(false)}>Media ({detailPerson.photoCount.toLocaleString()})</button>
-        <button type="button" aria-pressed={nav.frameMode} onClick={() => nav.setFrameMode(true)}>Face frames{data.faces.data?.frameTotal !== undefined ? ` (${data.faces.data.frameTotal.toLocaleString()})` : ''}</button>
+        <button type="button" aria-pressed={nav.frameMode} onClick={() => nav.setFrameMode(true)}>Face frames{frameTotal !== undefined ? ` (${frameTotal.toLocaleString()})` : ''}</button>
       </div>
       {nav.frameMode && <DetailFaceSelection data={data} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} />}
       <PersonPhotos data={data} person={detailPerson} interactions={actions} busy={controlsBusy} run={run} />
@@ -394,14 +399,25 @@ function ActivePeoplePhoto({ data }: { data: PeopleCollections }) {
     onToggleFace={selection.toggleFace} onClose={viewer.closePhoto} />
 }
 
-function ActiveViewer({ data, action, controlsBusy }: {
-  data: PeopleCollections; action: PeopleActionState; controlsBusy: boolean
-}) {
+function ActiveViewer({ data }: { data: PeopleCollections }) {
   const person = data.nav.detailPerson
   if (data.nav.detailPersonId !== null && person !== null) {
-    return <AlbumViewer key={`${person.kind}:${person.id}:${data.nav.profileId ?? ''}`} data={data} person={person} run={action.run} busy={controlsBusy} />
+    return <AlbumViewer key={`${person.kind}:${person.id}:${data.nav.profileId ?? ''}`} data={data} person={person} />
   }
   return <ActivePeoplePhoto data={data} />
+}
+
+function PersonDetailBar({ data, actions, action }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState
+}) {
+  return <div className="mb-5 flex items-center justify-between gap-3">
+    <nav className="folio-path" aria-label="People path"><button type="button" onClick={actions.backToPeople}><ArrowLeft size={15} aria-hidden="true" /> Back to people</button></nav>
+    <div className="mt-[15px]"><RefreshPeopleButton data={data} actions={actions} action={action} /></div>
+  </div>
+}
+
+function isPersonDetailStarting({ nav, status }: PeopleCollections) {
+  return nav.detailPersonId !== null && status.status === null && !status.unavailable && !status.error
 }
 
 function PeopleWorkspace() {
@@ -409,6 +425,12 @@ function PeopleWorkspace() {
   const actions = usePeopleInteractions(data)
   const action = usePeopleAction(data, actions)
   const { status, nav, allowed } = data
+  if (isPersonDetailStarting(data)) {
+    return <div className="people-page">
+      <PersonDetailBar data={data} actions={actions} action={action} />
+      <PersonAlbumLoading frames={nav.frameMode} />
+    </div>
+  }
   if (!allowed) return <PeopleUnavailableScreen data={data} busy={action.busy} />
   if (status.status === null) return null
   const controlsBusy = arePeopleControlsBusy(data, action.busy)
@@ -417,10 +439,7 @@ function PeopleWorkspace() {
   return (
     <ProfileLabelProvider profiles={data.profiles.items} onWithdrawal={status.withdraw}>
     <div className="people-page">
-      {isDetail ? <div className="mb-5 flex items-center justify-between gap-3">
-        <nav className="folio-path" aria-label="People path"><button type="button" onClick={actions.backToPeople}><ArrowLeft size={15} aria-hidden="true" /> Back to people</button></nav>
-        <div className="mt-[15px]"><RefreshPeopleButton data={data} actions={actions} action={action} /></div>
-      </div> :
+      {isDetail ? <PersonDetailBar data={data} actions={actions} action={action} /> :
         <PeopleHeader data={data} actions={actions} action={action} />}
       {!isDetail && <><PeopleViewTabs data={data} actions={actions} /><PeopleModelFilters data={data} busy={action.busy} /></>}
       <ModelGroupingSummary data={data} />
@@ -436,7 +455,7 @@ function PeopleWorkspace() {
           <PeopleViewContent data={data} interactions={actions} busy={action.busy} controlsBusy={controlsBusy} run={action.run} onSelectFace={onSelectFace} />
         </>
       )}
-      <ActiveViewer data={data} action={action} controlsBusy={controlsBusy} />
+      <ActiveViewer data={data} />
       <PeopleSaving busy={action.busy} />
     </div>
     </ProfileLabelProvider>

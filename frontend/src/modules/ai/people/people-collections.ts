@@ -320,7 +320,7 @@ export function usePeopleCollections() {
   const allowed = peopleAllowed(status.status, status.unavailable)
   const profiles = usePeopleProfiles(allowed, status.withdraw)
   const { faceView, people, faces } = usePeoplePages({ nav: navigation, allowed, onWithdrawal: status.withdraw })
-  const detailPerson = faces.previous?.person ?? null
+  const detailPerson = faces.albumInfo?.person ?? null
   const nav = { ...navigation, detailPerson }
   const workspace = usePeopleFaceWorkspace({ nav, faces: faces.faces, active: allowed && faceView !== null && !faces.loading, allowed })
   useDetailFocus(detailPerson?.id ?? null, nav.detailHeadingRef)

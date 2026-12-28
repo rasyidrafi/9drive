@@ -5,14 +5,12 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { PEOPLE_PAGE_SIZE, personLabel, type Person, type Run } from './api'
 import { AlbumGrid } from './album-grid'
 import { FrameGrid } from './frame-grid'
-import { PeopleGridLoading, peopleGrid } from './loading'
+import { AlbumContentLoading, PeopleGridLoading, peopleGrid } from './loading'
 import type { PeopleCollections, PeopleInteractions } from './people-collections'
 import { peopleLiveSummary, plural } from './people-format'
 import type { MainView } from './people-types'
 import Thumbnail from './thumbnail'
 import { ProfileBadges } from './profile-labels'
-
-const PHOTO_SKELETON_COUNT = 4
 
 export function Pager({ label, offset, total, loading, busy, onChange }: {
   label: string; offset: number; total: number; loading: boolean; busy: boolean; onChange: (offset: number) => void
@@ -137,11 +135,11 @@ export function PersonPhotos({ data, person, interactions, busy, run }: {
   data: PeopleCollections; person: Person; interactions: PeopleInteractions; busy: boolean; run: Run
 }) {
   const { faces } = data
-  if (faces.loading && faces.faces.length === 0) return <PeopleGridLoading kind="photos" count={PHOTO_SKELETON_COUNT} />
-  if (faces.error && faces.faces.length === 0) {
+  if (faces.loading) return <AlbumContentLoading frames={data.nav.frameMode} total={data.nav.frameMode ? faces.albumInfo?.frameTotal : person.photoCount} />
+  if (faces.error) {
     return (
       <div role="alert" className="grid justify-items-center gap-3 py-10 text-center">
-        <p className="text-sm text-danger">Couldn’t load this person’s photos.</p>
+        <p className="text-sm text-danger">{data.nav.frameMode ? 'Couldn’t load face frames.' : 'Couldn’t load this person’s photos.'}</p>
         <Button type="button" variant="outline" size="sm" onClick={faces.refresh}>Try again</Button>
       </div>
     )
@@ -149,7 +147,6 @@ export function PersonPhotos({ data, person, interactions, busy, run }: {
   if (faces.faces.length === 0) return <EmptyState illustration="gallery" title="No photos yet" description="Photos assigned to this person will appear here." />
   return (
     <>
-      {faces.error && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh photos. Showing the last loaded photos.</p>}
       {data.nav.frameMode ? <FrameGrid data={data} /> : <AlbumGrid data={data} person={person} run={run} busy={busy} />}
       {faces.total > 0 && (
         <Pager label={data.nav.frameMode ? 'Faces' : 'Media'} offset={faces.offset} total={faces.total} loading={faces.loading} busy={busy}

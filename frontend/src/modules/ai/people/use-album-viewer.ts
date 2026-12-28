@@ -111,6 +111,5 @@ export function useAlbumViewer({ data, initial, fileId }: { data: PeopleCollecti
   const current = localIndex < 0 ? undefined : page.files.at(localIndex)
   const openedFrame = viewer.openedFrame
   const freshFrame = openedFrame && (faces.data?.revision === openedRevision || faces.data?.items.some(face => face.id === openedFrame.id)) ? openedFrame : null
-  const currentFaces = freshFrame?.fileId === fileId ? [freshFrame] : page.data.items.filter(face => face.fileId === fileId)
-  return { page, current, refreshing: faces.data !== null && faces.data.revision !== page.data.revision, index: page.offset + localIndex, availableAt, select, pending, error, currentFaces, openedFrame: freshFrame }
+  return { page, current, refreshing: faces.data !== null && faces.data.revision !== page.data.revision, index: page.offset + localIndex, availableAt, select, pending, error, openedFrame: freshFrame }
 }

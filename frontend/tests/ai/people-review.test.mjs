@@ -217,21 +217,22 @@ test('switching face tabs or model scope fetches fresh rows and never reuses ano
   assert.deepEqual(paging.at(-1), { offset: 0, previous: undefined })
 })
 
-test('switching album modes reloads the first page with the requested frame scope', async () => {
+test('album tabs keep separate pages without refetching until refresh or a scope change', async () => {
   const { root } = reviewDom()
   const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const calls = []
   spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
-    calls.push({ frames: options.frames, offset: options.offset, revision: options.revision })
+    calls.push({ frames: options.frames, offset: options.offset, personId: options.personId })
     return { items: [], files: [], total: 80, frameTotal: 95, revision: 7, person: main }
   })
   let state
-  function Panel({ frames }) {
-    state = useFaceList({ allowed: true, faceView: 'person', personId: 'one', frames, onWithdrawal() {} })
+  const onWithdrawal = () => {}
+  function Panel({ frames, personId }) {
+    state = useFaceList({ allowed: true, faceView: 'person', personId, frames, onWithdrawal })
     return null
   }
-  const show = frames => act(async () => root.render(createElement(Panel, { frames })))
+  const show = (frames, personId = 'one') => act(async () => root.render(createElement(Panel, { frames, personId })))
   await show(false)
   await act(async () => state.setOffset(40))
   await show(true)
@@ -240,7 +241,17 @@ test('switching album modes reloads the first page with the requested frame scop
   ])
   assert.equal(state.data.frameTotal, 95)
   await show(false)
-  assert.deepEqual(calls.at(-1), { frames: false, offset: 0, revision: undefined })
+  assert.equal(state.offset, 40)
+  await show(true)
+  assert.equal(state.offset, 0)
+  assert.equal(calls.length, 3)
+
+  await act(async () => state.refresh())
+  assert.deepEqual(calls.slice(3), [
+    { frames: false, offset: 40, personId: 'one' }, { frames: true, offset: 0, personId: 'one' },
+  ])
+  await show(false, 'two')
+  assert.deepEqual(calls.slice(5), [{ frames: false, offset: 0, personId: 'two' }])
 })
 
 test('people and face pagination reads the latest revision and clamps after a refresh shrinks the list', async () => {
@@ -530,9 +541,16 @@ test('person album deduplicates files across model groups and checks availabilit
   await act(async () => tile.click())
   const dialog = window.document.querySelector('dialog.media-viewer')
   assert.ok(dialog, 'opens the shared Gallery MediaViewer')
-  assert.ok(dialog.querySelector('[aria-label="Set as cover"]'))
+  assert.ok(dialog.querySelector('[aria-label="Set as cover"]') === null)
   assert.ok(dialog.querySelector('[aria-label="Photo information"]') === null)
-  assert.ok(dialog.querySelector('button[aria-label="File details"]') === null)
+  const details = dialog.querySelector('button[aria-label="File details"]')
+  assert.ok(details, 'the shared viewer exposes file details in People')
+  await act(async () => details.click())
+  assert.equal(details.getAttribute('aria-expanded'), 'true')
+  assert.ok(dialog.querySelector('aside[aria-label="File details"]'))
+  await act(async () => dialog.querySelector('button[aria-label="Close details"]').click())
+  assert.equal(details.getAttribute('aria-expanded'), 'false')
+  assert.ok(dialog.querySelector('aside[aria-label="File details"]') === null)
   assert.ok(requests.some(path => path.includes('/file-one/availability')))
   await act(async () => dialog.querySelector('button[aria-label="Close preview"]').click())
   await act(async () => window.document.querySelector('button[aria-label="Actions for First photo.jpg"]').click())
@@ -557,10 +575,13 @@ test('frame tab opens the source even when selected and uses the exact crop for 
   ]
   const files = ['one', 'two'].map(id => ({ id: `file-${id}`, name: `${id}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
   const calls = [], writes = [], requests = []
+  const mediaRead = Promise.withResolvers()
+  const framesRead = Promise.withResolvers()
   spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 99, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
   spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
   spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
     calls.push({ frames: options.frames, offset: options.offset ?? 0 })
+    await (options.frames ? framesRead.promise : mediaRead.promise)
     return { items: rows, files, total: options.frames ? 3 : 2, frameTotal: 3, revision: 7, person: album }
   })
   spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
@@ -573,6 +594,12 @@ test('frame tab opens the source even when selected and uses the exact crop for 
   let search = ''
   function LocationProbe() { search = useLocation().search; return null }
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage), createElement(LocationProbe))))
+  const document = window.document
+  assert.ok(document.querySelector('.skeleton header .rounded-full'))
+  assert.ok(document.querySelector('.skeleton .album-tabs'))
+  assert.equal(document.querySelectorAll('.skeleton .album-days .album-tile').length, 4)
+  assert.doesNotMatch(document.body.textContent, /Loading album/)
+  await act(async () => mediaRead.resolve())
   assert.equal(window.document.querySelectorAll('button[data-photo]').length, 2)
   assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
   const framesTab = [...window.document.querySelectorAll('button')].find(button => /face frames/i.test(button.textContent))
@@ -580,7 +607,15 @@ test('frame tab opens the source even when selected and uses the exact crop for 
   assert.match(framesTab.textContent, /3/)
   await act(async () => framesTab.click())
   assert.equal(new URLSearchParams(search).get('frames'), '1')
-  assert.ok(calls.some(call => call.frames === true && call.offset === 0))
+  assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
+  assert.match(framesTab.textContent, /3/)
+  assert.equal(document.querySelectorAll('.skeleton .folio-files .folio-thumb').length, 3)
+  const mediaTab = document.querySelector('.album-tabs button:first-child')
+  await act(async () => mediaTab.click())
+  assert.equal(document.querySelectorAll('button[data-photo]').length, 2)
+  await act(async () => framesRead.resolve())
+  await act(async () => framesTab.click())
+  assert.deepEqual(calls, [{ frames: false, offset: 0 }, { frames: true, offset: 0 }])
   assert.equal(window.document.querySelectorAll('button[data-frame]').length, 3)
   assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
   const selectAll = [...window.document.querySelectorAll('label')].find(label => label.textContent.includes('Select all')).querySelector('input')
@@ -597,17 +632,17 @@ test('frame tab opens the source even when selected and uses the exact crop for 
   assert.equal(checkbox.checked, true)
   assert.ok(window.document.querySelector('dialog.media-viewer') === null)
   await act(async () => crop().click())
-  let dialog = window.document.querySelector('dialog.media-viewer')
+  const dialog = window.document.querySelector('dialog.media-viewer')
   assert.ok(dialog, 'clicking a selected crop opens the shared viewer')
   assert.match(dialog.textContent, /one\.jpg/)
   assert.match(dialog.textContent, /1 \/ 2/)
+  assert.ok(dialog.querySelector('button[aria-label="File details"]'))
+  assert.ok(dialog.querySelector('button[aria-label="Set as cover"]') === null)
   assert.ok(requests.some(path => path.includes('/file-one/availability')))
   await act(async () => dialog.querySelector('button[aria-label="Close viewer"], button[aria-label="Close preview"]').click())
   assert.ok(crop().closest('article').querySelector('input[type="checkbox"]').checked)
-  await act(async () => crop().click())
-  dialog = window.document.querySelector('dialog.media-viewer')
-  await act(async () => dialog.querySelector('button[aria-label="Set as cover"]').click())
-  const cover = [...window.document.querySelectorAll('dialog')].find(item => !item.matches('.media-viewer'))
+  await chooseControl(window, 'Use as cover')
+  const cover = window.document.querySelector('dialog')
   assert.ok(cover)
   await act(async () => cover.querySelector('button[type="submit"]').click())
   assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-b' } }])
@@ -657,7 +692,7 @@ test('People checks originals only in the photo viewer and recovers from a missi
 })
 
 
-test('album viewer navigates across pages in both directions and saves a cover using the owning cluster and list revision', async () => {
+test('album viewer navigates across pages in both directions using the list revision', async () => {
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const { window, root } = reviewDom()
@@ -666,7 +701,6 @@ test('album viewer navigates across pages in both directions and saves a cover u
   const files = Array.from({ length: 41 }, (_, index) => ({ id: `file-${index}`, name: `Photo ${index}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
   const rows = files.map((file, index) => ({ ...face, id: `crop-${index}`, fileId: file.id, personId: index === 40 ? 'cluster-b' : 'cluster-a', profileId: index === 40 ? 'model-b' : 'model-a', date: file.createdAt, slot: 0 }))
   const calls = []
-  const writes = []
   spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 99, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
   spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
   spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
@@ -674,7 +708,6 @@ test('album viewer navigates across pages in both directions and saves a cover u
     const offset = options.offset ?? 0
     return { items: rows.slice(offset, offset + 40), files: files.slice(offset, offset + 40), total: 41, revision: 7, person: album }
   })
-  spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
   globalThis.fetch = async path => {
     if (String(path).includes('/availability')) return Response.json({ available: true })
     if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
@@ -690,11 +723,6 @@ test('album viewer navigates across pages in both directions and saves a cover u
   assert.match(dialog().textContent, /Photo 40\.jpg/)
   assert.match(dialog().textContent, /41 \/ 41/)
   assert.ok(calls.some(call => call.offset === 40 && call.revision === 7))
-  await act(async () => dialog().querySelector('button[aria-label="Set as cover"]').click())
-  const coverDialog = [...window.document.querySelectorAll('dialog')].find(item => !item.matches('.media-viewer'))
-  assert.ok(coverDialog)
-  await act(async () => coverDialog.querySelector('button[type="submit"]').click())
-  assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-40' } }])
   await act(async () => dialog().querySelector('button[aria-label="Previous item"]').click())
   assert.match(dialog().textContent, /Photo 39\.jpg/)
   assert.match(dialog().textContent, /40 \/ 41/)

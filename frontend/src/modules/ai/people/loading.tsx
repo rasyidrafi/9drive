@@ -1,11 +1,11 @@
 import { SettingsToggleRowSkeleton } from '@/modules/settings/settings-toggle-row'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { useLayoutCount } from '@/components/ui/layout-counts'
-import { Bone, EmptySkeleton, LoadingRegion } from '@/components/ui/skeleton'
+import { Bone, EmptySkeleton, Lines, LoadingRegion } from '@/components/ui/skeleton'
+import './album.css'
 import './people.css'
 
 export const photoGrid = 'grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4'
-export const personFaceGrid = 'grid grid-cols-2 gap-2 min-[520px]:grid-cols-3 min-[700px]:grid-cols-4 lg:grid-cols-6'
 export const peopleGrid = `${photoGrid} xl:grid-cols-5`
 
 export function PeopleSettingsLoading() {
@@ -27,34 +27,80 @@ export function PeopleGridLoading({
   kind,
   count = DEFAULT_SKELETON_COUNT,
 }: {
-  kind: 'people' | 'faces' | 'photos'
+  kind: 'people' | 'faces'
   count?: number
 }) {
   if (!count) return <EmptySkeleton label={`Loading ${kind}…`} action={false} />
   return (
     <LoadingRegion
       label={`Loading ${kind}…`}
-      className={kind === 'photos' ? personFaceGrid : peopleGrid}
+      className={peopleGrid}
     >
       {Array.from({ length: Math.min(count, MAX_SKELETON_COUNT) }, (_slot, index) => (
         <div key={index}>
           <Bone
-            className={kind === 'photos' ? 'aspect-square rounded-xl' : kind === 'faces' ? 'aspect-[4/3] rounded-xl' : 'aspect-[16/10] rounded-xl'}
+            className={kind === 'faces' ? 'aspect-[4/3] rounded-xl' : 'aspect-[16/10] rounded-xl'}
           />
-          {kind !== 'photos' && (
-            <>
-              <div className="mt-2 flex h-5 items-center">
-                <Bone w="67%" h={12} />
-              </div>
-              <div className="flex h-4 items-center">
-                <Bone w="40%" h={10} />
-              </div>
-            </>
-          )}
+          <div className="mt-2 flex h-5 items-center">
+            <Bone w="67%" h={12} />
+          </div>
+          <div className="flex h-4 items-center">
+            <Bone w="40%" h={10} />
+          </div>
         </div>
       ))}
     </LoadingRegion>
   )
+}
+
+const ALBUM_SKELETON_COUNT = 4
+const albumTabSkeletons = [{ id: 'media', width: 76 }, { id: 'frames', width: 118 }]
+
+function AlbumContentBones({ frames, count = ALBUM_SKELETON_COUNT }: { frames: boolean; count?: number }) {
+  const slots = Array.from({ length: Math.min(count, ALBUM_SKELETON_COUNT) }, (_slot, index) => index)
+  if (frames) return (
+    <div className="folio-files" data-scale="md">
+      {slots.map(slot => <div key={slot} className="folio-item">
+        <div className="folio-thumb"><Bone className="size-full" /></div>
+        <div className="folio-details"><Bone w={18} h={18} /><Lines /></div>
+      </div>)}
+    </div>
+  )
+  return <div className="album-days"><section>
+    <div className="mb-3 flex h-6 items-center"><Bone w={168} h={16} /></div>
+    <div className="album-grid">
+      {slots.map(slot => <div key={slot} className="album-tile aspect-square"><Bone className="size-full" /></div>)}
+    </div>
+  </section></div>
+}
+
+export function AlbumContentLoading({ frames, total }: { frames: boolean; total?: number }) {
+  return <LoadingRegion label={frames ? 'Loading face frames…' : 'Loading media…'}>
+    <AlbumContentBones frames={frames} count={total} />
+  </LoadingRegion>
+}
+
+export function PersonAlbumLoading({ frames }: { frames: boolean }) {
+  return <LoadingRegion label="Loading person details…">
+    <header className="mb-6 flex items-center gap-4">
+      <Bone className="size-20 shrink-0 rounded-full sm:size-24" />
+      <div className="min-w-0 flex-1">
+        <div className="flex h-10 items-center gap-1">
+          <Bone className="h-7 w-40 max-w-full" />
+          <Bone w={24} h={24} className="shrink-0" />
+        </div>
+        <div className="flex h-5 items-center"><Bone w={82} h={12} /></div>
+      </div>
+      <Bone w={40} h={40} className="shrink-0" />
+    </header>
+    <div className="people-tabs album-tabs">
+      {albumTabSkeletons.map(({ id, width }) => <span key={id} className="flex h-[42px] items-center max-[760px]:h-[38px]">
+        <Bone w={width} h={14} />
+      </span>)}
+    </div>
+    {frames && <div className="folio-selection"><Bone w={16} h={16} /><Bone w={54} h={12} /></div>}
+    <AlbumContentBones frames={frames} />
+  </LoadingRegion>
 }
 
 export function PeopleLoading() {

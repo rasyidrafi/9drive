@@ -88,10 +88,39 @@ export function usePeopleList({ allowed, mode, profileId, hidden, query, onWithd
   return { ...page, people: page.data?.items ?? [], total: page.data?.total ?? 0, loaded: page.data !== null }
 }
 
-export function useFaceList({ allowed, faceView, personId, profileId, onWithdrawal, frames = false }: CommonOptions & {
-  faceView: FaceView | null; personId: string | null; frames?: boolean
-}) {
-  const request = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId, frames }), [faceView, personId, profileId, frames])
-  const page = useCollectionPage({ active: allowed && faceView !== null, query: request, onWithdrawal }, readFacePage)
-  return { ...page, faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
+type FaceListOptions = CommonOptions & { faceView: FaceView | null; personId: string | null; frames?: boolean }
+
+function useAlbumTabVisits(scope: string, frames: boolean) {
+  const initial = { scope, firstFrames: frames, both: false }
+  const [stored, setStored] = useState(initial)
+  const visits = stored.scope === scope ? stored : initial
+  const both = visits.both || visits.firstFrames !== frames
+  if (stored.scope !== scope || stored.both !== both) {
+    setStored({ ...visits, both })
+  }
+  return { media: both || !frames, frames: both || frames }
+}
+
+function useFacePages({ allowed, faceView, personId, profileId, onWithdrawal, frames, album }: FaceListOptions & { album: boolean; frames: boolean }) {
+  const active = allowed && faceView !== null
+  const visits = useAlbumTabVisits(JSON.stringify([active, faceView, personId, profileId]), frames)
+  const request = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId, frames: false }), [faceView, personId, profileId])
+  const frameRequest = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId, frames: true }), [faceView, personId, profileId])
+  const mediaPage = useCollectionPage({ active: active && (!album || visits.media), query: request, onWithdrawal }, readFacePage)
+  const framePage = useCollectionPage({ active: active && album && visits.frames, query: frameRequest, onWithdrawal }, readFacePage)
+  const { refresh: refreshMedia } = mediaPage
+  const { refresh: refreshFrames } = framePage
+  const refresh = useCallback(() => { refreshMedia(); refreshFrames() }, [refreshMedia, refreshFrames])
+  return { mediaPage, framePage, refresh }
+}
+
+export function useFaceList(options: FaceListOptions) {
+  const album = options.faceView === 'identity' || options.faceView === 'person'
+  const frames = album && options.frames === true
+  const { mediaPage, framePage, refresh } = useFacePages({ ...options, frames, album })
+  const page = frames ? framePage : mediaPage
+  const otherPage = frames ? mediaPage : framePage
+  // WHY: Only the album header may borrow metadata, never rows or revisions for edits.
+  const albumInfo = page.previous ?? otherPage.previous
+  return { ...page, refresh, albumInfo, faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
 }

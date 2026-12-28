@@ -1,10 +1,10 @@
-.album-days { display: flex; flex-wrap: wrap; gap: 28px; }
-.album-days > section { flex: 1 1 320px; min-width: 0; max-width: 100%; }
-.album-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
-.album-tile { position: relative; flex: 0 1 auto; height: clamp(140px, 32vw, 220px); min-width: 80px; max-width: 100%; overflow: hidden; border-radius: 10px; background: var(--inset); }
+.album-days { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; padding-block-start: 16px; }
+.album-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; container-type: inline-size; }
+.album-tile { position: relative; flex: 1 1 auto; height: clamp(140px, 32cqw, 220px); min-width: min(100%, 120px); max-width: 100%; overflow: hidden; border-radius: 10px; background: var(--inset); }
+.album-tile:only-child { height: clamp(160px, 46cqw, 460px); }
 .album-tile[data-selected] { outline: 2px solid var(--focus); outline-offset: 2px; }
 .album-photo { display: block; width: 100%; height: 100%; }
-.album-photo .private-thumbnail > img { object-fit: contain; }
+.album-photo .private-thumbnail > img { object-fit: cover; }
 .album-photo > span { width: 100%; height: 100%; }
 .album-menu-button { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: white; background: rgb(0 0 0 / 60%); opacity: 0; }
 .album-tabs { margin-top: 20px; border-bottom: 1px solid var(--line); }

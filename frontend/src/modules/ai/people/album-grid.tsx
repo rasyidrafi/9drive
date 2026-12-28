@@ -21,8 +21,8 @@ function fileAspectRatio(file: AlbumFile | undefined) {
   return width != null && height != null && width > 0 && height > 0 ? `${width} / ${height}` : undefined
 }
 
-export function AlbumCoverButton({ faces, person, run, busy, onDone, onOpenChange, iconOnly = false }: {
-  faces: Face[]; person: Person; run: Run; busy: boolean; onDone?: () => void; onOpenChange?: (open: boolean) => void; iconOnly?: boolean
+export function AlbumCoverButton({ faces, person, run, busy, onDone, onOpenChange }: {
+  faces: Face[]; person: Person; run: Run; busy: boolean; onDone?: () => void; onOpenChange?: (open: boolean) => void
 }) {
   const eligible = faces.filter(face => face.personId !== null && person.clusterIds.includes(face.personId))
   const [open, setOpen] = useState(false)
@@ -30,9 +30,9 @@ export function AlbumCoverButton({ faces, person, run, busy, onDone, onOpenChang
   const saved = useRef(false)
   const face = eligible.length === 1 ? eligible[0] : eligible.find(item => item.id === chosen)
   return <>
-    <button type="button" className={iconOnly ? 'media-tool' : 'flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-inset'}
+    <button type="button" className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-inset"
       title="Set as cover" aria-label="Set as cover" disabled={busy || eligible.length === 0} onClick={() => { saved.current = false; setOpen(true); onOpenChange?.(true) }}>
-      <ImagePlus size={16} aria-hidden="true" />{!iconOnly && 'Set as cover'}
+      <ImagePlus size={16} aria-hidden="true" />Set as cover
     </button>
     {open &&
       <ActionDialog title="Set as cover" description="Choose the face to use as this person’s cover." submit="Set as cover"
