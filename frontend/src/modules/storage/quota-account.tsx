@@ -60,9 +60,9 @@ export function AccountQuota({ account, busy, canSync, sync, color, showUsed }: 
         <span className={cn('quota-number', metrics.overLimit && 'text-danger')}>
           {quotaAmount(metrics, showUsed)}{metrics.overLimit && <small>Over limit</small>}
         </span>
-        <Button type="button" variant="ghost" size="icon" title="Sync quota" onClick={sync} disabled={!canSync}
-          aria-label={`${busy ? 'Syncing quota for' : 'Sync quota for'} ${accountName(account)}`}>
-          <RefreshCw size={15} className={cn(busy && 'animate-spin')} aria-hidden="true" />
+        <Button type="button" variant="ghost" size="icon" title="Sync quota" onClick={sync} disabled={!canSync} loading={busy}
+          aria-label={`Sync quota for ${accountName(account)}`}>
+          <RefreshCw size={15} aria-hidden="true" />
         </Button>
       </div>
       <div hidden={!expanded} id={id}>

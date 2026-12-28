@@ -139,11 +139,11 @@ function SelectionControls({ allStarred, fileIds, busy, toggleStarred, uid, bulk
           <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
         ))}
       </select>
-      <Button type="button" variant="outline" size="sm" disabled={albumActionsDisabled} onClick={() => void changeAlbumFiles('add')}>
-        <FolderPlus size={15} aria-hidden="true" />{busy === 'add-to-album' ? 'Adding…' : 'Add to album'}
+      <Button type="button" variant="outline" size="sm" disabled={albumActionsDisabled} loading={busy === 'add-to-album'} onClick={() => void changeAlbumFiles('add')}>
+        <FolderPlus size={15} aria-hidden="true" />Add to album
       </Button>
-      <Button type="button" variant="outline" size="sm" disabled={albumActionsDisabled} onClick={() => void changeAlbumFiles('remove')}>
-        <FolderMinus size={15} aria-hidden="true" />{busy === 'remove-to-album' ? 'Removing…' : 'Remove from album'}
+      <Button type="button" variant="outline" size="sm" disabled={albumActionsDisabled} loading={busy === 'remove-to-album'} onClick={() => void changeAlbumFiles('remove')}>
+        <FolderMinus size={15} aria-hidden="true" />Remove from album
       </Button>
       <Button type="button" variant="danger" size="sm" disabled={disabled} onClick={() => openDialog('trash')}>
         <Trash2 size={15} aria-hidden="true" />Move to trash

@@ -36,10 +36,10 @@ export function SyncButton({ syncing, onSync }: { syncing: boolean; onSync: () =
       size="icon"
       title="Sync Google Drive"
       aria-label="Sync Google Drive"
-      disabled={syncing}
+      loading={syncing}
       onClick={onSync}
     >
-      <RefreshCw className={syncing ? 'animate-spin' : undefined} />
+      <RefreshCw aria-hidden="true" />
     </Button>
   )
 }

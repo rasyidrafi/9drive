@@ -100,7 +100,7 @@ function ActivityLog() {
       <PageHeader
         title="Activity log"
         description="See the latest actions recorded for files and folders in your drive."
-        actions={<Button type="button" variant="outline" onClick={reload} disabled={loading}><RefreshCw aria-hidden="true" />Refresh</Button>}
+        actions={<Button type="button" variant="outline" onClick={reload} loading={loading}><RefreshCw aria-hidden="true" />Refresh</Button>}
       />
 
       <section className="activity-log" aria-labelledby="activity-log-title">

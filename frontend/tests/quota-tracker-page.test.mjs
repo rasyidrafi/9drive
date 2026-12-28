@@ -175,7 +175,9 @@ test('leaving storage cancels pending Google authorization instead of navigating
   spyOn(window, 'open').mockImplementation(() => popup)
   await render({ connect: requestSignal => { signal = requestSignal; return response.promise } })
   await act(async () => button('Connect Google Drive').click())
-  assert.equal(button('Opening Google…').disabled, true)
+  const connecting = button('Connect Google Drive')
+  assert.equal(connecting.disabled, true)
+  assert.equal(connecting.getAttribute('aria-busy'), 'true')
   await act(async () => root.unmount())
   root = undefined
   await act(async () => response.resolve(Response.json({ url: 'https://accounts.example.test/authorize' })))

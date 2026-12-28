@@ -35,8 +35,8 @@ function SavedUploads({ savedCount, visible }: { savedCount: number; visible: bo
       <div className="grid gap-2 px-4 pb-4">
         <p className="text-dim">To resume, select each original file again in the same folder and storage destination.</p>
         {discardFailed && <p role="alert" className="text-danger">Some saved uploads could not be discarded. Try again.</p>}
-        <Button variant="ghost" size="sm" type="button" className="justify-self-start text-danger" disabled={discarding} onClick={() => void discard()}>
-          {discarding ? 'Discarding…' : 'Discard saved uploads'}
+        <Button variant="ghost" size="sm" type="button" className="justify-self-start text-danger" loading={discarding} onClick={() => void discard()}>
+          Discard saved uploads
         </Button>
       </div>
     </aside>

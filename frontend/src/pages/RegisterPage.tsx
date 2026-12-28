@@ -96,8 +96,8 @@ export function RegisterPage() {
           </p>
         ) : null}
         {error ? <p className="rounded-xl bg-red-50 p-3 text-sm text-red-600">{error}</p> : null}
-        <Button type="submit" disabled={loading || !registrationOpen}>
-          {loading ? 'Creating...' : 'Create Account'}
+        <Button type="submit" disabled={!registrationOpen} loading={loading}>
+          Create Account
         </Button>
       </form>
       <GoogleSignIn registration disabled={!registrationOpen} setError={setError} />

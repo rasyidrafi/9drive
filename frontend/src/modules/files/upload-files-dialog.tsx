@@ -169,7 +169,7 @@ export function UploadFilesDialog({
         <SelectedFilesList selectedFiles={selectedFiles} onRemoveFile={onRemoveFile} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={loading || selectedFiles.length === 0}>
+          <Button type="submit" disabled={selectedFiles.length === 0} loading={loading}>
             {`Upload${selectedFiles.length > 1 ? ` ${selectedFiles.length} files` : ''}`}
           </Button>
         </div>

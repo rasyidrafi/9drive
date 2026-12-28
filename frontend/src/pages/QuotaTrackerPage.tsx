@@ -8,7 +8,6 @@ import { PageHeader } from '@/components/drive/PageHeader'
 import { Button } from '@/components/ui/button'
 import { apiFetch } from '@/lib/api'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
-import { cn } from '@/lib/utils'
 import { accountName, getWorkspaceMetrics, orderRoutingAccounts, providerLabel, usageShares, type ConnectedAccount } from '@/modules/storage/metrics'
 import { AccountQuota } from '@/modules/storage/quota-account'
 import { QuotaFilters, useQuotaFilters } from '@/modules/storage/quota-filters'
@@ -102,15 +101,15 @@ function QuotaAccounts({ storage, report }: { storage: ReturnType<typeof useStor
       <h2 id="quota-accounts">Connected accounts</h2>
       <div className="storage-actions">
         <label className="storage-check storage-meta"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Auto-refresh</label>
-        <Button type="button" variant="ghost" title="Refresh" aria-label="Refresh storage" size="icon" disabled={loading || syncingId !== null} onClick={() => void refresh()}>
-          <RefreshCw className={cn(loading && 'animate-spin')} size={15} aria-hidden="true" />
+        <Button type="button" variant="ghost" title="Refresh" aria-label="Refresh storage" size="icon" disabled={syncingId !== null} loading={loading} onClick={() => void refresh()}>
+          <RefreshCw size={15} aria-hidden="true" />
         </Button>
       </div>
     </div>
     {error !== '' && <StorageNotice feedback={{ text: error, error: true }} />}
     <QuotaBreakdown accounts={accounts} loading={loading} syncingId={syncingId} sync={sync} />
     <div className="storage-actions quota-connect">
-      <Button type="button" size="sm" variant="ghost" onClick={() => void connect()} disabled={connecting}><Link2 size={16} aria-hidden="true" />{connecting ? 'Opening Google…' : 'Connect Google Drive'}</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => void connect()} loading={connecting}><Link2 size={16} aria-hidden="true" />Connect Google Drive</Button>
     </div>
   </section>
 }

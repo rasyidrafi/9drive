@@ -151,8 +151,8 @@ export function BrowserPagination({ listing }: Pick<CollectionProps, 'listing'>)
   return (
     <div ref={sentinel} className="my-4 flex flex-wrap items-center justify-center gap-2">
       {(moreError ?? '') !== '' ? <p role="alert" className="text-sm text-danger">{moreError}</p> : null}
-      <Button variant="outline" disabled={loadingMore === true} onClick={loadMore}>
-        {loadingMore === true ? 'Loading…' : (moreError ?? '') !== '' ? 'Retry' : 'Load more files'}
+      <Button variant="outline" loading={loadingMore === true} onClick={loadMore}>
+        Load more files
       </Button>
     </div>
   )
