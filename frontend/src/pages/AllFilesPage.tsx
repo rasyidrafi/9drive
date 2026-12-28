@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router'
 import { useToast } from '@/components/ui/toast'
 import type { FileItem } from '@/data/drive-data'
@@ -30,14 +30,15 @@ function useFileBrowser(view: BrowserView) {
   const [message, setMessage] = useState('')
   const location = useBrowserLocation(view)
   const listing = useBrowserFiles(location)
-  const { filesPath, starredOnly } = location
-  const { pagePath, hasNextCursor, files, page, total, loadingFiles, filesError, loadMore, loadingMore, moreError, reloadFiles } = listing
+  const { filesPath, starredOnly, numbered } = location
+  const { pagePath, requestPath, hasNextCursor, files, page, total, loadingFiles, filesError, loadMore, loadingMore, moreError, reloadFiles } = listing
   const { stars } = listing.starsState
-  const selection = useFileSelection({ pagePath, filesPath, starredOnly, hasNextCursor, files, page, stars, total, setMessage })
+  const selection = useFileSelection({ pagePath, filesPath: numbered === undefined ? filesPath : requestPath,
+    starredOnly, hasNextCursor, files, page, stars, total: numbered === undefined ? total : files.length, setMessage })
   const { forgetSelection } = selection
   const actions = useFileActions({ setMessage, notify, loadFiles: reloadFiles, forgetSelection })
   const folders = useBrowserFolders({ location, listing, moveTarget: actions.moveTarget })
-  const preview = useFilePreview({ files, pagePath, hasNextCursor, starredOnly, stars, loadingFiles, filesError, loadMore, loadingMore, moreError, notify })
+  const preview = useFilePreview({ files, pagePath, hasNextCursor, numbered: numbered !== undefined, starredOnly, stars, loadingFiles, filesError, loadMore, loadingMore, moreError, notify })
   const menus = useFileContextMenus()
   const operations = useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage, notify })
   const preferences = useFileBrowserPreferences()
@@ -54,6 +55,7 @@ function useFileBrowser(view: BrowserView) {
 }
 
 export function FileBrowser({ view }: { view: BrowserView }) {
+  const filesHeading = useRef<HTMLHeadingElement>(null)
   const { toast, message, notify, location, listing, selection, actions, folders, preview, menus, operations, preferences, compression, openPreview } = useFileBrowser(view)
   const { stars, toggleStar } = listing.starsState
   return (
@@ -62,10 +64,10 @@ export function FileBrowser({ view }: { view: BrowserView }) {
         {toast}
         <BrowserHeader location={location} listing={listing} folders={folders} operations={operations} loading={actions.loading} />
         <BrowserNotices listing={listing} foldersError={location.browsing ? folders.foldersError ?? '' : ''} message={message} />
-        <BrowserSectionHeaders location={location} listing={listing} folders={folders} actions={actions} operations={operations} preferences={preferences} menus={menus} selection={selection} />
+        <BrowserSectionHeaders location={location} listing={listing} folders={folders} actions={actions} operations={operations} preferences={preferences} menus={menus} selection={selection} filesHeading={filesHeading} />
         <BrowserSelectionBar listing={listing} preferences={preferences} actions={actions} operations={operations} selection={selection} compression={compression} />
         <BrowserListing location={location} listing={listing} folders={folders} actions={actions} operations={operations} preferences={preferences} menus={menus} selection={selection} openPreview={openPreview} />
-        <BrowserPagination listing={listing} />
+        <BrowserPagination listing={listing} location={location} filesHeading={filesHeading} />
       </div>
       <BrowserEmptyMenu menus={menus} operations={operations} loading={actions.loading} />
       <BrowserFileMenu menus={menus} actions={actions} operations={operations} compression={compression} starsState={listing.starsState} openPreview={openPreview} notify={notify} />

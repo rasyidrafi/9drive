@@ -1,6 +1,5 @@
-import type { ReactNode } from 'react'
-import { Info, LayoutGrid, List } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import type { ReactNode, Ref } from 'react'
+import { LayoutGrid, List } from 'lucide-react'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import type { FileViewMode } from './preferences'
 import { SortPicker } from './controls'
@@ -10,8 +9,6 @@ type FilesToolbarProps = {
   showDriveTools: boolean
   driveTools: ReactNode
   fileOrder: string
-  showSizes: boolean
-  toggleSizes: () => void
   onFileOrderChange: (value: string) => void
   fileViewMode: FileViewMode
   onFileViewModeChange: (mode: FileViewMode) => void
@@ -21,8 +18,6 @@ export function FilesToolbar({
   showDriveTools,
   driveTools,
   fileOrder,
-  showSizes,
-  toggleSizes,
   onFileOrderChange,
   fileViewMode,
   onFileViewModeChange,
@@ -36,12 +31,6 @@ export function FilesToolbar({
         value={fileOrder}
         onChange={onFileOrderChange}
       />
-      {fileViewMode === 'grid' && !['Largest first', 'Smallest first'].includes(fileOrder) && (
-        <Button variant="ghost" size="icon" title="Show file sizes" aria-label="Show file sizes" aria-pressed={showSizes} onClick={toggleSizes}><Info /></Button>
-      )}
-      {fileViewMode === 'list' && <Button variant="ghost" size="sm" onClick={() => onFileOrderChange(fileOrder === 'Largest first' ? 'Smallest first' : 'Largest first')}>
-        Size {fileOrder === 'Largest first' ? '↓' : fileOrder === 'Smallest first' ? '↑' : '↕'}
-      </Button>}
       <ViewSwitch
         label="File view"
         value={fileViewMode}
@@ -59,12 +48,13 @@ type FilesSectionProps = {
   title: ReactNode
   pending: boolean
   toolbar: ReactNode
+  headingRef?: Ref<HTMLHeadingElement>
 }
 
-export function FilesSectionHeader({ title, pending, toolbar }: FilesSectionProps) {
+export function FilesSectionHeader({ title, pending, toolbar, headingRef }: FilesSectionProps) {
   return (
     <div className="folio-section" data-pending={pending}>
-      <h2>{title}</h2>
+      <h2 ref={headingRef} tabIndex={headingRef === undefined ? undefined : -1}>{title}</h2>
       {toolbar}
     </div>
   )

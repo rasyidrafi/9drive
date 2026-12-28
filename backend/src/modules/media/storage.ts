@@ -1,4 +1,6 @@
 import { recordCaptureMetadata } from '../files/capture-date.js'
+import { recordMediaDimensions } from '../files/media-dimensions.js'
+import type { MediaDimensions } from '../media-frames/dimensions.js'
 import { promises as fs, type Dir } from 'node:fs'
 import path from 'node:path'
 import { Prisma } from '@prisma/client'
@@ -72,7 +74,9 @@ async function commitPublication(
   }, TX_OPTIONS)
 }
 
-export async function publish({ worker, id, lease, data, capture }: Lease & { data: Buffer; capture?: Parameters<typeof recordCaptureMetadata>[1] }): Promise<void> {
+export async function publish({ worker, id, lease, data, capture, dimensions }: Lease & {
+  data: Buffer; capture?: Parameters<typeof recordCaptureMetadata>[1]; dimensions?: MediaDimensions
+}): Promise<void> {
   // WHY: Reject unauthorized work before decoding; publication repeats these advisory checks under locks.
   const initial = await prisma.$transaction(tx => checkLease(tx, { worker, id, lease }), TX_OPTIONS)
   if (initial.profileVersion !== profileVersion) throw invalidResult()
@@ -82,6 +86,7 @@ export async function publish({ worker, id, lease, data, capture }: Lease & { da
     if (dir === null) throw unavailable()
     await commitPublication({ worker, id, lease }, { dir, data, initial })
     if (capture) await recordCaptureMetadata(initial.file, capture)
+    if (dimensions) await recordMediaDimensions(initial.file, dimensions)
   } catch (error) {
     if (error instanceof HttpError && error.code === 'MEDIA_STORAGE_UNAVAILABLE') {
       // WHY: When the database or lease is unavailable, normal expiry remains the fallback.

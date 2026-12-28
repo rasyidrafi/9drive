@@ -108,6 +108,7 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
       } else if (path === '/jobs/job-1/result') {
         assert.equal(req.method, 'PUT')
         assert.equal(req.headers['content-type'], 'image/webp')
+        assert.equal(req.headers['x-9drive-dimensions'], '800x400')
         const output = await body(req)
         res.writeHead(204).end()
         finish(output)

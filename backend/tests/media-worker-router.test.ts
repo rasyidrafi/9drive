@@ -558,6 +558,20 @@ test('result upload uses bounded raw parsing and validates type, encoding, WebP 
   assertError(badAuth, 401, 'MEDIA_AUTH_INVALID')
 })
 
+test('accepts optional original dimensions and ignores malformed metadata', async () => {
+  const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).webp().toBuffer()
+  const dimensions: unknown[] = []
+  const { deps } = makeDeps({ publish: async (result) => { dimensions.push(result.dimensions) } })
+  const put = await serve(deps)
+  for (const value of ['1920x1080', '0x1080', '1920x100001', '1920x1080, 1x1']) {
+    const reply = await put('PUT', `/jobs/${JOB_ID}/result`, {
+      headers: jobHeaders({ 'Content-Type': 'image/webp', 'X-9Drive-Dimensions': value }), body: webp,
+    })
+    assert.equal(reply.status, 204)
+  }
+  assert.deepEqual(dimensions, [{ width: 1920, height: 1080 }, undefined, undefined, undefined])
+})
+
 test('result publishing errors are safe and retain lease/auth semantics', async () => {
   const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).webp().toBuffer()
   for (const error of [

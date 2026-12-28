@@ -1,4 +1,5 @@
 import { maxAnimationFrames } from '../media-frames/timeline.js'
+import { parseMediaDimensions } from '../media-frames/dimensions.js'
 import { renewalProgress } from '../workers/progress.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { errorCallback, requestCallback } from '../../middleware/express-callback.js'
@@ -245,7 +246,8 @@ function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
       }
       const { id, lease } = jobOf(res)
       const capture = captureMetadata(req.get('X-9Drive-Capture'))
-      await deps.publish({ worker: workerOf(req), id, lease, data, ...(capture && { capture }) })
+      const dimensions = parseMediaDimensions(req.get('X-9Drive-Dimensions'))
+      await deps.publish({ worker: workerOf(req), id, lease, data, ...(capture && { capture }), ...(dimensions && { dimensions }) })
       res.status(HTTP.NO_CONTENT).end()
     })
 

@@ -1,5 +1,6 @@
 import { animationDelaysMs } from '../media-frames/animation-timing.js'
 import { extractCaptureDate } from '../media-frames/capture-date.js'
+import type { MediaDimensions } from '../media-frames/dimensions.js'
 import { fetchInput } from '../workers/fetch-input.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { RangeReadOptions } from '../media-frames/types.js'
@@ -15,7 +16,7 @@ const TRANSFER_TIMEOUT_MS = 45_000
 type RequestOptions = RequestInit & { signal: AbortSignal; timeoutMs?: number; decompress?: false }
 type JsonOptions = { payload: unknown; signal: AbortSignal; lease?: string }
 type HeartbeatOptions = { formats: string[]; signal: AbortSignal; capacity?: number; resources?: ProcessingResources }
-type ResultOptions = { output: Buffer; signal: AbortSignal }
+type ResultOptions = { output: Buffer; signal: AbortSignal; dimensions?: MediaDimensions }
 type FailureOptions = { code: string; signal: AbortSignal }
 
 async function discard(response: Response) {
@@ -155,10 +156,14 @@ export class MediaWorkerClient {
     return input
   }
 
-  async result(job: MediaClaim, { output, signal }: ResultOptions): Promise<void> {
+  async result(job: MediaClaim, { output, signal, dimensions }: ResultOptions): Promise<void> {
     const capture = this.metadata.get(job)
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/result`, {
-      method: 'PUT', headers: { 'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp', ...(capture !== undefined && { 'X-9Drive-Capture': capture }) },
+      method: 'PUT', headers: {
+        'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp',
+        ...(capture !== undefined && { 'X-9Drive-Capture': capture }),
+        ...(dimensions && { 'X-9Drive-Dimensions': `${dimensions.width}x${dimensions.height}` }),
+      },
       body: new Uint8Array(output), signal, timeoutMs: TRANSFER_TIMEOUT_MS,
     })
     await discard(response)

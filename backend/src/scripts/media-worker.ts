@@ -5,6 +5,7 @@ import { builtinCapacity, builtinSlots, imageFormats, videoFormats } from '../mo
 import { BUILTIN_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
 import { MediaWorkerClient } from '../modules/media-renderer/client.js'
 import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
+import type { MediaDimensions } from '../modules/media-frames/dimensions.js'
 import type { renderThumbnail } from '../modules/media-renderer/renderer.js'
 import { MediaWorkerError, type MediaClaim, type WorkerFailureCode } from '../modules/media-renderer/types.js'
 import { createHostResourceReporter } from '../modules/workers/host-resources.js'
@@ -106,8 +107,12 @@ export async function processMediaJob(
     const renderer = timing.render ?? (await import('../modules/media-renderer/renderer.js')).renderThumbnail
     if (isStopped(signal)) return
     release = await acquireHostSlot({ task: job.task, signal })
-    const output = await renderer(job, { read: (range) => client.readRange(job, range), signal })
-    if (!isStopped(signal)) await client.result(job, { output, signal })
+    let dimensions: MediaDimensions | undefined
+    const output = await renderer(job, {
+      read: (range) => client.readRange(job, range), signal,
+      onDimensions: (value) => { dimensions = value },
+    })
+    if (!isStopped(signal)) await client.result(job, { output, signal, dimensions })
   } catch (error) {
     await reportFailure(error, { client, job, signal })
   } finally {

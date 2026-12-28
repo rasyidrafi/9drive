@@ -198,6 +198,8 @@ An independent standard-library Python SDK and worker loop live at [`../../../sd
 
 With the lease header, `GET /jobs/{id}/input` streams the original; `POST /jobs/{id}/renew` accepts `{}` or measured progress and returns `{"expiresAt":"<ISO timestamp>"}`. `PUT /jobs/{id}/result` sends a raw `image/webp` body, no compression encoding, at most 2,097,152 bytes; successful publication returns 204. `POST /jobs/{id}/fail` requires `{"code":"TEMPORARY"}` where code matches `[A-Z][A-Z0-9_]{0,47}` and returns 204. `cancel` and `retry` accept `{}` and return 204. The server validates the result before publication; never send paths or diagnostics as failure codes.
 
+Thumbnail workers may include `X-9Drive-Dimensions: 1920x1080` on the result to report the original's display dimensions in pixels, after orientation and before thumbnail scaling. Both axes must be integers from 1 to 100,000. Missing or malformed dimensions do not affect thumbnail publication.
+
 ## Compression namespace
 
 `POST /heartbeat` requires `{"protocolVersion":2,"capabilities":{"tasks":["image.compress"],"concurrency":1}}`; tasks are `image.compress` and/or `video.compress`, concurrency is 1–4. Success is `200 {}`. `POST /claim` accepts `{}` and returns `{"job":null}` or a job with `id`, `task`, `mimeType`, decimal-string `sizeBytes`, and `leaseToken`. The lease lasts 120 seconds; renew before expiry.

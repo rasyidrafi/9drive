@@ -71,7 +71,7 @@ export function useDriveWindowEvents() {
   const [libraryRevision, setLibraryRevision] = useState(0)
   useEffect(() => {
     function refreshLibrary() {
-      if (['/gallery', '/all-files', '/trash'].includes(pathname))
+      if (['/gallery', '/all-files', '/recent', '/trash'].includes(pathname))
         setLibraryRevision((value) => value + 1)
       window.dispatchEvent(new Event('9drive:storage-changed'))
     }

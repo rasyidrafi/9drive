@@ -27,16 +27,19 @@ function driveDateBound(raw: string | null, endExclusive: boolean) {
   return new Date(`${date.toISOString().split('T')[0]}T00:00:00`).toISOString()
 }
 
-export function driveFilesPath(search: URLSearchParams) {
-  const params = new URLSearchParams()
+export function driveFilesPath(search: URLSearchParams, rootOnly = false) {
+  const params = new URLSearchParams(rootOnly ? 'rootOnly=1' : '')
   for (const key of fileSearchKeys) {
     const raw = search.get(key)
-    const value = key === 'startDate' || key === 'endDate'
-      ? driveDateBound(raw, key === 'endDate')
-      : key === 'q' ? raw?.trim() : raw
+    const value = fileFilterValue(key, raw)
     if (value != null && value !== '') params.set(key, value)
   }
   return params.size ? `/files?${params}` : '/files'
+}
+
+function fileFilterValue(key: (typeof fileSearchKeys)[number], raw: string | null) {
+  if (key === 'startDate' || key === 'endDate') return driveDateBound(raw, key === 'endDate')
+  return key === 'q' ? raw?.trim() : raw
 }
 
 type DriveRequestOptions<T> = {

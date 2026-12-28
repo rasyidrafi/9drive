@@ -1,7 +1,7 @@
 import { CompressDetailsAction, MediaCompression } from './MediaCompression'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ImageTaskProps } from '@/lib/detail-box'
-import { CalendarClock, Database, Folder, HardDrive, Mail, Tag } from 'lucide-react'
+import { CalendarClock, Database, Folder, HardDrive, Mail, Scan, Tag } from 'lucide-react'
 import { Dialog } from '@/components/ui/dialog'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FileItem } from '@/data/drive-data'
@@ -30,7 +30,7 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
 }
 
 type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem> & { capturedAt?: string | null; galleryAt?: string | null; dimensions?: string }
-type Metadata = { name: string; mimeType: string; capturedAt?: string | null; sizeBytes: string; createdAt: string; folder?: { id: string; name: string } | null; connectedAccount?: { email: string; provider: string } }
+type Metadata = Pick<FileItem, 'mediaWidth' | 'mediaHeight' | 'compressed'> & { name: string; mimeType: string; capturedAt?: string | null; sizeBytes: string; createdAt: string; folder?: { id: string; name: string } | null; connectedAccount?: { email: string; provider: string } }
 
 function useFileMetadata(fileId: string) {
   const [result, setResult] = useState<{ fileId: string; meta?: Metadata; failed?: true }>()
@@ -51,24 +51,43 @@ function hasText(value?: string): value is string {
   return value !== undefined && value !== ''
 }
 
-function ImageProperties({ file, meta }: DetailFields) {
+function isVisualMedia(mimeType: string | undefined) {
+  return /^(image|video)\//i.test(mimeType ?? '')
+}
+
+function storedResolution({ mediaWidth, mediaHeight }: Pick<FileItem, 'mediaWidth' | 'mediaHeight'>) {
+  if ((mediaWidth ?? 0) <= 0 || (mediaHeight ?? 0) <= 0) return undefined
+  return `${mediaWidth} × ${mediaHeight} px`
+}
+
+function ResolutionRow({ file, meta, fallback }: DetailFields) {
+  const resolution = storedResolution(meta ?? file) ?? file.dimensions
+  if (!hasText(resolution) && !isVisualMedia(meta?.mimeType ?? file.mimeType)) return null
+  return <DetailRow icon={Scan} label="Resolution" value={resolution ?? (fallback === '…' ? fallback : 'Not available yet')} />
+}
+
+function MediaProperties({ file, meta, fallback }: DetailFields) {
   const taken = file.capturedAt ?? meta?.capturedAt ?? undefined
   return <>
     <DetailRow icon={Tag} label="Name" value={meta?.name ?? file.name} />
-    {hasText(file.dimensions) && <DetailRow icon={Tag} label="Resolution" value={file.dimensions} />}
+    <ResolutionRow file={file} meta={meta} fallback={fallback} />
     {hasText(taken) && <DetailRow icon={CalendarClock} label="Taken" value={formatDate(taken)} />}
   </>
 }
 
+function SizeRow({ file, meta, fallback }: DetailFields) {
+  const size = file.sizeBytes ?? meta?.sizeBytes
+  return <DetailRow icon={Database} label="Size" value={<>
+    <div>{hasText(size) ? formatBytes(size) : file.size ?? fallback}</div>
+    {meta?.compressed !== true && <CompressDetailsAction mimeType={file.mimeType} />}
+  </>} />
+}
+
 function FileProperties({ file, meta, fallback }: DetailFields) {
   const uploaded = hasText(file.createdAt) ? file.createdAt : meta?.createdAt
-  const size = file.sizeBytes ?? meta?.sizeBytes
   return <>
-    <ImageProperties file={file} meta={meta} fallback={fallback} />
-    <DetailRow icon={Database} label="Size" value={<>
-      <div>{hasText(size) ? formatBytes(size) : file.size ?? fallback}</div>
-      <CompressDetailsAction mimeType={file.mimeType} />
-    </>} />
+    <MediaProperties file={file} meta={meta} fallback={fallback} />
+    <SizeRow file={file} meta={meta} fallback={fallback} />
     <DetailRow icon={CalendarClock} label="Uploaded" value={hasText(uploaded) ? formatDate(uploaded) : file.date ?? fallback} />
   </>
 }
@@ -100,13 +119,14 @@ function StorageProperties({ file, meta, fallback }: DetailFields) {
 }
 
 function FileInfo({ file }: { file: DetailsFile }) {
-  if ((file.sizeBytes === undefined || file.galleryAt !== undefined) && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
+  const missingResolution = isVisualMedia(file.mimeType) && storedResolution(file) === undefined
+  if ((file.sizeBytes === undefined || file.galleryAt !== undefined || missingResolution) && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
   return <FileInfoRows file={file} fallback={file.sizeBytes === undefined ? '…' : 'Unknown'} />
 }
 
 export function FetchedFileInfo({ fileId, file }: { fileId: string; file: DetailsFile }) {
   const result = useFileMetadata(fileId)
-  return <FileInfoRows file={file} meta={result?.meta} fallback={result?.failed ? 'Unknown' : '…'} failed={result?.failed} />
+  return <FileInfoRows file={file} meta={result?.meta} fallback={result === undefined ? '…' : 'Unknown'} failed={result?.failed} />
 }
 
 function FileInfoRows({ file, meta, fallback, failed }: DetailFields & { failed?: boolean }) {

@@ -1,4 +1,5 @@
 import { animationDelaysMs } from '../media-frames/animation-timing.js'
+import { imageDimensions } from '../media-frames/image-dimensions.js'
 import { extractCaptureDate } from '../files/capture-date.js'
 
 const imageBrands = new Map([
@@ -43,8 +44,10 @@ export async function uploadCaptureFields(mimeType: string, bytes: Buffer) {
   )
     return {}
   const capturedAt = await extractCaptureDate(bytes).catch(() => null)
+  const dimensions = await imageDimensions(bytes)
   return {
     ...(capturedAt ? { capturedAt, galleryAt: capturedAt } : {}),
+    ...(dimensions ? { mediaWidth: dimensions.width, mediaHeight: dimensions.height } : {}),
     animationDelaysMs: await animationDelaysMs(mimeType, bytes),
     mediaIndexedAt: new Date(),
   }

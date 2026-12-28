@@ -9,20 +9,25 @@ import { useFilePages } from '@/lib/use-file-pages'
 import { useStarredFiles } from '@/lib/use-starred-files'
 import { emptyFiles, emptyFolders, folderBreadcrumbsFor, visibleFolders } from './folders'
 import { fetchFiles, fetchFolders, hasFileId, type FileActionTarget } from './mapping'
+import { useNumberedFileLocation } from './numbered-pagination'
 
-export type BrowserView = 'drive' | 'starred' | 'search'
+export type BrowserView = 'drive' | 'recent' | 'starred' | 'search'
 const fileSlotFallback = 6
 
 export function useBrowserLocation(view: BrowserView) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const folderParam = searchParams.get('folderId')
-  const activeFolderId = folderParam === '' ? null : folderParam
-  const filesPath = useMemo(() => driveFilesPath(searchParams), [searchParams])
+  const activeFolderId = view === 'recent' || folderParam === '' ? null : folderParam
+  const atDriveRoot = view === 'drive' && activeFolderId === null
+  const filesPath = view === 'recent' ? '/files' : driveFilesPath(searchParams, atDriveRoot)
+  const numbered = useNumberedFileLocation(atDriveRoot || view === 'recent')
 
   function openFolderById(folderId: string | null) {
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
+      next.delete('page')
+      next.delete('sort')
       if (folderId !== null && folderId !== '') next.set('folderId', folderId)
       else next.delete('folderId')
       return next
@@ -35,7 +40,7 @@ export function useBrowserLocation(view: BrowserView) {
   }
 
   return {
-    view, filesPath, activeFolderId, searchQuery: searchParams.get('q')?.trim() ?? '',
+    view, filesPath, activeFolderId, atDriveRoot, numbered, searchQuery: searchParams.get('q')?.trim() ?? '',
     browsing: view === 'drive', searching: view === 'search', starredOnly: view === 'starred',
     clearSearch: () => { void navigate(driveLocation(searchParams, true)) },
     browseFiles: () => { void navigate('/all-files') },
@@ -64,16 +69,21 @@ function filePageDetails(page: BrowserFilePage | undefined) {
   return { listing: page.files, total: page.total ?? page.files.length, hasNextCursor: (page.nextCursor ?? '') !== '' }
 }
 
+function useBrowserFileOrder(numbered: ReturnType<typeof useNumberedFileLocation>) {
+  const [order, setOrder] = useState('Newest first')
+  return numbered ?? { order, setOrder }
+}
+
 export function useBrowserFiles(location: ReturnType<typeof useBrowserLocation>) {
-  const { browsing, starredOnly, filesPath } = location
+  const { atDriveRoot, starredOnly, filesPath, numbered } = location
   const starsState = useStarredFiles()
   const { stars, loading: starsLoading } = starsState
-  const [fileOrder, setFileOrder] = useState('Newest first')
-  const [showSizes, setShowSizes] = useState(false)
+  const { order: fileOrder, setOrder: setFileOrder } = useBrowserFileOrder(numbered)
   const pagePath = filePagePath({ path: filesPath, order: fileOrder, starred: starredOnly })
+  const requestPath = filePagePath({ path: filesPath, order: fileOrder, starred: starredOnly, page: numbered?.requestedPage })
   const waitingForStars = starredOnly && stars === null
   const { page, error: filesError, pending, reload: loadFiles, sentinel, loadMore, loadingMore, moreError } =
-    useFilePages({ path: waitingForStars ? null : pagePath, counts: browsing && filesPath === '/files', load: fetchFiles })
+    useFilePages({ path: waitingForStars ? null : requestPath, counts: atDriveRoot, load: fetchFiles })
   const { listing, total, hasNextCursor } = filePageDetails(page)
   const files = useMemo(
     () => starredOnly ? listing.filter((file) => hasFileId(file) && stars?.has(file.id) === true) : listing,
@@ -88,7 +98,7 @@ export function useBrowserFiles(location: ReturnType<typeof useBrowserLocation>)
   }, [loadFiles])
 
   return {
-    starsState, fileOrder, setFileOrder, showSizes, setShowSizes, page, pagePath, files, total,
+    starsState, fileOrder, setFileOrder, page, pagePath, requestPath, files, total,
     filesError, loadingFiles, fileSlots, showFiles: loadingFiles ? fileSlots > 0 : files.length > 0,
     loadFiles, reloadFiles: async () => { await loadFiles() },
     hasNextCursor, sentinel, loadMore, loadingMore, moreError,

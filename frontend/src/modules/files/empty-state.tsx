@@ -3,21 +3,19 @@ import { Button } from '@/components/ui/button'
 import { DriveSkeleton } from '@/components/drive/DriveSkeleton'
 import { EmptySkeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
-import type { FolderSizeScale } from '@/components/drive/FolderGrid'
 import type { FileViewMode } from './preferences'
 
 type EmptyLoadingProps = {
   loadingFiles: boolean
   fileSlots: number
   fileViewMode: FileViewMode
-  folderSizeScale: FolderSizeScale
   starredOnly: boolean
 }
 
-function EmptyFilesLoading({ loadingFiles, fileSlots, fileViewMode, folderSizeScale, starredOnly }: EmptyLoadingProps) {
+function EmptyFilesLoading({ loadingFiles, fileSlots, fileViewMode, starredOnly }: EmptyLoadingProps) {
   if (!loadingFiles) return null
   if (fileSlots > 0) {
-    return <DriveSkeleton list={fileViewMode === 'list'} scale={folderSizeScale} count={fileSlots}
+    return <DriveSkeleton list={fileViewMode === 'list'} scale="xs" count={fileSlots}
       label={starredOnly ? 'Loading starred files…' : 'Loading files…'} />
   }
   return <EmptySkeleton label="Loading files…" />
@@ -69,6 +67,7 @@ function EmptyFolderTitle({ activeFolderId, foldersLength, foldersError }: { act
 }
 
 type EmptyFilesProps = EmptyLoadingProps & EmptyMessageProps & {
+  recent: boolean
   searchQuery: string
   activeFolderId: string | null
   loading: boolean
@@ -86,6 +85,9 @@ export function EmptyFilesState(props: EmptyFilesProps) {
   let content
   if (props.searching) content = <EmptySearch searchQuery={props.searchQuery} onClearSearch={props.onClearSearch} />
   else if (props.starredOnly) content = <EmptyStarred onBrowseFiles={props.onBrowseFiles} />
+  else if (props.recent) content = <EmptyState illustration="folder" title="No recent files"
+    description="Files you add to My drive will appear here."
+    action={<Button type="button" onClick={props.onBrowseFiles}>Go to My drive</Button>} />
   else {
     const title = EmptyFolderTitle({ activeFolderId: props.activeFolderId, foldersLength: props.foldersLength, foldersError: props.foldersError })
     content = <EmptyFolder title={title} loading={props.loading} onUpload={props.onUpload} />

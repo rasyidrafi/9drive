@@ -33,6 +33,7 @@ const mimeTypesByKind = new Map<Exclude<FileKind, 'media'>, string[]>([
 
 const fileListQuerySchema = z.object({
   folderId: z.string().optional(),
+  rootOnly: z.literal('1').optional(),
   ['q']: z.string().trim().max(MAX_SEARCH_LENGTH).optional(),
   kind: kindSchema.optional(),
   accountId: z.string().optional(),
@@ -47,11 +48,15 @@ const fileListQuerySchema = z.object({
     .pipe(z.number().int().min(1).max(MAX_PAGE_SIZE))
     .optional(),
   cursor: z.string().min(1).optional(),
+  page: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional(),
   sort: z.enum(['newest', 'oldest', 'name', 'name-desc', 'largest', 'smallest']).optional(),
   starred: z.literal('1').optional(),
   idsOnly: z.literal('1').optional(),
   fileId: z.string().min(1).optional(),
   folderCounts: z.literal('1').optional(),
+}).refine(query => query.page === undefined || query.cursor === undefined, {
+  path: ['page'],
+  message: 'Use either a page number or a cursor, not both.',
 })
 
 export type FileListQuery = z.infer<typeof fileListQuerySchema>
@@ -100,10 +105,11 @@ export function buildFileListWhere(input: {
   search?: ListingSearch
 }): Prisma.FileWhereInput {
   const { userId, query, search } = input
+  const folderId = hasText(query.folderId) ? query.folderId : query.rootOnly === '1' ? null : undefined
   return {
     userId,
     status: 'active',
-    ...(hasText(query.folderId) ? { folderId: query.folderId } : {}),
+    ...(folderId !== undefined ? { folderId } : {}),
     ...(search?.filter ?? {}),
     ...(query.fileId !== undefined ? { id: query.fileId } : {}),
     ...(query.starred !== undefined ? { starred: true } : {}),

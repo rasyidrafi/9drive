@@ -38,6 +38,7 @@ function browserHeaderActions({ location, listing, folders, operations, loading 
 
 function browserTitle({ location, folders }: Pick<HeaderProps, 'location' | 'folders'>) {
   if (location.searching) return 'Search results'
+  if (location.view === 'recent') return 'Recent'
   if (location.starredOnly) return 'Starred'
   if (location.activeFolderId !== null && folders.foldersPending) return <Skeleton variant="inline" label="Loading folder name…" />
   return folders.activeFolder?.name ?? 'My drive'

@@ -6,7 +6,7 @@ import { PageLoading } from '@/components/ui/page-loading'
 import { UploadProvider } from '@/context/UploadContext'
 import { DriveLayout } from '@/layouts/DriveLayout'
 import { ActivityLogPage } from '@/pages/ActivityLogPage'
-import { AllFilesPage } from '@/pages/AllFilesPage'
+import { AllFilesPage, FileBrowser } from '@/pages/AllFilesPage'
 import { ApiManagementPage } from '@/pages/ApiManagementPage'
 import { GoogleAuthPage } from '@/pages/GoogleAuthPage'
 import { GoogleConnectedPage } from '@/pages/GoogleConnectedPage'
@@ -45,6 +45,7 @@ function App() {
             <Route index element={<Navigate to="/all-files" replace />} />
             <Route path="search" element={<SearchResultsPage />} />
             <Route path="all-files" element={<AllFilesPage />} />
+            <Route path="recent" element={<FileBrowser view="recent" />} />
             <Route path="gallery" element={<GalleryPage />} />
             {renderOptionalRoute(peopleRoute)}
             <Route path="quota" element={<QuotaTrackerPage />} />

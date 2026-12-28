@@ -50,6 +50,7 @@ function makeFile(overrides: Partial<FileWithAccount> = {}): FileWithAccount {
     provider: 's3', providerFileId: 'provider-file-1', name: 'fixture-secret-name.png',
     mimeType: 'image/png', sizeBytes: 10n, checksum: null, status: 'active',
     starred: false, capturedAt: null, galleryAt: new Date(), animationDelaysMs: null, mediaIndexedAt: null,
+    mediaWidth: null, mediaHeight: null,
     uploadedAt: null, aiAutomationProcessedAt: null, localPlacement: false, providerMissing: false,
     originalSha256: null, originalSizeBytes: null, contentSha256: null,
     pendingSha256: null, verifyAfter: null,

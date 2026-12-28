@@ -21,10 +21,42 @@ const FILE_PAGE_INCLUDE = {
 type FilePageRow = Prisma.FileGetPayload<{ include: typeof FILE_PAGE_INCLUDE }>
 type FileSearchResult = Awaited<ReturnType<typeof fileSearch>>
 type FolderCount = { folderId: string | null; _count: { _all: number } }
+const DEFAULT_NUMBERED_PAGE_SIZE = 40
 
 function wantsFolderCounts(query: FileListQuery): boolean {
   const hasFolder = query.folderId !== undefined && query.folderId !== ''
   return query.folderCounts !== undefined && !hasFolder && query.cursor === undefined
+}
+
+function loadFolderCounts(userId: string, query: FileListQuery) {
+  return wantsFolderCounts(query)
+    ? prisma.file.groupBy({
+        by: ['folderId'],
+        where: { userId, status: 'active', folderId: { not: null } },
+        _count: { _all: true },
+      })
+    : undefined
+}
+
+async function loadNumberedPage({ where, query, requestedPage }: {
+  where: Prisma.FileWhereInput
+  query: FileListQuery
+  requestedPage: number
+}) {
+  const size = query.limit ?? DEFAULT_NUMBERED_PAGE_SIZE
+  // WHY: Count and read the same snapshot so a concurrent deletion cannot empty a clamped page.
+  return await prisma.$transaction(async (tx) => {
+    const total = await tx.file.count({ where })
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / size)))
+    const rows = await tx.file.findMany({
+      where,
+      include: FILE_PAGE_INCLUDE,
+      orderBy: buildFileListOrder(query, size),
+      skip: (page - 1) * size,
+      take: size,
+    })
+    return { total, page, rows }
+  }, { isolationLevel: 'RepeatableRead' })
 }
 
 async function loadFilePage(input: {
@@ -42,13 +74,7 @@ async function loadFilePage(input: {
       ...(input.limit !== undefined ? { take: input.limit + 1 } : {}),
     }),
     input.limit !== undefined ? prisma.file.count({ where: input.where }) : undefined,
-    wantsFolderCounts(input.query)
-      ? prisma.file.groupBy({
-          by: ['folderId'],
-          where: { userId: input.userId, status: 'active', folderId: { not: null } },
-          _count: { _all: true },
-        })
-      : undefined,
+    loadFolderCounts(input.userId, input.query),
   ])
   return { rows, total, counts }
 }
@@ -64,17 +90,20 @@ function formatFileListResponse(input: {
   counts: FolderCount[] | undefined
   search: FileSearchResult | undefined
   limit: number | undefined
+  pageNumber?: number
 }) {
   const { rows, limit, search } = input
   const page = limit === undefined ? rows : rows.slice(0, limit)
   const files = page.map((file) => fileResponse(file, search))
   const pagination =
-    limit === undefined
-      ? {}
-      : {
-          total: input.total,
-          nextCursor: rows.length > limit ? page[limit - 1].id : null,
-        }
+    input.pageNumber !== undefined
+      ? { total: input.total, nextCursor: null, page: input.pageNumber }
+      : limit === undefined
+        ? {}
+        : {
+            total: input.total,
+            nextCursor: rows.length > limit ? page[limit - 1].id : null,
+          }
   const folderCounts =
     input.counts === undefined
       ? {}
@@ -99,6 +128,13 @@ export async function listFiles(req: AuthRequest, res: Response) {
   if (query.idsOnly !== undefined) {
     const rows = await prisma.file.findMany({ where, select: { id: true } })
     return res.json({ ids: rows.map((row) => row.id) })
+  }
+  if (query.page !== undefined) {
+    const [{ rows, page, total }, counts] = await Promise.all([
+      loadNumberedPage({ where, query, requestedPage: query.page }),
+      loadFolderCounts(userId, query),
+    ])
+    return res.json(formatFileListResponse({ rows, total, counts, search, limit: undefined, pageNumber: page }))
   }
   const limit = resolveFileListLimit(query)
   const pageWhere = await buildFileListCursorWhere({ where, query })

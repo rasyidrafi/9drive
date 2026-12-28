@@ -8,7 +8,7 @@ import {
   requireAuth,
 } from '../../middleware/auth.middleware.js'
 import { galleryEvidence } from '../files/search.js'
-import { type ThumbnailSource, thumbnailVersion } from '../media/version.js'
+import { isCurrentSourceCompressed, type ThumbnailSource, thumbnailVersion } from '../media/version.js'
 import { decodeAttributeCursor, decodeGalleryCursor, encodeAttributeCursor, encodeGalleryCursor } from './cursor.js'
 
 export { decodeGalleryCursor, encodeGalleryCursor, type GalleryCursor } from './cursor.js'
@@ -95,6 +95,7 @@ type GalleryRow = ThumbnailSource & {
   capturedAt: Date | null
   galleryAt: Date
   starred: boolean
+  compressedVersion: string | null
   /* WHY: Position columns are NOT NULL in the schema, but rows projected without them arrive
      undefined; the DTO defaults those to center. */
   thumbnailPositionX: number | undefined
@@ -217,7 +218,7 @@ export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.S
            files.connected_account_id AS connectedAccountId, files.provider_file_id AS providerFileId,
            files.checksum AS checksum, files.size_bytes AS sizeBytes,
            files.thumbnailPositionX, files.thumbnailPositionY,
-           files.thumbnailOverrideVersion, files.thumbnailOverrideSource
+           files.thumbnailOverrideVersion, files.thumbnailOverrideSource, files.compressedVersion
     FROM files ${hint}
     ${where}
     ORDER BY ${orderColumn(query.order)} ${orderDir}, files.id ${orderDir}
@@ -235,6 +236,7 @@ function toGalleryFile(file: GalleryRow) {
     capturedAt: toIsoString(file.capturedAt),
     galleryAt: toIsoString(file.galleryAt),
     starred: file.starred,
+    compressed: isCurrentSourceCompressed(file),
     thumbnailPositionX: file.thumbnailPositionX ?? DEFAULT_THUMBNAIL_POSITION,
     thumbnailPositionY: file.thumbnailPositionY ?? DEFAULT_THUMBNAIL_POSITION,
     thumbnailVersion: thumbnailVersion(file),

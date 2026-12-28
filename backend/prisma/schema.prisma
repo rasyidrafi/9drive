@@ -255,6 +255,8 @@ model File {
   status             String           @default("active") @db.VarChar(32)
   starred            Boolean          @default(false)
   capturedAt         DateTime?        @map("captured_at")
+  mediaWidth         Int?             @map("media_width")
+  mediaHeight        Int?             @map("media_height")
   galleryAt          DateTime         @default(now()) @map("gallery_at")
   animationDelaysMs  Json?            @map("animation_delays_ms")
   mediaIndexedAt     DateTime?        @map("media_indexed_at")

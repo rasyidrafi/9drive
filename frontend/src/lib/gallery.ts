@@ -8,6 +8,7 @@ export type GalleryFile = {
   id: string
   name: string
   mimeType: string
+  compressed?: boolean
   createdAt: string
   capturedAt?: string | null
   galleryAt?: string

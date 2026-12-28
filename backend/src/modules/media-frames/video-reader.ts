@@ -3,6 +3,7 @@ import type { Readable, Writable } from 'node:stream'
 import { mediaConfig } from '../../config/media.js'
 import { abortable } from './abortable.js'
 import { BudgetExceeded } from './budget.js'
+import { type MediaDimensions, parseMediaDimensions } from './dimensions.js'
 import { maxSamples, previewEdge } from './timeline.js'
 import type { Frame, ReadRange } from './types.js'
 
@@ -23,17 +24,20 @@ const RGBA_BYTES_PER_PIXEL = 4
 const DETAILED_EDGE = 1536
 type VideoEdge = typeof previewEdge | typeof DETAILED_EDGE
 type RangeRequest = { offset: number; size: number }
-type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge; faceSampling?: boolean }
+type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge; faceSampling?: boolean; onDimensions?: (dimensions: MediaDimensions) => void }
 export type VideoFrameOptions = Omit<VideoSource, 'edge'> & { edge?: VideoEdge }
 
-function spawnVideo({ total, edge, faceSampling }: VideoSource) {
+function spawnVideo({ total, edge, faceSampling, onDimensions }: VideoSource) {
   // WHY: The helper gets no source URL/path, credentials, proxy or loader environment.
   const args = [String(total), String(edge)]
   if (faceSampling) args.push('face')
   return spawn('9drive-video', args, {
     stdio: ['pipe', 'pipe', 'ignore'],
     shell: false,
-    env: { PATH: mediaConfig.executablePath ?? '/usr/local/bin:/usr/bin:/bin' },
+    env: {
+      PATH: mediaConfig.executablePath ?? '/usr/local/bin:/usr/bin:/bin',
+      ...(onDimensions ? { NINEDRIVE_VIDEO_DIMENSIONS: '1' } : {}),
+    },
   })
 }
 
@@ -165,6 +169,7 @@ class FrameOutput {
   private headerLength = 0
   private pending?: { frame: Frame; offset: number }
   readonly frames: Frame[] = []
+  dimensions?: MediaDimensions
 
   constructor(private readonly edge: VideoEdge) {}
 
@@ -172,6 +177,10 @@ class FrameOutput {
     if (this.pending) return { next: this.appendFrame(chunk, at) }
     const header = this.appendHeader(chunk, at)
     if (!header || header.line === undefined) return header
+    if (header.line.startsWith('D ')) {
+      this.dimensions ??= parseMediaDimensions(header.line.slice(2))
+      return header
+    }
     const request = /^R ([0-9]+) ([0-9]+)$/.exec(header.line)
     if (request)
       return { next: header.next, range: { offset: Number(request[1]), size: Number(request[2]) } }
@@ -248,6 +257,7 @@ async function runVideo(source: VideoSource, process: ReturnType<typeof observeV
   const failure = ranges.failure()
   if (failure) throw failure.error
   signal.throwIfAborted()
+  if (output.dimensions && output.frames.length > 0) source.onDimensions?.(output.dimensions)
   return output.frames
 }
 
@@ -257,10 +267,11 @@ export async function videoFrames({
   signal,
   edge = previewEdge,
   faceSampling,
+  onDimensions,
 }: VideoFrameOptions): Promise<Frame[]> {
   signal.throwIfAborted()
   if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invalid video length')
-  const source = { total, read, signal, edge, faceSampling }
+  const source = { total, read, signal, edge, faceSampling, onDimensions }
   let child: ReturnType<typeof spawnVideo>
   try {
     child = spawnVideo(source)

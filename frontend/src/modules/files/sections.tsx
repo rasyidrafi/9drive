@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { DriveSkeleton } from '@/components/drive/DriveSkeleton'
-import { FolderGrid, type FolderSizeScale } from '@/components/drive/FolderGrid'
+import { FolderGrid } from '@/components/drive/FolderGrid'
 import { FileGrid } from '@/components/drive/FileGrid'
 import { FileTable } from '@/components/drive/FileTable'
 import type { FileItem, FolderItem } from '@/data/drive-data'
@@ -10,7 +10,6 @@ import { SortPicker } from './controls'
 type FoldersSectionProps = {
   pending: boolean
   folderSlots: number
-  folderSizeScale: FolderSizeScale
   folders: FolderItem[]
   counts: Map<string, number> | undefined
   folderOrder: string
@@ -39,7 +38,7 @@ export function FoldersSection(props: FoldersSectionProps) {
       {props.pending ? (
         <DriveSkeleton
           folders
-          scale={props.folderSizeScale}
+          scale="xs"
           count={props.folderSlots}
           label="Loading folders…"
         />
@@ -47,7 +46,7 @@ export function FoldersSection(props: FoldersSectionProps) {
         <FolderGrid
           items={props.folders}
           counts={props.counts}
-          sizeScale={props.folderSizeScale}
+          sizeScale="xs"
           onFolderMenu={props.onFolderMenu}
           onFolderOpen={props.onFolderOpen}
           onDropItem={props.onDropItem}
@@ -58,11 +57,9 @@ export function FoldersSection(props: FoldersSectionProps) {
 }
 
 type ListingBodyProps = {
-  showSizes: boolean
   files: FileItem[]
   gridRevision: number
   fileViewMode: FileViewMode
-  folderSizeScale: FolderSizeScale
   collection: {
     selectedFileIds: Set<string>
     onToggleFile: (file: FileItem, shift?: boolean) => void
@@ -73,16 +70,14 @@ type ListingBodyProps = {
 }
 
 export function ListingBody({
-  showSizes,
   files,
   gridRevision,
   fileViewMode,
-  folderSizeScale,
   collection,
   onCopyFile,
 }: ListingBodyProps) {
   if (fileViewMode === 'grid') {
-    return <FileGrid key={gridRevision} files={files} {...collection} sizeScale={folderSizeScale} showSizes={showSizes} />
+    return <FileGrid key={gridRevision} files={files} {...collection} sizeScale="xs" />
   }
   return (
     <FileTable

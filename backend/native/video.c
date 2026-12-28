@@ -91,6 +91,7 @@ typedef struct {
     int64_t seek_key_pos;
     int64_t last_frame_pts;
     int output_count;
+    int report_dimensions;
     int64_t emitted_pts[MAX_CANDIDATES];
     int64_t start;
     int64_t duration;
@@ -580,6 +581,18 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
         if (time > 1) time = 1;
     }
     header_size = snprintf(header, sizeof(header), "F %d %d %.9f %" PRId64 "\n", ow, oh, (double)time, timestamp_ms);
+    /* Report display dimensions before thumbnail scaling, once per opt-in reader. */
+    if (s->report_dimensions && s->output_count == 0 &&
+        bbox_w <= 100000 && bbox_h <= 100000) {
+        char dimensions[32];
+        int length = snprintf(dimensions, sizeof(dimensions), "D %ldx%ld\n",
+                              lround(fmax(1, bbox_w)), lround(fmax(1, bbox_h)));
+        if (length <= 0 || (size_t)length >= sizeof(dimensions) ||
+            write_all(dimensions, (size_t)length) < 0) {
+            result = -1;
+            goto done;
+        }
+    }
     if (header_size <= 0 || (size_t)header_size >= sizeof(header) ||
         write_all(header, (size_t)header_size) < 0 ||
         write_all(out, (size_t)ow * (size_t)oh * 4) < 0) {
@@ -809,6 +822,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[2], "1536")) sampler.output_edge = 1536;
     else return 2;
     face_sampling = argc == 4;
+    sampler.report_dimensions = getenv("NINEDRIVE_VIDEO_DIMENSIONS") != NULL;
     if (face_sampling && strcmp(argv[3], "face")) return 2;
     targets = face_sampling ? face_targets : poster_targets;
     target_count = face_sampling ? FF_ARRAY_ELEMS(face_targets) : FF_ARRAY_ELEMS(poster_targets);

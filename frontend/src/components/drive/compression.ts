@@ -44,6 +44,10 @@ export function isCompressibleMime(mimeType?: string | null) {
   return /^(image|video)\/[a-z0-9][a-z0-9.+_-]*$/.test(type) && !type.startsWith('image/svg')
 }
 
+export function canCompressFile(file: { mimeType?: string | null; compressed?: boolean }) {
+  return file.compressed !== true && isCompressibleMime(file.mimeType)
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -3,6 +3,15 @@ const orders = new Map<string, 'newest' | 'oldest' | 'name' | 'name-desc' | 'lar
   ['Name Z–A', 'name-desc'], ['Largest first', 'largest'], ['Smallest first', 'smallest'],
 ])
 export const fileOrderChoices = [...orders.keys()]
+export const numberedFilePageSize = 40
+
+export function fileSort(order: string) {
+  return order === 'Name' ? 'name' : orders.get(order) ?? 'newest'
+}
+
+export function fileOrderForSort(sort: string | null) {
+  return fileOrderChoices.find(order => fileSort(order) === sort) ?? 'Newest first'
+}
 
 type Resource = { name: string; sizeBytes?: string }
 
@@ -31,10 +40,11 @@ export function galleryOrder(label: string) {
   return order
 }
 
-export function filePagePath({ path, order, starred }: { path: string; order: string; starred: boolean }) {
+export function filePagePath({ path, order, starred, page }: { path: string; order: string; starred: boolean; page?: number }) {
   const params = new URLSearchParams(path.split('?')[1])
-  params.set('limit', '100')
-  params.set('sort', order === 'Name' ? 'name' : orders.get(order) ?? 'newest')
+  params.set('limit', page === undefined ? '100' : String(numberedFilePageSize))
+  params.set('sort', fileSort(order))
+  if (page !== undefined) params.set('page', String(page))
   if (starred) params.set('starred', '1')
   return `/files?${params}`
 }
@@ -43,6 +53,7 @@ export type FilePage<T> = {
   files: T[]
   total: number
   nextCursor: string | null
+  page?: number
   folderCounts?: Record<string, number>
 }
 

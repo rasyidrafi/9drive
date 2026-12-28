@@ -124,7 +124,7 @@ async function replace(job: Job) {
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
       originalSha256, originalSizeBytes: file.originalSizeBytes ?? original.size,
       contentSha256, pendingSha256: null, verifyAfter: null,
-      mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull } })
+      mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, mediaWidth: null, mediaHeight: null } })
     await updateAnalysis(tx, { job: live, next, original, output })
     await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,

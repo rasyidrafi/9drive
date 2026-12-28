@@ -16,9 +16,12 @@ export type FileItem = {
   id?: string
   name: string
   mimeType?: string
+  compressed?: boolean
   date: string
   size: string
   sizeBytes?: string
+  mediaWidth?: number | null
+  mediaHeight?: number | null
   access: string
   accountEmail?: string
   accountProvider?: string

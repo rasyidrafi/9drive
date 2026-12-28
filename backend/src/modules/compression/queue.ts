@@ -1,7 +1,7 @@
 import type { File, Prisma } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
-import { sourceVersion } from '../media/version.js'
+import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
 import { parseRouting, permitsWorker, resolveRouting } from './routing.js'
@@ -42,7 +42,7 @@ function eligibleTask(file: CompressionFile): CompressionTask | null {
   // WHY: Drive replacement requires conditional writes, which are not verifiable yet.
   if (file.provider === 'google_drive' && !mediaConfig.driveConditionalWrites) return null
   const task = compressionTaskFor(file.mimeType)
-  if (!task || file.compressedVersion === sourceVersion(file)) return null
+  if (!task || isCurrentSourceCompressed(file)) return null
   return task
 }
 

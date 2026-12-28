@@ -1,4 +1,4 @@
-export type Media = { id: string; thumbnailVersion: string; name: string; mimeType?: string }
+export type Media = { id: string; thumbnailVersion: string; name: string; mimeType?: string; compressed?: boolean }
 export type Direction = -1 | 1
 export type Pan = { left: number; top: number }
 export type Notify = (message: string, error?: boolean) => void

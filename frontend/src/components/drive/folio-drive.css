@@ -7,6 +7,7 @@
 .folio-section { justify-content: space-between; min-height: 32px; flex-wrap: wrap; }
 .folio-section h2 { font-size: 16px; font-weight: 600; letter-spacing: -.45px; }
 .folio-path, .folio-selection { flex-wrap: wrap; margin-top: 15px; font-size: 13px; color: var(--dim); }
+.folio-selection { min-height: 2.5rem; }
 .folio-path button { overflow-wrap: anywhere; text-align: left; }
 .folio-path button:hover { text-decoration: underline; }
 .folio-tools { gap: 14px; color: var(--dim); }
@@ -56,8 +57,7 @@
 .folio-list { display: block; }
 .folio-bytes { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .folio-list .folio-bytes { min-width: 6em; text-align: right; }
-.folio-files:not(.folio-list) .folio-bytes { display: none; }
-.folio-files[data-sizes=true] .folio-bytes { display: block; position: absolute; top: 8px; right: 8px; color: white; background: rgb(0 0 0 / 68%); border-radius: 6px; padding: 2px 6px; }
+.folio-files:not(.folio-list) .folio-bytes { display: block; position: absolute; top: 8px; right: 8px; color: white; background: rgb(0 0 0 / 68%); border-radius: 6px; padding: 2px 6px; }
 .folio-list .folio-item { display: flex; align-items: center; padding-right: 40px; border-bottom: 1px solid var(--line); }
 .folio-list .folio-open { display: flex; align-items: center; gap: 15px; padding: 10px 0; }
 .folio-list .folio-thumb { width: 74px; flex-shrink: 0; border-radius: 6px; }

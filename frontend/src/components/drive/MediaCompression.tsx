@@ -5,11 +5,11 @@ import { useToast } from '@/components/ui/toast'
 import { CompressionDialog } from './CompressionDialog'
 import {
   formatCompressionQueueResult,
-  isCompressibleMime,
+  canCompressFile,
   type CompressionTarget,
 } from './compression'
 
-type MediaFile = { id?: string; name: string; mimeType?: string }
+type MediaFile = { id?: string; name: string; mimeType?: string; compressed?: boolean }
 const CompressionAction = createContext<(() => void) | null>(null)
 
 export function MediaCompression({ file, children }: { file: MediaFile; children: ReactNode }) {
@@ -20,7 +20,7 @@ export function MediaCompression({ file, children }: { file: MediaFile; children
     if (id !== '') setTarget({ kind: 'file', name, fileIds: [id], mimeType })
   }, [id, name, mimeType])
   return (
-    <CompressionAction.Provider value={id !== '' && isCompressibleMime(mimeType) ? open : null}>
+    <CompressionAction.Provider value={id !== '' && canCompressFile(file) ? open : null}>
       {children}
       {target && (
         <CompressionDialog

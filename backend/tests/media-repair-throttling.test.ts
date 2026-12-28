@@ -15,6 +15,7 @@ function fixture(index: number): File {
     id: `file-${index}`, userId: 'owner', connectedAccountId: 'account', folderId: null,
     provider: 's3', providerFileId: `object-${index}`, name: 'photo.png', mimeType: 'image/png',
     sizeBytes: 100n, checksum: null, status: 'active', starred: false, capturedAt: null,
+    mediaWidth: null, mediaHeight: null,
     originalSha256: null, originalSizeBytes: null, contentSha256: null,
     pendingSha256: null, verifyAfter: null,
     localPlacement: false, providerMissing: false, compressedVersion: null,

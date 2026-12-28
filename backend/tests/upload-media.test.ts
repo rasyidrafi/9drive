@@ -26,3 +26,15 @@ test('date a multipart upload before publishing without affecting unrelated file
   assert.ok(meta.mediaIndexedAt instanceof Date)
   assert.deepEqual(await uploadCaptureFields('text/plain', bytes), {})
 })
+
+test('upload metadata records raster dimensions after EXIF orientation', async () => {
+  const bytes = await sharp({ create: { width: 80, height: 60, channels: 3, background: 'navy' } })
+    .jpeg().withMetadata({ orientation: 6 }).toBuffer()
+  const meta = await uploadCaptureFields('image/jpeg', bytes)
+  assert.deepEqual([meta.mediaWidth, meta.mediaHeight], [60, 80])
+
+  const disguised = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>')
+  const unknown = await uploadCaptureFields('image/png', disguised)
+  assert.equal(unknown.mediaWidth, undefined)
+  assert.equal(unknown.mediaHeight, undefined)
+})

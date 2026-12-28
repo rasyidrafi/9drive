@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
+import type { Prisma } from '@prisma/client'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -34,6 +35,7 @@ async function setup() {
   const file = {
     id: randomUUID(), userId, connectedAccountId: randomUUID(), provider: 's3', providerFileId: 'fixture',
     checksum: null, sizeBytes: 123n, mimeType: 'image/png', status: 'active', deletedAt: null,
+    mediaWidth: null, mediaHeight: null, updatedAt: new Date(),
   }
   const worker = { id: randomUUID(), userId }
   const lease = 'a-test-only-lease'
@@ -121,6 +123,26 @@ async function age(filePath: string) {
   const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
   await fs.utimes(filePath, old, old)
 }
+
+test('thumbnail publication saves original dimensions without advancing file revision', async () => {
+  const { file, job, worker, lease, image } = await setup()
+  const before = sourceVersion(file)
+  const writes = spyOn(prisma.file, 'updateMany').mockImplementation(async ({ data }: Prisma.FileUpdateManyArgs) => {
+    Object.assign(file, data)
+    return { count: 1 }
+  })
+  onTestFinished(() => { writes.mockRestore() })
+  await publish({ worker, id: job.id, lease, data: image, dimensions: { width: 1920, height: 1080 } })
+  assert.deepEqual(writes.mock.calls[0][0], {
+    where: {
+      id: file.id, userId: file.userId, status: 'active', updatedAt: file.updatedAt,
+      OR: [{ mediaWidth: null }, { mediaHeight: null }],
+    },
+    data: { mediaWidth: 1920, mediaHeight: 1080, updatedAt: file.updatedAt },
+  })
+  assert.equal(sourceVersion(file), before)
+  assert.equal(file.checksum, null)
+})
 
 test('publishes privately and atomically, with bounded integrity-checked reads', async () => {
   const { root, dir, job, worker, lease, image } = await setup()

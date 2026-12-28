@@ -9,7 +9,10 @@ export type BackendFile = {
   id: string
   name: string
   mimeType: string
+  compressed?: boolean
   sizeBytes: string
+  mediaWidth?: number | null
+  mediaHeight?: number | null
   createdAt: string
   folderId?: string | null
   connectedAccount?: { email: string; provider: string }
@@ -50,7 +53,10 @@ export function mapFile(file: BackendFile): FileItem {
     thumbnailPositionY: file.thumbnailPositionY,
     name: file.name,
     mimeType: file.mimeType,
+    compressed: file.compressed,
     sizeBytes: file.sizeBytes,
+    mediaWidth: file.mediaWidth,
+    mediaHeight: file.mediaHeight,
     createdAt: file.createdAt,
     accountEmail: file.connectedAccount?.email,
     accountProvider: providerLabel(file.connectedAccount?.provider),

@@ -116,6 +116,7 @@ function makeFile(source: Buffer, overrides: Partial<FileWithAccount> = {}): Fil
     status: 'active',
     starred: false,
     capturedAt: null,
+    mediaWidth: null, mediaHeight: null,
     galleryAt: new Date(),
     animationDelaysMs: null,
     mediaIndexedAt: null,

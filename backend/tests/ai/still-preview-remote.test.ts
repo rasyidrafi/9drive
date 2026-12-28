@@ -86,6 +86,7 @@ function makeFile(source: Buffer, overrides: FileOverrides = {}): FileWithAccoun
     status: 'active',
     starred: false,
     capturedAt: null,
+    mediaWidth: null, mediaHeight: null,
     galleryAt: new Date(),
     animationDelaysMs: null,
     mediaIndexedAt: null,

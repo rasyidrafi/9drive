@@ -30,6 +30,10 @@ export function sourceVersion(file: MediaSource): string {
   ])).digest('hex')
 }
 
+export function isCurrentSourceCompressed(file: MediaSource & { compressedVersion?: string | null }): boolean {
+  return file.compressedVersion != null && file.compressedVersion === sourceVersion(file)
+}
+
 export function activeThumbnailOverride(file: ThumbnailSource): string | undefined {
   const version = file.thumbnailOverrideVersion
   return version != null && version !== '' && file.thumbnailOverrideSource === sourceVersion(file)

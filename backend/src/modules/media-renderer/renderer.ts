@@ -4,6 +4,8 @@ import sharp from 'sharp'
 import { sampleAnimation, sampleVideo, type Frame, type ReadRange } from '../media-frames/sample.js'
 import { rankFrames } from '../media-frames/frame-score.js'
 import { decodeFirstFramePng, MAX_INPUT_PIXELS } from '../media-frames/still.js'
+import { imageDimensions } from '../media-frames/image-dimensions.js'
+import type { MediaDimensions } from '../media-frames/dimensions.js'
 import { recordRender } from './metrics.js'
 import { MediaWorkerError, type MediaClaim } from './types.js'
 
@@ -30,7 +32,7 @@ function sourceSize(size: string): number {
 }
 
 type Source = { kind: 'image' | 'video'; mime: string; total: number }
-type SourceReader = { read: ReadRange; signal: AbortSignal }
+type SourceReader = { read: ReadRange; signal: AbortSignal; onDimensions?: (dimensions: MediaDimensions) => void }
 
 async function readImage(total: number, { read, signal }: SourceReader) {
   const bytes = await read({ start: 0, end: total - 1, total, signal })
@@ -54,14 +56,18 @@ function describeSource(job: MediaClaim): Source {
 }
 
 async function readSource({ kind, mime, total }: Source, reader: SourceReader): Promise<Frame[] | Buffer> {
-  const { read, signal } = reader
+  const { read, signal, onDimensions } = reader
   signal.throwIfAborted()
   if (kind === 'video') {
-    const frames = await sampleVideo({ total, read, signal })
+    const frames = await sampleVideo({ total, read, signal, onDimensions })
     if (!frames.length) throw new MediaWorkerError('RENDER_FAILED')
     return frames
   }
   const input = await readImage(total, reader)
+  if (onDimensions) {
+    const dimensions = await imageDimensions(input)
+    if (dimensions) onDimensions(dimensions)
+  }
   signal.throwIfAborted()
   if (heicImages.has(mime)) return await decodeFirstFramePng({ input, signal })
   const frames = mime === 'image/jpeg' ? [] : await sampleAnimation({ input, mime, signal })
@@ -94,7 +100,7 @@ function trackReads(read: ReadRange) {
   return { read: countedRead, stats }
 }
 
-export async function renderThumbnail(job: MediaClaim, { read, signal: disconnected }: SourceReader): Promise<Buffer> {
+export async function renderThumbnail(job: MediaClaim, { read, signal: disconnected, onDimensions }: SourceReader): Promise<Buffer> {
   const source = describeSource(job)
   const startTime = performance.now()
   let candidates = 0, success = false
@@ -102,7 +108,7 @@ export async function renderThumbnail(job: MediaClaim, { read, signal: disconnec
   // WHY: Propagate timeout, lease loss and shutdown to the FFmpeg child and outstanding reads.
   const signal = AbortSignal.any([disconnected, AbortSignal.timeout(RENDER_DEADLINE_MS)])
   try {
-    const input = await readSource(source, { read: tracked.read, signal })
+    const input = await readSource(source, { read: tracked.read, signal, onDimensions })
     signal.throwIfAborted()
     candidates = Buffer.isBuffer(input) ? 1 : input.length
     const output = await encodePoster(input, signal)

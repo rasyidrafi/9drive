@@ -13,7 +13,7 @@ import { UploadStatus } from './UploadStatus'
 import './drive-layout.css'
 
 const tabs = [
-  ['My drive', '/all-files'], ['Gallery', '/gallery'], ['Shared', '/shared'],
+  ['My drive', '/all-files'], ['Recent', '/recent'], ['Gallery', '/gallery'], ['Shared', '/shared'],
   ['Starred', '/starred'], ['Trash', '/trash'],
 ]
 

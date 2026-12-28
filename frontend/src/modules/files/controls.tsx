@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowLeft, Download, FolderInput, RefreshCw, Scaling, Trash2 } from 'lucide-react'
-import type { FolderSizeScale } from '@/components/drive/FolderGrid'
+import { ArrowLeft, Download, FolderInput, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToolbarSelect } from '@/components/ui/toolbar-select'
 import type { FolderItem } from '@/data/drive-data'
@@ -41,41 +40,6 @@ export function SyncButton({ syncing, onSync }: { syncing: boolean; onSync: () =
     >
       <RefreshCw aria-hidden="true" />
     </Button>
-  )
-}
-
-type DriveToolsProps = {
-  showSync: boolean
-  syncing: boolean
-  onSync: () => void
-  folderSizeScale: FolderSizeScale
-  onFolderSizeChange: (scale: FolderSizeScale) => void
-  sizeLabel: string
-}
-
-export function DriveTools({
-  showSync,
-  syncing,
-  onSync,
-  folderSizeScale,
-  onFolderSizeChange,
-  sizeLabel,
-}: DriveToolsProps) {
-  return (
-    <span className="folio-drive-tools">
-      {showSync ? <SyncButton syncing={syncing} onSync={onSync} /> : null}
-      <ToolbarSelect
-        aria-label={sizeLabel}
-        icon={<Scaling size={16} />}
-        value={folderSizeScale}
-        onChange={(event) => onFolderSizeChange(event.target.value as FolderSizeScale)}
-      >
-        <option value="xs">Extra small</option>
-        <option value="sm">Small</option>
-        <option value="md">Medium</option>
-        <option value="lg">Large</option>
-      </ToolbarSelect>
-    </span>
   )
 }
 

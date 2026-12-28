@@ -48,6 +48,7 @@ function file(): File {
     id: 'file', userId: 'owner', connectedAccountId: 'account', provider: state.provider,
     providerFileId: 'key/with spaces', mimeType: state.mime, sizeBytes: BigInt(state.bytes.length),
     checksum: 'checksum', status: 'active', mediaIndexedAt: state.indexed ? createdAt : null,
+    mediaWidth: null, mediaHeight: null,
     createdAt, updatedAt: state.fileUpdatedAt,
     name: 'input', compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
     thumbnailOverrideVersion: null, thumbnailOverrideSource: null, folderId: null,

@@ -98,8 +98,7 @@ function FileCard({ file, index, count, selected, selecting, style, listMeta, sh
   )
 }
 
-export function FileGrid({ files, selectedFileIds, sizeScale = 'md', showSizes, onFileContextMenu, onToggleFile, onOpen, listMeta, shortcuts }: FileCollectionProps & {
-  showSizes?: boolean
+export function FileGrid({ files, selectedFileIds, sizeScale = 'md', onFileContextMenu, onToggleFile, onOpen, listMeta, shortcuts }: FileCollectionProps & {
   sizeScale?: FolderSizeScale
   listMeta?: (file: FileItem) => ReactNode
   shortcuts?: (file: FileItem) => ReactNode
@@ -107,7 +106,7 @@ export function FileGrid({ files, selectedFileIds, sizeScale = 'md', showSizes, 
   const windowed = useFileWindow({ count: files.length, list: !!listMeta, scale: sizeScale })
   return (
     <div ref={windowed.root} style={windowed.height === undefined ? undefined : { position: 'relative', height: windowed.height, overflowAnchor: 'none' }}
-      className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale} data-sizes={showSizes}>
+      className={listMeta ? 'folio-files folio-list' : 'folio-files'} data-scale={sizeScale}>
       {windowed.indices.map(index => {
         const file = files.at(index)
         if (!file) return null

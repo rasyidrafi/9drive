@@ -1,4 +1,5 @@
 import { Minimize2 } from 'lucide-react'
+import type { RefObject } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { FileItem } from '@/data/drive-data'
@@ -7,9 +8,10 @@ import type { useBrowserCompression } from './browser-compression'
 import type { useBrowserFiles, useBrowserFolders, useBrowserLocation } from './browser-listing'
 import type { useBrowserOperations } from './browser-operations'
 import type { useFileContextMenus } from './context-menus'
-import { DriveTools, SelectionBar } from './controls'
+import { SelectionBar, SyncButton } from './controls'
 import { EmptyFilesState } from './empty-state'
 import { FilesSectionHeader, FilesToolbar } from './file-toolbar'
+import { NumberedFilesPager } from './numbered-pagination'
 import type { useFileBrowserPreferences } from './preferences'
 import { FoldersSection, ListingBody } from './sections'
 import type { useFileSelection } from './selection'
@@ -32,28 +34,24 @@ function filesTitle({ location, listing }: Pick<CollectionProps, 'location' | 'l
     if (listing.loadingFiles) return <Skeleton variant="inline" label="Loading result count…" />
     return `${listing.total} ${listing.total === 1 ? 'file' : 'files'}`
   }
-  return location.browsing && location.filesPath === '/files' && listing.fileOrder === 'Newest first' ? 'Recent files' : 'Files'
+  return location.atDriveRoot ? 'My files' : 'Files'
 }
 
-export function BrowserSectionHeaders({ location, listing, folders, actions, operations, preferences, menus, selection }: Omit<CollectionProps, 'compression' | 'openPreview'>) {
-  const { folderSizeScale, changeFolderSize, fileViewMode, changeFileViewMode } = preferences
-  const driveTools = (
-    <DriveTools
-      showSync={operations.canSync}
-      syncing={operations.sync.syncing}
-      onSync={() => { void operations.sync.syncGoogleDrive() }}
-      folderSizeScale={folderSizeScale}
-      onFolderSizeChange={changeFolderSize}
-      sizeLabel={location.browsing ? 'Folder and file size' : 'File size'}
-    />
-  )
+type FilesHeadingRef = RefObject<HTMLHeadingElement | null>
+
+export function BrowserSectionHeaders({ location, listing, folders, actions, operations, preferences, menus, selection, filesHeading }: Omit<CollectionProps, 'compression' | 'openPreview'> & { filesHeading: FilesHeadingRef }) {
+  const { fileViewMode, changeFileViewMode } = preferences
+  const driveTools = operations.canSync ? (
+    <span className="folio-drive-tools">
+      <SyncButton syncing={operations.sync.syncing} onSync={() => { void operations.sync.syncGoogleDrive() }} />
+    </span>
+  ) : null
   return (
     <>
       {folders.showFolders ? (
         <FoldersSection
           pending={folders.foldersPending}
           folderSlots={folders.folderSlots}
-          folderSizeScale={folderSizeScale}
           folders={folders.folders}
           counts={folders.folderCounts}
           folderOrder={folders.folderOrder}
@@ -64,12 +62,13 @@ export function BrowserSectionHeaders({ location, listing, folders, actions, ope
           onDropItem={(fileId, folderId) => { void actions.handleDropItem({ fileId, targetFolderId: folderId, selectedFileIds: selection.selectedFileIds }) }}
         />
       ) : null}
-      {listing.showFiles ? (
+      {listing.showFiles || location.numbered !== undefined ? (
         <FilesSectionHeader
+          headingRef={location.numbered === undefined ? undefined : filesHeading}
           title={filesTitle({ location, listing })}
           pending={listing.loadingFiles}
-          toolbar={<FilesToolbar showDriveTools={!folders.showFolders} driveTools={driveTools} fileOrder={listing.fileOrder} onFileOrderChange={listing.setFileOrder}
-            showSizes={listing.showSizes} toggleSizes={() => listing.setShowSizes(!listing.showSizes)} fileViewMode={fileViewMode} onFileViewModeChange={changeFileViewMode} />}
+          toolbar={listing.showFiles ? <FilesToolbar showDriveTools={!folders.showFolders} driveTools={driveTools} fileOrder={listing.fileOrder} onFileOrderChange={listing.setFileOrder}
+            fileViewMode={fileViewMode} onFileViewModeChange={changeFileViewMode} /> : null}
         />
       ) : null}
     </>
@@ -101,11 +100,11 @@ function BrowserEmptyState({ location, listing, folders, preferences, actions, o
   return (
     <EmptyFilesState
       searching={location.searching}
+      recent={location.view === 'recent'}
       starredOnly={location.starredOnly}
       loadingFiles={listing.loadingFiles}
       fileSlots={listing.fileSlots}
       fileViewMode={preferences.fileViewMode}
-      folderSizeScale={preferences.folderSizeScale}
       filesError={listing.filesError}
       starsError={listing.starsState.error}
       starsAvailable={listing.starsState.stars !== null}
@@ -130,10 +129,8 @@ export function BrowserListing({ location, listing, folders, actions, operations
   return (
     <ListingBody
       files={listing.files}
-      showSizes={listing.showSizes || ['Largest first', 'Smallest first'].includes(listing.fileOrder)}
       gridRevision={operations.gridRevision}
       fileViewMode={preferences.fileViewMode}
-      folderSizeScale={preferences.folderSizeScale}
       collection={{
         selectedFileIds: selection.selectedFileIds,
         onToggleFile: selection.toggleFileSelection,
@@ -145,7 +142,11 @@ export function BrowserListing({ location, listing, folders, actions, operations
   )
 }
 
-export function BrowserPagination({ listing }: Pick<CollectionProps, 'listing'>) {
+export function BrowserPagination({ listing, location, filesHeading }: Pick<CollectionProps, 'listing' | 'location'> & { filesHeading: FilesHeadingRef }) {
+  if (location.numbered !== undefined) {
+    return <NumberedFilesPager requestedPage={location.numbered.requestedPage} page={listing.page?.page} total={listing.total} pending={listing.loadingFiles}
+      onNavigate={() => filesHeading.current?.focus()} />
+  }
   const { hasNextCursor, sentinel, moreError, loadingMore, loadMore } = listing
   if (!hasNextCursor) return null
   return (

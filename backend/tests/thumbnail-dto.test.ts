@@ -77,6 +77,7 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
       assert.equal(query.values[0], 'owner')
       assert.match(sql, /thumbnailPositionX/)
       assert.match(sql, /thumbnailPositionY/)
+      assert.match(sql, /files\.compressedVersion/)
       return file.status === 'active' ? [file] : []
     }
     coverQueries++
@@ -96,6 +97,7 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   let gallery = (await call(galleryRouter, 'GET', '/')).body
   let albums = (await call(libraryRouter, 'GET', '/albums')).body
   assert.equal(gallery.files[0].thumbnailVersion, original)
+  assert.equal(gallery.files[0].compressed, false)
   assert.deepEqual(albums.albums, [
     { id: 'trip', name: 'Trip', count: 1, coverFileId: 'photo', coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: original },
     { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null },
@@ -112,6 +114,7 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   assert.equal((await call(galleryRouter, 'GET', '/')).body.files[0].thumbnailVersion, original)
 
   file.thumbnailOverrideSource = sourceVersion(file)
+  file.compressedVersion = sourceVersion(file)
   file.thumbnailOverrideVersion = 'a'.repeat(64)
   file.thumbnailPositionX = 0.25
   file.thumbnailPositionY = 0.75
@@ -122,6 +125,7 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
     (await call(fileRouter, 'GET', '/shared-links')).body.shares[0].file,
     (await call(galleryRouter, 'GET', '/')).body.files[0]]) {
     assert.equal(result.thumbnailVersion, manual)
+    assert.equal(result.compressed, true)
     assert.equal(result.thumbnailPositionX, 0.25)
     assert.equal(result.thumbnailPositionY, 0.75)
     assert.ok(!('thumbnailOverrideVersion' in result))
@@ -141,6 +145,8 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   gallery = (await call(galleryRouter, 'GET', '/')).body
   albums = (await call(libraryRouter, 'GET', '/albums')).body
   assert.equal(gallery.files[0].thumbnailVersion, replacement)
+  assert.equal(gallery.files[0].compressed, false)
+  assert.equal((await call(fileRouter, 'GET', '/photo')).body.file.compressed, false)
   assert.equal(albums.albums[0].coverThumbnailVersion, replacement)
 
   file.status = 'deleted'

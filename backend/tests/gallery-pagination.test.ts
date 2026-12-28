@@ -278,18 +278,21 @@ test('defaults: owner-only active media, newest first, exact serialized shape', 
       createdAt: '2026-01-04T10:00:00.000Z', capturedAt: '2025-12-25T09:00:00.000Z',
       galleryAt: '2026-01-03T10:00:00.000Z', starred: false, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('newest')),
+      compressed: false,
     },
     {
       id: 'clip', name: 'clip.mp4', mimeType: 'video/mp4', sizeBytes: '123',
       createdAt: '2026-01-02T10:00:00.000Z', capturedAt: null,
       galleryAt: '2026-01-02T10:00:00.000Z', starred: true, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('clip')),
+      compressed: false,
     },
     {
       id: 'oldest', name: 'oldest.jpg', mimeType: 'image/jpeg', sizeBytes: '123',
       createdAt: '2026-01-01T10:00:00.000Z', capturedAt: null,
       galleryAt: '2026-01-01T10:00:00.000Z', starred: false, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
       thumbnailVersion: thumbnailVersion(db.files.get('oldest')),
+      compressed: false,
     },
   ])
   const { sql, values } = lastSql()

@@ -50,8 +50,12 @@ test('profile 1 renders bounded raster stills and applies EXIF orientation', asy
 
   const rotated = await sharp({ create: { width: 300, height: 100, channels: 3, background: 'red' } })
     .jpeg().withMetadata({ orientation: 6 }).toBuffer()
-  const output = await renderThumbnail(job('image/jpeg', rotated), { read: reader(rotated), signal: signal() })
+  const dimensions: unknown[] = []
+  const output = await renderThumbnail(job('image/jpeg', rotated), {
+    read: reader(rotated), signal: signal(), onDimensions: value => { dimensions.push(value) },
+  })
   const meta = await sharp(output).metadata()
+  assert.deepEqual(dimensions, [{ width: 100, height: 300 }])
   assert.deepEqual([meta.width, meta.height], [100, 300])
   assert.equal(meta.orientation, undefined)
 })
@@ -106,8 +110,12 @@ for (const spec of [
     const source = await video(dir, `sample.${spec.ext}`, [...spec.args])
     assert.ok(source.length > 512 * 1024, 'fixture must exceed one window')
     const ranges: Array<[number, number]> = []
-    const output = await renderThumbnail(job(spec.mime, source, 'video.thumbnail'), { read: reader(source, ranges), signal: signal() })
+    const dimensions: unknown[] = []
+    const output = await renderThumbnail(job(spec.mime, source, 'video.thumbnail'), {
+      read: reader(source, ranges), signal: signal(), onDimensions: value => { dimensions.push(value) },
+    })
     const meta = await sharp(output).metadata()
+    assert.deepEqual(dimensions, [{ width: 640, height: 480 }])
     assert.deepEqual([meta.format, meta.width, meta.height], ['webp', 384, 288])
     assert.deepEqual(ranges[0], [0, 512 * 1024 - 1])
     assert.ok(ranges.length <= 12)

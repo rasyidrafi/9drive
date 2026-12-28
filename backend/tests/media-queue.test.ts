@@ -26,6 +26,7 @@ function file(id = 'file', fields: Partial<File> = {}): File {
     compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
     thumbnailOverrideVersion: null, thumbnailOverrideSource: null,
     capturedAt: null, galleryAt: new Date(0), animationDelaysMs: null, mediaIndexedAt: null, uploadedAt: null, aiAutomationProcessedAt: null,
+    mediaWidth: null, mediaHeight: null,
     createdAt: new Date(0), updatedAt: new Date(0), deletedAt: null, ...fields,
   }
 }
@@ -269,7 +270,10 @@ test('Google import reconciles provider content without undoing local moves or t
   const { db, jobs } = memoryDb()
   const secret = encryptText('fixture')
   const captured = new Date('2020-01-01T00:00:00Z')
-  const previous = file('existing', { providerFileId: 'existing', checksum: 'old-md5', capturedAt: captured, mediaIndexedAt: captured })
+  const previous = file('existing', {
+    providerFileId: 'existing', checksum: 'old-md5', capturedAt: captured, mediaIndexedAt: captured,
+    mediaWidth: 800, mediaHeight: 600,
+  })
   const oldVersion = sourceVersion(previous)
   const records = new Map<string, File>([
     ['existing', previous],
@@ -350,6 +354,7 @@ test('Google import reconciles provider content without undoing local moves or t
   assert.equal(records.get('existing')!.checksum, 'new-md5')
   assert.notEqual(sourceVersion(records.get('existing')!), oldVersion)
   assert.equal(records.get('existing')!.capturedAt, null)
+  assert.deepEqual([records.get('existing')!.mediaWidth, records.get('existing')!.mediaHeight], [null, null])
   assert.equal(records.get('unknown')!.checksum, 'first-md5')
   assert.deepEqual(records.get('unknown')!.capturedAt, captured)
   assert.equal(jobs.size, 3)

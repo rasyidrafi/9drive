@@ -1,7 +1,7 @@
 import { EmptyAreaContextMenu } from '@/components/drive/EmptyAreaContextMenu'
 import { FileContextMenu } from '@/components/drive/FileContextMenu'
 import { FolderContextMenu } from '@/components/drive/FolderContextMenu'
-import { isCompressibleMime } from '@/components/drive/compression'
+import { canCompressFile } from '@/components/drive/compression'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { FileItem } from '@/data/drive-data'
 import type { useFileActions } from './actions'
@@ -125,7 +125,7 @@ export function BrowserFileMenu(props: FileMenuProps) {
       onView={commands.view}
       onDownload={commands.download}
       onCompress={
-        file && isCompressibleMime(file.mimeType)
+        file && canCompressFile(file)
           ? () => compression.compressFile({ file, closeMenu: closeFileMenu })
           : undefined
       }

@@ -27,6 +27,7 @@ function matches(row: any, where: any): boolean {
     if (key === 'AND') return filter.every((clause: any) => matches(row, clause))
     if (key === 'OR') return filter.some((clause: any) => matches(row, clause))
     const value = row[key]
+    if (filter === null) return value === null
     if (!filter || typeof filter !== 'object' || filter instanceof Date) return compare(value, filter) === 0
     return Object.entries(filter).every(([op, operand]: [string, any]) => {
       if (op === 'in') return operand.includes(value)
@@ -61,10 +62,12 @@ Reflect.set(prisma.file, 'findMany', async (args: any) => {
       return 0
     })
   }
-  const page = selected.slice(0, args.take ?? selected.length)
+  const start = args.skip ?? 0
+  const page = selected.slice(start, start + (args.take ?? selected.length))
   return args.select ? page.map(({ id }) => ({ id })) : page
 })
 Reflect.set(prisma.file, 'count', async ({ where }: any) => rows.filter(row => matches(row, where)).length)
+Reflect.set(prisma, '$transaction', async (run: (tx: typeof prisma) => unknown) => run(prisma))
 Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => rows.find(row => matches(row, where)) ?? null)
 Reflect.set(prisma.file, 'groupBy', async (args: any) => {
   groups.push(args)
@@ -89,6 +92,49 @@ test('legacy listing retains its shape and default query', async () => {
   assert.deepEqual(ids(body), ['c', 'a', 'f', 'b'])
   assert.deepEqual(reads[0].orderBy, { createdAt: 'desc' })
   assert.equal(reads[0].take, undefined)
+})
+
+test('root-only pages, cursors and bulk selection exclude nested, deleted and other users’ files', async () => {
+  rows = [...fixture, row('g', { folderId: null }), row('h', { folderId: null, status: 'deleted' }),
+    row('i', { folderId: null, userId: 'other' })]
+  const query = { rootOnly: '1', limit: '1', sort: 'newest', folderCounts: '1' }
+  const { body: first } = await list(query)
+  assert.deepEqual(ids(first), ['g'])
+  assert.equal(first.total, 2)
+  assert.equal(first.nextCursor, 'g')
+  assert.deepEqual(first.folderCounts, { folder: 3 })
+  const { body: second } = await list({ ...query, cursor: first.nextCursor })
+  assert.deepEqual(ids(second), ['f'])
+  assert.equal(second.nextCursor, null)
+  assert.equal(second.folderCounts, undefined)
+  assert.equal((await list({ ...query, cursor: 'c' })).body.code, 'INVALID_CURSOR')
+  assert.deepEqual((await list({ ...query, idsOnly: '1' })).body, { ids: ['f', 'g'] })
+})
+
+test('numbered pages use the current ordering without requiring an anchor or revision', async () => {
+  const query = { limit: '2', sort: 'newest', page: '2' }
+  const { body: before } = await list(query)
+  assert.deepEqual(ids(before), ['a', 'b'])
+  assert.equal(before.page, 2)
+  rows = [...fixture, row('z')]
+  const { body: after } = await list(query)
+  assert.deepEqual(ids(after), ['c', 'a'])
+  assert.equal(after.page, 2)
+  assert.equal(after.total, 5)
+  assert.equal(after.nextCursor, null)
+  assert.equal(reads.at(-1).skip, 2)
+
+  rows = [row('f', { folderId: null }), row('nested')]
+  const { body: clamped } = await list({ ...query, rootOnly: '1', page: '9007199254740991' })
+  assert.deepEqual(ids(clamped), ['f'])
+  assert.equal(clamped.page, 1)
+  assert.equal(clamped.total, 1)
+  rows = []
+  const { body: empty } = await list(query)
+  assert.deepEqual(ids(empty), [])
+  assert.equal(empty.page, 1)
+  for (const page of ['0', '-1', '1.5', '9007199254740992']) await assert.rejects(list({ page }), { name: 'ZodError' })
+  await assert.rejects(list({ ...query, cursor: 'f' }), { name: 'ZodError' })
 })
 
 test('all sorts page globally through ties without losing or repeating IDs', async () => {

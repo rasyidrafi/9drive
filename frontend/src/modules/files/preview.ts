@@ -11,6 +11,7 @@ type PreviewOptions = {
   files: FileItem[]
   pagePath: string
   hasNextCursor: boolean
+  numbered: boolean
   starredOnly: boolean
   stars: ReadonlySet<string> | null
   loadingFiles: boolean
@@ -35,16 +36,16 @@ export function mediaFilesForPreview({ files, linkedFile }: { files: FileItem[];
   return source.filter(isMediaPreviewFile)
 }
 
-function hasPreviewValue(value: string | null | undefined) {
+function hasPreviewValue(value: string | null | undefined): value is string {
   return value !== null && value !== undefined && value !== ''
 }
 
 function previewTarget(options: PreviewOptions, previewId: string | null) {
   if (!hasPreviewValue(previewId)) return { listed: undefined, linkedPath: null }
   const listed = options.files.find((file) => file.id === previewId)
-  const allowed = !options.starredOnly || (options.stars?.has(previewId ?? '') ?? false)
-  const linkedPath = listed === undefined && options.hasNextCursor && allowed
-    ? `${options.pagePath}&fileId=${encodeURIComponent(previewId ?? '')}`
+  const allowed = !options.starredOnly || options.stars?.has(previewId) === true
+  const linkedPath = listed === undefined && (options.hasNextCursor || options.numbered) && allowed
+    ? `${options.pagePath}&fileId=${encodeURIComponent(previewId)}`
     : null
   return { listed, linkedPath }
 }

@@ -247,7 +247,7 @@ test('file, folder and bulk Files entry points open compression without touching
   assert.match(renderFileMenu('image/jpeg'), />Compress</)
   assert.doesNotMatch(renderFileMenu('text/plain'), />Compress</)
   const commands = menuSource.replace(/\s+/g, ' ')
-  assert.match(commands, /isCompressibleMime\(file\.mimeType\) \? \(\) => compression\.compressFile\(\{ file, closeMenu: closeFileMenu \}\) : undefined/)
+  assert.match(commands, /canCompressFile\(file\) \? \(\) => compression\.compressFile\(\{ file, closeMenu: closeFileMenu \}\) : undefined/)
   assert.match(commands, /onCompress=\{\(\) => compression\.compressFolder\(\{ folder, closeMenu: closeFolderMenu \}\)\}/)
   assert.match(collectionSource, /onClick=\{\(\) => compression\.compressSelectedFiles\(\{ loading, selectedFileIds \}\)\}><Minimize2 size=\{16\} \/>Compress/)
   assert.match(collectionSource, />Compress<\/Button>/)
