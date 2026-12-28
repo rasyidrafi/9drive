@@ -101,12 +101,12 @@ function MediaViewerFullscreen({ viewer }: ViewerProps) {
   )
 }
 
-function MediaViewerClose({ viewer }: ViewerProps) {
+function MediaViewerClose({ viewer, pending }: ViewerProps & { pending: boolean }) {
   return (
     <button
       type="button"
       aria-label="Close preview"
-      disabled={viewer.savingThumbnail}
+      disabled={!pending && viewer.savingThumbnail}
       onClick={viewer.close}
     >
       <X size={20} />
@@ -114,22 +114,25 @@ function MediaViewerClose({ viewer }: ViewerProps) {
   )
 }
 
-function MediaViewerTools({ viewer }: ViewerProps) {
+function MediaViewerTools({ viewer, pending }: ViewerProps & { pending: boolean }) {
   return (
     <div className="media-tools">
+      <fieldset className="media-tools-group" disabled={pending}>
       <MediaViewerStar viewer={viewer} />
       {!viewer.playable && !viewer.editingNow && <MediaViewerZoom viewer={viewer} />}
       <MediaViewerCrop viewer={viewer} />
       {!viewer.editingNow && <CompressShortcut />}
-      <MediaViewerInfo viewer={viewer} />
+      {!viewer.hideInfo && <MediaViewerInfo viewer={viewer} />}
       <MediaViewerDownload viewer={viewer} />
       {viewer.fullscreen.available && <MediaViewerFullscreen viewer={viewer} />}
-      <MediaViewerClose viewer={viewer} />
+      {viewer.toolbarAction}
+      </fieldset>
+      <MediaViewerClose viewer={viewer} pending={pending} />
     </div>
   )
 }
 
-export function MediaViewerHeader({ viewer }: ViewerProps) {
+export function MediaViewerHeader({ viewer, pending = false }: ViewerProps & { pending?: boolean }) {
   return (
     <header>
       <div className="media-name" aria-live="polite">
@@ -138,7 +141,7 @@ export function MediaViewerHeader({ viewer }: ViewerProps) {
         </h2>
         <span>{viewer.caption}</span>
       </div>
-      <MediaViewerTools viewer={viewer} />
+      <MediaViewerTools viewer={viewer} pending={pending} />
     </header>
   )
 }

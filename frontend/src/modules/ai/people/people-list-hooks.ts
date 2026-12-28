@@ -3,19 +3,19 @@ import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
 import { clampOffset, isPeopleAccessDenied, isStaleError, peopleApi, type FaceList, type FaceView, type PeopleList, type PeopleMode } from './api'
 
 type PeopleQuery = { kind: 'people'; mode: PeopleMode; profileId?: string; hidden: boolean; query: string }
-type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; personId: string | null }
+type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; personId: string | null; frames: boolean }
 type PageRequest<Q> = { active: boolean; query: Q; onWithdrawal: () => void }
 type PageRead = { signal: AbortSignal; revision?: number; offset: number }
-type PageResult<T> = { key: string; scopeKey: string; data: T | null; stale: boolean }
-type PageState<T> = ReturnType<typeof pagePresentation<T>> & { offset: number; setOffset: (offset: number) => void; refresh: () => void }
+type PageResult<T> = { key: string; scopeKey: string; data: T | null; previous: T | null; stale: boolean }
+type PageState<T> = ReturnType<typeof pagePresentation<T>> & { offset: number; setOffset: (offset: number) => void; adoptPage: (offset: number, data: T) => void; refresh: () => void }
 
 function readPeoplePage({ mode, profileId, hidden, query }: PeopleQuery, options: PageRead): Promise<PeopleList> {
   return peopleApi.listPeople({ mode, profileId, hidden, query, ...options })
 }
 
-function readFacePage({ view, profileId, personId }: FacesQuery, options: PageRead): Promise<FaceList> {
+function readFacePage({ view, profileId, personId, frames }: FacesQuery, options: PageRead): Promise<FaceList> {
   if (view === null) throw new Error('A view is required to list faces')
-  return peopleApi.listFaces({ view, profileId, personId, ...options })
+  return peopleApi.listFaces({ view, profileId, personId, frames, ...options })
 }
 
 function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey, scopeKey }: {
@@ -27,7 +27,7 @@ function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey,
   const matches = result.key === requestKey
   return {
     data: matches ? result.data : null, loading: !matches,
-    previous: result.scopeKey === scopeKey ? result.data : null,
+    previous: result.scopeKey === scopeKey ? result.data ?? result.previous : null,
     error: matches && result.data === null, stale: matches && result.stale,
   }
 }
@@ -44,6 +44,10 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
   const offset = paging.scopeKey === scopeKey ? paging.offset : 0
   const requestKey = JSON.stringify([scopeKey, offset, generation])
   const setOffset = useCallback((offset: number) => setPaging({ scopeKey, offset }), [scopeKey])
+  const adoptPage = useCallback((offset: number, data: Data) => {
+    setPaging({ scopeKey, offset })
+    setResult({ key: JSON.stringify([scopeKey, offset, generation]), scopeKey, data, previous: data, stale: false })
+  }, [scopeKey, generation])
   const refresh = useCallback(() => setGeneration(value => value + 1), [])
 
   useEffect(() => {
@@ -51,25 +55,27 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
       setResult(null)
       return
     }
+    if (result?.key === requestKey) return
     const controller = new AbortController()
     const { signal } = controller
     readPage(query, { signal, offset }).then(data => {
       if (signal.aborted) return
       const nextOffset = clampOffset({ offset, total: data.total })
       if (nextOffset !== offset) setPaging({ scopeKey, offset: nextOffset })
-      setResult({ key: requestKey, scopeKey, data, stale: false })
+      setResult({ key: requestKey, scopeKey, data, previous: data, stale: false })
     }).catch((error: unknown) => {
       if (signal.aborted) return
       const stale = isStaleError(error)
       const unavailable = isPeopleAccessDenied(error)
       if (stale || unavailable) clearPeopleThumbnails()
       if (unavailable) onWithdrawal()
-      setResult({ key: requestKey, scopeKey, data: null, stale })
+      setResult(previous => ({ key: requestKey, scopeKey, data: null,
+        previous: previous?.scopeKey === scopeKey ? previous.data ?? previous.previous : null, stale }))
     })
     return () => controller.abort()
-  }, [active, scopeKey, requestKey, offset, onWithdrawal, query, readPage])
+  }, [active, scopeKey, requestKey, offset, onWithdrawal, query, readPage, result?.key])
 
-  return { ...pagePresentation(result, { active, requestKey, scopeKey }), offset, setOffset, refresh }
+  return { ...pagePresentation(result, { active, requestKey, scopeKey }), offset, setOffset, adoptPage, refresh }
 }
 
 type CommonOptions = { allowed: boolean; profileId?: string; onWithdrawal: () => void }
@@ -82,10 +88,10 @@ export function usePeopleList({ allowed, mode, profileId, hidden, query, onWithd
   return { ...page, people: page.data?.items ?? [], total: page.data?.total ?? 0, loaded: page.data !== null }
 }
 
-export function useFaceList({ allowed, faceView, personId, profileId, onWithdrawal }: CommonOptions & {
-  faceView: FaceView | null; personId: string | null
+export function useFaceList({ allowed, faceView, personId, profileId, onWithdrawal, frames = false }: CommonOptions & {
+  faceView: FaceView | null; personId: string | null; frames?: boolean
 }) {
-  const request = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId }), [faceView, personId, profileId])
+  const request = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId, frames }), [faceView, personId, profileId, frames])
   const page = useCollectionPage({ active: allowed && faceView !== null, query: request, onWithdrawal }, readFacePage)
   return { ...page, faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
 }

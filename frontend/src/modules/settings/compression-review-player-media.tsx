@@ -52,9 +52,9 @@ function AnimationPreview(props: CompressionReviewPlayerProps) {
   const { frame, clip, failed } = player
   useLayoutEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !frame) return
-    canvas.width = frame.source.displayWidth
-    canvas.height = frame.source.displayHeight
+    if (!canvas || !frame?.source) return
+    canvas.width = 'displayWidth' in frame.source ? frame.source.displayWidth : frame.source.width
+    canvas.height = 'displayHeight' in frame.source ? frame.source.displayHeight : frame.source.height
     canvas.getContext('2d')?.drawImage(frame.source, 0, 0)
   }, [frame])
   if (failed) return <ImagePreview {...props} />

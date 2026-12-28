@@ -61,7 +61,7 @@ const bundle = await build({
       return null
     },
   }],
-  build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
+  build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry, output: { codeSplitting: false } } },
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const PeoplePage = (await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)).default
@@ -73,9 +73,10 @@ test('people page bundles offline and default-exports the component', () => {
 })
 
 test('people page keeps the sibling controls contract and revision-safe writes', () => {
-  assert.match(source, /import \{ PersonControls, FaceControls \} from '\.\/controls'/)
-  assert.match(source, /<PersonControls person=\{detailPerson\} revision=\{data\.faces\.data\?\.revision \?\? null\} run=\{run\} busy=\{controlsBusy\} \/>/)
-  assert.match(source, /<FaceControls faces=\{chosenFaces\}/)
+  assert.match(source, /import \{ FaceControls \} from '\.\/controls'/)
+  assert.match(source, /<AlbumHeader person=\{detailPerson\} revision=\{data\.faces\.data\?\.revision \?\? null\} run=\{run\} busy=\{controlsBusy\}/)
+  assert.match(source, /<AlbumViewer\b[^>]*data=\{data\} person=\{person\} run=\{action\.run\}/)
+  assert.match(source, /<FaceControls compact faces=\{chosenFaces\} person=\{owner\}/)
   assert.match(source, /peopleApi\.postAction\(\{ revision, action, signal \}\)/)
   assert.match(source, /isStaleError\(error\)/)
   assert.match(source, /listRevision: currentPage\?\.revision/)

@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client'
+import { parseFrameSamples } from '../frame-samples.js'
+import { isCurrentSourceCompressed, thumbnailVersion, type ThumbnailSource } from '../../media/version.js'
 import { missing, type Tx } from '../people-repository.js'
 import { albumCard, choiceCards } from './card-page.js'
 import type { PeopleCard } from './identity-contract.js'
@@ -8,9 +10,31 @@ import {
 } from './read-scope.js'
 import type { FaceList, ReadFace } from './views.js'
 
-type FaceRow = Omit<ReadFace, 'core'>
+type FaceRow = Omit<ReadFace, 'core'> & { fileIndex?: number; timestampMs?: number }
+type AlbumRow = Omit<FaceRow, 'fileIndex' | 'timestampMs'> & {
+  fileIndex?: bigint; frameIndex?: string | null; frameDigests?: unknown
+  fileName: string; fileMimeType: string; fileCreatedAt: Date; fileCapturedAt: Date | null; fileGalleryAt: Date
+  fileUserId: string; fileProvider: ThumbnailSource['provider']; fileConnectedAccountId: ThumbnailSource['connectedAccountId']
+  fileProviderFileId: ThumbnailSource['providerFileId']; fileChecksum: string | null; fileSizeBytes: bigint
+  fileThumbnailPositionX: number; fileThumbnailPositionY: number
+  fileThumbnailOverrideVersion: string | null; fileThumbnailOverrideSource: string | null; fileCompressedVersion: string | null
+  fileStarred: boolean | number; fileMediaWidth: number | null; fileMediaHeight: number | null
+}
 type Queue = 'review' | 'unassigned'
 type Choice = 'suggestion' | 'alternative'
+
+function albumFile(row: AlbumRow) {
+  const source = { id: row.fileId, userId: row.fileUserId, provider: row.fileProvider,
+    connectedAccountId: row.fileConnectedAccountId, providerFileId: row.fileProviderFileId, checksum: row.fileChecksum,
+    sizeBytes: row.fileSizeBytes, mimeType: row.fileMimeType, thumbnailOverrideVersion: row.fileThumbnailOverrideVersion,
+    thumbnailOverrideSource: row.fileThumbnailOverrideSource, compressedVersion: row.fileCompressedVersion }
+  return { id: row.fileId, name: row.fileName, mimeType: row.fileMimeType, sizeBytes: String(row.fileSizeBytes),
+    createdAt: row.fileCreatedAt.toISOString(), capturedAt: row.fileCapturedAt?.toISOString() ?? null,
+    galleryAt: row.fileGalleryAt.toISOString(), thumbnailPositionX: row.fileThumbnailPositionX,
+    thumbnailPositionY: row.fileThumbnailPositionY, thumbnailVersion: thumbnailVersion(source),
+    compressed: isCurrentSourceCompressed(source), starred: Boolean(row.fileStarred),
+    mediaWidth: row.fileMediaWidth, mediaHeight: row.fileMediaHeight }
+}
 
 function choiceColumn(choice: Choice) {
   return choice === 'suggestion' ? Prisma.sql`a.suggestion` : Prisma.sql`a.alternative`
@@ -85,19 +109,56 @@ function albumScope(options: ReadScope & { album: Album }) {
     WHERE ${observationScope(options)} AND ${albumTarget(options.album)}`
 }
 
-async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album }) {
-  const person = await albumCard(tx, options)
-  if (person === undefined) throw missing()
-  const rows = options.offset >= person.photoCount ? [] : await tx.$queryRaw<FaceRow[]>`
-    WITH page_files AS (
+function frameTimestamp({ frameIndex, frameDigests }: { frameIndex: string | null | undefined; frameDigests: unknown }) {
+  if (frameIndex == null || !/^(0|[1-9][0-9]*)$/.test(frameIndex)) return undefined
+  const index = Number(frameIndex)
+  return Number.isSafeInteger(index) ? parseFrameSamples(frameDigests).at(index)?.timestampMs : undefined
+}
+
+async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album; frames?: '1' | undefined }) {
+  const album = await albumCard(tx, options)
+  if (album === undefined) throw missing()
+  const { person, frameTotal } = album
+  const total = options.frames === '1' ? frameTotal : person.photoCount
+  const page = options.frames === '1' ? Prisma.sql`
+    ranked AS (
+      SELECT a.id, DENSE_RANK() OVER (ORDER BY f.gallery_at DESC, a.file_id) - 1 AS fileIndex,
+        f.gallery_at, a.file_id, a.profile_id, a.slot ${albumScope(options)}
+    ), page_faces AS (
+      SELECT id, fileIndex FROM ranked ORDER BY gallery_at DESC, file_id, profile_id, slot, id
+      LIMIT ${options.limit} OFFSET ${options.offset}
+    )` : Prisma.sql`page_files AS (
       SELECT DISTINCT a.file_id, f.gallery_at ${albumScope(options)}
       ORDER BY f.gallery_at DESC, a.file_id LIMIT ${options.limit} OFFSET ${options.offset}
-    )
-    SELECT ${faceColumns()} ${fromObservations} ${observationCluster}
-    JOIN page_files pf ON pf.file_id=a.file_id
+    )`
+  const pageJoin = options.frames === '1' ? Prisma.sql`JOIN page_faces pf ON pf.id=a.id` : Prisma.sql`JOIN page_files pf ON pf.file_id=a.file_id`
+  const extraColumns = options.frames === '1' ? Prisma.sql`, pf.fileIndex,
+    CASE WHEN JSON_TYPE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) = 'INTEGER'
+      THEN JSON_UNQUOTE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) END AS frameIndex,
+    r.frame_digests AS frameDigests` : Prisma.empty
+  const albumRows = options.offset >= total ? [] : await tx.$queryRaw<AlbumRow[]>`
+    WITH ${page}
+    SELECT ${faceColumns()}, f.name AS fileName, f.mime_type AS fileMimeType,
+      f.created_at AS fileCreatedAt, f.captured_at AS fileCapturedAt, f.gallery_at AS fileGalleryAt,
+      f.user_id AS fileUserId, f.provider AS fileProvider, f.connected_account_id AS fileConnectedAccountId,
+      f.provider_file_id AS fileProviderFileId, f.checksum AS fileChecksum, f.size_bytes AS fileSizeBytes,
+      f.thumbnailPositionX AS fileThumbnailPositionX, f.thumbnailPositionY AS fileThumbnailPositionY,
+      f.thumbnailOverrideVersion AS fileThumbnailOverrideVersion, f.thumbnailOverrideSource AS fileThumbnailOverrideSource,
+      f.compressedVersion AS fileCompressedVersion, f.starred AS fileStarred,
+      f.media_width AS fileMediaWidth, f.media_height AS fileMediaHeight ${extraColumns} ${fromObservations} ${observationCluster}
+    ${pageJoin}
     WHERE ${observationScope(options)} AND ${albumTarget(options.album)}
     ORDER BY ${observationOrder}`
-  return { person, total: person.photoCount, rows }
+  const files = new Map<string, ReturnType<typeof albumFile>>()
+  for (const row of albumRows) if (!files.has(row.fileId)) files.set(row.fileId, albumFile(row))
+  const rows = albumRows.map(row => {
+    const { id, fileId, profileId, date, slot, personId, confirmed, skipped, suggestion, alternative, fileIndex } = row
+    const face = { id, fileId, profileId, date, slot, personId, confirmed, skipped, suggestion, alternative }
+    if (fileIndex === undefined) return face
+    const timestampMs = frameTimestamp({ frameIndex: row.frameIndex, frameDigests: row.frameDigests })
+    return { ...face, fileIndex: Number(fileIndex), ...(timestampMs === undefined ? {} : { timestampMs }) }
+  })
+  return { person, total, frameTotal, rows, files: [...files.values()] }
 }
 
 function visibleChoice(options: { choices: Map<string, PeopleCard>; id: string | null; profileId: string }) {

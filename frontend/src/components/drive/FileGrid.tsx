@@ -17,7 +17,7 @@ const fileTypes = new Map<string, [string, string]>([
 const PDF_SYMBOL_FONT_SIZE = 9
 const SYMBOL_FONT_SIZE = 14
 
-function FileType({ file }: { file: FileItem }) {
+export function FileType({ file }: { file: Pick<FileItem, 'name' | 'kind'> }) {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
   const [color, symbol] = fileTypes.get(ext) ?? ['#548ac1', file.kind === 'image' ? 'image' : '≡']
   return (

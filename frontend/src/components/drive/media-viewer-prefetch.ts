@@ -66,7 +66,7 @@ function useMediumPrefetch(prefetchPath: string) {
 }
 
 export function useMediaPrefetch(
-  { index, count, fileAt }: Pick<MediaViewerProps, 'index' | 'count' | 'fileAt'>,
+  { index, count, fileAt }: Pick<MediaViewerProps, 'index' | 'count'> & { fileAt: (index: number) => Media | undefined },
   direction: Direction,
 ) {
   const prefetchPaths: string[] = []

@@ -3,10 +3,20 @@ import assert from 'node:assert/strict'
 import { Prisma } from '@prisma/client'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import { readFacesPage, readPeoplePage } from '../../src/modules/ai/people/read.js'
+import { facesQuery } from '../../src/modules/ai/people/identity-contract.js'
+import { thumbnailVersion } from '../../src/modules/media/version.js'
 
 const page = { userId: 'owner', limit: 1, offset: 1, revision: 8 }
 const grid = { ...page, mode: 'unified', hidden: false, query: '' } as const
 const date = new Date('2027-01-18T00:00:00.000Z')
+
+test('frames query is restricted to album views and the value 1', () => {
+  const personId = '00000000-0000-4000-8000-000000000001'
+  assert.equal(facesQuery.safeParse({ view: 'person', personId, frames: '1' }).success, true)
+  assert.equal(facesQuery.safeParse({ view: 'identity', personId, frames: '1' }).success, true)
+  assert.equal(facesQuery.safeParse({ view: 'review', frames: '1' }).success, false)
+  assert.equal(facesQuery.safeParse({ view: 'person', personId, frames: '0' }).success, false)
+})
 
 function reader(responses: unknown[][], indexing = true) {
   const queries: { sql: string; values: unknown[] }[] = []
@@ -26,7 +36,7 @@ function reader(responses: unknown[][], indexing = true) {
 function identityRow() {
   return {
     total: 1n, id: 'identity', kind: 'identity', identityId: 'identity', name: 'Rizky',
-    photoCount: 3n, hidden: 0, provisional: 0, manualCover: 1, coverId: 'older-manual',
+    photoCount: 3n, frameTotal: 7n, hidden: 0, provisional: 0, manualCover: 1, coverId: 'older-manual',
     members: [{ clusterId: 'two', profileId: 's' }, { clusterId: 'one', profileId: 'a' }],
   }
 }
@@ -76,18 +86,31 @@ test('the model grid retains linked cluster cards and returns the scoped fallbac
 })
 
 test('identity albums select distinct files before returning all matching observations with the existing DTO', async () => {
-  const { tx, queries } = reader([[identityRow()], [faceRow(), faceRow({ id: 'face-s', profileId: 's', personId: 'two' })]])
+  const source = { id: 'same-file', userId: 'owner', provider: 'S3' as const, connectedAccountId: 'account',
+    providerFileId: 'key', checksum: null, sizeBytes: 123n, mimeType: 'image/jpeg' }
+  const metadata = { fileName: 'photo.jpg', fileMimeType: source.mimeType, fileCreatedAt: date, fileCapturedAt: null,
+    fileGalleryAt: date, fileUserId: source.userId, fileProvider: source.provider, fileConnectedAccountId: source.connectedAccountId,
+    fileProviderFileId: source.providerFileId, fileChecksum: null, fileSizeBytes: source.sizeBytes,
+    fileThumbnailPositionX: 0.2, fileThumbnailPositionY: 0.8, fileThumbnailOverrideVersion: null,
+    fileThumbnailOverrideSource: null, fileCompressedVersion: null, fileStarred: 1, fileMediaWidth: 1200, fileMediaHeight: 800 }
+  const { tx, queries } = reader([[identityRow()], [{ ...faceRow(), ...metadata },
+    { ...faceRow({ id: 'face-s', profileId: 's', personId: 'two' }), ...metadata }]])
   const result = await readFacesPage(tx, { ...page, view: 'identity', personId: 'identity' })
   assert.deepEqual(result, {
-    revision: 8, total: 3,
+    revision: 8, total: 3, frameTotal: 7,
     person: { id: 'identity', kind: 'identity', identityId: 'identity', name: 'Rizky',
       photoCount: 3, hidden: false, provisional: false, manualCover: true, coverId: 'older-manual',
       clusterIds: ['one', 'two'], profileIds: ['a', 's'] },
     items: [faceRow(), faceRow({ id: 'face-s', profileId: 's', personId: 'two' })]
       .map(row => ({ ...row, confirmed: false, skipped: false })),
+    files: [{ id: 'same-file', name: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: '123',
+      createdAt: date.toISOString(), capturedAt: null, galleryAt: date.toISOString(),
+      thumbnailPositionX: 0.2, thumbnailPositionY: 0.8, thumbnailVersion: thumbnailVersion(source), compressed: false,
+      starred: true, mediaWidth: 1200, mediaHeight: 800 }],
   })
   const [card, files] = queries
   assert.match(card.sql, /c\.identity_id=\?/)
+  assert.match(card.sql, /COUNT\(DISTINCT file_id\) AS photo_count , COUNT\(\*\) AS frame_count/)
   assert.match(files.sql, /SELECT DISTINCT a\.file_id, f\.gallery_at .*c\.identity_id=\? ORDER BY f\.gallery_at DESC, a\.file_id LIMIT \? OFFSET \?/)
   assert.match(files.sql, /JOIN page_files pf ON pf\.file_id=a\.file_id .*c\.identity_id=\? ORDER BY f\.gallery_at DESC, a\.file_id, a\.profile_id, a\.slot, a\.id/)
   assert.match(files.sql, /r\.completed_at=s\.version.*f\.status = 'active'.*r\.source_version = SHA2.*result_scope\.disposition IN \('available', 'archived'\)/)
@@ -103,6 +126,33 @@ test('a profile-scoped cluster album with no eligible members is not found', asy
   assert.match(queries[0].sql, /a\.profile_id=\? AND c\.id=\?/)
   assert.equal(queries[0].values[0], 'owner')
   assert.deepEqual(queries[0].values.slice(-4), ['s', 'one', 1, 0])
+})
+
+test('frame albums count observations and rank media before paging', async () => {
+  const metadata = { fileName: 'clip.mp4', fileMimeType: 'video/mp4', fileCreatedAt: date, fileCapturedAt: null,
+    fileGalleryAt: date, fileUserId: 'owner', fileProvider: 'S3', fileConnectedAccountId: 'account',
+    fileProviderFileId: 'key', fileChecksum: null, fileSizeBytes: 123n, fileThumbnailPositionX: 0.5,
+    fileThumbnailPositionY: 0.5, fileThumbnailOverrideVersion: null, fileThumbnailOverrideSource: null,
+    fileCompressedVersion: null, fileStarred: 0, fileMediaWidth: null, fileMediaHeight: null }
+  const { tx, queries } = reader([[{ ...identityRow(), frameTotal: 12n }], [{ ...faceRow(), ...metadata, fileIndex: 2n,
+    frameIndex: '0', privateRaw: { secret: true }, frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 250 }] }]])
+  const result = await readFacesPage(tx, { ...page, view: 'identity', personId: 'identity', frames: '1' })
+  assert.ok('frameTotal' in result && 'files' in result)
+  assert.equal(result.total, 12)
+  assert.equal(result.frameTotal, 12)
+  assert.equal(result.person?.photoCount, 3)
+  assert.equal(result.items[0]?.fileIndex, 2)
+  assert.equal(result.items[0]?.timestampMs, 250)
+  assert.equal('privateRaw' in result.items[0], false)
+  assert.equal('frameDigests' in result.items[0], false)
+  assert.equal('frameIndex' in result.items[0], false)
+  assert.equal(result.files?.length, 1)
+  assert.match(queries[0].sql, /c\.identity_id=\?.*COUNT\(\*\) AS frame_count/)
+  assert.match(queries[1].sql, /JSON_EXTRACT\(r\.result, CONCAT\('\$\.faces\[', a\.slot, '\]\.frameIndex'\)\)/)
+  assert.doesNotMatch(queries[1].sql, /r\.result AS/)
+  assert.match(queries[1].sql, /DENSE_RANK\(\) OVER \(ORDER BY f\.gallery_at DESC, a\.file_id\) - 1/)
+  assert.match(queries[1].sql, /SELECT id, fileIndex FROM ranked ORDER BY gallery_at DESC, file_id, profile_id, slot, id LIMIT \? OFFSET \?/)
+  assert.match(queries[1].sql, /JOIN page_faces pf ON pf\.id=a\.id/)
 })
 
 test('review uses face offsets and counts only rows with visible, live, non-rejected choices', async () => {

@@ -160,8 +160,121 @@ function slider() { return container.querySelector('.video-skin .media-time-slid
 test('mime gate accepts only GIF and WebP', () => {
   assert.equal(animationMimeType('image/gif'), 'image/gif')
   assert.equal(animationMimeType('IMAGE/WebP'), 'image/webp')
+  assert.equal(animationMimeType(' IMAGE/GIF ; charset=binary'), 'image/gif')
   assert.equal(animationMimeType('image/png'), undefined)
   assert.equal(animationMimeType('video/mp4'), undefined)
+})
+
+test('initial timestamp pauses GIF and WebP at the decoded frame', async () => {
+  for (const mimeType of ['image/gif', 'image/webp']) {
+    const fakes = installFakes()
+    const actions = []
+    const captureRef = { current: null }
+    try {
+      await render({ src: '/animation', mimeType, title: 'Animation', captureRef,
+        onAnimated() {}, onThumbnailAction: (...args) => actions.push(args),
+      }, element => createElement(TimedDetectionsProvider, { playable: false, video: false, initialTimestampMs: 1500 }, element))
+      for (let i = 0; i < 50 && !button('Play'); i++) await act(delay)
+      assert.ok(button('Play'))
+      await act(async () => captureRef.current())
+      assert.equal(actions[0][1].timestampMs, 1000)
+      assert.ok(container.querySelector('[data-testid="timed-overlay"]') === null)
+    } finally {
+      await act(async () => root.unmount())
+      root = undefined
+      container.remove()
+      container = undefined
+      fakes.restore()
+    }
+  }
+})
+
+test('generic or missing MIME uses a GIF/WebP filename, not a conflicting explicit MIME', async () => {
+  const { animationMime } = await vite.ssrLoadModule('/src/components/drive/media-viewer-stage-runtime.ts')
+  assert.equal(animationMime({ name: 'photo.GIF', mimeType: 'image/*' }), 'image/gif')
+  assert.equal(animationMime({ name: 'photo.webp', mimeType: 'application/octet-stream' }), 'image/webp')
+  assert.equal(animationMime({ name: 'photo.WEBP' }), 'image/webp')
+  assert.equal(animationMime({ name: 'photo.gif', mimeType: 'image/png' }), undefined)
+})
+
+test('mismatched supplied timing is replaced with decoded timing', async () => {
+  const fakes = installFakes()
+  try {
+    const clip = await loadAnimationClip({ src: '/anim.gif', mimeType: 'image/gif', delaysMs: [5, 10] })
+    assert.equal(clip.decodedMs, 3500)
+    assert.deepEqual(clip.frames.map(frame => frame.startMs), [0, 1000, 3000])
+  } finally { fakes.restore() }
+})
+
+test('large GIF and WebP timelines retain metadata and decode frames on demand', async () => {
+  for (const mimeType of ['image/gif', 'image/webp']) {
+    const frames = Array.from({ length: 250 }, () => 100_000)
+    const fakes = installFakes({ frames })
+    try {
+      const clip = await loadAnimationClip({ src: '/large', mimeType })
+      assert.ok(clip?.decodeFrame)
+      assert.equal(clip.frames.length, 250)
+      assert.ok(fakes.images.every(image => image.closed))
+      const image = await clip.decodeFrame(245)
+      assert.equal(image.closed, false)
+      image.close()
+      clip.close()
+      assert.equal(FakeDecoder.instances[0].closed, true)
+    } finally { fakes.restore() }
+  }
+})
+
+test('pixel retention limit switches to on-demand without exceeding per-frame limit', async () => {
+  const fakes = installFakes({ decoderSpec: {
+    track: new FakeTrack({ animated: true, frameCount: 14 }), frames: Array(14).fill(100_000), width: 4000, height: 3000,
+  } })
+  try {
+    const clip = await loadAnimationClip({ src: '/large.webp', mimeType: 'image/webp' })
+    assert.ok(clip?.decodeFrame)
+    assert.ok(fakes.images.every(image => image.closed))
+    clip.close()
+  } finally { fakes.restore() }
+})
+
+test('large on-demand animation seeks and captures the requested frame', async () => {
+  const fakes = installFakes({ frames: Array(250).fill(100_000) })
+  const { useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  let controls
+  function Probe() { controls = useTimedDetections(); return null }
+  const actions = []
+  const captureRef = { current: null }
+  try {
+    await render({ src: '/large.gif', mimeType: 'image/gif', title: 'Large', captureRef,
+      onAnimated() {}, onThumbnailAction: (...args) => actions.push(args),
+    }, element => createElement(TimedDetectionsProvider, { playable: true, video: false }, createElement(Probe), element))
+    await act(async () => controls.setMarkers([{ label: 'Face', isFace: true, timestampMs: 24500, score: 0.9, box: [0, 0, 1, 1] }]))
+    await act(async () => slider().querySelector('.folio-detection-marker').click())
+    await act(delay)
+    assert.ok(button('Play'))
+    await act(async () => { assert.equal(captureRef.current(), true) })
+    assert.equal(actions[0][1].timestampMs, 24500)
+    await act(async () => root.unmount())
+    root = undefined
+    assert.ok(fakes.images.every(image => image.closed))
+    assert.equal(FakeDecoder.instances[0].closed, true)
+  } finally { fakes.restore() }
+})
+
+test('aborting during decoding closes decoder and all frames', async () => {
+  const gate = Promise.withResolvers()
+  const fakes = installFakes({ decoderSpec: {
+    track: new FakeTrack({ animated: true, frameCount: 3 }), frames: [100_000, 100_000, 100_000], gate: gate.promise,
+  } })
+  const controller = new AbortController()
+  try {
+    const pending = loadAnimationClip({ src: '/cancel.gif', mimeType: 'image/gif', signal: controller.signal })
+    while (fakes.images.length < 2) await delay()
+    controller.abort()
+    gate.resolve()
+    assert.equal(await pending, undefined)
+    assert.ok(fakes.images.every(image => image.closed))
+    assert.equal(FakeDecoder.instances[0].closed, true)
+  } finally { gate.resolve(); fakes.restore() }
 })
 
 test('loadAnimationClip sums variable durations and closes every frame', async () => {

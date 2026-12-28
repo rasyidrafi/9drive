@@ -8,6 +8,7 @@ let dom, vite, act, createElement, createRoot, renderToStaticMarkup, MemoryRoute
 beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/people' })
+  dom.window.requestAnimationFrame = callback => dom.window.setTimeout(callback, 0)
   dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   dom.window.HTMLDialogElement.prototype.close = function () { this.open = false }
   Object.assign(globalThis, {
@@ -20,6 +21,7 @@ beforeAll(async () => {
     KeyboardEvent: dom.window.KeyboardEvent,
     localStorage: dom.window.localStorage,
     IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} disconnect() {} },
   })
   ;({ act, createElement } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
@@ -60,9 +62,13 @@ function mockPeopleFetch(status = baseStatus, detailFaces = []) {
       searches.push(JSON.parse(String(options.body)))
       return Response.json({ items: [ada], total: 1, revision: 3 })
     }
+    if (url.includes('/availability')) return Response.json({ available: true })
+    if (url.includes('/preview-token')) return Response.json({ path: '/preview' })
     if (url.includes('/faces')) {
       const person = url.includes('personId=')
-      return Response.json({ items: person ? detailFaces : [], total: person ? detailFaces.length : 0, revision: 3, person: person ? ada : null })
+      const files = [...new Set(detailFaces.map(face => face.fileId))].map(id => ({ id, name: `${id}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-01-01T00:00:00Z' }))
+      const frames = url.includes('frames=1')
+      return Response.json({ items: person ? detailFaces : [], files: person ? files : [], total: person ? (frames ? detailFaces.length : files.length) : 0, frameTotal: detailFaces.length, revision: 3, person: person ? ada : null })
     }
     return Response.json({ items: [ada], total: 1, revision: 3 })
   })
@@ -129,7 +135,7 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   const badges = document.querySelector('[aria-label="Face models"]')
   assert.ok(badges)
   assert.deepEqual([...badges.children].map(badge => badge.textContent), ['Face A', 'Face S'])
-  assert.ok(document.querySelector('details summary'))
+  assert.doesNotMatch(document.body.textContent, /People history|Undo latest change/)
 
   const tabLabels = () => [...tabBar.querySelectorAll('.people-tabs button')].map((button) => button.textContent)
   assert.deepEqual(tabLabels(), ['People', 'Review (4)', 'Unassigned'])
@@ -177,7 +183,7 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   assert.ok(document.activeElement === restoredSearch, 'focus returns to search')
 })
 
-test('person detail uses folder-style navigation and puts grouping status beside its actions', async () => {
+test('person detail uses folder-style navigation and an album header', async () => {
   const { requests } = mockPeopleFetch({ ...baseStatus, failed: 1 })
   const { document } = await renderPage()
   assert.match(document.body.textContent, /People processing failed for 1 item/)
@@ -190,16 +196,17 @@ test('person detail uses folder-style navigation and puts grouping status beside
   const back = document.querySelector('nav.folio-path button')
   assert.equal(back?.textContent.trim(), 'Back to people')
   assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
-  const title = document.querySelector('h2#people-detail-title')
+  const title = document.querySelector('h1#people-detail-title')
   assert.equal(title.textContent, 'Ada')
-  assert.ok(title.classList.contains('text-lg') && title.classList.contains('font-semibold'))
-  assert.ok(!title.classList.contains('folio-title'))
+  assert.ok(title.closest('header').querySelector('.rounded-full'), 'album has an avatar')
+  assert.ok(title.closest('header').querySelector('button[aria-label="Rename person"]'))
+  const albumTabs = document.querySelector('[aria-label="Album view"]')
+  assert.deepEqual([...albumTabs.querySelectorAll('button')].map(button => button.textContent), ['Media (3)', 'Face frames (0)'])
+  assert.deepEqual([...albumTabs.querySelectorAll('button')].map(button => button.getAttribute('aria-pressed')), ['true', 'false'])
+  assert.doesNotMatch(document.body.textContent, /People history|Undo latest change/)
   const refresh = document.querySelector('button[aria-label="Refresh people"]')
-  const pending = [...document.querySelectorAll('[role="status"]')].find(item => item.textContent.includes('Grouping faces…'))
   assert.ok(refresh && back.closest('nav').parentElement === refresh.parentElement.parentElement, 'refresh shares the back navigation row')
-  assert.ok(pending)
-  assert.ok(pending.classList.contains('sm:ml-auto'))
-  assert.ok(pending.parentElement.querySelector('button') !== null)
+  assert.doesNotMatch(document.body.textContent, /Grouping faces…/)
   assert.ok(requests.some(url => url.includes('view=identity') && url.includes('personId=person-1')))
   assert.ok(document.querySelector('.people-tab-bar') === null, 'detail hides the tab bar')
 
@@ -213,37 +220,40 @@ test('person detail uses folder-style navigation and puts grouping status beside
   assert.doesNotMatch(document.body.textContent, /People processing failed for 1 item/)
 })
 
-test('person detail displays every face in a flat gallery and retains selection and photo viewing', async () => {
+test('person detail defaults to media and frame selection does not prevent opening the source', async () => {
   const detailFaces = [
-    { id: 'face-1', fileId: 'file-1', profileId: 'model-a', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 0 },
-    { id: 'face-2', fileId: 'file-1', profileId: 'model-s', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 1 },
-    { id: 'face-3', fileId: 'file-2', profileId: 'model-a', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-02T00:00:00Z', slot: 0 },
+    { id: 'face-1', fileId: 'file-1', fileIndex: 0, profileId: 'model-a', personId: 'cluster-a', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 0 },
+    { id: 'face-2', fileId: 'file-1', fileIndex: 0, profileId: 'model-s', personId: 'cluster-s', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 1 },
+    { id: 'face-3', fileId: 'file-2', fileIndex: 1, profileId: 'model-a', personId: 'cluster-a', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-02T00:00:00Z', slot: 0 },
   ]
-  mockPeopleFetch(baseStatus, detailFaces)
+  const { requests } = mockPeopleFetch(baseStatus, detailFaces)
   const { document } = await renderPage('/people?identityId=person-1')
-  const grid = document.querySelector('[aria-label="Person faces"]')
+  assert.equal(document.querySelectorAll('button[data-photo]').length, 2)
+  assert.ok(!requests.some(url => url.includes('/availability')))
+  await clickButton(document, 'Face frames (3)')
+  const grid = document.querySelector('[aria-label="Face frames"]')
   assert.ok(grid)
-  assert.deepEqual([...grid.querySelectorAll('[data-face]')].map(button => button.dataset.face), ['face-1', 'face-2', 'face-3'])
+  assert.deepEqual([...grid.querySelectorAll('[data-frame]')].map(button => button.dataset.frame), ['face-1', 'face-2', 'face-3'])
   assert.equal(grid.querySelectorAll('input[type="checkbox"]').length, 3)
-  assert.ok(document.querySelector('[aria-label="Faces in this photo"]') === null)
-  assert.match(grid.querySelector('input').getAttribute('aria-label'), /Face A/)
+  assert.match(grid.querySelector('input').getAttribute('aria-label'), /Select face frame in file-1.jpg/)
   const checkboxes = grid.querySelectorAll('input[type="checkbox"]')
   await act(async () => checkboxes[0].click())
   assert.equal(checkboxes[0].checked, true)
-  assert.match(document.querySelector('[aria-label="Selected face actions"]').textContent, /1 face selected/)
-  await act(async () => grid.querySelector('[data-face="face-2"]').click())
-  assert.equal(checkboxes[1].checked, true)
-  assert.match(document.querySelector('[aria-label="Selected face actions"]').textContent, /2 faces selected/)
-  const open = grid.querySelector('button[aria-label^="View original photo for Face 1"]')
-  await act(async () => open.click())
-  assert.ok(document.querySelector('dialog[aria-labelledby="people-photo-title"]'))
+  assert.match(document.querySelector('[aria-label="Face frame selection"]').textContent, /1 selected/)
+  await act(async () => grid.querySelector('[data-frame="face-2"]').click())
+  assert.equal(checkboxes[1].checked, false)
+  assert.ok(document.querySelector('dialog.media-viewer'))
+  assert.ok(requests.some(url => url.includes('/file-1/availability')))
+  await act(async () => document.querySelector('dialog.media-viewer button[aria-label="Close preview"]').click())
+  assert.equal(checkboxes[0].checked, true)
 })
 
 test('an identity deep link opens by ID and can switch to archived local model groups', async () => {
   const { requests } = mockPeopleFetch()
   const { document } = await renderPage('/people?identityId=person-1')
   assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
-  await clickButton(document, 'Browse groups: Face A')
+  await act(async () => document.querySelector('button[aria-label="Person actions"]').click())
+  await clickButton(document, 'Browse group: Face A')
   assert.ok(requests.some(url => url.includes('mode=byProfile&profileId=model-a')))
   assert.ok(document.querySelector('#people-detail-title') === null)
 })

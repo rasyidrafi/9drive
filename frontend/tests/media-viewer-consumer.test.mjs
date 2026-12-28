@@ -110,9 +110,31 @@ test('viewer first paint checks availability without showing cached media or act
     close() {},
   }))
   assert.match(html, /Checking file/)
-  assert.match(html, /aria-label="Close viewer"/)
+  assert.match(html, /aria-label="Close preview"/)
   assert.match(html, /aria-label="Next item"/)
-  assert.doesNotMatch(html, /aria-label="Compress media"|private-thumbnail|class="media-stage"/)
+  assert.match(html, /a.jpg/)
+  assert.match(html, /Today/)
+  assert.match(html, /<fieldset[^>]*disabled/)
+  assert.match(html, /class="media-stage" role="status"/)
+  assert.match(html, /media-strip-placeholder/)
+  assert.doesNotMatch(html, /private-thumbnail|<img|resource-skeleton/)
+})
+
+test('pending People viewer keeps its cover action and omits file details', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { fullscreenEnabled: false } })
+  onTestFinished(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original)
+    else delete globalThis.document
+  })
+  const html = renderToStaticMarkup(createElement(MediaViewer, {
+    index: 0, count: 1, fileAt: () => ({ id: 'a', name: 'a.jpg', mimeType: 'image/jpeg' }),
+    caption: 'Today', select() {}, close() {}, hideInfo: true,
+    toolbarAction: createElement('button', { type: 'button', 'aria-label': 'Set cover' }),
+  }))
+  assert.match(html, /<fieldset[^>]*disabled[\s\S]*aria-label="Set cover"[\s\S]*<\/fieldset>/)
+  assert.doesNotMatch(html, /aria-label="File details"/)
+  assert.match(html, /aria-label="Close preview"/)
 })
 
 test('delayed availability mounts and centers the rail while preserving focus and navigation', async () => {
@@ -151,7 +173,7 @@ test('delayed availability mounts and centers the rail while preserving focus an
   await act(render)
   const dialog = document.querySelector('dialog')
   const host = document.querySelector('.media-player-host')
-  document.querySelector('[aria-label="Close viewer"]').focus()
+  document.querySelector('[aria-label="Close preview"]').focus()
   await act(async () => { requests.get('a')(Response.json({ available: true })); await new Promise(resolve => setTimeout(resolve, 0)) })
   const strip = document.querySelector('.media-strip')
   assert.ok(strip)
@@ -167,8 +189,8 @@ test('delayed availability mounts and centers the rail while preserving focus an
   assert.equal(index, 1)
   assert.ok(observer.disconnected)
   assert.ok(document.querySelector('.media-player-host') === host)
-  assert.ok(document.activeElement === document.querySelector('[aria-label="Close viewer"]'))
-  assert.ok(document.querySelector('.media-strip') === null)
+  assert.ok(document.activeElement === document.querySelector('[aria-label="Close preview"]'))
+  assert.ok(document.querySelector('.media-strip-placeholder'))
   await act(async () => { requests.get('b')(Response.json({ available: false })); await new Promise(resolve => setTimeout(resolve, 0)) })
   assert.match(dialog.textContent, /File unavailable/)
   await act(() => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))

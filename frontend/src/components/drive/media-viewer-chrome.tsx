@@ -38,7 +38,7 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
   )
 }
 
-export function MediaViewerRail({ viewer }: ViewerProps) {
+export function MediaViewerRail({ viewer, pending = false }: ViewerProps & { pending?: boolean }) {
   const strip = useRef<HTMLDivElement>(null)
   useRailCenter({
     rail: strip,
@@ -48,11 +48,13 @@ export function MediaViewerRail({ viewer }: ViewerProps) {
     editingNow: viewer.editingNow,
   })
   return (
-    <div className="media-rail" hidden={viewer.editingNow}>
+    <div className="media-rail" hidden={!pending && viewer.editingNow}>
       {viewer.multiple && (
         <div className="media-strip" ref={strip} role="group" aria-label="Media thumbnails">
           {filmstripIndices({ index: viewer.index, count: viewer.count }).map((position) => {
-            const thumb = viewer.fileAt(position)
+            if (pending) return <button type="button" key={position} disabled aria-hidden="true" aria-current={viewer.index === position} className="media-strip-placeholder" />
+            const thumb = viewer.availableAt ? viewer.availableAt(position) : viewer.fileAt(position)
+            if (!thumb) return null
             return (
               <button
                 type="button"

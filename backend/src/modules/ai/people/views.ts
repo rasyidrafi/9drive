@@ -10,6 +10,7 @@ export type ReadFace = {
 export type FaceList = {
   view: 'identity' | 'person' | 'review' | 'unassigned'
   personId?: string | undefined
+  frames?: '1' | undefined
   offset: number
   limit: number
 }

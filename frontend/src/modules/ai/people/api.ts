@@ -1,4 +1,5 @@
 import { apiFetch } from '@/lib/api'
+import type { GalleryFile } from '@/lib/gallery'
 import { facesPath, peoplePath, root, type FacesPathOptions, type GroupingScope, type PeoplePathOptions } from './people-paths'
 import { isCount, isId, isRecord, validPerson, validStatus, type Person, type Status } from './people-status-contract'
 
@@ -16,6 +17,8 @@ export type Face = {
   skipped: boolean
   date: string
   slot: number
+  fileIndex?: number
+  timestampMs?: number | null
 }
 
 export type Action =
@@ -37,7 +40,8 @@ export type PeopleProfile = {
 export type Run = (action: Action, questionRevision?: number) => Promise<boolean>
 
 export type PeopleList = { items: Person[]; total: number; revision: number }
-export type FaceList = { items: Face[]; total: number; revision: number; person: Person | null }
+export type AlbumFile = GalleryFile & { mediaWidth?: number | null; mediaHeight?: number | null }
+export type FaceList = { items: Face[]; total: number; revision: number; person: Person | null; files?: AlbumFile[]; frameTotal?: number }
 export type LinkPreview = { revision: number; sourceFiles: number; targetFiles: number; overlap: number; uniqueFiles: number; conflict: boolean }
 export type DetachedIdentity = { id: string; name: string | null; hidden: boolean }
 export type DetachedIdentityPage = { revision: number; total: number; items: DetachedIdentity[] }
@@ -68,6 +72,11 @@ function validFaceDecision(value: Record<string, unknown>): boolean {
       (validPerson(person) && person.kind === 'cluster' && person.profileIds[0] === value.profileId))
 }
 
+function validFrameFields(value: Record<string, unknown>): boolean {
+  return (value.fileIndex === undefined || isCount(value.fileIndex)) &&
+    (value.timestampMs === undefined || value.timestampMs === null || isCount(value.timestampMs))
+}
+
 function validFace(value: unknown): value is Face {
   return (
     isRecord(value) &&
@@ -77,7 +86,7 @@ function validFace(value: unknown): value is Face {
     (value.personId === null || isId(value.personId)) &&
     validFaceDecision(value) &&
     typeof value.date === 'string' &&
-    isCount(value.slot)
+    isCount(value.slot) && validFrameFields(value)
   )
 }
 
@@ -99,12 +108,45 @@ function validPeopleList(value: unknown): value is PeopleList {
   )
 }
 
+function validGalleryPosition(position: unknown): boolean {
+  return position === undefined || position === null || (typeof position === 'number' && Number.isFinite(position))
+}
+
+function validGalleryDates(value: Record<string, unknown>): boolean {
+  return (
+    (value.sizeBytes === undefined || typeof value.sizeBytes === 'string') &&
+    (value.capturedAt === undefined || value.capturedAt === null || typeof value.capturedAt === 'string') &&
+    (value.galleryAt === undefined || typeof value.galleryAt === 'string')
+  )
+}
+
+function validGalleryOptionalFields(value: Record<string, unknown>): boolean {
+  return validGalleryDates(value) &&
+    (value.compressed === undefined || typeof value.compressed === 'boolean') &&
+    (value.starred === undefined || typeof value.starred === 'boolean') &&
+    [value.thumbnailPositionX, value.thumbnailPositionY, value.mediaWidth, value.mediaHeight].every(validGalleryPosition)
+}
+
+function validGalleryFile(value: unknown): value is GalleryFile {
+  return isRecord(value) && isId(value.id) && typeof value.name === 'string' && isId(value.mimeType) &&
+    isId(value.thumbnailVersion) && typeof value.createdAt === 'string' && validGalleryOptionalFields(value)
+}
+
+function validAlbumFiles(files: unknown, items: Face[]): boolean {
+  if (files === undefined) return true
+  if (!Array.isArray(files) || !files.every(validGalleryFile)) return false
+  const ids = [...new Set(items.map((face) => face.fileId))]
+  return files.length === ids.length && files.every((file, index) => file.id === ids[index])
+}
+
 function validFaceList(value: unknown): value is FaceList {
   return (
     isRecord(value) &&
     Array.isArray(value.items) &&
     value.items.every(validFace) &&
+    validAlbumFiles(value.files, value.items) &&
     isCount(value.total) &&
+    (value.frameTotal === undefined || isCount(value.frameTotal)) &&
     isCount(value.revision) &&
     (value.person === null || validPerson(value.person))
   )

@@ -138,6 +138,26 @@ test('bandwidth-saving caps ABR at the highest available tier up to 480p', () =>
   assert.equal(bandwidthCapIndex([{ height: 0 }]), -1)
 })
 
+test('initial timestamp waits for video metadata and pauses without a detection', async () => {
+  const { TimedDetectionsProvider } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  const { positionKey } = await vite.ssrLoadModule('/src/components/drive/video-player-utils.ts')
+  localStorage.setItem(positionKey('alice', 'movie'), '120')
+  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'alice', resumeKey: 'movie' }, child => createElement(TimedDetectionsProvider,
+    { playable: true, video: true, initialTimestampMs: 1500 }, child))
+  const element = video()
+  mockPause(element)
+  position(0, false)
+  assert.equal(element.currentTime, 0)
+  assert.equal(element.pauseCount, undefined)
+  Object.defineProperty(element, 'readyState', { configurable: true, value: 1 })
+  await act(async () => element.dispatchEvent(new window.Event('loadedmetadata')))
+  assert.equal(element.currentTime, 1.5)
+  assert.equal(element.paused, true)
+  await ready()
+  assert.equal(element.currentTime, 1.5)
+  assert.ok(container.querySelector('[data-testid="timed-overlay"]') === null)
+})
+
 test('face markers pause and seek, and only the presented frame gets an overlay inside letterboxing', async () => {
   const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
   const frames = mockFrameCallbacks()

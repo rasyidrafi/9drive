@@ -51,14 +51,17 @@ function useViewerActionFlow({
   notify: Notify
   requestedFullscreen: RefObject<boolean>
 }) {
-  const { index, count, hasMore, loadMore, select, starred, onStar, autoLoad, fileAt } = props
+  const { index, count, hasMore, loadMore, select, starred, onStar, autoLoad, fileAt, availableAt, asyncNavigation } = props
   const direction = useViewerDirection(index, count)
   const { zoom, resize } = useViewerZoom(view.mediaKey)
-  const { choose, move } = useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize })
+  const { choose, move } = useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize, asyncNavigation })
   const { saving, favorite } = useStarAction({ starred, onStar, notify })
   const { downloading, download } = useDownloadAction({ file: view.file, notify })
   const toggleFullscreen = useFullscreenToggle({ requestedFullscreen, notify })
-  useMediaPrefetch({ index, count, fileAt }, direction)
+  useMediaPrefetch({ index, count, fileAt: position => {
+    const candidate = (availableAt ?? fileAt)(position)
+    return candidate?.id === view.file.id ? undefined : candidate
+  } }, direction)
   return { zoom, resize, choose, move, saving, favorite, downloading, download, toggleFullscreen }
 }
 

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { createServer } from 'vite'
 
 let vite, createRoot
@@ -54,10 +54,10 @@ function reviewDom() {
   const { window } = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' })
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
-  const original = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT, fetch: globalThis.fetch }
+  const original = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT, fetch: globalThis.fetch, ResizeObserver: globalThis.ResizeObserver }
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: window.localStorage })
-  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} } })
   const root = createRoot(window.document.getElementById('root'))
   onTestFinished(async () => {
     await act(async () => root.unmount())
@@ -166,8 +166,8 @@ test('waiting, dismissed and ambiguous faces have different labels', async () =>
   assert.equal(faceStateText({ ...face, suggestion: null, alternative: null }), 'Waiting for evidence')
 })
 
-test('worker, indexing and processing errors are separate', async () => {
-  const { PeopleStatusBanners } = await vite.ssrLoadModule('/src/modules/ai/people/people-status-ui.tsx')
+test('pending biometric indexing is silent while worker and processing errors remain visible', async () => {
+  const { PeoplePendingStatus, PeopleStatusBanners } = await vite.ssrLoadModule('/src/modules/ai/people/people-status-ui.tsx')
   const status = {
     enabled: true, indexing: true, pending: 0, pendingIndex: 3, failed: 1, healthy: true, workerAvailable: false,
     canUndo: false, undoConflict: 'An album was changed after the merge.', history: [
@@ -176,8 +176,12 @@ test('worker, indexing and processing errors are separate', async () => {
   }
   const banners = renderToStaticMarkup(createElement(PeopleStatusBanners, { state: { status }, allowed: true, busy: false }))
   assert.match(banners, /No compatible face analysis worker/)
-  assert.match(banners, /Waiting for biometric indexing: 3 faces/)
+  assert.doesNotMatch(banners, /Waiting for biometric indexing/)
   assert.match(banners, /People processing failed for 1 item/)
+  const pendingOnly = { ...status, pendingIndex: 1, failed: 0, workerAvailable: true }
+  assert.equal(renderToStaticMarkup(createElement(PeopleStatusBanners, { state: { status: pendingOnly }, allowed: true, busy: false })), '')
+  const grouping = renderToStaticMarkup(createElement(PeoplePendingStatus, { status: { ...pendingOnly, pending: 1, lastSyncAt: null }, allowed: true }))
+  assert.match(grouping, /Grouping faces… 1 face pending/)
 })
 
 test('switching face tabs or model scope fetches fresh rows and never reuses another scope', async () => {
@@ -211,6 +215,32 @@ test('switching face tabs or model scope fetches fresh rows and never reuses ano
   await show('review', 'model-s')
   assert.deepEqual(calls.slice(-2), ['review:model-a', 'review:model-s'])
   assert.deepEqual(paging.at(-1), { offset: 0, previous: undefined })
+})
+
+test('switching album modes reloads the first page with the requested frame scope', async () => {
+  const { root } = reviewDom()
+  const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const calls = []
+  spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
+    calls.push({ frames: options.frames, offset: options.offset, revision: options.revision })
+    return { items: [], files: [], total: 80, frameTotal: 95, revision: 7, person: main }
+  })
+  let state
+  function Panel({ frames }) {
+    state = useFaceList({ allowed: true, faceView: 'person', personId: 'one', frames, onWithdrawal() {} })
+    return null
+  }
+  const show = frames => act(async () => root.render(createElement(Panel, { frames })))
+  await show(false)
+  await act(async () => state.setOffset(40))
+  await show(true)
+  assert.deepEqual(calls.map(({ frames, offset }) => ({ frames, offset })), [
+    { frames: false, offset: 0 }, { frames: false, offset: 40 }, { frames: true, offset: 0 },
+  ])
+  assert.equal(state.data.frameTotal, 95)
+  await show(false)
+  assert.deepEqual(calls.at(-1), { frames: false, offset: 0, revision: undefined })
 })
 
 test('people and face pagination reads the latest revision and clamps after a refresh shrinks the list', async () => {
@@ -258,6 +288,17 @@ test('face controls refuse edits spanning model scopes', async () => {
   }))
   assert.match(html, /Select faces from one model/)
   assert.doesNotMatch(html, /<button/)
+})
+
+test('face controls enforce the 100-face action boundary', async () => {
+  const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const faces = Array.from({ length: 101 }, (_, index) => ({ ...face, id: `face-${index}`, personId: main.id }))
+  const props = { person: main, busy: false, run: async () => true }
+  const allowed = renderToStaticMarkup(createElement(FaceControls, { ...props, faces: faces.slice(0, 100) }))
+  const blocked = renderToStaticMarkup(createElement(FaceControls, { ...props, faces }))
+  assert.match(allowed, /<button/)
+  assert.match(blocked, /Select at most 100 faces/)
+  assert.doesNotMatch(blocked, /<button/)
 })
 
 test('naming offers an explicit link only to a visible identity from another model', async () => {
@@ -395,39 +436,363 @@ test('saved-name management is on demand and deletion requires irreversible conf
   assert.match(window.document.querySelector('dialog').textContent, /No saved names without an album/)
 })
 
+test('album header renames and hides or shows through the person action menu', async () => {
+  const { AlbumHeader } = await vite.ssrLoadModule('/src/modules/ai/people/album-header.tsx')
+  const { window, root } = reviewDom()
+  const writes = []
+  const album = { ...main, kind: 'identity', identityId: 'identity', clusterIds: ['cluster-a'] }
+  const render = person => act(async () => root.render(createElement(AlbumHeader, { person, revision: 7, busy: false, headingRef: { current: null }, onBrowse() {}, run: async action => { writes.push(action); return true } })))
+  const clickText = async text => {
+    const button = [...window.document.querySelectorAll('button')].find(item => item.textContent.trim() === text)
+    assert.ok(button, text)
+    await act(async () => button.click())
+  }
+  await render(album)
+  assert.equal(window.document.querySelector('h1').textContent, 'Ada')
+  await act(async () => window.document.querySelector('button[aria-label="Rename person"]').click())
+  const input = window.document.querySelector('dialog input[data-rename]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Ada Lovelace')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await clickText('Save name')
+  assert.deepEqual(writes[0], { type: 'rename', personId: 'cluster-a', name: 'Ada Lovelace' })
+  await act(async () => window.document.querySelector('button[aria-label="Person actions"]').click())
+  await clickText('Hide person')
+  await clickText('Hide person')
+  assert.deepEqual(writes[1], { type: 'hide', personId: 'cluster-a', hidden: true })
+  await render({ ...album, hidden: true })
+  await act(async () => window.document.querySelector('button[aria-label="Person actions"]').click())
+  await clickText('Show person')
+  await clickText('Show person')
+  assert.deepEqual(writes[2], { type: 'hide', personId: 'cluster-a', hidden: false })
+})
+
+test('cover chooser writes the selected crop against its owning cluster', async () => {
+  const { AlbumCoverButton } = await vite.ssrLoadModule('/src/modules/ai/people/album-grid.tsx')
+  const { window, root } = reviewDom()
+  const album = { ...main, kind: 'identity', clusterIds: ['cluster-a', 'cluster-b'] }
+  const faces = [
+    { ...face, id: 'crop-a', personId: 'cluster-a' },
+    { ...face, id: 'crop-b', personId: 'cluster-b', profileId: 'model-b' },
+    { ...face, id: 'unrelated', personId: 'cluster-other' },
+  ]
+  const actions = []
+  await act(async () => root.render(createElement(AlbumCoverButton, { faces, person: album, busy: false, run: async action => { actions.push(action); return true } })))
+  await act(async () => window.document.querySelector('button[aria-label="Set as cover"]').click())
+  const dialog = window.document.querySelector('dialog')
+  const radios = dialog.querySelectorAll('input[type="radio"]')
+  assert.equal(radios.length, 2)
+  assert.equal(dialog.querySelector('button[type="submit"]').disabled, true)
+  await act(async () => radios[1].click())
+  await act(async () => dialog.querySelector('button[type="submit"]').click())
+  assert.deepEqual(actions, [{ type: 'cover', personId: 'cluster-b', faceId: 'crop-b' }])
+})
+
+test('person album deduplicates files across model groups and checks availability only on open', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
+  const album = { ...main, kind: 'identity', identityId: 'one', clusterIds: ['cluster-a', 'cluster-b'], profileIds: ['model-a', 'model-b'], photoCount: 2 }
+  const rows = [
+    { ...face, id: 'crop-a', fileId: 'file-one', personId: 'cluster-a', date: '2026-06-02T12:00:00Z', slot: 0 },
+    { ...face, id: 'crop-b', fileId: 'file-one', personId: 'cluster-b', profileId: 'model-b', date: '2026-06-02T12:00:00Z', slot: 1 },
+    { ...face, id: 'crop-c', fileId: 'file-two', personId: 'cluster-a', date: '2026-06-01T12:00:00Z', slot: 0 },
+  ]
+  const files = [
+    { id: 'file-one', name: 'First photo.jpg', mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: rows[0].date },
+    { id: 'file-two', name: 'Second photo.jpg', mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: rows[2].date },
+  ]
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 7, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: rows, files, total: 2, revision: 7, person: album })
+  const writes = []
+  spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
+  const requests = []
+  globalThis.fetch = async path => {
+    requests.push(String(path))
+    if (String(path).includes('/availability')) return Response.json({ available: true })
+    if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
+    return new Response('', { status: 404 })
+  }
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage))))
+  assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
+  const photos = [...window.document.querySelectorAll('button[data-photo]')]
+  assert.deepEqual(photos.map(button => button.getAttribute('aria-label')), files.map(file => `View ${file.name}`))
+  assert.ok(photos.every(button => button.querySelector('.file-thumbnail')), 'each tile uses the full-file Gallery thumbnail')
+  for (let index = 0; index < photos.length; index++) {
+    const expectedDay = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date(files[index].createdAt))
+    assert.equal(photos[index].closest('section').querySelector('h2').textContent, expectedDay)
+  }
+  const tile = photos[0]
+  assert.ok(tile, 'the first full-file thumbnail opens the viewer')
+  await act(async () => tile.click())
+  const dialog = window.document.querySelector('dialog.media-viewer')
+  assert.ok(dialog, 'opens the shared Gallery MediaViewer')
+  assert.ok(dialog.querySelector('[aria-label="Set as cover"]'))
+  assert.ok(dialog.querySelector('[aria-label="Photo information"]') === null)
+  assert.ok(dialog.querySelector('button[aria-label="File details"]') === null)
+  assert.ok(requests.some(path => path.includes('/file-one/availability')))
+  await act(async () => dialog.querySelector('button[aria-label="Close preview"]').click())
+  await act(async () => window.document.querySelector('button[aria-label="Actions for First photo.jpg"]').click())
+  await act(async () => window.document.querySelector('button[aria-label="Set as cover"]').click())
+  const coverDialog = window.document.querySelector('dialog')
+  assert.equal(coverDialog.querySelectorAll('input[type="radio"]').length, 2)
+  await act(async () => coverDialog.querySelectorAll('input[type="radio"]')[1].click())
+  await act(async () => coverDialog.querySelector('button[type="submit"]').click())
+  assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-b' } }])
+})
+
+test('frame tab opens the source even when selected and uses the exact crop for the cover', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
+  const album = { ...main, kind: 'identity', identityId: 'one', clusterIds: ['cluster-a', 'cluster-b'], profileIds: ['model-a', 'model-b'], photoCount: 2 }
+  const rows = [
+    { ...face, id: 'crop-a', fileId: 'file-one', fileIndex: 0, personId: 'cluster-a', timestampMs: 1000 },
+    { ...face, id: 'crop-b', fileId: 'file-one', fileIndex: 0, personId: 'cluster-b', profileId: 'model-b', timestampMs: 2000 },
+    { ...face, id: 'crop-c', fileId: 'file-two', fileIndex: 1, personId: 'cluster-a' },
+  ]
+  const files = ['one', 'two'].map(id => ({ id: `file-${id}`, name: `${id}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
+  const calls = [], writes = [], requests = []
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 99, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
+    calls.push({ frames: options.frames, offset: options.offset ?? 0 })
+    return { items: rows, files, total: options.frames ? 3 : 2, frameTotal: 3, revision: 7, person: album }
+  })
+  spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
+  globalThis.fetch = async path => {
+    requests.push(String(path))
+    if (String(path).includes('/availability')) return Response.json({ available: true })
+    if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
+    return new Response('', { status: 404 })
+  }
+  let search = ''
+  function LocationProbe() { search = useLocation().search; return null }
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage), createElement(LocationProbe))))
+  assert.equal(window.document.querySelectorAll('button[data-photo]').length, 2)
+  assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
+  const framesTab = [...window.document.querySelectorAll('button')].find(button => /face frames/i.test(button.textContent))
+  assert.ok(framesTab, 'detail offers a Face frames tab')
+  assert.match(framesTab.textContent, /3/)
+  await act(async () => framesTab.click())
+  assert.equal(new URLSearchParams(search).get('frames'), '1')
+  assert.ok(calls.some(call => call.frames === true && call.offset === 0))
+  assert.equal(window.document.querySelectorAll('button[data-frame]').length, 3)
+  assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
+  const selectAll = [...window.document.querySelectorAll('label')].find(label => label.textContent.includes('Select all')).querySelector('input')
+  await act(async () => selectAll.click())
+  assert.match(window.document.body.textContent, /3 selected/)
+  assert.match(window.document.body.textContent, /Select faces from one model group/)
+  const clear = [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Clear')
+  await act(async () => clear.click())
+  assert.equal(selectAll.checked, false)
+  const crop = () => window.document.querySelector('button[data-frame="crop-b"]')
+  const checkbox = crop().closest('article').querySelector('input[type="checkbox"]')
+  assert.ok(checkbox, 'each crop has its own selection checkbox')
+  await act(async () => checkbox.click())
+  assert.equal(checkbox.checked, true)
+  assert.ok(window.document.querySelector('dialog.media-viewer') === null)
+  await act(async () => crop().click())
+  let dialog = window.document.querySelector('dialog.media-viewer')
+  assert.ok(dialog, 'clicking a selected crop opens the shared viewer')
+  assert.match(dialog.textContent, /one\.jpg/)
+  assert.match(dialog.textContent, /1 \/ 2/)
+  assert.ok(requests.some(path => path.includes('/file-one/availability')))
+  await act(async () => dialog.querySelector('button[aria-label="Close viewer"], button[aria-label="Close preview"]').click())
+  assert.ok(crop().closest('article').querySelector('input[type="checkbox"]').checked)
+  await act(async () => crop().click())
+  dialog = window.document.querySelector('dialog.media-viewer')
+  await act(async () => dialog.querySelector('button[aria-label="Set as cover"]').click())
+  const cover = [...window.document.querySelectorAll('dialog')].find(item => !item.matches('.media-viewer'))
+  assert.ok(cover)
+  await act(async () => cover.querySelector('button[type="submit"]').click())
+  assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-b' } }])
+})
+
 test('People checks originals only in the photo viewer and recovers from a missing file', async () => {
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const { window, root } = reviewDom()
   window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
   const rows = [{ ...face, date: null }, { ...face, id: 'face-two', fileId: 'file-two', date: null }]
+  const files = rows.map((row, index) => ({ id: row.fileId, name: `Photo ${index + 1}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
   spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 1, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
   spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
-  spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: rows, total: 2, revision: 1, person: main })
+  spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: rows, files, total: 2, revision: 1, person: main })
   const requests = []
+  let firstAvailable = false
   globalThis.fetch = async (path) => {
     requests.push(String(path))
-    if (String(path).includes('/availability')) return Response.json({ available: String(path).includes('file-two') })
+    if (String(path).includes('/availability')) return Response.json({ available: firstAvailable || String(path).includes('file-two') })
     if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
     return new Response('', { status: 404 })
   }
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage))))
-  assert.equal(window.document.querySelectorAll('button[title="View original photo"]').length, 2)
+  assert.equal(window.document.querySelectorAll('button[data-photo]').length, 2)
   assert.equal(requests.filter(path => path.includes('/availability')).length, 0)
-  await act(async () => window.document.querySelector('button[title="View original photo"]').click())
+  await act(async () => window.document.querySelector('button[data-photo]').click())
   let dialog = window.document.querySelector('dialog')
   assert.match(dialog.textContent, /File unavailable/)
   assert.ok(dialog.querySelector('img') === null)
   assert.ok(dialog.querySelector('[aria-label="Photo information"]') === null)
   assert.doesNotMatch(dialog.textContent, /Open in Gallery|Faces in this photo/)
   assert.equal(requests.filter(path => path.includes('/preview-token')).length, 0)
-  await act(async () => dialog.querySelector('button[aria-label="Next photo"]').click())
+  firstAvailable = true
+  const retry = [...dialog.querySelectorAll('button')].find(button => /try again|retry/i.test(button.textContent))
+  assert.ok(retry, 'missing files can be retried')
+  await act(async () => retry.click())
+  assert.doesNotMatch(dialog.textContent, /File unavailable/)
+  assert.equal(requests.filter(path => path.includes('/file/availability')).length, 2)
+  await act(async () => dialog.querySelector('button[aria-label="Next item"]').click())
   dialog = window.document.querySelector('dialog')
   assert.doesNotMatch(dialog.textContent, /File unavailable/)
-  assert.match(dialog.textContent, /Open in Gallery|Faces in this photo/)
+  assert.ok(dialog.matches('.media-viewer'))
   assert.ok(requests.some(path => path.includes('/file-two/preview-token')))
-  await act(async () => dialog.querySelector('button[aria-label="Close photo"]').click())
+  await act(async () => dialog.querySelector('button[aria-label="Close viewer"], button[aria-label="Close preview"]').click())
   assert.ok(window.document.querySelector('dialog') === null)
+})
+
+
+test('album viewer navigates across pages in both directions and saves a cover using the owning cluster and list revision', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
+  const album = { ...main, kind: 'identity', identityId: 'one', clusterIds: ['cluster-a', 'cluster-b'], profileIds: ['model-a', 'model-b'], photoCount: 41 }
+  const files = Array.from({ length: 41 }, (_, index) => ({ id: `file-${index}`, name: `Photo ${index}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
+  const rows = files.map((file, index) => ({ ...face, id: `crop-${index}`, fileId: file.id, personId: index === 40 ? 'cluster-b' : 'cluster-a', profileId: index === 40 ? 'model-b' : 'model-a', date: file.createdAt, slot: 0 }))
+  const calls = []
+  const writes = []
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 99, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
+    calls.push({ offset: options.offset ?? 0, revision: options.revision })
+    const offset = options.offset ?? 0
+    return { items: rows.slice(offset, offset + 40), files: files.slice(offset, offset + 40), total: 41, revision: 7, person: album }
+  })
+  spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
+  globalThis.fetch = async path => {
+    if (String(path).includes('/availability')) return Response.json({ available: true })
+    if (String(path).includes('/preview-token')) return Response.json({ path: '/preview' })
+    return new Response('', { status: 404 })
+  }
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage))))
+  const tile = window.document.querySelector('button[data-photo="file-39"]')
+  assert.ok(tile)
+  await act(async () => tile.click())
+  const dialog = () => window.document.querySelector('dialog.media-viewer')
+  assert.match(dialog().textContent, /40 \/ 41/)
+  await act(async () => dialog().querySelector('button[aria-label="Next item"]').click())
+  assert.match(dialog().textContent, /Photo 40\.jpg/)
+  assert.match(dialog().textContent, /41 \/ 41/)
+  assert.ok(calls.some(call => call.offset === 40 && call.revision === 7))
+  await act(async () => dialog().querySelector('button[aria-label="Set as cover"]').click())
+  const coverDialog = [...window.document.querySelectorAll('dialog')].find(item => !item.matches('.media-viewer'))
+  assert.ok(coverDialog)
+  await act(async () => coverDialog.querySelector('button[type="submit"]').click())
+  assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-40' } }])
+  await act(async () => dialog().querySelector('button[aria-label="Previous item"]').click())
+  assert.match(dialog().textContent, /Photo 39\.jpg/)
+  assert.match(dialog().textContent, /40 \/ 41/)
+  assert.ok(calls.some(call => call.offset === 0 && call.revision === 7))
+})
+
+test('unified album frame decisions use the owning cluster and list revision; mixed groups cannot be edited', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  const album = { ...main, kind: 'identity', identityId: 'one', clusterIds: ['cluster-a', 'cluster-b'], profileIds: ['model-a', 'model-b'], photoCount: 2 }
+  const rows = [
+    { ...face, id: 'a1', fileId: 'file-one', fileIndex: 0, personId: 'cluster-a' },
+    { ...face, id: 'a2', fileId: 'file-one', fileIndex: 0, personId: 'cluster-a' },
+    { ...face, id: 'b1', fileId: 'file-two', fileIndex: 1, personId: 'cluster-b', profileId: 'model-b' },
+  ]
+  const files = ['one', 'two'].map(id => ({ id: `file-${id}`, name: `${id}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 99, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: rows, files, total: 3, frameTotal: 3, revision: 7, person: album })
+  const writes = []
+  spyOn(peopleApi, 'postAction').mockImplementation(async ({ revision, action }) => { writes.push({ revision, action }); return { revision: 8 } })
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?identityId=one&frames=1'] }, createElement(PeoplePage))))
+  const select = async id => {
+    const checkbox = window.document.querySelector(`button[data-frame="${id}"]`).closest('article').querySelector('input[type="checkbox"]')
+    await act(async () => checkbox.click())
+  }
+  const click = async label => {
+    const button = [...window.document.querySelectorAll('button')].find(item => item.textContent.trim() === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await select('a1')
+  await select('b1')
+  assert.match(window.document.body.textContent, /Select faces from one model group/)
+  assert.ok(![...window.document.querySelectorAll('button')].some(item => item.textContent.trim() === 'Confirm faces'))
+  assert.equal(writes.length, 0)
+  await click('Clear')
+  for (const label of ['Confirm faces', 'Reject faces']) {
+    await select('a1')
+    await select('a2')
+    await click(label)
+    assert.ok(window.document.querySelector('dialog'), 'decision requires confirmation')
+    assert.equal(writes.length, label === 'Confirm faces' ? 0 : 1)
+    await act(async () => window.document.querySelector('dialog button[type="submit"]').click())
+  }
+  assert.deepEqual(writes, [
+    { revision: 7, action: { type: 'confirm', ids: ['a1', 'a2'], personId: 'cluster-a' } },
+    { revision: 7, action: { type: 'reject', ids: ['a1', 'a2'], personId: 'cluster-a' } },
+  ])
+})
+
+test('frame page opens at nonzero media index and navigates across its subset without replacing the grid', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.requestAnimationFrame = callback => window.setTimeout(callback, 0)
+  const album = { ...main, kind: 'identity', identityId: 'one', clusterIds: ['cluster-a'], photoCount: 45 }
+  const files = Array.from({ length: 45 }, (_, i) => ({ id: `file-${i}`, name: `Photo ${i}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-06-01T12:00:00Z' }))
+  const media = files.map((file, i) => ({ ...face, id: `media-${i}`, fileId: file.id, personId: 'cluster-a' }))
+  const pageRows = [40, 41].map((i, index) => ({ ...face, id: `frame-${i}`, fileId: files[20 + index].id, fileIndex: 20 + index, personId: 'cluster-a' }))
+  const calls = []
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 9, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockImplementation(async options => {
+    const offset = options.offset ?? 0
+    calls.push({ frames: !!options.frames, offset, revision: options.revision })
+    if (options.frames) return { items: offset === 0 ? Array.from({ length: 40 }, (_, i) => ({ ...pageRows[0], id: `first-${i}` })) : pageRows, files: offset === 0 ? [files[20]] : files.slice(20, 22), total: 42, frameTotal: 42, revision: 7, person: album }
+    return { items: media.slice(offset, offset + 40), files: files.slice(offset, offset + 40), total: 45, frameTotal: 42, revision: 7, person: album }
+  })
+  globalThis.fetch = async path => String(path).includes('/availability') ? Response.json({ available: true }) : String(path).includes('/preview-token') ? Response.json({ path: '/preview' }) : new Response('', { status: 404 })
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?identityId=one&frames=1'] }, createElement(PeoplePage))))
+  const pager = window.document.querySelector('nav[aria-label="Faces pages"]')
+  await act(async () => [...pager.querySelectorAll('button')].find(button => button.textContent.trim() === 'Next').click())
+  assert.deepEqual(calls.map(({ frames, offset }) => ({ frames, offset })), [{ frames: true, offset: 0 }, { frames: true, offset: 40 }])
+  const crop = () => window.document.querySelector('button[data-frame="frame-40"]')
+  const checkbox = () => crop().closest('article').querySelector('input[type="checkbox"]')
+  await act(async () => checkbox().click())
+  await act(async () => crop().click())
+  const dialog = () => window.document.querySelector('dialog.media-viewer')
+  assert.match(dialog().textContent, /21 \/ 45/)
+  assert.equal(calls.filter(call => !call.frames).length, 0)
+  await act(async () => dialog().querySelector('button[aria-label="Next item"]').click())
+  assert.match(dialog().textContent, /22 \/ 45/)
+  assert.equal(calls.filter(call => !call.frames).length, 0)
+  await act(async () => dialog().querySelector('button[aria-label="Next item"]').click())
+  assert.match(dialog().textContent, /23 \/ 45/)
+  assert.deepEqual(calls.filter(call => !call.frames), [{ frames: false, offset: 0, revision: 7 }])
+  await act(async () => dialog().querySelector('button[aria-label="Previous item"]').click())
+  assert.match(dialog().textContent, /22 \/ 45/)
+  assert.equal(calls.filter(call => !call.frames).length, 1)
+  await act(async () => dialog().querySelector('button[aria-label="Close viewer"], button[aria-label="Close preview"]').click())
+  assert.ok(checkbox().checked)
+  await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)) })
+  assert.ok(window.document.activeElement === crop(), 'focus returns to the opening frame after navigating')
+  assert.deepEqual([...window.document.querySelectorAll('button[data-frame]')].map(button => button.dataset.frame), ['frame-40', 'frame-41'])
+  assert.match(window.document.querySelector('nav[aria-label="Faces pages"]').textContent, /Page 2 of 2/)
 })
 
 afterEach(() => mock.restore())

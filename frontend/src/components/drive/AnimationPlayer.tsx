@@ -68,9 +68,11 @@ function useDrawAnimationFrame(options: {
   const { canvasRef, frame } = options
   useLayoutEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !frame) return
-    if (canvas.width !== frame.source.displayWidth) canvas.width = frame.source.displayWidth
-    if (canvas.height !== frame.source.displayHeight) canvas.height = frame.source.displayHeight
+    if (!canvas || !frame?.source) return
+    const width = 'displayWidth' in frame.source ? frame.source.displayWidth : frame.source.width
+    const height = 'displayHeight' in frame.source ? frame.source.displayHeight : frame.source.height
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
     const context = canvas.getContext('2d')
     if (!context) return
     context.clearRect(0, 0, canvas.width, canvas.height)

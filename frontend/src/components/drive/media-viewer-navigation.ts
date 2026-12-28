@@ -19,12 +19,13 @@ type NavigationOptions = {
   count: number
   hasMore?: boolean
   autoLoad?: boolean
+  asyncNavigation?: boolean
   loadMore?: () => void
   select: (index: number) => void
   resize: (zoom: number) => void
 }
 
-export function useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize }: NavigationOptions) {
+export function useChoose({ index, count, hasMore, autoLoad, loadMore, select, resize, asyncNavigation }: NavigationOptions) {
   const requested = useRef(index)
   const pendingPage = useRef<number | null>(null)
   const choose = useCallback((next: number) => {
@@ -48,6 +49,10 @@ export function useChoose({ index, count, hasMore, autoLoad, loadMore, select, r
   useLayoutEffect(() => {
     requested.current = index
   }, [index])
+
+  useLayoutEffect(() => {
+    if (asyncNavigation) requested.current = index
+  })
 
   useLayoutEffect(() => {
     const pending = pendingPage.current

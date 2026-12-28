@@ -1,18 +1,16 @@
 import { useId } from 'react'
-import { ChevronLeft, ChevronRight, Expand, EyeOff, UserRound } from 'lucide-react'
-import { shifted } from '@/lib/collection-selection'
+import { ChevronLeft, ChevronRight, EyeOff, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
-import { cn } from '@/lib/utils'
-import { PEOPLE_PAGE_SIZE, faceDateLabel, personLabel, type Face, type Person } from './api'
-import { PeopleGridLoading, peopleGrid, personFaceGrid } from './loading'
+import { PEOPLE_PAGE_SIZE, personLabel, type Person, type Run } from './api'
+import { AlbumGrid } from './album-grid'
+import { FrameGrid } from './frame-grid'
+import { PeopleGridLoading, peopleGrid } from './loading'
 import type { PeopleCollections, PeopleInteractions } from './people-collections'
-import { faceStateText, peopleLiveSummary, plural } from './people-format'
+import { peopleLiveSummary, plural } from './people-format'
 import type { MainView } from './people-types'
 import Thumbnail from './thumbnail'
-import { useFacePress } from './face-press'
 import { ProfileBadges } from './profile-labels'
-import { useProfileLabels } from './profile-label-context'
 
 const PHOTO_SKELETON_COUNT = 4
 
@@ -135,52 +133,10 @@ export function PeopleSection({ data, interactions, busy }: { data: PeopleCollec
   )
 }
 
-function PersonFaceTile({ face, index, selected, selecting, onOpenPhoto, onSelectFace, onToggleFace }: {
-  face: Face; index: number; selected: boolean; selecting: boolean; onOpenPhoto: (fileId: string) => void
-  onSelectFace: (face: Face) => void; onToggleFace: (faceId: string, shift?: boolean) => void
+export function PersonPhotos({ data, person, interactions, busy, run }: {
+  data: PeopleCollections; person: Person; interactions: PeopleInteractions; busy: boolean; run: Run
 }) {
-  const stateText = faceStateText(face)
-  const dateLabel = faceDateLabel(face.date)
-  const labelFor = useProfileLabels()
-  const description = [`Face ${index + 1}`, stateText, dateLabel, labelFor(face.profileId)].filter(Boolean).join(' · ')
-  const press = useFacePress(face, { onSelectFace, onToggleFace })
-  return (
-    <li className={cn('relative overflow-hidden rounded-xl bg-inset', selected && 'ring-2 ring-accent ring-offset-2 ring-offset-paper')}>
-      <button type="button" data-face={face.id} aria-pressed={selecting ? selected : undefined}
-        aria-label={`${selecting ? (selected ? 'Deselect' : 'Select') : 'View photo for'} ${description}`}
-        className="block aspect-square w-full text-left" {...press}>
-        <Thumbnail id={face.id} alt="" className="size-full" />
-        {selected && <span className="pointer-events-none absolute inset-0 bg-accent/25" aria-hidden="true" />}
-        {dateLabel !== null && <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-2 pt-5 pb-2 text-xs font-medium text-white"><time dateTime={face.date}>{dateLabel}</time></span>}
-      </button>
-      <input type="checkbox" checked={selected} aria-label={`Select ${description}`}
-        className="absolute top-2 left-2 size-5 accent-primary" onChange={event => onToggleFace(face.id, shifted(event))} />
-      <Button type="button" variant="ghost" size="icon" aria-label={`View original photo for ${description}`}
-        title="View original photo" onClick={() => onOpenPhoto(face.fileId)}
-        className="absolute top-1 right-1 bg-black/50 text-white hover:bg-black/70 hover:text-white">
-        <Expand size={16} aria-hidden="true" />
-      </Button>
-    </li>
-  )
-}
-
-function PersonFaceGrid({ faces, selectedIds, onOpenPhoto, onSelectFace, onToggleFace }: {
-  faces: Face[]; selectedIds: ReadonlySet<string>; onOpenPhoto: (fileId: string) => void
-  onSelectFace: (face: Face) => void; onToggleFace: (faceId: string, shift?: boolean) => void
-}) {
-  return (
-    <ul className={personFaceGrid} aria-label="Person faces">
-      {faces.map((face, index) => <PersonFaceTile key={face.id} face={face} index={index}
-        selecting={selectedIds.size > 0} selected={selectedIds.has(face.id)} onOpenPhoto={onOpenPhoto}
-        onSelectFace={onSelectFace} onToggleFace={onToggleFace} />)}
-    </ul>
-  )
-}
-
-export function PersonPhotos({ data, interactions, busy, onSelectFace }: {
-  data: PeopleCollections; interactions: PeopleInteractions; busy: boolean; onSelectFace: (face: Face) => void
-}) {
-  const { faces, selection, viewer } = data
+  const { faces } = data
   if (faces.loading && faces.faces.length === 0) return <PeopleGridLoading kind="photos" count={PHOTO_SKELETON_COUNT} />
   if (faces.error && faces.faces.length === 0) {
     return (
@@ -194,11 +150,9 @@ export function PersonPhotos({ data, interactions, busy, onSelectFace }: {
   return (
     <>
       {faces.error && <p role="alert" className="mb-4 text-sm text-danger">Couldn’t refresh photos. Showing the last loaded photos.</p>}
-      <p className="mb-3 text-sm font-semibold">{plural(faces.total, 'face')}</p>
-      <PersonFaceGrid faces={faces.faces} selectedIds={selection.selectedIds} onOpenPhoto={viewer.openPhoto}
-        onSelectFace={onSelectFace} onToggleFace={selection.toggleFace} />
+      {data.nav.frameMode ? <FrameGrid data={data} /> : <AlbumGrid data={data} person={person} run={run} busy={busy} />}
       {faces.total > 0 && (
-        <Pager label="Faces" offset={faces.offset} total={faces.total} loading={faces.loading} busy={busy}
+        <Pager label={data.nav.frameMode ? 'Faces' : 'Media'} offset={faces.offset} total={faces.total} loading={faces.loading} busy={busy}
           onChange={interactions.changeFacesOffset} />
       )}
     </>

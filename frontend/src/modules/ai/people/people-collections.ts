@@ -69,7 +69,8 @@ function readPeopleNavigation(params: URLSearchParams) {
   const mode: PeopleMode = params.get('mode') === 'byProfile' && profileId !== undefined ? 'byProfile' : 'unified'
   const identityId = idParam(params, 'identityId')
   const detailPersonId = identityId ?? idParam(params, 'clusterId')
-  return { view, hidden, profileId, mode, identityId, detailPersonId }
+  const frameMode = detailPersonId !== null && params.get('frames') === '1'
+  return { view, hidden, profileId, mode, identityId, detailPersonId, frameMode }
 }
 
 export function usePeopleNavigation() {
@@ -87,22 +88,28 @@ export function usePeopleNavigation() {
     }
     setParams(next, { replace })
   }, [params, setParams])
-  const setView = (next: MainView) => updateUrl({ view: next === 'people' ? undefined : next, identityId: undefined, clusterId: undefined })
-  const setScope = (next: { mode: PeopleMode; profileId?: string }) => updateUrl({ profileId: next.profileId, mode: next.mode === 'unified' ? undefined : next.mode, identityId: undefined, clusterId: undefined })
-  const openPerson = (person: Person) => updateUrl({ identityId: person.kind === 'identity' ? person.id : undefined, clusterId: person.kind === 'cluster' ? person.id : undefined })
-  const closePerson = (replace = false) => updateUrl({ identityId: undefined, clusterId: undefined }, replace)
+  useEffect(() => {
+    if (navigation.detailPersonId === null && params.has('frames')) updateUrl({ frames: undefined }, true)
+  }, [navigation.detailPersonId, params, updateUrl])
+  const setView = (next: MainView) => updateUrl({ view: next === 'people' ? undefined : next, identityId: undefined, clusterId: undefined, frames: undefined })
+  const setScope = (next: { mode: PeopleMode; profileId?: string }) => updateUrl({ profileId: next.profileId, mode: next.mode === 'unified' ? undefined : next.mode, identityId: undefined, clusterId: undefined, frames: undefined })
+  const openPerson = (person: Person) => updateUrl({ identityId: person.kind === 'identity' ? person.id : undefined, clusterId: person.kind === 'cluster' ? person.id : undefined, frames: undefined })
+  const closePerson = (replace = false) => updateUrl({ identityId: undefined, clusterId: undefined, frames: undefined }, replace)
+  const setFrameMode = (value: boolean) => updateUrl({ frames: value && navigation.detailPersonId !== null ? '1' : undefined })
   const clearQuery = useCallback(() => setQuery(''), [])
   const toggleHidden = () => updateUrl({ hidden: navigation.hidden ? undefined : '1' })
   return { ...navigation, setView, query, deferredQuery, setScope,
-    openPerson, closePerson, notice, setNotice, detailHeadingRef, updateQuery: setQuery, clearQuery, toggleHidden }
+    openPerson, closePerson, setFrameMode, notice, setNotice, detailHeadingRef, updateQuery: setQuery, clearQuery, toggleHidden }
 }
 
 export type PeopleNavigationState = ReturnType<typeof usePeopleNavigation>
 
-export function useFaceSelection(faces: Face[], { grouped, active }: { grouped: boolean; active: boolean }) {
+export function useFaceSelection(faces: Face[], { grouped, active, scope = '' }: { grouped: boolean; active: boolean; scope?: string }) {
   const [storedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
-  const selectedIds = useMemo(() => pruneFaceSelection(storedIds, faces), [storedIds, faces])
-  if (selectedIds.size !== storedIds.size) setSelectedIds(selectedIds)
+  const [selectionScope, setSelectionScope] = useState(scope)
+  const selectedIds = useMemo(() => selectionScope === scope ? pruneFaceSelection(storedIds, faces) : new Set<string>(), [storedIds, faces, scope, selectionScope])
+  if (selectionScope !== scope) setSelectionScope(scope)
+  if (selectionScope !== scope || selectedIds.size !== storedIds.size) setSelectedIds(selectedIds)
   useSelectAll(active && faces.length > 0, () => setSelectedIds(new Set(faces.map(face => face.id))))
   const rangeFor = useSelectionRange(selectedIds, () => {
     const ordered = grouped ? groupFacesByFile(faces).flatMap(group => group.faces) : faces
@@ -127,26 +134,44 @@ export function useFaceDerived(faces: Face[], selectedIds: ReadonlySet<string>) 
 
 export type FaceDerivedState = ReturnType<typeof useFaceDerived>
 
-function restorePhotoFocus(opener: string) {
+function restorePhotoFocus(opener: string, frame = false) {
   window.requestAnimationFrame(() => {
     const selector = typeof CSS !== 'undefined' && 'escape' in CSS ? CSS.escape(opener) : opener
-    document.querySelector<HTMLElement>(`[data-photo="${selector}"]`)?.focus({ preventScroll: true })
+    document.querySelector<HTMLElement>(`[data-${frame ? 'frame' : 'photo'}="${selector}"]`)?.focus({ preventScroll: true })
   })
 }
 
-export function usePhotoViewer(fileIds: readonly string[]) {
-  const [viewerFileId, setViewerFileId] = useState<string | null>(null)
-  const openerRef = useRef<string | null>(null)
-  if (viewerFileId !== null && !fileIds.includes(viewerFileId)) setViewerFileId(null)
-  const clearViewer = useCallback(() => setViewerFileId(null), [])
-  const openPhoto = useCallback((fileId: string) => { openerRef.current = fileId; setViewerFileId(fileId) }, [])
+function scopedFrame(openedFrame: { scope: string; face: Face } | null, scope: string) {
+  return openedFrame?.scope === scope ? openedFrame.face : null
+}
+
+export function usePhotoViewer(fileIds: readonly string[], { keepOpen = false, scope = '' }: { keepOpen?: boolean; scope?: string } = {}) {
+  const [stored, setStored] = useState<{ scope: string; fileId: string | null }>({ scope, fileId: null })
+  if (stored.scope !== scope) setStored({ scope, fileId: null })
+  const viewerFileId = stored.scope === scope ? stored.fileId : null
+  const setViewerFileId = useCallback((fileId: string | null) => setStored({ scope, fileId }), [scope])
+  const openerRef = useRef<{ id: string; frame: boolean } | null>(null)
+  const [openedFrame, setOpenedFrame] = useState<{ scope: string; face: Face } | null>(null)
+  if (!keepOpen && viewerFileId !== null && !fileIds.includes(viewerFileId)) setViewerFileId(null)
+  const clearViewer = useCallback(() => { setOpenedFrame(null); setViewerFileId(null) }, [setViewerFileId])
+  const openPhoto = useCallback((fileId: string) => { openerRef.current = { id: fileId, frame: false }; setOpenedFrame(null); setViewerFileId(fileId) }, [setViewerFileId])
+  const openFrame = useCallback((face: Face) => { openerRef.current = { id: face.id, frame: true }; setOpenedFrame({ scope, face }); setViewerFileId(face.fileId) }, [scope, setViewerFileId])
   const closePhoto = useCallback(() => {
     const opener = openerRef.current
     openerRef.current = null
     setViewerFileId(null)
-    if (opener !== null) restorePhotoFocus(opener)
-  }, [])
-  return { viewerFileId, setViewerFileId, openPhoto, closePhoto, clearViewer }
+    setOpenedFrame(null)
+    if (opener !== null) restorePhotoFocus(opener.id, opener.frame)
+  }, [setViewerFileId])
+  const closePhotoAt = useCallback((fileId: string) => {
+    const opener = openerRef.current
+    openerRef.current = null
+    setViewerFileId(null)
+    setOpenedFrame(null)
+    if (opener?.frame) restorePhotoFocus(opener.id, true)
+    else restorePhotoFocus(fileId)
+  }, [setViewerFileId])
+  return { viewerFileId, setViewerFileId, openPhoto, openFrame, openedFrame: scopedFrame(openedFrame, scope), closePhoto, closePhotoAt, clearViewer }
 }
 
 export type PhotoViewerState = ReturnType<typeof usePhotoViewer>
@@ -265,7 +290,7 @@ function usePeoplePages({ nav, allowed, onWithdrawal }: { nav: PeopleNavigationS
   const faceView = detailView(nav)
   const people = usePeopleList({ allowed: allowed && faceView === null, mode: nav.mode, profileId: nav.profileId,
     hidden: nav.hidden, query: nav.deferredQuery, onWithdrawal })
-  const faces = useFaceList({ allowed, faceView, personId: nav.detailPersonId, profileId: nav.profileId, onWithdrawal })
+  const faces = useFaceList({ allowed, faceView, personId: nav.detailPersonId, profileId: nav.profileId, frames: nav.frameMode, onWithdrawal })
   return { faceView, people, faces }
 }
 
@@ -279,10 +304,12 @@ function usePeopleLayout({ known, allowed, nav, people }: {
   return { enabledSlots, peopleSlots }
 }
 
-function usePeopleFaceWorkspace({ nav, faces, active }: { nav: PeopleNavigationState; faces: Face[]; active: boolean }) {
-  const selection = useFaceSelection(faces, { grouped: nav.detailPersonId !== null, active })
+function usePeopleFaceWorkspace({ nav, faces, active, allowed }: { nav: PeopleNavigationState; faces: Face[]; active: boolean; allowed: boolean }) {
+  const scope = JSON.stringify([nav.view, nav.identityId, nav.detailPersonId, nav.profileId, nav.frameMode, allowed])
+  const selection = useFaceSelection(faces, { grouped: nav.detailPersonId !== null && !nav.frameMode, active: active && (nav.detailPersonId === null || nav.frameMode), scope })
   const derived = useFaceDerived(faces, selection.selectedIds)
-  const viewer = usePhotoViewer(derived.viewerFileIds)
+  const viewer = usePhotoViewer(derived.viewerFileIds, { keepOpen: nav.detailPersonId !== null,
+    scope })
   useSelectionEscape(selection.selectedIds.size, selection.clearSelection)
   return { selection, derived, viewer }
 }
@@ -295,7 +322,7 @@ export function usePeopleCollections() {
   const { faceView, people, faces } = usePeoplePages({ nav: navigation, allowed, onWithdrawal: status.withdraw })
   const detailPerson = faces.previous?.person ?? null
   const nav = { ...navigation, detailPerson }
-  const workspace = usePeopleFaceWorkspace({ nav, faces: faces.faces, active: allowed && faceView !== null && !faces.loading })
+  const workspace = usePeopleFaceWorkspace({ nav, faces: faces.faces, active: allowed && faceView !== null && !faces.loading, allowed })
   useDetailFocus(detailPerson?.id ?? null, nav.detailHeadingRef)
   const layout = usePeopleLayout({ known: status.status !== null, allowed, nav, people })
   return { status, nav, allowed, faceView, people, faces, profiles, ...workspace, layout }

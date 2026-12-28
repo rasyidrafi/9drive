@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { MediaCompression } from './MediaCompression'
 import { MediaViewerDetails, MediaViewerNav, MediaViewerRail } from './media-viewer-chrome'
 import { type MediaViewerController, useMediaViewerController } from './media-viewer-controller'
@@ -12,11 +12,12 @@ import './media-viewer.css'
 
 export function MediaViewer(props: MediaViewerProps) {
   const viewer = useMediaViewerController(props)
+  const [initial] = useState(() => ({ mediaKey: viewer.mediaKey, timestampMs: props.initialTimestampMs }))
   const availability = useFileAvailability(viewer.file.id)
-  return <MediaViewerDialog viewer={viewer} availability={availability} />
+  return <MediaViewerDialog viewer={viewer} availability={availability} initial={initial} />
 }
 
-function MediaViewerDialog({ viewer, availability }: { viewer: MediaViewerController; availability: ReturnType<typeof useFileAvailability> }) {
+function MediaViewerDialog({ viewer, availability, initial }: { viewer: MediaViewerController; availability: ReturnType<typeof useFileAvailability>; initial: { mediaKey: string; timestampMs?: number } }) {
   const { dialog, title, details, editingNow, onCancel, onKeyDown, toast } = viewer
   const ready = availability.status === 'available'
   const host = useRef<HTMLDivElement>(null)
@@ -28,7 +29,7 @@ function MediaViewerDialog({ viewer, availability }: { viewer: MediaViewerContro
         : dialog.current?.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]:not(:disabled), button[aria-label="Close viewer"]:not(:disabled)')
       target?.focus({ preventScroll: true })
     }
-  }, [dialog, ready, viewer.mediaKey])
+  }, [dialog, availability.status, viewer.mediaKey])
   const pendingKeyDown = viewerKeyDownHandler({ editingNow: false, video: true, zoom: 1, move: viewer.move, resize: viewer.resize })
   return (
     <dialog
@@ -45,7 +46,11 @@ function MediaViewerDialog({ viewer, availability }: { viewer: MediaViewerContro
       ref={dialog}
     >
       <div className="media-player-host" tabIndex={-1} ref={host}>
-      {ready ? <AvailableViewer viewer={viewer} /> : <>
+      {ready ? <AvailableViewer viewer={viewer} initialTimestampMs={viewer.mediaKey === initial.mediaKey ? initial.timestampMs : undefined} /> : availability.status === 'loading' ? <MediaCompression file={viewer.file}>
+        <MediaViewerHeader viewer={viewer} pending />
+        <div className="media-stage" role="status"><span className="media-loading-spinner" aria-hidden="true" /><span className="sr-only">Checking file…</span></div>
+        <MediaViewerRail viewer={viewer} pending />
+      </MediaCompression> : <>
         <div className="absolute right-4 top-4 z-10"><button type="button" onClick={viewer.close} className="rounded-md p-2" aria-label="Close viewer">Close</button></div>
         <h2 id={title} className="sr-only">File viewer</h2>
         <div className="col-span-full row-start-2 self-center px-14"><FileAvailabilityState {...availability} /></div>
@@ -57,9 +62,9 @@ function MediaViewerDialog({ viewer, availability }: { viewer: MediaViewerContro
   )
 }
 
-function AvailableViewer({ viewer }: { viewer: MediaViewerController }) {
+function AvailableViewer({ viewer, initialTimestampMs }: { viewer: MediaViewerController; initialTimestampMs?: number }) {
   return <MediaCompression file={viewer.file}>
-          <TimedDetectionsProvider key={viewer.mediaKey} playable={viewer.playable} video={viewer.video}>
+          <TimedDetectionsProvider key={viewer.mediaKey} playable={viewer.playable} video={viewer.video} initialTimestampMs={initialTimestampMs}>
             <MediaViewerHeader viewer={viewer} />
             <MediaStage key={viewer.mediaKey} viewer={viewer} />
             <MediaViewerDetails viewer={viewer} />

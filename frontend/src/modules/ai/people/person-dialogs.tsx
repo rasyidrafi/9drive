@@ -1,4 +1,6 @@
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { EllipsisVertical, Eye, EyeOff, GitMerge, Link2Off, RotateCcw, Users } from 'lucide-react'
+import { ActionMenu, MenuItem } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -11,6 +13,7 @@ import { DetachedIdentityChooser } from './detached-identity-chooser'
 import { LinkPreviewPanel, type LinkPreviewAlbum } from './link-preview'
 import { useLinkPreview } from './link-preview-state'
 import { ProfileBadges } from './profile-labels'
+import { useProfileLabels } from './profile-label-context'
 
 type FormStatus = 'idle' | 'saving' | 'failed'
 
@@ -173,7 +176,7 @@ function HidePerson({ person, ...shared }: PersonDialogProps) {
 
 function CoverPerson({ person, ...shared }: PersonDialogProps) {
   const action: Action | null = person.manualCover ? { type: 'cover', personId: person.clusterIds[0], faceId: null } : null
-  return <ActionDialog {...shared} title="Change cover" description="To pick a cover for all linked groups, open a model group, select one face, and choose Use as cover."
+  return <ActionDialog {...shared} title="Change cover" description="Choose Set as cover from a photo’s actions to pick a cover for this person."
     submit={person.manualCover ? 'Use automatic cover' : undefined} action={action}
     impact={person.manualCover ? 'People will choose the cover automatically from available faces in this group.' : 'This person already uses an automatic cover.'} />
 }
@@ -188,7 +191,7 @@ function UnlinkPerson({ person, ...shared }: PersonDialogProps) {
   </ActionDialog>
 }
 
-function PersonAction({ person, mode, ...shared }: PersonDialogProps & { mode: PersonMode }) {
+export function PersonAction({ person, mode, ...shared }: PersonDialogProps & { mode: PersonMode }) {
   switch (mode) {
     case 'rename': return person.identityId === null && !person.hidden ? <NewIdentity person={person} {...shared} /> : <RenamePerson person={person} {...shared} />
     case 'hide': return <HidePerson person={person} {...shared} />
@@ -196,6 +199,27 @@ function PersonAction({ person, mode, ...shared }: PersonDialogProps & { mode: P
     case 'merge': return <MergePeople person={person} {...shared} />
     case 'unlink': return <UnlinkPerson person={person} {...shared} />
   }
+}
+
+export function PersonActionMenu({ person, revision, run, busy, onBrowse }: PersonProps & { onBrowse: (profileId: string) => void }) {
+  const [menu, setMenu] = useState<{ left: number; top: number } | null>(null)
+  const [mode, setMode] = useState<PersonMode | null>(null)
+  const labelFor = useProfileLabels()
+  const open = (next: PersonMode) => { setMenu(null); setMode(next) }
+  return <>
+    <Button type="button" variant="ghost" size="icon" disabled={busy} aria-label="Person actions" onClick={event => {
+      const rect = event.currentTarget.getBoundingClientRect()
+      setMenu({ left: rect.left, top: rect.bottom })
+    }}><EllipsisVertical size={18} aria-hidden="true" /></Button>
+    {menu !== null && <ActionMenu x={menu.left} y={menu.top} label="Person actions" onClose={() => setMenu(null)}>
+      <MenuItem icon={person.hidden ? Eye : EyeOff} label={person.hidden ? 'Show person' : 'Hide person'} onClick={() => open('hide')} />
+      {person.manualCover && <MenuItem icon={RotateCcw} label="Use automatic cover" onClick={() => open('cover')} />}
+      {person.kind === 'cluster' && <MenuItem icon={GitMerge} label="Merge people" onClick={() => open('merge')} />}
+      {person.kind === 'cluster' && person.identityId !== null && <MenuItem icon={Link2Off} label="Unlink group" onClick={() => open('unlink')} />}
+      {person.profileIds.map(profileId => <MenuItem key={profileId} icon={Users} label={person.profileIds.length === 1 ? 'Browse group' : `Browse group: ${labelFor(profileId)}`} onClick={() => { setMenu(null); onBrowse(profileId) }} />)}
+    </ActionMenu>}
+    {mode !== null && <PersonAction person={person} revision={revision} mode={mode} run={run} busy={busy} onClose={() => setMode(null)} />}
+  </>
 }
 
 export function PersonButtons({ person, revision, run, busy }: PersonProps) {

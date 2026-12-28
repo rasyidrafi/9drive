@@ -27,9 +27,6 @@ function ProcessingBanners({ status, showFailures }: { status: Status | null; sh
       {!status.workerAvailable && <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
         No compatible face analysis worker is available. Check face analysis and the YuNet + EdgeFace-S GAMMA worker in <a className="underline" href="/settings#ml-people-title">Settings</a>.
       </p>}
-      {status.pendingIndex > 0 && <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
-        Waiting for biometric indexing: {plural(status.pendingIndex, 'face')}.
-      </p>}
       {showFailures && status.failed > 0 && <p role="alert" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
         People processing failed for {plural(status.failed, 'item')}. Check indexing or retry grouping in <a className="underline" href="/settings#ml-people-title">People settings</a>.
       </p>}

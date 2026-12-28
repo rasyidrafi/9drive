@@ -37,10 +37,11 @@ type AnimationPlaybackOptions = {
   loop: boolean
   rate: number
   playing: boolean
+  blocked: boolean
   onEnded: () => void
 }
 
-function useAnimationClock({ clip, durationMs, loop, rate, playing, onEnded }: AnimationPlaybackOptions) {
+function useAnimationClock({ clip, durationMs, loop, rate, playing, blocked, onEnded }: AnimationPlaybackOptions) {
   const [timeMs, setTimeMs] = useState(0)
   const position = useRef(0)
   const seekToTime = useCallback((nextMs: number) => {
@@ -51,7 +52,7 @@ function useAnimationClock({ clip, durationMs, loop, rate, playing, onEnded }: A
   const bufferedMs = clip?.decodedMs ?? 0
   const waiting = bufferedMs <= timeMs && bufferedMs < durationMs
   useEffect(() => {
-    if (!playing || !durationMs || waiting) return
+    if (!playing || !durationMs || waiting || blocked) return
     let previous = performance.now()
     let frame: number
     const tick = (now: number) => {
@@ -71,7 +72,7 @@ function useAnimationClock({ clip, durationMs, loop, rate, playing, onEnded }: A
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [bufferedMs, durationMs, loop, onEnded, playing, rate, seekToTime, waiting])
+  }, [blocked, bufferedMs, durationMs, loop, onEnded, playing, rate, seekToTime, waiting])
   return { timeMs, seekToTime, waiting }
 }
 
@@ -89,18 +90,22 @@ function useAnimationClip({ src, mimeType, delaysMs, onAnimated, onReady }: Anim
     const controller = new AbortController()
     const { signal } = controller
     let retained: AnimationClip | undefined
+    let announced = false
     const onProgress = (partial: AnimationClip) => {
       setClip(partial)
-      if (partial.frames.length === 1) onAnimatedRef.current(true)
+      if (!announced && partial.frames.length > 0) { announced = true; onAnimatedRef.current(true) }
     }
     void loadAnimationClip({ src, mimeType, delaysMs, signal, onProgress }).then(loaded => {
       if (signal.aborted) {
-        if (loaded) releaseAnimationFrames(loaded.frames)
+        if (loaded) { releaseAnimationFrames(loaded.frames); loaded.close?.() }
         return
       }
       retained = loaded
       setClip(loaded)
-      if (loaded) onReadyRef.current?.(loaded)
+      if (loaded) {
+        if (!announced) onAnimatedRef.current(true)
+        onReadyRef.current?.(loaded)
+      }
       else {
         setFailed(true)
         onAnimatedRef.current(false)
@@ -108,23 +113,84 @@ function useAnimationClip({ src, mimeType, delaysMs, onAnimated, onReady }: Anim
     })
     return () => {
       controller.abort()
-      if (retained) releaseAnimationFrames(retained.frames)
+      if (retained) { releaseAnimationFrames(retained.frames); retained.close?.() }
     }
   }, [delaysMs, mimeType, src])
   return { clip, failed }
 }
 
+function useDecodedFrame(clip: AnimationClip | undefined, frame: AnimationFrame | undefined) {
+  const [decoded, setDecoded] = useState<AnimationFrame>()
+  const [failed, setFailed] = useState(false)
+  const worker = useRef<{ request: (frame: AnimationFrame) => void } | undefined>(undefined)
+  useEffect(() => {
+    if (!clip?.decodeFrame) return
+    const state: { active: boolean; desired?: AnimationFrame; busy: boolean } = { active: true, busy: false }
+    const isActive = () => state.active
+    const nextTarget = () => state.desired
+    let source: VideoFrame | undefined
+    const decode = clip.decodeFrame
+    const run = async () => {
+      if (state.busy || !state.active) return
+      state.busy = true
+      let target = nextTarget()
+      while (isActive() && target !== undefined) {
+        state.desired = undefined
+        try {
+          const image = await decode(target.index)
+          if (!isActive() || nextTarget() !== undefined) image.close()
+          else {
+            source?.close()
+            source = image
+            setDecoded({ ...target, source: image })
+          }
+        } catch {
+          if (isActive()) setFailed(true)
+          break
+        }
+        target = nextTarget()
+      }
+      state.busy = false
+    }
+    worker.current = { request: target => { state.desired = target; void run() } }
+    setFailed(false)
+    setDecoded(undefined)
+    return () => { state.active = false; worker.current = undefined; source?.close() }
+  }, [clip])
+  useEffect(() => {
+    if (clip?.decodeFrame && frame) worker.current?.request(frame)
+  }, [clip, frame])
+  if (!clip?.decodeFrame) return { frame, waiting: false, failed: false }
+  return { frame: decoded, waiting: decoded?.index !== frame?.index, failed }
+}
+
+function useDecodeStatus(onAnimated: (animated: boolean) => void) {
+  const [waiting, setWaiting] = useState(false)
+  const report = useCallback((failed: boolean) => { if (failed) onAnimated(false) }, [onAnimated])
+  return { waiting, setWaiting, report }
+}
+
+function useReportDecodeStatus(status: ReturnType<typeof useDecodeStatus>, decoded: ReturnType<typeof useDecodedFrame>) {
+  const { setWaiting, report } = status
+  const { waiting, failed } = decoded
+  useEffect(() => { setWaiting(waiting) }, [waiting, setWaiting])
+  useEffect(() => { report(failed) }, [failed, report])
+}
+
 export function useAnimationPlayer(options: AnimationClipOptions): AnimationPlayerState {
-  const { src, delaysMs } = options
+  const { src, delaysMs, onAnimated } = options
   const indexedMs = useMemo(() => animationDurationMs(delaysMs), [delaysMs])
   const { clip, failed } = useAnimationClip({ ...options, delaysMs: indexedMs ? delaysMs : undefined })
-  const durationMs = indexedMs || (clip?.complete ? clip.decodedMs : 0)
+  const durationMs = clip?.complete ? clip.decodedMs : indexedMs
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(defaultRate)
   const [loop, setLoop] = useState(true)
+  const decodeStatus = useDecodeStatus(onAnimated)
   const stopAtEnd = useCallback(() => setPlaying(false), [])
-  const { timeMs, seekToTime, waiting } = useAnimationClock({ clip, durationMs, loop, rate, playing, onEnded: stopAtEnd })
-  const frame = clip === undefined ? undefined : animationFrameAt(clip, timeMs)
+  const { timeMs, seekToTime, waiting } = useAnimationClock({ clip, durationMs, loop, rate, playing, blocked: decodeStatus.waiting, onEnded: stopAtEnd })
+  const decoded = useDecodedFrame(clip, clip === undefined ? undefined : animationFrameAt(clip, timeMs))
+  const frame = decoded.frame
+  useReportDecodeStatus(decodeStatus, decoded)
   const seekToFrame = useCallback(
     (position: number) => {
       if (clip === undefined) return
@@ -155,8 +221,8 @@ export function useAnimationPlayer(options: AnimationClipOptions): AnimationPlay
     clip,
     durationMs,
     frame,
-    failed,
-    waiting,
+    failed: failed || decoded.failed,
+    waiting: waiting || decoded.waiting,
     frameStartMs: frame?.startMs ?? 0,
     timeMs,
     playing,

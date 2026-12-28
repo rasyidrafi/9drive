@@ -12,8 +12,8 @@ import { cn } from '@/lib/utils'
 import { API_URL, apiFetch } from '@/lib/api'
 import { getSessionId, isSessionStorageChange, onSessionChange } from '@/lib/auth'
 import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
-import { PersonControls, FaceControls } from './controls'
-import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, personLabel, type Action, type Face, type Person, type Run } from './api'
+import { FaceControls } from './controls'
+import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, type Action, type Face, type Person, type Run } from './api'
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
 import { PeopleViewContent } from './people-face-parts'
@@ -21,8 +21,10 @@ import { PeopleNotice, PeoplePendingStatus, PeopleSaving, PeopleStatusBanners, P
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
 import { NamedAlbumQuestions } from './named-album-questions'
-import { ProfileBadges, ProfileLabelProvider } from './profile-labels'
+import { ProfileLabelProvider } from './profile-labels'
 import { profileLabel, useProfileLabels } from './profile-label-context'
+import { AlbumHeader } from './album-header'
+import { AlbumViewer } from './album-viewer'
 import '@/components/drive/folio-drive.css'
 import './people.css'
 
@@ -216,26 +218,40 @@ function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boo
   </div>
 }
 
-function DetailFaceSelection({ chosenFaces, person, run, busy, controlsBusy, onClear }: {
-  chosenFaces: Face[]; person: Person; run: Run; busy: boolean; controlsBusy: boolean; onClear: () => void
+function selectedCluster(person: Person, faces: Face[]): Person | null {
+  const first = faces.at(0)
+  const clusterId = first?.personId
+  if (first === undefined || clusterId == null || !person.clusterIds.includes(clusterId)) return null
+  if (!faces.every(face => face.personId === clusterId && face.profileId === first.profileId)) return null
+  return { ...person, kind: 'cluster', id: clusterId, clusterIds: [clusterId], profileIds: [first.profileId] }
+}
+
+function DetailFaceSelection({ data, person, run, busy, controlsBusy }: {
+  data: PeopleCollections; person: Person; run: Run; busy: boolean; controlsBusy: boolean
 }) {
-  if (chosenFaces.length === 0) return null
+  const { chosenFaces } = data.derived
+  const { faces } = data.faces
+  const allSelected = faces.length > 0 && faces.every(face => data.selection.selectedIds.has(face.id))
+  const owner = selectedCluster(person, chosenFaces)
   return (
-    <section aria-label="Selected face actions" className="mb-5 rounded-xl border border-line bg-surface p-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-semibold" aria-live="polite">{plural(chosenFaces.length, 'face')} selected</p>
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClear}>Clear selection</Button>
-      </div>
-      {person.kind === 'cluster' ? <FaceControls faces={chosenFaces} person={person} run={run} busy={controlsBusy} /> :
-        <p className="text-sm text-dim">Open a model group to edit its face decisions.</p>}
-    </section>
+    <div className="folio-selection" aria-label="Face frame selection">
+      <label><input type="checkbox" checked={allSelected} disabled={controlsBusy || faces.length === 0}
+        ref={node => { if (node) node.indeterminate = !allSelected && chosenFaces.length > 0 }}
+        onChange={() => data.selection.setSelectedIds(allSelected ? new Set() : new Set(faces.map(face => face.id)))} /> Select all</label>
+      {chosenFaces.length > 0 && <>
+        <span aria-live="polite">{chosenFaces.length} selected</span>
+        {owner ? <FaceControls compact faces={chosenFaces} person={owner} run={run} busy={controlsBusy} /> :
+          <span role="status">Select faces from one model group to make changes.</span>}
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={data.selection.clearSelection}>Clear</Button>
+      </>}
+    </div>
   )
 }
 
-function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
-  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean; onSelectFace: (face: Face) => void
+function PersonDetail({ data, actions, action, controlsBusy }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
 }) {
-  const { nav, derived, selection } = data
+  const { nav } = data
   const { run, busy } = action
   const { detailPerson, detailHeadingRef } = nav
   if (detailPerson === null) {
@@ -245,30 +261,16 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
   }
   return (
     <section aria-labelledby="people-detail-title">
-      <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 id="people-detail-title" ref={detailHeadingRef} tabIndex={-1} className="text-lg font-semibold text-ink outline-none">{personLabel(detailPerson)}</h2>
-        <span className="text-sm text-dim">{plural(detailPerson.photoCount, 'file')}</span>
-        {detailPerson.provisional && <span className="text-sm text-dim">· Candidate pair</span>}
-        {detailPerson.hidden && <span className="text-sm text-dim">· Hidden</span>}
-        {detailPerson.manualCover && <span className="text-sm text-dim">· Manual cover</span>}
-        <ProfileBadges profileIds={detailPerson.profileIds} />
+      <AlbumHeader person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy}
+        headingRef={detailHeadingRef} onBrowse={profileId => nav.setScope({ mode: 'byProfile', profileId })} />
+      <div className="people-tabs album-tabs" role="group" aria-label="Album view">
+        <button type="button" aria-pressed={!nav.frameMode} onClick={() => nav.setFrameMode(false)}>Media ({detailPerson.photoCount.toLocaleString()})</button>
+        <button type="button" aria-pressed={nav.frameMode} onClick={() => nav.setFrameMode(true)}>Face frames{data.faces.data?.frameTotal !== undefined ? ` (${data.faces.data.frameTotal.toLocaleString()})` : ''}</button>
       </div>
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <PersonControls person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy} />
-        <PeoplePendingStatus status={data.status.status} allowed={data.allowed} />
-      </div>
-      {detailPerson.kind === 'identity' && <div className="mb-4 flex flex-wrap gap-2">
-        {detailPerson.profileIds.map(id => <ModelGroupsButton key={id} profileId={id} onClick={() => nav.setScope({ mode: 'byProfile', profileId: id })} />)}
-      </div>}
-      <DetailFaceSelection chosenFaces={derived.chosenFaces} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />
-      <PersonPhotos data={data} interactions={actions} busy={busy} onSelectFace={onSelectFace} />
+      {nav.frameMode && <DetailFaceSelection data={data} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} />}
+      <PersonPhotos data={data} person={detailPerson} interactions={actions} busy={controlsBusy} run={run} />
     </section>
   )
-}
-
-function ModelGroupsButton({ profileId, onClick }: { profileId: string; onClick: () => void }) {
-  const labelFor = useProfileLabels()
-  return <Button type="button" size="sm" variant="outline" onClick={onClick}>Browse groups: {labelFor(profileId)}</Button>
 }
 
 function handlePhotoViewerKeyDown(event: ReactKeyboardEvent<HTMLDialogElement>, navigate: (delta: number) => void) {
@@ -392,6 +394,16 @@ function ActivePeoplePhoto({ data }: { data: PeopleCollections }) {
     onToggleFace={selection.toggleFace} onClose={viewer.closePhoto} />
 }
 
+function ActiveViewer({ data, action, controlsBusy }: {
+  data: PeopleCollections; action: PeopleActionState; controlsBusy: boolean
+}) {
+  const person = data.nav.detailPerson
+  if (data.nav.detailPersonId !== null && person !== null) {
+    return <AlbumViewer key={`${person.kind}:${person.id}:${data.nav.profileId ?? ''}`} data={data} person={person} run={action.run} busy={controlsBusy} />
+  }
+  return <ActivePeoplePhoto data={data} />
+}
+
 function PeopleWorkspace() {
   const data = usePeopleCollections()
   const actions = usePeopleInteractions(data)
@@ -417,14 +429,14 @@ function PeopleWorkspace() {
       {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshAll}>Reload from the first page</Button></div>}
       {action.toast}
       {isDetail ? (
-        <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} onSelectFace={onSelectFace} />
+        <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
       ) : (
         <>
           <ReviewAlbumQuestions data={data} action={action} />
           <PeopleViewContent data={data} interactions={actions} busy={action.busy} controlsBusy={controlsBusy} run={action.run} onSelectFace={onSelectFace} />
         </>
       )}
-      <ActivePeoplePhoto data={data} />
+      <ActiveViewer data={data} action={action} controlsBusy={controlsBusy} />
       <PeopleSaving busy={action.busy} />
     </div>
     </ProfileLabelProvider>

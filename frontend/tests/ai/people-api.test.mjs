@@ -93,6 +93,36 @@ test('people api rejects malformed lists instead of rendering fabricated people'
   await assert.rejects(badAlternative.listFaces({ view: 'review', personId: null, offset: 0 }), /Invalid face list/)
 })
 
+test('album files are optional and validated when present', async () => {
+  const file = { id: 'file-1', name: 'photo.jpg', mimeType: 'image/jpeg', thumbnailVersion: 'v1',
+    createdAt: '2026-01-02T03:04:05.000Z', capturedAt: null, galleryAt: '2026-01-02T03:04:05.000Z',
+    thumbnailPositionX: 0.3, thumbnailPositionY: 0.7, compressed: false, starred: true, mediaWidth: 1200, mediaHeight: 800 }
+  const options = { view: 'person', personId: 'person-1', offset: 0 }
+  for (const files of [undefined, [], [file]]) {
+    const response = { items: files?.length ? [face(), face({ id: 'face-2' })] : [], total: 0, revision: 1, person: person(), ...(files === undefined ? {} : { files }) }
+    assert.deepEqual(await createPeopleApi({ fetchJson: async () => response }).listFaces(options), response)
+  }
+  for (const files of [null, [{}], [{ ...file, thumbnailVersion: null }], [{ ...file, mediaWidth: 'bad' }], [file, file], [{ ...file, id: 'other' }]]) {
+    await assert.rejects(createPeopleApi({ fetchJson: async () => ({ items: [face()], total: 1, revision: 1, person: person(), files }) }).listFaces(options), /Invalid face list/)
+  }
+})
+
+test('frame album option and response fields are validated', async () => {
+  const options = { view: 'person', personId: 'person-1', offset: 0, frames: true }
+  const response = { items: [face({ fileIndex: 3, timestampMs: 500 })], total: 7, frameTotal: 7, revision: 1, person: person() }
+  let path
+  const api = createPeopleApi({ fetchJson: async (url) => { path = url; return response } })
+  assert.deepEqual(await api.listFaces(options), response)
+  assert.match(path, /[?&]frames=1/)
+  assert.doesNotMatch(facesPath({ ...options, frames: false }), /frames=/)
+  assert.throws(() => facesPath({ ...options, frames: '1' }), /frames option/)
+  assert.throws(() => facesPath({ ...options, view: 'review', personId: null }), /album/)
+  for (const bad of [{ ...response, frameTotal: -1 }, { ...response, items: [face({ fileIndex: -1 })] },
+    { ...response, items: [face({ timestampMs: NaN })] }]) {
+    await assert.rejects(createPeopleApi({ fetchJson: async () => bad }).listFaces(options), /Invalid face list/)
+  }
+})
+
 test('status requires distinct processing states and valid history, regardless of undo availability', async () => {
   const blocked = status({ canUndo: false, undoConflict: 'A newer correction conflicts.' })
   assert.deepEqual(await createPeopleApi({ fetchJson: async () => blocked }).getStatus(), blocked)

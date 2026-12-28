@@ -3,7 +3,7 @@ import { boxColor, type DetailBox } from '@/lib/detail-box'
 import './timed-detections.css'
 
 export type TimedBox = DetailBox & { timestampMs: number; isFace: boolean }
-type Seek = { timestampMs: number; id: number; selected: TimedBox }
+type Seek = { timestampMs: number; id: number; selected?: TimedBox }
 type DetectionState = {
   playable: boolean
   video: boolean
@@ -24,11 +24,13 @@ export function useTimedDetections() {
   return useContext(TimedContext)
 }
 
-export function TimedDetectionsProvider({ children, playable, video }: {
-  children: ReactNode; playable: boolean; video: boolean
+export function TimedDetectionsProvider({ children, playable, video, initialTimestampMs }: {
+  children: ReactNode; playable: boolean; video: boolean; initialTimestampMs?: number
 }) {
   const [markers, updateMarkers] = useState<TimedBox[]>([])
-  const [seek, setSeek] = useState<Seek | null>(null)
+  const [seek, setSeek] = useState<Seek | null>(() =>
+    initialTimestampMs !== undefined && Number.isFinite(initialTimestampMs) && initialTimestampMs >= 0
+      ? { timestampMs: initialTimestampMs, id: 1 } : null)
   const [enabled, setEnabled] = useState(true)
   const setMarkers = useCallback((boxes: TimedBox[]) => {
     updateMarkers(video ? boxes.filter(box => box.isFace) : boxes)
@@ -58,7 +60,7 @@ export function DetectionMarkers({ durationMs, currentMs }: { durationMs: number
     {[...points].map(([key, marker]) => <button key={key} type="button"
       className="folio-detection-marker"
       data-paired={points.has(`${marker.timestampMs}:${!marker.isFace}`) ? (marker.isFace ? 'top' : 'bottom') : undefined}
-      aria-current={currentMs === marker.timestampMs && seek?.timestampMs === currentMs && seek.selected.isFace === marker.isFace ? 'true' : undefined}
+      aria-current={currentMs === marker.timestampMs && seek?.timestampMs === currentMs && seek.selected?.isFace === marker.isFace ? 'true' : undefined}
       style={{ left: `${percent * marker.timestampMs / durationMs}%`, backgroundColor: colorFor(marker) }}
       aria-label={`Show ${marker.isFace ? 'face' : 'object'} at ${marker.timestampMs} ms`}
       onPointerDownCapture={event => event.stopPropagation()}
@@ -84,7 +86,7 @@ export function TimedOverlay({ timestampMs }: { timestampMs: number }) {
   return <div data-testid="timed-overlay" className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
     {visible.map(marker => {
       const [left, top, right, bottom] = marker.box
-      const selected = seek && sameDetection(seek.selected, marker)
+      const selected = seek?.selected && sameDetection(seek.selected, marker)
       const color = colorFor(marker)
       const identity = JSON.stringify([marker.label, marker.box, marker.score, marker.isFace])
       const occurrence = (occurrences.get(identity) ?? 0) + 1

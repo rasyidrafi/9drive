@@ -7,7 +7,7 @@ export type PeopleMode = 'unified' | 'byProfile'
 type Paging = { offset: number; limit?: number; revision?: number }
 type ProfileFilter = { profileId?: string }
 export type PeoplePathOptions = Paging & ProfileFilter & { hidden: boolean; query: string; mode?: PeopleMode }
-export type FacesPathOptions = Paging & ProfileFilter & { view: FaceView; personId: string | null }
+export type FacesPathOptions = Paging & ProfileFilter & { view: FaceView; personId: string | null; frames?: boolean }
 export type GroupingScope = { scope: 'all' } | { scope: 'profile'; profileId: string }
 
 function pageParams({ offset, limit = PEOPLE_PAGE_SIZE, revision }: Paging) {
@@ -29,7 +29,13 @@ export function peoplePath({ hidden, query, mode = 'unified', profileId, ...pagi
   return `${root}/people${query.trim() ? '/search' : ''}?${params}`
 }
 
-export function facesPath({ view, personId, profileId, ...paging }: FacesPathOptions): string {
+function validateFrames(view: FaceView, frames: boolean | undefined) {
+  if (frames !== undefined && typeof frames !== 'boolean') throw new Error('Invalid frames option')
+  if (frames && view !== 'person' && view !== 'identity') throw new Error('Frames require an album')
+}
+
+export function facesPath({ view, personId, profileId, frames, ...paging }: FacesPathOptions): string {
+  validateFrames(view, frames)
   const params = new URLSearchParams({ view, ...pageParams(paging) })
   if (view === 'person' || view === 'identity') {
     if (typeof personId !== 'string' || personId === '')
@@ -37,6 +43,7 @@ export function facesPath({ view, personId, profileId, ...paging }: FacesPathOpt
     params.set('personId', personId)
   }
   if (profileId !== undefined && profileId !== '') params.set('profileId', profileId)
+  if (frames) params.set('frames', '1')
   return `${root}/faces?${params}`
 }
 

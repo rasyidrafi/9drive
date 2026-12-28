@@ -15,7 +15,12 @@ import {
 import { useMediumLease, useStagePaths, useThumbnailLease } from './media-viewer-stage-sources'
 
 export function animationMime(file: Media) {
-  return animationMimeType(file.mimeType ?? '')
+  const mime = (file.mimeType ?? '').split(';', 1)[0].trim().toLowerCase()
+  const supported = animationMimeType(mime)
+  if (supported !== undefined) return supported
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream' && mime !== 'image/*') return undefined
+  const extension = file.name.toLowerCase().match(/\.(gif|webp)$/)?.[1]
+  return extension !== undefined ? `image/${extension}` : undefined
 }
 
 function isVideo(file: Media) {

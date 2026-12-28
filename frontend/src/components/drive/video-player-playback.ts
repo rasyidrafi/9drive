@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import type Hls from 'hls.js'
+import { useTimedDetections } from './timed-detections'
 import {
   hasText, maxCaptionBytes, positionKey, progressSaveIntervalMs, readInitialPosition, readVideoSettings,
   recoveryPositionToleranceSeconds, resumePosition, settingsKey, writeStorage,
@@ -45,7 +46,8 @@ export function useAssetOrigin(asset: string | undefined, src: string) {
 }
 
 export function usePlayerRefs({ accountId, resumeKey, src, directUrl }: Pick<VideoPlayerProps, 'accountId' | 'resumeKey' | 'src' | 'directUrl'>) {
-  const [initialPosition] = useState(() => readInitialPosition(accountId, resumeKey))
+  const { seek } = useTimedDetections()
+  const [initialPosition] = useState(() => seek && !seek.selected ? null : readInitialPosition(accountId, resumeKey))
   const hlsEngine = useRef<Hls>(null)
   const native = useRef<HTMLVideoElement>(null)
   const revisionRef = useRef(0)

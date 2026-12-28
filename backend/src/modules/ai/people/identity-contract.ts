@@ -48,8 +48,9 @@ export const peopleQuery = z.strictObject({
 
 export const facesQuery = z.strictObject({
   ...page, view: z.enum(['person', 'identity', 'review', 'unassigned']),
-  personId: id.optional(), profileId: profile.optional(),
+  personId: id.optional(), profileId: profile.optional(), frames: z.literal('1').optional(),
 }).refine(query => (query.view === 'person' || query.view === 'identity') === (query.personId !== undefined))
+  .refine(query => query.frames === undefined || query.view === 'person' || query.view === 'identity')
 
 export const detachedQuery = z.strictObject({
   'q': z.string().max(MAX_NAME_SEARCH_LENGTH),

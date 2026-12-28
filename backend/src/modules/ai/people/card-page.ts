@@ -49,11 +49,12 @@ function cardMembers(scope: ReadScope & { selector: CardSelector }) {
 
 type CardRow = Omit<PeopleCard, 'photoCount' | 'profileIds' | 'clusterIds'> & {
   photoCount: bigint
+  frameTotal?: bigint
   members: { clusterId: string; profileId: string }[]
 }
 type CardPageRow = { total: bigint } & (CardRow | { id: null })
 
-function cardFromRow({ members, photoCount, hidden, provisional, manualCover, ...card }: CardRow): PeopleCard {
+function cardFromRow({ members, photoCount, frameTotal: _frameTotal, hidden, provisional, manualCover, ...card }: CardRow): PeopleCard {
   return {
     ...card, hidden: Boolean(hidden), provisional: Boolean(provisional), manualCover: Boolean(manualCover),
     photoCount: Number(photoCount), clusterIds: members.map(member => member.clusterId).sort(),
@@ -62,9 +63,12 @@ function cardFromRow({ members, photoCount, hidden, provisional, manualCover, ..
 }
 
 async function cardPage(tx: Tx, options: ReadScope & Page & { selector: CardSelector }) {
+  const album = options.selector.type === 'album'
+  const frameCount = album ? Prisma.sql`, COUNT(*) AS frame_count` : Prisma.empty
+  const frameColumn = album ? Prisma.sql`, pc.frame_count AS frameTotal` : Prisma.empty
   const rows = await tx.$queryRaw<CardPageRow[]>`
     WITH live_members AS (${cardMembers(options)}), card_counts AS (
-      SELECT kind, card_id, identity_id, name, hidden, provisional, COUNT(DISTINCT file_id) AS photo_count
+      SELECT kind, card_id, identity_id, name, hidden, provisional, COUNT(DISTINCT file_id) AS photo_count ${frameCount}
       FROM live_members GROUP BY kind, card_id, identity_id, name, hidden, provisional
     ), page_cards AS (
       SELECT * FROM card_counts ORDER BY photo_count DESC, card_id, kind LIMIT ${options.limit} OFFSET ${options.offset}
@@ -81,7 +85,7 @@ async function cardPage(tx: Tx, options: ReadScope & Page & { selector: CardSele
       GROUP BY kind, card_id
     )
     SELECT totals.total, pc.card_id AS id, pc.kind, pc.identity_id AS identityId,
-      pc.name, pc.hidden, pc.provisional, pc.photo_count AS photoCount,
+      pc.name, pc.hidden, pc.provisional, pc.photo_count AS photoCount ${frameColumn},
       rc.face_id AS coverId, rc.manual_cover AS manualCover, cm.members
     FROM (SELECT COUNT(*) AS total FROM card_counts) AS totals
     LEFT JOIN page_cards pc ON TRUE
@@ -90,18 +94,23 @@ async function cardPage(tx: Tx, options: ReadScope & Page & { selector: CardSele
     ORDER BY pc.photo_count DESC, pc.card_id, pc.kind`
   return {
     total: Number(rows[0].total),
+    frameTotal: rows[0].id === null || rows[0].frameTotal === undefined ? undefined : Number(rows[0].frameTotal),
     items: rows.flatMap(({ total: _total, ...row }) => row.id === null ? [] : [cardFromRow(row)]),
   }
 }
 
-export function gridCardPage(tx: Tx, options: ReadScope & CardList) {
+export async function gridCardPage(tx: Tx, options: ReadScope & CardList) {
   const { hidden, query, mode } = options
-  return cardPage(tx, { ...options, selector: { type: 'grid', hidden, query, mode } })
+  const { frameTotal: _frameTotal, ...page } = await cardPage(tx, { ...options, selector: { type: 'grid', hidden, query, mode } })
+  return page
 }
 
 export async function albumCard(tx: Tx, options: ReadScope & { album: Album }) {
   const page = await cardPage(tx, { ...options, offset: 0, limit: 1, selector: { type: 'album', album: options.album } })
-  return page.items.at(0)
+  const person = page.items.at(0)
+  if (person === undefined) return undefined
+  if (page.frameTotal === undefined) throw new Error('Missing album observation count')
+  return { person, frameTotal: page.frameTotal }
 }
 
 export async function choiceCards(tx: Tx, options: ReadScope & { ids: string[] }) {
