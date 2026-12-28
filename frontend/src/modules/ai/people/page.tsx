@@ -22,6 +22,7 @@ import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPre
 import { NamedAlbumQuestions } from './named-album-questions'
 import { ProfileBadges, ProfileLabelProvider } from './profile-labels'
 import { profileLabel, useProfileLabels } from './profile-label-context'
+import '@/components/drive/folio-drive.css'
 import './people.css'
 
 const MAX_PEOPLE_QUERY_LENGTH = 191
@@ -119,23 +120,41 @@ function PeopleSearchField({ query, onChange }: { query: string; onChange: (valu
   )
 }
 
+function RefreshPeopleButton({ data, actions, action }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState
+}) {
+  const { nav, status, people, faces } = data
+  const spinning = status.loading || people.loading || faces.loading
+  return <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} loading={spinning} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
+    <RefreshCw size={18} aria-hidden="true" />
+  </Button>
+}
+
+function PeopleUndoButton({ data, action, controlsBusy }: {
+  data: PeopleCollections; action: PeopleActionState; controlsBusy: boolean
+}) {
+  if (data.status.status?.canUndo !== true) return null
+  return <Button type="button" variant="outline" disabled={controlsBusy || data.status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>
+}
+
+function PeopleHeaderActions({ data, actions, action, controlsBusy, showSearch = false }: {
+  data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean; showSearch?: boolean
+}) {
+  const { nav } = data
+  return <div className="people-header-actions">
+    {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} />}
+    <PeopleUndoButton data={data} action={action} controlsBusy={controlsBusy} />
+    <RefreshPeopleButton data={data} actions={actions} action={action} />
+  </div>
+}
+
 function PeopleHeader({ data, actions, action, controlsBusy }: {
   data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
 }) {
-  const { nav, status, people, faces } = data
+  const { nav } = data
   const showSearch = nav.detailPersonId === null && nav.view === 'people'
-  const spinning = status.loading || people.loading || faces.loading
-  const canUndo = status.status?.canUndo === true
   return (
-    <PageHeader title="People" actions={
-      <div className="people-header-actions">
-        {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} />}
-        {canUndo && <Button type="button" variant="outline" disabled={controlsBusy || status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>}
-        <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} loading={spinning} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
-          <RefreshCw size={18} aria-hidden="true" />
-        </Button>
-      </div>
-    } />
+    <PageHeader title="People" actions={<PeopleHeaderActions data={data} actions={actions} action={action} controlsBusy={controlsBusy} showSearch={showSearch} />} />
   )
 }
 
@@ -228,25 +247,27 @@ function PersonDetail({ data, actions, action, controlsBusy, onSelectFace }: {
 }) {
   const { nav, derived, selection } = data
   const { run, busy } = action
-  const detailPerson = nav.detailPerson
+  const { detailPerson, detailHeadingRef } = nav
   if (detailPerson === null) {
     return <section aria-label="Person album">
-      <Button type="button" variant="ghost" size="sm" onClick={actions.backToPeople}><ArrowLeft size={16} aria-hidden="true" /> Back to people</Button>
       {data.faces.loading ? <p role="status">Loading album…</p> : <p role="status">This album is not available.</p>}
     </section>
   }
   return (
     <section aria-labelledby="people-detail-title">
-      <Button type="button" variant="ghost" size="sm" className="-ml-2 mb-3" onClick={actions.backToPeople}><ArrowLeft size={16} aria-hidden="true" /> Back to people</Button>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 id="people-detail-title" ref={nav.detailHeadingRef} tabIndex={-1} className="text-lg font-semibold text-ink outline-none">{personLabel(detailPerson)}</h2>
+        <h2 id="people-detail-title" ref={detailHeadingRef} tabIndex={-1} className="text-lg font-semibold text-ink outline-none">{personLabel(detailPerson)}</h2>
         <span className="text-sm text-dim">{plural(detailPerson.photoCount, 'file')}</span>
         {detailPerson.provisional && <span className="text-sm text-dim">· Candidate pair</span>}
         {detailPerson.hidden && <span className="text-sm text-dim">· Hidden</span>}
         {detailPerson.manualCover && <span className="text-sm text-dim">· Manual cover</span>}
         <ProfileBadges profileIds={detailPerson.profileIds} />
       </div>
-      <div className="mb-5"><PersonControls person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy} /></div>
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <PersonControls person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy} />
+        <PeopleUndoButton data={data} action={action} controlsBusy={controlsBusy} />
+        <PeoplePendingStatus status={data.status.status} allowed={data.allowed} />
+      </div>
       {detailPerson.kind === 'identity' && <div className="mb-4 flex flex-wrap gap-2">
         {detailPerson.profileIds.map(id => <ModelGroupsButton key={id} profileId={id} onClick={() => nav.setScope({ mode: 'byProfile', profileId: id })} />)}
       </div>}
@@ -388,11 +409,14 @@ function PeopleWorkspace() {
   return (
     <ProfileLabelProvider profiles={data.profiles.items} onWithdrawal={status.withdraw}>
     <div className="people-page">
-      <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
+      {isDetail ? <div className="mb-5 flex items-center justify-between gap-3">
+        <nav className="folio-path" aria-label="People path"><button type="button" onClick={actions.backToPeople}><ArrowLeft size={15} aria-hidden="true" /> Back to people</button></nav>
+        <div className="mt-[15px]"><RefreshPeopleButton data={data} actions={actions} action={action} /></div>
+      </div> :
+        <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />}
       {!isDetail && <><PeopleViewTabs data={data} actions={actions} /><PeopleModelFilters data={data} busy={action.busy} /></>}
-      {isDetail && <PeoplePendingStatus status={status.status} allowed={allowed} />}
       <ModelGroupingSummary data={data} />
-      <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
+      <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} showFailures={!isDetail && nav.view === 'people'} />
       <PeopleHistory status={status.status} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
       {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshAll}>Reload from the first page</Button></div>}

@@ -96,6 +96,7 @@ function useTrashSelection(data: TrashFile[] | undefined) {
     allSelected,
     selectAllRef,
     toggleAll,
+    clearSelection: () => setSelection(new Set()),
     toggle,
     hideRemoved,
   }

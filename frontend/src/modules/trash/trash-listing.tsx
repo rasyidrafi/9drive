@@ -20,8 +20,10 @@ type TrashState = ReturnType<typeof useTrash>
 
 export function TrashListing({ trash }: { trash: TrashState }) {
   const [order, setOrder] = useState('Newest first')
-  const { files, listHeadingRef, selectAllRef, allSelected, selectedFiles, operation, toggleAll } =
-    trash
+  const {
+    files, listHeadingRef, selectAllRef, allSelected, selectedFiles, operation,
+    toggleAll, clearSelection, run, setToDelete,
+  } = trash
   return (
     <section className="folio-resource-section" aria-labelledby="trash-files-heading">
       <div className="folio-section">
@@ -30,23 +32,36 @@ export function TrashListing({ trash }: { trash: TrashState }) {
         </h2>
         {files.length > 0 && (
           <div className="folio-tools flex-wrap">
-            <label className="folio-trash-control">
-              <input
-                ref={selectAllRef}
-                type="checkbox"
-                checked={allSelected}
-                disabled={!!operation}
-                onChange={toggleAll}
-              />
-              Select all ({files.length})
-              {selectedFiles.length > 0 && (
-                <span className="folio-resource-chip">{selectedFiles.length} selected</span>
-              )}
-            </label>
             <SortPicker label="Sort deleted files" choices={fileOrderChoices} value={order} onChange={setOrder} />
           </div>
         )}
       </div>
+      {files.length > 0 && (
+        <div className="folio-selection">
+          <label>
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allSelected}
+              disabled={!!operation}
+              onChange={toggleAll}
+            />
+            Select all
+          </label>
+          {selectedFiles.length > 0 && (
+            <>
+              <span>{selectedFiles.length} selected</span>
+              <Button size="sm" variant="outline" disabled={!!operation} onClick={() => void run('restore', selectedFiles)}>
+                <RotateCcw size={16} aria-hidden="true" /> Restore
+              </Button>
+              <Button size="sm" variant="danger" disabled={!!operation} onClick={() => setToDelete(selectedFiles)}>
+                <Trash2 size={16} aria-hidden="true" /> Delete permanently
+              </Button>
+              <Button size="sm" variant="ghost" disabled={!!operation} onClick={clearSelection}>Clear</Button>
+            </>
+          )}
+        </div>
+      )}
       <div className="folio-resource-list" aria-busy={!!operation}>
         <TrashRows trash={trash} order={order} />
       </div>

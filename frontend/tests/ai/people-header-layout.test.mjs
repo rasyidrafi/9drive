@@ -46,7 +46,7 @@ const baseStatus = {
   history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: [],
 }
 
-function mockPeopleFetch(status = baseStatus) {
+function mockPeopleFetch(status = baseStatus, detailFaces = []) {
   const searches = []
   const requests = []
   spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
@@ -62,7 +62,7 @@ function mockPeopleFetch(status = baseStatus) {
     }
     if (url.includes('/faces')) {
       const person = url.includes('personId=')
-      return Response.json({ items: [], total: 0, revision: 3, person: person ? ada : null })
+      return Response.json({ items: person ? detailFaces : [], total: person ? detailFaces.length : 0, revision: 3, person: person ? ada : null })
     }
     return Response.json({ items: [ada], total: 1, revision: 3 })
   })
@@ -177,24 +177,66 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   assert.ok(document.activeElement === restoredSearch, 'focus returns to search')
 })
 
-test('person detail keeps title and refresh aligned and hides search until back to people', async () => {
-  const { requests } = mockPeopleFetch()
+test('person detail uses folder-style navigation and puts grouping status beside its actions', async () => {
+  const { requests } = mockPeopleFetch({ ...baseStatus, failed: 1 })
   const { document } = await renderPage()
+  assert.match(document.body.textContent, /People processing failed for 1 item/)
   const card = document.querySelector('button[aria-label="View Ada: 3 files"]')
   assert.ok(card)
   await act(async () => card.click())
+  assert.doesNotMatch(document.body.textContent, /People processing failed for 1 item/)
 
-  const header = document.querySelector('header.folio-hero')
-  assert.equal(header.querySelector('h1.folio-title').textContent, 'People')
-  assert.ok(header.querySelector('.people-search') === null, 'search is hidden')
-  assert.ok(header.querySelector('.people-header-actions button[aria-label="Refresh people"]'))
-  assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
+  assert.ok(document.querySelector('header.folio-hero') === null, 'People overview heading is hidden')
+  const back = document.querySelector('nav.folio-path button')
+  assert.equal(back?.textContent.trim(), 'Back to people')
+  assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
+  const title = document.querySelector('h2#people-detail-title')
+  assert.equal(title.textContent, 'Ada')
+  assert.ok(title.classList.contains('text-lg') && title.classList.contains('font-semibold'))
+  assert.ok(!title.classList.contains('folio-title'))
+  const refresh = document.querySelector('button[aria-label="Refresh people"]')
+  const pending = [...document.querySelectorAll('[role="status"]')].find(item => item.textContent.includes('Grouping faces…'))
+  assert.ok(refresh && back.closest('nav').parentElement === refresh.parentElement.parentElement, 'refresh shares the back navigation row')
+  assert.ok(pending)
+  assert.ok(pending.classList.contains('sm:ml-auto'))
+  assert.ok(pending.parentElement.querySelector('button') !== null)
   assert.ok(requests.some(url => url.includes('view=identity') && url.includes('personId=person-1')))
   assert.ok(document.querySelector('.people-tab-bar') === null, 'detail hides the tab bar')
 
   await clickButton(document, 'Back to people')
+  assert.match(document.body.textContent, /People processing failed for 1 item/)
+  const header = document.querySelector('header.folio-hero')
+  assert.equal(header.querySelector('h1.folio-title').textContent, 'People')
   assert.ok(header.querySelector('input[aria-label="Search people by name"]'))
   assert.ok(document.querySelector('.people-tab-bar'))
+  await clickButton(document, 'Review (4)')
+  assert.doesNotMatch(document.body.textContent, /People processing failed for 1 item/)
+})
+
+test('person detail displays every face in a flat gallery and retains selection and photo viewing', async () => {
+  const detailFaces = [
+    { id: 'face-1', fileId: 'file-1', profileId: 'model-a', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 0 },
+    { id: 'face-2', fileId: 'file-1', profileId: 'model-s', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-01T00:00:00Z', slot: 1 },
+    { id: 'face-3', fileId: 'file-2', profileId: 'model-a', personId: 'person-1', confirmed: true, suggestion: null, alternative: null, skipped: false, date: '2026-01-02T00:00:00Z', slot: 0 },
+  ]
+  mockPeopleFetch(baseStatus, detailFaces)
+  const { document } = await renderPage('/people?identityId=person-1')
+  const grid = document.querySelector('[aria-label="Person faces"]')
+  assert.ok(grid)
+  assert.deepEqual([...grid.querySelectorAll('[data-face]')].map(button => button.dataset.face), ['face-1', 'face-2', 'face-3'])
+  assert.equal(grid.querySelectorAll('input[type="checkbox"]').length, 3)
+  assert.ok(document.querySelector('[aria-label="Faces in this photo"]') === null)
+  assert.match(grid.querySelector('input').getAttribute('aria-label'), /Face A/)
+  const checkboxes = grid.querySelectorAll('input[type="checkbox"]')
+  await act(async () => checkboxes[0].click())
+  assert.equal(checkboxes[0].checked, true)
+  assert.match(document.querySelector('[aria-label="Selected face actions"]').textContent, /1 face selected/)
+  await act(async () => grid.querySelector('[data-face="face-2"]').click())
+  assert.equal(checkboxes[1].checked, true)
+  assert.match(document.querySelector('[aria-label="Selected face actions"]').textContent, /2 faces selected/)
+  const open = grid.querySelector('button[aria-label^="View original photo for Face 1"]')
+  await act(async () => open.click())
+  assert.ok(document.querySelector('dialog[aria-labelledby="people-photo-title"]'))
 })
 
 test('an identity deep link opens by ID and can switch to archived local model groups', async () => {

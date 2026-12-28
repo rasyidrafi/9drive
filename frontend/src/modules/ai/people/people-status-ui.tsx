@@ -20,7 +20,7 @@ function StatusErrorBanner({ state, busy, onRetry }: { state: PeopleStatusState;
   )
 }
 
-function ProcessingBanners({ status }: { status: Status | null }) {
+function ProcessingBanners({ status, showFailures }: { status: Status | null; showFailures: boolean }) {
   if (status === null || !status.enabled || !status.indexing) return null
   return (
     <>
@@ -30,7 +30,7 @@ function ProcessingBanners({ status }: { status: Status | null }) {
       {status.pendingIndex > 0 && <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
         Waiting for biometric indexing: {plural(status.pendingIndex, 'face')}.
       </p>}
-      {status.failed > 0 && <p role="alert" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+      {showFailures && status.failed > 0 && <p role="alert" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
         People processing failed for {plural(status.failed, 'item')}. Check indexing or retry grouping in <a className="underline" href="/settings#ml-people-title">People settings</a>.
       </p>}
     </>
@@ -56,11 +56,11 @@ export function PeoplePendingStatus({ status, allowed }: { status: Status | null
   )
 }
 
-export function PeopleStatusBanners({ state, allowed, busy }: { state: PeopleStatusState; allowed: boolean; busy: boolean }) {
+export function PeopleStatusBanners({ state, allowed, busy, showFailures = true }: { state: PeopleStatusState; allowed: boolean; busy: boolean; showFailures?: boolean }) {
   return (
     <>
       <StatusErrorBanner state={state} busy={busy} onRetry={state.retry} />
-      <ProcessingBanners status={state.status} />
+      <ProcessingBanners status={state.status} showFailures={showFailures} />
       <UnhealthyBanner status={state.status} allowed={allowed} />
     </>
   )

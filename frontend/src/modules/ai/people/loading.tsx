@@ -5,6 +5,7 @@ import { Bone, EmptySkeleton, LoadingRegion } from '@/components/ui/skeleton'
 import './people.css'
 
 export const photoGrid = 'grid grid-cols-2 gap-x-5 gap-y-7 min-[761px]:grid-cols-3 lg:grid-cols-4'
+export const personFaceGrid = 'grid grid-cols-2 gap-2 min-[520px]:grid-cols-3 min-[700px]:grid-cols-4 lg:grid-cols-6'
 export const peopleGrid = `${photoGrid} xl:grid-cols-5`
 
 export function PeopleSettingsLoading() {
@@ -33,22 +34,14 @@ export function PeopleGridLoading({
   return (
     <LoadingRegion
       label={`Loading ${kind}…`}
-      className={kind === 'photos' ? photoGrid : peopleGrid}
+      className={kind === 'photos' ? personFaceGrid : peopleGrid}
     >
       {Array.from({ length: Math.min(count, MAX_SKELETON_COUNT) }, (_slot, index) => (
         <div key={index}>
           <Bone
-            className={kind === 'faces' ? 'aspect-[4/3] rounded-xl' : 'aspect-[16/10] rounded-xl'}
+            className={kind === 'photos' ? 'aspect-square rounded-xl' : kind === 'faces' ? 'aspect-[4/3] rounded-xl' : 'aspect-[16/10] rounded-xl'}
           />
-          {kind === 'photos' ? (
-            <>
-              <div className="mt-1.5 flex h-4 items-center">
-                <Bone w="50%" h={10} />
-              </div>
-              <Bone className="mt-2 size-16 rounded-lg sm:size-20" />
-              <Bone className="mt-1" w={56} h={16} />
-            </>
-          ) : (
+          {kind !== 'photos' && (
             <>
               <div className="mt-2 flex h-5 items-center">
                 <Bone w="67%" h={12} />

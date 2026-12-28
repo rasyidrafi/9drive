@@ -1,4 +1,4 @@
-import { RotateCcw, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { ResourceNotice } from '@/components/drive/ResourceUI'
 import { Button } from '@/components/ui/button'
@@ -11,10 +11,7 @@ export function TrashPage() {
   const { operation, notice } = trash
   return (
     <>
-      <PageHeader
-        title="Trash"
-        actions={trash.selectedFiles.length > 0 ? <SelectionActions trash={trash} /> : undefined}
-      />
+      <PageHeader title="Trash" />
       {operation === 'restore' && (
         <p role="status" className="mb-2 text-dim">
           Restoring files…
@@ -24,31 +21,6 @@ export function TrashPage() {
       <TrashListing trash={trash} />
       {trash.toast}
       <DeleteDialog trash={trash} />
-    </>
-  )
-}
-
-function SelectionActions({ trash }: { trash: ReturnType<typeof useTrash> }) {
-  const { selectedFiles, operation, run, setToDelete } = trash
-  return (
-    <>
-      <Button
-        type="button"
-        onClick={() => void run('restore', selectedFiles)}
-        disabled={!!operation}
-      >
-        <RotateCcw aria-hidden="true" />
-        Restore ({selectedFiles.length})
-      </Button>
-      <Button
-        type="button"
-        variant="danger"
-        onClick={() => setToDelete(selectedFiles)}
-        disabled={!!operation}
-      >
-        <Trash2 aria-hidden="true" />
-        Delete permanently
-      </Button>
     </>
   )
 }

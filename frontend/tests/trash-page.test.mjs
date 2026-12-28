@@ -38,7 +38,7 @@ beforeAll(async () => {
 
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-test('Trash uses the compact heading with selection and sort controls together', async () => {
+test('Trash matches the file selection toolbar and keeps sorting in the heading', async () => {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   try {
@@ -48,12 +48,21 @@ test('Trash uses the compact heading with selection and sort controls together',
     const heading = container.querySelector('#trash-files-heading')?.closest('.folio-section')
     const tools = heading?.querySelector('.folio-tools')
     assert.ok(tools?.querySelector('[aria-label="Sort deleted files"]'))
-    const selectAll = tools?.querySelector('input[type="checkbox"]')
+    const selection = container.querySelector('.folio-selection')
+    const selectAll = selection?.querySelector('input[type="checkbox"]')
     assert.ok(selectAll)
+    assert.equal(selection.querySelector('label')?.textContent.trim(), 'Select all')
+    assert.ok(!selection.textContent.includes('selected'))
     await act(async () => selectAll.click())
     assert.equal(selectAll.checked, true)
-    assert.match(container.textContent, /Restore \(1\)/)
-    assert.match(container.textContent, /1 selected/)
+    assert.match(selection.textContent, /1 selected/)
+    assert.match(selection.textContent, /Restore/)
+    assert.match(selection.textContent, /Delete permanently/)
+    const clear = [...selection.querySelectorAll('button')].find(button => button.textContent.trim() === 'Clear')
+    assert.ok(clear)
+    await act(async () => clear.click())
+    assert.equal(selectAll.checked, false)
+    assert.ok(!selection.textContent.includes('selected'))
   } finally {
     await act(async () => root.unmount())
     container.remove()
