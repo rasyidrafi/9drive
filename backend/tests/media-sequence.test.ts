@@ -4,7 +4,7 @@ import * as childProcess from 'node:child_process'
 import { ChildProcess, execFile, type SpawnOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { watch } from 'node:fs'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -321,10 +321,12 @@ test('decoder cancellation kills the subprocess and overflow is bounded', async 
   const pid = Number(await readFile(pidfile, 'utf8'))
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
   const args = JSON.parse(await readFile(argsfile, 'utf8')) as string[]
-  for (const [option, value] of [['-protocol_whitelist', 'pipe'], ['-format_whitelist', 'apng'],
-    ['-codec_whitelist', 'apng'], ['-threads', '1'], ['-ignore_loop', '1'], ['-i', 'pipe:0']]) {
+  for (const [option, value] of [['-protocol_whitelist', 'file,pipe'], ['-format_whitelist', 'apng'],
+    ['-codec_whitelist', 'apng'], ['-threads', '1'], ['-ignore_loop', '1']]) {
     assert.equal(args[args.indexOf(option) + 1], value)
   }
+  assert.match(args[args.indexOf('-i') + 1], /9drive-apng-.*\/input\.png$/)
+  await assert.rejects(access(args[args.indexOf('-i') + 1]), { code: 'ENOENT' })
   assert.ok(args.includes('-max_alloc') && args.includes('-max_pixels') && args.includes('-nostdin'))
   assert.equal(args.at(-1), 'pipe:1')
 
@@ -344,12 +346,16 @@ test('sequence abort during spawn waits for child close without writing the imag
   Object.defineProperties(child, { stdin: { value: stdin }, stdout: { value: new PassThrough() } })
   const kill = spyOn(child, 'kill').mockImplementation(() => child.emit('error', new Error('kill failed')))
   const decoderProcess: { spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess } = childProcess
+  let started!: () => void
+  const spawned = new Promise<void>(resolve => { started = resolve })
   spyOn(decoderProcess, 'spawn').mockImplementation(() => {
     controller.abort()
+    started()
     return child
   })
   const result = sequenceFrames(input, { mime: 'image/png', signal: controller.signal })
   const rejected = assert.rejects(result, /image sequence aborted/)
+  await spawned
   assert.equal(kill.mock.calls.length, 1)
   assert.equal(writes.mock.calls.length, 0)
   const state = await Promise.race([result.then(() => 'done', () => 'failed'), new Promise(resolve => setImmediate(() => resolve('waiting')))])

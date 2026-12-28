@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import sharp from 'sharp'
 import { mediaConfig } from '../../config/media.js'
 import { parseApng, PNG_IHDR_END, type ApngPlan } from './sequence-apng.js'
@@ -87,7 +90,7 @@ async function run(program: 'ffmpeg' | 'ffprobe', options: RunOptions): Promise<
 }
 
 function decoderInputArgs(format: 'mov' | 'apng', maxPixels: number): string[] {
-  const common = ['-v', 'error', '-max_alloc', String(MAX_ALLOC_BYTES), '-protocol_whitelist', 'pipe', '-format_whitelist', format]
+  const common = ['-v', 'error', '-max_alloc', String(MAX_ALLOC_BYTES), '-protocol_whitelist', format === 'apng' ? 'file,pipe' : 'pipe', '-format_whitelist', format]
   const threadsAndPixels = ['-threads', '1', '-max_pixels', String(maxPixels)]
   if (format === 'apng') return [...common, '-codec_whitelist', 'apng', ...threadsAndPixels,
     '-ignore_loop', '1', '-default_fps', '10', '-noautorotate', '-f', format]
@@ -223,13 +226,22 @@ async function collectFrames(result: RunResult, { width, height, plan, selected,
 async function decodeSequence(request: DecodeRequest): Promise<Frame[]> {
   const { input, signal, plan, selected, width, height } = request
   const inputArgs = decoderInputArgs(plan.pngColours ? 'apng' : 'mov', decoderPixels(plan))
-  const result = await run('ffmpeg', {
-    args: [...inputArgs, '-nostdin', ...PIPE_INPUT, '-filter_threads', '1', ...buildFilters(plan, request), '-an', '-sn', '-dn',
-      '-fps_mode', 'passthrough', '-frames:v', String(selected.length), '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'],
-    input, signal, maxOutput: width * height * RGBA_CHANNELS * selected.length, milliseconds: DECODE_TIMEOUT_MS,
-  })
-  checkAbort(signal)
-  return await collectFrames(result, request)
+  // WHY: APNG demuxers in some FFmpeg releases require seekable input.
+  const directory = plan.pngColours ? await mkdtemp(join(tmpdir(), '9drive-apng-')) : undefined
+  try {
+    const path = directory === undefined ? undefined : join(directory, 'input.png')
+    if (path !== undefined) await writeFile(path, input, { mode: 0o600, signal })
+    checkAbort(signal)
+    const result = await run('ffmpeg', {
+      args: [...inputArgs, '-nostdin', ...(path !== undefined ? ['-i', path] : PIPE_INPUT), '-filter_threads', '1', ...buildFilters(plan, request), '-an', '-sn', '-dn',
+        '-fps_mode', 'passthrough', '-frames:v', String(selected.length), '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'],
+      input: path !== undefined ? Buffer.alloc(0) : input, signal, maxOutput: width * height * RGBA_CHANNELS * selected.length, milliseconds: DECODE_TIMEOUT_MS,
+    })
+    checkAbort(signal)
+    return await collectFrames(result, request)
+  } finally {
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true })
+  }
 }
 
 export async function sequenceFrames(input: Buffer, { mime, signal }: { mime: string; signal: AbortSignal }): Promise<Frame[]> {

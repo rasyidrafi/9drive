@@ -160,7 +160,7 @@ test('MediaWorkers owns thumbnail routing while the parent owns the Workers head
   assert.match(workers, /Thumbnail routing/)
   assert.match(workers, /filteredHash\('jobs', 'thumbnails'\)/)
   const jobs = source.slice(source.indexOf('export function MediaJobs'), source.indexOf('export function MediaProcessing'))
-  assert.match(jobs, /<h4 className="font-semibold">Recent jobs<\/h4>/)
+  assert.match(jobs, /<SettingsSectionHeader title="Recent jobs" wrap \/>/)
   assert.match(jobs, /Retry failed jobs/)
   assert.match(jobs, /filteredHash\('workers', 'thumbnails'\)/)
   const processing = source.slice(source.indexOf('export function MediaProcessing'))
