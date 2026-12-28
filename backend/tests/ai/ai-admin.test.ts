@@ -131,6 +131,8 @@ Reflect.set(prisma.aiLabelTaxonomy, 'findUnique', async ({ where }: Row) => wher
   ? { version: DEFAULT_TAXONOMY_V1.version, document: DEFAULT_TAXONOMY_V1 } : null)
 Reflect.set(prisma.aiLabelTaxonomy, 'createMany', async () => ({ count: 0 }))
 
+const filePeople = new Map<string, Row[]>()
+
 // In-memory stand-in for predicate/response tests. Track locking reads within a
 // transaction, and make conditional writes atomic, without an external database.
 Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, options: Row) => {
@@ -142,6 +144,19 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
       const sql = ('sql' in query ? query.sql : query.join('?')).replace(/\s+/g, ' ').trim()
       if (sql.includes('UTC_TIMESTAMP(3) AS ts')) return [{ ts: new Date() }]
       const values = 'sql' in query ? query.values : params
+      if (sql.includes('SELECT a.result_id AS resultId')) {
+        assert.equal(options.isolationLevel, 'RepeatableRead')
+        assert.match(sql, /JOIN ai_people_states ps ON ps.user_id=a.user_id AND ps.enabled=TRUE/)
+        assert.match(sql, /JOIN ai_vector_policies vp ON vp.user_id=a.user_id AND vp.face=TRUE/)
+        assert.match(sql, /c.user_id=a.user_id AND c.profile_id=a.profile_id AND c.id=a.cluster_id/)
+        assert.match(sql, /i.user_id=c.user_id AND i.id=c.identity_id/)
+        assert.match(sql, /r.completed_at=s.version.*r.source_version = SHA2/)
+        assert.match(sql, /a.file_id=\? AND a.result_id IN .* AND s.available=TRUE AND COALESCE\(i.hidden,FALSE\)=FALSE/)
+        const [userId] = values
+        const [fileId, resultId] = values.slice(-2)
+        return (filePeople.get(resultId) ?? []).filter(row => row.userId === userId && row.fileId === fileId && row.visible)
+          .map(row => ({ resultId, slot: row.slot, id: row.id, name: row.name }))
+      }
       if (sql.includes('FROM ai_results r')) {
         assert.equal(options.isolationLevel, 'RepeatableRead')
         assert.match(sql, /r.source_version = SHA2/)
@@ -807,15 +822,22 @@ test('file results are private read-only summaries without biometric or embeddin
   addJob({ task: 'image.ocr', status: 'completed', result: { text: 'secret' } })
   assert.equal((await call('GET', path, undefined, memberToken)).status, 403)
   assert.equal((await call('GET', `/files/${addFile({ userId: other }).id}/results`)).status, 404)
+  const faceResult = results.get(jobIds.get('face.analysis')!)!
+  filePeople.set(faceResult.id, [
+    { userId: other, fileId, slot: 0, id: 'foreign-face', name: 'Foreign', visible: true },
+    { userId: file.userId, fileId, slot: 1, id: 'hidden-face', name: 'Hidden', visible: false },
+    { userId: file.userId, fileId, slot: 0, id: 'named-face', name: 'Ada', visible: true },
+  ])
   const response = await call('GET', path)
   assert.equal(response.status, 200)
   assert.ok(!('multiFrame' in response.body))
+  assert.doesNotMatch(JSON.stringify(response.body), /foreign-face|hidden-face|Foreign|Hidden/)
   assert.doesNotMatch(JSON.stringify(response.body), /vector|quality|secret/)
   for (const row of response.body.tasks) {
     const job = row.jobs.find((job: Row) => job.id === jobIds.get(row.task))
     const expected: Row = { ...outputs, 'image.embedding': { dimensions: 512 },
       'face.analysis': { detections: [
-        { isFace: true, box: { label: 'Face', box: spatial.box, score: spatial.score },
+        { isFace: true, faceId: 'named-face', box: { label: 'Ada', box: spatial.box, score: spatial.score },
           frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] },
         { isFace: true, box: { label: 'Face', box: later.box, score: later.score },
           frames: [{ frameIndex: 2, score: 0.9, box: spatial.box, timestampMs: 330 }] },

@@ -67,8 +67,17 @@ test('grid search binds literal text, applies visibility and scope before counti
   assert.match(statement.sql, /a\.profile_id=\? AND COALESCE\(i\.hidden,FALSE\)=\? AND LOCATE/)
   assert.match(statement.sql, /COUNT\(DISTINCT file_id\).*GROUP BY kind, card_id/)
   assert.match(statement.sql, /JOIN page_cards pc ON pc\.kind=m\.kind AND pc\.card_id=m\.card_id/)
-  assert.match(statement.sql, /ORDER BY photo_count DESC, card_id, kind LIMIT \? OFFSET \?/)
   assert.match(statement.sql, /ORDER BY COALESCE\(manual_id=face_id,FALSE\) DESC, confirmed DESC, core DESC, profile_id, gallery_at DESC, file_id, slot, face_id/)
+})
+
+test('People grids order named cards alphabetically before pagination and keep unnamed cards last', async () => {
+  for (const mode of ['unified', 'byProfile'] as const) {
+    const { tx, queries } = reader([[{ total: 52n, id: null }]])
+    await readPeoplePage(tx, { ...grid, mode, offset: 40 })
+    const order = "ORDER BY NULLIF(TRIM(pc.name), '') IS NULL, NULLIF(TRIM(pc.name), '') COLLATE utf8mb4_unicode_ci, pc.photo_count DESC, pc.card_id, pc.kind"
+    assert.ok(queries[0].sql.includes(`${order} LIMIT ? OFFSET ?`))
+    assert.ok(queries[0].sql.endsWith(order))
+  }
 })
 
 test('the model grid retains linked cluster cards and returns the scoped fallback cover', async () => {
@@ -179,6 +188,7 @@ test('review uses face offsets and counts only rows with visible, live, non-reje
   assert.doesNotMatch(faces.sql, /page_files/)
   assert.equal(faces.values[0], 'owner')
   assert.deepEqual(faces.values.slice(-2), [1, 1])
+  assert.doesNotMatch(choices.sql, /TRIM\(pc\.name\)/)
   assert.equal(choices.values[0], 'owner')
   assert.deepEqual(choices.values.slice(-3), ['["one","another"]', 2, 0])
 })

@@ -27,6 +27,7 @@ export type DetectionGroup = {
   box: DetailBox
   frames: DetectionFrame[]
   isFace: boolean
+  faceId?: string
 }
 export type Output =
   | { labels: ClassificationLabel[] }

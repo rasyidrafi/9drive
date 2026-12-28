@@ -7,6 +7,7 @@ import { useTimedDetections, type TimedBox } from '@/components/drive/timed-dete
 import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
 import { jobStatusText, jobModelText, publishedModelText, type Task } from './machine-learning'
 import { taskName } from './task-names'
+import Thumbnail from './people/thumbnail'
 import { FileImageSimilarity } from './file-image-similarity'
 import { displayBoxes, jobMessage, sectionOrder, selectedJob, useFileImageTaskState, type DetectionFrame, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
 
@@ -103,19 +104,27 @@ function timedBox(group: DetectionGroup, frame: DetectionFrame): TimedBox {
 
 type ShowFrame = (box: TimedBox) => void
 
+function FacePreview({ group }: { group: DetectionGroup }) {
+  if (!group.isFace || group.faceId === undefined) return null
+  return <Thumbnail id={group.faceId} alt={`${group.box.label} thumbnail`} className="size-12 shrink-0 rounded-lg" />
+}
+
 function FrameDetails({ group, show }: { group: DetectionGroup; show?: ShowFrame }) {
   const { frames } = group
   return <div className="text-xs text-dim">
     <p>Detected in {frames.length} {frames.length === 1 ? 'frame' : 'frames'}</p>
-    <details><summary className="cursor-pointer">View frame details</summary>
-      {frames.map(frame => {
-        const time = `${(frame.timestampMs / millisecondsPerSecond).toFixed(timestampDecimalPlaces)} s`
-        return <p key={frame.frameIndex} className="flex items-center gap-2">
-          <span>Frame {frame.frameIndex + 1} · {time} · {percent(frame.score)}</span>
-          {show && <button type="button" className="ml-auto text-accent underline underline-offset-2"
-            aria-label={`Show ${group.box.label} at ${time}`} onClick={() => show(timedBox(group, frame))}>Show</button>}
-        </p>
-      })}
+    <details open={group.isFace}><summary className="cursor-pointer">View frame details</summary>
+      <div className="flex items-start gap-2 pt-1">
+        <FacePreview group={group} />
+        <div className="min-w-0 grow">{frames.map(frame => {
+          const time = `${(frame.timestampMs / millisecondsPerSecond).toFixed(timestampDecimalPlaces)} s`
+          return <p key={frame.frameIndex} className="flex items-center gap-2">
+            <span>Frame {frame.frameIndex + 1} · {time} · {percent(frame.score)}</span>
+            {show && <button type="button" className="ml-auto text-accent underline underline-offset-2"
+              aria-label={`Show ${group.box.label} at ${time}`} onClick={() => show(timedBox(group, frame))}>Show</button>}
+          </p>
+        })}</div>
+      </div>
     </details>
   </div>
 }
@@ -128,12 +137,14 @@ function DetectionRows({ groups, showing, offset, multiFrame, show }: DetectionR
   if (!groups.length) return null
   return <ul className="max-h-60 space-y-1 overflow-y-auto">
     {numberedBoxes(groups, group => group.box).map(({ item, object, index, key }) => {
+      const discloseFrames = (multiFrame || show) && item.frames.length > 0
       return <li key={key}>
         <div className="flex items-center gap-2">
+          {!discloseFrames && <FacePreview group={item} />}
           {showing && <BoxNumber index={offset + index} />}
           <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
         </div>
-        {(multiFrame || show) && item.frames.length > 0 && <FrameDetails group={item} show={show} />}
+        {discloseFrames && <FrameDetails group={item} show={show} />}
       </li>
     })}
   </ul>

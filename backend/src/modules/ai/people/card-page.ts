@@ -66,12 +66,16 @@ async function cardPage(tx: Tx, options: ReadScope & Page & { selector: CardSele
   const album = options.selector.type === 'album'
   const frameCount = album ? Prisma.sql`, COUNT(*) AS frame_count` : Prisma.empty
   const frameColumn = album ? Prisma.sql`, pc.frame_count AS frameTotal` : Prisma.empty
+  const nameOrder = options.selector.type === 'grid'
+    ? Prisma.sql`NULLIF(TRIM(pc.name), '') IS NULL, NULLIF(TRIM(pc.name), '') COLLATE utf8mb4_unicode_ci,`
+    : Prisma.empty
+  const order = Prisma.sql`${nameOrder} pc.photo_count DESC, pc.card_id, pc.kind`
   const rows = await tx.$queryRaw<CardPageRow[]>`
     WITH live_members AS (${cardMembers(options)}), card_counts AS (
       SELECT kind, card_id, identity_id, name, hidden, provisional, COUNT(DISTINCT file_id) AS photo_count ${frameCount}
       FROM live_members GROUP BY kind, card_id, identity_id, name, hidden, provisional
     ), page_cards AS (
-      SELECT * FROM card_counts ORDER BY photo_count DESC, card_id, kind LIMIT ${options.limit} OFFSET ${options.offset}
+      SELECT pc.* FROM card_counts pc ORDER BY ${order} LIMIT ${options.limit} OFFSET ${options.offset}
     ), page_members AS (
       SELECT m.* FROM live_members m JOIN page_cards pc ON pc.kind=m.kind AND pc.card_id=m.card_id
     ), ranked_covers AS (
@@ -91,7 +95,7 @@ async function cardPage(tx: Tx, options: ReadScope & Page & { selector: CardSele
     LEFT JOIN page_cards pc ON TRUE
     LEFT JOIN ranked_covers rc ON rc.kind=pc.kind AND rc.card_id=pc.card_id AND rc.cover_position=1
     LEFT JOIN card_membership cm ON cm.kind=pc.kind AND cm.card_id=pc.card_id
-    ORDER BY pc.photo_count DESC, pc.card_id, pc.kind`
+    ORDER BY ${order}`
   return {
     total: Number(rows[0].total),
     frameTotal: rows[0].id === null || rows[0].frameTotal === undefined ? undefined : Number(rows[0].frameTotal),

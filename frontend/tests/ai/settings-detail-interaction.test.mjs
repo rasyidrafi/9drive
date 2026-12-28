@@ -1322,23 +1322,47 @@ for (const video of [true, false]) {
   })
 }
 
+test('still face results show the assigned name in the overlay and the crop inline', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const task = 'face.analysis'
+  const named = { ...detection({ ...detectedFace, label: 'Ada' }), isFace: true, faceId: 'ada' }
+  const unnamed = { ...detection(detectedFace), faceId: 'unnamed' }
+  globalThis.fetch = async path => {
+    if (path.includes('/thumbnail')) return new Response(null, { status: 404 })
+    return Response.json({ tasks: [{ task, jobs: [resultJob(task, { detections: [named, unnamed] })] }] })
+  }
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let boxes
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'still', onBoxes: next => { boxes = next } })))
+  await act(async () => button('Face & object detection').click())
+  assert.ok(container.querySelector('li :is(img[alt="Ada thumbnail"], [aria-label="Ada thumbnail"])'))
+  assert.ok(container.querySelector('li :is(img[alt="Face thumbnail"], [aria-label="Face thumbnail"])'))
+  assert.doesNotMatch(container.textContent, /View frame details/)
+  await act(async () => button('Show on image').click())
+  assert.deepEqual(boxes.map(box => box.label), ['Ada', 'Face'])
+})
+
 test('animated results merge object and face markers from multiple models and clear them on close', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
   const frame = (box, timestampMs) => ({ box: box.box, score: box.score, frameIndex: timestampMs / 1000, timestampMs })
   const objects = [resultJob('image.object_detection', { detections: [detection(person, [frame(person, 0)])] }, { id: 'object-a', multiFrame: true }),
     resultJob('image.object_detection', { detections: [detection(person, [frame(person, 1000)])] }, { id: 'object-b', multiFrame: true })]
-  const faces = [resultJob('face.analysis', { detections: [detection(detectedFace, [frame(detectedFace, 2000)])] }, { id: 'face-a', multiFrame: true })]
-  globalThis.fetch = async () => Response.json({ tasks: [{ task: 'image.object_detection', jobs: objects }, { task: 'face.analysis', jobs: faces }] })
+  const faces = [resultJob('face.analysis', { detections: [{ ...detection({ ...detectedFace, label: 'Ada' }, [frame(detectedFace, 2000)]), isFace: true, faceId: 'ada' }] }, { id: 'face-a', multiFrame: true })]
+  globalThis.fetch = async path => path.includes('/thumbnail') ? new Response(null, { status: 404 }) : Response.json({ tasks: [{ task: 'image.object_detection', jobs: objects }, { task: 'face.analysis', jobs: faces }] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let observed
   function Observe() { observed = useTimedDetections(); return null }
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
     createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
   await act(async () => button('Face & object detection').click())
-  assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Person', 0], ['Person', 1000], ['Face', 2000]])
-  await act(async () => container.querySelector('[aria-label="Show Face at 2.000 s"]').click())
+  assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Person', 0], ['Person', 1000], ['Ada', 2000]])
+  const named = container.querySelector(':is(img[alt="Ada thumbnail"], [aria-label="Ada thumbnail"])').closest('details')
+  assert.equal(named.open, true)
+  assert.ok([...container.querySelectorAll('details')].filter(el => el.textContent.includes('Show')).some(el => !el.open))
+  await act(async () => container.querySelector('[aria-label="Show Ada at 2.000 s"]').click())
   assert.equal(observed.seek.timestampMs, 2000)
+  assert.equal(observed.seek.selected.label, 'Ada')
   await act(async () => button('Face & object detection').click())
   assert.deepEqual(observed.markers, [])
 })

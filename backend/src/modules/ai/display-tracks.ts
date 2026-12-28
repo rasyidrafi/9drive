@@ -65,7 +65,19 @@ export function displayTracks(regions: Region[], samples: SampleTimes) {
   return [...new Set(tracks.values())].map(track => summarizeTrack(track, samples))
 }
 
-function summarizeTrack(track: Set<Region>, samples: SampleTimes) {
+type FaceDisplay = { id: string; name: string | null }
+
+export function displayFaceTracks(faces: Region[], { samples, people }: { samples: SampleTimes; people?: ReadonlyMap<number, FaceDisplay> }) {
+  if ([...samplesByFrame(faces).keys()].some(index => !samples.at(index))) return null
+  return faces.map((face, slot) => {
+    const track = summarizeTrack([face], samples)
+    const person = people?.get(slot)
+    return person === undefined ? track : { ...track, faceId: person.id,
+      box: { ...track.box, label: person.name ?? track.box.label } }
+  })
+}
+
+function summarizeTrack(track: Iterable<Region>, samples: SampleTimes) {
   const regions = [...track]
   const best = regions.reduce((peak, row) => row.score > peak.score ? row : peak)
   const frames = regions

@@ -4,13 +4,16 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob, publishedResults } from './admin-jobs.js'
-import { displayTracks } from './display-tracks.js'
+import { displayFaceTracks, displayTracks } from './display-tracks.js'
 import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { resultPayloads, tasks } from './tasks.js'
+import { clusterIdentity, fromObservations, observationClusterOn, observationScope } from './people/read-scope.js'
 
 // WHY: Allowlist display fields so raw model output, especially biometric data, is never serialized.
-function displayResult({ task, result: value, frameDigests }: { task: string; result: unknown; frameDigests: unknown }) {
+function displayResult({ task, result: value, frameDigests, people }: {
+  task: string; result: unknown; frameDigests: unknown; people?: ReadonlyMap<number, { id: string; name: string | null }>
+}) {
   function project<Payload, Display>(
     schema: ZodType<Payload>,
     display: (result: Payload) => Display,
@@ -36,7 +39,7 @@ function displayResult({ task, result: value, frameDigests }: { task: string; re
       }))
     case 'face.analysis':
       return project(resultPayloads['face.analysis'], ({ faces }) => {
-        const detections = displayTracks(faces, parseFrameSamples(frameDigests))
+        const detections = displayFaceTracks(faces, { samples: parseFrameSamples(frameDigests), people })
         return detections && { detections }
       })
     default:
@@ -55,6 +58,28 @@ async function ownedTaskFile(
   if (!file || !mediaAllowsTask(file.mimeType, 'face.analysis'))
     throw new HttpError(HTTP.NOT_FOUND, 'FILE_NOT_FOUND', 'Media not found.')
   return file
+}
+
+type FaceDisplayRow = { resultId: string; slot: number; id: string; name: string | null }
+
+async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileId, ids }: { userId: string; fileId: string; ids: string[] }) {
+  const byResult = new Map<string, Map<number, FaceDisplayRow>>()
+  if (ids.length === 0) return byResult
+  const rows = await tx.$queryRaw<FaceDisplayRow[]>(Prisma.sql`
+    SELECT a.result_id AS resultId, a.slot, a.id, NULLIF(TRIM(i.name), '') AS name
+    ${fromObservations}
+    JOIN ai_people_states ps ON ps.user_id=a.user_id AND ps.enabled=TRUE
+    JOIN ai_vector_policies vp ON vp.user_id=a.user_id AND vp.face=TRUE
+    LEFT JOIN ai_clusters c ON ${observationClusterOn}
+    ${clusterIdentity}
+    WHERE ${observationScope({ userId })} AND a.file_id=${fileId} AND a.result_id IN (${Prisma.join(ids)})
+      AND s.available=TRUE AND COALESCE(i.hidden,FALSE)=FALSE`)
+  for (const row of rows) {
+    const slots = byResult.get(row.resultId) ?? new Map<number, FaceDisplayRow>()
+    slots.set(row.slot, row)
+    byResult.set(row.resultId, slots)
+  }
+  return byResult
 }
 
 type FileTaskOptions = { userId: string; fileId: string; includeResults?: boolean }
@@ -83,9 +108,12 @@ export function listFileTasks({ userId, fileId, includeResults = false }: FileTa
           select: { id: true, task: true, result: true, frameDigests: true },
         })
         : []
+      const people = await publishedFacePeople(tx, {
+        userId, fileId, ids: results.filter(row => row.task === 'face.analysis').map(row => row.id),
+      })
       const delays = await jobDelays(tx, { userId, jobs: rows })
       const outputs = new Map(results.map((row) => [row.id, {
-        output: displayResult(row), multiFrame: parseFrameSamples(row.frameDigests).length > 1,
+        output: displayResult({ ...row, people: people.get(row.id) }), multiFrame: parseFrameSamples(row.frameDigests).length > 1,
       }]))
       const video = isVideo(file.mimeType)
       return {
