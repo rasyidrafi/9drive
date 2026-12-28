@@ -36,6 +36,10 @@ function job(overrides: Partial<Job> = {}): Job {
 
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
   for (const [key, value] of Object.entries(where)) {
+    if (key === 'file' || key === 'user') {
+      if (!matches(row[key] as Record<string, unknown>, value as Record<string, unknown>)) return false
+      continue
+    }
     if (key === 'OR') {
       if (!(value as Record<string, unknown>[]).some(clause => matches(row, clause))) return false
       continue
@@ -111,7 +115,7 @@ function memoryDb() {
   return {
     db, jobs, objects,
     put(row: Job) { jobs.set(row.id, row); return row },
-    putObject(row: { id: string; jobId: string; objectId: string; state: string; session?: string | null }) {
+    putObject(row: { id: string; jobId: string; objectId: string; state: string; etag?: string; bytes?: bigint; session?: string | null }) {
       objects.set(row.id, { session: null, ...row }); return row
     },
   }
@@ -253,4 +257,29 @@ test('an expired validation lease is taken over by the next drain', async () => 
   assert.deepEqual(seen, [row.id])
   assert.equal(row.status, 'review')
   assert.notEqual(row.validationLeaseHash, tokenHash('stale'))
+})
+
+
+test('trusted completion requires a committed upload and live lease, skips decoding and always stages for review', async () => {
+  const fixture = install(memoryDb())
+  const row = fixture.put(job({ status: 'leased', leaseExpiresAt: new Date(0), mode: 'replace', originalBytes: 100n,
+    outputBytes: 10n, sha256: 'a'.repeat(64), sourceEtag: 'source', processingFinishedAt: null }))
+  Object.assign(row.file, { userId: row.userId })
+  const obj = { id: 'obj', jobId: row.id, objectId: 'object-1', state: 'uploading', bytes: 10n,
+    session: encryptText(JSON.stringify({ id: 'object-1', upload: 'u', offset: '10', parts: [] })) }
+  fixture.putObject(obj)
+  const finish = () => handoff(row as never, { normalized: false, trusted: true })
+  await assert.rejects(finish())
+  fixture.putObject({ ...obj, etag: 'committed' })
+  await assert.rejects(finish())
+  row.leaseExpiresAt = new Date(Date.now() + 60_000)
+  await finish()
+  assert.equal(row.status, 'review')
+  assert.equal(row.mode, 'review')
+  assert.equal(row.validationAttempts, 0)
+  assert.equal(row.leaseExpiresAt, null)
+  assert.equal(row.outputEtag, 'committed')
+  assert.ok(row.processingFinishedAt instanceof Date)
+  assert.equal(fixture.objects.get('obj')?.state, 'staged')
+  assert.equal(fixture.objects.get('obj')?.session, null)
 })

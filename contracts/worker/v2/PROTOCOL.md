@@ -219,9 +219,13 @@ A claim can include `job.directS3: true`. Clients may ignore it. With normal bea
 - After the usual `POST /jobs/{id}/output`, `{"action":"part","offset":"0"}` → `{url}`. PUT exactly one chunk to the signed staging part. Use the current acknowledged decimal offset, not an arbitrary range.
 - `{"action":"ack","offset":"0"}` → `{offset}`. The API checks the provider's part number, length and ETag, completes the final multipart upload and journals the new offset. Reopen the output session to reconcile lost acknowledgements.
 
-Never log signed URLs, follow redirects or send worker authorization or lease headers to storage. On `{direct:false}`, unsupported S3 signing/part listing, or rejected storage requests, use the original input GET or output PUT at the confirmed offset. Lease failures remain terminal for the attempt. Server-side validation, review and publication are unchanged; validation still reads provider data.
+Never log signed URLs, follow redirects or send worker authorization or lease headers to storage. On `{direct:false}`, unsupported S3 signing/part listing, or rejected storage requests, use the original input GET or output PUT at the confirmed offset. Lease failures remain terminal for the attempt. Direct transfer does not by itself grant trusted completion.
 
-In the compression namespace, successful `POST /jobs/:id/complete` means the uploaded result was durably queued for trusted validation, not that it passed validation. Stop renewing the encoder lease after handoff. A retry with the same lease proof is idempotent while the job is validating, in review or completed. Clients need not keep the request open for the decode. Do not put worker credentials in URLs or logs.
+### Trusted review completion
+
+Only on the API, set `COMPRESSION_TRUSTED_REVIEW` to a comma-separated list of explicitly trusted external compression worker UUIDs. This grants the worker authority to attest to the quality and digest of its own results, including relay transfers. A lease holder cannot enable this via request fields. On successful completion, a fully acknowledged upload with a recorded storage ETag is atomically staged in review mode without server-side content reads, hashing or decoding. The original remains untouched; automatic replacement is never allowed on this path. Remove the UUID and restart the API to restore independent validation for future handoffs.
+
+For all other workers, successful `POST /jobs/:id/complete` means the uploaded result was durably queued for trusted validation, not that it passed validation. Stop renewing the encoder lease after handoff. A retry with the same lease proof is idempotent while the job is validating, in review or completed. Clients need not keep the request open for the decode. Do not put worker credentials in URLs or logs.
 
 Compression heartbeats advertise tasks and concurrency (integer 1–4). Each lease renew request can include measured `progressPercent` (integer 0–100) and `etaSeconds` (integer 1–604800). Omit unknown values. These fields are informational only and never authorize a transition.
 

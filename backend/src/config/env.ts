@@ -11,6 +11,8 @@ const GIBIBYTE = 1_073_741_824
 const DEFAULT_UPLOAD_GIB = 5
 
 const envSchema = z.object({
+  COMPRESSION_TRUSTED_REVIEW: z.string().default('').transform(value => value.split(',').map(item => item.trim()).filter(Boolean))
+    .pipe(z.array(z.uuid())),
   COMPRESSION_DIRECT_S3: z.string().default('').transform(value => value.split(',').map(item => item.trim()).filter(Boolean))
     .pipe(z.array(z.string().regex(/^[a-f0-9-]{36}@[a-z0-9.-]+$/))),
   COMPRESSION_VALIDATION_MODE: z.enum(['embedded', 'dedicated']).default('embedded'),

@@ -118,10 +118,14 @@ export function completedDigest(job: Job, row: CompressionObject): string {
   return job.sha256
 }
 
-// WHY: Release the encoder lease only once the uploaded output is durably queued.
-export async function handoff(job: Job, { normalized }: { normalized: boolean }) {
+// WHY: Release the lease atomically with either the validation queue or the trusted review record.
+export async function handoff(job: Job, { normalized, trusted }: { normalized: boolean; trusted?: boolean }) {
   const row = await staged(job)
   completedDigest(job, row)
+  if (trusted) {
+    if (job.status !== 'leased' || !hasValue(row.etag) || row.bytes !== job.outputBytes) conflict()
+    return await stageForReview(job, { row, etag: row.etag, where: leaseWhere(job), trusted: { normalized } })
+  }
   const result = await prisma.compressionJob.updateMany({ where: leaseWhere(job), data: {
     status: 'validating', processingFinishedAt: new Date(), normalized,
     ...(normalized ? { mode: 'review' } : {}),
@@ -156,13 +160,14 @@ export async function validateAndStage(job: Job, { lease, signal }: { lease: str
   await stageForReview(live, { row, etag: output.etag, where: validationWhere(live, lease) })
 }
 
-async function stageForReview(live: Job, { row, etag, where }: {
-  row: CompressionObject; etag: string; where: Prisma.CompressionJobWhereInput
+async function stageForReview(live: Job, { row, etag, where, trusted }: {
+  row: CompressionObject; etag: string; where: Prisma.CompressionJobWhereInput; trusted?: { normalized: boolean }
 }) {
   await workerTransaction(async tx => {
     const changed = await tx.compressionJob.updateMany({ where: { ...where,
       file: { userId: live.userId, status: 'active', deletedAt: null, user: { status: 'active' } },
     }, data: { status: 'review',
+      ...(trusted ? { normalized: trusted.normalized, mode: 'review', processingFinishedAt: new Date() } : {}),
       leaseExpiresAt: null, validationLeaseHash: null, validationLeaseExpiresAt: null,
       outputEtag: etag, expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()

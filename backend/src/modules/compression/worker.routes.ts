@@ -4,6 +4,7 @@ import { requestCallback } from '../../middleware/express-callback.js'
 import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
 import { authenticate, heartbeat, MAX_COMPRESSION_CONCURRENCY, type Worker } from './auth.js'
 import { parseRenewal, recordStage } from './stage-progress.js'
@@ -134,7 +135,9 @@ compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) =>
   const { worker, proof } = scope(req, res)
   const { normalized } = z.object({ normalized: z.boolean().default(false) }).parse(req.body ?? {})
   try {
-    await handoff(await checkLease(worker, proof), { normalized })
+    const job = await checkLease(worker, proof)
+    const trusted = worker.userId === job.userId && worker.id === job.workerId && env.COMPRESSION_TRUSTED_REVIEW.includes(worker.id)
+    await handoff(job, { normalized, trusted })
   } catch (error) {
     // WHY: Two identical completions can race during the atomic handoff.
     if (!(error instanceof HttpError) || error.status !== HTTP.CONFLICT ||
