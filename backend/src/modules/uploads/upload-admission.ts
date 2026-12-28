@@ -5,6 +5,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { UPLOAD_EXPIRY_MS } from './upload-state.js'
 
 export const GOOGLE_INITIALIZING = 'google_initializing'
+const READY_GRACE_MS = 300_000
 const activeStatuses = [
   GOOGLE_INITIALIZING,
   'uploading',
@@ -27,12 +28,12 @@ export type UploadAdmission = Pick<UploadSessionInput, 'expectedSha256' | 'userI
 
 export async function assertNoUploadConflict(
   tx: Prisma.TransactionClient,
-  { userId, expectedSha256, allowDuplicate }: UploadAdmission,
+  { userId, expectedSha256, allowDuplicate, reclaimIdle }: UploadAdmission & { reclaimIdle?: boolean },
 ) {
   if (allowDuplicate === true) return
   const cutoff = new Date(Date.now() - UPLOAD_EXPIRY_MS)
   // WHY: Read the session first so atomic publication cannot slip between the two reads.
-  const session = await tx.uploadSession.findFirst({
+  const findSession = () => tx.uploadSession.findFirst({
     where: {
       userId,
       expectedSha256,
@@ -43,8 +44,17 @@ export async function assertNoUploadConflict(
         { createdAt: { gte: cutoff } },
       ],
     },
-    select: { id: true },
+    select: { id: true, status: true, createdAt: true },
   })
+  let session = await findSession()
+  const readyBefore = new Date(Date.now() - READY_GRACE_MS)
+  if (reclaimIdle === true && session?.status === 's3_ready' && session.createdAt < readyBefore) {
+    /* WHY: Under the admission lock, only replace an unused single PUT. A racing
+     * sender changes status atomically; recheck for that sender or another session. */
+    await tx.uploadSession.deleteMany({ where: { userId, expectedSha256, status: 's3_ready',
+      createdAt: { lt: readyBefore }, s3UpdatedAt: null, s3UploadId: null, s3Offset: 0n } })
+    session = await findSession()
+  }
   const file = await tx.file.findFirst({
     where: {
       userId,
@@ -66,7 +76,7 @@ export async function assertNoUploadConflict(
 export async function assertUploadAdmission(tx: Prisma.TransactionClient, admission: UploadAdmission) {
   if (admission.allowDuplicate === true) return
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${admission.userId} FOR UPDATE`
-  await assertNoUploadConflict(tx, admission)
+  await assertNoUploadConflict(tx, { ...admission, reclaimIdle: true })
 }
 
 export async function admitUpload<T>(
