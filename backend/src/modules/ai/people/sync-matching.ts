@@ -56,13 +56,13 @@ function samePoint(hit: Hit, point: Point) {
     hit.payload.slot === point.payload.slot && hit.payload.fingerprint === point.payload.fingerprint
 }
 
-function belongsToScope(source: CurrentSource, { userId, space, scopeEpoch }: RetrievalScope) {
+export function belongsToScope(source: CurrentSource, { userId, space, scopeEpoch }: RetrievalScope) {
   return source.userId === userId && source.profileId === space.profileId && source.task === space.task &&
     source.modelId === space.modelId && source.modelRevision === space.modelRevision &&
     source.scopeEpoch === scopeEpoch && source.indexCollection === space.collection
 }
 
-function canonicalFaces(source: CurrentSource, { scope, rows }: {
+export function canonicalFaces(source: CurrentSource, { scope, rows }: {
   scope: RetrievalScope; rows: ReadonlyMap<string, Face>
 }): Canonical[] {
   const entries: Canonical[] = []

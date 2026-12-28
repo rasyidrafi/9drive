@@ -49,7 +49,7 @@ The processing namespace supports six tasks:
 | `video.frame` | Extract the requested frame(s) from the leased video input. |
 | `ai.preview` | Generate bounded AI preview files; available only when AI is enabled. |
 | `people.thumbnail` | Generate people thumbnail files; available only when AI is enabled. |
-| `people.grouping` | Propose a People merge (not authoritative clustering); available only when AI is enabled. |
+| `people.grouping` | Propose scoped People linkage or a merge (not authoritative clustering); available only when AI is enabled. |
 
 Task-specific parameters live in the claimed job's `params` object. Do not put credentials, owner identifiers, raw URLs or unbounded diagnostics in `params`, `resources`, `capabilities` or `result`.
 
@@ -163,6 +163,7 @@ Completion acknowledges transport, **not publication**. The consumer independent
 * `ai.preview`: `{"frames":[{"file":"frame-0.webp","timestampMs":0}]}` requires 1 through the requested maximum distinct flat files, ordered by nondecreasing nonnegative safe-integer timestamps. Each is a valid WebP at most 2 MiB within the requested edge, without EXIF, XMP, ICCP or animation chunks. Duplicate files, descending timestamps or missing files are invalid. The exact encoded bytes are digest-bound; visually identical re-encodings are not substitutes. Inference workers receive bounded verified frames, not originals or provider credentials.
 * `people.thumbnail`: upload `thumbnail.webp`, a valid WebP at most 256 KiB and 192 px per edge. `result` can be `{}`; a differently named output is invalid.
 * `people.grouping`: input is bounded unnamed evidence from one profile with a `scope` object (`profileId`, `contractDigest`, `policyVersion`, `matcherVersion`, `snapshot`). Upload `proposal.json` containing `{"scope":{…},"pairing":null}` or the same envelope with `"pairing":{"personId":"cluster-id","sourceId":"cluster-id"}` (at most 4096 bytes). Echo the exact scope, including the snapshot. These IDs are local clusters, not user-linked identities. `result` can be `{}`. A null pairing is a valid no-proposal response; a missing file or wrong scope is invalid. The backend rechecks evidence and makes the final decision.
+  * `average-linkage-v3` also accepts `{scope,nodes,blocked}` for initial grouping. Each node contains `fixed` and `vectors` (at most 2048 total unit vectors); `blocked` lists incompatible zero-based index pairs. Return `proposal.json` as `{scope,joins}` (≤128 KiB). Each ordered `[keep,remove]` joins live nodes with mean cross-pair cosine ≥0.42, retaining the first index and propagating conflicts. Two fixed nodes never join. No names or file IDs are supplied. This variant requires a matching worker revision; do not translate unknown requests into null proposals.
 
 ### `POST /jobs/:id/fail`
 

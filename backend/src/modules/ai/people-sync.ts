@@ -1,3 +1,4 @@
+import { evidenceCurrent, runLinkage } from './people-linkage-sync.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { conflict, inventory, save, type Tx } from './people-repository.js'
@@ -67,23 +68,6 @@ async function proposeExternal(context: Context, { evidence, target, personId }:
     signal: groupingSignal(),
     check,
   })
-}
-
-async function evidenceCurrent(tx: Tx, { userId, profileId, space, resultIds, lock }: Context & {
-  resultIds: string[]; lock: boolean
-}) {
-  const ids = [...new Set(resultIds)]
-  if (!ids.length) return false
-  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT r.id
-    FROM ai_results r JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
-    JOIN ai_people_sources s ON s.result_id=r.id AND s.user_id=r.user_id AND s.profile_id=r.profile_id
-      AND s.file_id=r.file_id AND s.version=r.completed_at AND s.available=TRUE
-    JOIN ai_vector_entries e ON e.result_id=r.id AND e.user_id=r.user_id AND e.profile_id=r.profile_id
-      AND e.source_updated_at=r.completed_at
-    WHERE r.user_id=${userId} AND r.profile_id=${profileId} AND r.id IN (${Prisma.join(ids)})
-      AND r.task='face.analysis' AND ${eligibleResultSql()} AND e.state='indexed' AND e.collection=${space.collection}
-    ${lock ? Prisma.sql`FOR SHARE` : Prisma.empty}`
-  return rows.length === ids.length
 }
 
 async function hasUnavailableMergeReferences(tx: Tx, { userId, profileId, pairing }: ScopeKey & { pairing: GroupingPairing }) {
@@ -159,6 +143,7 @@ async function runBatch(context: Context) {
   const { userId, profileId, revision } = context
   const batch = await targets(prisma, context)
   if (!batch.length || !await hasConsent(context) || await hasIncompleteIndex(prisma, context)) return
+  if (await runLinkage(context, { batch, signal: groupingSignal(), consent: () => hasConsent(context) })) return
   const { ready, deferred } = await gather(context, batch)
   await prisma.$transaction(async tx => {
     const state = await lockWorkScope(tx, context)

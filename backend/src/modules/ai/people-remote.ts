@@ -1,3 +1,4 @@
+import { linkageReply, LINKAGE_BYTES, type LinkageRequest } from './people/linkage.js'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -198,12 +199,25 @@ export class GroupingDispatchError extends Error {
 export async function externalMergeProposal(
   { userId, book, input, signal, dispatch, check }: ExternalOptions & { book: Book; input: GroupingEvidence },
 ): Promise<ExternalProposal> {
-  const run = dispatch ?? platformDispatch
-  // WHY: Only bounded face evidence and vectors leave the backend; originals stay local.
   const request = groupingEvidence(book, input)
+  return await groupingDispatch({ userId, signal, dispatch, check }, { request, limit: MAX_PROPOSAL_BYTES,
+    parse: reply => scopedPairing(reply, request) })
+}
+
+export function externalLinkage(options: ExternalOptions, request: LinkageRequest) {
+  return groupingDispatch(options, { request, limit: LINKAGE_BYTES, parse: value => {
+    const reply = linkageReply.parse(value)
+    if (!sameGroupingScope(reply.scope, request.scope)) throw new Error('Stale linkage proposal')
+    return reply.joins
+  } })
+}
+
+async function groupingDispatch<T>({ userId, signal, dispatch, check }: ExternalOptions,
+  { request, limit, parse }: { request: GroupingRequest | LinkageRequest; limit: number; parse: (value: unknown) => T }) {
+  const run = dispatch ?? platformDispatch
   const content = JSON.stringify(request)
   if (Buffer.byteLength(content) > MAX_GROUPING_BYTES) throw new Error('Grouping evidence exceeds limit.')
-  parseGroupingRequest(request)
+  if ('book' in request) parseGroupingRequest(request)
   await checkExternal({ signal, check })
   const staged = await stage('grouping.json', content)
   try {
@@ -222,9 +236,9 @@ export async function externalMergeProposal(
       throw new GroupingDispatchError(cause)
     }
     try {
-      const bytes = await readBounded(join(staged.outputDir, PROPOSAL_FILE), MAX_PROPOSAL_BYTES)
+      const bytes = await readBounded(join(staged.outputDir, PROPOSAL_FILE), limit)
       await checkExternal({ signal, check })
-      return scopedPairing(JSON.parse(bytes.toString('utf8')), request)
+      return parse(JSON.parse(bytes.toString('utf8')))
     } catch (cause) {
       // WHY: A missing artifact is a worker failure; other filesystem errors are local.
       if (cause instanceof Error && 'code' in cause && cause.code !== 'ENOENT') throw cause

@@ -1,3 +1,4 @@
+import { linkage, parseLinkage } from './people/linkage.js'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import sharp from 'sharp'
@@ -71,7 +72,14 @@ async function executeGrouping(
   { input, outputDir, signal }: { input: string; outputDir: string; signal: AbortSignal },
 ): Promise<Record<string, unknown>> {
   await loadProfileCatalog()
-  const request = parseGroupingRequest(JSON.parse((await readStaged(input, MAX_GROUPING_BYTES)).toString('utf8')))
+  const data: unknown = JSON.parse((await readStaged(input, MAX_GROUPING_BYTES)).toString('utf8'))
+  if (typeof data === 'object' && data !== null && 'nodes' in data) {
+    const request = parseLinkage(data)
+    const joins = linkage(request, signal)
+    await writeFile(join(outputDir, PROPOSAL_FILE), JSON.stringify({ scope: request.scope, joins }), { mode: PRIVATE_FILE })
+    return { file: PROPOSAL_FILE }
+  }
+  const request = parseGroupingRequest(data)
   signal.throwIfAborted()
   const { target, mergePeers, vectors, complete, active } = request.input
   const book = {

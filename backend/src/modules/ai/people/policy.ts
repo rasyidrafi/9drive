@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { isUnitNorm } from '../face-pipeline.js'
 import { getProfile } from '../profile-catalog.js'
 
-export const MATCHER_VERSION = 'independent-core-v2'
+export const MATCHER_VERSION = 'average-linkage-v3'
 
 type PeoplePolicy = Readonly<{
   review: number
