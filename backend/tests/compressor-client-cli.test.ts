@@ -7,18 +7,24 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
-import { encoderArgs, videoSettings } from '../src/modules/compressor/normalize-video.js'
+import { encoderArgs, videoOutput, videoSettings } from '../src/modules/compressor/normalize-video.js'
 
 test('video configuration validates encoder-specific limits and constructs encoder arguments', () => {
   assert.deepEqual(videoSettings({}), { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 })
   const aom = videoSettings({ VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '8', VIDEO_CRF: '63', VIDEO_THREADS: '4' })
   assert.deepEqual(encoderArgs(aom), ['-c:v', 'libaom-av1', '-row-mt', '1', '-cpu-used', '8', '-crf', '63'])
+  for (const encoder of ['hevc_nvenc', 'h264_nvenc']) {
+    const settings = videoSettings({ VIDEO_ENCODER: encoder, VIDEO_PRESET: 'p1' })
+    assert.deepEqual(videoOutput(settings.encoder), { mime: 'video/mp4', audio: 'aac' })
+    assert.deepEqual(encoderArgs(settings), ['-c:v', encoder, '-preset', 'p1', '-rc', 'vbr', '-cq', '24'])
+    assert.throws(() => videoSettings({ VIDEO_ENCODER: encoder, VIDEO_PRESET: '13' }))
+  }
   const nvenc = videoSettings({ VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: 'p7', VIDEO_CRF: '40', VIDEO_THREADS: '3' })
   assert.deepEqual(encoderArgs(nvenc), ['-c:v', 'av1_nvenc', '-preset', 'p7', '-rc', 'vbr', '-cq', '40'])
   assert.deepEqual(encoderArgs(videoSettings({ VIDEO_THREADS: '4' })),
     ['-c:v', 'libsvtav1', '-preset', '7', '-svtav1-params', 'lp=4', '-crf', '37'])
   for (const env of [
-    { VIDEO_ENCODER: 'h264_nvenc' }, { VIDEO_PRESET: '14' }, { VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '9' },
+    { VIDEO_ENCODER: 'vp9_nvenc' }, { VIDEO_PRESET: '14' }, { VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '9' },
     { VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: '7' }, { VIDEO_ENCODER: 'av1_nvenc', VIDEO_CRF: '52' },
     { VIDEO_CRF: '-1' }, { VIDEO_CRF: '64' }, { VIDEO_THREADS: '0' }, { VIDEO_THREADS: '65' }, { VIDEO_THREADS: '1.5' },
   ]) assert.throws(() => videoSettings(env), /Invalid VIDEO_/)

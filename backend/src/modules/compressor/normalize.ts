@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs'
 import { stat, writeFile } from 'node:fs/promises'
 import { normalizeImage } from './normalize-image.js'
 import { MovieLimit } from '../compression/movie-source.js'
-import { defaultVideoSettings, normalizeVideo, type VideoSettings } from './normalize-video.js'
+import { defaultVideoSettings, normalizeVideo, videoOutput, type VideoSettings } from './normalize-video.js'
 import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
@@ -15,9 +15,10 @@ async function localAsset(path: string, mimeType: string): Promise<Asset> {
 
 async function convertMovie(source: Asset, options: CompressionEngineOptions & { settings: VideoSettings }): Promise<CompressionEngineResult> {
   await normalizeVideo(source, options)
-  const candidate = await localAsset(options.output, 'video/webm')
+  const { mime } = videoOutput(options.settings.encoder)
+  const candidate = await localAsset(options.output, mime)
   if (!savesEnough(source.size, candidate.size)) return 'insufficient'
-  return { normalized: 'video/webm' }
+  return { normalized: mime }
 }
 
 async function convertImage(source: Asset, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {

@@ -1,7 +1,7 @@
 import { imageFormats, renditionVideoFormats } from '../modules/media/profile.js'
 import { readFile } from 'node:fs/promises'
 import { CompressionWorkerClient, isCompressionConcurrency, type CompressionTask } from '../modules/compressor/client.js'
-import { requireVideoEncoders, videoSettings } from '../modules/compressor/normalize-video.js'
+import { requireVideoEncoders, videoOutput, videoSettings } from '../modules/compressor/normalize-video.js'
 import { bestEffort } from '../modules/compressor/normalize.js'
 import { runCompressionWorker } from '../modules/compressor/runner.js'
 import { maxImageBytes, maxVideoBytes } from '../modules/compression/policy.js'
@@ -67,10 +67,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       ...(config.tasks.includes(VIDEO_TASK) ? renditionVideoFormats : []),
     ],
     maxInputBytes: { 'image.compress': maxImageBytes.toString(), [VIDEO_TASK]: maxVideoBytes.toString() },
-    encoders: config.tasks.includes(VIDEO_TASK) ? [settings.encoder, 'libopus'] : [],
+    encoders: config.tasks.includes(VIDEO_TASK) ? [settings.encoder, videoOutput(settings.encoder).audio] : [],
     outputFormats: [
       ...(config.tasks.includes('image.compress') ? ['image/webp', 'image/avif'] : []),
-      ...(config.tasks.includes(VIDEO_TASK) ? ['video/webm'] : []),
+      ...(config.tasks.includes(VIDEO_TASK) ? [videoOutput(settings.encoder).mime] : []),
     ],
   }
   const client = new CompressionWorkerClient(config.apiUrl, config.token)

@@ -117,3 +117,26 @@ for (const [name, mime, options] of cases) {
     } finally { await rm(dir, { recursive: true, force: true }) }
   }, 120_000)
 }
+
+for (const [codec, tag] of [['libx264', 'avc1'], ['libx265', 'hvc1']] as const) {
+  test.skipIf(!encoders?.stdout.includes(codec))(`normalized MP4 accepts independently generated ${tag}/AAC and rejects mismatched content`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'normalized-mp4-'))
+    try {
+      const input = join(dir, 'source.avi'), output = join(dir, 'candidate.mp4')
+      await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=2', '-f', 'lavfi', '-i', 'sine=duration=2',
+        '-c:v', 'rawvideo', '-threads:v', '1', '-c:a', 'pcm_s16le', input])
+      const source = await asset(input, 'video/x-msvideo')
+      const encode = async (filter: string) => exec('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', filter,
+        '-c:v', codec, '-threads:v', '1', '-crf', '18', '-tag:v', tag, '-movflags', '+faststart',
+        ...(codec === 'libx265' ? ['-x265-params', 'pools=1:frame-threads=1'] : []),
+        '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '160k', output])
+      const verify = async (mime = 'video/mp4') => validate({ source, output: await asset(output, mime),
+        signal: AbortSignal.timeout(30_000), normalized: true, expectedHash: createHash('sha256').update(await readFile(output)).digest('hex') })
+      await encode('format=yuv420p')
+      await verify()
+      await assert.rejects(verify('video/webm'))
+      await encode('negate')
+      await assert.rejects(verify())
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  }, 60_000)
+}

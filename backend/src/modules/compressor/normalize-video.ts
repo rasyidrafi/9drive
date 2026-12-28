@@ -6,7 +6,7 @@ import { unsafe } from '../compression/validate-io.js'
 import type { CompressionEngineOptions } from './engine.js'
 import { videoProgress } from './video-progress.js'
 
-export type VideoEncoder = 'libsvtav1' | 'libaom-av1' | 'av1_nvenc'
+export type VideoEncoder = 'libsvtav1' | 'libaom-av1' | 'av1_nvenc' | 'h264_nvenc' | 'hevc_nvenc'
 export type VideoSettings = { encoder: VideoEncoder; preset: string; crf: number; threads: number }
 export const defaultVideoSettings: VideoSettings = { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 }
 
@@ -14,6 +14,7 @@ const SVT_MAX_PRESET = 13
 const AOM_MAX_PRESET = 8
 const AOM_DEFAULT_CRF = 30
 const DEFAULT_CRF = 37
+const MP4_DEFAULT_CQ = 24
 const NVENC_MAX_CRF = 51
 const MAX_CRF = 63
 const MAX_THREADS = 64
@@ -28,19 +29,31 @@ function integer(value: string | undefined, { fallback, min, max, name }: {
   return Number(value)
 }
 
+export function videoOutput(encoder: VideoEncoder) {
+  return encoder === 'hevc_nvenc' || encoder === 'h264_nvenc'
+    ? { mime: 'video/mp4', audio: 'aac' } as const
+    : { mime: 'video/webm', audio: 'libopus' } as const
+}
+
 function videoPreset(encoder: VideoEncoder, configured: string | undefined): string {
-  const preset = configured ?? (encoder === 'libaom-av1' ? '5' : encoder === 'av1_nvenc' ? 'p4' : '7')
-  if (encoder === 'av1_nvenc' ? !/^p[1-7]$/.test(preset) : !/^(0|[1-9][0-9]*)$/.test(preset) || Number(preset) > (encoder === 'libsvtav1' ? SVT_MAX_PRESET : AOM_MAX_PRESET)) {
+  const preset = configured ?? (encoder === 'libaom-av1' ? '5' : encoder.endsWith('_nvenc') ? 'p4' : '7')
+  if (encoder.endsWith('_nvenc') ? !/^p[1-7]$/.test(preset) : !/^(0|[1-9][0-9]*)$/.test(preset) || Number(preset) > (encoder === 'libsvtav1' ? SVT_MAX_PRESET : AOM_MAX_PRESET)) {
     throw new Error('Invalid VIDEO_PRESET configuration.')
   }
   return preset
 }
 
+function defaultQuality(encoder: VideoEncoder) {
+  if (videoOutput(encoder).mime === 'video/mp4') return MP4_DEFAULT_CQ
+  return encoder === 'libaom-av1' ? AOM_DEFAULT_CRF : DEFAULT_CRF
+}
+
 export function videoSettings(env: NodeJS.ProcessEnv): VideoSettings {
   const encoder = env.VIDEO_ENCODER ?? 'libsvtav1'
-  if (encoder !== 'libsvtav1' && encoder !== 'libaom-av1' && encoder !== 'av1_nvenc') throw new Error('Invalid VIDEO_ENCODER configuration.')
+  if (encoder !== 'libsvtav1' && encoder !== 'libaom-av1' && encoder !== 'av1_nvenc' &&
+      encoder !== 'hevc_nvenc' && encoder !== 'h264_nvenc') throw new Error('Invalid VIDEO_ENCODER configuration.')
   return { encoder, preset: videoPreset(encoder, env.VIDEO_PRESET),
-    crf: integer(env.VIDEO_CRF, { fallback: encoder === 'libaom-av1' ? AOM_DEFAULT_CRF : DEFAULT_CRF, min: 0, max: encoder === 'av1_nvenc' ? NVENC_MAX_CRF : MAX_CRF, name: 'VIDEO_CRF' }),
+    crf: integer(env.VIDEO_CRF, { fallback: defaultQuality(encoder), min: 0, max: encoder.endsWith('_nvenc') ? NVENC_MAX_CRF : MAX_CRF, name: 'VIDEO_CRF' }),
     threads: integer(env.VIDEO_THREADS, { fallback: 2, min: 1, max: MAX_THREADS, name: 'VIDEO_THREADS' }) }
 }
 
@@ -57,18 +70,22 @@ const MAX_PROGRESS_BYTES = 16_777_216
 export async function requireVideoEncoders(encoder: VideoEncoder) {
   const { stdout } = await runProcess({ program: 'ffmpeg', args: ['-nostdin', '-hide_banner', '-encoders'],
     assets: [], signal: AbortSignal.timeout(probeTimeoutMs), outputLimit: maxReport })
-  if (!stdout.includes(` ${encoder} `) || !stdout.includes(' libopus ')) throw new Error('Missing video encoder.')
-  if (encoder === 'av1_nvenc') {
-    await runProcess({ program: 'ffmpeg', args: ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=64x64:rate=1',
+  if (!stdout.includes(` ${encoder} `) || !stdout.includes(` ${videoOutput(encoder).audio} `)) throw new Error('Missing video encoder.')
+  if (encoder.endsWith('_nvenc')) {
+    await runProcess({ program: 'ffmpeg', args: ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=320x240:rate=1',
       '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'], assets: [], signal: AbortSignal.timeout(probeTimeoutMs), outputLimit: maxReport })
   }
 }
 
 function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) {
+  const { audio: audioEncoder, mime } = videoOutput(settings.encoder)
+  const mp4 = mime === 'video/mp4'
+  const mux = mp4 ? ['-tag:v', settings.encoder === 'hevc_nvenc' ? 'hvc1' : 'avc1', '-movflags', '+faststart', '-f', 'mp4'] : ['-f', 'webm']
+  const audioOptions = mp4 ? ['-b:a', '160k'] : ['-b:a', '96k', '-vbr', 'on']
   return ['-nostdin', '-xerror', '-filter_threads', '1', ...input, '-map', `0:${video.index}`,
-    ...(audio ? ['-map', `0:${audio.index}`, '-c:a', 'libopus', '-b:a', '96k', '-vbr', 'on', '-ac', '2', '-ar', '48000'] : []),
+    ...(audio ? ['-map', `0:${audio.index}`, '-c:a', audioEncoder, ...audioOptions, '-ac', '2', '-ar', '48000'] : []),
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', videoFilters(rate), '-fps_mode', 'passthrough',
-    ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', '-f', 'webm']
+    ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', ...mux]
 }
 
 export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress }: CompressionEngineOptions & { settings: VideoSettings }) {

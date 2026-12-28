@@ -1,6 +1,6 @@
 import type { Asset } from './validate.js'
 import { prepareImage } from './raster-source.js'
-import { verifyMovie } from './validate-webm.js'
+import { verifyMovie } from './validate-normalized-movie.js'
 import { collect, unsafe } from './validate-io.js'
 import { decodeImage } from './validate-image-decode.js'
 import { compareDecodedPixels, validateAnimationShape } from './validate-image-metadata.js'
@@ -31,6 +31,6 @@ async function verifyImage({ source, output, expectedHash, signal }: Validation)
 
 export async function validateNormalized(options: Validation) {
   if (options.source.mimeType.startsWith('image/')) return await verifyImage(options)
-  if (!options.source.mimeType.startsWith('video/') || options.output.mimeType !== 'video/webm') unsafe()
+  if (!options.source.mimeType.startsWith('video/') || !['video/webm', 'video/mp4'].includes(options.output.mimeType)) unsafe()
   await verifyMovie(options)
 }
