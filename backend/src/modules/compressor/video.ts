@@ -214,7 +214,7 @@ async function inspectAudio(input: VideoSource, before: Probe) {
   const copyAudio = audio?.codec_name === 'aac'
   const audioHash = copyAudio ? await audioPacketHash(input.path, input.signal) : null
   if (copyAudio && audioHash === null) return rejectSource(input, 'VIDEO_AUDIO_PACKETS')
-  return { audioHash, convertAudio: Boolean(audio) && !copyAudio }
+  return { audioHash, audioDuration: audio && !copyAudio ? Number(audio.duration) : null }
 }
 
 async function originalSeiHashes(input: VideoSource, video: RecordValue): Promise<string[] | null> {
@@ -270,7 +270,8 @@ async function encodeVideo({ path, signal }: VideoSource, { partial, size, origi
     '-noautorotate', ...inputArgs(path), '-map', '0', '-map_metadata', '0', '-map_chapters', '0',
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '23', '-threads:v', '2', '-udu_sei', original.video.codec_name === 'hevc' ? '0' : '1',
     ...(original.video.color_range === 'tv' ? ['-bsf:v', 'h264_metadata=video_full_range_flag=0'] : []),
-    ...(original.convertAudio ? encodeAac : ['-c:a', 'copy']),
+    // WHY: FFmpeg 7 can decode trailing MP3/Opus padding beyond the declared audio duration.
+    ...(original.audioDuration === null ? ['-c:a', 'copy'] : [...encodeAac, '-af', `atrim=duration=${original.audioDuration}`]),
     ...(cappedRate(original.video) ? ['-vf', fpsFilter] : []), '-fps_mode', 'passthrough', '-movflags', '+faststart', '-fs', String(size), '-f', 'mp4', partial],
   { program: 'ffmpeg', signal, timeoutMs: ENCODE_TIMEOUT_MS, maxOutputBytes: ENCODE_REPORT_BYTES })
   if (result.code !== 0 || result.overflow || result.reportedError) throw new Error('video encoder failed')
