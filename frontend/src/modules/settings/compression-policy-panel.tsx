@@ -1,3 +1,4 @@
+import { WorkerPreferences } from './compression-worker-preferences'
 import { SettingsFormActions } from './detail'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Film, Image as ImageIcon, Minimize2, Replace } from 'lucide-react'
@@ -6,12 +7,13 @@ import { Input } from '@/components/ui/input'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { formatBytes } from '@/lib/api'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import type { CompressionMode, CompressionPolicy, CompressionPolicyDraft } from './compression'
+import type { CompressionMode, CompressionPolicy, CompressionPolicyDraft, CompressionWorker } from './compression'
 import { useCompressionPolicyEditor } from './compression-policy-editor'
 import { ProcessingStorageSummary, ProcessingSummarySkeleton } from './processing-storage-summary'
 import './compression-policy-panel.css'
 
 type PolicyEditorProps = {
+  workers?: CompressionWorker[]
   policy: CompressionPolicy
   setPolicy: (value: CompressionPolicy) => void
   readBlocked: boolean
@@ -32,6 +34,9 @@ export function CompressionPolicyPanel({
       aria-label="Compression settings"
     >
       <PolicyFields draft={editor.draft} updateDraft={editor.updateDraft} disabled={editor.disabled} />
+      <hr className="border-0 border-t border-line" />
+      <WorkerPreferences workers={props.workers ?? []} preferences={editor.draft.preferences} disabled={editor.disabled}
+        onChange={preferences => editor.updateDraft({ preferences })} />
       {editor.validation !== '' && <p role="alert" className="text-danger">{editor.validation}</p>}
       <SettingsFormActions>
         <Button variant="outline" disabled={editor.disabled || !editor.dirty} onClick={editor.reset}>Reset changes</Button>

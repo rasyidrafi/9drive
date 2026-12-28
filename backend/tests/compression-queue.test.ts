@@ -550,3 +550,25 @@ test('upload publication queues automatic compression atomically but replays do 
   assert.equal(fixture.sessions.get(failedSession.id)!.status, 'google_busy')
   assert.equal([...fixture.jobs.values()].filter(job => job.fileId === 'atomic-provider').length, 0)
 })
+
+test('automatic jobs snapshot ordered profiles and manual jobs pin only the requested worker', async () => {
+  const fixture = install()
+  installDelay(fixture)
+  const { workerProfile, higherPriority } = await import('../src/modules/compression/worker-plan.js')
+  const first = { workerId: 'cpu', profileId: 'efficient' }
+  const other = { workerId: 'laptop', profileId: 'default' }
+  const workerPlan = JSON.stringify({ preferences: [first, other] })
+  const policy = { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100, workerPlan }
+  fixture.policies.set('owner', policy)
+  const file = fixture.putFile(row('auto-night', { mimeType: 'video/mp4', sizeBytes: 110n * MiB }))
+  await prisma.$transaction(tx => enqueueAutomaticInTransaction(tx, file))
+  const manual = fixture.putFile(row('manual-night', { mimeType: 'video/mp4' }))
+  await queueManual({ userId: 'owner', expectedMode: 'review', folderIds: [], fileIds: [manual.id], override: { choice: other, tasks: ['video.compress'] } })
+  const [autoJob, manualJob] = [...fixture.jobs.values()]
+  assert.equal(autoJob.workerPlan, workerPlan)
+  assert.equal(workerProfile(autoJob, 'cpu'), 'efficient')
+  assert.deepEqual(higherPriority(autoJob, 'laptop'), ['cpu'])
+  assert.equal(workerProfile(manualJob, 'cpu'), null)
+  assert.equal(workerProfile(manualJob, 'laptop'), 'default')
+  assert.equal(policy.workerPlan, workerPlan)
+})

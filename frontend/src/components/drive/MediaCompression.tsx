@@ -17,8 +17,8 @@ export function MediaCompression({ file, children }: { file: MediaFile; children
   const { toast, notify } = useToast()
   const { id = '', name, mimeType } = file
   const open = useCallback(() => {
-    if (id !== '') setTarget({ kind: 'file', name, fileIds: [id] })
-  }, [id, name])
+    if (id !== '') setTarget({ kind: 'file', name, fileIds: [id], mimeType })
+  }, [id, name, mimeType])
   return (
     <CompressionAction.Provider value={id !== '' && isCompressibleMime(mimeType) ? open : null}>
       {children}

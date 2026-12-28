@@ -1,3 +1,5 @@
+import { CompressionOverride } from './CompressionOverride'
+import type { WorkerChoice } from './compression-profiles'
 import { ShieldCheck, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
@@ -17,6 +19,8 @@ import { apiFetch } from '@/lib/api'
 
 type CompressionConfirmationProps = {
   target: CompressionTarget
+  override?: WorkerChoice
+  onOverride?: (choice?: WorkerChoice) => void
   policy: CompressionPolicy | null
   loading: boolean
   loadError: string
@@ -90,7 +94,7 @@ function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
         </div>
         <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
       </div>
-      <p className="text-xs text-dim">The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions that may omit metadata or extra tracks require review.</p>
+      <p className="text-xs text-dim">The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions may omit metadata or extra tracks.</p>
       <p className="text-xs text-dim">Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
       <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
     </>
@@ -98,12 +102,13 @@ function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
 }
 
 export function CompressionConfirmation(props: CompressionConfirmationProps) {
-  const { target, submitError, ...settings } = props
+  const { target, submitError, override, onOverride, ...settings } = props
   const copy = compressionTargetCopy(target)
   return (
     <div className="grid gap-4">
       <p className="text-sm text-dim">{copy.scope}</p>
       <CompressionSettings {...settings} />
+      {props.policy && onOverride && <CompressionOverride policy={props.policy} target={target} pending={props.pending} value={override} onChange={onOverride} />}
 
       {submitError ? (
         <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">
@@ -176,6 +181,7 @@ function useCompressionPolicy(request: PolicyRequest) {
 }
 
 function useCompressionConfirmation({ target, onClose, onQueued }: CompressionDialogProps) {
+  const [override, setOverride] = useState<WorkerChoice>()
   const [request, setRequest] = useState<PolicyRequest>({ target })
   const [submission, setSubmission] = useState<{
     request: PolicyRequest
@@ -185,12 +191,14 @@ function useCompressionConfirmation({ target, onClose, onQueued }: CompressionDi
   if (request.target !== target) {
     setRequest({ target })
     setSubmission(null)
+    setOverride(undefined)
   }
   const snapshot = useCompressionPolicy(request)
   const policy = snapshot?.policy ?? null
   const pending = submission?.request === request && submission.pending
 
   function retry() {
+    setOverride(undefined)
     setRequest((current) => (current === request ? { target } : current))
   }
 
@@ -202,7 +210,7 @@ function useCompressionConfirmation({ target, onClose, onQueued }: CompressionDi
     if (!policy || pending) return
     setSubmission({ request, pending: true, error: '' })
     try {
-      const result = await queueCompressionJobs(apiFetch<unknown>, { target, mode: policy.mode })
+      const result = await queueCompressionJobs(apiFetch<unknown>, { target, mode: policy.mode, override })
       onQueued(result, target)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to queue compression'
@@ -225,6 +233,7 @@ function useCompressionConfirmation({ target, onClose, onQueued }: CompressionDi
     submitError: submission?.error ?? '',
     pending,
     onRetry: retry,
+    override, onOverride: setOverride,
     onConfirm: () => void queueCompression(),
     onClose: close,
   }

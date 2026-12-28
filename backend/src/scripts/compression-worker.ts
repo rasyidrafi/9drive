@@ -1,7 +1,8 @@
 import { imageFormats, renditionVideoFormats } from '../modules/media/profile.js'
 import { readFile } from 'node:fs/promises'
 import { CompressionWorkerClient, isCompressionConcurrency, type CompressionTask } from '../modules/compressor/client.js'
-import { requireVideoEncoders, videoOutput, videoSettings } from '../modules/compressor/normalize-video.js'
+import { videoProfiles } from '../modules/compressor/video-profiles.js'
+import { requireVideoEncoders, videoOutput } from '../modules/compressor/normalize-video.js'
 import { bestEffort } from '../modules/compressor/normalize.js'
 import { runCompressionWorker } from '../modules/compressor/runner.js'
 import { maxImageBytes, maxVideoBytes } from '../modules/compression/policy.js'
@@ -56,23 +57,31 @@ export async function loadConfiguration(env: NodeJS.ProcessEnv = process.env): P
   }
 }
 
-export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const config = await loadConfiguration(env)
-  const settings = videoSettings(env)
-  if (config.tasks.includes(VIDEO_TASK)) await requireVideoEncoders(settings.encoder)
-  const engines = { image: bestEffort('image'), video: bestEffort('video', settings) }
+export async function compressionEngines(config: Pick<CompressionWorkerConfiguration, 'tasks'>, env: NodeJS.ProcessEnv) {
+  const { profiles, settings } = videoProfiles(env)
+  const videoEnabled = config.tasks.includes(VIDEO_TASK)
+  if (videoEnabled) for (const encoder of new Set(settings.map(item => item.encoder))) await requireVideoEncoders(encoder)
+  const videos = new Map(settings.map((item, index) => [profiles.at(index)?.id ?? 'default', bestEffort('video', item)]))
+  const engines = { image: bestEffort('image'), video: videos.get('default'), videos }
   const capabilities = {
+    ...(videoEnabled ? { profiles } : {}),
     mimeTypes: [
       ...(config.tasks.includes('image.compress') ? [...imageFormats, 'image/tiff', 'image/bmp', 'image/x-icon', 'image/jp2'] : []),
       ...(config.tasks.includes(VIDEO_TASK) ? renditionVideoFormats : []),
     ],
     maxInputBytes: { 'image.compress': maxImageBytes.toString(), [VIDEO_TASK]: maxVideoBytes.toString() },
-    encoders: config.tasks.includes(VIDEO_TASK) ? [settings.encoder, videoOutput(settings.encoder).audio] : [],
+    encoders: videoEnabled ? [...new Set(settings.flatMap(({ encoder }) => [encoder, videoOutput(encoder).audio]))] : [],
     outputFormats: [
       ...(config.tasks.includes('image.compress') ? ['image/webp', 'image/avif'] : []),
-      ...(config.tasks.includes(VIDEO_TASK) ? [videoOutput(settings.encoder).mime] : []),
+      ...(videoEnabled ? [...new Set(settings.map(({ encoder }) => videoOutput(encoder).mime))] : []),
     ],
   }
+  return { engines, capabilities }
+}
+
+export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const config = await loadConfiguration(env)
+  const { engines, capabilities } = await compressionEngines(config, env)
   const client = new CompressionWorkerClient(config.apiUrl, config.token)
   const controller = new AbortController()
   const stop = () => controller.abort()

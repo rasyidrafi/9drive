@@ -1,4 +1,6 @@
-type Candidate = { task: string; mimeType: string; originalBytes: bigint }
+import { advertisedProfiles, defaultProfileId } from './profiles.js'
+
+type Candidate = { profileId?: string; task: string; mimeType: string; originalBytes: bigint }
 
 function supportsFormats(value: unknown, task: string): boolean {
   if (value === undefined) return true
@@ -21,6 +23,8 @@ function supportsSize(value: unknown, job: Candidate): boolean {
 
 // WHY: A task grant advertises the standard contract; extra constraints can only narrow it.
 export function supportsCompression(capabilities: unknown, job: Candidate): boolean {
+  const id = job.profileId ?? defaultProfileId
+  if (id !== defaultProfileId && !advertisedProfiles(capabilities).some(profile => profile.id === id)) return false
   if (capabilities == null) return true
   if (typeof capabilities !== 'object' || Array.isArray(capabilities)) return false
   const report = capabilities as Record<string, unknown>

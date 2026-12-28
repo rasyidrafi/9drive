@@ -1015,6 +1015,7 @@ model AiPeopleWork {
 }
 
 model CompressionPolicy {
+  workerPlan String? @db.Text
   routing String? @db.Text
   userId String @id @db.Char(36)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1026,6 +1027,7 @@ model CompressionPolicy {
 }
 
 model CompressionJob {
+  workerPlan String? @db.Text
   priority Int @default(0)
   queuedAt DateTime @default(now())
   startedAt DateTime?

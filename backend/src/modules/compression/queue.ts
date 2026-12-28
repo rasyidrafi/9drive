@@ -4,6 +4,8 @@ import { attemptTiming, resetAttempt } from './attempt.js'
 import { sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
+import { parseRouting, permitsWorker, resolveRouting } from './routing.js'
+import type { WorkerChoice } from './worker-plan.js'
 import type { CompressionTask } from './policy.js'
 
 export type CompressionMode = 'review' | 'replace'
@@ -18,7 +20,7 @@ type CompressionFile = Pick<File,
   'id' | 'userId' | 'provider' | 'connectedAccountId' | 'providerFileId' | 'checksum' |
   'mimeType' | 'sizeBytes' | 'status' | 'deletedAt' | 'compressedVersion'>
 type QueueCounts = { queued: number; skipped: number }
-type ManualSelection = { userId: string; fileIds: string[]; folderIds: string[]; expectedMode: CompressionMode }
+type ManualSelection = { workerPlan?: string | null; override?: { choice: WorkerChoice; tasks: string[] }; userId: string; fileIds: string[]; folderIds: string[]; expectedMode: CompressionMode }
 
 const sourceSelect = {
   id: true, userId: true, provider: true, connectedAccountId: true, providerFileId: true,
@@ -44,13 +46,14 @@ function eligibleTask(file: CompressionFile): CompressionTask | null {
   return task
 }
 
-function jobData(file: CompressionFile, { task, mode }: { task: CompressionTask; mode: CompressionMode }): Prisma.CompressionJobCreateManyInput {
+function jobData(file: CompressionFile, { task, mode, workerPlan }: { task: CompressionTask; mode: CompressionMode; workerPlan?: string | null }): Prisma.CompressionJobCreateManyInput {
   return {
     fileId: file.id,
     userId: file.userId,
     sourceVersion: sourceVersion(file),
     task,
     mode,
+    workerPlan: workerPlan ?? null,
     status: 'queued',
     originalBytes: file.sizeBytes,
     mimeType: file.mimeType.split(';')[0].trim().toLowerCase(),
@@ -93,7 +96,7 @@ export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient
   if (!task || !aboveAutomaticThreshold(current, { task, policy })) return 0
 
   const { count } = await tx.compressionJob.createMany({
-    data: [jobData(current, { task, mode: modeOf(policy.mode) })],
+    data: [jobData(current, { task, mode: modeOf(policy.mode), workerPlan: policy.workerPlan })],
     skipDuplicates: true,
   })
   if (count) await delayAi({ tx, userId: current.userId, fileId: current.id })
@@ -105,11 +108,11 @@ function isCompressionMode(value: unknown): value is CompressionMode {
 }
 
 // DESIGN: Manual requests bypass automatic thresholds and skip if the snapshotted mode has changed.
-export async function queueManual({ userId, fileIds, folderIds, expectedMode }: ManualSelection): Promise<QueueCounts> {
+export async function queueManual({ userId, fileIds, folderIds, expectedMode, override }: ManualSelection): Promise<QueueCounts> {
   if (!isCompressionMode(expectedMode)) {
     throw new Error('Compression mode must be review or replace.')
   }
-  const selection = { userId, fileIds: [...new Set(fileIds)], folderIds: [...new Set(folderIds)], expectedMode }
+  const selection = { userId, fileIds: [...new Set(fileIds)], folderIds: [...new Set(folderIds)], expectedMode, override }
   if (selection.fileIds.length === 0 && selection.folderIds.length === 0) return { queued: 0, skipped: 0 }
   return await workerTransaction(tx => queueSelection(tx, selection))
 }
@@ -161,9 +164,18 @@ async function retrySkipped(tx: Prisma.TransactionClient, data: Prisma.Compressi
   const { fileId, sourceVersion, userId, mode, mimeType } = data
   const result = await tx.compressionJob.updateMany({
     where: { userId, fileId, sourceVersion, status: 'skipped', leaseHash: null, objectId: null },
-    data: { ...resetAttempt, ...attemptTiming(true), mode, mimeType, status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
+    data: { ...resetAttempt, ...attemptTiming(true), mode, workerPlan: data.workerPlan ?? null, mimeType, status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
   })
   return result.count === 1
+}
+
+async function redirectQueued(tx: Prisma.TransactionClient, { selection, data }: {
+  selection: ManualSelection; data: Prisma.CompressionJobCreateManyInput
+}) {
+  if (!selection.override) return false
+  const { count } = await tx.compressionJob.updateMany({ where: { userId: data.userId, fileId: data.fileId,
+    sourceVersion: data.sourceVersion, status: 'queued', mode: data.mode, leaseHash: null }, data: { workerPlan: data.workerPlan } })
+  return count === 1
 }
 
 async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selection }: {
@@ -174,16 +186,26 @@ async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selecti
   if (!file) return false
   const task = eligibleTask(file)
   if (!task) return false
-  const data = jobData(file, { task, mode: selection.expectedMode })
+  if (selection.override && !selection.override.tasks.includes(task)) return false
+  const data = jobData(file, { task, mode: selection.expectedMode, workerPlan: selection.workerPlan })
   const { count } = await tx.compressionJob.createMany({ data: [data], skipDuplicates: true })
   const reopened = !count && await retrySkipped(tx, data)
   // WHY: An explicit request also promotes an already queued automatic job.
   await tx.$executeRaw`UPDATE compression_jobs SET priority = 4
     WHERE userId = ${file.userId} AND fileId = ${file.id}
       AND sourceVersion = ${data.sourceVersion} AND status = 'queued' AND priority < 4`
-  if (!count && !reopened) return false
+  if (!count && !reopened) return await redirectQueued(tx, { selection, data })
   await delayAi({ tx, userId: file.userId, fileId: file.id })
   return true
+}
+
+function plannedSelection(selection: ManualSelection, policy: { workerPlan: string | null; routing: string | null } | null) {
+  const { override } = selection
+  if (!override) return { ...selection, workerPlan: policy?.workerPlan }
+  const routing = resolveRouting(parseRouting(policy?.routing))
+  const tasks = override.tasks.filter(task => permitsWorker(task === 'video.compress' ? routing['video.compress'] : routing['image.compress'],
+    { id: override.choice.workerId, builtin: false }))
+  return { ...selection, override: { ...override, tasks }, workerPlan: JSON.stringify({ pinned: true, preferences: [override.choice] }) }
 }
 
 async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSelection): Promise<QueueCounts> {
@@ -193,6 +215,7 @@ async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSel
   const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
   if (modeOf(policy?.mode) !== expectedMode) return { queued: 0, skipped: 0 }
 
+  const planned = plannedSelection(selection, policy)
   const candidates = await explicitCandidates(tx, selection)
   const missing = fileIds.length - candidates.size
   for (const row of await folderCandidates(tx, selection)) {
@@ -200,7 +223,7 @@ async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSel
   }
   let queued = 0
   for (const candidate of candidates.values()) {
-    if (await queueCandidate(tx, { candidate, selection })) queued++
+    if (await queueCandidate(tx, { candidate, selection: planned })) queued++
   }
   return { queued, skipped: missing + candidates.size - queued }
 }

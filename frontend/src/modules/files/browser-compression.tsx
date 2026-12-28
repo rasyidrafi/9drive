@@ -29,7 +29,7 @@ export function useBrowserCompression({ forgetSelection, notify, setMessage }: C
   function compressFile({ file, closeMenu }: { file: FileItem | null; closeMenu: () => void }) {
     if (!hasFileId(file)) return
     closeMenu()
-    setCompressionTarget({ kind: 'file', name: file.name, fileIds: [file.id] })
+    setCompressionTarget({ kind: 'file', name: file.name, fileIds: [file.id], mimeType: file.mimeType })
   }
 
   function compressFolder({

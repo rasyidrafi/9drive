@@ -9,6 +9,7 @@ import { tokenHash, workerTransaction } from '../workers/runtime.js'
 import { builtinId, builtinStatus, denied, isBuiltinWorker, MAX_COMPRESSION_CONCURRENCY, parseStoredTasks, WORKER_ONLINE_MS, type Worker } from './auth.js'
 import { allowsExecutor } from '../workers/executor-mode.js'
 import { compressionTaskFor } from './queue.js'
+import { higherPriority, workerProfile } from './worker-plan.js'
 import { supportsCompression } from './capabilities.js'
 import { compressionPriorityTime } from './priority.js'
 import type { Source } from './provider.js'
@@ -35,7 +36,7 @@ const ACTIVE_STATUSES = ['leased', 'validating']
 // WHY: Asynchronous validation frees the processing slot; only leases hold capacity.
 const PROCESSING_STATUSES = ['leased']
 
-export type ClaimedJob = { id: string; task: string; mimeType: string; sizeBytes: string; leaseToken: string }
+export type ClaimedJob = { profileId?: string; id: string; task: string; mimeType: string; sizeBytes: string; leaseToken: string }
 type LeaseJob = CompressionJob & { file: Source }
 type Cursor = { createdAt: Date; id: string; priority: number }
 type JobWithFile = CompressionJob & { file: File; priority: number }
@@ -78,9 +79,14 @@ function matchesSource(job: CompressionJob, file: File): boolean {
     job.mimeType.toLowerCase() === file.mimeType.toLowerCase()
 }
 
+function acceptsJob(job: CompressionJob, { workerId, capabilities }: { workerId: string; capabilities: unknown }) {
+  const profileId = workerProfile(job, workerId)
+  return profileId !== null && supportsCompression(capabilities, { ...job, profileId })
+}
+
 function claimableFile(job: CompressionJob & { file: File | null | undefined }, scope: ClaimScope): boolean {
   const { file } = job
-  return !!file && (scope.maxInputBytes === undefined || job.originalBytes <= scope.maxInputBytes) && isQueuedForScope(job, scope) && supportsCompression(scope.capabilities, job) && matchesSource(job, file) &&
+  return !!file && (scope.maxInputBytes === undefined || job.originalBytes <= scope.maxInputBytes) && isQueuedForScope(job, scope) && acceptsJob(job, scope) && matchesSource(job, file) &&
     (file.provider !== 'google_drive' || mediaConfig.driveConditionalWrites) &&
     file.compressedVersion !== job.sourceVersion && job.originalBytes === file.sizeBytes
 }
@@ -108,12 +114,13 @@ async function hasCapacity(db: LeaseDb, { workerId, capacity, now }: {
 }
 
 // WHY: Yield the built-in slot only to an eligible external worker with spare capacity.
-async function externalCanTake(tx: Prisma.TransactionClient, { job, now }: {
-  job: CompressionJob; now: Date
+async function externalCanTake(tx: Prisma.TransactionClient, { job, now, ids }: {
+  job: CompressionJob; now: Date; ids?: string[]
 }): Promise<boolean> {
   if (!allowsExecutor(false)) return false
   const workers = await tx.registeredWorker.findMany({
     where: {
+      ...(ids ? { id: { in: ids } } : {}),
       userId: job.userId, status: 'active', managedKey: null,
       compressionHeartbeatAt: { gt: new Date(now.getTime() - WORKER_ONLINE_MS) },
       OR: [{ compressionCooldownUntil: null }, { compressionCooldownUntil: { lte: now } }],
@@ -124,7 +131,7 @@ async function externalCanTake(tx: Prisma.TransactionClient, { job, now }: {
   })
   for (const row of workers) {
     if (!parseStoredTasks(row.compressionGrants).includes(job.task) || !parseStoredTasks(row.compressionTasks).includes(job.task)) continue
-    if (!supportsCompression(row.compressionCapabilities, job)) continue
+    if (!acceptsJob(job, { workerId: row.id, capabilities: row.compressionCapabilities })) continue
     if (await hasCapacity(tx, { workerId: row.id, capacity: row.compressionConcurrency, now })) return true
   }
   return false
@@ -135,7 +142,7 @@ async function builtinCanTake(tx: Prisma.TransactionClient, { job, now }: {
 }): Promise<boolean> {
   const state = builtinStatus()
   const runtime = await tx.mediaRuntime.findUnique({ where: { id: 'compression' } })
-  return state.online && !(runtime?.cooldownUntil && runtime.cooldownUntil > now) && state.tasks.includes(job.task) && supportsCompression(state.capabilities, job) &&
+  return state.online && !(runtime?.cooldownUntil && runtime.cooldownUntil > now) && state.tasks.includes(job.task) && acceptsJob(job, { workerId: builtinId, capabilities: state.capabilities }) &&
     await hasCapacity(tx, { workerId: builtinId, capacity: state.capacity, now })
 }
 
@@ -244,7 +251,8 @@ async function saveClaim(tx: Prisma.TransactionClient, { job, workerId }: { job:
     leaseExpiresAt: new Date(Date.now() + LEASE_MS), errorCode: null,
     startedAt: new Date(), processingFinishedAt: null, completedAt: null,
   } })
-  return { id: job.id, task: job.task, mimeType: job.mimeType, sizeBytes: job.originalBytes.toString(), leaseToken }
+  const profileId = workerProfile(job, workerId)
+  return { ...(profileId !== null && profileId !== 'default' ? { profileId } : {}), id: job.id, task: job.task, mimeType: job.mimeType, sizeBytes: job.originalBytes.toString(), leaseToken }
 }
 
 async function readQueuePage(tx: Prisma.TransactionClient, scope: ClaimScope) {
@@ -278,11 +286,15 @@ async function scanQueue(tx: Prisma.TransactionClient, scope: ClaimScope): Promi
   return { job: null, next: pageCursor(page) }
 }
 
-function yieldsToPreferred(tx: Prisma.TransactionClient, { scope, job }: { scope: ClaimScope; job: CompressionJob }) {
+async function yieldsToPreferred(tx: Prisma.TransactionClient, { scope, job }: { scope: ClaimScope; job: CompressionJob }) {
   const rule = ruleForJob(scope, job)
   const now = scope.startedAt
-  if (scope.ownerId !== null) return defersToBuiltin(rule) && builtinCanTake(tx, { job, now })
-  return builtinShouldYield(rule) && externalCanTake(tx, { job, now })
+  if (scope.ownerId !== null) {
+    if (defersToBuiltin(rule) && await builtinCanTake(tx, { job, now })) return true
+    const ids = higherPriority(job, scope.workerId).filter(id => permitsWorker(rule, { id, builtin: false }))
+    return ids.length > 0 && await externalCanTake(tx, { job, now, ids })
+  }
+  return builtinShouldYield(rule) && await externalCanTake(tx, { job, now })
 }
 
 function updateCursor(workerId: string, next: ScanResult['next']) {

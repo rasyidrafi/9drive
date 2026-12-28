@@ -1,3 +1,4 @@
+import { profileIdSchema } from '../compression/profiles.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
 
@@ -20,7 +21,7 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([STATUS_REQUEST_TIMEOUT, STATUS_CONFLI
 export type CompressionTask = 'image.compress' | 'video.compress'
 export type CompressionSkipReason = 'unsupported' | 'insufficient'
 export type CompressionOutputMime = OutputMime
-export type CompressionJob = { id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true; clips?: true }
+export type CompressionJob = { profileId?: string; id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true; clips?: true }
 export type CompressionOutputDeclaration = { sizeBytes: string; mimeType: CompressionOutputMime; sha256: string }
 export type CompressionOutputSession = { offset: number; chunkSize: number }
 
@@ -79,14 +80,21 @@ export function outputMimeForTask(task: CompressionTask): CompressionOutputMime 
   }
 }
 
+function claimProfile(task: unknown, profileId: unknown) {
+  if (profileId === undefined) return {}
+  const parsed = profileIdSchema.safeParse(profileId)
+  if (task !== 'video.compress' || !parsed.success) throw new CompressionWorkerError('INVALID_JOB')
+  return { profileId: parsed.data }
+}
+
 function parseCompressionJob(value: unknown): CompressionJob {
   if (!isRecord(value)) throw new CompressionWorkerError('INVALID_JOB')
-  const { id, task, mimeType, sizeBytes, leaseToken } = value
+  const { id, task, mimeType, sizeBytes, leaseToken, profileId } = value
   if (!isJobId(id) || !isTask(task) || typeof mimeType !== 'string' || !MIME_TYPE.test(mimeType) ||
       typeof sizeBytes !== 'string' || !INPUT_SIZE.test(sizeBytes) || !isLease(leaseToken)) {
     throw new CompressionWorkerError('INVALID_JOB')
   }
-  return { id, task, mimeType, sizeBytes, leaseToken, ...(value.directS3 === true ? { directS3: true } : {}) }
+  return { id, task, mimeType, sizeBytes, leaseToken, ...claimProfile(task, profileId), ...(value.directS3 === true ? { directS3: true } : {}) }
 }
 
 export function claimFrom(value: unknown): CompressionJob | null {

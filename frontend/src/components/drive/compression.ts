@@ -1,6 +1,14 @@
+export type WorkerChoice = { workerId: string; profileId: string }
+export type CompressionProfile = { id: string; title: string; description: string }
+export type ProfileWorker = {
+  id: string; name: string; online: boolean; paused: boolean; tasks: string[]; profiles?: CompressionProfile[]
+}
+
 export type CompressionMode = 'review' | 'replace'
 
 export type CompressionPolicy = {
+  workers?: ProfileWorker[]
+  preferences?: WorkerChoice[]
   automatic: boolean
   imageMiB: number
   videoMiB: number
@@ -13,7 +21,7 @@ export type CompressionQueueResult = {
 }
 
 export type CompressionTarget =
-  | { kind: 'file'; name: string; fileIds: string[] }
+  | { kind: 'file'; mimeType?: string; name: string; fileIds: string[] }
   | { kind: 'files'; fileIds: string[] }
   | { kind: 'folder'; name: string; folderIds: string[] }
 
@@ -90,6 +98,8 @@ export function parseCompressionPolicy(data: unknown): CompressionPolicy {
     throw new Error('Compression settings are unavailable. Try again.')
   }
   return {
+    ...(isRecord(data) && Array.isArray(data.workers) && data.workers.length ? { workers: data.workers as ProfileWorker[] } : {}),
+    ...(Array.isArray(policy.preferences) ? { preferences: policy.preferences } : {}),
     automatic: policy.automatic,
     imageMiB: policy.imageMiB,
     videoMiB: policy.videoMiB,
@@ -120,18 +130,19 @@ export async function loadCompressionPolicy(fetchJson: CompressionFetch, signal:
 }
 
 export type CompressionQueueOptions = {
+  override?: WorkerChoice
   target: CompressionTarget
   mode: CompressionMode
 }
 
 export async function queueCompressionJobs(
   fetchJson: CompressionFetch,
-  { target, mode }: CompressionQueueOptions,
+  { target, mode, override }: CompressionQueueOptions,
 ) {
   const request = compressionJobRequest(target, mode)
   const data = await fetchJson('/compression/jobs', {
     method: 'POST',
-    body: JSON.stringify(request),
+    body: JSON.stringify(override ? { ...request, override } : request),
   })
   return parseCompressionQueueResult(data)
 }

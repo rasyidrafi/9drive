@@ -513,3 +513,20 @@ for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upl
 
   // The same server run with video disabled never advertises video in heartbeat.
 })
+
+test('a named video lease dispatches the advertised engine, never the default', async () => {
+  const workRoot = await temporary()
+  const { client, calls } = stubClient()
+  const used: string[] = []
+  const video: CompressionEngine = async () => { used.push('default'); return 'insufficient' }
+  const efficient: CompressionEngine = async () => { used.push('efficient'); return 'insufficient' }
+  const profiles = ['default', 'efficient'].map(id => ({ id, title: id, description: id }))
+  for (const profileId of ['efficient', 'absent']) {
+    await processCompressionJob(client, {
+      job: job({ task: 'video.compress', mimeType: 'video/mp4', profileId }), signal: new AbortController().signal,
+      options: { workRoot, capabilities: { profiles }, engines: { video, videos: new Map([['efficient', efficient]]) } },
+    })
+  }
+  assert.deepEqual(used, ['efficient'])
+  assert.equal(calls.failed.length, 1)
+})

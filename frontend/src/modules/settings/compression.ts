@@ -1,3 +1,5 @@
+import type { CompressionProfile, WorkerChoice } from '@/components/drive/compression-profiles'
+
 export const compressionTasks = ['image.compress', 'video.compress'] as const
 export type CompressionTask = (typeof compressionTasks)[number]
 
@@ -50,6 +52,7 @@ export function compressionStatusLabel(status: string): string {
 export type CompressionMode = 'review' | 'replace'
 
 export type CompressionPolicy = {
+  preferences?: WorkerChoice[]
   automatic: boolean
   imageMiB: number
   videoMiB: number
@@ -57,6 +60,7 @@ export type CompressionPolicy = {
 }
 
 export type CompressionPolicyDraft = {
+  preferences?: WorkerChoice[]
   automatic: boolean
   imageMiB: string
   videoMiB: string
@@ -65,6 +69,7 @@ export type CompressionPolicyDraft = {
 
 export function policyDraft(policy: CompressionPolicy): CompressionPolicyDraft {
   return {
+    ...(policy.preferences ? { preferences: policy.preferences } : {}),
     automatic: policy.automatic,
     imageMiB: String(policy.imageMiB),
     videoMiB: String(policy.videoMiB),
@@ -92,7 +97,7 @@ export function validatePolicyDraft(
   if (typeof imageMiB === 'string') return imageMiB
   const videoMiB = parseThreshold(draft.videoMiB, 'Video')
   if (typeof videoMiB === 'string') return videoMiB
-  return { automatic: draft.automatic, imageMiB, videoMiB, mode: draft.mode }
+  return { ...(draft.preferences ? { preferences: draft.preferences } : {}), automatic: draft.automatic, imageMiB, videoMiB, mode: draft.mode }
 }
 
 function sameThreshold(value: string, saved: number) {
@@ -102,6 +107,7 @@ function sameThreshold(value: string, saved: number) {
 
 export function isPolicyDirty(draft: CompressionPolicyDraft, saved: CompressionPolicy): boolean {
   return (
+    JSON.stringify(draft.preferences) !== JSON.stringify(saved.preferences) ||
     draft.automatic !== saved.automatic ||
     draft.mode !== saved.mode ||
     !sameThreshold(draft.imageMiB, saved.imageMiB) ||
@@ -110,6 +116,7 @@ export function isPolicyDirty(draft: CompressionPolicyDraft, saved: CompressionP
 }
 
 export type CompressionWorker = {
+  profiles?: CompressionProfile[]
   id: string
   name: string
   tasks: string[]

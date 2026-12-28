@@ -4065,6 +4065,11 @@
                             "leaseToken": {
                               "type": "string"
                             },
+                            "profileId": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+                              "description": "Video profile advertised by this worker. Omitted for its default."
+                            },
                             "directS3": {
                               "type": "boolean",
                               "enum": [

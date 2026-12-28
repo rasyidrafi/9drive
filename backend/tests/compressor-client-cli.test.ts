@@ -181,3 +181,23 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   assert.equal(signal, null)
   assert.equal(code, 0, stderr)
 })
+
+test('multiple video profiles advertise titles without encoder arguments and route only matching claims', async () => {
+  const { videoProfiles } = await import('../src/modules/compressor/video-profiles.js')
+  const { supportsCompression } = await import('../src/modules/compression/capabilities.js')
+  const { claimFrom } = await import('../src/modules/compressor/client-protocol.js')
+  const balance = { id: 'default', title: 'Balance', description: 'H.264' }
+  const efficient = { id: 'efficient', title: 'Efficient', description: 'Overnight AV1' }
+  const { profiles, settings } = videoProfiles({ VIDEO_ENCODER: 'libx264', VIDEO_THREADS: '3', VIDEO_PROFILES: JSON.stringify([
+    balance, { ...efficient, encoder: 'libsvtav1', preset: '7', crf: 43 },
+  ]) })
+  assert.deepEqual(profiles, [balance, efficient])
+  assert.deepEqual(settings.map(item => [item.encoder, item.crf, item.threads]), [['libx264', 26, 3], ['libsvtav1', 43, 3]])
+  assert.throws(() => videoProfiles({ VIDEO_PROFILES: JSON.stringify([balance, balance]) }))
+  const candidate = { task: 'video.compress', mimeType: 'video/mp4', originalBytes: 10n, profileId: 'efficient' }
+  assert.ok(supportsCompression({ profiles }, candidate))
+  assert.ok(!supportsCompression(null, candidate))
+  const job = { ...candidate, id: 'video-1', sizeBytes: '10', leaseToken: 'a'.repeat(43) }
+  assert.equal(claimFrom({ job })?.profileId, 'efficient')
+  assert.throws(() => claimFrom({ job: { ...job, profileId: 'invalid value' } }))
+})

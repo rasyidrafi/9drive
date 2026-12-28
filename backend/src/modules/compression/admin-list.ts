@@ -1,3 +1,5 @@
+import { readPlan } from './worker-plan.js'
+import type { CompressionProfile } from './profiles.js'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -38,9 +40,10 @@ const jobSelect = {
 
 type JobRow = Prisma.CompressionJobGetPayload<{ select: typeof jobSelect }>
 type JobCursor = Pick<JobRow, 'createdAt' | 'id'>
-type Policy = { automatic: boolean; imageMiB: number; videoMiB: number; mode: string }
+type Policy = { workerPlan?: string | null; automatic: boolean; imageMiB: number; videoMiB: number; mode: string }
 type ListQuery = { cursor?: string; status?: string }
 export type WorkerView = {
+  profiles?: CompressionProfile[]
   id: string
   name: string
   tasks: string[]
@@ -48,9 +51,10 @@ export type WorkerView = {
   paused: boolean
 }
 
-export function publicPolicy(row: Policy | null): Policy & { mode: 'review' | 'replace' } {
+export function publicPolicy(row: Policy | null) {
   if (!row) return { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }
   return {
+    ...(row.workerPlan != null ? { preferences: readPlan(row.workerPlan).preferences } : {}),
     automatic: row.automatic,
     imageMiB: row.imageMiB,
     videoMiB: row.videoMiB,
@@ -206,6 +210,7 @@ export async function listCompression({
     workers: workers.map((worker) => ({
       id: worker.id,
       name: worker.name,
+      ...(worker.profiles ? { profiles: worker.profiles } : {}),
       tasks: [...worker.tasks],
       online: Boolean(worker.online),
       paused: Boolean(worker.paused),

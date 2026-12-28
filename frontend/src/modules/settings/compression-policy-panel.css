@@ -24,3 +24,13 @@
 @media (max-width: 500px) {
   .compression-policy-skeleton-row:has(+ .settings-policy-note) > :last-child { grid-column: 2 / -1; }
 }
+
+.compression-worker-preferences { margin: 16px 0 0; padding: 0 0 12px; min-width: 0; border: 0; }
+.compression-worker-preferences legend { padding: 0 0 6px; }
+.compression-worker-choice { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; padding-block: 6px; }
+.compression-worker-choice select { min-width: 8rem; max-width: 16rem; padding: 7px; border-color: var(--line); }
+@media (max-width: 600px) {
+  .compression-worker-choice { grid-template-columns: minmax(0, 1fr) auto; }
+  .compression-worker-choice > :first-child { grid-column: 1 / -1; }
+  .compression-worker-choice select { width: 100%; max-width: none; min-width: 0; }
+}

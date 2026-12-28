@@ -46,6 +46,7 @@ export type CompressionWorkerClientLike = {
 
 export type CompressionEngines = {
   image?: CompressionEngine
+  videos?: ReadonlyMap<string, CompressionEngine>
   video?: CompressionEngine
 }
 
@@ -232,7 +233,7 @@ function exceedsInputBudget({ task, sizeBytes }: CompressionJob): boolean {
 
 function invalidJob(job: CompressionJob, { task, options }: { task: CompressionTask; options: CompressionRunnerOptions }): boolean {
   return Boolean(options.tasks && !options.tasks.includes(task)) || !supportsCompression(options.capabilities, {
-    task, mimeType: job.mimeType, originalBytes: BigInt(job.sizeBytes),
+    task, profileId: job.profileId, mimeType: job.mimeType, originalBytes: BigInt(job.sizeBytes),
   })
 }
 
@@ -255,12 +256,16 @@ function startJobRenewal(client: CompressionWorkerClientLike, { job, shutdown, o
   return { workSignal, report, renewal, stopRenewal }
 }
 
+function selectedEngine(job: CompressionJob, engines: CompressionEngines = defaultEngines) {
+  return job.profileId === undefined ? engineFor(job.task, engines) : engines.videos?.get(job.profileId)
+}
+
 export async function processCompressionJob(
   client: CompressionWorkerClientLike,
   { job, signal: shutdown, options = {} }: JobRun & { options?: CompressionRunnerOptions },
 ): Promise<void> {
   const task = parseTask(job.task)
-  const engine = engineFor(task, options.engines ?? defaultEngines)
+  const engine = selectedEngine(job, options.engines)
   const { workSignal, report, renewal, stopRenewal } = startJobRenewal(client, { job, shutdown, options })
 
   let directory: string | undefined
@@ -286,7 +291,7 @@ export async function processCompressionJob(
 }
 
 function selectEngines(tasks: CompressionTask[], requested: CompressionEngines): CompressionEngines {
-  const engines: CompressionEngines = {}
+  const engines: CompressionEngines = { videos: requested.videos }
   for (const task of tasks) {
     const engine = engineFor(task, requested)
     if (!engine) throw new CompressionWorkerError('INVALID_JOB')

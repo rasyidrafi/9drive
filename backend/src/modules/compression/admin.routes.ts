@@ -1,3 +1,4 @@
+import { offersProfile, preferencesSchema, workerChoice, type WorkerChoice } from './worker-plan.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -49,6 +50,7 @@ const compressionStatuses = [
 ] as const
 
 const policySchema = z.strictObject({
+  preferences: preferencesSchema.optional(),
   automatic: z.boolean(),
   imageMiB: z.number().int().min(1).max(MAX_MIB),
   videoMiB: z.number().int().min(1).max(MAX_MIB),
@@ -63,6 +65,7 @@ const listQuerySchema = z.strictObject({
 const idSchema = z.string().min(1).max(MAX_ID_LENGTH)
 const queueSelectionSchema = z.array(idSchema).max(MAX_QUEUE_SELECTION)
 const queueSchema = z.strictObject({
+  override: workerChoice.optional(),
   fileIds: queueSelectionSchema,
   folderIds: queueSelectionSchema,
   expectedMode: z.enum(['review', 'replace']),
@@ -173,15 +176,26 @@ function mountOwnerRoutes(router: Router, deps: AdminDeps): void {
   })
 }
 
+function checkedWorker(workers: WorkerView[], choice: WorkerChoice) {
+  const worker = workers.find(item => item.id === choice.workerId)
+  if (!worker || !offersProfile(worker, choice.profileId)) validationError()
+  return worker
+}
+
 function mountMutationRoutes(router: Router, deps: AdminDeps): void {
   router.patch('/policy', requireActiveOwner, async (req, res) => {
     const userId = authenticatedUser(req).id
-    const input = parse(policySchema, req.body)
+    const { preferences, ...policy } = parse(policySchema, req.body)
+    if (preferences) {
+      const workers = await deps.listWorkers(userId)
+      for (const choice of preferences) checkedWorker(workers, choice)
+    }
+    const input = preferences ? { ...policy, workerPlan: JSON.stringify({ preferences }) } : policy
     const saved = await prisma.compressionPolicy.upsert({
       where: { userId },
       create: { userId, ...input },
       update: input,
-      select: { automatic: true, imageMiB: true, videoMiB: true, mode: true },
+      select: { automatic: true, imageMiB: true, videoMiB: true, mode: true, workerPlan: true },
     })
     res.json({ policy: publicPolicy(saved) })
   })
@@ -189,7 +203,10 @@ function mountMutationRoutes(router: Router, deps: AdminDeps): void {
   router.post('/jobs', requireActiveOwner, async (req, res) => {
     const userId = authenticatedUser(req).id
     const input = parse(queueSchema, req.body)
+    const worker = input.override ? checkedWorker(await deps.listWorkers(userId), input.override) : undefined
+    if (worker?.paused || worker?.tasks.length === 0) validationError()
     const result = await deps.queueManual({
+      ...(worker && input.override ? { override: { choice: input.override, tasks: worker.tasks } } : {}),
       userId,
       fileIds: input.fileIds,
       folderIds: input.folderIds,

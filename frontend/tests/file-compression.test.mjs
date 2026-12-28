@@ -201,7 +201,7 @@ test('confirmation renders the review snapshot, loading and error states', async
 
 test('compression dialog reads the current policy and submits it as expectedMode', async () => {
   assert.match(dialogSource, /loadCompressionPolicy\(\(path, options\) => apiFetch<unknown>\(path, options\), controller\.signal\)/)
-  assert.match(dialogSource, /queueCompressionJobs\(apiFetch<unknown>, \{ target, mode: policy\.mode \}\)/)
+  assert.match(dialogSource, /queueCompressionJobs\(apiFetch<unknown>, \{ target, mode: policy\.mode, override \}\)/)
   assert.match(dialogSource, /setRequest\(\(current\) => \(current === request \? \{ target \} : current\)\)/)
   assert.doesNotMatch(dialogSource, /\bfetch\(/)
   assert.doesNotMatch(dialogSource + ruleSource, /\/modules\/ai|file-image-tasks|localStorage|sessionStorage/)
@@ -251,7 +251,7 @@ test('file, folder and bulk Files entry points open compression without touching
   assert.match(commands, /onCompress=\{\(\) => compression\.compressFolder\(\{ folder, closeMenu: closeFolderMenu \}\)\}/)
   assert.match(collectionSource, /onClick=\{\(\) => compression\.compressSelectedFiles\(\{ loading, selectedFileIds \}\)\}><Minimize2 size=\{16\} \/>Compress/)
   assert.match(collectionSource, />Compress<\/Button>/)
-  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'file', name: file\.name, fileIds: \[file\.id\] \}\)/)
+  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'file', name: file\.name, fileIds: \[file\.id\], mimeType: file\.mimeType \}\)/)
   assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'files', fileIds: \[\.\.\.selectedFileIds\] \}\)/)
   assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'folder', name: folder\.name, folderIds: \[folder\.id\] \}\)/)
   assert.match(compressionSource, /<CompressionDialog/)

@@ -124,6 +124,7 @@ function CompressionOwnerSections({
   return (
     <div className="storage-stack" aria-busy={loading}>
       <CompressionPolicyPanel
+        workers={data.workers}
         policy={data.policy}
         savedBytes={data.savedBytes}
         savedImageBytes={data.savedImageBytes}

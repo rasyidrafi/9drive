@@ -1,3 +1,4 @@
+import { advertisedProfiles, type CompressionProfile } from './profiles.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import type { ProcessingResources } from '../workers/host-resources.js'
@@ -191,6 +192,7 @@ export async function heartbeat(
   worker: Worker,
   { tasks, concurrency = 1, capabilities, resources }: { tasks: string[]; concurrency?: number; capabilities?: Record<string, unknown>; resources?: ProcessingResources },
 ): Promise<void> {
+  if (advertisedProfiles(capabilities).length === 0) validationError()
   const reported = inputTasks(tasks)
   const capacity = normalizeConcurrency(concurrency)
   if (isBuiltinWorker(worker)) {
@@ -232,7 +234,7 @@ export async function heartbeat(
   })
 }
 
-type WorkerView = { id: string; name: string; online: boolean; paused: boolean; tasks: string[] }
+type WorkerView = { profiles?: CompressionProfile[]; id: string; name: string; online: boolean; paused: boolean; tasks: string[] }
 
 export async function listWorkers(userId: string): Promise<WorkerView[]> {
   const rows = await prisma.registeredWorker.findMany({
@@ -244,6 +246,7 @@ export async function listWorkers(userId: string): Promise<WorkerView[]> {
       compressionGrants: true,
       compressionTasks: true,
       compressionHeartbeatAt: true,
+      compressionCapabilities: true,
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   })
@@ -260,13 +263,14 @@ export async function listWorkers(userId: string): Promise<WorkerView[]> {
         name: row.name,
         online: row.status === 'active' && fresh(row.compressionHeartbeatAt, now),
         paused,
+        profiles: advertisedProfiles(row.compressionCapabilities),
         tasks,
       },
     ]
   })
   const state = builtinStatus()
   return [
-    { id: builtinId, name: builtinName, online: state.online, paused: false, tasks: state.tasks },
+    { id: builtinId, name: builtinName, online: state.online, paused: false, tasks: state.tasks, ...(state.capabilities ? { profiles: advertisedProfiles(state.capabilities) } : {}) },
     ...external,
   ]
 }

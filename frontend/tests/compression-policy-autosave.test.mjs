@@ -19,12 +19,12 @@ beforeAll(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-async function render() {
+async function render(workers = []) {
   calls = []; responses = []
   globalThis.fetch = (_input, options) => { calls.push(JSON.parse(options.body)); return responses.shift()?.promise ?? Promise.resolve(Response.json({})) }
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
-  await act(async () => root.render(createElement(Panel, { visible: true, policy: initial, setPolicy() {}, readBlocked: false,
+  await act(async () => root.render(createElement(Panel, { visible: true, workers, policy: initial, setPolicy() {}, readBlocked: false,
     savedBytes: '150', savedImageBytes: '100', savedVideoBytes: '50' })))
 }
 async function changeInput(input, value) {
@@ -79,4 +79,15 @@ test('reset discards edits without a request', async () => {
   assert.equal(container.querySelector('[role="switch"]').checked, true)
   assert.equal(container.querySelector('input[aria-label="Images"]').value, '5')
   assert.equal(calls.length, 0)
+})
+
+test('profile choices stay with their workers when priority changes', async () => {
+  const profiles = [{ id: 'default', title: 'Balance', description: 'Fast' }, { id: 'efficient', title: 'Efficient', description: 'Save space' }]
+  await render(['A', 'B'].map(id => ({ id, name: id, online: true, tasks: ['video.compress'], profiles })))
+  const pick = container.querySelector('[aria-label="Compression profile for B"]')
+  await act(async () => { pick.value = 'efficient'; pick.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => container.querySelector('[aria-label="Move B up"]').click())
+  assert.equal(container.querySelector('.compression-worker-choice select').value, 'efficient')
+  await act(async () => button('Save compression settings').click())
+  assert.deepEqual(calls[0].preferences, [{ workerId: 'B', profileId: 'efficient' }, { workerId: 'A', profileId: 'default' }])
 })

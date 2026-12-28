@@ -572,3 +572,20 @@ test('preview, original and output endpoints stay outside the admin router', asy
   }
   assert.equal(calls.decide.length, 0)
 })
+
+test('profile preferences and overrides are scoped to the owner and advertised worker choices', async () => {
+  const workerId = randomUUID()
+  const profiles = ['default', 'efficient'].map(id => ({ id, title: id, description: id }))
+  workerRows = [{ id: workerId, name: 'Desk', tasks: ['video.compress'], profiles, online: true, paused: false }]
+  const choice = { workerId, profileId: 'efficient' }
+  const policy = { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }
+  const body = { fileIds: ['one'], folderIds: [], expectedMode: 'review' }
+  assert.equal((await call('PATCH', '/policy', { ...policy, preferences: [choice, choice] })).status, 400)
+  assert.equal((await call('PATCH', '/policy', { ...policy, preferences: [choice] })).status, 200)
+  for (const override of [{ ...choice, workerId: randomUUID() }, { ...choice, profileId: 'absent' }]) {
+    assert.equal((await call('POST', '/jobs', { ...body, override })).status, 400)
+  }
+  assert.equal(calls.queueManual.length, 0)
+  assert.equal((await call('POST', '/jobs', { ...body, override: choice })).status, 200)
+  assert.deepEqual(calls.queueManual[0], { ...body, userId: ownerId, override: { choice, tasks: ['video.compress'] } })
+})

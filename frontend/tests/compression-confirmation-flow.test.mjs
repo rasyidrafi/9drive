@@ -116,3 +116,18 @@ test('media shortcuts confirm only the current file and report the queue result'
 })
 
 afterEach(() => mock.restore())
+
+test('a manual folder override belongs only to that request', async () => {
+  const { act, button, calls, container, load, render } = await mountCompression()
+  const { CompressionDialog } = await load('CompressionDialog')
+  await render(CompressionDialog, { target: { kind: 'folder', name: 'Night', folderIds: ['folder'] }, onClose() {}, onQueued() {} })
+  const profiles = [{ id: 'default', title: 'Balance', description: 'Fast' }, { id: 'efficient', title: 'Efficient', description: 'Small' }]
+  await act(async () => calls[0].resolve({ ...policy('review'), workers: [{ id: 'worker', name: 'Worker', tasks: ['video.compress'], online: true, profiles }] }))
+  for (const [index, value] of ['worker', 'efficient'].entries()) {
+    const select = container.querySelectorAll('select')[index]
+    await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  }
+  await act(async () => button('Queue for review').click())
+  assert.deepEqual(JSON.parse(calls[1].options.body), { fileIds: [], folderIds: ['folder'], expectedMode: 'review', override: { workerId: 'worker', profileId: 'efficient' } })
+  await act(async () => calls[1].resolve({ queued: 1, skipped: 0 }))
+})
