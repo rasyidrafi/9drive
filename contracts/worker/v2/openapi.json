@@ -3940,6 +3940,13 @@
                             },
                             "leaseToken": {
                               "type": "string"
+                            },
+                            "directS3": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ],
+                              "description": "May request optional direct S3 transfers. Relay remains available."
                             }
                           },
                           "required": [
@@ -3961,10 +3968,179 @@
                   ]
                 }
               }
+            },
+            "headers": {
+              "X-Compression-Stages": {
+                "description": "Optional stage reports accepted on renewal.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
             }
           },
           "default": {
             "description": "Invalid request, authentication failure, unavailable task, or stale lease."
+          }
+        }
+      }
+    },
+    "/api/worker/v2/compression/jobs/{id}/direct": {
+      "post": {
+        "summary": "Request a short-lived S3 capability or acknowledge the current compression part",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Worker-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "input"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "part",
+                          "ack"
+                        ]
+                      },
+                      "offset": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,17})$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "offset"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Direct input, upload part, confirmed offset or relay fallback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "etag": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url",
+                        "etag"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "offset": {
+                          "type": "string",
+                          "pattern": "^(0|[1-9][0-9]{0,17})$"
+                        }
+                      },
+                      "required": [
+                        "offset"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "direct": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        }
+                      },
+                      "required": [
+                        "direct"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Lease or transfer state is stale."
           }
         }
       }
@@ -4083,6 +4259,53 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 604800
+                  },
+                  "stage": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "enum": [
+                              "processing",
+                              "encoding",
+                              "hashing",
+                              "finishing"
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "bytes"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "enum": [
+                              "download",
+                              "upload"
+                            ]
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "bytesPerSecond": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        }
+                      }
+                    ]
                   }
                 }
               }

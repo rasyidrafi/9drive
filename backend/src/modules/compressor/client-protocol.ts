@@ -20,16 +20,16 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([STATUS_REQUEST_TIMEOUT, STATUS_CONFLI
 export type CompressionTask = 'image.compress' | 'video.compress'
 export type CompressionSkipReason = 'unsupported' | 'insufficient'
 export type CompressionOutputMime = OutputMime
-export type CompressionJob = { id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string }
+export type CompressionJob = { id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true }
 export type CompressionOutputDeclaration = { sizeBytes: string; mimeType: CompressionOutputMime; sha256: string }
 export type CompressionOutputSession = { offset: number; chunkSize: number }
 
 type JobRequest = { job: CompressionJob; signal: AbortSignal }
-export type DownloadInputOptions = JobRequest & { destination: string }
+export type DownloadInputOptions = JobRequest & { destination: string; onBytes?: (bytes: number) => void }
 export type SkipOptions = JobRequest & { reason: CompressionSkipReason; detail?: SkipDetail }
 export type OpenOutputOptions = JobRequest & { declaration: CompressionOutputDeclaration }
 export type PutOutputOptions = JobRequest & { chunk: Buffer; start: number; total: number; mimeType: CompressionOutputMime }
-export type UploadOutputOptions = OpenOutputOptions & { filePath: string }
+export type UploadOutputOptions = OpenOutputOptions & { filePath: string; onBytes?: (bytes: number) => void }
 export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED'
 
 export class CompressionWorkerError extends Error {
@@ -86,7 +86,7 @@ function parseCompressionJob(value: unknown): CompressionJob {
       typeof sizeBytes !== 'string' || !INPUT_SIZE.test(sizeBytes) || !isLease(leaseToken)) {
     throw new CompressionWorkerError('INVALID_JOB')
   }
-  return { id, task, mimeType, sizeBytes, leaseToken }
+  return { id, task, mimeType, sizeBytes, leaseToken, ...(value.directS3 === true ? { directS3: true } : {}) }
 }
 
 export function claimFrom(value: unknown): CompressionJob | null {

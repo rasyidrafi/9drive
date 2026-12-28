@@ -22,6 +22,7 @@ import {
 } from './client.js'
 import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
 import type { CompressionEngine } from './engine.js'
+import { StageReporter, type StageReport } from './stage-report.js'
 import type { EncodeProgress } from './video-progress.js'
 import { createHostResourceReporter } from '../workers/host-resources.js'
 import { createScratchAdmission } from '../workers/scratch-capacity.js'
@@ -31,7 +32,7 @@ export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 export type CompressionWorkerClientLike = {
   heartbeat(tasks: CompressionTask[], request: AbortSignal | CompressionHeartbeatOptions): Promise<void>
   claim(signal: AbortSignal, maxInputBytes?: string): Promise<CompressionJob | null>
-  renew(job: CompressionJob & { progress?: EncodeProgress }, signal: AbortSignal): Promise<void>
+  renew(job: CompressionJob & { progress?: EncodeProgress; stage?: StageReport }, signal: AbortSignal): Promise<void>
   downloadInput(options: DownloadInputOptions): Promise<void>
   skip(options: SkipOptions): Promise<void>
   fail(job: CompressionJob, signal: AbortSignal): Promise<void>
@@ -138,7 +139,7 @@ async function hashFile(path: string, { expectedSize, signal }: { expectedSize: 
 }
 
 type JobRun = { job: CompressionJob; signal: AbortSignal }
-type Report = { latest?: EncodeProgress }
+type Report = StageReporter
 type EncodeJob = JobRun & { task: CompressionTask; engine: CompressionEngine; directory: string; report: Report }
 
 async function renewLease(client: CompressionWorkerClientLike, { job, signal, intervalMs, leaseLost, report }: JobRun & {
@@ -150,7 +151,7 @@ async function renewLease(client: CompressionWorkerClientLike, { job, signal, in
       assertLease(signal)
       const progress = report.latest
       report.latest = undefined
-      await raceAbort(client.renew(progress ? { ...job, progress } : job, signal), signal)
+      await raceAbort(client.renew({ ...job, progress, stage: report.sample() }, signal), signal)
     }
   } catch {
     // WHY: An uncertain or revoked renewal cannot authorize publication.
@@ -182,21 +183,25 @@ function engineOutput(task: CompressionTask, result: unknown): OutputMime {
 async function encodeJob(client: CompressionWorkerClientLike, { job, task, engine, directory, signal, report }: EncodeJob): Promise<void> {
   const input = join(directory, 'input')
   const output = join(directory, 'output')
-  await client.downloadInput({ job, destination: input, signal })
+  report.begin({ name: 'download', bytes: 0 })
+  await client.downloadInput({ job, destination: input, signal, onBytes: report.transferred })
+  report.begin({ name: 'processing' })
   assertLease(signal)
 
   // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
   let detail: SkipDetail | undefined
   const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code },
-    onProgress: value => { report.latest = value } })
-  report.latest = undefined
+    onProgress: value => { report.begin({ name: 'encoding' }); report.latest = value } })
+  report.begin({ name: 'hashing' })
   assertLease(signal)
   if (result === 'unsupported' || result === 'insufficient') return await skipJob(client, { job, signal, reason: result, detail })
   const mimeType = engineOutput(task, result)
   const declaration = await declareOutput(output, { job, mimeType, signal })
   assertLease(signal)
   if (declaration === null) return await skipJob(client, { job, signal, reason: 'insufficient' })
-  await client.uploadOutput({ job, filePath: output, declaration, signal })
+  report.begin({ name: 'upload', bytes: 0 })
+  await client.uploadOutput({ job, filePath: output, declaration, signal, onBytes: report.transferred })
+  report.begin({ name: 'finishing' })
   assertLease(signal)
   await client.complete(result === 'encoded' ? job : { ...job, normalized: true }, signal)
 }
@@ -230,7 +235,7 @@ function startJobRenewal(client: CompressionWorkerClientLike, { job, shutdown, o
   const leaseLost = new AbortController()
   const stopRenewal = new AbortController()
   const workSignal = AbortSignal.any([shutdown, leaseLost.signal])
-  const report: Report = {}
+  const report = new StageReporter()
   const renewal = renewLease(client, {
     job, signal: AbortSignal.any([workSignal, stopRenewal.signal]), leaseLost, report,
     intervalMs: options.renewIntervalMs ?? DEFAULT_RENEW_INTERVAL_MS,

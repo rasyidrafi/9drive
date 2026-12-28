@@ -1,4 +1,5 @@
 import { videoTimeoutMs } from '../compression/video-policy.js'
+import type { StageReport } from './stage-report.js'
 import type { EncodeProgress } from './video-progress.js'
 import {
   CompressionWorkerError,
@@ -30,6 +31,7 @@ import {
   type SkipOptions,
   type UploadOutputOptions,
 } from './client-protocol.js'
+import { downloadDirect, uploadDirect, type TicketRequest } from './client-direct.js'
 import { receiveInput, uploadOutputFile } from './client-transfer.js'
 
 export { CompressionWorkerError, outputMimeForTask }
@@ -106,6 +108,7 @@ function heartbeatOptions(request: AbortSignal | CompressionHeartbeatOptions): C
 }
 
 export class CompressionWorkerClient {
+  private readonly relayUploads = new WeakSet<CompressionJob>()
   private readonly base: string
   private readonly apiTimeoutMs: number
   private readonly transferTimeoutMs: number
@@ -161,28 +164,48 @@ export class CompressionWorkerClient {
       await discard(response)
       throw new CompressionWorkerError('INPUT_UNAVAILABLE', response.status)
     }
-    return claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
+    const job = claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
+    if (job && response.headers.get('X-Compression-Stages') === '1') job.stages = true
+    return job
   }
 
-  async renew(job: CompressionJob & { progress?: EncodeProgress }, signal: AbortSignal): Promise<void> {
+  async renew(job: CompressionJob & { progress?: EncodeProgress; stage?: StageReport }, signal: AbortSignal): Promise<void> {
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/renew`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify(job.progress ?? {}) },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify({ ...job.progress, stage: job.stages ? job.stage : undefined }) },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await discard(response)
     if (!response.ok) throw failure(response.status, { leased: true, code: 'INPUT_UNAVAILABLE' })
   }
 
+  private async ticket({ job, signal }: Pick<DownloadInputOptions, 'job' | 'signal'>, request: TicketRequest) {
+    const code = request.action === 'input' ? 'INPUT_UNAVAILABLE' : 'OUTPUT_FAILED'
+    const response = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/direct`,
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify(request) },
+      signal, timeoutMs: this.apiTimeoutMs, code,
+    })
+    if (!response.ok) {
+      await discard(response)
+      throw failure(response.status, { leased: true, code })
+    }
+    return await readJson(response, code)
+  }
+
   // WHY: Stream source bytes into a new private file; enforce the declared length without buffering the whole input, and remove partial files on failure or cancellation.
-  async downloadInput({ job, destination, signal }: DownloadInputOptions): Promise<void> {
+  async downloadInput({ job, destination, signal, onBytes }: DownloadInputOptions): Promise<void> {
     const expected = expectedInputBytes(job)
+    if (job.directS3 && await downloadDirect({ expected, destination, onBytes, signal, timeoutMs: this.transferTimeoutMs,
+      ticket: request => this.ticket({ job, signal }, request),
+    })) return
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/input`,
       init: { method: 'GET', headers: { 'X-Worker-Lease': job.leaseToken, 'Accept-Encoding': 'identity' } },
       signal, timeoutMs: this.transferTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
-    await receiveInput(response, { expected, destination })
+    onBytes?.(0)
+    await receiveInput(response, { expected, destination, onBytes })
   }
 
   async skip({ job, reason, signal, detail }: SkipOptions): Promise<void> {
@@ -230,6 +253,13 @@ export class CompressionWorkerClient {
 
   async putOutput({ job, chunk, start, total, mimeType, signal }: PutOutputOptions): Promise<number> {
     validatePutOutput({ chunk, start, total, mimeType })
+    if (job.directS3 && !this.relayUploads.has(job)) {
+      const next = await uploadDirect({ chunk, start, total, signal, timeoutMs: this.transferTimeoutMs,
+        ticket: request => this.ticket({ job, signal }, request),
+      })
+      if (next !== null) return next
+      this.relayUploads.add(job)
+    }
     const range = `bytes ${start}-${start + chunk.length - 1}/${total}`
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/output`,
@@ -259,9 +289,9 @@ export class CompressionWorkerClient {
   }
 
   // WHY: Upload bounded chunks after declaring exact length, type and SHA-256; partial offsets advance from fresh reads, lost or rejected requests reconcile through POST /output, and stalled attempts stay bounded.
-  async uploadOutput({ job, filePath, declaration, signal }: UploadOutputOptions): Promise<void> {
+  async uploadOutput({ job, filePath, declaration, signal, onBytes }: UploadOutputOptions): Promise<void> {
     await uploadOutputFile({
-      client: this, job, filePath, declaration, signal,
+      client: this, job, filePath, declaration, signal, onBytes,
       maxStalledUploadAttempts: this.maxStalledUploadAttempts, retryDelayMs: this.retryDelayMs,
     })
   }

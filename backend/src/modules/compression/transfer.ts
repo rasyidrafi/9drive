@@ -97,6 +97,11 @@ export async function appendChunk(job: Job, { range, chunk }: { range: string; c
   if (!hasValue(job.outputMime) || !Buffer.isBuffer(chunk) || !validChunk(chunk, { range, start, total })) conflict()
   const next = await current(job).append(job.file, { state, chunk, total, mime: job.outputMime })
   if (next.id !== row.objectId || BigInt(next.offset) < start || BigInt(next.offset) > start + BigInt(chunk.length)) conflict()
+  return await persistPart(job, { row, next })
+}
+
+export async function persistPart(job: Job, { row, next }: { row: CompressionObject; next: Session }) {
+  const total = row.bytes
   const completed = BigInt(next.offset) === total ? await inspectOutput(job) : null
   await workerTransaction(async tx => {
     if (!await tx.compressionJob.findFirst({ where: leaseWhere(job) })) conflict()

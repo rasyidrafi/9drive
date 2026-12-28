@@ -173,3 +173,14 @@ test('live elapsed time ticks only while leased and cleans up its timer', async 
     dom.window.close()
   }
 })
+
+test('compression stage and transfer details distinguish stage ETA from job completion', () => {
+  const transfer = renderJob({ status: 'leased', stage: 'download', originalBytes: '1024', transferredBytes: '512',
+    bytesPerSecond: 128, progressPercent: 50, etaSeconds: 4 })
+  assert.match(transfer, /Downloading original/)
+  assert.match(transfer, /512 B of 1\.00 KB · 128 B\/s/)
+  assert.match(transfer, /Stage ETA ~4s left/)
+  const hashing = renderJob({ status: 'leased', stage: 'hashing' })
+  assert.match(hashing, /Checking output/)
+  assert.doesNotMatch(hashing, /progressbar|ETA/)
+})

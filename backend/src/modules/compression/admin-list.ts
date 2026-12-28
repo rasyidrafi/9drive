@@ -3,6 +3,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { compressionTasks } from './policy.js'
+import { activeStage } from './stage-progress.js'
 import { currentProgress } from '../workers/progress.js'
 import { builtinRoutingId, parseRouting, permitsWorker, resolveRouting } from './routing.js'
 
@@ -30,6 +31,7 @@ const jobSelect = {
   progressPercent: true,
   etaAt: true,
   leaseExpiresAt: true,
+  leaseHash: true,
   file: { select: { name: true } },
 } satisfies Prisma.CompressionJobSelect
 
@@ -62,6 +64,7 @@ function jobTiming(job: JobRow) {
     processingFinishedAt: job.processingFinishedAt?.toISOString() ?? null,
     completedAt: job.completedAt?.toISOString() ?? null,
     ...currentProgress(job),
+    ...activeStage(job),
   }
 }
 

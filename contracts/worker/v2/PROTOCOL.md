@@ -207,6 +207,20 @@ Normalized video outputs (`normalized: true`) are review-only. Advertise the act
 
 ## Operations note
 
+When the claim response includes `X-Compression-Stages: 1`, renewals may additionally include `stage`. Use `{"name":"download","bytes":1024,"bytesPerSecond":512}` for download or upload, omitting speed when unavailable. Report bytes written locally or acknowledged by the provider. For other stages send just `name`: `processing`, `encoding`, `hashing` or `finishing`. The jobs panel shows stage-specific percentages and ETAs, not whole-job estimates. Samples are ephemeral per API process, scoped to the lease and expire after 35 seconds. Legacy workers may omit them.
+
+### Optional direct S3 compression transfer
+
+Default: relay through the API. To opt in, set the API's `COMPRESSION_DIRECT_S3` to a comma-separated list of `worker-uuid@exact-signed-hostname` pairs for registered external compression workers. Use lowercase DNS names, including the bucket for virtual-hosted S3. Only HTTPS on the default port is supported. Never use an access key, bearer token or URL here. Restart the API after changing the allowlist. Removing a rule prevents new tickets; already issued URLs can start requests until expiry (up to 90 seconds, capped by remaining lease time at signing). In-flight transfers can outlive that expiry.
+
+A claim can include `job.directS3: true`. Clients may ignore it. With normal bearer and lease headers, `POST /jobs/{id}/direct` accepts:
+
+- `{"action":"input"}` → `{url, etag}`. GET with `If-Match: <etag>` and identity encoding. Check the ETag and declared byte count; discard partial files on failure.
+- After the usual `POST /jobs/{id}/output`, `{"action":"part","offset":"0"}` → `{url}`. PUT exactly one chunk to the signed staging part. Use the current acknowledged decimal offset, not an arbitrary range.
+- `{"action":"ack","offset":"0"}` → `{offset}`. The API checks the provider's part number, length and ETag, completes the final multipart upload and journals the new offset. Reopen the output session to reconcile lost acknowledgements.
+
+Never log signed URLs, follow redirects or send worker authorization or lease headers to storage. On `{direct:false}`, unsupported S3 signing/part listing, or rejected storage requests, use the original input GET or output PUT at the confirmed offset. Lease failures remain terminal for the attempt. Server-side validation, review and publication are unchanged; validation still reads provider data.
+
 In the compression namespace, successful `POST /jobs/:id/complete` means the uploaded result was durably queued for trusted validation, not that it passed validation. Stop renewing the encoder lease after handoff. A retry with the same lease proof is idempotent while the job is validating, in review or completed. Clients need not keep the request open for the decode. Do not put worker credentials in URLs or logs.
 
 Compression heartbeats advertise tasks and concurrency (integer 1–4). Each lease renew request can include measured `progressPercent` (integer 0–100) and `etaSeconds` (integer 1–604800). Omit unknown values. These fields are informational only and never authorize a transition.

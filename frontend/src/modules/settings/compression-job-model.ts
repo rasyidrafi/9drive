@@ -85,12 +85,32 @@ export function formatCompressionEta(seconds: number): string {
   return `~${formatCompressionDuration(seconds)} left`
 }
 
+const stageLabels = new Map([
+  ['download', 'Downloading original'], ['processing', 'Processing media'],
+  ['encoding', 'Encoding'], ['hashing', 'Checking output'],
+  ['upload', 'Uploading result'], ['finishing', 'Submitting for validation'],
+])
+
+export function compressionStageLabel(job: Pick<CompressionJob, 'stage'>) {
+  return stageLabels.get(job.stage ?? '') ?? ''
+}
+
+export function compressionTransferSummary(job: CompressionJob) {
+  if (job.stage !== 'download' && job.stage !== 'upload') return ''
+  const total = job.stage === 'download' ? job.originalBytes : job.outputBytes
+  if (job.transferredBytes === undefined || total === null) return ''
+  const amount = `${formatBytes(job.transferredBytes)} of ${formatBytes(total)}`
+  return job.bytesPerSecond === undefined ? amount : `${amount} · ${formatBytes(job.bytesPerSecond)}/s`
+}
+
 export function compressionJobProgressSummary(
-  job: Pick<CompressionJob, 'progressPercent' | 'etaSeconds'>,
+  job: Pick<CompressionJob, 'progressPercent' | 'etaSeconds' | 'stage'>,
 ): string {
   const progress = compressionJobProgressPercent(job)
   const etaSeconds = compressionJobEtaSeconds(job)
   const parts: string[] = []
+  const stage = compressionStageLabel(job)
+  if (stage !== '') parts.push(stage)
   if (progress !== null) parts.push(formatCompressionPercent(progress))
   if (etaSeconds !== null) parts.push(`ETA ${formatCompressionEta(etaSeconds)}`)
   return parts.join(' · ')

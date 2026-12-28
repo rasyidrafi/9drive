@@ -35,3 +35,21 @@ test('requeue resets processing timestamps, terminal transitions retain them', (
   assert.ok(terminal.completedAt instanceof Date)
   assert.ok(!('startedAt' in terminal))
 })
+
+import { activeStage, parseRenewal, recordStage } from '../src/modules/compression/stage-progress.js'
+
+test('transfer ETA is scoped to the current lease, stage and fresh measurements', () => {
+  const job = { id: 'job', status: 'leased', leaseHash: 'current', leaseExpiresAt: new Date(Date.now() + 120_000), originalBytes: 1000n, outputBytes: 400n }
+  const hash = 'current'
+  const { value } = parseRenewal({ stage: { name: 'upload', bytes: 100, bytesPerSecond: 10 } })
+  recordStage(job.id, { hash, value })
+  assert.deepEqual(activeStage(job), { stage: 'upload', transferredBytes: '100', bytesPerSecond: 10, progressPercent: 25, etaSeconds: 30 })
+  assert.deepEqual(activeStage({ ...job, leaseHash: 'new' }), {})
+  assert.deepEqual(activeStage({ ...job, status: 'validating' }), {})
+  assert.deepEqual(activeStage(job, Date.now() + 40_000), {})
+  recordStage(job.id, { hash, value: { name: 'download', bytes: 100 } })
+  assert.deepEqual(activeStage(job), { stage: 'download', transferredBytes: '100', bytesPerSecond: undefined, progressPercent: 10, etaSeconds: null })
+  recordStage(job.id, { hash })
+  assert.deepEqual(activeStage(job), {})
+  assert.throws(() => parseRenewal({ stage: { name: 'download', bytes: -1 } }))
+})

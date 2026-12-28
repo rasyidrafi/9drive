@@ -189,6 +189,9 @@ export type CompressionJob = {
   startedAt?: string | null
   processingFinishedAt?: string | null
   completedAt?: string | null
+  stage?: 'download' | 'processing' | 'encoding' | 'hashing' | 'upload' | 'finishing'
+  transferredBytes?: string
+  bytesPerSecond?: number
   progressPercent?: number | null
   etaSeconds?: number | null
 }

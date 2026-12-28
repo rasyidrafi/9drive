@@ -1,3 +1,4 @@
+import { spyOnFetch } from './fetch-spy.js'
 import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -386,4 +387,52 @@ test('complete reports lease loss separately from transient output failures', as
   await assert.rejects(client.complete(job(), signal), { code: 'OUTPUT_FAILED', status: 500 })
   assert.equal(seen, 3)
   assert.deepEqual(fixture.errors, [])
+})
+
+test('direct compression uses isolated storage requests and falls back to relay on unsupported S3', async () => {
+  const dir = await temporary()
+  const signal = new AbortController().signal
+  const client = new CompressionWorkerClient('https://api.invalid/worker/v2/compression', credential)
+  const actions: string[] = []
+  const storageHeaders: Headers[] = []
+  let unsupported = false
+  const fetchMock = spyOnFetch(async (input, init) => {
+    const url = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    if (url.host === 'storage.invalid') {
+      storageHeaders.push(headers)
+      actions.push(`storage:${init?.method ?? 'GET'}:${init?.redirect}`)
+      if (unsupported) return new Response(null, { status: 403 })
+      return new Response('data', { headers: { etag: 'version', 'content-length': '4' } })
+    }
+    assert.equal(headers.get('authorization'), `Bearer ${credential}`)
+    if (url.pathname.endsWith('/claim')) return Response.json({ job: job({ directS3: true, sizeBytes: '4' }) })
+    assert.equal(headers.get('x-worker-lease'), lease)
+    if (url.pathname.endsWith('/direct')) {
+      const { action } = JSON.parse(String(init?.body))
+      actions.push(action)
+      return Response.json(action === 'ack' ? { offset: '2' } : { url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: 'version' })
+    }
+    actions.push(`relay:${init?.method}`)
+    if (init?.method === 'GET') return new Response('copy', { headers: { 'content-length': '4' } })
+    return Response.json({ offset: '2' })
+  })
+  onTestFinished(() => fetchMock.mockRestore())
+  const claimed = await client.claim(signal)
+  assert.ok(claimed?.directS3)
+  const part = { job: claimed, chunk: Buffer.from('ok'), start: 0, total: 2, mimeType: 'image/webp' as const, signal }
+  for (const mode of ['direct', 'relay']) {
+    unsupported = mode === 'relay'
+    const destination = join(dir, mode)
+    await client.downloadInput({ job: claimed, destination, signal })
+    assert.equal((await readFile(destination)).toString(), unsupported ? 'copy' : 'data')
+    assert.equal(await client.putOutput(part), 2)
+  }
+  assert.deepEqual(actions, ['input', 'storage:GET:error', 'part', 'storage:PUT:error', 'ack',
+    'input', 'storage:GET:error', 'relay:GET', 'part', 'storage:PUT:error', 'relay:PUT'])
+  assert.equal(storageHeaders[0].get('if-match'), 'version')
+  for (const headers of storageHeaders) {
+    assert.equal(headers.has('authorization'), false)
+    assert.equal(headers.has('x-worker-lease'), false)
+  }
 })

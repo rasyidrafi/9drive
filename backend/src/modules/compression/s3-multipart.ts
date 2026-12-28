@@ -27,6 +27,7 @@ type AppendOptions = {
   mime: string
 }
 type Part = { offset: bigint; number: number; last: boolean }
+type Completion = { target: S3Target; state: Session; total: bigint; mime: string }
 type Upload = Omit<AppendOptions, 'file'> & { target: S3Target; part: Part }
 
 function checkedOffset({ state, chunk, total, mime }: AppendOptions): bigint {
@@ -63,7 +64,7 @@ function checkedPart({ state, chunk, total }: AppendOptions, offset: bigint): Pa
   return { offset, number, last: offset + BigInt(chunk.length) === total }
 }
 
-async function completedObject(client: S3Client, { target, total, mime }: Upload) {
+async function completedObject(client: S3Client, { target, total, mime }: Completion) {
   try {
     const info = await headObject(client, target)
     if (info === null || info.size !== total) return null
@@ -92,7 +93,7 @@ async function putPart(client: S3Client, { target, state, chunk, part }: Upload)
   return result.ETag
 }
 
-async function complete(client: S3Client, options: Upload & { parts: string[] }): Promise<void> {
+export async function complete(client: S3Client, options: Completion & { parts: string[] }): Promise<void> {
   const { target, state, parts } = options
   try {
     const result = await client.send(

@@ -6,9 +6,10 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { prisma } from '../../config/prisma.js'
 import { authenticate, heartbeat, MAX_COMPRESSION_CONCURRENCY, type Worker } from './auth.js'
-import { renewalProgress } from '../workers/progress.js'
+import { parseRenewal, recordStage } from './stage-progress.js'
 import { claim, checkLease, renew } from './scheduler.js'
 import { conflict, inspectSource } from './provider.js'
+import { directRequest, directTransfer, trustedHosts } from './direct.js'
 import { stream } from './streams.js'
 import { endAttempt } from './publication.js'
 import { appendChunk, handoff, leaseWhere, openUpload } from './transfer.js'
@@ -46,7 +47,9 @@ compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
 })
 compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
   const { maxInputBytes } = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() }).parse(req.body ?? {})
-  res.json({ job: await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes)) })
+  const job = await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes))
+  res.set('X-Compression-Stages', '1')
+  res.json({ job: job && trustedHosts(res.locals.worker).length ? { ...job, directS3: true } : job })
 })
 function scope(req: Request, res: WorkerResponse) {
   const { worker } = res.locals
@@ -56,8 +59,16 @@ function scope(req: Request, res: WorkerResponse) {
 }
 compressionWorker.post('/jobs/:id/renew', async (req, res: WorkerResponse) => {
   const { worker, proof } = scope(req, res)
-  await renew(worker, { ...proof, progress: renewalProgress(req.body) })
+  const { value, progress } = parseRenewal(req.body)
+  await renew(worker, { ...proof, progress })
+  recordStage(proof.id, { hash: tokenHash(proof.lease), value })
   res.json({})
+})
+compressionWorker.post('/jobs/:id/direct', async (req, res: WorkerResponse) => {
+  const { worker, check } = scope(req, res)
+  const request = directRequest.parse(req.body)
+  const job = await check()
+  res.json(await directTransfer(job, { request, hosts: trustedHosts(worker) }))
 })
 compressionWorker.get('/jobs/:id/input', async (req, res: WorkerResponse) => {
   const { check } = scope(req, res)

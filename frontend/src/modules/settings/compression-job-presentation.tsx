@@ -11,6 +11,8 @@ import {
   compressionJobProgressSummary,
   compressionJobSavingsText,
   compressionSkipExplanation,
+  compressionStageLabel,
+  compressionTransferSummary,
   formatCompressionDuration,
   formatCompressionEta,
   formatCompressionPercent,
@@ -42,33 +44,41 @@ function useCompressionClock(active: boolean): number {
   return now
 }
 
+function StageMeter({ stage, percent }: { stage: string; percent: number | null }) {
+  if (percent === null) return stage === '' ? null : <p>{stage}</p>
+  return (
+    <div className="settings-compression-progress">
+      <div className="settings-compression-progress-labels">
+        <span>{stage || 'Progress'}</span>
+        <span>{formatCompressionPercent(percent)}</span>
+      </div>
+      <div
+        className="settings-compression-progress-track"
+        role="progressbar"
+        aria-label={stage || 'Compression progress'}
+        aria-valuemin={COMPRESSION_PROGRESS_MIN}
+        aria-valuemax={COMPRESSION_PROGRESS_MAX}
+        aria-valuenow={percent}
+        aria-valuetext={formatCompressionPercent(percent)}
+      >
+        <span style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  )
+}
+
 function CompressionJobProgress({ job }: { job: CompressionJob }) {
   const percent = compressionJobProgressPercent(job)
   const etaSeconds = compressionJobEtaSeconds(job)
-  if (percent === null && etaSeconds === null) return null
+  const stage = compressionStageLabel(job)
+  const transfer = compressionTransferSummary(job)
+  if (percent === null && etaSeconds === null && stage === '') return null
   return (
     <div className="settings-compression-job-progress">
-      {percent !== null && (
-        <div className="settings-compression-progress">
-          <div className="settings-compression-progress-labels">
-            <span>Progress</span>
-            <span>{formatCompressionPercent(percent)}</span>
-          </div>
-          <div
-            className="settings-compression-progress-track"
-            role="progressbar"
-            aria-label="Compression progress"
-            aria-valuemin={COMPRESSION_PROGRESS_MIN}
-            aria-valuemax={COMPRESSION_PROGRESS_MAX}
-            aria-valuenow={percent}
-            aria-valuetext={formatCompressionPercent(percent)}
-          >
-            <span style={{ width: `${percent}%` }} />
-          </div>
-        </div>
-      )}
+      <StageMeter stage={stage} percent={percent} />
+      {transfer !== '' && <p className="settings-compression-job-eta">{transfer}</p>}
       {etaSeconds !== null && (
-        <p className="settings-compression-job-eta">ETA {formatCompressionEta(etaSeconds)}</p>
+        <p className="settings-compression-job-eta">{stage === '' ? 'ETA' : 'Stage ETA'} {formatCompressionEta(etaSeconds)}</p>
       )}
     </div>
   )

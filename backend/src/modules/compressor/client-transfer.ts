@@ -47,10 +47,11 @@ async function writeInputChunk(state: InputWriteState, buffer: Buffer): Promise<
   }
 }
 
-async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expected, destination }: {
+async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expected, destination, onBytes }: {
   handle: FileHandle
   expected: bigint
   destination: string
+  onBytes?: (bytes: number) => void
 }): Promise<void> {
   const reader = body.getReader()
   const state: InputWriteState = { handle, expected, received: ZERO_BYTES, position: 0 }
@@ -61,6 +62,7 @@ async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expec
       if (done) break
       if (value.byteLength === 0) continue
       await writeInputChunk(state, Buffer.from(value))
+      onBytes?.(state.position)
     }
     if (state.received !== expected) throw new CompressionWorkerError('INPUT_UNAVAILABLE')
     complete = true
@@ -74,9 +76,10 @@ async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expec
   }
 }
 
-export async function receiveInput(response: Response, { expected, destination }: {
+export async function receiveInput(response: Response, { expected, destination, onBytes }: {
   expected: bigint
   destination: string
+  onBytes?: (bytes: number) => void
 }): Promise<void> {
   if (response.status !== HTTP_OK) {
     await discard(response)
@@ -94,7 +97,7 @@ export async function receiveInput(response: Response, { expected, destination }
     await discard(response)
     throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   }
-  await streamInputBody(body, { handle, expected, destination })
+  await streamInputBody(body, { handle, expected, destination, onBytes })
 }
 
 type UploadSessionClient = {
@@ -103,6 +106,7 @@ type UploadSessionClient = {
 }
 
 type UploadContext = {
+  onBytes?: (bytes: number) => void
   client: UploadSessionClient
   job: CompressionJob
   declaration: CompressionOutputDeclaration
@@ -210,6 +214,7 @@ async function uploadChunks({ handle, context, totalBig }: {
   progress.current = session.offset
   progress.chunkSize = session.chunkSize
   while (progress.current < context.total) {
+    context.onBytes?.(progress.current)
     if (isAborted(context.signal)) throw new CompressionWorkerError('LEASE_LOST')
     const length = Math.min(progress.chunkSize, context.total - progress.current)
     const chunk = await readOutputChunk(handle, { offset: progress.current, length })
@@ -250,13 +255,13 @@ export type UploadOutputFileOptions = UploadOutputOptions & {
 }
 
 export async function uploadOutputFile({
-  client, job, filePath, declaration, signal, maxStalledUploadAttempts, retryDelayMs,
+  client, job, filePath, declaration, signal, onBytes, maxStalledUploadAttempts, retryDelayMs,
 }: UploadOutputFileOptions): Promise<void> {
   const { total: totalBig, mimeType } = declarationFor(job, declaration)
   const total = Number(totalBig)
   const handle = await openOutputSource(filePath, totalBig)
   const context: UploadContext = {
-    client, job, declaration, signal, maxStalledUploadAttempts, retryDelayMs, mimeType, total,
+    client, job, declaration, signal, onBytes, maxStalledUploadAttempts, retryDelayMs, mimeType, total,
   }
   try {
     await uploadChunks({ handle, context, totalBig })

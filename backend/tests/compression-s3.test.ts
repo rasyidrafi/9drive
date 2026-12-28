@@ -9,6 +9,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListPartsCommand,
   S3Client,
   S3ServiceException,
   UploadPartCommand,
@@ -457,3 +458,79 @@ test('promote is a no-op for S3 and performs no provider or config calls', async
 })
 
 afterEach(() => { mock.restore() })
+
+const { directTransfer } = require('../src/modules/compression/direct.js') as typeof import('../src/modules/compression/direct.js')
+const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
+
+function directJob() {
+  const file = { ...source, connectedAccount: { ...source.connectedAccount, status: 'connected' },
+    provider: 's3', providerFileId: 'original', sizeBytes: 1000n, mimeType: 'image/png', status: 'active', checksum: null }
+  return { id: 'job', workerId: 'worker', leaseHash: 'hash', leaseExpiresAt: new Date(Date.now() + 120_000),
+    status: 'leased', userId: 'owner', originalBytes: file.sizeBytes, sourceVersion: sourceVersion(file), file,
+    objectId: 'planned-key', outputBytes: 10n, outputMime: 'image/webp', sourceEtag: 'version' } as unknown as Parameters<typeof directTransfer>[0]
+}
+
+function replaceMethod(target: object, key: string, replacement: unknown) {
+  const original = Reflect.get(target, key)
+  Reflect.set(target, key, replacement)
+  onTestFinished(() => { Reflect.set(target, key, original) })
+}
+
+test('direct storage pins source version and limits upload to the next staging part on the approved host', async () => {
+  mockConfig()
+  const job = directJob()
+  const hosts = ['test-bucket.s3.us-east-1.amazonaws.com', 'test-bucket.s3.amazonaws.com']
+  const request = { action: 'input' } as const
+  assert.deepEqual(await directTransfer(job, { hosts: [], request }), { direct: false })
+  assert.deepEqual(await directTransfer({ ...job, file: { ...job.file, provider: 'google_drive' } }, { hosts, request }), { direct: false })
+  replaceMethod(prisma.compressionJob, 'updateMany', async () => ({ count: 1 }))
+  replaceMethod(prisma.compressionObject, 'findFirst', async () => ({ objectId: 'planned-key', bytes: 10n, session: encryptText(JSON.stringify(session())) }))
+  spyOn(S3Client.prototype, 'send').mockImplementation(async command => {
+    if (command instanceof HeadObjectCommand) return { ContentLength: 1000, ETag: 'version' }
+    if (command instanceof ListPartsCommand) return { Parts: [{ PartNumber: 1, ETag: 'part', Size: 9 }] }
+    assert.fail('unexpected provider operation')
+  })
+  assert.deepEqual(await directTransfer(job, { hosts: ['other.invalid'], request }), { direct: false })
+  const input = await directTransfer(job, { hosts, request })
+  assert.ok('url' in input && 'etag' in input && input.etag === 'version')
+  const get = new URL(input.url)
+  assert.equal(get.pathname, '/original')
+  assert.match(get.searchParams.get('X-Amz-SignedHeaders') ?? '', /if-match/)
+  assert.ok(Number(get.searchParams.get('X-Amz-Expires')) <= 90)
+  const part = await directTransfer(job, { hosts, request: { action: 'part', offset: '0' } })
+  assert.ok('url' in part && typeof part.url === 'string')
+  const put = new URL(part.url)
+  assert.equal(put.pathname, '/planned-key')
+  assert.equal(put.searchParams.get('partNumber'), '1')
+  assert.equal(put.searchParams.get('uploadId'), 'upload-1')
+  assert.match(put.searchParams.get('X-Amz-SignedHeaders') ?? '', /content-length/)
+  await assert.rejects(directTransfer(job, { hosts, request: { action: 'part', offset: '1' } }))
+  await assert.rejects(directTransfer({ ...job, leaseExpiresAt: new Date(0) }, { hosts, request }))
+  assert.deepEqual(await directTransfer(job, { hosts, request: { action: 'ack', offset: '0' } }), { direct: false })
+})
+
+
+test('direct S3 ack completes only verified parts and journals the final object under lease', async () => {
+  mockConfig()
+  const job = directJob()
+  const hosts = ['test-bucket.s3.us-east-1.amazonaws.com', 'test-bucket.s3.amazonaws.com']
+  const events: string[] = []
+  replaceMethod(prisma.compressionObject, 'findFirst', async () => ({ objectId: 'planned-key', bytes: 10n, session: encryptText(JSON.stringify(session())) }))
+  replaceMethod(prisma, '$transaction', async (run: (tx: object) => Promise<unknown>) => run({
+    compressionJob: { findFirst: async () => { events.push('lease'); return job } },
+    compressionObject: { updateMany: async ({ data }: { data: { etag: string } }) => { events.push(data.etag); return { count: 1 } } },
+  }))
+  spyOn(S3Client.prototype, 'send').mockImplementation(async command => {
+    if (command instanceof ListPartsCommand) return { Parts: [{ PartNumber: 1, ETag: 'part', Size: 10 }] }
+    if (command instanceof CompleteMultipartUploadCommand) {
+      assert.equal(command.input.IfNoneMatch, '*')
+      assert.deepEqual(command.input.MultipartUpload?.Parts, [{ PartNumber: 1, ETag: 'part' }])
+      events.push('complete')
+      return {}
+    }
+    if (command instanceof HeadObjectCommand) return { ContentLength: 10, ETag: 'final', ContentType: 'image/webp' }
+    assert.fail('unexpected provider operation')
+  })
+  assert.deepEqual(await directTransfer(job, { hosts, request: { action: 'ack', offset: '0' } }), { offset: '10' })
+  assert.deepEqual(events, ['complete', 'lease', 'final'])
+})
