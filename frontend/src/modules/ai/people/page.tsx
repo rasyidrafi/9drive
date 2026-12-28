@@ -16,7 +16,7 @@ import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, person
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
 import { PeopleViewContent } from './people-face-parts'
-import { PeopleHistory, PeopleNotice, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
+import { PeopleHistory, PeopleNotice, PeoplePendingStatus, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
 import { NamedAlbumQuestions } from './named-album-questions'
@@ -185,7 +185,8 @@ function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boo
     profileId: value === 'byProfile' ? nav.profileId ?? first : nav.profileId,
   })
   const unknown = nav.profileId !== undefined && !profiles.items.some(item => item.id === nav.profileId)
-  return <div className="my-3 flex flex-wrap items-center gap-3" role="group" aria-label="Face model filters">
+  return <div className="my-3 flex flex-wrap items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Face model filters">
     {nav.view === 'people' && <label className="flex items-center gap-2 text-sm">Group by
       <select className="rounded-md border border-line bg-surface p-2" value={nav.mode} disabled={busy} onChange={event => changeMode(event.target.value)}>
         <option value="unified">All people</option>
@@ -201,6 +202,8 @@ function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boo
       </select>
     </label>
     {profiles.failed && <Button type="button" variant="outline" size="sm" onClick={profiles.retry}>Retry loading models</Button>}
+    </div>
+    <PeoplePendingStatus status={data.status.status} allowed={data.allowed} />
   </div>
 }
 
@@ -387,6 +390,7 @@ function PeopleWorkspace() {
     <div className="people-page">
       <PeopleHeader data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
       {!isDetail && <><PeopleViewTabs data={data} actions={actions} /><PeopleModelFilters data={data} busy={action.busy} /></>}
+      {isDetail && <PeoplePendingStatus status={status.status} allowed={allowed} />}
       <ModelGroupingSummary data={data} />
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} />
       <PeopleHistory status={status.status} />

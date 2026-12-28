@@ -46,11 +46,11 @@ function UnhealthyBanner({ status, allowed }: { status: Status | null; allowed: 
   )
 }
 
-function PendingBanner({ status, allowed }: { status: Status | null; allowed: boolean }) {
+export function PeoplePendingStatus({ status, allowed }: { status: Status | null; allowed: boolean }) {
   if (!allowed || status === null || status.pending <= 0) return null
   const lastSyncAt = status.lastSyncAt
   return (
-    <p role="status" className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm">
+    <p role="status" className="text-sm sm:ml-auto sm:text-right">
       Grouping faces… {plural(status.pending, 'face')} pending{lastSyncAt !== null ? <> · Last sync <time dateTime={lastSyncAt}>{new Date(lastSyncAt).toLocaleString()}</time></> : ''}.
     </p>
   )
@@ -62,7 +62,6 @@ export function PeopleStatusBanners({ state, allowed, busy }: { state: PeopleSta
       <StatusErrorBanner state={state} busy={busy} onRetry={state.retry} />
       <ProcessingBanners status={state.status} />
       <UnhealthyBanner status={state.status} allowed={allowed} />
-      <PendingBanner status={state.status} allowed={allowed} />
     </>
   )
 }

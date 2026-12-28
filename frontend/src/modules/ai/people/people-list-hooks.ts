@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
 import { clampOffset, isPeopleAccessDenied, isStaleError, peopleApi, type FaceList, type FaceView, type PeopleList, type PeopleMode } from './api'
 
@@ -38,27 +38,23 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
 ): PageState<Data> {
   const [generation, setGeneration] = useState(0)
   const [result, setResult] = useState<PageResult<Data> | null>(null)
-  const scopeKey = JSON.stringify([query, generation])
+  const scopeKey = JSON.stringify(query)
   const [paging, setPaging] = useState({ scopeKey, offset: 0 })
   if (paging.scopeKey !== scopeKey) setPaging({ scopeKey, offset: 0 })
   const offset = paging.scopeKey === scopeKey ? paging.offset : 0
-  const requestKey = JSON.stringify([scopeKey, offset])
+  const requestKey = JSON.stringify([scopeKey, offset, generation])
   const setOffset = useCallback((offset: number) => setPaging({ scopeKey, offset }), [scopeKey])
-  const anchor = useRef<{ scope: string; revision: number } | null>(null)
   const refresh = useCallback(() => setGeneration(value => value + 1), [])
 
   useEffect(() => {
     if (!active) {
-      anchor.current = null
       setResult(null)
       return
     }
     const controller = new AbortController()
     const { signal } = controller
-    const revision = offset > 0 && anchor.current?.scope === scopeKey ? anchor.current.revision : undefined
-    readPage(query, { signal, revision, offset }).then(data => {
+    readPage(query, { signal, offset }).then(data => {
       if (signal.aborted) return
-      anchor.current = { scope: scopeKey, revision: data.revision }
       const nextOffset = clampOffset({ offset, total: data.total })
       if (nextOffset !== offset) setPaging({ scopeKey, offset: nextOffset })
       setResult({ key: requestKey, scopeKey, data, stale: false })

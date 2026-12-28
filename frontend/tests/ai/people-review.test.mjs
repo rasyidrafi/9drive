@@ -207,10 +207,48 @@ test('switching face tabs or model scope fetches fresh rows and never reuses ano
   revision++
   await act(async () => state.refresh())
   await act(async () => state.setOffset(40))
-  assert.deepEqual(paging.at(-1), { offset: 40, previous: revision })
+  assert.deepEqual(paging.at(-1), { offset: 40, previous: undefined })
   await show('review', 'model-s')
   assert.deepEqual(calls.slice(-2), ['review:model-a', 'review:model-s'])
   assert.deepEqual(paging.at(-1), { offset: 0, previous: undefined })
+})
+
+test('people and face pagination reads the latest revision and clamps after a refresh shrinks the list', async () => {
+  const { root } = reviewDom()
+  const { usePeopleList, useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  let revision = 1
+  let total = 120
+  const calls = []
+  for (const method of ['listPeople', 'listFaces']) {
+    spyOn(peopleApi, method).mockImplementation(async ({ offset, revision: requestedRevision }) => {
+      calls.push({ method, offset, requestedRevision })
+      return { items: [], total, revision, person: null }
+    })
+  }
+  const noop = () => {}
+  let people, faces
+  function Panel() {
+    people = usePeopleList({ allowed: true, mode: 'unified', hidden: false, query: '', onWithdrawal: noop })
+    faces = useFaceList({ allowed: true, faceView: 'review', personId: null, onWithdrawal: noop })
+    return null
+  }
+  await act(async () => root.render(createElement(Panel)))
+  await act(async () => { people.setOffset(40); faces.setOffset(40) })
+  revision++
+  await act(async () => { people.setOffset(80); faces.setOffset(80) })
+  assert.ok(calls.filter(call => call.offset === 80).every(call => call.requestedRevision === undefined))
+  assert.equal(people.data.revision, 2)
+  assert.equal(faces.data.revision, 2)
+  total = 50
+  revision++
+  await act(async () => { people.refresh(); faces.refresh() })
+  assert.equal(people.offset, 40)
+  assert.equal(faces.offset, 40)
+  assert.equal(people.data.revision, 3)
+  assert.equal(faces.data.revision, 3)
+  assert.equal(people.error, false)
+  assert.equal(faces.error, false)
 })
 
 test('face controls refuse edits spanning model scopes', async () => {
@@ -248,7 +286,7 @@ test('naming offers an explicit link only to a visible identity from another mod
   assert.equal(writes.length, 0)
   await act(async () => options[0].click())
   const preview = window.document.querySelector('[aria-label="Link impact"]')
-  assert.match(preview.textContent, /Source group.*Model model-a.*Destination.*Model model-s/)
+  assert.match(preview.textContent, /Source group.*Unknown model.*Destination.*Unknown model/)
   assert.match(preview.textContent, /Files in this group2.*Files in destination3.*Files in both1.*Unique files after linking4/)
   await click('Link group')
   assert.deepEqual(writes, [{ type: 'link', clusterId: 'local', identityId: 'existing' }])

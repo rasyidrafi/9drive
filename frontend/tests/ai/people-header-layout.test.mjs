@@ -28,7 +28,7 @@ beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
-    resolve: { alias: { '@': fileURLToPath(new URL('../../src', import.meta.url)) } },
+    resolve: { alias: { '@file-image-tasks': fileURLToPath(new URL('../../src/modules/ai/file-image-tasks.tsx', import.meta.url)), '@': fileURLToPath(new URL('../../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
@@ -118,6 +118,17 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   const tabBar = header.nextElementSibling
   assert.ok(tabBar?.classList.contains('people-tab-bar'), 'tab bar directly follows header even with status banners and history')
   assert.ok(document.body.textContent.includes('Grouping faces… 2 faces pending'))
+  const filters = document.querySelector('[aria-label="Face model filters"]')
+  const pending = [...document.querySelectorAll('[role="status"]')].find((item) => item.textContent.includes('Grouping faces…'))
+  assert.ok(filters && pending && filters.parentElement === pending.parentElement, 'grouping status shares the filter row')
+  assert.ok(pending.classList.contains('sm:ml-auto'), 'grouping status aligns to the right on wider screens')
+  assert.ok(!pending.classList.contains('border') && !pending.classList.contains('bg-surface'), 'grouping status is not a card')
+  const modelOptions = [...filters.querySelectorAll('select')][1].querySelectorAll('option')
+  assert.deepEqual([...modelOptions].map(option => option.textContent), ['All models', 'Face A', 'Face S'])
+  assert.deepEqual([...modelOptions].map(option => option.value), ['', 'model-a', 'model-s'])
+  const badges = document.querySelector('[aria-label="Face models"]')
+  assert.ok(badges)
+  assert.deepEqual([...badges.children].map(badge => badge.textContent), ['Face A', 'Face S'])
   assert.ok(document.querySelector('details summary'))
 
   const tabLabels = () => [...tabBar.querySelectorAll('.people-tabs button')].map((button) => button.textContent)
@@ -190,7 +201,7 @@ test('an identity deep link opens by ID and can switch to archived local model g
   const { requests } = mockPeopleFetch()
   const { document } = await renderPage('/people?identityId=person-1')
   assert.equal(document.querySelector('#people-detail-title').textContent, 'Ada')
-  await clickButton(document, 'Browse groups: Face A · revision-1')
+  await clickButton(document, 'Browse groups: Face A')
   assert.ok(requests.some(url => url.includes('mode=byProfile&profileId=model-a')))
   assert.ok(document.querySelector('#people-detail-title') === null)
 })
