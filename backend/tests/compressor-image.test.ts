@@ -27,8 +27,8 @@ function pixels(width: number, height: number, frames = 1): Buffer {
   return data
 }
 
-async function rgba(input: string | Buffer, animated = false): Promise<Buffer> {
-  return sharp(input, { animated }).toColourspace('srgb').ensureAlpha().raw().toBuffer()
+async function rgba(input: string, animated = false): Promise<Buffer> {
+  return sharp(await readFile(input), { animated }).toColourspace('srgb').ensureAlpha().raw().toBuffer()
 }
 
 function chunk(name: string, body: Buffer): Buffer {
@@ -106,7 +106,7 @@ test('full-resolution PNG uses lossless WebP with exact RGBA and physical densit
   const input = await sharp(pixels(width, height), { raw: { width, height, channels: 4 } }).png().toBuffer()
   const { source, output } = await files(dir, 'graphic', input)
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'encoded')
-  const meta = await sharp(output).metadata()
+  const meta = await sharp(await readFile(output)).metadata()
   assert.equal(meta.format, 'webp')
   assert.equal(meta.width, width)
   assert.equal(meta.height, height)
@@ -123,8 +123,8 @@ test('JPEG photos retain full geometry, EXIF orientation/ICC and balanced visual
     .removeAlpha().withMetadata({ orientation: 6 }).jpeg({ quality: 98, chromaSubsampling: '4:4:4' }).toBuffer()
   const { source, output } = await files(dir, 'photo', input)
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'encoded')
-  const before = await sharp(source).metadata()
-  const after = await sharp(output).metadata()
+  const before = await sharp(await readFile(source)).metadata()
+  const after = await sharp(await readFile(output)).metadata()
   assert.equal(after.format, 'webp')
   assert.equal(after.width, width)
   assert.equal(after.height, height)
@@ -148,8 +148,8 @@ test('GIF animation retains every composited frame, alpha, timing and loop count
     .gif({ delay: [70, 130, 210], loop: 3, keepDuplicateFrames: true }).toBuffer()
   const { source, output } = await files(dir, 'animated', input)
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'encoded')
-  const before = await sharp(source, { animated: true }).metadata()
-  const after = await sharp(output, { animated: true }).metadata()
+  const before = await sharp(await readFile(source), { animated: true }).metadata()
+  const after = await sharp(await readFile(output), { animated: true }).metadata()
   assert.equal(after.width, width)
   assert.equal(after.pageHeight, height)
   assert.equal(after.pages, frames)
@@ -177,7 +177,7 @@ test('lossy animated WebP retains all frames, timing, loop and alpha', async () 
     .webp({ lossless: false, quality: 100, effort: 0, delay: [70, 130, 210], loop: 4 }).toBuffer()
   const { source, output } = await files(dir, 'webp-animation', input)
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'encoded')
-  const meta = await sharp(output, { animated: true }).metadata()
+  const meta = await sharp(await readFile(output), { animated: true }).metadata()
   assert.equal(meta.width, width)
   assert.equal(meta.pageHeight, height)
   assert.equal(meta.pages, frames)
@@ -197,8 +197,8 @@ test('JPEG XMP is preserved byte-for-byte', async () => {
     .removeAlpha().withXmp(xmp).jpeg({ quality: 98 }).toBuffer()
   const { source, output } = await files(dir, 'xmp', input)
   assert.equal(await compressImage(source, { output, signal: new AbortController().signal }), 'encoded')
-  const before = await sharp(source).metadata()
-  const after = await sharp(output).metadata()
+  const before = await sharp(await readFile(source)).metadata()
+  const after = await sharp(await readFile(output)).metadata()
   assert.ok(before.xmp)
   assert.deepEqual(after.xmp, before.xmp)
 })
