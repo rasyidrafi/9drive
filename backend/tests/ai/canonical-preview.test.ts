@@ -1,6 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { PrismaClient } from '@prisma/client'
+import sharp from 'sharp'
 import { frameDigest } from '../../src/modules/ai/input-rendition.js'
 import {
   CANONICAL_PREVIEW_OWNER_QUOTA_BYTES,
@@ -9,6 +10,7 @@ import {
   putCanonicalPreview,
   purgeCanonicalPreviews,
   sweepCanonicalPreviews,
+  webpDimensions,
 } from '../../src/modules/ai/canonical-preview.js'
 
 const bytes = Buffer.from('524946460400000057454250', 'hex')
@@ -84,4 +86,17 @@ test('purges by owner and optional file; sweep is bounded and rechecks expiry', 
   assert.equal(await sweepCanonicalPreviews(db, { now, limit: 1 }), 1)
   assert.deepEqual(where, { id: { in: ['expired'] }, expiresAt: { lte: now } })
   await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
+})
+
+test('reads exact encoded WebP dimensions from lossless, lossy and alpha chunks', async () => {
+  const lossless = await sharp({ create: { width: 40, height: 30, channels: 3, background: 'green' } })
+    .webp({ lossless: true }).toBuffer()
+  assert.deepEqual(webpDimensions(lossless), { width: 40, height: 30 })
+  const lossy = await sharp({ create: { width: 33, height: 21, channels: 3, background: 'red' } })
+    .webp({ lossless: false }).toBuffer()
+  assert.deepEqual(webpDimensions(lossy), { width: 33, height: 21 })
+  const alpha = await sharp({ create: { width: 20, height: 10, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } } })
+    .webp().toBuffer()
+  assert.deepEqual(webpDimensions(alpha), { width: 20, height: 10 })
+  assert.equal(webpDimensions(bytes), null, 'a header without a coded chunk has no dimensions')
 })

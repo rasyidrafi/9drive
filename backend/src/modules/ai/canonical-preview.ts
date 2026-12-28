@@ -8,6 +8,7 @@ export const CANONICAL_PREVIEW_OWNER_QUOTA_BYTES = 67_108_864
 
 const RIFF_HEADER_BYTES = 12
 const WEBP_OFFSET = 8
+const WEBP_MAX_EDGE = 1536
 const DEFAULT_SWEEP = 500
 const MAX_SWEEP = 1000
 
@@ -35,6 +36,112 @@ function validDigest(digest: string): boolean {
 function validWebp(bytes: Buffer): boolean {
   return bytes.length >= RIFF_HEADER_BYTES && bytes.length <= MAX_PREVIEW_BYTES &&
     bytes.toString('latin1', 0, 'RIFF'.length) === 'RIFF' && bytes.toString('latin1', WEBP_OFFSET, RIFF_HEADER_BYTES) === 'WEBP'
+}
+
+export type PreviewDimensions = { width: number; height: number }
+
+const CHUNK_FOURCC_OFFSET = 12
+const CHUNK_SIZE_OFFSET = 16
+const CHUNK_DATA_OFFSET = 20
+const MIN_CHUNK_HEADER = 8
+const MIN_VP8X_CHUNK = 10
+const MIN_VP8L_CHUNK = 5
+const MIN_VP8_CHUNK = 10
+const VP8X_WIDTH_DELTA = 4
+const VP8X_HEIGHT_DELTA = 7
+const BYTE_DELTA = 1
+const VP8_START_DELTA = 3
+const VP8_WIDTH_DELTA = 6
+const VP8_HEIGHT_DELTA = 8
+const VP8X_WIDTH_OFFSET = CHUNK_DATA_OFFSET + VP8X_WIDTH_DELTA
+const VP8X_HEIGHT_OFFSET = CHUNK_DATA_OFFSET + VP8X_HEIGHT_DELTA
+const VP8L_SIGNATURE_OFFSET = CHUNK_DATA_OFFSET
+const VP8L_BITS_OFFSET = CHUNK_DATA_OFFSET + BYTE_DELTA
+const VP8L_BITS_DELTA_3 = 3
+const VP8_START_OFFSET = CHUNK_DATA_OFFSET + VP8_START_DELTA
+const VP8_WIDTH_OFFSET = CHUNK_DATA_OFFSET + VP8_WIDTH_DELTA
+const VP8_HEIGHT_OFFSET = CHUNK_DATA_OFFSET + VP8_HEIGHT_DELTA
+const VP8L_SIGNATURE = 0x2f
+const VP8_START_FIRST = 0x9d
+const VP8_START_LAST = 0x2a
+const VP8_START_CODE = [VP8_START_FIRST, 0x01, VP8_START_LAST] as const
+const VP8_WIDTH_MASK = 0x3fff
+const VP8L_WIDTH_HIGH_MASK = 0x3f
+const VP8L_HEIGHT_HIGH_MASK = 0x0f
+const VP8L_HEIGHT_LOW_MASK = 0xc0
+const VP8L_HEIGHT_HIGH_SHIFT = 10
+const VP8L_HEIGHT_MID_SHIFT = 2
+const VP8L_HEIGHT_LOW_SHIFT = 6
+const BYTE_BITS = 8
+const ONE = 1
+
+function uint24(bytes: Buffer, offset: number): number {
+  return bytes.readUInt8(offset) | (bytes.readUInt8(offset + 1) << BYTE_BITS) |
+    (bytes.readUInt8(offset + 2) << (BYTE_BITS * 2))
+}
+
+function vp8xDimensions(bytes: Buffer, chunkSize: number): PreviewDimensions | null {
+  if (chunkSize < MIN_VP8X_CHUNK) return null
+  return { width: uint24(bytes, VP8X_WIDTH_OFFSET) + ONE, height: uint24(bytes, VP8X_HEIGHT_OFFSET) + ONE }
+}
+
+function vp8lDimensions(bytes: Buffer, chunkSize: number): PreviewDimensions | null {
+  if (chunkSize < MIN_VP8L_CHUNK || bytes.readUInt8(VP8L_SIGNATURE_OFFSET) !== VP8L_SIGNATURE) return null
+  const [b0, b1, b2, b3] = [
+    bytes.readUInt8(VP8L_BITS_OFFSET), bytes.readUInt8(VP8L_BITS_OFFSET + BYTE_DELTA),
+    bytes.readUInt8(VP8L_BITS_OFFSET + 2), bytes.readUInt8(VP8L_BITS_OFFSET + VP8L_BITS_DELTA_3),
+  ]
+  return {
+    width: ONE + (((b1 & VP8L_WIDTH_HIGH_MASK) << BYTE_BITS) | b0),
+    height: ONE + (((b3 & VP8L_HEIGHT_HIGH_MASK) << VP8L_HEIGHT_HIGH_SHIFT) |
+      (b2 << VP8L_HEIGHT_MID_SHIFT) | ((b1 & VP8L_HEIGHT_LOW_MASK) >> VP8L_HEIGHT_LOW_SHIFT)),
+  }
+}
+
+function vp8Dimensions(bytes: Buffer, chunkSize: number): PreviewDimensions | null {
+  if (chunkSize < MIN_VP8_CHUNK) return null
+  const start = VP8_START_CODE.every((value, index) => bytes.readUInt8(VP8_START_OFFSET + index) === value)
+  if (!start) return null
+  return {
+    width: bytes.readUInt16LE(VP8_WIDTH_OFFSET) & VP8_WIDTH_MASK,
+    height: bytes.readUInt16LE(VP8_HEIGHT_OFFSET) & VP8_WIDTH_MASK,
+  }
+}
+
+// DESIGN: Read the exact encoded canvas from the RIFF chunk header; never decode pixels.
+export function webpDimensions(bytes: Buffer): PreviewDimensions | null {
+  if (bytes.length < CHUNK_DATA_OFFSET + MIN_CHUNK_HEADER) return null
+  const chunkSize = bytes.readUInt32LE(CHUNK_SIZE_OFFSET)
+  if (chunkSize + CHUNK_DATA_OFFSET > bytes.length) return null
+  const fourcc = bytes.toString('latin1', CHUNK_FOURCC_OFFSET, CHUNK_SIZE_OFFSET)
+  if (fourcc === 'VP8X') return vp8xDimensions(bytes, chunkSize)
+  if (fourcc === 'VP8L') return vp8lDimensions(bytes, chunkSize)
+  if (fourcc === 'VP8 ') return vp8Dimensions(bytes, chunkSize)
+  return null
+}
+
+export type CanonicalPreviewRow = {
+  id: string
+  sourceVersion: string
+  digest: string
+  bytes: Uint8Array
+  sizeBytes: number
+  expiresAt: Date
+}
+
+function hasValidDimensions(bytes: Buffer): boolean {
+  const dimensions = webpDimensions(bytes)
+  return dimensions !== null && dimensions.width >= ONE && dimensions.height >= ONE &&
+    dimensions.width <= WEBP_MAX_EDGE && dimensions.height <= WEBP_MAX_EDGE
+}
+
+/* WHY: A carried frame must be the exact unexpired canvas of the saved rendition:
+ * same bytes length, RIFF container, plausible encoded dimensions and exact digest. */
+export function verifiedCanonicalFrame(row: CanonicalPreviewRow, now = new Date()): Buffer | null {
+  if (row.expiresAt.getTime() <= now.getTime() || !validDigest(row.digest)) return null
+  const bytes = Buffer.from(row.bytes)
+  if (row.sizeBytes !== bytes.length || !validWebp(bytes) || !hasValidDimensions(bytes)) return null
+  return frameDigest(bytes) === row.digest ? bytes : null
 }
 
 export function canonicalIdentity(key: CanonicalPreviewKey) {

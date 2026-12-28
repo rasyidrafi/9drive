@@ -26,6 +26,7 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
   const requests: Array<{ key: string; bucket: string; signal: AbortSignal }> = []
   let mode: 'ok' | 'http-error' | 'transport-error' | 'pending' = 'ok'
   let version = 'v1'
+  let etagOverride: string | undefined
   let started: (() => void) | undefined
   const destroyed: S3Client[] = []
   const destroy = spyOn(S3Client.prototype, 'destroy').mockImplementation(function (this: S3Client) {
@@ -42,7 +43,7 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
       started?.()
       return new Promise(() => {})
     }
-    return Promise.resolve({ ETag: `"${version}"`, VersionId: version, ContentLength: 12, $metadata: { httpStatusCode: 200 } })
+    return Promise.resolve({ ETag: etagOverride ?? `"${version}"`, VersionId: version, ContentLength: 12, $metadata: { httpStatusCode: 200 } })
   } as typeof S3Client.prototype.send)
   const file = (key: string) => ({ provider: 's3', connectedAccountId: 'account', userId: 'owner', providerFileId: key, sizeBytes: 12n }) as OwnedFile
   try {
@@ -80,6 +81,9 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
     await captureProviderProof(file('b'))
     assert.notEqual(clients[7], clients[8])
     assert.equal(config.mock.calls.length, 9)
+    etagOverride = '""'
+    assert.equal(await captureProviderProof(file('a')), null, 'quoted-empty ETag is not a strong proof')
+    etagOverride = undefined
     // Retire the last idle test client, including its eviction timer.
     mode = 'transport-error'
     await captureProviderProof(file('b'))

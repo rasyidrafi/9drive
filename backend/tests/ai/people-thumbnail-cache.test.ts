@@ -36,6 +36,8 @@ const {
   peopleThumbnailCache,
 } = require('../../src/modules/ai/people-thumbnail-cache.js')
 const { peopleRouter } = require('../../src/modules/ai/people.routes.js')
+const { cropIdentityKey } = require('../../src/modules/ai/people-crop-identity.js')
+const { sourceVersion } = require('../../src/modules/media/version.js')
 
 beforeAll(loadProfileCatalog)
 
@@ -70,12 +72,15 @@ type FixtureState = {
   modelRevision: string
   jobUpdatedAt: Date
   peopleSourceVersion: Date
+  faces?: { box: readonly number[]; frameIndex: number }[]
+  frameDigests?: { digest: string; timestampMs: number }[]
   sourceSpace: string
   reads: number
   heads: number
   getSignals: AbortSignal[]
   userLookups: number
   onGet?: () => void
+  onHead?: () => void
   onRead?: () => void
   onUserLookup?: () => void | Promise<void>
 }
@@ -194,7 +199,7 @@ function createPeopleThumbnailCache(options: { maxFlights?: number } = {}) {
 
 async function makeState(source: Buffer): Promise<FixtureState> {
   stateDigest = await expectedDigest(source)
-  const updatedAt = new Date('2025-01-02T00:00:00.000Z')
+  const updatedAt = new Date(1)
   const file = makeFile(source)
   return {
     file,
@@ -229,13 +234,24 @@ function installStubs(state: FixtureState) {
   const cropKey = ({ userId, profileId, faceId }: { userId: string; profileId: string; faceId: string }) =>
     `${userId}:${profileId}:${faceId}`
   Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async () => null)
-  Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', async ({ where }: any) => crops.get(cropKey(where.userId_profileId_faceId)) ?? null)
-  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async ({ data: [crop] }: any) => {
+  Reflect.set(prisma.aiCanonicalPreview, 'findMany', async () => [])
+  const findCrop = async ({ where }: any) => crops.get(cropKey(where.userId_profileId_faceId)) ?? null
+  const createCrops = async ({ data: [crop] }: any) => {
     if (!crops.has(cropKey(crop))) crops.set(cropKey(crop), crop)
-  })
-  Reflect.set(prisma.aiPeopleThumbnail, 'deleteMany', async ({ where }: any) => { crops.delete(cropKey(where)) })
+  }
+  const updateCrops = async ({ where, data }: any) => {
+    const stored = crops.get(cropKey(where))
+    if (!stored || (where.identity !== undefined && stored.identity !== where.identity)) return { count: 0 }
+    crops.set(cropKey(where), { ...stored, ...data })
+    return { count: 1 }
+  }
+  const deleteCrops = async ({ where }: any) => { crops.delete(cropKey(where)) }
+  Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', findCrop)
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', createCrops)
+  Reflect.set(prisma.aiPeopleThumbnail, 'updateMany', updateCrops)
+  Reflect.set(prisma.aiPeopleThumbnail, 'deleteMany', deleteCrops)
   let fileLoads = 0
-  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+  const findFile = async ({ where }: any) => {
     fileLoads += 1
     const file = state.file
     if (
@@ -249,7 +265,8 @@ function installStubs(state: FixtureState) {
     )
       return null
     return file
-  })
+  }
+  Reflect.set(prisma.file, 'findFirst', findFile)
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
     accessKeyIdEncrypted: encrypted,
     secretAccessKeyEncrypted: encrypted,
@@ -269,6 +286,8 @@ function installStubs(state: FixtureState) {
     state.ownerAdmin ? { role: 'admin', status: 'active' } : { role: 'member', status: 'active' },
   )
   const tx = {
+    $queryRaw: async (sql: TemplateStringsArray) =>
+      sql.join('').includes('FROM files') ? [{ id: FILE_ID }] : [{ id: OWNER_ID }],
     user: {
       findFirst: async () => {
         state.userLookups += 1
@@ -278,6 +297,13 @@ function installStubs(state: FixtureState) {
           aiPeopleState: { enabled: state.peopleEnabled, revision: 1 },
         }
       },
+    },
+    file: { findFirst: findFile },
+    aiPeopleThumbnail: {
+      findUnique: (args: any) => prisma.aiPeopleThumbnail.findUnique(args),
+      createMany: (args: any) => prisma.aiPeopleThumbnail.createMany(args),
+      updateMany: (args: any) => prisma.aiPeopleThumbnail.updateMany(args),
+      deleteMany: (args: any) => prisma.aiPeopleThumbnail.deleteMany(args),
     },
     aiPeopleFace: {
       findFirst: async ({ where }: any) => {
@@ -294,7 +320,7 @@ function installStubs(state: FixtureState) {
         state.resultAvailable && state.file
           ? {
               result: {
-                faces: [
+                faces: state.faces ?? [
                   { box: GREEN_BOX, frameIndex: 0 },
                   { box: BLUE_BOX, frameIndex: 0 },
                 ],
@@ -315,7 +341,7 @@ function installStubs(state: FixtureState) {
                 profileId: state.sourceSpace,
                 available: true,
               },
-              frameDigests: [{ digest: stateDigest, timestampMs: 0 }],
+              frameDigests: state.frameDigests ?? [{ digest: stateDigest, timestampMs: 0 }],
               videoFaceConsent: true,
               job: { file: state.file, status: state.jobStatus },
             }
@@ -344,6 +370,7 @@ function stubS3(
   return spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown, opts?: unknown) => {
     if (command instanceof HeadObjectCommand) {
       state.heads += 1
+      state.onHead?.()
       if (state.missing) throw notFoundError()
       return {
         $metadata: { httpStatusCode: 200 },
@@ -402,6 +429,8 @@ test('sequential same-crop hits avoid all provider calls while revalidating DB',
   assert.equal(state.heads, headsBeforeHit, 'warm hit skips provider metadata')
   assert.ok(loads() >= loadsAfterFirst + 2, 'warm hit still re-loads active file before and after')
 
+  state.jobUpdatedAt = new Date(2)
+  state.peopleSourceVersion = state.jobUpdatedAt
   await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 })
   assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
 })
@@ -564,6 +593,8 @@ test('Google Drive warm hits skip provider calls and cold crops share proof', as
 
   const secondKey = { ...key, faceId: FACE_ID_B }
   await cache.get(secondKey, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  state.jobUpdatedAt = new Date(2)
+  state.peopleSourceVersion = state.jobUpdatedAt
   let release!: () => void
   gate = new Promise<void>(resolve => { release = resolve })
   const before = metadataFetches
@@ -599,10 +630,11 @@ test('concurrent different boxes and same-crop bursts coalesce source reconstruc
   stubS3(state, { delayMs: 20 })
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const blueKey = { ...key, faceId: FACE_ID_B }
 
   const [green, blue] = await Promise.all([
     cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
-    cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
+    cache.get(blueKey, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
   ])
   assert.equal(await dominantColor(green), 'green')
   assert.equal(await dominantColor(blue), 'blue')
@@ -628,6 +660,7 @@ test('source flight shares complete frame set across callers selecting different
   }).webp({ lossless: true, delay: [100, 100] }).toBuffer()
   const state = await makeState(source)
   state.file = makeFile(source, { mimeType: 'image/webp' })
+  state.sourceVersion = resultSourceVersion(state.file)
   installStubs(state)
   stubS3(state, { delayMs: 20 })
 
@@ -641,14 +674,23 @@ test('source flight shares complete frame set across callers selecting different
   const firstDigest = frameDigest(decoded[0].encoded)
   const secondDigest = frameDigest(decoded[1].encoded)
   assert.notEqual(firstDigest, secondDigest)
+  state.faces = [
+    { box: GREEN_BOX, frameIndex: 0 },
+    { box: BLUE_BOX, frameIndex: 1 },
+  ]
+  state.frameDigests = [
+    { digest: firstDigest, timestampMs: 0 },
+    { digest: secondDigest, timestampMs: 100 },
+  ]
   state.reads = 0
 
   const cache = createPeopleThumbnailCache()
   const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const secondKey = { ...key, faceId: FACE_ID_B }
   const [firstCrop, secondCrop, missingResult] = await Promise.all([
-    cache.get(key, { box: BLUE_BOX, digest: firstDigest, version: 1 }),
-    cache.get(key, { box: BLUE_BOX, digest: secondDigest, version: 1 }),
-    cache.get(key, { box: BLUE_BOX, digest: '0'.repeat(64), version: 1 }).catch(
+    cache.get(key, { box: GREEN_BOX, digest: firstDigest, version: 1 }),
+    cache.get(secondKey, { box: BLUE_BOX, digest: secondDigest, version: 1 }),
+    cache.get(key, { box: GREEN_BOX, digest: '0'.repeat(64), version: 1 }).catch(
       (error: unknown) => error,
     ),
   ])
@@ -724,12 +766,12 @@ test('in-flight admission cap rejects excess work with busy instead of starting 
 
   const active = cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 })
   await assert.rejects(
-    cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
+    cache.get({ ...key, faceId: FACE_ID_B }, { box: BLUE_BOX, digest: stateDigest, version: 1 }),
     (error: any) => error.status === 429 && error.code === 'THUMBNAIL_BUSY',
   )
   assert.equal(await dominantColor(await active), 'green')
   assert.equal(state.reads, 1, 'rejected request did not start a provider read')
-  const next = await cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  const next = await cache.get({ ...key, faceId: FACE_ID_B }, { box: BLUE_BOX, digest: stateDigest, version: 1 })
   assert.equal(await dominantColor(next), 'blue')
 })
 
@@ -778,7 +820,7 @@ test('persistent crops survive a renderer restart and stay scoped to their face'
   const restarted = createPeopleThumbnailCache()
   assert.deepEqual(await restarted.get(key, input), first)
   assert.equal(state.reads, 1)
-  await restarted.get({ ...key, faceId: FACE_ID_B }, input)
+  await restarted.get({ ...key, faceId: FACE_ID_B }, { ...input, box: BLUE_BOX })
   assert.equal(state.reads, 2)
 })
 
@@ -844,7 +886,7 @@ test('request disconnect without other consumers cancels provider work; other co
     version: 1,
     signal: leaving.signal,
   })
-  const second = cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1 })
+  const second = cache.get({ ...key, faceId: FACE_ID_B }, { box: BLUE_BOX, digest: stateDigest, version: 1 })
   setTimeout(() => leaving.abort(), 15)
   await assert.rejects(first)
   const remaining = await second
@@ -1028,6 +1070,7 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   const bytes = await sharp(source).webp({ lossless: true }).toBuffer()
   const digest = frameDigest(bytes)
   assert.notEqual(digest, stateDigest)
+  state.frameDigests = [{ digest, timestampMs: 0 }]
   let version: string | undefined
   Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async ({ where }: any) => {
     version ??= where.sourceVersion
@@ -1044,6 +1087,141 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   assert.deepEqual(await cache.get(key, options), cold)
   await assert.rejects(cache.get(key, { ...options, version: 2 }))
   assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
+})
+
+test('carried crop identity is served without a source decode and stale readers cannot mutate it', async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state)
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const input = { box: GREEN_BOX, digest: stateDigest, version: 1 }
+  const oldSourceVersion = fixtureSourceVersion
+  const cache = createPeopleThumbnailCache()
+  const first = await cache.get(key, input)
+  assert.equal(await dominantColor(first), 'green')
+  assert.equal(state.reads, 1)
+  const base = { ...state.file!, providerFileId: 'compressed' }
+  const compressed = { ...base, compressedVersion: sourceVersion(base) }
+  const newSourceVersion = resultSourceVersion(compressed)
+  state.file = compressed
+  state.sourceVersion = newSourceVersion
+  const identity = {
+    faceId: FACE_ID_A, userId: OWNER_ID, fileId: FILE_ID, profileId: faceProfileId,
+    resultId: RESULT_ID, scopeEpoch: 0, version: 1, digest: stateDigest, box: GREEN_BOX,
+  }
+  const oldIdentity = cropIdentityKey({ ...identity, sourceVersion: oldSourceVersion, contentVersion: oldSourceVersion })
+  const newIdentity = cropIdentityKey({ ...identity, sourceVersion: newSourceVersion, contentVersion: newSourceVersion })
+  // Exactly what the locked publication does: relabel the identity, keep pixels and proof.
+  await prisma.aiPeopleThumbnail.updateMany({
+    where: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A, identity: oldIdentity },
+    data: { identity: newIdentity },
+  })
+
+  const reads = state.reads
+  const heads = state.heads
+  const renders = cropRenders
+  const carried = await cache.get(key, { ...input, sourceVersion: newSourceVersion })
+  assert.equal(await dominantColor(carried), 'green')
+  assert.equal(state.reads, reads, 'carried crop is served without a provider read')
+  assert.equal(state.heads, heads, 'carried crop is served without provider metadata')
+  assert.equal(cropRenders, renders, 'carried crop is served without re-rendering')
+
+  // A reader that observed the old identity must not delete or overwrite the carried row.
+  state.faces = [
+    { box: BLUE_BOX, frameIndex: 0 },
+    { box: BLUE_BOX, frameIndex: 0 },
+  ]
+  let started: () => void = () => {}
+  const downloading = new Promise<void>(resolve => { started = resolve })
+  state.onGet = started
+  const inFlight = cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 1, sourceVersion: newSourceVersion })
+  await downloading
+  state.onGet = undefined
+  await prisma.aiPeopleThumbnail.updateMany({
+    where: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A, identity: newIdentity },
+    data: { identity: 'carried-again' },
+  })
+  assert.equal(await dominantColor(await inFlight), 'blue')
+  const stored = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } } })
+  assert.equal(stored.identity, 'carried-again', 'stale reader never deletes or overwrites the carried row')
+  assert.equal(await dominantColor(Buffer.from(stored.image)), 'green', 'stored pixels are preserved')
+})
+
+test('absent-row render cannot insert a stale crop after replacement commits before write', async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state)
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  const input = { box: GREEN_BOX, digest: stateDigest, version: 1 }
+  const originalTransaction = prisma.$transaction
+  const originalFind = prisma.file.findFirst
+  let replacePending = false
+  const replaceCommitted = () => {
+    replacePending = false
+    state.file = { ...state.file!, providerFileId: 'replacement' }
+  }
+  Reflect.set(prisma, '$transaction', async (run: any, args?: any) => {
+    if (replacePending) replaceCommitted()
+    return await originalTransaction(run, args)
+  })
+  Reflect.set(prisma.file, 'findFirst', async (args: any) => {
+    const file = await originalFind(args)
+    if (replacePending) replaceCommitted()
+    return file
+  })
+  state.onHead = () => {
+    if (state.heads === 2) replacePending = true
+  }
+  try {
+    await assert.rejects(cache.get(key, input), (error: any) => error.status === 404)
+    assert.equal(state.reads, 1, 'old render reached persistence after the source read')
+    const stored = await prisma.aiPeopleThumbnail.findUnique({
+      where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+    })
+    assert.equal(stored, null, 'old render never inserts a stale crop after replacement')
+  } finally {
+    state.onHead = undefined
+    Reflect.set(prisma, '$transaction', originalTransaction)
+    Reflect.set(prisma.file, 'findFirst', originalFind)
+  }
+})
+
+for (const changed of ['version', 'digest', 'box'] as const) test(`changed detection ${changed} rejects locked crop write despite matching identifiers`, async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state, { delayMs: 10 })
+  const cache = createPeopleThumbnailCache()
+  const key = { userId: OWNER_ID, fileId: FILE_ID, faceId: FACE_ID_A }
+  let mutated = false
+  state.onGet = () => {
+    if (mutated) return
+    mutated = true
+    if (changed === 'version') {
+      state.jobUpdatedAt = new Date(state.jobUpdatedAt.getTime() + 1_000)
+      state.peopleSourceVersion = state.jobUpdatedAt
+    } else if (changed === 'digest') {
+      state.frameDigests = [{ digest: 'f'.repeat(64), timestampMs: 0 }]
+    } else {
+      state.faces = [
+        { box: [0.15, 0.15, 0.35, 0.35], frameIndex: 0 },
+        { box: BLUE_BOX, frameIndex: 0 },
+      ]
+    }
+  }
+  await assert.rejects(
+    cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }),
+    (error: any) => error.status === 404,
+  )
+  assert.ok(mutated)
+  assert.equal(state.reads, 1, 'render reached locked persistence after detection metadata changed')
+  const stored = await prisma.aiPeopleThumbnail.findUnique({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  assert.equal(stored, null, `changed ${changed} never persists a stale crop`)
 })
 
 afterEach(() => { mock.restore() })

@@ -1,6 +1,6 @@
 import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { faceGrant } from './face-fixture.js'
+import { faceGrant, faceProfileId } from './face-fixture.js'
 import type { Prisma, RegisteredWorker } from '@prisma/client'
 
 process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/ai_compression_test'
@@ -163,8 +163,11 @@ test('video publication keeps the same face lease and results after the bounded 
   const updateMany = async (input: unknown) => { calls.push(input) }
   const tx = {
     aiJob: { findMany: async () => [{ id: 'running', frameDigests: frames }, { id: 'published', frameDigests: null }], updateMany, count: async () => count },
-    aiResult: { findMany: async () => [{ frameDigests: frames }], updateMany },
-    aiCanonicalPreview: { deleteMany: async () => {}, updateMany }, file: { updateMany },
+    aiResult: { findMany: async () => [], updateMany },
+    aiOwnerProfile: { findMany: async () => [] },
+    aiPeopleFace: { findMany: async () => [] },
+    aiPeopleThumbnail: { findMany: async () => [], updateMany },
+    aiCanonicalPreview: { findMany: async () => [], deleteMany: async () => {}, updateMany }, file: { updateMany },
   }
   const replacement = { before, after, original: { etag: 'old', size: 123n }, output: { etag: 'new', size: 80n } }
   const publish = () => retireAi({ tx, userId: file.userId, fileId: file.id, replacement } as never)
@@ -180,9 +183,311 @@ test('video publication keeps the same face lease and results after the bounded 
   assert.ok(lease.where.status.in.includes('completed'))
   assert.equal(lease.where.automaticRevoked, false)
   assert.deepEqual(result.where.jobId.in, ['running', 'published'])
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 2, 'no preview rows exist, so only the lease and result are relabeled')
   count = 0
   await publish()
   assert.equal(calls.at(-1).where.providerFileId, after.providerFileId)
   assert.deepEqual(calls.at(-1).data, { aiAutomationProcessedAt: null })
+})
+
+async function videoCarryFixture() {
+  const { resultSourceVersion } = await import('../../src/modules/ai/result-source.js')
+  const { canonicalIdentity, webpDimensions } = await import('../../src/modules/ai/canonical-preview.js')
+  const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
+  const { cropIdentityKey } = await import('../../src/modules/ai/people-crop-identity.js')
+  const sharp = (await import('sharp')).default
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  const frame = await sharp({ create: { width: 64, height: 64, channels: 3, background: 'green' } })
+    .webp({ lossless: true }).toBuffer()
+  const digest = frameDigest(frame)
+  assert.ok(webpDimensions(frame))
+  const box = [0.1, 0.1, 0.5, 0.5]
+  const manifest = [{ digest, timestampMs: 0 }]
+  const before = { ...file, mimeType: 'video/mp4', sizeBytes: 123n }
+  const after = { ...before, providerFileId: 'compressed', compressedVersion: 'version', sizeBytes: 80n }
+  const previous = resultSourceVersion(before)
+  const sourceVersion = resultSourceVersion(after)
+  const result = {
+    id: 'result-1', userId: file.userId, fileId: file.id, profileId: faceProfileId,
+    modelId: faceGrant.modelId, modelRevision: faceGrant.modelRevision,
+    completedAt: at, result: { faces: [{ box, frameIndex: 0 }] }, frameDigests: manifest,
+    peopleSource: {
+      available: true, userId: file.userId, resultId: 'result-1', profileId: faceProfileId,
+      fileId: file.id, version: at,
+    },
+  }
+  const identity = {
+    faceId: 'face-1', userId: file.userId, fileId: file.id, profileId: faceProfileId,
+    resultId: result.id, scopeEpoch: 3, version: at.getTime(), digest, box,
+  }
+  return {
+    frame, digest, box, manifest, before, after, previous, sourceVersion, result,
+    canonicalIdentity, resultSourceVersion, cropIdentityKey,
+    oldCrop: cropIdentityKey({ ...identity, sourceVersion: previous, contentVersion: previous }),
+    newCrop: cropIdentityKey({ ...identity, sourceVersion, contentVersion: sourceVersion }),
+  }
+}
+
+async function makeCarryHarness(overrides: {
+  original?: any
+  output?: any
+  result?: any
+  scopeRows?: Array<{ profileId: string; scopeEpoch: number }>
+} = {}) {
+  const fixture = await videoCarryFixture()
+  const previews = new Map<string, any>()
+  const crops = new Map<string, any>()
+  const events: any[] = []
+  let result = overrides.result ?? fixture.result
+  let scopeRows = overrides.scopeRows ?? [{ profileId: faceProfileId, scopeEpoch: 3 }]
+  const matchPreview = (row: any, where: any) => {
+    if (where.userId !== undefined && row.userId !== where.userId) return false
+    if (where.fileId !== undefined && row.fileId !== where.fileId) return false
+    if (where.id !== undefined) {
+      if (typeof where.id === 'string') {
+        if (row.id !== where.id) return false
+      } else if (Array.isArray(where.id.in)) {
+        if (!where.id.in.includes(row.id)) return false
+      } else if (Array.isArray(where.id.notIn)) {
+        if (where.id.notIn.includes(row.id)) return false
+      }
+    }
+    if (where.digest?.in !== undefined && !where.digest.in.includes(row.digest)) return false
+    if (where.expiresAt?.gt !== undefined && row.expiresAt.getTime() <= where.expiresAt.gt.getTime()) return false
+    if (where.expiresAt?.lte !== undefined && row.expiresAt.getTime() > where.expiresAt.lte.getTime()) return false
+    return true
+  }
+  const matchCrop = (row: any, where: any) => row.userId === where.userId && row.profileId === where.profileId &&
+    row.faceId === where.faceId && (where.identity === undefined || row.identity === where.identity)
+  const tx = {
+    $queryRaw: async (sql: TemplateStringsArray) =>
+      sql.join('').includes('FROM ai_owner_profiles') ? scopeRows : [],
+    aiJob: {
+      findMany: async () => [{ id: 'running', frameDigests: fixture.manifest }],
+      updateMany: async (input: any) => { events.push(['job', input]) },
+      count: async () => 1,
+    },
+    aiResult: {
+      findMany: async () => [result],
+      updateMany: async (input: any) => { events.push(['result', input]) },
+    },
+    aiPeopleFace: {
+      findMany: async () => [{ id: 'face-1', userId: file.userId, fileId: file.id, resultId: 'result-1', profileId: faceProfileId, slot: 0 }],
+    },
+    aiPeopleThumbnail: {
+      findMany: async () => [...crops.values()],
+      updateMany: async ({ where, data }: any) => {
+        events.push(['crop', { where, data }])
+        let count = 0
+        for (const row of crops.values()) {
+          if (!matchCrop(row, where)) continue
+          Object.assign(row, data)
+          count += 1
+        }
+        return { count }
+      },
+    },
+    aiCanonicalPreview: {
+      findMany: async ({ where }: any) => [...previews.values()].filter(row => matchPreview(row, where)),
+      deleteMany: async ({ where }: any) => {
+        events.push(['preview-delete', { where }])
+        let count = 0
+        for (const [id, row] of previews) {
+          if (!matchPreview(row, where)) continue
+          previews.delete(id)
+          count += 1
+        }
+        return { count }
+      },
+      updateMany: async ({ where, data }: any) => {
+        events.push(['preview', { where, data }])
+        let count = 0
+        for (const row of previews.values()) {
+          if (!matchPreview(row, where)) continue
+          Object.assign(row, data)
+          count += 1
+        }
+        return { count }
+      },
+      create: async (input: any) => {
+        events.push(['preview-create', input])
+        throw new Error('Unexpected canonical preview insert')
+      },
+    },
+    file: { updateMany: async (input: any) => { events.push(['file', input]) } },
+  }
+  return {
+    ...fixture, previews, crops, events,
+    get result() { return result },
+    set result(value) { result = value },
+    get scopeRows() { return scopeRows },
+    set scopeRows(value) { scopeRows = value },
+    publish: (replacement: any = {}) => retireAi({ tx, userId: file.userId, fileId: file.id,
+      replacement: {
+        before: fixture.before, after: fixture.after,
+        original: overrides.original ?? { etag: '""', observedEtag: '""', size: 123n },
+        output: overrides.output ?? { etag: '"out"', size: 80n },
+        ...replacement,
+      } } as never),
+  }
+}
+
+function cropRow(faceId: string, identity: string) {
+  return { userId: file.userId, profileId: faceProfileId, faceId, identity }
+}
+
+function previewRow(input: {
+  id: string
+  userId?: string
+  fileId?: string
+  sourceVersion: string
+  digest: string
+  frame: Buffer
+  expiresAt: Date
+  createdAt?: Date
+}) {
+  return {
+    id: input.id, userId: input.userId ?? file.userId, fileId: input.fileId ?? file.id,
+    sourceVersion: input.sourceVersion, digest: input.digest, bytes: input.frame,
+    sizeBytes: input.frame.length, expiresAt: input.expiresAt,
+    createdAt: input.createdAt ?? new Date('2026-01-01T00:00:00Z'),
+  }
+}
+
+test('video publication carries a previously observed strong-proof preview across a quoted-empty original proof', async () => {
+  const h = await makeCarryHarness()
+  const seededProof = JSON.stringify(['s3', '"observed-before"', null, 123])
+  const publicationOriginalProof = JSON.stringify(['s3', '""', null, 123])
+  const outputProof = JSON.stringify(['s3', '"out"', null, 80])
+  const oldHash = h.canonicalIdentity({
+    userId: file.userId, fileId: file.id, sourceVersion: h.previous, proof: seededProof, digest: h.digest,
+  }).sourceVersion
+  const stalePublicationHash = h.canonicalIdentity({
+    userId: file.userId, fileId: file.id, sourceVersion: h.previous, proof: publicationOriginalProof, digest: h.digest,
+  }).sourceVersion
+  assert.notEqual(oldHash, stalePublicationHash, 'old exact-proof carry would compute a mismatched source identity')
+  const nextHash = h.canonicalIdentity({
+    userId: file.userId, fileId: file.id, sourceVersion: h.sourceVersion, proof: outputProof, digest: h.digest,
+  }).sourceVersion
+  const expiresAt = new Date(Date.now() + 60_000)
+  const createdAt = new Date('2026-01-01T00:00:00Z')
+  const kept = previewRow({ id: 'kept', sourceVersion: oldHash, digest: h.digest, frame: h.frame, expiresAt, createdAt })
+  const unrelated = previewRow({
+    id: 'unrelated', fileId: 'other-file', sourceVersion: oldHash, digest: h.digest, frame: h.frame, expiresAt, createdAt,
+  })
+  h.previews.set(kept.id, kept)
+  h.previews.set('corrupt', previewRow({
+    id: 'corrupt', sourceVersion: oldHash, digest: h.digest, frame: Buffer.from(h.frame).reverse(), expiresAt, createdAt,
+  }))
+  h.previews.set('expired', previewRow({
+    id: 'expired', sourceVersion: oldHash, digest: h.digest, frame: h.frame,
+    expiresAt: new Date(Date.now() - 1_000), createdAt,
+  }))
+  h.previews.set(unrelated.id, unrelated)
+  h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
+  h.crops.set(`${file.userId}:${faceProfileId}:face-2`, cropRow('face-2', h.oldCrop))
+
+  await h.publish()
+
+  const previewUpdates = h.events.filter(([kind]) => kind === 'preview')
+  assert.equal(previewUpdates.length, 1, 'only the verified unexpired exact frame is carried')
+  assert.equal(previewUpdates[0][1].where.id, 'kept')
+  assert.deepEqual(previewUpdates[0][1].data, { sourceVersion: nextHash })
+  assert.equal(h.events.some(([kind]) => kind === 'preview-create'), false, 'carry never adds a row or quota')
+  const carried = h.previews.get('kept')
+  assert.equal(carried.sourceVersion, nextHash)
+  assert.ok(Buffer.from(carried.bytes).equals(h.frame), 'carried bytes are unchanged')
+  assert.equal(carried.sizeBytes, h.frame.length)
+  assert.equal(carried.expiresAt.getTime(), expiresAt.getTime(), 'carry preserves expiry')
+  assert.equal(carried.createdAt.getTime(), createdAt.getTime())
+  assert.equal(h.previews.has('corrupt'), false, 'unverified frames are not restored')
+  assert.equal(h.previews.has('expired'), false, 'expired frames are not restored')
+  assert.equal(h.previews.get('unrelated').sourceVersion, oldHash, 'unaffected file previews stay unchanged')
+  assert.ok(Buffer.from(h.previews.get('unrelated').bytes).equals(h.frame))
+  const cropUpdates = h.events.filter(([kind]) => kind === 'crop')
+  assert.equal(cropUpdates.length, 1, 'only the exact old crop identity is relabeled')
+  assert.equal(cropUpdates[0][1].where.faceId, 'face-1')
+  assert.equal(cropUpdates[0][1].where.identity, h.oldCrop)
+  assert.equal(cropUpdates[0][1].data.identity, h.newCrop)
+  assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-2`).identity, h.oldCrop, 'unaffected crops stay unchanged')
+})
+
+test('quoted-empty output ETags never relabel previews while eligible crops carry independently', async () => {
+  const outputs = [
+    { etag: '""', size: 80n },
+    { etag: '""', observedEtag: '""', size: 80n },
+    { etag: '"out"', observedEtag: '""', size: 80n },
+  ]
+  for (const output of outputs) {
+    const h = await makeCarryHarness({ output })
+    const seededProof = JSON.stringify(['s3', '"observed-before"', null, 123])
+    const oldHash = h.canonicalIdentity({
+      userId: file.userId, fileId: file.id, sourceVersion: h.previous, proof: seededProof, digest: h.digest,
+    }).sourceVersion
+    const expiresAt = new Date(Date.now() + 60_000)
+    const createdAt = new Date('2026-01-01T00:00:00Z')
+    const kept = previewRow({ id: 'kept', sourceVersion: oldHash, digest: h.digest, frame: h.frame, expiresAt, createdAt })
+    h.previews.set(kept.id, kept)
+    h.previews.set('expired', previewRow({
+      id: 'expired', sourceVersion: oldHash, digest: h.digest, frame: h.frame,
+      expiresAt: new Date(Date.now() - 1_000), createdAt,
+    }))
+    h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
+    h.crops.set(`${file.userId}:${faceProfileId}:face-2`, cropRow('face-2', h.oldCrop))
+
+    await h.publish()
+
+    assert.equal(h.events.filter(([kind]) => kind === 'preview').length, 0, 'never relabel under quoted-empty output proof')
+    assert.equal(h.events.some(([kind]) => kind === 'preview-create'), false)
+    const preserved = h.previews.get('kept')
+    assert.equal(preserved.sourceVersion, oldHash, 'source preview stays under its original identity')
+    assert.ok(Buffer.from(preserved.bytes).equals(h.frame), 'eligible source preview bytes are unchanged')
+    assert.equal(preserved.expiresAt.getTime(), expiresAt.getTime())
+    assert.equal(preserved.createdAt.getTime(), createdAt.getTime())
+    assert.equal(h.previews.has('expired'), false)
+    const cropUpdates = h.events.filter(([kind]) => kind === 'crop')
+    assert.equal(cropUpdates.length, 1, 'verified crops migrate independently of preview proof')
+    assert.equal(cropUpdates[0][1].where.faceId, 'face-1')
+    assert.equal(cropUpdates[0][1].data.identity, h.newCrop)
+    assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-2`).identity, h.oldCrop)
+  }
+})
+
+test('crop migration requires the exact linked People source and current profile scope', async () => {
+  const cases: Array<[string, (h: Awaited<ReturnType<typeof makeCarryHarness>>) => void]> = [
+    ['missing link', h => { h.result = { ...h.result, peopleSource: null } }],
+    ['unavailable link', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, available: false } } }],
+    ['wrong owner', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, userId: 'other-owner' } } }],
+    ['wrong file', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, fileId: 'other-file' } } }],
+    ['wrong profile', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, profileId: 'other-profile' } } }],
+    ['wrong result', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, resultId: 'other-result' } } }],
+    ['outdated version', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, version: new Date(at.getTime() + 1) } } }],
+    ['erasing or missing profile scope', h => { h.scopeRows = [] }],
+    ['changed profile epoch', h => { h.scopeRows = [{ profileId: faceProfileId, scopeEpoch: 4 }] }],
+  ]
+  for (const [name, mutate] of cases) {
+    const h = await makeCarryHarness()
+    const seededProof = JSON.stringify(['s3', '"observed-before"', null, 123])
+    const oldHash = h.canonicalIdentity({
+      userId: file.userId, fileId: file.id, sourceVersion: h.previous, proof: seededProof, digest: h.digest,
+    }).sourceVersion
+    h.previews.set('kept', previewRow({
+      id: 'kept', sourceVersion: oldHash, digest: h.digest, frame: h.frame, expiresAt: new Date(Date.now() + 60_000),
+    }))
+    h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
+    mutate(h)
+    await h.publish()
+    assert.equal(h.events.filter(([kind]) => kind === 'crop').length, 0, name)
+    assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.oldCrop, name)
+  }
+})
+
+test('crop migration succeeds for a valid linked People source', async () => {
+  const h = await makeCarryHarness()
+  h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
+  await h.publish()
+  const cropUpdates = h.events.filter(([kind]) => kind === 'crop')
+  assert.equal(cropUpdates.length, 1)
+  assert.equal(cropUpdates[0][1].where.identity, h.oldCrop)
+  assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.newCrop)
 })

@@ -1,6 +1,6 @@
 import { captureProviderProof } from './preview-proof.js'
 import { canonicalSourceVersion, getCanonicalPreview } from './canonical-preview.js'
-import type { ConnectedAccount, File } from '@prisma/client'
+import type { ConnectedAccount, File, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -60,10 +60,10 @@ function isOwnedActiveFile(file: OwnedFile | null, { userId, fileId }: FileKey):
   )
 }
 
-export async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<OwnedFile> {
+async function findOwnedActiveFile(db: Pick<Prisma.TransactionClient, 'file'>, { userId, fileId }: FileKey): Promise<OwnedFile> {
   if (typeof userId !== 'string' || typeof fileId !== 'string' || !userId || !fileId)
     throw notFound()
-  const file = await prisma.file.findFirst({
+  const file = await db.file.findFirst({
     where: { id: fileId, userId, status: 'active' },
     include: { connectedAccount: true },
   })
@@ -71,6 +71,14 @@ export async function loadOwnedActiveFile({ userId, fileId }: FileKey): Promise<
   if (!hasConnectedAccount(file.connectedAccount, { accountId: file.connectedAccountId, userId }))
     throw notFound()
   return file
+}
+
+export async function loadOwnedActiveFile(input: FileKey): Promise<OwnedFile> {
+  return await findOwnedActiveFile(prisma, input)
+}
+
+export async function loadOwnedActiveFileTx(tx: Prisma.TransactionClient, input: FileKey): Promise<OwnedFile> {
+  return await findOwnedActiveFile(tx, input)
 }
 
 export function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {

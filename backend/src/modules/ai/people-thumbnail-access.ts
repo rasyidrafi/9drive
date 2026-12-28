@@ -1,13 +1,12 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
+import { parseFaceFrame, sameLinkedPeopleSource } from './people-crop-identity.js'
 import { access, missing } from './people-repository.js'
 import type { Face } from './people/types.js'
 import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
-import { parseBox, type FaceBox } from './people-crop.js'
 
 function thumbnailResult(where: { id: string; userId: string }, tx: Prisma.TransactionClient) {
   const { userId } = where
@@ -53,10 +52,9 @@ function hasCurrentFile(result: ThumbnailResult, { userId, face }: ThumbnailScop
 }
 
 function hasCurrentPeopleSource(result: ThumbnailResult, { userId, face }: ThumbnailScope) {
-  const source = result.peopleSource
-  return source?.available === true && source.userId === userId && source.resultId === face.resultId &&
-    source.profileId === face.profileId && source.fileId === face.fileId &&
-    source.version.getTime() === result.completedAt.getTime()
+  return sameLinkedPeopleSource(result.peopleSource, {
+    userId, resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, version: result.completedAt,
+  })
 }
 
 function isCurrentResult(result: ThumbnailResult, scope: ThumbnailScope) {
@@ -69,38 +67,36 @@ type ScopedFace = Pick<Face, 'resultId' | 'fileId' | 'slot'> & { profileId: stri
 type ThumbnailScope = { userId: string; face: ScopedFace }
 
 function thumbnailFrame(result: ThumbnailResult, slot: number) {
-  const value = result.result as { faces?: { box: number[]; frameIndex: number }[] } | null
-  const detection = Array.isArray(value?.faces) && slot >= 0 ? value.faces.at(slot) : undefined
-  if (!detection || !Number.isSafeInteger(detection.frameIndex) || detection.frameIndex < 0) throw missing()
-  const sample = parseFrameSamples(result.frameDigests).at(detection.frameIndex)
-  if (!sample) throw missing()
-  let box: FaceBox
-  try { box = parseBox(detection.box) } catch { throw missing() }
-  return { box, digest: sample.digest }
+  // WHY: The saved box and digest must both belong to the same exact published frame manifest.
+  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot })
+  if (!frame) throw missing()
+  return frame
+}
+
+export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, { id, userId }: { id: string; userId: string }) {
+  const owner = await access(tx, userId)
+  if (!owner.enabled || !owner.indexing) throw missing()
+  const face = await tx.aiPeopleFace.findFirst({
+    where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true },
+  })
+  if (!face || face.id !== id || face.userId !== userId) throw missing()
+  const [profile, result] = await Promise.all([
+    tx.aiOwnerProfile.findUnique({
+      where: { userId_profileId: { userId, profileId: face.profileId } },
+      select: { disposition: true, scopeEpoch: true },
+    }),
+    thumbnailResult({ id: face.resultId, userId }, tx),
+  ])
+  if (!profile || profile.disposition === 'erasing') throw missing()
+  if (!result || !isCurrentResult(result, { userId, face })) throw missing()
+  return {
+    resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch,
+    sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...thumbnailFrame(result, face.slot),
+  }
 }
 
 export function loadThumbnailSource({ id, userId }: { id: string; userId: string }) {
-  return prisma.$transaction(async (tx) => {
-    const owner = await access(tx, userId)
-    if (!owner.enabled || !owner.indexing) throw missing()
-    const face = await tx.aiPeopleFace.findFirst({
-      where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true },
-    })
-    if (!face || face.id !== id || face.userId !== userId) throw missing()
-    const [profile, result] = await Promise.all([
-      tx.aiOwnerProfile.findUnique({
-        where: { userId_profileId: { userId, profileId: face.profileId } },
-        select: { disposition: true, scopeEpoch: true },
-      }),
-      thumbnailResult({ id: face.resultId, userId }, tx),
-    ])
-    if (!profile || profile.disposition === 'erasing') throw missing()
-    if (!result || !isCurrentResult(result, { userId, face })) throw missing()
-    return {
-      resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch,
-      sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...thumbnailFrame(result, face.slot),
-    }
-  })
+  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId }))
 }
 
 export type ThumbnailSource = Awaited<ReturnType<typeof loadThumbnailSource>>
