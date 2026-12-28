@@ -7,22 +7,23 @@ type RetryJobsOptions = {
   loading: boolean
   hasError: boolean
   refresh: () => Promise<void>
-  retry: () => Promise<void>
+  retry: (jobId?: string) => Promise<void>
 }
 
 export function useRetryFailedJobs({ data, loading, hasError, refresh, retry }: RetryJobsOptions) {
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<string | null>(null)
+  const busy = pending !== null
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const failedCount = data ? failedMediaJobCount(data) : 0
   const readBlocked = loading || hasError
 
-  async function retryFailed() {
-    if (data === null || busy || readBlocked || failedCount === 0) return
-    setBusy(true)
+  async function retryFailed(jobId?: string) {
+    if (data === null || busy || readBlocked || (jobId === undefined && failedCount === 0)) return
+    setPending(jobId ?? 'all')
     setFeedback(null)
     try {
-      await retry()
-      setFeedback({ text: 'Failed media jobs queued for retry.' })
+      await retry(jobId)
+      setFeedback({ text: jobId === undefined ? 'Failed media jobs queued for retry.' : 'Thumbnail regeneration queued.' })
       notifyMediaChanged()
     } catch {
       setFeedback({
@@ -31,9 +32,9 @@ export function useRetryFailedJobs({ data, loading, hasError, refresh, retry }: 
       })
       void refresh()
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
-  return { busy, feedback, failedCount, readBlocked, retryFailed }
+  return { busy, pending, feedback, failedCount, readBlocked, retryFailed }
 }

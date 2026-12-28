@@ -67,3 +67,35 @@ test('renewal that finishes after shutdown cannot publish or report failure', as
 })
 
 afterEach(() => { mock.restore() })
+
+test('S3 thumbnail ranges never forward lease headers and retry a rejected signed GET through the API once', async () => {
+  const { spyOnFetch } = await import('./fetch-spy.js')
+  const calls: string[] = []
+  const client = new MediaWorkerClient('https://media.example/', credential)
+  let reject = false
+  const mock = spyOnFetch(async (url, init) => {
+    const headers = new Headers(init?.headers)
+    const host = new URL(String(url)).hostname
+    calls.push(host)
+    assert.equal(headers.get('range'), 'bytes=2-5')
+    if (host === 'media.example') {
+      assert.equal(headers.get('x-worker-lease'), job.lease)
+      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://storage.invalid/object?X-Amz-Signature=test', etag: 'revision' },
+        { headers: { 'X-9Drive-Input': 's3' } })
+    } else {
+      assert.equal(headers.has('authorization'), false)
+      assert.equal(headers.has('x-worker-lease'), false)
+      assert.equal(headers.get('if-match'), 'revision')
+      assert.equal(init?.redirect, 'error')
+      if (reject) return new Response(null, { status: 403 })
+    }
+    return new Response('data', { status: 206, headers: { 'Content-Length': '4', 'Content-Range': 'bytes 2-5/10' } })
+  })
+  try {
+    for (reject of [false, true]) {
+      const bytes = await client.readRange(job, { start: 2, end: 5, total: 10, signal: new AbortController().signal })
+      assert.equal(bytes.toString(), 'data')
+    }
+    assert.deepEqual(calls, ['media.example', 'storage.invalid', 'media.example', 'storage.invalid', 'media.example'])
+  } finally { mock.mockRestore() }
+})

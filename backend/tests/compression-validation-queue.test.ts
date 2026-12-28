@@ -142,7 +142,8 @@ test('handoff parks the output durably and preserves the original worker proof',
   const fixture = install(memoryDb())
   const row = job({ status: 'leased', leaseExpiresAt: new Date(Date.now() + 60_000), normalized: false, mode: 'replace' })
   fixture.put(row)
-  fixture.putObject({ id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading',
+  Object.assign(row.file, { userId: row.userId })
+  fixture.putObject({ etag: 'output', bytes: 10n, id: 'obj-1', jobId: row.id, objectId: 'object-1', state: 'uploading',
     session: encryptText(JSON.stringify({ id: 'object-1', upload: 'u', offset: '10', parts: [] })) })
   row.outputBytes = 10n
   row.sha256 = 'a'.repeat(64)
@@ -151,7 +152,7 @@ test('handoff parks the output durably and preserves the original worker proof',
 
   await handoff(row as never, { normalized: true })
 
-  assert.equal(row.status, 'validating')
+  assert.equal(row.status, 'review')
   assert.ok(row.processingFinishedAt instanceof Date)
   assert.equal(row.normalized, true)
   assert.equal(row.mode, 'review')
@@ -260,7 +261,7 @@ test('an expired validation lease is taken over by the next drain', async () => 
 })
 
 
-test('trusted completion requires a committed upload and live lease, skips decoding and always stages for review', async () => {
+test('every completion requires a committed upload and live lease, skips decoding and always stages for review', async () => {
   const fixture = install(memoryDb())
   const row = fixture.put(job({ status: 'leased', leaseExpiresAt: new Date(0), mode: 'replace', originalBytes: 100n,
     outputBytes: 10n, sha256: 'a'.repeat(64), sourceEtag: 'source', processingFinishedAt: null }))
@@ -268,7 +269,7 @@ test('trusted completion requires a committed upload and live lease, skips decod
   const obj = { id: 'obj', jobId: row.id, objectId: 'object-1', state: 'uploading', bytes: 10n,
     session: encryptText(JSON.stringify({ id: 'object-1', upload: 'u', offset: '10', parts: [] })) }
   fixture.putObject(obj)
-  const finish = () => handoff(row as never, { normalized: false, trusted: true })
+  const finish = () => handoff(row as never, { normalized: false })
   await assert.rejects(finish())
   fixture.putObject({ ...obj, etag: 'committed' })
   await assert.rejects(finish())

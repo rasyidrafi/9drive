@@ -137,7 +137,7 @@ test('settings UI uses documented endpoints, typed responses and explicit one-ti
     "cache: 'no-store'",
     "apiFetch<void>('/system/media/policy', { method: 'PATCH'",
     "apiFetch<void>('/system/media/backfill', { method: 'POST', body: JSON.stringify({}) })",
-    "apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })",
+    "apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({ jobId }) })",
     "apiFetch<MediaWorkerRegistration>('/system/media/workers'",
     '`/system/media/workers/${encodeURIComponent(worker.id)}`',
     "method: 'PATCH'",

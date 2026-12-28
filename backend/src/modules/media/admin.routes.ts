@@ -205,16 +205,18 @@ adminRouter.post('/backfill', async (req: AuthRequest, res) => {
 })
 
 adminRouter.post('/retry', async (req: AuthRequest, res) => {
-  parseEmptyBody(req.body)
+  const { jobId } = parse(z.strictObject({ jobId: z.uuid().optional() }), req.body ?? {})
   const userId = authenticatedUser(req).id
-  await prisma.mediaJob.updateMany({
-    where: { userId, status: 'failed' },
+  const changed = await prisma.mediaJob.updateMany({
+    where: jobId === undefined ? { userId, status: 'failed' } : { userId, id: jobId, status: { in: ['failed', 'completed'] } },
     data: {
-      status: 'queued', attempt: 0, availableAt: new Date(),
+      status: 'queued', attempt: 0, availableAt: new Date(), queuedAt: new Date(), startedAt: null,
+      processingFinishedAt: null, completedAt: null, progressPercent: null, etaAt: null,
       workerId: null, leaseHash: null, leaseExpiresAt: null, errorCode: null,
       outputKey: null, outputBytes: null,
     },
   })
+  if (jobId !== undefined && !changed.count) throw new HttpError(HTTP.CONFLICT, 'MEDIA_JOB_STALE', 'Refresh thumbnail jobs and try again.')
   res.status(HTTP.NO_CONTENT).end()
 })
 

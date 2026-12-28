@@ -1,3 +1,4 @@
+import { useJobRefresh } from './compression-job-refresh'
 import { Activity, useCallback, useState } from 'react'
 import { SettingsRefresh, SettingsSubtabs } from './detail'
 import { PanelContent } from './settings-panel'
@@ -24,11 +25,16 @@ import './compression-settings.css'
 export { CompressionJobsAdmin } from './compression-jobs-admin'
 export { CompressionWorkersAdmin } from './compression-workers-admin'
 
+function useHistoryRefresh(state: ReturnType<typeof useOwnerCompression>, disabled: boolean) {
+  useJobRefresh(state.overview, state.tab !== 'history' || disabled || state.bulk.selection.size > 0)
+}
+
 export function CompressionSettings() {
   const state = useOwnerCompression()
   const { overview, bulk, reviewJob, closeReview, reviewChanged, refresh } = state
   const { data, loading, error, loadingMore, readBlocked } = overview
   const refreshDisabled = loading || loadingMore || Boolean(bulk.bulkAction) || state.retry.retryingJob !== null || reviewJob !== null
+  useHistoryRefresh(state, refreshDisabled)
   return (
     <PanelContent><div className="storage-stack settings-compression">
       <SettingsRefresh scope="processing-compression" disabled={refreshDisabled} busy={loading} onClick={refresh} />

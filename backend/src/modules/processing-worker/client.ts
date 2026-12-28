@@ -1,3 +1,4 @@
+import { fetchInput } from '../workers/fetch-input.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ProcessingResources } from '../workers/host-resources.js'
 import { Readable } from 'node:stream'
@@ -333,24 +334,21 @@ export class ProcessingWorkerClient {
   async readRange(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer> {
     validateLeaseJob(job)
     validateRange(options)
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/input`,
-      method: 'GET',
-      headers: {
-        [LEASE_HEADER]: job.leaseToken,
-        Range: `bytes=${options.start}-${options.end}`,
-        'Accept-Encoding': IDENTITY_ENCODING,
+    const range = `bytes=${options.start}-${options.end}`
+    return await fetchInput({ range, signal: options.signal, timeoutMs: this.transferTimeoutMs }, {
+      request: headers => this.request({
+        path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
+        headers: { ...headers, [LEASE_HEADER]: job.leaseToken, Range: range, 'Accept-Encoding': IDENTITY_ENCODING },
+        signal: options.signal, timeoutMs: this.transferTimeoutMs, code: ERROR_INPUT_UNAVAILABLE, leased: true,
+      }),
+      receive: async response => {
+        if (response.status !== HTTP.PARTIAL_CONTENT) {
+          await discard(response)
+          throw failure(response.status, { leased: true, code: ERROR_INPUT_UNAVAILABLE })
+        }
+        return await receiveRange(response, options)
       },
-      signal: options.signal,
-      timeoutMs: this.transferTimeoutMs,
-      code: ERROR_INPUT_UNAVAILABLE,
-      leased: true,
     })
-    if (response.status !== HTTP.PARTIAL_CONTENT) {
-      await discard(response)
-      throw failure(response.status, { leased: true, code: ERROR_INPUT_UNAVAILABLE })
-    }
-    return await receiveRange(response, options)
   }
 
   async downloadInput({
@@ -363,19 +361,14 @@ export class ProcessingWorkerClient {
     signal: AbortSignal
   }): Promise<void> {
     const expected = expectedInputBytes(job)
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/input`,
-      method: 'GET',
-      headers: {
-        [LEASE_HEADER]: job.leaseToken,
-        'Accept-Encoding': IDENTITY_ENCODING,
-      },
-      signal,
-      timeoutMs: this.transferTimeoutMs,
-      code: ERROR_INPUT_UNAVAILABLE,
-      leased: true,
+    await fetchInput({ signal, timeoutMs: this.transferTimeoutMs }, {
+      request: headers => this.request({
+        path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
+        headers: { ...headers, [LEASE_HEADER]: job.leaseToken, 'Accept-Encoding': IDENTITY_ENCODING },
+        signal, timeoutMs: this.transferTimeoutMs, code: ERROR_INPUT_UNAVAILABLE, leased: true,
+      }),
+      receive: response => receiveInput(response, { expected, destination }),
     })
-    await receiveInput(response, { expected, destination })
   }
 
   async uploadOutput({

@@ -357,23 +357,30 @@
               "type": "string",
               "pattern": "^bytes=[0-9]+-[0-9]+$"
             }
+          },
+          {
+            "name": "X-9Drive-Input",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "s3"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Raw input stream with exact Content-Length equal to inputBytes.",
             "headers": {
-              "Content-Length": {
-                "description": "Exact input byte length matching the claim's inputBytes.",
+              "X-9Drive-Input": {
+                "description": "s3 indicates a short-lived storage ticket instead of bytes.",
                 "schema": {
                   "type": "string",
-                  "pattern": "^[1-9][0-9]{0,29}$"
-                }
-              },
-              "Cache-Control": {
-                "description": "Private non-cacheable response.",
-                "schema": {
-                  "type": "string"
+                  "enum": [
+                    "s3"
+                  ]
                 }
               }
             },
@@ -382,6 +389,23 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "etag": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -3527,6 +3551,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-9Drive-Input",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "s3"
+              ]
+            }
           }
         ],
         "security": [
@@ -3542,6 +3577,34 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "etag": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-9Drive-Input": {
+                "description": "s3 indicates a short-lived storage ticket instead of bytes.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "s3"
+                  ]
                 }
               }
             }

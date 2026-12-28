@@ -1,3 +1,6 @@
+import { animationDelaysMs } from '../media-frames/animation-timing.js'
+import { extractCaptureDate } from '../media-frames/capture-date.js'
+import { fetchInput } from '../workers/fetch-input.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { RangeReadOptions } from '../media-frames/types.js'
 import type { ProcessingResources } from '../workers/host-resources.js'
@@ -66,6 +69,7 @@ async function readExactRange(response: Response, length: number) {
 }
 
 export class MediaWorkerClient {
+  private readonly metadata = new WeakMap<MediaClaim, string>()
   private readonly base: string
 
   constructor(base: string, private readonly token: string) {
@@ -127,25 +131,34 @@ export class MediaWorkerClient {
     }
     const length = end - start + 1
     if (length > MAX_RANGE_BYTES) throw new MediaWorkerError('INPUT_TOO_LARGE')
-    const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/input`, {
-      method: 'GET', headers: { 'X-Worker-Lease': job.lease, Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
-      decompress: false,
-      signal, timeoutMs: TRANSFER_TIMEOUT_MS,
+    const range = `bytes=${start}-${end}`
+    const input = await fetchInput({ range, signal, timeoutMs: TRANSFER_TIMEOUT_MS }, {
+      request: headers => this.request(`/jobs/${encodeURIComponent(job.id)}/input`, {
+        method: 'GET', headers: { ...headers, 'X-Worker-Lease': job.lease, Range: range, 'Accept-Encoding': 'identity' },
+        decompress: false, signal, timeoutMs: TRANSFER_TIMEOUT_MS,
+      }),
+      receive: async response => {
+        if (response.status !== HTTP.PARTIAL_CONTENT) {
+          await discard(response)
+          throw responseFailure(response.status, { code: 'INPUT_UNAVAILABLE', leased: true })
+        }
+        if (!hasExactContentRange(response.headers, { start, end, total })) {
+          await discard(response)
+          throw new MediaWorkerError('INPUT_UNAVAILABLE')
+        }
+        return await readExactRange(response, length)
+      },
     })
-    if (response.status !== HTTP.PARTIAL_CONTENT) {
-      await discard(response)
-      throw responseFailure(response.status, { code: 'INPUT_UNAVAILABLE', leased: true })
+    if (job.task === 'image.thumbnail' && length === total) {
+      this.metadata.set(job, JSON.stringify({ capturedAt: await extractCaptureDate(input), delays: await animationDelaysMs(job.mimeType, input) }))
     }
-    if (!hasExactContentRange(response.headers, { start, end, total })) {
-      await discard(response)
-      throw new MediaWorkerError('INPUT_UNAVAILABLE')
-    }
-    return await readExactRange(response, length)
+    return input
   }
 
   async result(job: MediaClaim, { output, signal }: ResultOptions): Promise<void> {
+    const capture = this.metadata.get(job)
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/result`, {
-      method: 'PUT', headers: { 'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp' },
+      method: 'PUT', headers: { 'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp', ...(capture !== undefined && { 'X-9Drive-Capture': capture }) },
       body: new Uint8Array(output), signal, timeoutMs: TRANSFER_TIMEOUT_MS,
     })
     await discard(response)

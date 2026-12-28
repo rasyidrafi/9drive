@@ -20,6 +20,7 @@ export type RemoteDispatchOptions = {
   task: RemoteTask
   signal: AbortSignal
   input: string
+  sourceRef?: import('../workers/processing-source.js').SourceRef
   outputDir: string
   params: Record<string, unknown>
   priority?: number

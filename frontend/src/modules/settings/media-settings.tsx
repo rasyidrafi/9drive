@@ -45,8 +45,8 @@ async function startMediaBackfill() {
   return await apiFetch<void>('/system/media/backfill', { method: 'POST', body: JSON.stringify({}) })
 }
 
-async function retryFailedMediaJobs() {
-  return await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({}) })
+async function retryFailedMediaJobs(jobId?: string) {
+  return await apiFetch<void>('/system/media/retry', { method: 'POST', body: JSON.stringify({ jobId }) })
 }
 
 async function registerMediaWorker(config: MediaWorkerConfig) {
@@ -130,8 +130,8 @@ export function MediaJobs() {
     {overview.loading && overview.data === null && <WorkersLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
-      <div className="settings-media-section"><MediaJobsList data={overview.data} /></div>
-      <MediaJobsRetry title="Retry failed jobs" failedCount={retry.failedCount} busy={retry.busy} disabled={retry.readBlocked} onRetry={() => void retry.retryFailed()} />
+      <div className="settings-media-section"><MediaJobsList data={overview.data} retry={retry} /></div>
+      <MediaJobsRetry title="Retry failed jobs" failedCount={retry.failedCount} busy={retry.pending === 'all'} disabled={retry.readBlocked || retry.busy} onRetry={() => void retry.retryFailed()} />
       <StorageNotice feedback={retry.feedback} />
     </div>}
     <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>

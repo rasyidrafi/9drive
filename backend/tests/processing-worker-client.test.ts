@@ -388,3 +388,41 @@ test('processing client streams exact input bytes and removes partial files on f
   assert.deepEqual(await readFile(target), data)
   assert.deepEqual(fixtureServer.errors, [])
 })
+
+test('S3 full inputs and AI preview ranges use only signed storage headers and recover truncated downloads', async () => {
+  const { spyOnFetch } = await import('./fetch-spy.js')
+  const root = await mkdtemp(join(tmpdir(), '9drive-signed-input-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const worker = new ProcessingWorkerClient('https://api.invalid/worker/v2/processing', credential)
+  const signal = new AbortController().signal
+  const api: string[] = []
+  const storage: string[] = []
+  let truncate = false
+  const mock = spyOnFetch(async (url, init) => {
+    const headers = new Headers(init?.headers)
+    const range = headers.get('range')
+    if (new URL(String(url)).hostname === 'api.invalid') {
+      assert.equal(headers.get('x-worker-lease'), lease)
+      api.push(headers.get('x-9drive-input') ?? 'relay')
+      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://s3.invalid/object?X-Amz-Signature=fixture', etag: 'version' }, { headers: { 'X-9Drive-Input': 's3' } })
+      return new Response('relay', { headers: { 'Content-Length': '5' } })
+    }
+    storage.push(range ?? 'full')
+    assert.equal(headers.has('authorization'), false)
+    assert.equal(headers.has('x-worker-lease'), false)
+    assert.equal(headers.get('if-match'), 'version')
+    if (range) return new Response('bc', { status: 206, headers: { 'Content-Range': 'bytes 1-2/5', 'Content-Length': '2' } })
+    return new Response(truncate ? 'a' : 'abcde', { headers: { 'Content-Length': '5' } })
+  })
+  onTestFinished(() => mock.mockRestore())
+  const input = job({ inputBytes: '5', task: 'video.rendition' })
+  for (truncate of [false, true]) {
+    const destination = join(root, String(truncate))
+    await worker.downloadInput({ job: input, destination, signal })
+    assert.equal(await readFile(destination, 'utf8'), truncate ? 'relay' : 'abcde')
+  }
+  const bytes = await worker.readRange(job({ task: 'ai.preview', inputBytes: '5' }), { start: 1, end: 2, total: 5, signal })
+  assert.equal(bytes.toString(), 'bc')
+  assert.deepEqual(api, ['s3','s3','relay','s3'])
+  assert.deepEqual(storage, ['full','full','bytes=1-2'])
+})

@@ -1,3 +1,5 @@
+import { serveProviderInput, processingSource } from './processing-source.js'
+import { offerInput } from './signed-input.js'
 import { readProcessingRange } from './processing-range.js'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -754,14 +756,19 @@ async function failJob(worker: ProcessingWorker, proof: LeaseProof): Promise<voi
   }
 }
 
-async function serveRange({ res, worker, proof }: InputRequest, jobId: string) {
+async function serveRange({ res, worker, proof }: InputRequest, job: ProcessingJob) {
   const guard = guardLease({ worker, proof })
   const disconnect = new AbortController()
   const close = () => disconnect.abort()
   res.once('close', close)
   try {
     const signal = AbortSignal.any([guard.signal, disconnect.signal])
-    const range = await readProcessingRange(jobId, { header: res.req.get('range') ?? '', signal })
+    const header = res.req.get('range') ?? ''
+    const range = await readProcessingRange(job.id, { header, signal, offer: res.req.get('X-9Drive-Input') !== 's3' ? undefined : async () => {
+      const source = await processingSource(job)
+      return source !== null && await offerInput(res, { ...source, range: header, check: () => requireLease({ worker, proof }) })
+    } })
+    if (!range) return
     await requireLease({ worker, proof })
     signal.throwIfAborted()
     res.status(HTTP.PARTIAL_CONTENT).set({
@@ -777,7 +784,17 @@ async function serveRange({ res, worker, proof }: InputRequest, jobId: string) {
 
 async function serveInput({ res, worker, proof }: InputRequest): Promise<void> {
   const job = await requireLease({ worker, proof })
-  if (needsRange(job)) return await serveRange({ res, worker, proof }, job.id)
+  if (needsRange(job)) return await serveRange({ res, worker, proof }, job)
+  const guard = guardLease({ worker, proof })
+  try {
+    if (await serveProviderInput(res, { job, signal: guard.signal, check: () => requireLease({ worker, proof }) })) return
+    await serveStagedInput({ res, worker, proof }, job)
+  } finally {
+    guard.stop()
+  }
+}
+
+async function serveStagedInput({ res, worker, proof }: InputRequest, job: ProcessingJob) {
   const inputPath = join(processingDir(job.id), INPUT_FILE_NAME)
   const info = await stat(inputPath).catch(() => null)
   if (info === null || !info.isFile()) notFound()

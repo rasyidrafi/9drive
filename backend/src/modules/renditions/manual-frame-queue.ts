@@ -219,6 +219,7 @@ async function renderRemoteClaim(
     userId: file.userId,
     task: 'video.frame',
     input,
+    ...(file.provider === 's3' && { sourceRef: { id: file.id, version: sourceVersion(file), size: Number(file.sizeBytes) } }),
     scratch,
     outputDir: scratch,
     params: {
@@ -243,9 +244,11 @@ async function renderRemoteClaim(
 async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: SourceFile; scratch: string }): Promise<FrameOutput> {
   const { deps, run } = attempt
   const input = path.join(scratch, 'source')
-  await run.guarded(deps.stageSource(file, { destination: input, signal: run.signal }))
-  const staged = await lstat(input)
-  if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
+  if (file.provider !== 's3') {
+    await run.guarded(deps.stageSource(file, { destination: input, signal: run.signal }))
+    const staged = await lstat(input)
+    if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
+  }
   const result = await run.guarded(renderRemoteClaim(attempt, { file, input, scratch }))
   if (!isBoundedFrame(result.thumbnail) || !isBoundedFrame(result.poster)) throw new Error('invalid frame output')
   return result

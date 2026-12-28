@@ -1,3 +1,4 @@
+import { maxAnimationFrames } from '../media-frames/timeline.js'
 import { renewalProgress } from '../workers/progress.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { errorCallback, requestCallback } from '../../middleware/express-callback.js'
@@ -32,6 +33,19 @@ export type WorkerRouterDeps = {
 type AuthedRequest = Request & { mediaWorker?: WorkerIdentity }
 
 // WHY: Node may merge or discard duplicate values in req.headers. Authenticate only one raw occurrence.
+const FIRST_YEAR = 1900
+const DAY_MS = 86_400_000
+const MAX_DELAY_MS = 120_000
+const captureSchema = z.strictObject({
+  capturedAt: z.iso.datetime().transform(value => new Date(value)).refine(date => date.getUTCFullYear() >= FIRST_YEAR && date.getTime() <= Date.now() + DAY_MS).nullable(),
+  delays: z.array(z.int().nonnegative().max(MAX_DELAY_MS)).min(2).max(maxAnimationFrames).optional(),
+})
+
+function captureMetadata(raw: string | undefined) {
+  if (raw === undefined) return undefined
+  try { return captureSchema.safeParse(JSON.parse(raw)).data } catch { return undefined }
+}
+
 function singleHeader(values: string[] | undefined): string | undefined {
   return values?.length === 1 ? values[0] : undefined
 }
@@ -230,7 +244,8 @@ function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
         throw invalidResult()
       }
       const { id, lease } = jobOf(res)
-      await deps.publish({ worker: workerOf(req), id, lease, data })
+      const capture = captureMetadata(req.get('X-9Drive-Capture'))
+      await deps.publish({ worker: workerOf(req), id, lease, data, ...(capture && { capture }) })
       res.status(HTTP.NO_CONTENT).end()
     })
 

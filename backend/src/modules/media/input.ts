@@ -1,3 +1,4 @@
+import { offerInput } from '../workers/signed-input.js'
 import type { File, MediaJob } from '@prisma/client'
 import type { Request, Response } from 'express'
 import { Readable, Transform, type TransformCallback } from 'node:stream'
@@ -254,6 +255,8 @@ export async function serveInput(http: { req: Request; res: Response }, access: 
     if (!account || abort.signal.aborted) throw unavailable()
     const source = { file, account }
     let buffered: Buffer | undefined
+    if (await offerInput(http.res, { file, leaseExpiresAt: first.leaseExpiresAt, check: verify,
+      range: selection.partial ? `bytes=${selection.start}-${selection.end}` : undefined })) return
     if (needsCapture(first)) {
       releaseCapture = await acquireCaptureSlot(abort.signal)
       buffered = await captureAndIndex(source, { abort: abort.signal, verify })

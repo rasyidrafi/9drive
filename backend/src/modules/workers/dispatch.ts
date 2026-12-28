@@ -1,3 +1,4 @@
+import { prepareSource, type SourceRef } from './processing-source.js'
 import { allowsExecutor } from './executor-mode.js'
 import { discardRange, registerRange, type RangeSource } from './processing-range.js'
 import { randomUUID } from 'node:crypto'
@@ -19,9 +20,9 @@ const rule = z.object({ mode: z.enum(['automatic', 'prefer-builtin', 'prefer-ext
 type Rule = z.infer<typeof rule>
 type Dispatch = {
   userId: string; task: string; signal: AbortSignal; input: string; outputDir: string
-  rangeSource?: RangeSource; params: Record<string, unknown>; priority?: number; check?: () => Promise<boolean>
+  sourceRef?: SourceRef; rangeSource?: RangeSource; params: Record<string, unknown>; priority?: number; check?: () => Promise<boolean>
 }
-type Submission = { id: string; options: Dispatch; route: Rule; attempt: number }
+type Submission = { verifyObject?: () => Promise<void>; id: string; options: Dispatch; route: Rule; attempt: number }
 const local = { mode: 'builtin-only' } as const
 
 function assertRouteAllowed(selected: Rule) {
@@ -47,13 +48,22 @@ async function checkSource(options: Dispatch) {
   if (options.check && !await options.check()) throw new Error('Processing source changed')
 }
 
-async function enqueue(submission: Submission) {
-  const { id, options, route, attempt } = submission
+async function prepareInput(submission: Submission) {
+  const { id, options } = submission
   if (options.rangeSource) {
     if (options.task !== 'ai.preview' || options.params.inputMode !== 'range') throw new Error('Invalid range task')
     registerRange(id, { ...options.rangeSource, signal: options.signal, check: () => verifySubmission(submission) })
   }
-  const inputBytes = await stageInput(id, options.rangeSource ?? options.input)
+  const inputBytes = await stageInput(id, options.rangeSource ?? options.sourceRef ?? options.input)
+  if (options.sourceRef) submission.verifyObject = await prepareSource(id, {
+    userId: options.userId, inputBytes, ref: options.sourceRef, signal: options.signal,
+  })
+  return inputBytes
+}
+
+async function enqueue(submission: Submission) {
+  const { id, options, route, attempt } = submission
+  const inputBytes = await prepareInput(submission)
   await verifySubmission(submission)
   await prisma.processingJob.create({ data: {
     id, userId: options.userId, task: options.task, inputBytes, attempt,
@@ -103,6 +113,7 @@ async function waitForOutput(submission: Submission) {
     if (job.status === 'completed') {
       await verifySubmission(submission)
       const result = z.record(z.string(), z.unknown()).parse(job.result)
+      await submission.verifyObject?.()
       await collectOutput(id, options.outputDir)
       return result
     }

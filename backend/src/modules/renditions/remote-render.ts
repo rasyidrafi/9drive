@@ -17,6 +17,7 @@ type RemoteRenderOptions = {
   userId: string
   task: RemoteTask
   input: string
+  sourceRef?: import('../workers/processing-source.js').SourceRef
   scratch: string
   outputDir: string
   params: Record<string, unknown>
@@ -44,6 +45,7 @@ async function dispatch(options: RemoteDirectory): Promise<Record<string, unknow
     task: options.task,
     signal: options.signal,
     input: options.input,
+    ...(options.sourceRef && { sourceRef: options.sourceRef }),
     outputDir: options.remote,
     params: options.params,
     ...(options.priority === undefined ? {} : { priority: options.priority }),

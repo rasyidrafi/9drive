@@ -18,7 +18,7 @@ function sameInfo(first: ObjectInfo, second: ObjectInfo): boolean {
     first.checksum === second.checksum && first.etag === second.etag
 }
 
-async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
+export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
   let info: Awaited<ReturnType<Provider['inspect']>>
   try {
     info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })

@@ -89,6 +89,7 @@ function pick(row: Row, select?: Row): Row {
 
 function matches(row: Row, where: Row = {}): boolean {
   return Object.entries(where).every(([key, value]) => {
+    if (key === 'status' && value?.in) return value.in.includes(row.status)
     if (key === 'attempt' && value && typeof value === 'object') {
       if (value.lt !== undefined && !(row.attempt < value.lt)) return false
       if (value.gte !== undefined && !(row.attempt >= value.gte)) return false
@@ -643,4 +644,23 @@ test('PATCH worker refuses non-media, mixed-grant, managed, foreign, malformed, 
   assert.equal((await call('PATCH', `/workers/${media.id}`, { status: 'pending' })).status, 400)
   assert.equal((await call('PATCH', `/workers/${media.id}`, { status: 'active', extra: 1 })).status, 400)
   assert.equal(media.status, 'active')
+})
+
+
+test('manual regeneration is per thumbnail, owner scoped and cannot reset an active lease', async () => {
+  const one = addJob({ status: 'failed', attempt: 3, errorCode: 'RENDER_FAILED' })
+  const other = addJob({ status: 'failed', attempt: 3 })
+  const active = addJob({ status: 'leased' })
+  const done = addJob({ status: 'completed', outputKey: 'previous' })
+  const foreign = addJob({ status: 'failed', userId: randomUUID() })
+  for (const row of [one, done]) {
+    assert.equal((await call('POST', '/retry', { jobId: row.id })).status, 204)
+    assert.equal(row.status, 'queued')
+    assert.equal(row.attempt, 0)
+    assert.equal(row.outputKey, null)
+    assert.equal(row.errorCode, null)
+  }
+  for (const row of [foreign, active, one]) assert.equal((await call('POST', '/retry', { jobId: row.id })).status, 409)
+  assert.equal(other.status, 'failed')
+  assert.equal(active.status, 'leased')
 })

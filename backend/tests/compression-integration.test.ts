@@ -62,7 +62,7 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
   const account = await prisma.connectedAccount.create({ data: { userId, provider: 's3', providerAccountId: 'fixture', email: user.email, scopes: [] } })
   const connectedAccountId = account.id
   await prisma.storageAccount.create({ data: { connectedAccountId } })
-  await prisma.s3StorageConfig.create({ data: { userId, connectedAccountId, name: 'Fixture', bucket: 'fixture', region: 'us-east-1',
+  await prisma.s3StorageConfig.create({ data: { userId, connectedAccountId, name: 'Fixture', bucket: 'fixture', region: 'us-east-1', endpoint: 'http://127.0.0.1:1',
     accessKeyIdEncrypted: encryptText('unused'), secretAccessKeyEncrypted: encryptText('unused') } })
   const png = await sharp({ create: { width: 480, height: 320, channels: 3, background: 'red' } }).png({ compressionLevel: 0 }).toBuffer()
   const chunks = [png.subarray(0, 8)]
@@ -201,7 +201,7 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
     assert.equal((await json(send('/output', declaration))).offset, String(output.length))
     await Promise.all([json(send('/complete', {})), json(send('/complete', {}))])
     const pending = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id } })
-    assert.equal(pending.status, 'validating')
+    assert.equal(pending.status, 'review')
     assert.ok(pending.processingFinishedAt && pending.startedAt && pending.processingFinishedAt >= pending.startedAt)
     assert.equal(pending.completedAt, null)
     assert.equal((await send('/renew', {})).status, 409)
@@ -251,7 +251,8 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
   const auto = await upload()
   await validatePending()
   await maintainCompression()
-  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: auto } })).status, 'completed')
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: auto } })).status, 'review')
+  assert.equal((await call(`${admin}/jobs/${auto}/replace`, owner, {})).status, 204)
   const recompressed = await prisma.file.findUniqueOrThrow({ where: { id: next.id } })
   assert.equal(recompressed.originalSha256, hash(firstSource))
   assert.equal(recompressed.originalSizeBytes, BigInt(firstSource.length))
@@ -296,7 +297,7 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
   assert.deepEqual(objects.get('movie.mp4'), video)
   assert.ok(!objects.has(ready.objectId!))
 
-  // Both encoder slots can hand off before either trusted validation starts.
+  // Both encoder slots hand off directly into review.
   await json(call(worker + '/heartbeat', token, { protocolVersion: 2, capabilities: { tasks, concurrency: 2 } }))
   for (const key of ['parallel-a', 'parallel-b']) {
     const source = await prisma.file.create({ data: { ...saved, providerFileId: key } })
@@ -310,7 +311,7 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
     const checked = await prisma.compressionJob.findUniqueOrThrow({ where: { id: jobId } })
     assert.equal(checked.status, 'review')
     assert.equal(checked.attempt, 1)
-    assert.equal(checked.validationAttempts, 1)
+    assert.equal(checked.validationAttempts, 0)
     assert.equal((await call(`${admin}/jobs/${jobId}/discard`, owner, {})).status, 204)
   }
 

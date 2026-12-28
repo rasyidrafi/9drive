@@ -1,9 +1,7 @@
 import { GetObjectCommand, ListPartsCommand, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
-import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
-import type { Worker } from './auth.js'
 import { chunkSize } from './policy.js'
 import { conflict, current, inspectSource, type Job } from './provider.js'
 import { complete } from './s3-multipart.js'
@@ -18,14 +16,8 @@ export const directRequest = z.union([
   z.strictObject({ action: z.literal('input') }),
   z.strictObject({ action: z.enum(['part', 'ack']), offset }),
 ])
-type Options = { request: z.infer<typeof directRequest>; hosts: string[] }
+type DirectRequest = z.infer<typeof directRequest>
 const relay = { direct: false } as const
-
-export function trustedHosts(worker: Worker) {
-  if (worker.userId === null) return []
-  const prefix = `${worker.id}@`
-  return env.COMPRESSION_DIRECT_S3.filter(rule => rule.startsWith(prefix)).map(rule => rule.slice(prefix.length))
-}
 
 function lifetime(job: Job) {
   const remaining = (job.leaseExpiresAt?.getTime() ?? 0) - Date.now()
@@ -33,21 +25,21 @@ function lifetime(job: Job) {
   return Math.min(MAX_SECONDS, Math.floor(remaining / SECOND_MS))
 }
 
-function approved(signed: string, { hosts, required }: { hosts: string[]; required: string }) {
+function approved(signed: string, required: string) {
   const url = new URL(signed)
   const headers = url.searchParams.get('X-Amz-SignedHeaders')?.split(';')
-  return url.protocol === 'https:' && !url.port && !url.username && !url.password &&
-    hosts.includes(url.hostname) && headers?.includes(required)
+  return url.protocol === 'https:' && !url.username && !url.password &&
+    headers?.includes(required)
 }
 
-async function directInput(job: Job, hosts: string[]) {
+async function directInput(job: Job) {
   const info = await inspectSource(job)
   const expiresIn = lifetime(job)
   const url = await withS3(job.file, async ({ client, bucket }) => await getSignedUrl(client,
     new GetObjectCommand({ Bucket: bucket, Key: info.id, IfMatch: info.etag }),
     { expiresIn, signableHeaders: new Set(['if-match']) },
   )).catch(() => null)
-  if (url === null || !approved(url, { hosts, required: 'if-match' })) return relay
+  if (url === null || !approved(url, 'if-match')) return relay
   const changed = await prisma.compressionJob.updateMany({
     where: { ...leaseWhere(job), sourceEtag: job.sourceEtag }, data: { sourceEtag: info.etag },
   })
@@ -55,15 +47,15 @@ async function directInput(job: Job, hosts: string[]) {
   return { url, etag: info.etag }
 }
 
-export async function directTransfer(job: Job, { request, hosts }: Options) {
+export async function directTransfer(job: Job, request: DirectRequest) {
   if (job.status !== 'leased') conflict()
-  if (!hosts.length || job.file.provider !== 's3') return relay
+  if (job.file.provider !== 's3') return relay
   current(job)
-  if (request.action === 'input') return await directInput(job, hosts)
-  return await directPart(job, { request, hosts })
+  if (request.action === 'input') return await directInput(job)
+  return await directPart(job, request)
 }
 
-async function directPart(job: Job, { request, hosts }: { request: Extract<Options['request'], { offset: string }>; hosts: string[] }) {
+async function directPart(job: Job, request: Extract<DirectRequest, { offset: string }>) {
   const row = await staged(job)
   const state = session(row)
   const start = BigInt(state.offset)
@@ -81,7 +73,7 @@ async function directPart(job: Job, { request, hosts }: { request: Extract<Optio
       new UploadPartCommand({ ...part, PartNumber: number, ContentLength: length }),
       { expiresIn, signableHeaders: new Set(['content-length']) },
     ).catch(() => null)
-    if (url === null || !approved(url, { hosts, required: 'content-length' })) return relay
+    if (url === null || !approved(url, 'content-length')) return relay
     if (request.action === 'part') return { url }
     // WHY: Only S3 can acknowledge bytes. Never advance the journal from a worker-supplied ETag.
     const listed = await client.send(new ListPartsCommand({ ...part, PartNumberMarker: String(number - 1), MaxParts: 1 })).catch(() => null)

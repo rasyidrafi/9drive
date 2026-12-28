@@ -4,13 +4,12 @@ import { requestCallback } from '../../middleware/express-callback.js'
 import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
 import { authenticate, heartbeat, MAX_COMPRESSION_CONCURRENCY, type Worker } from './auth.js'
 import { parseRenewal, recordStage } from './stage-progress.js'
 import { claim, checkLease, renew } from './scheduler.js'
 import { conflict, inspectSource } from './provider.js'
-import { directRequest, directTransfer, trustedHosts } from './direct.js'
+import { directRequest, directTransfer } from './direct.js'
 import { stream } from './streams.js'
 import { endAttempt } from './publication.js'
 import { appendChunk, handoff, leaseWhere, openUpload } from './transfer.js'
@@ -50,7 +49,7 @@ compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
   const { maxInputBytes } = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() }).parse(req.body ?? {})
   const job = await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes))
   res.set('X-Compression-Stages', '1')
-  res.json({ job: job && trustedHosts(res.locals.worker).length ? { ...job, directS3: true } : job })
+  res.json({ job: job ? { ...job, directS3: true } : job })
 })
 function scope(req: Request, res: WorkerResponse) {
   const { worker } = res.locals
@@ -66,10 +65,10 @@ compressionWorker.post('/jobs/:id/renew', async (req, res: WorkerResponse) => {
   res.json({})
 })
 compressionWorker.post('/jobs/:id/direct', async (req, res: WorkerResponse) => {
-  const { worker, check } = scope(req, res)
+  const { check } = scope(req, res)
   const request = directRequest.parse(req.body)
   const job = await check()
-  res.json(await directTransfer(job, { request, hosts: trustedHosts(worker) }))
+  res.json(await directTransfer(job, request))
 })
 compressionWorker.get('/jobs/:id/input', async (req, res: WorkerResponse) => {
   const { check } = scope(req, res)
@@ -136,8 +135,7 @@ compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) =>
   const { normalized } = z.object({ normalized: z.boolean().default(false) }).parse(req.body ?? {})
   try {
     const job = await checkLease(worker, proof)
-    const trusted = worker.userId === job.userId && worker.id === job.workerId && env.COMPRESSION_TRUSTED_REVIEW.includes(worker.id)
-    await handoff(job, { normalized, trusted })
+    await handoff(job, { normalized })
   } catch (error) {
     // WHY: Two identical completions can race during the atomic handoff.
     if (!(error instanceof HttpError) || error.status !== HTTP.CONFLICT ||

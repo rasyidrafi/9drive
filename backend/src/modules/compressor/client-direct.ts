@@ -12,7 +12,7 @@ function record(value: unknown): value is Record<string, unknown> {
 function signedUrl(value: unknown) {
   if (!record(value) || typeof value.url !== 'string') return null
   const url = URL.parse(value.url)
-  return url?.protocol === 'https:' && !url.username && !url.password && !url.port &&
+  return url?.protocol === 'https:' && !url.username && !url.password &&
     url.searchParams.has('X-Amz-Signature') ? url : null
 }
 

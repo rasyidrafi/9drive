@@ -1,3 +1,4 @@
+import { sourceVersion } from '../media/version.js'
 import { lstat } from 'node:fs/promises'
 import { mediaConfig } from '../../config/media.js'
 import { maxInputBytes } from './queue.js'
@@ -40,6 +41,7 @@ async function renderRemote(ctx: JobExecutionContext, source: SourceFile): Promi
     userId: ctx.job.userId,
     task: ctx.job.kind === 'image' ? 'image.rendition' as const : 'video.rendition' as const,
     input: ctx.input,
+    ...(source.provider === 's3' && { sourceRef: { id: source.id, version: sourceVersion(source), size: Number(source.sizeBytes) } }),
     scratch: ctx.scratch,
     outputDir: ctx.output,
     params: remoteParams(ctx, source),
@@ -78,7 +80,7 @@ export async function renderPrepared(
   ctx: JobExecutionContext,
   source: SourceFile,
 ): Promise<{ rendered: Rendered; direct: boolean }> {
-  await stageFull(ctx, source)
+  if (source.provider !== 's3') await stageFull(ctx, source)
   const rendered = await ctx.run.guarded(renderRemote(ctx, source))
   assertRendered(rendered)
   return { rendered, direct: false }

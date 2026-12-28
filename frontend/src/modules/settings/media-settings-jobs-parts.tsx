@@ -10,7 +10,9 @@ import {
 import { TimeText } from './media-settings-parts'
 import { mediaTaskLabel } from './media-settings-labels'
 
-function MediaJobRow({ job }: { job: MediaJob }) {
+type Retry = ReturnType<typeof import('./media-settings-jobs').useRetryFailedJobs>
+
+function MediaJobRow({ job, retry }: { job: MediaJob; retry: Retry }) {
   const fileName = job.fileName || 'Untitled file'
   return <SettingsJobRow fileId={job.fileId} file={fileName} task={mediaTaskLabel(job.task)} status={jobStatusLabel(job.status)} tone={job.status}>
     <dl className="settings-media-job-meta">
@@ -19,10 +21,14 @@ function MediaJobRow({ job }: { job: MediaJob }) {
       <div><dt>Error</dt><dd>{job.errorCode !== null && job.errorCode !== '' ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
       <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
     </dl>
+    {(job.status === 'failed' || job.status === 'completed') && <Button type="button" variant="outline"
+      disabled={retry.busy || retry.readBlocked} loading={retry.pending === job.id} onClick={() => void retry.retryFailed(job.id)}>
+      Regenerate thumbnail
+    </Button>}
   </SettingsJobRow>
 }
 
-export function MediaJobsList({ data }: { data: MediaOverview }) {
+export function MediaJobsList({ data, retry }: { data: MediaOverview; retry: Retry }) {
   const countEntries = jobCountEntries(data.counts)
   return <>
     {countEntries.length > 0 && <SettingsJobCounts><dl className="settings-media-counts" aria-label="Media job counts">
@@ -34,7 +40,7 @@ export function MediaJobsList({ data }: { data: MediaOverview }) {
     {data.jobs.length === 0
       ? <CompactEmptyState illustration="jobs" title="No thumbnail jobs yet" description="Thumbnail jobs will appear here as previews are generated." />
       : <ul aria-label="Recent media jobs">
-        {data.jobs.map((job) => <MediaJobRow key={job.id} job={job} />)}
+        {data.jobs.map((job) => <MediaJobRow key={job.id} job={job} retry={retry} />)}
       </ul>}
   </>
 }

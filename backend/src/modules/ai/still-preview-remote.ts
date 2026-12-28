@@ -1,3 +1,4 @@
+import { sourceVersion } from '../media/version.js'
 import { dispatch as platformDispatch } from '../workers/dispatch.js'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
@@ -37,6 +38,7 @@ export type PreviewDispatchOptions = {
   task: string
   signal: AbortSignal
   input: string
+  sourceRef?: import('../workers/processing-source.js').SourceRef
   rangeSource?: import('../workers/processing-range.js').RangeSource
   outputDir: string
   params: Record<string, unknown>
@@ -240,6 +242,7 @@ async function prepareScratch({ file, signal, stage }: PrepareOptions): Promise<
     await mkdir(outputDir, { mode: PRIVATE_DIRECTORY })
     const rangeSource = await adaptiveSource(file, signal)
     if (rangeSource) return { root, input, outputDir, rangeSource }
+    if (file.provider === 's3' && stage === defaultStage) return { root, input, outputDir }
     await stage(file, { destination: input, signal })
     const staged = await lstat(input)
     if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw unavailable()
@@ -270,6 +273,7 @@ async function callDispatch({
       task: PREVIEW_TASK,
       signal,
       input: scratch.input,
+      ...(file.provider === 's3' && options.stage === undefined && { sourceRef: { id: file.id, version: sourceVersion(file), size: Number(file.sizeBytes) } }),
       ...(scratch.rangeSource && { rangeSource: scratch.rangeSource }),
       outputDir: scratch.outputDir,
       params,
