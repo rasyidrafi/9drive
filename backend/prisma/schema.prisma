@@ -1027,6 +1027,7 @@ model CompressionPolicy {
 }
 
 model CompressionJob {
+  outputModifiedAt DateTime?
   workerPlan String? @db.Text
   priority Int @default(0)
   queuedAt DateTime @default(now())

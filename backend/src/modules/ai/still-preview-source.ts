@@ -99,7 +99,8 @@ async function fetchS3Range(file: FileWithAccount, { range, signal }: RangeReque
         void web.cancel().catch(() => undefined)
         destroy()
       },
-      status: readS3Status(response.$metadata),
+      status: response.ContentRange !== undefined && readS3Status(response.$metadata) === HTTP.OK
+        ? HTTP.PARTIAL_CONTENT : readS3Status(response.$metadata),
       range: response.ContentRange,
       length: response.ContentLength?.toString(),
       encoding: response.ContentEncoding,

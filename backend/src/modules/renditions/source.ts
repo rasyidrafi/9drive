@@ -1,3 +1,5 @@
+import { prisma } from '../../config/prisma.js'
+import { sourceVersion } from '../media/version.js'
 import { open, unlink, type FileHandle } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import { threeArgumentCallback } from '../../utils/positional-callback.js'
@@ -28,9 +30,22 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
   }
   if (!info || info.id !== file.providerFileId || info.size !== total ||
       typeof info.etag !== 'string' || !info.etag) throw changed()
-  if (!hasExpectedChecksum(info, file.checksum)) throw changed()
+  if (!await matchesPublishedOutput(file, info)) throw changed()
   if (!hasExpectedMimeType(info, file.mimeType)) throw changed()
   return info
+}
+
+/* WHY: An immutable compression key can lose its S3 ETag. Only accept a blank
+ * validator when the committed version, SHA-256, size and provider timestamp all match. */
+async function matchesPublishedOutput(file: SourceFile, info: ObjectInfo) {
+  if (hasExpectedChecksum(info, file.checksum)) return true
+  if (file.provider !== 's3' || info.etag !== '""' || info.checksum !== info.etag || info.modifiedMs === undefined ||
+      file.compressedVersion !== sourceVersion(file) || file.contentSha256 == null || file.checksum == null) return false
+  const published = await prisma.compressionJob.findFirst({ where: {
+    userId: file.userId, fileId: file.id, status: 'completed', objectId: info.id, sha256: file.contentSha256,
+    outputBytes: info.size, outputMime: file.mimeType, outputEtag: file.checksum, outputModifiedAt: new Date(info.modifiedMs),
+  }, select: { id: true } })
+  return published !== null
 }
 
 function hasExpectedChecksum(info: ObjectInfo, checksum: SourceFile['checksum']): boolean {
@@ -163,8 +178,8 @@ export type StageSourceOptions = {
   prefixBytes?: bigint
 }
 
-// DESIGN: Stage privately for worker random access (for example FFmpeg); credentials stay in the backend.
-// DESIGN: Never overwrite the destination, and remove it on cancellation, provider failure or version/byte error.
+/* DESIGN: Stage privately for worker random access (for example FFmpeg); credentials stay in the backend.
+ * DESIGN: Never overwrite the destination, and remove it on cancellation, provider failure or version/byte error. */
 export async function stageSource(file: SourceFile, { destination, signal, prefixBytes }: StageSourceOptions): Promise<void> {
   assertNotAborted(signal)
   if (typeof destination !== 'string' || destination === '') throw unavailable()

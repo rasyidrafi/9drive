@@ -147,3 +147,42 @@ test('local and cloud claim scan past a full delayed page without leasing or spe
     } finally { prisma.$transaction = original }
   }
 })
+
+test('video publication keeps the same face lease and results after the bounded wait; late claims use the new source', async () => {
+  const { resultSourceVersion } = await import('../../src/modules/ai/result-source.js')
+  const before = { ...file, mimeType: 'video/mp4' }
+  const after = { ...before, providerFileId: 'compressed', compressedVersion: 'version', sizeBytes: 80n }
+  const active = { ...compression, sourceVersion: sourceVersion(before) }
+  const deadline = later(30 * 60_000)
+  assert.equal(compressionDelay({ file: before, job, compressions: [active], now: later(1) })?.deadline.getTime(), deadline.getTime())
+  assert.equal(compressionDelay({ file: before, job, compressions: [active], now: deadline }), null)
+  assert.equal(compressionDelay({ file: after, job, compressions: [active], now: later(1) }), null)
+  const calls: any[] = []
+  let count = 2
+  const frames = [{ digest: 'a'.repeat(64), timestampMs: 0 }]
+  const updateMany = async (input: unknown) => { calls.push(input) }
+  const tx = {
+    aiJob: { findMany: async () => [{ id: 'running', frameDigests: frames }, { id: 'published', frameDigests: null }], updateMany, count: async () => count },
+    aiResult: { findMany: async () => [{ frameDigests: frames }], updateMany },
+    aiCanonicalPreview: { deleteMany: async () => {}, updateMany }, file: { updateMany },
+  }
+  const replacement = { before, after, original: { etag: 'old', size: 123n }, output: { etag: 'new', size: 80n } }
+  const publish = () => retireAi({ tx, userId: file.userId, fileId: file.id, replacement } as never)
+  await publish()
+  const [lease, result] = calls
+  for (const update of [lease, result]) {
+    assert.equal(update.where.sourceVersion, resultSourceVersion(before))
+    assert.equal(update.where.videoFaceConsent, true)
+    assert.equal(update.where.userId, file.userId)
+    assert.deepEqual(update.data, { sourceVersion: resultSourceVersion(after) })
+  }
+  assert.ok(lease.where.status.in.includes('leased'))
+  assert.ok(lease.where.status.in.includes('completed'))
+  assert.equal(lease.where.automaticRevoked, false)
+  assert.deepEqual(result.where.jobId.in, ['running', 'published'])
+  assert.equal(calls.length, 3)
+  count = 0
+  await publish()
+  assert.equal(calls.at(-1).where.providerFileId, after.providerFileId)
+  assert.deepEqual(calls.at(-1).data, { aiAutomationProcessedAt: null })
+})

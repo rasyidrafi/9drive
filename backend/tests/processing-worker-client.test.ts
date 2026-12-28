@@ -411,7 +411,7 @@ test('S3 full inputs and AI preview ranges use only signed storage headers and r
     assert.equal(headers.has('authorization'), false)
     assert.equal(headers.has('x-worker-lease'), false)
     assert.equal(headers.get('if-match'), 'version')
-    if (range) return new Response('bc', { status: 206, headers: { 'Content-Range': 'bytes 1-2/5', 'Content-Length': '2' } })
+    if (range) return new Response('bc', { status: 200, headers: { 'Content-Range': 'bytes 1-2/5', 'Content-Length': '2' } })
     return new Response(truncate ? 'a' : 'abcde', { headers: { 'Content-Length': '5' } })
   })
   onTestFinished(() => mock.mockRestore())

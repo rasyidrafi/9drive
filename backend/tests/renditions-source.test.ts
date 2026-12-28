@@ -559,3 +559,23 @@ test('never logs or exposes provider credentials in errors', async () => {
 })
 
 afterEach(() => { mock.restore() })
+
+test('a blank S3 checksum requires the exact published output and provider timestamp', async () => {
+  const { inspectVersion } = await import('../src/modules/renditions/source.js')
+  const { sourceVersion } = await import('../src/modules/media/version.js')
+  const file = s3File({ contentSha256: 'a'.repeat(64), checksum: '"known"' })
+  file.compressedVersion = sourceVersion(file)
+  const original = prisma.compressionJob.findFirst
+  Reflect.set(prisma.compressionJob, 'findFirst', async ({ where }: any) => where.userId === file.userId &&
+    where.fileId === file.id && where.objectId === file.providerFileId && where.status === 'completed' &&
+    where.outputModifiedAt.getTime() === 1234 && where.sha256 === file.contentSha256 ? { id: 'job' } : null)
+  onTestFinished(() => { Reflect.set(prisma.compressionJob, 'findFirst', original) })
+  const read = (modifiedMs: number, etag = '""') => inspectVersion(file, { total: file.sizeBytes, length: file.sizeBytes,
+    signal: AbortSignal.timeout(1000), store: { inspect: async () => ({ id: file.providerFileId, size: file.sizeBytes,
+      mimeType: file.mimeType, checksum: etag, etag, modifiedMs }) } as never })
+  assert.equal((await read(1234)).etag, '""')
+  await assert.rejects(read(1235))
+  await assert.rejects(read(1234, '"another"'))
+  file.compressedVersion = null
+  await assert.rejects(read(1234))
+})

@@ -1,8 +1,11 @@
 import { HTTP } from '../../utils/http-status.js'
-import type { Prisma } from '@prisma/client'
+import type { ObjectInfo } from './provider.js'
+import type { File, Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 
+export type VideoReplacement = { before: File; after: File; original: ObjectInfo; output: ObjectInfo }
 export type CompressionAiFileOptions = {
+  replacement?: VideoReplacement
   tx: Prisma.TransactionClient
   userId: string
   fileId: string

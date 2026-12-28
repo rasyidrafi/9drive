@@ -97,6 +97,14 @@ function objectChecksum(response: HeadObjectCommandOutput, etag: string): string
   )
 }
 
+function objectRevision(response: HeadObjectCommandOutput) {
+  const { VersionId, LastModified } = response
+  return {
+    ...(VersionId !== undefined && VersionId !== '' && VersionId !== 'null' ? { versionId: VersionId } : {}),
+    ...(LastModified ? { modifiedMs: LastModified.getTime() } : {}),
+  }
+}
+
 function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo {
   const { ContentLength: size, ContentType: mimeType, ETag: etag } = response
   if (size === undefined || !Number.isSafeInteger(size) || size < 0)
@@ -104,7 +112,7 @@ function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo 
   if (etag === undefined || etag === '') throw new Error('S3 returned an object without an ETag.')
   return {
     id: key,
-    ...(response.LastModified ? { modifiedMs: response.LastModified.getTime() } : {}),
+    ...objectRevision(response),
     size: BigInt(size),
     mimeType: mimeType ?? '',
     checksum: objectChecksum(response, etag),

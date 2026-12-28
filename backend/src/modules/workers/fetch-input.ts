@@ -24,8 +24,14 @@ async function fromStorage(ticket: Response, { range, signal, timeoutMs }: Optio
   if (range !== undefined) headers.set('Range', range)
   if (typeof etag === 'string') headers.set('If-Match', etag)
   // WHY: Never use the authenticated worker transport for provider requests.
-  return await fetch(url, { headers, redirect: 'error', credentials: 'omit', decompress: false,
+  const response = await fetch(url, { headers, redirect: 'error', credentials: 'omit', decompress: false,
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) })
+  /* WHY: Filen reports 200 for bounded ranges. The consumer still verifies the exact
+   * Content-Range, encoding, total, and byte count; never normalize the API relay. */
+  if (range !== undefined && response.status === HTTP.OK && response.headers.has('content-range')) {
+    return new Response(response.body, { status: HTTP.PARTIAL_CONTENT, headers: response.headers })
+  }
+  return response
 }
 
 export async function fetchInput<T>(options: Options, { request, receive }: Transfer<T>): Promise<T> {

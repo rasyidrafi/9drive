@@ -8,7 +8,7 @@ import * as s3 from './s3.js'
 
 export type Source = File & { connectedAccount: ConnectedAccount }
 export type StorageContext = Pick<Source, 'id' | 'connectedAccountId' | 'userId' | 'provider' | 'providerFileId' | 'connectedAccount'> & { targetFolder?: string; checksum?: string | null }
-export type ObjectInfo = { id: string; size: bigint; mimeType: string; checksum: string; etag: string; verifiedSha256?: string; modifiedMs?: number }
+export type ObjectInfo = { id: string; size: bigint; mimeType: string; checksum: string; etag: string; verifiedSha256?: string; modifiedMs?: number; observedEtag?: string; versionId?: string }
 export type Session = { id: string; upload: string; offset: string; parts: string[] }
 export type StartUpload = { id: string; size: bigint; mime: string }
 export type UploadPart = { state: Session; chunk: Buffer; total: bigint; mime: string }

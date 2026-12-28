@@ -37,7 +37,7 @@ function validWebp(bytes: Buffer): boolean {
     bytes.toString('latin1', 0, 'RIFF'.length) === 'RIFF' && bytes.toString('latin1', WEBP_OFFSET, RIFF_HEADER_BYTES) === 'WEBP'
 }
 
-function identity(key: CanonicalPreviewKey) {
+export function canonicalIdentity(key: CanonicalPreviewKey) {
   return { userId: key.userId, fileId: key.fileId, sourceVersion: versionHash(JSON.stringify([key.sourceVersion, key.proof])), digest: key.digest }
 }
 
@@ -60,7 +60,7 @@ async function makeRoom(tx: Tx, { userId, size, now }: { userId: string; size: n
 
 export async function putCanonicalPreview(db: Database, input: CanonicalPreviewKey & { bytes: Buffer; jobId: string; leaseHash: string }): Promise<boolean> {
   if (!validDigest(input.digest) || !validWebp(input.bytes) || frameDigest(input.bytes) !== input.digest) return false
-  const key = identity(input)
+  const key = canonicalIdentity(input)
   return await db.$transaction(async (tx) => {
     if (!await lockOwner(tx, input.userId)) return false
     const sources = await tx.$queryRaw<{ id: string }[]>`
@@ -89,7 +89,7 @@ export async function putCanonicalPreview(db: Database, input: CanonicalPreviewK
 export async function getCanonicalPreview(db: Database, key: CanonicalPreviewKey): Promise<Buffer | null> {
   if (!validDigest(key.digest)) return null
   const row = await db.aiCanonicalPreview.findFirst({
-    where: { ...identity(key), expiresAt: { gt: new Date() }, file: { userId: key.userId, status: 'active', deletedAt: null } },
+    where: { ...canonicalIdentity(key), expiresAt: { gt: new Date() }, file: { userId: key.userId, status: 'active', deletedAt: null } },
     select: { bytes: true, sizeBytes: true },
   })
   if (!row) return null

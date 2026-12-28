@@ -92,6 +92,16 @@ async function prepareReplacement(job: Job) {
   return { original, output, originalSha256, contentSha256 }
 }
 
+async function updateAnalysis(tx: Prisma.TransactionClient, { job, next, original, output }: {
+  job: Job; next: Omit<Job['file'], 'connectedAccount'>; original: ObjectInfo; output: ObjectInfo
+}) {
+  const { file } = job
+  const video = job.task === 'video.compress' && file.mimeType.startsWith('video/') && next.mimeType.startsWith('video/')
+  await retireAi({ tx, userId: job.userId, fileId: file.id,
+    ...(video ? { replacement: { before: file, after: next, original, output } } : {}) })
+  if (!video) await tx.aiCanonicalPreview.deleteMany({ where: { userId: job.userId, fileId: file.id } })
+}
+
 async function replace(job: Job) {
   const { original, output, originalSha256, contentSha256 } = await prepareReplacement(job)
   await workerTransaction(async tx => {
@@ -103,7 +113,7 @@ async function replace(job: Job) {
     current(live)
     const file = live.file
     const name = await nameFor(tx, live)
-    await completeReview(tx, job)
+    await completeReview(tx, { job, output })
     const accountId = file.connectedAccountId
     const stage = await tx.compressionObject.updateMany({ where: { accountId, jobId: job.id, objectId: output.id,
       state: 'staged', etag: output.etag }, data: { state: 'promote', nextCheck: new Date() } })
@@ -115,8 +125,7 @@ async function replace(job: Job) {
       originalSha256, originalSizeBytes: file.originalSizeBytes ?? original.size,
       contentSha256, pendingSha256: null, verifyAfter: null,
       mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull } })
-    await retireAi({ tx, userId: job.userId, fileId: file.id })
-    await tx.aiCanonicalPreview.deleteMany({ where: { userId: job.userId, fileId: file.id } })
+    await updateAnalysis(tx, { job: live, next, original, output })
     await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
       objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })
@@ -147,9 +156,9 @@ export async function decide({ userId, id, action }: Decision) {
   })
 }
 
-async function completeReview(tx: Prisma.TransactionClient, job: Job) {
+async function completeReview(tx: Prisma.TransactionClient, { job, output }: { job: Job; output: ObjectInfo }) {
   const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
-    data: { status: 'completed', completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
+    data: { status: 'completed', outputModifiedAt: output.modifiedMs === undefined ? null : new Date(output.modifiedMs), completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
   if (!changed.count) conflict()
   await discardClips(tx, job)
 }

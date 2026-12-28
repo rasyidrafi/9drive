@@ -30,7 +30,7 @@ export async function recoverS3Version(file: StorageContext, { info, expected }:
   if (verifiedSha256 === null || !matchesDigest(expected, verifiedSha256)) return info
   const after = await s3.inspect(file, info.id)
   if (!sameObject(info, { after, etag })) return info
-  return { ...info, verifiedSha256, etag, checksum: info.checksum === info.etag ? etag : info.checksum }
+  return { ...info, observedEtag: info.etag, verifiedSha256, etag, checksum: info.checksum === info.etag ? etag : info.checksum }
 }
 
 async function verifyBytes(file: StorageContext, info: ObjectInfo) {
