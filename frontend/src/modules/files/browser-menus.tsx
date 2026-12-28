@@ -140,7 +140,7 @@ export function BrowserFileMenu(props: FileMenuProps) {
   )
 }
 
-export function BrowserFolderMenu({ menus, actions, operations, compression }: MenuProps) {
+export function BrowserFolderMenu({ menus, actions, operations }: Omit<MenuProps, 'compression'>) {
   const { folderContextMenu, activeFolderForMenu: folder, closeFolderMenu } = menus
   const { folderRename, folderDelete, dialog, invites } = operations
   return (
@@ -164,7 +164,6 @@ export function BrowserFolderMenu({ menus, actions, operations, compression }: M
         closeFolderMenu()
         void actions.copyFolderLink(folder)
       }}
-      onCompress={() => compression.compressFolder({ folder, closeMenu: closeFolderMenu })}
       onDelete={() => {
         dialog.setDialogError('')
         folderDelete.setOpen(true)

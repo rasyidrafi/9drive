@@ -1,22 +1,9 @@
-.gallery-search, .gallery-tools, .gallery-tabs, .gallery-options,
+.gallery-tools, .gallery-tabs, .gallery-options,
 .gallery-tools button, .gallery-selection-bar {
   display: flex;
   align-items: center;
 }
-.gallery-search {
-  width: min(232px, 49vw);
-  height: 34px;
-  gap: 7px;
-  padding: 0 3px 0 10px;
-  font-size: 13px;
-  color: var(--dim);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 22px;
-}
-.gallery-search:focus-within { border-color: var(--accent); }
-.gallery-search input { flex: 1; min-width: 0; color: var(--ink); outline: none; background: transparent; border: 0; }
-.gallery-search input::placeholder { color: var(--dim); }
+.gallery { padding-top: 12px; }
 .gallery-tools { flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; margin-bottom: 6px; }
 .gallery-tabs { flex-wrap: wrap; gap: clamp(14px, 2vw, 30px); }
 .gallery-tabs button { position: relative; min-width: 40px; justify-content: center; height: 42px; gap: 5px; color: var(--dim); }
@@ -37,13 +24,11 @@
 .gallery-sort { gap: 8px; padding: 7px 4px; border-radius: 8px; }
 .gallery-sort:hover { background: var(--inset); }
 
-/* Selection summary sits directly under GalleryActions; keep it quiet until
-   there is something to clear. */
+/* Selection summary shares the action row above the current page of items. */
 .gallery-selection-bar {
   flex-wrap: wrap;
   gap: 4px 10px;
   min-height: 32px;
-  margin-top: 10px;
   font-size: 13px;
   color: var(--dim);
 }
@@ -110,29 +95,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-.gallery-badge, .gallery-star {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  pointer-events: none;
-}
-.gallery-badge {
-  left: 10px;
-  bottom: 10px;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: #fffdf6;
-  background: #14221da6;
-  border-radius: 999px;
-}
-.gallery-star {
-  top: 8px;
-  right: 10px;
-  color: #fffdf6;
-  filter: drop-shadow(0 1px 2px #14221d66);
-}
 .gallery-select {
   position: absolute;
   top: 10px;
@@ -173,13 +135,10 @@
 .gallery-meta { display: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .gallery-meta span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .gallery-meta strong { flex: none; margin-left: auto; }
-.gallery:is([data-metadata=true], [data-size-sort=true]):not([data-mode=list]) .gallery-meta {
-  display: flex; gap: 6px; position: absolute; top: calc(var(--gallery-tile-height) - 28px); inset-inline: 5px;
-  color: white; background: rgb(0 0 0 / 68%); border-radius: 6px; padding: 2px 6px; line-height: 19px;
-}
-.gallery[data-metadata=false] .gallery-meta span { display: none; }
-.gallery[data-metadata=false][data-size-sort=true]:not([data-mode=list]) .gallery-meta { left: auto; }
-.gallery:is([data-metadata=true], [data-size-sort=true]):not([data-mode=list]) .gallery-badge { bottom: 32px; }
+.gallery[data-metadata=false] .file-thumbnail-metadata,
+.gallery[data-mode=list] .file-thumbnail-metadata,
+.gallery[data-mode=list] .file-thumbnail-size,
+.gallery[data-metadata=false][data-size-sort=false] .file-thumbnail-size { display: none; }
 .gallery[data-mode=list] .gallery-open { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; column-gap: 12px; }
 .gallery[data-mode=list] .gallery-tile { grid-row: span 2; }
 .gallery[data-mode=list] .gallery-name { margin: 0; line-height: 22px; align-self: end; }

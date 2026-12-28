@@ -20,6 +20,8 @@ export type GalleryActionsSelectedFile = GalleryFile
 
 export type GalleryActionsProps = {
   children: ReactNode
+  toolbar?: ReactNode
+  selectionSummary?: ReactNode
   selected: GalleryFile[]
   albumId?: string
   onAlbumChange: (id?: string) => void
@@ -106,13 +108,14 @@ function AlbumSidebar({ albums, albumsLoading, albumsError, busy, changeFilter, 
   )
 }
 
-type SelectionControlsProps = Pick<ActionsState, 'allStarred' | 'fileIds' | 'busy' | 'toggleStarred' | 'bulkAlbumId' | 'setBulkAlbumId' | 'albums' | 'changeAlbumFiles' | 'openDialog' | 'overflow'> & { uid: string }
+type SelectionControlsProps = Pick<ActionsState, 'allStarred' | 'fileIds' | 'busy' | 'toggleStarred' | 'bulkAlbumId' | 'setBulkAlbumId' | 'albums' | 'changeAlbumFiles' | 'openDialog' | 'overflow'> & { uid: string; summary?: ReactNode }
 
-function SelectionControls({ allStarred, fileIds, busy, toggleStarred, uid, bulkAlbumId, setBulkAlbumId, albums, changeAlbumFiles, openDialog, overflow }: SelectionControlsProps) {
+function SelectionControls({ allStarred, fileIds, busy, toggleStarred, uid, bulkAlbumId, setBulkAlbumId, albums, changeAlbumFiles, openDialog, overflow, summary }: SelectionControlsProps) {
   const disabled = fileIds.length === 0 || busy !== null
   const albumActionsDisabled = !bulkAlbumId || busy !== null
   return (
     <div className="gallery-actions-group" role="group" aria-label="Actions for selected items">
+      {summary}
       <Button
         type="button"
         variant="outline"
@@ -230,7 +233,8 @@ export function GalleryActions(props: GalleryActionsProps) {
     <div className="gallery-workspace">
       <AlbumSidebar {...state} albumId={props.albumId} />
       <div className="gallery-content">
-        {props.selected.length > 0 && <SelectionControls {...state} uid={uid} />}
+        {props.toolbar}
+        {props.selected.length > 0 && <SelectionControls {...state} uid={uid} summary={props.selectionSummary} />}
         {props.children}
       </div>
       {state.toast}

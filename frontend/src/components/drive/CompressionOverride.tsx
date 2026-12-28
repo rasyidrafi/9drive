@@ -25,14 +25,14 @@ export function CompressionOverride({ policy, target, value, onChange, pending }
   return (
     <fieldset className="grid min-w-0 gap-2" disabled={pending}>
       <label className="grid gap-1 text-sm">Compression worker
-        <select value={value?.workerId ?? ''} onChange={event => choose(event.target.value)}>
+        <select className="min-h-[38px] w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus" value={value?.workerId ?? ''} onChange={event => choose(event.target.value)}>
           <option value="">Use settings priority</option>
           {rows.map(({ worker }) => <option key={worker.id} value={worker.id}>{worker.name}{worker.online ? '' : ' (offline)'}</option>)}
         </select>
       </label>
       {value && profiles.length > 0 && <>
         <label className="grid gap-1 text-sm">Compression profile
-          <select value={value.profileId} onChange={event => onChange({ ...value, profileId: event.target.value })}>
+          <select className="min-h-[38px] w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus" value={value.profileId} onChange={event => onChange({ ...value, profileId: event.target.value })}>
             {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.title}</option>)}
           </select>
         </label>

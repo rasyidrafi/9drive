@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import {
   GALLERY_SELECTION_LIMIT,
   filterGallery,
@@ -162,4 +163,17 @@ test('selection prunes vanished files and resolves in feed order', () => {
   assert.deepEqual([...pruneGallerySelection(new Set(['3', 'gone', '1']), feed)], ['3', '1'])
   assert.deepEqual(selectedGalleryFiles(feed, new Set(['3', '1'])).map((f) => f.id), ['1', '3'])
   assert.deepEqual(selectedGalleryFiles(feed, new Set()), [])
+})
+
+
+test('gallery uses shared thumbnail overlays and preserves list metadata controls', () => {
+  const timeline = readFileSync(new URL('../src/modules/gallery/gallery-timeline.tsx', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/pages/gallery.css', import.meta.url), 'utf8')
+  assert.match(timeline, /memo\(FileThumbnail\)/)
+  assert.match(timeline, /<GalleryCover file=\{file\} starred=\{file.starred\}/)
+  assert.match(timeline, /Preview \${video \? 'video' : 'photo'}/)
+  assert.doesNotMatch(timeline, /gallery-badge/)
+  assert.match(css, /\.gallery\[data-metadata=false\] \.file-thumbnail-metadata/)
+  assert.match(css, /\.gallery\[data-metadata=false\]\[data-size-sort=false\] \.file-thumbnail-size/)
+  assert.match(css, /\.gallery\[data-mode=list\] \.gallery-meta \{ display: flex;/)
 })

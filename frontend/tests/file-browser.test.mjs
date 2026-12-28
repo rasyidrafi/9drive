@@ -254,6 +254,21 @@ test('file sizes stay visible in grid and list, with size sorting only in the dr
   assert.equal(listings().at(-1).url.searchParams.get('sort'), 'largest')
 })
 
+test('My files uses the shared thumbnail overlays for starred videos without gallery metadata', async () => {
+  localStorage.setItem('9drive.user', JSON.stringify({ id: 'thumbnail-test', name: 'Test', email: 'test@example.invalid' }))
+  onTestFinished(() => localStorage.removeItem('9drive.user'))
+  const video = { ...file('clip', 'Clip.mp4'), mimeType: 'video/mp4', thumbnailVersion: null }
+  const { container } = await mount(undefined, '/all-files', [video], ['clip'])
+  const thumbnail = container.querySelector('.folio-thumb .file-thumbnail')
+  assert.ok(thumbnail)
+  assert.equal(thumbnail.dataset.video, 'true')
+  assert.equal(thumbnail.dataset.starred, 'true')
+  assert.ok(thumbnail.querySelector('.file-thumbnail-video'))
+  assert.ok(thumbnail.querySelector('.file-thumbnail-star'))
+  assert.equal(thumbnail.querySelector('.file-thumbnail-size')?.textContent, '100 B')
+  assert.ok(thumbnail.querySelector('.file-thumbnail-metadata') === null)
+})
+
 const pageFixtures = Array.from({ length: 42 }, (_, index) => file(`row-${index}`, `Row-${index}.pdf`))
 const pager = 'nav[aria-label="File pages"]'
 

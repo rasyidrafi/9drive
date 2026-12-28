@@ -71,7 +71,7 @@ export function FileBrowser({ view }: { view: BrowserView }) {
       </div>
       <BrowserEmptyMenu menus={menus} operations={operations} loading={actions.loading} />
       <BrowserFileMenu menus={menus} actions={actions} operations={operations} compression={compression} starsState={listing.starsState} openPreview={openPreview} notify={notify} />
-      <BrowserFolderMenu menus={menus} actions={actions} operations={operations} compression={compression} />
+      <BrowserFolderMenu menus={menus} actions={actions} operations={operations} />
       <BrowserCompressionDialog compression={compression} />
       <BrowserDialogs location={location} listing={listing} folders={folders} menus={menus} operations={operations} actions={actions} />
       <MediaPreview

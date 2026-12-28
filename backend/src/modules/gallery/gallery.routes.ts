@@ -7,6 +7,7 @@ import {
   authenticatedUser,
   requireAuth,
 } from '../../middleware/auth.middleware.js'
+import { HTTP } from '../../utils/http-status.js'
 import { galleryEvidence } from '../files/search.js'
 import { isCurrentSourceCompressed, type ThumbnailSource, thumbnailVersion } from '../media/version.js'
 import { decodeAttributeCursor, decodeGalleryCursor, encodeAttributeCursor, encodeGalleryCursor } from './cursor.js'
@@ -35,6 +36,7 @@ const DEFAULT_THUMBNAIL_POSITION = 0.5
 const galleryQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
   cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
+  page: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
   kind: z.enum(['all', 'photo', 'video']).default('all'),
   order: z.enum(['asc', 'desc', 'name', 'name-desc', 'largest', 'smallest']).default('desc'),
   'q': z.string().trim().max(MAX_SEARCH_LENGTH).optional(),
@@ -222,8 +224,13 @@ export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.S
     FROM files ${hint}
     ${where}
     ORDER BY ${orderColumn(query.order)} ${orderDir}, files.id ${orderDir}
-    LIMIT ${query.limit + EXTRA_ROW}
+    LIMIT ${query.page === undefined ? query.limit + EXTRA_ROW : query.limit}
+    ${query.page === undefined ? Prisma.empty : Prisma.sql`OFFSET ${(query.page - 1) * query.limit}`}
   `
+}
+
+export function buildGalleryCountQuery(userId: string, query: GalleryQuery): Prisma.Sql {
+  return Prisma.sql`SELECT COUNT(*) AS total FROM files ${indexHint(query)} ${combineConditions(collectConditions({ userId, query }))}`
 }
 
 function toGalleryFile(file: GalleryRow) {
@@ -248,6 +255,14 @@ galleryRouter.get('/', async (req: AuthRequest, res) => {
   const userId = authenticatedUser(req).id
 
   if (query.q !== undefined) res.set('Cache-Control', 'private, no-store')
+  if (query.page !== undefined) {
+    if (query.cursor !== undefined) return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_PAGINATION', message: 'Choose a page or a cursor, not both.' })
+    const [count] = await prisma.$queryRaw<{ total: bigint }[]>(buildGalleryCountQuery(userId, query))
+    const total = Number(count.total)
+    const pageNumber = Math.min(query.page, Math.max(1, Math.ceil(total / query.limit)))
+    const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page: pageNumber }))
+    return res.json({ files: rows.map(toGalleryFile), total, page: pageNumber, nextCursor: null })
+  }
   const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
   const hasMore = rows.length > query.limit

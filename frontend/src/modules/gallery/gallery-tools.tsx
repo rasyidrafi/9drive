@@ -3,6 +3,7 @@ import { fileOrderChoices } from '@/lib/file-pages'
 import { SortPicker } from '@/modules/files/controls'
 import type { RefObject } from 'react'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Button } from '@/components/ui/button'
 import { ViewSwitch } from '@/components/ui/view-switch'
 import type { UseGalleryFeedResult } from '@/lib/use-gallery-feed'
 
@@ -10,7 +11,7 @@ import { galleryTabs, type GalleryTab } from './gallery-tabs'
 
 type GalleryToolsProps = {
   tab: GalleryTab; chooseTab: (tab: GalleryTab) => void; activeTabRef: RefObject<HTMLButtonElement | null>
-  feed: UseGalleryFeedResult; slots: number
+  feed: UseGalleryFeedResult & { total?: number }; slots: number
   options: { sort: string; changeSort: (value: string) => void; mode: string; setMode: (value: string) => void; metadata: boolean; toggleMetadata: () => void }
 }
 
@@ -41,8 +42,8 @@ function GalleryOptions({ feed, options }: Pick<GalleryToolsProps, 'feed' | 'opt
   return <div className="gallery-options">
     <GalleryItemCount feed={feed} />
     <SortPicker label="Sort gallery" choices={fileOrderChoices} value={options.sort} onChange={options.changeSort} />
-    {options.mode !== 'list' && <button type="button" className="gallery-sort" aria-label="Show metadata" title="Show metadata"
-      aria-pressed={options.metadata} onClick={options.toggleMetadata}><Info size={18} /></button>}
+    {options.mode !== 'list' && <Button type="button" variant="ghost" size="icon" className="gallery-sort shrink-0" aria-label="Show metadata" title="Show metadata"
+      aria-pressed={options.metadata} onClick={options.toggleMetadata}><Info size={18} /></Button>}
     <ViewSwitch
       label="Gallery layout"
       value={options.mode}
@@ -56,14 +57,15 @@ function GalleryOptions({ feed, options }: Pick<GalleryToolsProps, 'feed' | 'opt
   </div>
 }
 
-function GalleryItemCount({ feed }: { feed: UseGalleryFeedResult }) {
+function GalleryItemCount({ feed }: { feed: UseGalleryFeedResult & { total?: number } }) {
   const { files, error } = feed
+  const count = feed.total ?? files.length
   if ((error ?? '') !== '') return null
   return (
     <span role="status">
       {feed.loading && !files.length
         ? <Skeleton variant="inline" label="Loading item count…" />
-        : `${files.length.toLocaleString()} ${files.length === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
+        : `${count.toLocaleString()} ${count === 1 ? 'item' : 'items'}${feed.hasMore ? '+' : ''}`}
     </span>
   )
 }

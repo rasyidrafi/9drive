@@ -43,7 +43,7 @@ test('AI results reserve a row per visible section and announce loading without 
   assert.equal(announcement?.textContent, 'Loading AI results…')
   announcement.remove()
   assert.equal(panel.textContent.trim(), '')
-  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, tasks.length + 1)
+  assert.equal(panel.querySelectorAll('.skeleton > [aria-hidden="true"] > div').length, tasks.length)
 })
 
 async function render(panel, jobs = [], options = {}) {
@@ -1141,7 +1141,7 @@ test('OCR and faces share one overlay and classification displays raw match scor
   assert.match(container.textContent, /Raw match scores, not detection confidence.*Cat 0\.43/)
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Hello', box, score: 0.9 }])
-  const face = button('Face analysis')
+  const face = button('Face & object detection')
   await act(async () => face.click())
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Face', box, score: 0.8 }])
@@ -1156,11 +1156,47 @@ test('OCR and faces share one overlay and classification displays raw match scor
 
 const person = { label: 'Person', box: [0.1, 0.1, 0.9, 0.9], score: 0.78 }
 const detectedFace = { box: [0.3, 0.2, 0.5, 0.4], score: 0.92 }
-test('face profiles never mix overlays or frame metadata while a replacement is in flight', async () => {
+test('result details combine published metadata with the attempt without hiding a different rerun model', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const task = 'image.caption'
+  const job = resultJob(task, { caption: 'A caption.' }, { status: 'leased', modelId: 'pipeline/new', attempt: 2,
+    published: { modelId: 'pipeline/old', modelRevision: 'v1', completedAt: '2026-01-01T00:00:00Z', taxonomyVersion: 1 } })
+  globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [job] }] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file' })))
+  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.startsWith('Image caption'))
+  await act(async () => header.click())
+  assert.match(container.textContent, /A caption/)
+  assert.match(container.textContent, /Latest attempt: In progress. The previous result is still shown/)
+  const details = container.querySelector('details')
+  assert.equal(details.querySelector('summary').textContent, 'Result details')
+  assert.match(details.textContent, /Published · Model pipeline\/old/)
+  assert.match(details.textContent, /In progress · Model pipeline\/new/)
+  assert.doesNotMatch(container.textContent, /Attempt: Completed/)
+})
+
+test('empty merged detections only claim absence for analyses with published results', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const task = 'image.object_detection'
+  globalThis.fetch = async () => Response.json({ tasks: [
+    { task, jobs: [resultJob(task, { detections: [] })] },
+    { task: 'face.analysis', jobs: [resultJob('face.analysis', null)] },
+  ] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file' })))
+  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.startsWith('Face & object detection'))
+  await act(async () => header.click())
+  assert.match(container.textContent, /No objects detected/)
+  assert.doesNotMatch(container.textContent, /No faces/)
+  assert.match(container.textContent, /Face analysis.*In progress/)
+})
+
+test('merged detections show all profiles and preserve previous results and separate model details', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const task = 'face.analysis'
-  const a = resultJob(task, { detections: [detection(detectedFace)] }, { id: 'face-a', modelId: 'pipeline/A', status: 'leased' })
-  const b = resultJob(task, { detections: [detection({ ...detectedFace, score: 0.31 })] }, { id: 'face-b', modelId: 'pipeline/B', multiFrame: true })
+  const a = resultJob(task, { detections: [detection(detectedFace)] }, { id: 'face-a', modelId: 'pipeline/new', status: 'leased', profileLabel: 'Profile A',
+    published: { modelId: 'pipeline/old', modelRevision: 'v1', completedAt: '2026-01-01T00:00:00Z', taxonomyVersion: 1 } })
+  const b = resultJob(task, { detections: [detection({ ...detectedFace, score: 0.31 })] }, { id: 'face-b', modelId: 'pipeline/B', profileLabel: 'Profile B' })
   globalThis.fetch = async () => Response.json({ tasks: [
     { task, jobs: [a, b] },
     { task: 'image.object_detection', jobs: [resultJob('image.object_detection', { detections: [detection(person)] })] },
@@ -1168,19 +1204,21 @@ test('face profiles never mix overlays or frame metadata while a replacement is 
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
-  assert.equal(container.querySelectorAll('section').length, 2)
-  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.includes('Face analysis'))
+  assert.equal(container.querySelectorAll('section').length, 1)
+  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.startsWith('Face & object detection'))
   await act(async () => header.click())
-  assert.match(container.textContent, /Latest attempt: In progress. The previous result is still shown./)
-  assert.equal(container.querySelectorAll('li').length, 1)
-  assert.doesNotMatch(container.textContent, /Face31%|Detected in 1 frame/)
+  assert.match(container.textContent, /Face analysis · Profile A: In progress. The previous result is still shown./)
+  assert.match(container.textContent, /Face92%/)
+  assert.match(container.textContent, /Face31%/)
+  assert.match(container.textContent, /Person78%/)
   await act(async () => button('Show on image').click())
-  assert.deepEqual(boxes, [{ ...detectedFace, label: 'Face' }])
-  await choose(container.querySelector('select'), 'face-b')
+  assert.deepEqual(boxes, [person, { ...detectedFace, label: 'Face' }, { ...detectedFace, label: 'Face', score: 0.31 }])
+  const details = [...container.querySelectorAll('details')].find(el => el.querySelector('summary').textContent === 'Result details')
+  assert.match(details.textContent, /Profile A.*pipeline\/old.*In progress.*pipeline\/new/)
+  assert.match(details.textContent, /Profile B.*pipeline\/B/)
+  assert.ok(container.querySelector('select') === null)
+  await act(async () => header.click())
   assert.deepEqual(boxes, [])
-  assert.match(container.textContent, /Face31%Detected in 1 frame/)
-  assert.doesNotMatch(container.textContent, /Face92%|Latest attempt:/)
-  assert.equal(button('Show on image'), undefined)
 })
 
 test('similarity uses only the selected image embedding result and clears matches when profiles change', async () => {
@@ -1222,8 +1260,7 @@ test('detection summaries show separate tracks, ordered frame details and low-co
   ].map(([task, output]) => ({ task, jobs: [resultJob(task, output, { multiFrame: true })] })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
-  await act(async () => button('Object detection').click())
-  await act(async () => button('Face analysis').click())
+  await act(async () => button('Face & object detection').click())
   assert.match(container.textContent, /Dog96%Detected in 3 frames/)
   assert.match(container.textContent, /Dog63%Detected in 1 frame/)
   assert.match(container.textContent, /Face40%Detected in 1 frame/)
@@ -1247,7 +1284,7 @@ test('detection overlay numbers follow visible groups when low-confidence object
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
-  await act(async () => button('Object detection').click())
+  await act(async () => button('Face & object detection').click())
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [threshold])
   assert.equal(container.querySelector('li').textContent, '1Person50%')
@@ -1274,7 +1311,7 @@ for (const video of [true, false]) {
     function Observe() { observed = useTimedDetections(); return null }
     await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video },
       createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
-    await act(async () => button('Face analysis').click())
+    await act(async () => button('Face & object detection').click())
     const times = []
     for (const show of container.querySelectorAll('button[aria-label^="Show Face at"]')) {
       await act(async () => show.click())
@@ -1284,6 +1321,27 @@ for (const video of [true, false]) {
     assert.deepEqual(observed.markers.map(marker => marker.timestampMs), times)
   })
 }
+
+test('animated results merge object and face markers from multiple models and clear them on close', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const { TimedDetectionsProvider, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  const frame = (box, timestampMs) => ({ box: box.box, score: box.score, frameIndex: timestampMs / 1000, timestampMs })
+  const objects = [resultJob('image.object_detection', { detections: [detection(person, [frame(person, 0)])] }, { id: 'object-a', multiFrame: true }),
+    resultJob('image.object_detection', { detections: [detection(person, [frame(person, 1000)])] }, { id: 'object-b', multiFrame: true })]
+  const faces = [resultJob('face.analysis', { detections: [detection(detectedFace, [frame(detectedFace, 2000)])] }, { id: 'face-a', multiFrame: true })]
+  globalThis.fetch = async () => Response.json({ tasks: [{ task: 'image.object_detection', jobs: objects }, { task: 'face.analysis', jobs: faces }] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let observed
+  function Observe() { observed = useTimedDetections(); return null }
+  await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
+    createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
+  await act(async () => button('Face & object detection').click())
+  assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Person', 0], ['Person', 1000], ['Face', 2000]])
+  await act(async () => container.querySelector('[aria-label="Show Face at 2.000 s"]').click())
+  assert.equal(observed.seek.timestampMs, 2000)
+  await act(async () => button('Face & object detection').click())
+  assert.deepEqual(observed.markers, [])
+})
 
 test('playable single-frame results register disclosed markers and Show seeks using frame geometry', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
@@ -1301,10 +1359,10 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
     createElement(Observe), createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { staticBoxes = value } }))))
   const expected = { label: 'Person', isFace: false, timestampMs: frame.timestampMs, box: frame.box, score: frame.score }
-  assert.equal(button('Object detection').getAttribute('aria-expanded'), 'false')
+  assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'false')
   assert.deepEqual(observed.markers, [])
 
-  await act(async () => button('Object detection').click())
+  await act(async () => button('Face & object detection').click())
   assert.match(container.textContent, /Detected in 1 frame/)
   assert.match(container.textContent, /Frame 1 · 1\.234 s · 80%/)
   container.querySelector('details').open = true
@@ -1325,7 +1383,7 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => button('Low-confidence objects (1)').click())
   assert.deepEqual(observed.markers, [expected, { ...expected, label: 'Bike', score: low.score }])
   await act(async () => button('Low-confidence objects (1)').click())
-  await act(async () => button('Object detection').click())
+  await act(async () => button('Face & object detection').click())
   assert.deepEqual(observed.markers, [])
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false }, createElement(Observe))))
   assert.deepEqual(observed.markers, [])

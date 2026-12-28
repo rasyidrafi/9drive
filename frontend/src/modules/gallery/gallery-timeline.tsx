@@ -1,8 +1,7 @@
 import { memo, useMemo, useRef, type RefObject } from 'react'
 import { shifted } from '@/lib/collection-selection'
-import { Star } from 'lucide-react'
 import { formatBytes } from '@/lib/api'
-import { FileCover } from '@/components/drive/FileCover'
+import { FileThumbnail } from '@/components/drive/FileThumbnail'
 import { GALLERY_SELECTION_LIMIT } from '@/lib/gallery'
 import { galleryGeometry } from '@/components/gallery/gallery-geometry'
 import {
@@ -17,7 +16,6 @@ import {
   type TimelineData,
 } from '@/lib/gallery-virtualization'
 import type { UseGalleryFeedResult } from '@/lib/use-gallery-feed'
-import { GalleryPagination } from './gallery-pagination'
 import { useGalleryTimelineFocus } from './gallery-timeline-focus'
 import { GalleryTimelinePreview } from './gallery-timeline-preview'
 import { useGalleryTimelineSelection } from './gallery-timeline-selection'
@@ -120,7 +118,6 @@ export function GalleryTimeline({
           toggle={toggle}
         />
       </section>
-      <GalleryPagination feed={feed} />
       <GalleryTimelinePreview
         data={data}
         feed={feed}
@@ -199,7 +196,7 @@ function GalleryTimelineRows({
   )
 }
 
-const GalleryCover = memo(FileCover)
+const GalleryCover = memo(FileThumbnail)
 
 const GalleryTile = memo(function GalleryTile({
   item,
@@ -236,17 +233,7 @@ const GalleryTile = memo(function GalleryTile({
         }}
       >
         <span className="gallery-tile">
-          <GalleryCover file={file} />
-          {video && (
-            <span className="gallery-badge" aria-hidden="true">
-              Video
-            </span>
-          )}
-          {file.starred && (
-            <span className="gallery-star" aria-hidden="true">
-              <Star size={14} fill="currentColor" />
-            </span>
-          )}
+          <GalleryCover file={file} starred={file.starred} size={file.sizeBytes !== undefined ? formatBytes(file.sizeBytes) : '—'} metadata={`${item.label} · ${file.mimeType.split('/')[1]?.toUpperCase()}`} />
         </span>
         <span className="gallery-name" title={file.name}>
           {file.name}

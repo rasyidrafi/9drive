@@ -5,12 +5,9 @@ import { EmptySkeleton } from '@/components/ui/skeleton'
 import { GalleryGridLoading } from '@/components/gallery/GalleryLoading'
 import type { GalleryTab } from './gallery-tabs'
 
-function GalleryEmpty({ tab, term, hasAlbum, resetQuery, clearAlbum, browse, upload }: {
-  tab: GalleryTab; term: string; hasAlbum: boolean; resetQuery: () => void; clearAlbum: () => void; browse: () => void; upload: () => void
+function GalleryEmpty({ tab, hasAlbum, clearAlbum, browse, upload }: {
+  tab: GalleryTab; hasAlbum: boolean; clearAlbum: () => void; browse: () => void; upload: () => void
 }) {
-  if (term) return <EmptyState illustration="search" title={`No matches for “${term}”`}
-    description="Try a different filename or date."
-    action={<Button type="button" onClick={resetQuery}>Clear filters</Button>} />
   if (hasAlbum) return <EmptyState illustration="gallery" title="No matching items in this album"
     description="Choose another album or browse your whole gallery."
     action={<Button type="button" onClick={() => clearAlbum()}>Show all albums</Button>} />

@@ -133,6 +133,7 @@ export function BrowserListing({ location, listing, folders, actions, operations
       fileViewMode={preferences.fileViewMode}
       collection={{
         selectedFileIds: selection.selectedFileIds,
+        starredFileIds: listing.starsState.stars,
         onToggleFile: selection.toggleFileSelection,
         onFileContextMenu: menus.openContext,
         onOpen: openPreview,

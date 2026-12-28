@@ -73,31 +73,26 @@ function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
   const notice = compressionModeNotice(policy)
   const replacing = policy.mode === 'replace'
   return (
-    <>
+    <div
+      role={replacing ? 'alert' : undefined}
+      className={
+        replacing
+          ? 'rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm'
+          : 'rounded-xl border border-line bg-inset p-3 text-sm'
+      }
+    >
       <div
-        role={replacing ? 'alert' : undefined}
-        className={
-          replacing
-            ? 'rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm'
-            : 'rounded-xl border border-line bg-inset p-3 text-sm'
-        }
+        className={`flex items-center gap-2 font-semibold ${replacing ? 'text-danger' : 'text-ink'}`}
       >
-        <div
-          className={`flex items-center gap-2 font-semibold ${replacing ? 'text-danger' : 'text-ink'}`}
-        >
-          {replacing ? (
-            <TriangleAlert size={16} aria-hidden="true" />
-          ) : (
-            <ShieldCheck size={16} aria-hidden="true" />
-          )}
-          {notice.title}
-        </div>
-        <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
+        {replacing ? (
+          <TriangleAlert size={16} aria-hidden="true" />
+        ) : (
+          <ShieldCheck size={16} aria-hidden="true" />
+        )}
+        {notice.title}
       </div>
-      <p className="text-xs text-dim">The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions may omit metadata or extra tracks.</p>
-      <p className="text-xs text-dim">Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
-      <p className="text-xs text-dim">{compressionPolicySummary(policy)}</p>
-    </>
+      <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
+    </div>
   )
 }
 
@@ -106,9 +101,19 @@ export function CompressionConfirmation(props: CompressionConfirmationProps) {
   const copy = compressionTargetCopy(target)
   return (
     <div className="grid gap-4">
-      <p className="text-sm text-dim">{copy.scope}</p>
       <CompressionSettings {...settings} />
       {props.policy && onOverride && <CompressionOverride policy={props.policy} target={target} pending={props.pending} value={override} onChange={onOverride} />}
+      {props.policy && (
+        <details className="text-sm text-dim">
+          <summary className="w-fit cursor-pointer text-accent">Compression details</summary>
+          <div className="mt-2 grid gap-2 text-xs">
+            <p>{copy.scope}</p>
+            <p>The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions may omit metadata or extra tracks.</p>
+            <p>Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
+            <p>{compressionPolicySummary(props.policy)}</p>
+          </div>
+        </details>
+      )}
 
       {submitError ? (
         <p role="alert" className="rounded-xl bg-inset p-3 text-sm text-danger">

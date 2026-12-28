@@ -139,9 +139,9 @@ test('review and automatic replacement copy clearly distinguish the consequences
   assert.match(review.body, /until you choose Replace/)
   assert.match(review.body, /7 days/)
   assert.equal(replace.title, 'Automatic replacement is on')
-  assert.equal(replace.confirmLabel, 'Queue automatic replacement')
-  assert.match(replace.body, /originals will be replaced automatically/)
-  assert.match(replace.body, /passes verification/)
+  assert.equal(replace.confirmLabel, 'Compress & replace')
+  assert.match(replace.body, /replaced automatically/)
+  assert.match(replace.body, /successful verification/)
   assert.match(replace.body, /permanently deleted/)
   assert.match(replace.body, /cannot be restored from Trash/)
   assert.notEqual(review.confirmLabel, replace.confirmLabel)
@@ -187,12 +187,12 @@ test('confirmation renders the review snapshot, loading and error states', async
   assert.match(review, /Review before replacing/)
   assert.match(review, /Queue for review/)
   assert.match(review, /Automatic upload processing is off/)
-  assert.doesNotMatch(review, /Queue automatic replacement/)
+  assert.doesNotMatch(review, /Compress &amp; replace/)
 
   const replace = render({ policy: policy({ automatic: true, mode: 'replace' }) })
   assert.match(replace, /role="alert"[^>]*>[\s\S]*Automatic replacement is on/)
   assert.match(replace, /permanently deleted/)
-  assert.match(replace, /Queue automatic replacement/)
+  assert.match(replace, /Compress &amp; replace/)
   assert.match(replace, /images above 5 MiB and videos above 100 MiB/)
 
   const failed = render({ policy: policy(), submitError: 'Settings changed. Confirm the current mode.' })
@@ -219,7 +219,7 @@ test('dialog chrome starts closed until a target is chosen and names the current
   assert.match(html, /Loading current compression settings/)
 })
 
-test('file, folder and bulk Files entry points open compression without touching unrelated flows', async () => {
+test('file and selected-file entry points open compression, but folder menus do not', async () => {
   const { FileContextMenu } = await vite.ssrLoadModule('/src/components/drive/FileContextMenu.tsx')
   const { FolderContextMenu } = await vite.ssrLoadModule('/src/components/drive/FolderContextMenu.tsx')
   const file = { id: 'photo', name: 'photo.jpg', mimeType: 'image/jpeg', date: 'Today', size: '1 MB', access: 'Drive', kind: 'image', shared: 1 }
@@ -235,7 +235,6 @@ test('file, folder and bulk Files entry points open compression without touching
     x: 0, y: 0, folder: { id: 'folder-1', name: 'Vacation', updated: 'Today', color: '#7c9a54' },
     onClose: noop, onRename: noop, onInvite: noop, onCopyLink: noop, onDelete: noop,
   }
-  assert.match(renderToStaticMarkup(createElement(FolderContextMenu, { ...folderProps, onCompress: noop })), />Compress folder</)
   assert.doesNotMatch(renderToStaticMarkup(createElement(FolderContextMenu, folderProps)), />Compress folder</)
 
   const { BrowserFileMenu } = await vite.ssrLoadModule('/src/modules/files/browser-menus.tsx')
@@ -248,15 +247,15 @@ test('file, folder and bulk Files entry points open compression without touching
   assert.doesNotMatch(renderFileMenu('text/plain'), />Compress</)
   const commands = menuSource.replace(/\s+/g, ' ')
   assert.match(commands, /canCompressFile\(file\) \? \(\) => compression\.compressFile\(\{ file, closeMenu: closeFileMenu \}\) : undefined/)
-  assert.match(commands, /onCompress=\{\(\) => compression\.compressFolder\(\{ folder, closeMenu: closeFolderMenu \}\)\}/)
+  assert.doesNotMatch(commands, /compressFolder/)
   assert.match(collectionSource, /onClick=\{\(\) => compression\.compressSelectedFiles\(\{ loading, selectedFileIds \}\)\}><Minimize2 size=\{16\} \/>Compress/)
   assert.match(collectionSource, />Compress<\/Button>/)
   assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'file', name: file\.name, fileIds: \[file\.id\], mimeType: file\.mimeType \}\)/)
   assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'files', fileIds: \[\.\.\.selectedFileIds\] \}\)/)
-  assert.match(compressionSource, /setCompressionTarget\(\{ kind: 'folder', name: folder\.name, folderIds: \[folder\.id\] \}\)/)
+  assert.doesNotMatch(compressionSource, /compressFolder/)
   assert.match(compressionSource, /<CompressionDialog/)
   assert.match(compressionSource, /formatCompressionQueueResult\(result\)/)
-  for (const section of ['BrowserFileMenu', 'BrowserFolderMenu', 'BrowserSelectionBar', 'BrowserCompressionDialog']) {
+  for (const section of ['BrowserFileMenu', 'BrowserSelectionBar', 'BrowserCompressionDialog']) {
     assert.match(pageSource, new RegExp(`<${section}[^>]+compression=\\{compression\\}`))
   }
   for (const source of [pageSource, menuSource, collectionSource, compressionSource]) {

@@ -62,6 +62,7 @@ type ListingBodyProps = {
   fileViewMode: FileViewMode
   collection: {
     selectedFileIds: Set<string>
+    starredFileIds?: ReadonlySet<string> | null
     onToggleFile: (file: FileItem, shift?: boolean) => void
     onFileContextMenu: (event: MouseEvent<HTMLElement>, file: FileItem) => void
     onOpen: (file: FileItem) => void

@@ -22,3 +22,30 @@ test('first paint reserves a thumbnail without showing file artwork for previewa
   assert.match(render({ ...photo, id: undefined }), />JPG</)
   assert.match(render({ id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf' }), />PDF</)
 })
+
+
+test('shared thumbnail renders a single video indicator and independent metadata and star overlays', async () => {
+  const vite = await createServer({
+    configFile: false, envFile: false,
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  })
+  onTestFinished(() => vite.close())
+  const { FileThumbnail } = await vite.ssrLoadModule('/src/components/drive/FileThumbnail.tsx')
+  const file = { name: 'clip.mp4', mimeType: 'video/mp4' }
+  const html = renderToStaticMarkup(createElement(FileThumbnail, { file, size: '12 MB', metadata: 'December 28, 2026 · MP4', starred: true }))
+  assert.match(html, /data-video="true" data-starred="true"/)
+  assert.equal((html.match(/file-thumbnail-video/g) ?? []).length, 1)
+  assert.doesNotMatch(html, /file-cover-video-icon/)
+  assert.match(html, /file-thumbnail-size[^>]*>12 MB/)
+  assert.match(html, /file-thumbnail-metadata[^>]*>December 28, 2026 · MP4/)
+  assert.match(html, /file-thumbnail-star[^>]*role="img" aria-label="Starred"/)
+  const noMetadata = renderToStaticMarkup(createElement(FileThumbnail, { file, size: '12 MB' }))
+  assert.doesNotMatch(noMetadata, /file-thumbnail-metadata|file-thumbnail-star/)
+  const css = await Bun.file(new URL('../src/components/drive/file-thumbnail.css', import.meta.url)).text()
+  assert.match(css, /\.file-thumbnail-video \{ left: 8px; bottom: 8px;/)
+  assert.match(css, /\.file-thumbnail-star \{ right: 8px; bottom: 8px;/)
+  assert.match(css, /\.file-thumbnail-metadata \{ left: 8px; bottom: 8px;/)
+  assert.match(css, /\[data-video=true\]\[data-starred=true\] \.file-thumbnail-metadata/)
+})

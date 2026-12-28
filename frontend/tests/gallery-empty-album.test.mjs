@@ -10,7 +10,7 @@ function control(container, tag, label) {
   return element
 }
 
-async function mountGallery(files = []) {
+async function mountGallery(files = [], initialPath = '/gallery') {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://9drive.test/' })
   const globals = {
     window: dom.window,
@@ -48,6 +48,8 @@ async function mountGallery(files = []) {
 
   const album = { id: 'empty-album', name: 'Empty album', count: 0, coverFileId: null, coverThumbnailVersion: null }
   const galleryRequests = []
+  const pageRequests = []
+  let failGallery = false
   const unexpected = []
   spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
     const url = new URL(String(input), dom.window.location.href)
@@ -55,7 +57,10 @@ async function mountGallery(files = []) {
     if (method === 'GET' && url.pathname === '/library/albums') return Response.json({ albums: [album] })
     if (method === 'GET' && url.pathname === '/gallery') {
       galleryRequests.push(url.searchParams.get('albumId'))
-      return Response.json({ files, nextCursor: null })
+      if (failGallery) return Response.json({ message: 'Unavailable' }, { status: 500 })
+      const page = Math.min(Number(url.searchParams.get('page') ?? 1), Math.max(1, Math.ceil(files.length / 40)))
+      pageRequests.push(page)
+      return Response.json({ files: files.slice((page - 1) * 40, page * 40), total: files.length, page, nextCursor: null })
     }
     unexpected.push(`${method} ${url.pathname}${url.search}`)
     throw new Error(`Unexpected request: ${unexpected.at(-1)}`)
@@ -65,7 +70,8 @@ async function mountGallery(files = []) {
   const { createElement } = react
   act = react.act
   const { createRoot } = await import('react-dom/client')
-  const { MemoryRouter } = await import('react-router')
+  const { MemoryRouter, useLocation } = await import('react-router')
+  function Location() { return createElement('div', { 'data-test-location': useLocation().search }) }
   vite = await createServer({
     configFile: false, envFile: false,
     resolve: { alias: {
@@ -79,13 +85,45 @@ async function mountGallery(files = []) {
   const { UploadProvider } = await vite.ssrLoadModule('/src/context/UploadContext.tsx')
   const container = document.getElementById('root')
   root = createRoot(container)
-  await act(async () => root.render(createElement(MemoryRouter, null,
-    createElement(UploadProvider, null, createElement(GalleryPage)))))
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [initialPath] },
+    createElement(UploadProvider, null, createElement(Location), createElement(GalleryPage)))))
 
-  return { container, act, album, galleryRequests, unexpected }
+  return { container, act, album, galleryRequests, pageRequests, unexpected, setGalleryFailure: (value) => { failGallery = value } }
 }
 
-test('gallery modifier clicks and select-all include unmounted items up to the action limit', async () => {
+test('gallery has no local search or empty header row and retains an accessible page heading', async () => {
+  const { container } = await mountGallery()
+  assert.ok(container.querySelector('input[placeholder="Search gallery"]') === null)
+  assert.ok(container.querySelector('.gallery-search, .gallery .folio-hero') === null)
+  const heading = container.querySelector('.gallery h1')
+  assert.equal(heading?.textContent, 'Gallery')
+  assert.ok(heading?.classList.contains('sr-only'))
+  assert.ok(container.querySelector('.gallery-workspace'))
+})
+
+test('selected-item actions appear below the gallery tabs and above the content', async () => {
+  const files = [{ id: 'one', name: 'one.jpg', mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z' }]
+  const { container, act } = await mountGallery(files)
+  const content = container.querySelector('.gallery-content')
+  assert.ok(content)
+  assert.ok(content.querySelector('[aria-label="Actions for selected items"]') === null)
+  const checkbox = content.querySelector('.gallery-select')
+  assert.ok(checkbox)
+  await act(async () => checkbox.click())
+  const children = [...content.children]
+  const toolbar = content.querySelector('.gallery-tools')
+  const actions = content.querySelector('[aria-label="Actions for selected items"]')
+  const timeline = content.querySelector('.gallery-timeline')
+  assert.ok(toolbar && actions && timeline)
+  assert.ok(children.indexOf(toolbar) < children.indexOf(actions))
+  assert.ok(children.indexOf(actions) < children.indexOf(timeline))
+  assert.match(actions.textContent, /1 selected/)
+  for (const label of ['Favorite', 'Choose album', 'Add to album', 'Remove from album', 'Move to trash']) assert.match(actions.textContent, new RegExp(label))
+  await act(async () => control(actions, 'button', 'Clear selection').click())
+  assert.ok(content.querySelector('[aria-label="Actions for selected items"]') === null)
+})
+
+test('gallery modifier clicks and select-all include unmounted items on the current page', async () => {
   const files = Array.from({ length: 105 }, (_, index) => ({
     id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
   }))
@@ -101,7 +139,52 @@ test('gallery modifier clicks and select-all include unmounted items up to the a
   await click(1, { metaKey: true })
   assert.equal(container.querySelectorAll('.gallery-select:checked').length, 3)
   await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', metaKey: true })))
-  assert.match(container.textContent, /100 selected \(limit 100\)/)
+  assert.match(container.textContent, /40 selected/)
+})
+
+test('gallery uses numbered pages, clears selection, and resets the page when sorting', async () => {
+  const files = Array.from({ length: 105 }, (_, index) => ({
+    id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
+  }))
+  const { container, act, pageRequests } = await mountGallery(files)
+  const pager = container.querySelector('nav[aria-label="Gallery pages"]')
+  assert.ok(pager)
+  assert.match(pager.textContent, /1–40 of 105 · Page 1 of 3/)
+  const checkbox = container.querySelector('.gallery-select')
+  assert.ok(checkbox)
+  await act(async () => checkbox.click())
+  assert.match(container.textContent, /1 selected/)
+  await act(async () => control(pager, 'button', 'Next').click())
+  assert.deepEqual(pageRequests, [1, 2])
+  assert.match(pager.textContent, /41–80 of 105 · Page 2 of 3/)
+  assert.doesNotMatch(container.textContent, /1 selected/)
+  const sort = container.querySelector('select[aria-label="Sort gallery"]')
+  assert.ok(sort)
+  await act(async () => { sort.value = 'Oldest first'; sort.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  assert.equal(pageRequests.at(-1), 1)
+  assert.match(pager.textContent, /1–40 of 105 · Page 1 of 3/)
+})
+
+test('gallery clamps an out-of-range URL page and replaces the address', async () => {
+  const files = Array.from({ length: 85 }, (_, index) => ({
+    id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
+  }))
+  const { container } = await mountGallery(files, '/gallery?page=9')
+  assert.match(container.querySelector('nav[aria-label="Gallery pages"]').textContent, /81–85 of 85 · Page 3 of 3/)
+  assert.equal(new URLSearchParams(container.querySelector('[data-test-location]').dataset.testLocation).get('page'), '3')
+})
+
+test('a failed gallery refresh keeps the current page and offers retry', async () => {
+  const files = [{ id: 'one', name: 'one.jpg', mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z' }]
+  const { container, act, setGalleryFailure } = await mountGallery(files)
+  setGalleryFailure(true)
+  await act(async () => window.dispatchEvent(new window.Event('9drive:upload-completed')))
+  assert.match(container.textContent, /Could not refresh the gallery/)
+  assert.match(container.textContent, /one.jpg/)
+  setGalleryFailure(false)
+  await act(async () => control(container, 'button', 'Retry').click())
+  assert.doesNotMatch(container.textContent, /Could not refresh the gallery/)
+  assert.match(container.textContent, /one.jpg/)
 })
 
 test('Show all albums clears the empty album filter and loads the whole gallery', async () => {

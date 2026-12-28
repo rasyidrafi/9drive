@@ -85,7 +85,7 @@ test('compression re-confirms mode after failure and ignores an abandoned policy
   assert.equal(calls[3].path, '/compression')
   await act(async () => calls[3].resolve(policy('replace')))
   assert.match(container.textContent, /permanently deleted/)
-  await act(async () => button('Queue automatic replacement').click())
+  await act(async () => button('Compress & replace').click())
   assert.deepEqual(JSON.parse(calls[4].options.body), { fileIds: ['one', 'two'], folderIds: [], expectedMode: 'replace' })
   await act(async () => calls[4].resolve({ queued: 1, skipped: 1 }))
   assert.deepEqual(queued, [[{ queued: 1, skipped: 1 }, target]])
@@ -123,8 +123,12 @@ test('a manual folder override belongs only to that request', async () => {
   await render(CompressionDialog, { target: { kind: 'folder', name: 'Night', folderIds: ['folder'] }, onClose() {}, onQueued() {} })
   const profiles = [{ id: 'default', title: 'Balance', description: 'Fast' }, { id: 'efficient', title: 'Efficient', description: 'Small' }]
   await act(async () => calls[0].resolve({ ...policy('review'), workers: [{ id: 'worker', name: 'Worker', tasks: ['video.compress'], online: true, profiles }] }))
+  assert.equal(container.querySelectorAll('select').length, 1)
+  assert.equal(container.querySelector('details').open, false)
+  assert.match(container.querySelector('summary').textContent, /Compression details/)
   for (const [index, value] of ['worker', 'efficient'].entries()) {
     const select = container.querySelectorAll('select')[index]
+    assert.ok(select)
     await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
   }
   await act(async () => button('Queue for review').click())

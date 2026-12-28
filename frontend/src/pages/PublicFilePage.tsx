@@ -131,9 +131,9 @@ function PublicImage({ file, previewUrl }: { file: PublicFile; previewUrl: strin
       onReady={() => markReady(name, src)} onFailed={() => markFailed(name)} />)}
     {visibleLayer === undefined && !originalFailed && <div className="folio-public-loading"><Skeleton variant="preview" label="Loading preview…" /></div>}
     <div className="folio-public-image-tools" role="group" aria-label="Image preview controls">
-      <button type="button" aria-label="Zoom out" disabled={zoom <= FIT_ZOOM} onClick={() => changeZoom(Math.max(FIT_ZOOM, zoom - IMAGE_ZOOM_STEP))}>−</button>
+      <button type="button" className="folio-public-zoom" aria-label="Zoom out" disabled={zoom <= FIT_ZOOM} onClick={() => changeZoom(Math.max(FIT_ZOOM, zoom - IMAGE_ZOOM_STEP))}>−</button>
       <span>{Math.round(zoom * PERCENT_PER_RATIO)}%</span>
-      <button type="button" aria-label="Zoom in" disabled={zoom >= MAX_IMAGE_ZOOM} onClick={() => changeZoom(Math.min(MAX_IMAGE_ZOOM, zoom + IMAGE_ZOOM_STEP))}>+</button>
+      <button type="button" className="folio-public-zoom" aria-label="Zoom in" disabled={zoom >= MAX_IMAGE_ZOOM} onClick={() => changeZoom(Math.min(MAX_IMAGE_ZOOM, zoom + IMAGE_ZOOM_STEP))}>+</button>
       {sources.get('original') === '' && <button type="button" onClick={() => setWantOriginal(true)}>Show original</button>}
     </div>
     {originalFailed && <div className="folio-public-image-error" role="alert">Unable to load original preview. <button type="button" onClick={() => {

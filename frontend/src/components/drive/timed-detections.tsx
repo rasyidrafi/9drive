@@ -80,12 +80,16 @@ export function TimedOverlay({ timestampMs }: { timestampMs: number }) {
   if (!enabled) return null
   const visible = markers.filter(marker => marker.timestampMs === timestampMs)
   if (!visible.length) return null
+  const occurrences = new Map<string, number>()
   return <div data-testid="timed-overlay" className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
     {visible.map(marker => {
       const [left, top, right, bottom] = marker.box
       const selected = seek && sameDetection(seek.selected, marker)
       const color = colorFor(marker)
-      return <div key={JSON.stringify([marker.label, marker.box, marker.score, marker.isFace])}
+      const identity = JSON.stringify([marker.label, marker.box, marker.score, marker.isFace])
+      const occurrence = (occurrences.get(identity) ?? 0) + 1
+      occurrences.set(identity, occurrence)
+      return <div key={`${identity}:${occurrence}`}
         className="absolute border-2" style={{ left: `${left * percent}%`, top: `${top * percent}%`,
           width: `${(right - left) * percent}%`, height: `${(bottom - top) * percent}%`, borderColor: color,
           boxShadow: selected ? `0 0 0 2px ${color}, 0 0 0 4px #0008` : '0 0 0 1px #0008' }}>

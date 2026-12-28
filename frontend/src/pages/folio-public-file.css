@@ -124,6 +124,7 @@
 }
 .folio-public-image-tools { bottom: 12px; display: flex; align-items: center; gap: 10px; }
 .folio-public-image-tools button { min-width: 24px; min-height: 28px; }
+.folio-public-image-tools .folio-public-zoom { width: 28px; height: 28px; flex: none; }
 .folio-public-image-tools button:disabled { opacity: .45; }
 .folio-public-image-error { bottom: 56px; }
 .folio-public-image-error button { text-decoration: underline; }

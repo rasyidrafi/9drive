@@ -33,12 +33,20 @@ export function useNumberedFileLocation(enabled: boolean) {
   }
 }
 
-export function NumberedFilesPager({ requestedPage, page, total, pending, onNavigate }: {
+export function useRequiredNumberedFileLocation() {
+  const location = useNumberedFileLocation(true)
+  if (location === undefined) throw new Error('Numbered location is unavailable')
+  return location
+}
+
+export function NumberedFilesPager({ requestedPage, page, total, pending, onNavigate, clearParam = 'fileId', label = 'File pages' }: {
   requestedPage: number
   page: number | undefined
   total: number
   pending: boolean
   onNavigate: () => void
+  clearParam?: string
+  label?: string
 }) {
   const [, setParams] = useSearchParams()
   useEffect(() => {
@@ -54,7 +62,7 @@ export function NumberedFilesPager({ requestedPage, page, total, pending, onNavi
     onNavigate()
     setParams(current => {
       const next = new URLSearchParams(current)
-      next.delete('fileId')
+      next.delete(clearParam)
       writePage(next, target)
       return next
     })
@@ -66,7 +74,7 @@ export function NumberedFilesPager({ requestedPage, page, total, pending, onNavi
   const from = (current - 1) * numberedFilePageSize + 1
   const to = Math.min(total, current * numberedFilePageSize)
   return (
-    <nav aria-label="File pages" className="mt-6 flex flex-wrap items-center justify-between gap-3">
+    <nav aria-label={label} className="mt-6 flex flex-wrap items-center justify-between gap-3">
       <Button variant="outline" size="sm" disabled={pending || current <= 1} onClick={() => goTo(current - 1)}>
         <ChevronLeft size={16} aria-hidden="true" /> Previous
       </Button>

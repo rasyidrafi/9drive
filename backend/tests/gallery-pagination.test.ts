@@ -34,6 +34,15 @@ test('gallery attribute sorts seek by exact key and id, without forcing the date
   }
 })
 
+test('numbered gallery queries use stable ordering and a bounded offset for every sort', () => {
+  for (const order of ['asc', 'desc', 'name', 'name-desc', 'largest', 'smallest']) {
+    const query = buildGalleryQuery('owner', { order, page: 3, kind: 'all', limit: 40, tzOffset: 0 })
+    assert.match(query.sql, /ORDER BY .*files\.id (?:ASC|DESC)/)
+    assert.match(query.sql, /LIMIT \?\s+OFFSET \?/)
+    assert.deepEqual(query.values.slice(-2), [40, 80])
+  }
+})
+
 // In-memory stand-in for the file/album tables. The gallery router now sends
 // one parameterized statement ($queryRaw) to MySQL; the mock below interprets
 // that SQL text + bound values against the in-memory rows so pagination runs
@@ -104,7 +113,8 @@ function runGalleryQuery(query: any): any[] {
   const next = () => values[p++]
   const fail = (): never => { throw new Error(`Unsupported gallery SQL shape: ${sql}`) }
 
-  if (!sql.startsWith('SELECT files.id AS id')) fail()
+  const isCount = sql.startsWith('SELECT COUNT(*) AS total')
+  if (!isCount && !sql.startsWith('SELECT files.id AS id')) fail()
   if (!sql.includes('FROM files')) fail()
 
   // Bound parameters are consumed in textual order: user, album, search,
@@ -152,10 +162,11 @@ function runGalleryQuery(query: any): any[] {
     // gallery_at bounds belonging to the local-day search only (no cursor).
   }
 
-  const orderMatch = /ORDER BY files\.gallery_at (ASC|DESC), files\.id (ASC|DESC) LIMIT \?$/.exec(sql)
-  if (!orderMatch || orderMatch[1] !== orderMatch[2]) return fail()
-  const descending = orderMatch[1] === 'DESC'
-  const limit = next()
+  const orderMatch = /ORDER BY files\.gallery_at (ASC|DESC), files\.id (ASC|DESC) LIMIT \?(?: OFFSET \?)?$/.exec(sql)
+  if (!isCount && (!orderMatch || orderMatch[1] !== orderMatch[2])) return fail()
+  const descending = orderMatch?.[1] === 'DESC'
+  const limit = isCount ? undefined : next()
+  const offset = sql.includes(' OFFSET ?') ? next() : 0
   if (p !== values.length) fail()
 
   const matches = (row: Row): boolean => {
@@ -188,11 +199,12 @@ function runGalleryQuery(query: any): any[] {
   }
 
   let rows = [...db.files.values()].filter(matches)
+  if (isCount) return [{ total: BigInt(rows.length) }]
   rows.sort((a, b) => {
     const diff = a.galleryAt.getTime() - b.galleryAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     return descending ? -diff : diff
   })
-  if (typeof limit === 'number') rows = rows.slice(0, limit)
+  if (typeof limit === 'number') rows = rows.slice(offset, offset + limit)
   return rows.map((row) => ({
     id: row.id, name: row.name, mimeType: row.mimeType,
     createdAt: row.createdAt, capturedAt: row.capturedAt,
@@ -499,4 +511,24 @@ test('cursor and local-day helpers round-trip and reject impossible dates', () =
   assert.equal(localDayRangeUtc('2026-02-30', 0), null) // not a real calendar day
   assert.equal(localDayRangeUtc('2026-1-1', 0), null) // not zero-padded YYYY-MM-DD
   assert.equal(localDayRangeUtc('beach', 0), null)
+})
+
+
+test('numbered pages count only matching owned media, clamp stale page and reject mixed pagination', async () => {
+  for (let i = 0; i < 5; i++) addFile({ id: `photo-${i}`, starred: i < 3 })
+  addFile({ id: 'foreign', userId: 'other', starred: true })
+  addFile({ id: 'document', mimeType: 'application/pdf', starred: true })
+  const first = await call({ page: '1', limit: '2', starred: '1' })
+  assert.equal(first.status, 200)
+  assert.equal(first.body.total, 3)
+  assert.equal(first.body.page, 1)
+  assert.deepEqual(ids(first.body), ['photo-2', 'photo-1'])
+  const second = await call({ page: '2', limit: '2', starred: '1' })
+  assert.equal(second.body.total, 3)
+  assert.deepEqual(ids(second.body), ['photo-0'])
+  assert.equal(second.body.nextCursor, null)
+  const clamped = await call({ page: '9', limit: '2', starred: '1' })
+  assert.equal(clamped.body.page, 2)
+  assert.deepEqual(ids(clamped.body), ['photo-0'])
+  assert.equal((await call({ page: '1', cursor: 'not-a-cursor' })).status, 400)
 })

@@ -50,7 +50,12 @@ function FileArtwork({ file }: { file: CoverFile }) {
   )
 }
 
-export function FileCover({ file }: { file: CoverFile }) {
+function VideoIcon({ mime, visible }: { mime: string; visible: boolean }) {
+  if (!visible || !mime.startsWith('video/')) return null
+  return <span className="file-cover-video-icon absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>
+}
+
+export function FileCover({ file, showVideoIcon = true }: { file: CoverFile; showVideoIcon?: boolean }) {
   const presentation = useThumbnailPresentation({
     id: file.id ?? '',
     thumbnailVersion: file.thumbnailVersion,
@@ -65,7 +70,7 @@ export function FileCover({ file }: { file: CoverFile }) {
       {canPreview && file.id !== undefined && file.id !== '' && presentation.thumbnailVersion != null && presentation.thumbnailVersion !== ''
         ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={artwork} />
         : artwork}
-      {mime.startsWith('video/') && <span className="absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>}
+      <VideoIcon mime={mime} visible={showVideoIcon} />
     </span>
   )
 }

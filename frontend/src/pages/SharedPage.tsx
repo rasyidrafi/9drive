@@ -59,6 +59,13 @@ export function SharedPage() {
   )
 }
 
+function sectionVisibility(sharing: Sharing) {
+  return {
+    showPublicLinks: sharing.links.pending || Boolean(sharing.links.error) || sharing.shares.length > 0,
+    showReceived: sharing.invites.pending || Boolean(sharing.invites.error) || sharing.received.length > 0,
+  }
+}
+
 function SharedContent({
   sharing,
   showSkeleton,
@@ -87,8 +94,7 @@ function SharedContent({
         />
       </div>
     )
-  const showPublicLinks = sharing.links.pending || Boolean(sharing.links.error) || sharing.shares.length > 0
-  const showReceived = sharing.invites.pending || Boolean(sharing.invites.error) || sharing.received.length > 0
+  const { showPublicLinks, showReceived } = sectionVisibility(sharing)
   const sort = <div className="folio-tools"><SortPicker label="Sort shared items" choices={fileOrderChoices} value={order} onChange={setOrder} /></div>
   return (
     <>

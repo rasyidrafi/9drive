@@ -183,8 +183,8 @@ export function compressionModeNotice(
     return {
       mode: 'replace',
       title: 'Automatic replacement is on',
-      body: 'When compression succeeds and passes verification, the originals will be replaced automatically. Original files are permanently deleted and cannot be restored from Trash.',
-      confirmLabel: 'Queue automatic replacement',
+      body: 'After successful verification, the original is replaced automatically, permanently deleted and cannot be restored from Trash.',
+      confirmLabel: 'Compress & replace',
     }
   }
   return {

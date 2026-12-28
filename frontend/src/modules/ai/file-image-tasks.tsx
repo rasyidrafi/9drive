@@ -10,9 +10,12 @@ import { taskName } from './task-names'
 import { FileImageSimilarity } from './file-image-similarity'
 import { displayBoxes, jobMessage, sectionOrder, selectedJob, useFileImageTaskState, type DetectionFrame, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
 
+const objectDetectionTask = 'image.object_detection'
+const faceAnalysisTask = 'face.analysis'
+
 const icons = new Map<Task, typeof Tags>([
   ['image.classification', Tags], ['image.ocr', ScanText], ['image.caption', Captions],
-  ['image.object_detection', Scan], ['face.analysis', ScanFace], ['image.embedding', Layers],
+  [objectDetectionTask, Scan], [faceAnalysisTask, ScanFace], ['image.embedding', Layers],
 ])
 const matchScoreSignificantDigits = 3
 const matchScore = (score: number) => Number(score.toPrecision(matchScoreSignificantDigits)).toString()
@@ -209,9 +212,9 @@ function FileTasksLoading() {
     <div className="flex h-[47px] items-center justify-between pr-2">
       <Bone w="48%" h={12} /><Bone w={15} h={15} />
     </div>
-    {sectionOrder.map(task => <div key={task} className="flex h-11 items-center gap-2 border-t border-line">
+    {sectionOrder.filter(task => task !== faceAnalysisTask).map(task => <div key={task} className="flex h-11 items-center gap-2 border-t border-line">
       <Bone w={16} h={16} />
-      <div className="grow"><Bone w={`${taskName(task).length}ch`} h={13} /></div>
+      <div className="grow"><Bone w={`${(task === objectDetectionTask ? 'Face & object detection' : taskName(task)).length}ch`} h={13} /></div>
       <Bone w={15} h={15} /><Bone w={15} h={15} />
     </div>)}
   </LoadingRegion>
@@ -228,23 +231,37 @@ function PublishedOutput({ job, overlay }: { job: DisplayJob; overlay: Overlay }
     toggle: () => overlay.select(showing ? null : resultId),
   }
   if (!('detections' in output)) return <Result output={output} {...controls} />
-  if (!output.detections.length) return <p>{job.task === 'face.analysis' ? 'No faces detected.' : 'No objects detected.'}</p>
+  if (!output.detections.length) return <p>{job.task === faceAnalysisTask ? 'No faces detected.' : 'No objects detected.'}</p>
   return <DetectionResult groups={output.detections} multiFrame={job.multiFrame} activate={() => overlay.select(resultId)} {...controls} />
+}
+
+function ResultDetails({ jobs, now, labelTasks = false }: { jobs: DisplayJob[]; now: number; labelTasks?: boolean }) {
+  return <details className="text-xs text-dim"><summary className="cursor-pointer">Result details</summary>
+    {jobs.map(job => {
+      const publishedModel = publishedModelText(job)
+      const attemptModel = jobModelText(job)
+      const sameModel = publishedModel === attemptModel
+      return <div key={job.id} className="mt-2 space-y-1">
+        {labelTasks && <p className="font-semibold text-ink">{taskName(job.task)}{job.profileLabel != null && job.profileLabel !== '' ? ` · ${job.profileLabel}` : ''}</p>}
+        {job.published && <>
+          <p>Published · {publishedModel} · {formatDate(job.published.completedAt)}{job.task === 'image.classification' && ` · Taxonomy v${job.published.taxonomyVersion}`}</p>
+        </>}
+        <p>{jobStatusText(job, now)}{!sameModel || !job.published ? ` · ${attemptModel}` : ''} · Attempts: {job.attempt} · {formatDate(job.updatedAt)}</p>
+      </div>
+    })}
+  </details>
 }
 
 function JobResult({ job, now, overlay }: { job: DisplayJob; now: number; overlay: Overlay }) {
   const { output, published } = job
   return <div className="space-y-2 pb-3 pl-6">
     {output && published && <>
-      <p className="text-xs text-dim">Published result · {publishedModelText(job)} · {formatDate(published.completedAt)}{job.task === 'image.classification' && ` · Taxonomy v${published.taxonomyVersion}`}</p>
       <PublishedOutput key={job.resultId} job={job} overlay={overlay} />
       <EmbeddingSimilarity job={job} />
     </>}
     {!output && <p>{jobMessage(job, now)}</p>}
     {output && job.status !== 'completed' && <p role="status">Latest attempt: {jobMessage(job, now)}. The previous result is still shown.</p>}
-    <details className="text-xs text-dim"><summary className="cursor-pointer">Attempt: {jobStatusText(job, now)} · {jobModelText(job)}</summary>
-      <p>Attempts: {job.attempt} · {formatDate(job.updatedAt)}</p>
-    </details>
+    <ResultDetails jobs={[job]} now={now} />
   </div>
 }
 
@@ -252,6 +269,64 @@ function EmbeddingSimilarity({ job }: { job: DisplayJob }) {
   const { task, profileId, resultId, published } = job
   if (task !== 'image.embedding' || profileId === null || resultId === null || !published) return null
   return <FileImageSimilarity key={resultId} resultId={resultId} profileId={profileId} model={`${published.modelId} · ${published.modelRevision}`} />
+}
+
+const mergedDetectionId = 'merged-face-object-detections'
+
+function MergedDetectionSection({ rows, now, overlay }: { rows: TaskSection[]; now: number; overlay: Overlay }) {
+  const { playable, setEnabled } = useTimedDetections()
+  const [open, setOpen] = useState(false)
+  const jobs = useMemo(() => rows.filter(row => row.task === objectDetectionTask || row.task === faceAnalysisTask)
+    .flatMap(row => row.jobs), [rows])
+  const groups = useMemo(() => jobs.flatMap(job => job.output && 'detections' in job.output && job.resultId !== null
+    ? job.output.detections : []), [jobs])
+  const published = jobs.filter(job => job.output && 'detections' in job.output && job.resultId !== null)
+  const showing = overlay.active === mergedDetectionId
+  function toggle() {
+    if (open && showing) overlay.select(null)
+    if (!open && playable && published.length) {
+      setEnabled(true)
+      overlay.select(mergedDetectionId)
+    }
+    setOpen(!open)
+  }
+  return <section className="border-t border-line">
+    <MergedDetectionHeader jobs={jobs} now={now} open={open} toggle={toggle} />
+    {open && <MergedDetectionBody jobs={jobs} groups={groups} published={published} now={now} overlay={overlay} />}
+  </section>
+}
+
+function MergedDetectionHeader({ jobs, now, open, toggle }: {
+  jobs: DisplayJob[]; now: number; open: boolean; toggle: () => void
+}) {
+  const incomplete = jobs.find(job => job.status === 'failed') ?? jobs.find(job => job.status !== 'completed')
+  return <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left" onClick={toggle}>
+    <Scan size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">Face &amp; object detection</span>
+    {!jobs.length ? <span className="text-xs text-dim">Not started</span> : incomplete
+      ? <span className="text-xs text-dim">{jobStatusText(incomplete, now)}</span> : <Check aria-label="Completed" size={15} className="text-accent"/>}
+    <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
+  </button>
+}
+
+function MergedDetectionBody({ jobs, groups, published, now, overlay }: {
+  jobs: DisplayJob[]; groups: DetectionGroup[]; published: DisplayJob[]; now: number; overlay: Overlay
+}) {
+  const showing = overlay.active === mergedDetectionId
+  const multiFrame = published.some(job => job.multiFrame)
+  const hasObjects = published.some(job => job.task === objectDetectionTask)
+  const hasFaces = published.some(job => job.task === faceAnalysisTask)
+  const emptyLabel = hasObjects ? hasFaces ? 'No faces or objects detected.' : 'No objects detected.' : 'No faces detected.'
+  const activate = () => overlay.select(mergedDetectionId)
+  return <div className="space-y-2 pb-3 pl-6">
+    {groups.length > 0 ? <DetectionResult groups={groups} multiFrame={multiFrame}
+      onBoxes={multiFrame ? undefined : overlay.onBoxes} showing={showing}
+      activate={activate} toggle={() => overlay.select(showing ? null : mergedDetectionId)} />
+      : published.length > 0 ? <p>{emptyLabel}</p> : !jobs.length ? <p className="text-dim">No results yet.</p> : null}
+    {jobs.filter(job => !job.output || job.status !== 'completed').map(job => <p key={job.id} role="status">
+      {taskName(job.task)} · {job.profileLabel ?? publishedModelText(job) ?? jobModelText(job)}: {jobMessage(job, now)}{job.output ? '. The previous result is still shown.' : ''}
+    </p>)}
+    {jobs.length > 0 && <ResultDetails jobs={jobs} now={now} labelTasks />}
+  </div>
 }
 
 function ResultPicker({ section, job, now, select }: {
@@ -333,6 +408,11 @@ function FileResults({ fileId, onBoxes }: ImageTaskProps) {
       <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.flatMap(row => row.jobs).filter(job => job.resultId !== null).length} published results`}</span>
       <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" onClick={refresh}><RefreshCw size={15}/></button>
     </div>
-    {status === 'ready' && rows.map(section => <TaskResultSection key={section.task} section={section} now={now} overlay={overlay} />)}
+    {status === 'ready' && rows.map((section, index) => {
+      if (section.task !== objectDetectionTask && section.task !== faceAnalysisTask)
+        return <TaskResultSection key={section.task} section={section} now={now} overlay={overlay} />
+      const firstDetection = rows.findIndex(row => row.task === objectDetectionTask || row.task === faceAnalysisTask)
+      return index === firstDetection ? <MergedDetectionSection key="detections" rows={rows} now={now} overlay={overlay} /> : null
+    })}
   </div>
 }

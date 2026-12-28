@@ -4,9 +4,9 @@ import {
   formatCompressionQueueResult,
   type CompressionTarget,
 } from '@/components/drive/compression'
-import type { FileItem, FolderItem } from '@/data/drive-data'
+import type { FileItem } from '@/data/drive-data'
 import type { BrowserNotify } from './browser-operations'
-import { hasFileId, hasFolderId } from './mapping'
+import { hasFileId } from './mapping'
 import type { useFileSelection } from './selection'
 
 type CompressionOptions = {
@@ -32,18 +32,6 @@ export function useBrowserCompression({ forgetSelection, notify, setMessage }: C
     setCompressionTarget({ kind: 'file', name: file.name, fileIds: [file.id], mimeType: file.mimeType })
   }
 
-  function compressFolder({
-    folder,
-    closeMenu,
-  }: {
-    folder: FolderItem | null
-    closeMenu: () => void
-  }) {
-    if (!hasFolderId(folder)) return
-    closeMenu()
-    setCompressionTarget({ kind: 'folder', name: folder.name, folderIds: [folder.id] })
-  }
-
   function compressSelectedFiles({
     loading,
     selectedFileIds,
@@ -55,7 +43,7 @@ export function useBrowserCompression({ forgetSelection, notify, setMessage }: C
     setCompressionTarget({ kind: 'files', fileIds: [...selectedFileIds] })
   }
 
-  return { target, close, queued, compressFile, compressFolder, compressSelectedFiles }
+  return { target, close, queued, compressFile, compressSelectedFiles }
 }
 
 export function BrowserCompressionDialog({
