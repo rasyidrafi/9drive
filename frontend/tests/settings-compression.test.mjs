@@ -81,7 +81,7 @@ const ownerSource = settingsSource('settings.tsx')
 const workerSources = ['admin.tsx', 'list.tsx', 'lifecycle.ts', 'registration.tsx', 'registration-state.ts', 'revoke.tsx']
   .map(name => settingsSource(`workers-${name}`)).join('\n')
 const source = [ownerSource, workerSources, ...[
-  'settings-overview.ts', 'settings-loading.tsx', 'policy-panel.tsx', 'policy-autosave.ts',
+  'settings-overview.ts', 'settings-loading.tsx', 'policy-panel.tsx', 'policy-editor.ts',
   'history-bulk.ts', 'history-dialogs.tsx', 'history-queue.tsx', 'history-section.tsx',
   'jobs-admin.tsx', 'jobs-list.tsx', 'jobs-retry.ts',
 ].map(settingsSource)].join('\n')
@@ -217,7 +217,7 @@ test('settings page uses documented /compression endpoints and mounts the review
     'Keep original selected',
     'Replace selected',
     'Replace originals',
-    'Retry saving',
+    'Save compression settings',
     'Register worker',
     'Select all',
     'permanently deletes originals',
@@ -256,7 +256,7 @@ test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
 test('compression page renders its loading shell without props', () => {
   const html = renderToString(withRouter(createElement(CompressionSettings)))
   assert.match(html, /aria-label="Compression"/)
-  assert.match(html, /compression-subtabs/)
+  assert.match(html, /settings-subtabs/)
   assert.match(html, /Loading compression settings/)
   assert.match(html, /class="storage-stack settings-compression"/)
   const adminHtml = renderToString(withRouter(createElement(CompressionSettings, { isAdmin: true })))

@@ -34,49 +34,49 @@ async function changeInput(input, value) {
   })
 }
 
-test('serializes rapid edits and retains the newest setting after an earlier request', async () => {
+const button = text => [...container.querySelectorAll('button')].find(item => item.textContent.includes(text))
+
+test('edits are saved together only on explicit save', async () => {
   await render()
-  const first = Promise.withResolvers(); responses.push(first)
-  const toggle = container.querySelector('[role="switch"]')
-  await act(async () => toggle.click())
+  await act(async () => container.querySelector('[role="switch"]').click())
   const mode = container.querySelector('select')
   await act(async () => { mode.value = 'replace'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
-  assert.equal(calls.length, 1)
-  await act(async () => first.resolve(Response.json({})))
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1], { ...initial, automatic: false, mode: 'replace' })
+  assert.equal(calls.length, 0)
   assert.match(container.textContent, /Verified files permanently replace originals/)
+  await act(async () => button('Save compression settings').click())
+  assert.deepEqual(calls[0], { ...initial, automatic: false, mode: 'replace' })
 })
 
-test('invalid thresholds are not saved and do not block switches', async () => {
+test('invalid thresholds prevent saving until corrected', async () => {
   await render()
   await changeInput(container.querySelector('input[aria-label="Images"]'), '')
-  assert.equal(calls.length, 0)
   await act(async () => container.querySelector('[role="switch"]').click())
-  assert.deepEqual(calls[0], { ...initial, automatic: false })
+  assert.equal(button('Save compression settings').disabled, true)
+  assert.equal(calls.length, 0)
   await changeInput(container.querySelector('input[aria-label="Images"]'), '12')
-  assert.equal(calls[1].imageMiB, 12)
+  await act(async () => button('Save compression settings').click())
+  assert.deepEqual(calls[0], { ...initial, automatic: false, imageMiB: 12 })
   assert.match(container.textContent, /Space saved/)
 })
 
-test('a failed write retains the draft and can be retried', async () => {
+test('a failed save retains the draft for retry', async () => {
   await render()
   const failed = Promise.withResolvers(); responses.push(failed)
   await act(async () => container.querySelector('[role="switch"]').click())
+  await act(async () => button('Save compression settings').click())
+  assert.equal(container.querySelector('fieldset').disabled, true)
   await act(async () => failed.resolve(new Response('{}', { status: 500 })))
   assert.equal(container.querySelector('[role="switch"]').checked, false)
-  const retry = [...container.querySelectorAll('button')].find(button => button.textContent.includes('Retry saving'))
-  assert.ok(retry)
-  await act(async () => retry.click())
+  await act(async () => button('Save compression settings').click())
   assert.deepEqual(calls[1], calls[0])
 })
 
-test('a newer edit is sent even if the preceding request fails', async () => {
+test('reset discards edits without a request', async () => {
   await render()
-  const first = Promise.withResolvers(); responses.push(first)
   await act(async () => container.querySelector('[role="switch"]').click())
   await changeInput(container.querySelector('input[aria-label="Images"]'), '20')
-  await act(async () => first.resolve(new Response('{}', { status: 500 })))
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1], { ...initial, automatic: false, imageMiB: 20 })
+  await act(async () => button('Reset changes').click())
+  assert.equal(container.querySelector('[role="switch"]').checked, true)
+  assert.equal(container.querySelector('input[aria-label="Images"]').value, '5')
+  assert.equal(calls.length, 0)
 })
