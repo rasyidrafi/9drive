@@ -101,7 +101,7 @@ test('remote engine renders an image preview into flat files', async () => {
     })
     assert.equal(result.state, 'ready')
     assert.equal(result.image, 'preview.webp')
-    assert.equal((await sharp(path.join(outputDir, 'preview.webp')).metadata()).format, 'webp')
+    assert.equal((await sharp(await readFile(path.join(outputDir, 'preview.webp'))).metadata()).format, 'webp')
   })
 })
 
@@ -114,8 +114,8 @@ test.skipIf(!available)('remote engine extracts a manual frame into flat thumbna
       params: { mimeType: 'video/mp4', timestampMs: 500 }, signal: signal(),
     })
     assert.deepEqual(result, { thumbnail: 'thumbnail.webp', poster: 'poster.webp' })
-    assert.equal((await sharp(path.join(outputDir, 'thumbnail.webp')).metadata()).format, 'webp')
-    assert.equal((await sharp(path.join(outputDir, 'poster.webp')).metadata()).format, 'webp')
+    assert.equal((await sharp(await readFile(path.join(outputDir, 'thumbnail.webp'))).metadata()).format, 'webp')
+    assert.equal((await sharp(await readFile(path.join(outputDir, 'poster.webp'))).metadata()).format, 'webp')
   })
 }, 120_000)
 

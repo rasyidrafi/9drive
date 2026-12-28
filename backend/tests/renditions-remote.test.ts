@@ -100,7 +100,7 @@ test('remote image rendition validates and publishes a flat preview', async () =
   assert.deepEqual(await requestRendition(source), {
     state: 'ready', image: 'preview.webp', poster: undefined, storyboard: undefined, hls: undefined, remux: undefined,
   })
-  const meta = await sharp(path.join(artifactDirectory(source), 'preview.webp')).metadata()
+  const meta = await sharp(await readFile(path.join(artifactDirectory(source), 'preview.webp'))).metadata()
   assert.equal(meta.format, 'webp')
 })
 

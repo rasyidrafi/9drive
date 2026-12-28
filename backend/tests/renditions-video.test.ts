@@ -100,7 +100,7 @@ test.skipIf(!available)('compatible fast-start original gets a real poster witho
     const before = await hash(input)
     assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal() }), { state: 'original', poster: 'poster.webp' })
     assert.equal(await hash(input), before)
-    const image = await sharp(join(out, 'poster.webp')).metadata()
+    const image = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
     assert.equal(image.format, 'webp'); assert.equal(image.width, 320); assert.equal(image.height, 180)
     assert.deepEqual(await readdir(out), ['poster.webp'])
   })
@@ -243,12 +243,12 @@ test.skipIf(!available)('one-frame sources get a poster, and anamorphic posters 
     const single = join(dir, 'one.mp4'), singleOut = join(dir, 'one-out')
     await fixture(single, { duration: 0.1 })
     assert.equal((await renderVideo(single, { outputDir: singleOut, signal: signal() })).poster, 'poster.webp')
-    assert.equal((await sharp(join(singleOut, 'poster.webp')).metadata()).format, 'webp')
+    assert.equal((await sharp(await readFile(join(singleOut, 'poster.webp'))).metadata()).format, 'webp')
     const input = join(dir, 'anamorphic.mp4'), out = join(dir, 'anamorphic-out')
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=400x300:rate=10:duration=1', '-vf', 'setsar=2/1',
       '-c:v', 'mpeg4', '-threads:v', '1', input])
     await renderVideo(input, { outputDir: out, signal: signal() })
-    const poster = await sharp(join(out, 'poster.webp')).metadata()
+    const poster = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
     assert.equal(poster.width, 400); assert.equal(poster.height, 150)
     const video = (await inspect(join(out, 'hls/300p/playlist.m3u8'))).streams[0]
     assert.equal(video.width, 400); assert.equal(video.height, 300); assert.equal(video.sample_aspect_ratio, '2:1')
@@ -282,7 +282,7 @@ test.skipIf(!available || !rotationSupported)('rotated silent video is physicall
     const video = (await inspect(join(out, 'hls/640p/playlist.m3u8'))).streams[0]
     assert.equal(video.width, 360); assert.equal(video.height, 640)
     assert.ok(!video.side_data_list?.some((side: any) => side.rotation))
-    const image = await sharp(join(out, 'poster.webp')).metadata()
+    const image = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
     assert.equal(image.width, 360); assert.equal(image.height, 640)
   })
 }, 120_000)

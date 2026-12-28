@@ -142,7 +142,7 @@ test('worker publishes relative paths atomically and keeps poster when video use
   assert.equal((await requestRendition(image)).state, 'pending')
   await processNext(root, image)
   assert.deepEqual(await requestRendition(image), { state: 'ready', image: 'preview.webp', poster: undefined, storyboard: undefined, hls: undefined, remux: undefined })
-  assert.equal((await sharp(path.join(artifactDirectory(image), 'preview.webp')).metadata()).format, 'webp')
+  assert.equal((await sharp(await readFile(path.join(artifactDirectory(image), 'preview.webp'))).metadata()).format, 'webp')
   assert.equal((await readdir(path.join(root, 'slots'))).length, 0)
   const video = file('video', { mimeType: 'video/mp4' })
   await requestRendition(video)
