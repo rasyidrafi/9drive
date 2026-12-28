@@ -5,7 +5,7 @@ import { useToast } from '@/components/ui/toast'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { SettingsDetailHeader } from './detail'
+import { SettingsFormActions, SettingsDetailHeader } from './detail'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 
 type GoogleConfig = {
@@ -216,11 +216,11 @@ export function GoogleOAuthSettings({
               </label>
             </fieldset>
             <StorageNotice feedback={feedback} />
-            <div className="storage-actions storage-actions--end">
-              <Button type="submit" disabled={saving}>
-                {saving ? 'Saving…' : 'Save credentials'}
+            <SettingsFormActions>
+              <Button type="submit" loading={saving}>
+                Save credentials
               </Button>
-            </div>
+            </SettingsFormActions>
           </form>
         </>
       )}

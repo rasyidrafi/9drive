@@ -55,13 +55,12 @@
 }
 
 .processing-policies.storage-stack { gap: 0; }
-.processing-policies .settings-detail-heading h3 { letter-spacing: -.025em; font-size: 17.5px; line-height: 24.5px; }
 .processing-policies .settings-detail-heading .storage-meta { margin: 3px 0 10px; font-size: 14px; }
 .processing-policies .settings-detail-tabs { gap: 24px; }
 .processing-policies .settings-detail-tabs a { padding-block: 12px; font-size: 14px; }
-.processing-policies > .settings-compression { margin-top: 14px; gap: 21px; }
+.processing-tab-content { padding-block-start: 14px; min-width: 0; }
 @media (max-width: 490px) {
   .processing-policies .settings-detail-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
   .processing-policies .settings-detail-tabs a { padding-block: 8px; }
-  .processing-policies .policy-row { gap: 8px; }
+  .processing-tab-content .policy-row { gap: 8px; }
 }

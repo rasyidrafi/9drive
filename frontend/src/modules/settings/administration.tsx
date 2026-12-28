@@ -1,4 +1,5 @@
 import { SettingsPanel, useVisited } from './settings-panel'
+import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { ProcessingLoading } from './media-settings-parts'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './media-settings'
@@ -63,14 +64,20 @@ function FilterTabs({ section, value, available }: { section: 'workers' | 'jobs'
     items={available.map(id => ({ id, label: adminFilterLabel(id) }))} href={filter => filteredHash(section, filter)} />
 }
 
+function ProcessingTabContent({ hidden, children }: { hidden: boolean; children: ReactNode }) {
+  return <div hidden={hidden} className="processing-tab-content">{children}</div>
+}
+
 export function ProcessingPanel({ tab, tabs, active = true, checkingAccess = false }: {
   tab: ProcessingTab; tabs: readonly ProcessingTab[]; active?: boolean; checkingAccess?: boolean
 }) {
   return <section hidden={!active} className="storage-stack processing-view processing-policies">
     {active && <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />}
     <SettingsTabs label="Processing" value={tab} items={tabs.map(id => ({ id, label: processingTabLabel(id) }))} href={id => processingHash(id)} />
-    <SettingsPanel active={active && tab === 'thumbnails'}>{checkingAccess ? <ProcessingLoading /> : <MediaProcessing />}</SettingsPanel>
-    <SettingsPanel active={active && tab === 'compression'}><CompressionSettings /></SettingsPanel>
+    <ProcessingTabContent hidden={tab !== 'thumbnails' && tab !== 'compression'}>
+      <SettingsPanel active={active && tab === 'thumbnails'}>{checkingAccess ? <ProcessingLoading /> : <MediaProcessing />}</SettingsPanel>
+      <SettingsPanel active={active && tab === 'compression'}><CompressionSettings /></SettingsPanel>
+    </ProcessingTabContent>
   </section>
 }
 
@@ -107,7 +114,7 @@ export function SettingsAdministration({ active, onGoogleAvailability }: {
       <ProcessingPanel active={active === 'processing'} tab={tab} tabs={processingTabs} />
       <WorkersPanel active={active === 'workers'} filter={effectiveFilter} filters={filters} />
       <JobsPanel active={active === 'jobs'} filter={effectiveFilter} filters={filters} />
-      {visitedAi && <div className="processing-extension" hidden={!extensionOpen || extensionPanel === null}><AdminExtension panel={extensionPanel} /></div>}
+      {visitedAi && <ProcessingTabContent hidden={!extensionOpen || extensionPanel === null}><AdminExtension panel={extensionPanel} /></ProcessingTabContent>}
     </SettingsRefreshScope>
     <div hidden={active !== 'system-health'}><SystemHealthSettings active={active === 'system-health'} /></div>
     <div hidden={active !== 'system-update'}><SystemUpdateSettings active={active === 'system-update'} /></div>

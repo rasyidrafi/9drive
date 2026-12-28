@@ -1,10 +1,10 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useVisited } from './settings-panel'
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react'
+import { AlertCircle, CheckCircle2 } from 'lucide-react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { Button } from '@/components/ui/button'
 import { apiFetch, formatDate } from '@/lib/api'
-import { SettingsDetailHeader } from './detail'
+import { SettingsDetailHeader, SettingsRefreshButton } from './detail'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { createSystemHealthLoader, errorRateLabel, formatHealthCount, formatUptime, type SystemHealth } from './system-health'
 import './system-health.css'
@@ -29,7 +29,7 @@ function RecentHealthErrors({ errors }: { errors: SystemHealth['recentErrors'] }
   if (errors.length === 0) return null
   const occurrences = new Map<string, number>()
   return <>
-    <h4 className="font-semibold">Recent errors</h4>
+    <SettingsSectionTitle>Recent errors</SettingsSectionTitle>
     <ul className="system-health-errors">
       {errors.map(item => {
         const identity = JSON.stringify([item.at, item.requestId, item.method, item.route, item.status])
@@ -90,9 +90,7 @@ export function SystemHealthSettings({ active }: { active: boolean }) {
 
   return <div className="storage-stack" id="system-health">
     <SettingsDetailHeader title="System health" actions={
-      <Button type="button" variant="outline" size="sm" onClick={() => void loader.refresh()} disabled={loading}>
-        <RefreshCw size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />Refresh
-      </Button>
+      <SettingsRefreshButton busy={loading} onClick={() => void loader.refresh()} />
     } />
     {error !== null && error !== '' && <StorageNotice feedback={{ text: error, error: true }} />}
     {loading && data === null && <SystemHealthLoading />}

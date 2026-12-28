@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -31,7 +32,7 @@ function JobActionButtons({ job, videoEnabled, disabled, busy, onAction }: {
   return <div className="storage-actions">
     {actions.map(action => <Button key={action} type="button" size="sm" variant={action === 'deleteResult' ? 'danger' : 'outline'}
       aria-label={`${jobActionLabel(action)}: ${taskNames[job.task]} job`} disabled={disabled || busy}
-      onClick={() => onAction(job, action)}>{busy ? 'Working…' : jobActionLabel(action)}</Button>)}
+      loading={busy} onClick={() => onAction(job, action)}>{jobActionLabel(action)}</Button>)}
   </div>
 }
 
@@ -155,8 +156,8 @@ export function ImageJobsPanel({ snapshot, videoEnabled, profiles }: { snapshot:
   const jobs = (data?.jobs ?? []).filter(job => (statusFilter === '' || job.status === statusFilter) && (profileFilter === '' || job.profileId === profileFilter))
   return <div className="storage-stack">
     <SettingsRefresh scope="jobs-ai" disabled={loading} busy={loading} onClick={reload} />
-    <div className="storage-row">
-      <h4 className="font-semibold">Recent jobs</h4>
+    <SettingsSectionHeader title="Recent jobs" wrap>
+      <div className="flex min-w-0 flex-wrap gap-2">
       {profiles.length > 0 && <ProfileFilter profiles={profiles} value={profileFilter} change={setProfileFilter} />}
       <label className="storage-field"><span className="sr-only">Status</span>
         <select value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
@@ -164,7 +165,8 @@ export function ImageJobsPanel({ snapshot, videoEnabled, profiles }: { snapshot:
           {jobStatuses.map(status => <option key={status} value={status}>{jobStatusLabel(status)}</option>)}
         </select>
       </label>
-    </div>
+      </div>
+    </SettingsSectionHeader>
     {loading && data === null && <LoadingRegion className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" label="Loading AI jobs…">
       {jobStatuses.map(status => <Lines key={status} />)}
     </LoadingRegion>}

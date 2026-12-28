@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
@@ -11,7 +12,7 @@ export function RegisterWorkerButton({
   return (
     <div className="storage-row">
       <div>
-        <h4 className="font-semibold">External workers</h4>
+        <SettingsSectionTitle>External workers</SettingsSectionTitle>
         <p className="storage-meta">Your account only.</p>
       </div>
       <Button type="button" size="sm" disabled={disabled} onClick={openRegister}>

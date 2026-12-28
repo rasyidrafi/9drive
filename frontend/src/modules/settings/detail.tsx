@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import './detail.css'
+import './settings-subtabs.css'
 
 type RefreshContextValue = {
   scope: string
@@ -46,33 +47,23 @@ export function SettingsDetailHeader({
   )
 }
 
-export function SettingsRefresh({
-  scope,
-  onClick,
-  disabled = false,
-  busy = false,
-}: {
-  scope: string
-  onClick: () => void
-  disabled?: boolean
-  busy?: boolean
-}) {
+type RefreshButtonProps = { onClick: () => void; disabled?: boolean; busy?: boolean }
+
+export function SettingsRefreshButton({ onClick, disabled = false, busy = false }: RefreshButtonProps) {
+  return <Button type="button" size="sm" variant="outline" onClick={onClick} disabled={disabled} aria-busy={busy} loading={busy}>
+    <RefreshCw size={16} aria-hidden="true" />Refresh
+  </Button>
+}
+
+export function SettingsRefresh({ scope, ...props }: RefreshButtonProps & { scope: string }) {
   const context = useContext(RefreshContext)
-  const button = (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      onClick={onClick}
-      disabled={disabled}
-      aria-busy={busy}
-    >
-      <RefreshCw size={16} className={busy ? 'animate-spin' : undefined} aria-hidden="true" />
-      Refresh
-    </Button>
-  )
+  const button = <SettingsRefreshButton {...props} />
   if (!context) return button
   return context.scope === scope && context.target ? createPortal(button, context.target) : null
+}
+
+export function SettingsFormActions({ children }: { children: ReactNode }) {
+  return <div className="settings-form-actions flex flex-wrap justify-end gap-2 py-3">{children}</div>
 }
 
 export function SettingsTabs<T extends string>({
@@ -99,6 +90,22 @@ export function SettingsTabs<T extends string>({
       ))}
     </nav>
   )
+}
+
+export function SettingsSubtabs<T extends string>({ label, value, items, href, onReselect }: {
+  label: string
+  value: T
+  items: readonly { id: T; label: string; count?: number }[]
+  href: (id: T) => string
+  onReselect?: () => void
+}) {
+  return <nav aria-label={label} className="settings-subtabs">
+    {items.map(({ id, label: itemLabel, count }) => <Link key={id} to={href(id)}
+      aria-current={id === value ? 'page' : undefined} onClick={id === value ? onReselect : undefined}>
+      {itemLabel}
+      {count !== undefined && count > 0 && <span>{count}</span>}
+    </Link>)}
+  </nav>
 }
 
 export function SettingsFileThumbnail({ fileId }: { fileId: string }) {

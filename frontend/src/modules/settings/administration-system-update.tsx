@@ -1,9 +1,9 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useEffect, useRef } from 'react'
-import { RefreshCw } from 'lucide-react'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { SettingsDetailHeader } from './detail'
+import { SettingsDetailHeader, SettingsRefreshButton } from './detail'
 import { LOG_FOLLOW_DISTANCE, UPDATE_TITLES, useSystemUpdate, type UpdatePhase } from './administration-system-update-state'
 
 type UpdateController = ReturnType<typeof useSystemUpdate>
@@ -16,10 +16,8 @@ function updateStatusTitle(phase: UpdatePhase, log: string) {
 function SystemUpdateHeader({ update }: { update: UpdateController }) {
   return <SettingsDetailHeader title="System update" actions={
     <div className="storage-actions">
-      {!update.running && <Button type="button" size="sm" variant="outline" disabled={update.checking} onClick={update.refresh}>
-        <RefreshCw size={16} aria-hidden="true" className={update.checking ? 'animate-spin' : undefined} />Refresh
-      </Button>}
-      {update.canUpdate === true && update.phase !== 'unknown' && <Button type="button" size="sm" onClick={() => void update.startUpdate()} disabled={update.checking || update.readError || update.running}>{update.running ? 'Updating…' : 'Update code'}</Button>}
+      {!update.running && <SettingsRefreshButton busy={update.checking} onClick={update.refresh} />}
+      {update.canUpdate === true && update.phase !== 'unknown' && <Button type="button" size="sm" onClick={() => void update.startUpdate()} disabled={update.checking || update.readError} loading={update.running}>Update code</Button>}
     </div>
   } />
 }
@@ -37,7 +35,7 @@ function SystemUpdateReadNotices({ readError, canUpdate, running, phase }: {
   return <>
     {readError && <StorageNotice feedback={{ error: true, text: 'Could not refresh update status. Try again.' }} />}
     {canUpdate === false && <div>
-      <h4 className="font-semibold">Managed on the deployment host</h4>
+      <SettingsSectionTitle>Managed on the deployment host</SettingsSectionTitle>
       <p className="storage-meta">Git is unavailable in this app. For Docker, rebuild and redeploy from the host.</p>
     </div>}
     {canUpdate === true && !running && phase !== 'unknown' && <p className="storage-meta">Updating may restart services.</p>}

@@ -18,7 +18,7 @@ beforeAll(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-async function render({ legacy = false, fail = false } = {}) {
+async function render({ legacy = false, fail = false, beforeRead } = {}) {
   calls = []
   const policy = { imageEnabled: true, videoEnabled: true, backfillActive: false }
   const breakdown = { faceThumbnailsEnabled: true, thumbnailBytes: { total: '6144', images: '1024', videos: '2048', faces: '3072' } }
@@ -34,6 +34,7 @@ async function render({ legacy = false, fail = false } = {}) {
       calls.push(new URL(input, 'https://9drive.test').pathname)
       return new Response(null, { status: 204 })
     }
+    if (beforeRead) await beforeRead()
     return Response.json({ policy, outputBytes: 3072, ...(legacy ? {} : breakdown) })
   }
   container = document.body.appendChild(document.createElement('div'))
@@ -44,6 +45,20 @@ async function render({ legacy = false, fail = false } = {}) {
 function action(label) {
   return [...container.querySelectorAll('button')].find(button => button.textContent === label)
 }
+
+test('thumbnail loading reserves the switch rows, actions, backfill, and storage summary', async () => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  await render({ beforeRead: () => pending })
+  assert.equal(container.querySelectorAll('.skeleton .thumbnail-generation .policy-row').length, 3)
+  assert.equal(container.querySelectorAll('.skeleton .thumbnail-generation .py-3 .skeleton-bone').length, 2)
+  assert.ok(container.querySelector('.skeleton .thumbnail-backfill'))
+  assert.ok(container.querySelector('.skeleton .processing-storage-summary'))
+  assert.equal(container.querySelectorAll('.thumbnail-settings button').length, 0)
+  await act(async () => finish())
+  assert.ok(!container.querySelector('.thumbnail-settings .skeleton'))
+  assert.ok(action('Save thumbnail settings'))
+})
 
 test('thumbnail edits are staged, resettable, and saved in one request', async () => {
   await render()

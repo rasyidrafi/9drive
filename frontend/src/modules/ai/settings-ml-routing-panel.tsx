@@ -1,3 +1,5 @@
+import { SettingsFormActions } from '@/modules/settings/detail'
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -37,9 +39,7 @@ export function AiRoutingSection({
       aria-busy={routing.loading}
     >
       <div>
-        <h4 id="ai-routing-title" className="font-semibold">
-          AI routing
-        </h4>
+        <SettingsSectionTitle id="ai-routing-title">AI routing</SettingsSectionTitle>
         <p className="storage-meta">
           Choose which workers can take queued AI jobs. Jobs already running are not moved.
         </p>
@@ -119,14 +119,14 @@ function AiRoutingForm({ saved, setSaved, workers, builtinWorkerIds, readBlocked
       </fieldset>
       <StorageNotice feedback={editor.feedback} />
       {editor.dirty && (
-        <div className="storage-actions storage-actions--end">
+        <SettingsFormActions>
           <Button type="button" variant="outline" disabled={editor.disabled} onClick={editor.reset}>
             Reset changes
           </Button>
-          <Button type="submit" disabled={editor.disabled}>
-            {editor.saving ? 'Saving…' : 'Save routing'}
+          <Button type="submit" disabled={editor.disabled} loading={editor.saving}>
+            Save routing
           </Button>
-        </div>
+        </SettingsFormActions>
       )}
     </form>
   )

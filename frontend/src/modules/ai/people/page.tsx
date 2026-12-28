@@ -131,8 +131,8 @@ function PeopleHeader({ data, actions, action, controlsBusy }: {
       <div className="people-header-actions">
         {showSearch && <PeopleSearchField query={nav.query} onChange={nav.updateQuery} />}
         {canUndo && <Button type="button" variant="outline" disabled={controlsBusy || status.error} onClick={() => { void action.run({ type: 'undo' }) }}><Undo2 size={16} aria-hidden="true" /> Undo latest change</Button>}
-        <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
-          <RefreshCw size={18} aria-hidden="true" className={spinning ? 'animate-spin' : undefined} />
+        <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} loading={spinning} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
+          <RefreshCw size={18} aria-hidden="true" />
         </Button>
       </div>
     } />

@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { processingFactEntries, readOptionalTimestamp, readPlainRecord, readUniqueStrings, type ProcessingFact } from './processing-workers'
 import { ProcessingFactList } from './processing-workers-list'
 import { CompressionJobTime } from './compression-job-presentation'
@@ -42,7 +43,7 @@ export function WorkerFleet({ workers }: { workers: Member[] }) {
   if (!workers.length) return null
   return (
     <section className="settings-processing-section storage-stack" aria-label="Thumbnail, compression and AI workers">
-      <h4 className="font-semibold">Thumbnail, compression and AI workers</h4>
+      <SettingsSectionTitle>Thumbnail, compression and AI workers</SettingsSectionTitle>
       {workers.map((worker) => (
         <div className="storage-row" key={worker.id}>
           <div>

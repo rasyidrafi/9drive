@@ -11,13 +11,8 @@
 .compression-policy .policy-row .storage-meta { font-size: 13px; margin-top: 2px; }
 .compression-policy .policy-mode select { padding: 7px; border-color: var(--line); }
 @media (max-width: 500px) { .compression-policy .policy-mode select { width: 100%; } }
-.compression-policy .policy-rows > .compression-policy-future {
-  margin-top: 4px;
-  font-size: 12px;
-}
 .compression-policy-danger { color: var(--danger); }
 .compression-skeleton-automatic { padding-block: 2px; margin-bottom: 21px; border-bottom: 1px solid var(--line); }
-.compression-skeleton-note { padding-top: 4px; }
 .compression-policy-skeleton-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
@@ -27,5 +22,5 @@
   padding: 12px 0;
 }
 @media (max-width: 500px) {
-  .compression-policy-skeleton-row:has(+ .compression-skeleton-note) > :last-child { grid-column: 2 / -1; }
+  .compression-policy-skeleton-row:has(+ .settings-policy-note) > :last-child { grid-column: 2 / -1; }
 }

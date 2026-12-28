@@ -75,9 +75,10 @@ function CompressionJobActions({ job, actions }: { job: CompressionJob; actions:
         variant="outline"
         aria-label={`Retry ${label}`}
         disabled={disabled || Boolean(retryingJob)}
+        loading={retryingJob === job.id}
         onClick={() => void retryJob(job)}
       >
-        {retryingJob === job.id ? 'Retrying…' : 'Retry'}
+        Retry
       </Button>
     </div>
   )

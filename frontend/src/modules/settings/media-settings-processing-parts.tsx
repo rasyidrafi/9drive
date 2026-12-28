@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/api'
 import type { MediaOverview, MediaPolicy } from './media'
@@ -8,11 +9,11 @@ export function MediaBackfillSection({ policy, faceEnabled, busy, disabled, onSt
 }) {
   return <div className="thumbnail-backfill storage-row" aria-labelledby="media-backfill-title">
     <div className="settings-media-heading">
-      <h4 id="media-backfill-title" className="font-semibold">Existing library</h4>
+      <SettingsSectionTitle id="media-backfill-title">Existing library</SettingsSectionTitle>
       <p className="storage-meta">{faceEnabled ? 'Generate missing thumbnails for images, videos, and detected faces.' : 'Generate missing thumbnails for images and videos.'}</p>
     </div>
-    <Button type="button" size="sm" disabled={policy.backfillActive || disabled} onClick={onStart}>
-      {busy ? 'Starting…' : policy.backfillActive ? 'Generating…' : 'Generate missing'}
+    <Button type="button" size="sm" disabled={disabled} loading={busy || policy.backfillActive} onClick={onStart}>
+      Generate missing
     </Button>
   </div>
 }

@@ -170,20 +170,22 @@ function CompressionBulkButtons({
         size="sm"
         variant="outline"
         disabled={disabled}
+        loading={bulkAction === 'discard'}
         onClick={() => void runBulk('discard')}
       >
-        {bulkAction === 'discard' ? 'Keeping originals…' : 'Keep original selected'}
+        Keep original selected
       </Button>
       <Button
         type="button"
         size="sm"
         disabled={disabled}
+        loading={bulkAction === 'replace'}
         onClick={() => {
           clearFeedback()
           setBulkConfirm(true)
         }}
       >
-        {bulkAction === 'replace' ? 'Replacing…' : 'Replace selected'}
+        Replace selected
       </Button>
     </div>
   )

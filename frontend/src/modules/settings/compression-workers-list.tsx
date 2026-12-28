@@ -74,9 +74,10 @@ function CompressionWorkerActions({
             variant={action === 'revoke' ? 'danger' : 'outline'}
             aria-label={`${label} ${worker.name}`}
             disabled={readBlocked || changingWorker !== null}
+            loading={changingWorker === worker.id}
             onClick={() => requestWorkerAction(worker, action)}
           >
-            {changingWorker === worker.id ? 'Updating…' : label}
+            {label}
           </Button>
         )
       })}

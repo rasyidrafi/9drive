@@ -86,8 +86,8 @@ export type ImageWorker = {
 }
 
 export type AiPolicyTask = { enabled: boolean } & ({ task: ModelAgnosticTask } | { task: ExactModelTask; profileId: string | null })
-export type PolicyInput = { policyVersion: number; faceConsent: boolean; videoFaceConsent: boolean; tasks: AiPolicyTask[] }
-export type AiPolicy = PolicyInput & { videoFaceEnabled: boolean; consent?: boolean }
+export type PolicyInput = { policyVersion: number; tasks: AiPolicyTask[] }
+export type AiPolicy = PolicyInput & { faceConsent: boolean; videoFaceConsent: boolean; videoFaceEnabled: boolean; consent?: boolean }
 export const taskOrder = Object.keys(taskNames) as Task[]
 export type DraftGrant = { task: Task | ''; profileId: string }
 export type WorkerDraft = { name: string; grants: DraftGrant[]; maxConcurrency: string }
@@ -134,14 +134,15 @@ export function workerActions(status: WorkerStatus): WorkerAction[] {
 }
 
 export function policyDraft(policy: AiPolicy | null | undefined): AiPolicy {
+  const consent = policy?.consent !== false
   return {
     policyVersion: policy?.policyVersion ?? 0,
-    faceConsent: policy?.consent !== false && policy?.faceConsent === true,
+    faceConsent: consent && policy?.faceConsent === true,
     videoFaceEnabled: policy?.videoFaceEnabled === true,
-    videoFaceConsent: policy?.consent !== false && policy?.videoFaceEnabled === true && policy.videoFaceConsent === true,
+    videoFaceConsent: consent && policy?.videoFaceEnabled === true && policy.videoFaceConsent === true,
     tasks: taskOrder.map(task => {
       const row = policy?.tasks.find(item => item.task === task)
-      const enabled = policy?.consent !== false && row?.enabled === true
+      const enabled = consent && row?.enabled === true
       if (isModelAgnosticTask(task)) return { task, enabled }
       return { task, enabled, profileId: row && 'profileId' in row ? row.profileId : null }
     }),
@@ -152,34 +153,38 @@ export function validatePolicyDraft(draft: AiPolicy): PolicyInput | string {
   const { policyVersion, tasks } = policyDraft(draft)
   const missing = tasks.find(row => row.enabled && 'profileId' in row && row.profileId === null)
   if (missing) return `Choose a profile for ${taskName(missing.task)}.`
-  const faceEnabled = tasks.some(row => row.task === 'face.analysis' && row.enabled)
-  const faceConsent = faceEnabled && draft.faceConsent
-  return { policyVersion, faceConsent, videoFaceConsent: faceConsent && draft.videoFaceEnabled && draft.videoFaceConsent, tasks }
+  return { policyVersion, tasks }
 }
 
 export function isPolicyDirty(draft: AiPolicy, saved: AiPolicy): boolean {
   return JSON.stringify(policyDraft(draft)) !== JSON.stringify(policyDraft(saved))
 }
 
-export type RunChoice = { id: string; task: Task; label: string; badge: string; target?: Target; detail?: string; video?: boolean }
-type RunContext = { connected: readonly ImageWorker[]; local: readonly BuiltinWorker[] }
+type RunWorkerCounts = { online: number; offline: number }
+export type RunChoice = { id: string; task: Task; label: string; badge: string; counts: RunWorkerCounts; target?: Target; detail?: string; video?: boolean }
+type RunContext = { workers: readonly ImageWorker[]; local: readonly BuiltinWorker[] }
 
 function matchingWorkers(context: RunContext, predicate: (grant: Grant) => boolean) {
-  return context.connected.filter(worker => {
+  const online: ImageWorker[] = []
+  let offline = 0
+  for (const worker of context.workers) {
+    if (worker.status !== 'active' || !worker.grants.some(predicate)) continue
     const builtin = context.local.find(entry => entry.workerId === worker.id)
-    return (!builtin || (builtin.enabled && builtin.online)) && worker.grants.some(predicate)
-  })
+    if (worker.online && (!builtin || (builtin.enabled && builtin.online))) online.push(worker)
+    else offline++
+  }
+  return { online, counts: { online: online.length, offline } }
 }
 
 function openRunChoice(task: ModelAgnosticTask, context: RunContext): RunChoice {
-  const matches = matchingWorkers(context, grant => grant.task === task)
-  return { id: task, task, label: taskName(task), badge: `${matches.length} online`, target: matches.length ? { grant: { task } } : undefined }
+  const { online: matches, counts } = matchingWorkers(context, grant => grant.task === task)
+  return { id: task, task, label: taskName(task), counts, badge: `${matches.length} online`, target: matches.length ? { grant: { task } } : undefined }
 }
 
 function exactRunChoices(profile: AiProfile, context: RunContext): RunChoice[] {
   const { id, task, label, modelRevision, video } = profile
-  const base = { task, label: `${taskName(task)} · ${label}`, detail: modelRevision, video }
-  const matches = matchingWorkers(context, grant => grantsMatch(grant, profile))
+  const { online: matches, counts } = matchingWorkers(context, grant => grantsMatch(grant, profile))
+  const base = { task, label: `${taskName(task)} · ${label}`, detail: modelRevision, video, counts }
   if (!profileCanRun(profile) || !matches.length) return [{
     ...base, id: `profile:${id}`, badge: profile.disposition !== 'available' ? profile.disposition : profile.approved ? 'No matching worker online' : 'Not approved',
   }]
@@ -189,21 +194,21 @@ function exactRunChoices(profile: AiProfile, context: RunContext): RunChoice[] {
   }))
 }
 
-function cloudRunChoice(cloud: CloudConfig, builtins: Builtins): RunChoice {
+function cloudRunChoice(cloud: CloudConfig, { builtins, context }: { builtins: Builtins; context: RunContext }): RunChoice {
   const model = findCloudModel(builtins.cloudModels, cloud)
   const name = [cloud.modelName, model?.modelName].find(Boolean) ?? cloud.modelId
   const endpoint = [cloud.baseUrl].find(Boolean) ?? cloudProviderLabel(cloud.provider)
-  return { id: classificationTask, task: classificationTask, label: taskName(classificationTask), target: { grant: { task: classificationTask } }, badge: `Cloud · ${name}`,
+  return { ...openRunChoice(classificationTask, context), target: { grant: { task: classificationTask } }, badge: `Cloud · ${name}`,
     detail: `Scheduled cloud processing: previews will be sent to ${endpoint} at the next scheduled run.` }
 }
 
 export function runChoices({ workers, profiles, builtins }: { workers: readonly ImageWorker[]; profiles: readonly AiProfile[]; builtins: Builtins }): RunChoice[] {
-  const context = { connected: workers.filter(worker => worker.status === 'active' && worker.online), local: builtins.local }
+  const context = { workers, local: builtins.local }
   return taskOrder.flatMap(task => {
-    if (task === classificationTask && builtins.cloud) return [cloudRunChoice(builtins.cloud, builtins)]
+    if (task === classificationTask && builtins.cloud) return [cloudRunChoice(builtins.cloud, { builtins, context })]
     if (isModelAgnosticTask(task)) return [openRunChoice(task, context)]
     const candidates = profiles.filter(profile => profile.task === task)
-    if (!candidates.length) return [{ id: task, task, label: taskName(task), badge: 'No registered profiles' }]
+    if (!candidates.length) return [{ id: task, task, label: taskName(task), badge: 'No registered profiles', counts: { online: 0, offline: 0 } }]
     return candidates.flatMap(profile => exactRunChoices(profile, context))
   })
 }

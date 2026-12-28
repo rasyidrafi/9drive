@@ -30,12 +30,13 @@ beforeAll(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-async function render(hash, { paginated = false, component = CompressionSettings, isAdmin = true } = {}) {
+async function render(hash, { paginated = false, component = CompressionSettings, isAdmin = true, beforeRead } = {}) {
   calls = []; jobs = [item('one'), item('two'), item('failed', 'failed')]
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
     calls.push({ path: url.pathname + url.search, method: options.method || 'GET', ...(options.body && { body: JSON.parse(options.body) }) })
     if (url.pathname.endsWith('/compression') && !options.method) {
+      if (beforeRead) await beforeRead()
       const status = url.searchParams.get('status')
       const rows = status ? jobs.filter(job => job.status === status) : jobs
       if (paginated && status === 'review') return Response.json({ ...overview(url.searchParams.has('cursor') ? rows.slice(1) : rows.slice(0, 1)), nextCursor: url.searchParams.has('cursor') ? null : 'next' })
@@ -69,7 +70,7 @@ test('compression details explain current and legacy skips without guessing a re
 test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {
   await render('#compression')
   for (const [tab, title] of [['Settings', 'New uploads & imports'], ['Review', 'Ready for review'], ['History', 'Compression activity']]) {
-    const link = [...container.querySelectorAll('.compression-subtabs a')].find(node => node.textContent.trim() === tab)
+    const link = [...container.querySelectorAll('nav[aria-label="Compression"] a')].find(node => node.textContent.trim() === tab)
     await act(async () => link.click())
     const header = container.querySelector('.settings-section-header')
     assert.equal(header.querySelector('h4').textContent, title)
@@ -80,9 +81,59 @@ test('compression tabs keep titles and the history filter in the same fixed-heig
 })
 
 async function switchCompressionTab(name) {
-  const link = [...container.querySelectorAll('.compression-subtabs a')].find(item => item.textContent.startsWith(name))
+  const link = [...container.querySelectorAll('nav[aria-label="Compression"] a')].find(item => item.textContent.startsWith(name))
   await act(async () => link.click())
 }
+
+test('all compression subtabs reserve their own content on the initial read', async () => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  await render('#compression', { beforeRead: () => pending })
+  assert.ok(container.querySelector('.skeleton .compression-policy-skeleton'))
+  await switchCompressionTab('Review')
+  assert.equal(container.querySelector('#compression-jobs-title').textContent, 'Ready for review')
+  assert.ok(container.querySelector('.skeleton .settings-review-head'))
+  assert.ok(container.querySelector('.skeleton .settings-review-row'))
+  await switchCompressionTab('History')
+  assert.equal(container.querySelector('#compression-jobs-title').textContent, 'Compression activity')
+  assert.ok(container.querySelector('.settings-compression-filter .skeleton-bone'))
+  assert.ok(container.querySelector('.skeleton .compression-history-placeholder'))
+  await act(async () => finish())
+  assert.ok(container.querySelector('.settings-compression-filter select'))
+  assert.ok(!container.querySelector('.compression-history-placeholder'))
+})
+
+test('the header Refresh reads the active compression subtab and preserves unsaved settings', async () => {
+  const { SettingsDetailHeader, SettingsRefreshScope } = await vite.ssrLoadModule('/src/modules/settings/detail.tsx')
+  function Processing() {
+    return createElement(SettingsRefreshScope, { scope: 'processing-compression' },
+      createElement(SettingsDetailHeader, { title: 'Processing' }), createElement(CompressionSettings))
+  }
+  await render('#compression', { component: Processing })
+  const refresh = async (path) => {
+    const actions = container.querySelector('.settings-detail-header-actions')
+    assert.equal(actions.querySelectorAll('button').length, 1)
+    const before = calls.length
+    await act(async () => actions.querySelector('button').click())
+    assert.deepEqual(calls.slice(before), [{ path, method: 'GET' }])
+  }
+  await act(async () => container.querySelector('input[role="switch"]').click())
+  assert.equal(button('Save compression settings').disabled, false)
+  await switchCompressionTab('Review')
+  await refresh('/compression?status=review')
+  await switchCompressionTab('Settings')
+  await refresh('/compression')
+  assert.equal(button('Save compression settings').disabled, false)
+  assert.equal(container.querySelector('input[role="switch"]').checked, false)
+  await switchCompressionTab('History')
+  const filter = container.querySelector('.settings-compression-filter select')
+  await act(async () => {
+    filter.value = 'failed'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await refresh('/compression?status=failed')
+  assert.equal(filter.value, 'failed')
+})
 
 test('switching compression tabs reuses the overview and all loaded review pages', async () => {
   await render('#compression', { paginated: true })
@@ -133,7 +184,7 @@ test('review keeps its heading visible when the queue becomes empty', async () =
   assert.equal(title().textContent, 'Ready for review')
   assert.ok(!title().classList.contains('sr-only'))
   jobs = []
-  await act(async () => container.querySelector('.compression-subtabs a[aria-current]').click())
+  await act(async () => container.querySelector('nav[aria-label="Compression"] a[aria-current]').click())
   assert.match(container.textContent, /Nothing to review/)
   assert.equal(title().textContent, 'Ready for review')
   assert.ok(!title().classList.contains('sr-only'))
@@ -141,7 +192,7 @@ test('review keeps its heading visible when the queue becomes empty', async () =
 
 test('Reselecting the review subtab reloads the currently selected review query', async () => {
   await render('#compression-review')
-  const refresh = container.querySelector('.compression-subtabs a[aria-current]')
+  const refresh = container.querySelector('nav[aria-label="Compression"] a[aria-current]')
   assert.equal(refresh.textContent.trim(), 'Review')
   calls.length = 0
   await act(async () => refresh.click())
@@ -299,7 +350,7 @@ test('owner retains last known policy after a refresh error and pauses writes', 
   await act(async () => button('Save compression settings').click())
   assert.equal(calls.find(call => call.method === 'PATCH').body.automatic, false)
   globalThis.fetch = async () => new Response('{}', { status: 503 })
-  await act(async () => container.querySelector('.compression-subtabs a[aria-current]').click())
+  await act(async () => container.querySelector('nav[aria-label="Compression"] a[aria-current]').click())
   assert.match(container.textContent, /Showing the last known values/)
   assert.equal(automatic.checked, false)
   assert.equal(automatic.matches(':disabled'), true)

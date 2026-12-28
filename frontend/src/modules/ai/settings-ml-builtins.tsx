@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useState } from 'react'
 import { Image as ImageIcon, Layers, Scan, ScanFace, ScanText, Tags } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -118,7 +119,7 @@ function BuiltinHeader({ data, local, taskFilter, disabled, allLocalEnabled, ena
 }) {
   return <>
     <div className="flex flex-wrap items-center gap-2">
-      <h3 id="builtin-workers-title" className="font-semibold text-base mr-auto">Built-in workers</h3>
+      <div className="mr-auto"><SettingsSectionTitle id="builtin-workers-title">Built-in workers</SettingsSectionTitle></div>
       <BuiltinFilter local={local} taskFilter={taskFilter} onFilter={onFilter} />
       <Button size="sm" variant="outline" disabled={disabled || data.local.length === 0} onClick={onToggleAll}>{allLocalEnabled ? 'Disable all local' : 'Enable all local'}</Button>
     </div>
@@ -154,7 +155,7 @@ function BuiltinGrid({ data, visibleLocal, taskFilter, loading, disabled, busy, 
 function BuiltinFailure({ data, loading, onRetry }: { data: Builtins | null; loading: boolean; onRetry: () => void }) {
   return <div className="storage-row">
     <StorageNotice feedback={{ text: data !== null ? 'Could not refresh built-in workers. Showing the last known settings — changes are paused until a refresh succeeds.' : 'Could not load built-in workers.', error: true }} />
-    <Button type="button" variant="outline" size="sm" disabled={loading} onClick={onRetry}>{loading ? 'Retrying…' : 'Retry'}</Button>
+    <Button type="button" variant="outline" size="sm" loading={loading} onClick={onRetry}>Retry</Button>
   </div>
 }
 

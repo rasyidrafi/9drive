@@ -1,3 +1,5 @@
+import { SettingsFormActions } from './detail'
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
@@ -48,10 +50,10 @@ export function MediaRoutingSection({ editor, policy, title, workers }: { worker
         <RoutingField workers={eligible('video.thumbnail')} id="media-video-routing" label="Video thumbnail routing" mode={routing.videoRouting} helpId="media-video-routing-help" disabled={editor.disabled} warning={policy.videoEnabled ? undefined : 'Automatic video thumbnails are off in Processing.'} onChange={(value) => editor.change('videoRouting', value)} />
       </div>}
       <StorageNotice feedback={editor.feedback} />
-      {editor.routingDirty && <div className="storage-actions storage-actions--end">
+      {editor.routingDirty && <SettingsFormActions>
         <Button type="button" variant="outline" disabled={editor.disabled} onClick={editor.reset}>Reset changes</Button>
-        <Button type="submit" disabled={editor.disabled}>{editor.saving ? 'Saving…' : 'Save routing'}</Button>
-      </div>}
+        <Button type="submit" disabled={editor.disabled} loading={editor.saving}>Save routing</Button>
+      </SettingsFormActions>}
     </form>
   </details>
 }
@@ -60,7 +62,7 @@ export function MediaBuiltinSection({ builtin }: { builtin: MediaBuiltin }) {
   return <div className="settings-media-section" aria-labelledby="media-builtin-title">
     <div className="storage-row">
       <div className="settings-media-heading">
-        <h4 id="media-builtin-title" className="font-semibold">Built-in worker</h4>
+        <SettingsSectionTitle id="media-builtin-title">Built-in worker</SettingsSectionTitle>
         <p className="storage-meta">Runs image and video thumbnail jobs on this server.</p>
       </div>
       <span className="settings-media-status" data-online={builtin.online}>
@@ -104,11 +106,11 @@ function ExternalWorkerRow({ worker, disabled, changingWorker, onStatus, onRevok
         {mediaWorkerActions(worker.status).map((action) => <Button key={action} type="button" size="sm"
           variant={action === 'revoked' ? 'danger' : 'outline'}
           aria-label={`${mediaWorkerActionLabel(action)} ${worker.name}`}
-          disabled={disabled}
+          disabled={disabled} loading={changingWorker === worker.id && action !== 'revoked'}
           onClick={() => {
             if (action === 'revoked') onRevoke(worker)
             else onStatus(worker, action)
-          }}>{changingWorker === worker.id ? 'Updating…' : mediaWorkerActionLabel(action)}</Button>)}
+          }}>{mediaWorkerActionLabel(action)}</Button>)}
       </div>
     </div>
   </li>
@@ -121,7 +123,7 @@ export function MediaExternalWorkersSection({ workers, disabled, changingWorker,
   return <div className="settings-media-section" aria-labelledby="media-external-title">
     <div className="storage-row">
       <div className="settings-media-heading">
-        <h4 id="media-external-title" className="font-semibold">External workers</h4>
+        <SettingsSectionTitle id="media-external-title">External workers</SettingsSectionTitle>
         <p className="storage-meta">Only approved thumbnail tasks are shared.</p>
       </div>
       <Button type="button" size="sm" disabled={disabled} onClick={onRegister}><Plus size={16} aria-hidden="true" />Register worker</Button>

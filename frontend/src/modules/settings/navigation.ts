@@ -18,6 +18,19 @@ export const processingTabLabels: Record<ProcessingTab, string> = {
   index: 'Index & people',
 }
 
+export const processingAiTabs = ['settings', 'tasks', 'profiles'] as const
+export type ProcessingAiTab = (typeof processingAiTabs)[number]
+
+export function processingAiHash(tab: ProcessingAiTab) {
+  return tab === 'settings' ? '#processing-ai' : `#processing-ai-${tab}`
+}
+
+export function processingAiTabForHash(rawHash: string): ProcessingAiTab {
+  const hash = rawHash.replace(/^#/, '').trim()
+  if (hash === 'ml-queue') return 'tasks'
+  return processingAiTabs.find(tab => processingAiHash(tab) === `#${hash}`) ?? 'settings'
+}
+
 export const compressionTabs = ['settings', 'review', 'history'] as const
 export type CompressionTab = (typeof compressionTabs)[number]
 export function compressionTabLabel(tab: CompressionTab): string {
@@ -120,6 +133,7 @@ function matchesTab(hash: string, { prefix, value }: { prefix: string; value: st
 
 function processingLocation(hash: string): SettingsLocation | null {
   if (hash === 'processing') return location({ section: 'processing' })
+  if (processingAiTabForHash(hash) !== 'settings') return location({ section: 'processing', tab: 'ai' })
   const tab = processingTabs.find((candidate) =>
     matchesTab(hash, { prefix: 'processing', value: candidate }),
   )

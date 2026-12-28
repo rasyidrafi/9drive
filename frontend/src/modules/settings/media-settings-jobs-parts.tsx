@@ -48,8 +48,8 @@ export function MediaJobsRetry({ title, failedCount, busy, disabled, onRetry }: 
       <h4 id="media-retry-title" className="font-semibold">{title}</h4>
       <p className="storage-meta">{failedCount} failed {failedCount === 1 ? 'job is' : 'jobs are'} ready to retry with the current routing policy.</p>
     </div>
-    <Button type="button" variant="outline" disabled={busy || disabled} onClick={onRetry}>
-      {busy ? 'Retrying…' : 'Retry failed jobs'}
+    <Button type="button" variant="outline" disabled={disabled} loading={busy} onClick={onRetry}>
+      Retry failed jobs
     </Button>
   </div>
 }

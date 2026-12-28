@@ -87,8 +87,11 @@ export function resolveBackfillView({
   progress: BackfillProgress
   consents: BackfillConsents
 }) {
-  const choices = runChoices({ workers, profiles, builtins })
-  const selected = choices.find((choice) => choice.id === selection)
+  const savedProfiles = profiles.filter(profile => policy?.tasks.some(row =>
+    row.task === profile.task && 'profileId' in row && row.profileId === profile.id))
+  const choices = runChoices({ workers, profiles: savedProfiles, builtins })
+  const candidates = choices.filter(choice => choice.task === selection)
+  const selected = candidates.find(choice => choice.target && sameTargetFor(progress.target, choice.target)) ?? candidates.at(0)
   const current = selected?.target
   const target = progress.target ?? current
   const sameTarget = sameTargetFor(progress.target, current)
@@ -100,6 +103,7 @@ export function resolveBackfillView({
     progress,
     choices,
     selected,
+    defaultProfile: savedProfiles.find(profile => profile.task === selection),
     current,
     target,
     sameTarget,

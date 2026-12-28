@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
@@ -116,7 +117,7 @@ function CompressionWorkerOverview({
       {lifecycle.toast}
       {builtin.length > 0 && (
         <div className="storage-stack">
-          <h4 className="font-semibold">Built-in worker</h4>
+          <SettingsSectionTitle>Built-in worker</SettingsSectionTitle>
           <CompressionWorkerList
             list={builtin}
             label="Built-in compression worker"

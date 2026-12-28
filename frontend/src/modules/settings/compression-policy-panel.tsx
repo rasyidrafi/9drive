@@ -1,3 +1,4 @@
+import { SettingsFormActions } from './detail'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Film, Image as ImageIcon, Minimize2, Replace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -32,11 +33,12 @@ export function CompressionPolicyPanel({
     >
       <PolicyFields draft={editor.draft} updateDraft={editor.updateDraft} disabled={editor.disabled} />
       {editor.validation !== '' && <p role="alert" className="text-danger">{editor.validation}</p>}
-      <div className="flex flex-wrap justify-end gap-2 py-3">
+      <SettingsFormActions>
         <Button variant="outline" disabled={editor.disabled || !editor.dirty} onClick={editor.reset}>Reset changes</Button>
         <Button disabled={editor.disabled || !editor.dirty || editor.validation !== ''} loading={editor.saving} onClick={() => void editor.save()}>Save compression settings</Button>
-      </div>
+      </SettingsFormActions>
       <StorageNotice feedback={editor.feedback} />
+      <hr className="border-0 border-t border-line" />
       <ProcessingStorageSummary
         heading="Space saved"
         label="Total saved"
@@ -60,8 +62,9 @@ export function CompressionPolicySkeleton() {
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={168} h={35} />} />
-      <div className="compression-skeleton-note"><Bone w="35%" h={14} /></div>
-      <div className="flex flex-wrap justify-end gap-2 py-3"><Bone w={126} h={40} /><Bone w={202} h={40} /></div>
+      <div className="settings-policy-note"><Bone w="35%" h={14} /></div>
+      <SettingsFormActions><Bone w={126} h={40} /><Bone w={202} h={40} /></SettingsFormActions>
+      <hr className="border-0 border-t border-line" />
       <ProcessingSummarySkeleton heading="Space saved" rows={['Images', 'Videos']} />
     </LoadingRegion>
   )
@@ -119,7 +122,7 @@ function PolicyFields({
         onChange={(videoMiB) => updateDraft({ videoMiB })}
       />
       <PolicyMode mode={draft.mode} onChange={(mode) => updateDraft({ mode })} />
-      <p className="storage-meta compression-policy-future">Changes apply to future jobs only.</p>
+      <p className="storage-meta settings-policy-note">Changes apply to future jobs only.</p>
     </fieldset>
   )
 }

@@ -6,9 +6,7 @@ import { api } from './settings-ml-api'
 import type { Snapshot } from './settings-ml-snapshot'
 
 function taskWithdrawal(data: AiPolicy, draft: AiPolicy): boolean {
-  return (data.faceConsent && !draft.faceConsent)
-    || (data.videoFaceConsent && !draft.videoFaceConsent)
-    || data.tasks.some(saved => saved.enabled && draft.tasks.some(row => row.task === saved.task && !row.enabled))
+  return data.tasks.some(saved => saved.enabled && draft.tasks.some(row => row.task === saved.task && !row.enabled))
 }
 
 function updateTask(row: AiPolicyTask, fields: { enabled?: boolean; profileId?: string | null }): AiPolicyTask {
@@ -24,24 +22,21 @@ function changedProfiles(data: AiPolicy, draft: AiPolicy) {
   })
 }
 
-function profileChangeError({ saved, draft, profiles, analysisOnly }: {
-  saved: AiPolicy; draft: AiPolicy; profiles: readonly AiProfile[]; analysisOnly: string | null
+function profileChangeError({ saved, draft, profiles }: {
+  saved: AiPolicy; draft: AiPolicy; profiles: readonly AiProfile[]
 }) {
   for (const row of changedProfiles(saved, draft)) {
     if (!('profileId' in row)) continue
     const profile = profiles.find(entry => entry.id === row.profileId && entry.task === row.task)
     if (!profile || !profileCanRun(profile)) return 'Choose an approved, available profile before saving.'
-    if (profile.task === 'face.analysis' && profile.peoplePolicy === null && analysisOnly !== profile.id) {
-      return 'Confirm that the chosen face profile does not add results to People.'
-    }
   }
   return null
 }
 
-function policySubmission({ saved, draft, profiles, analysisOnly }: Parameters<typeof profileChangeError>[0]) {
+function policySubmission({ saved, draft, profiles }: Parameters<typeof profileChangeError>[0]) {
   const result = validatePolicyDraft(draft)
   if (typeof result === 'string') return result
-  return profileChangeError({ saved, draft, profiles, analysisOnly }) ?? result
+  return profileChangeError({ saved, draft, profiles }) ?? result
 }
 
 function isStaleDraft(saved: AiPolicy | null, edited: AiPolicy | null): boolean {
@@ -64,7 +59,6 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
 }) {
   const { notify, toast } = useToast()
   const [edited, setEdited] = useState<AiPolicy | null>(null)
-  const [analysisOnly, setAnalysisOnly] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [saving, setSaving] = useState(false)
   const { data, loading, failed, reload } = snapshot
@@ -78,7 +72,7 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
   async function save(event: FormEvent) {
     event.preventDefault()
     if (!data || !draft || !dirty || disabled || stale) return
-    const result = policySubmission({ saved: data, draft, profiles, analysisOnly })
+    const result = policySubmission({ saved: data, draft, profiles })
     if (typeof result === 'string') {
       setFeedback({ text: result, error: true })
       return
@@ -100,7 +94,6 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
 
   function resetDraft() {
     setEdited(null)
-    setAnalysisOnly(null)
     setFeedback(null)
   }
 
@@ -113,22 +106,16 @@ export function usePolicyEditor({ snapshot, profiles, onSaved }: {
         const profileId = 'profileId' in row && row.profileId === null && enabled && available.length === 1 ? available[0]?.id : undefined
         return updateTask(row, { enabled, profileId })
       }),
-      faceConsent: task === 'face.analysis' && !enabled ? false : current.faceConsent,
-      videoFaceConsent: task === 'face.analysis' && !enabled ? false : current.videoFaceConsent,
     })),
     setProfile: (task: Task, profileId: string | null) => {
-      setAnalysisOnly(null)
       edit(current => ({ ...current, tasks: current.tasks.map(row => row.task === task ? updateTask(row, { profileId }) : row) }))
     },
-    confirmAnalysisOnly: setAnalysisOnly,
-    setFaceConsent: (faceConsent: boolean) => edit(current => ({ ...current, faceConsent, videoFaceConsent: false })),
-    setVideoFaceConsent: (videoFaceConsent: boolean) => edit(current => ({ ...current, videoFaceConsent })),
     save,
     resetDraft,
   }
 
   return {
-    toast, data, loading, failed, reload, draft, disabled, stale, saving, feedback, analysisOnly, commands,
+    toast, data, loading, failed, reload, draft, disabled, stale, saving, feedback, commands,
     dirty,
     withdrawing: Boolean(data && draft && taskWithdrawal(policyDraft(data), draft)),
   }

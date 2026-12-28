@@ -1,6 +1,7 @@
 import { Activity, useCallback, useState } from 'react'
+import { SettingsRefresh, SettingsSubtabs } from './detail'
 import { PanelContent } from './settings-panel'
-import { Link, useLocation } from 'react-router'
+import { useLocation } from 'react-router'
 import type { CompressionJob, CompressionOverview, CompressionPolicy } from './compression'
 import { useCompressionBulk } from './compression-history-bulk'
 import { CompressionBulkDialog, SelectedCompressionReview } from './compression-history-dialogs'
@@ -25,20 +26,17 @@ export { CompressionWorkersAdmin } from './compression-workers-admin'
 
 export function CompressionSettings() {
   const state = useOwnerCompression()
-  const { overview, bulk, reviewJob, closeReview, reviewChanged } = state
-  const { data, loading, error, reload, readBlocked } = overview
+  const { overview, bulk, reviewJob, closeReview, reviewChanged, refresh } = state
+  const { data, loading, error, loadingMore, readBlocked } = overview
+  const refreshDisabled = loading || loadingMore || Boolean(bulk.bulkAction) || state.retry.retryingJob !== null || reviewJob !== null
   return (
     <PanelContent><div className="storage-stack settings-compression">
-      <nav className="compression-subtabs" aria-label="Compression">
-        {compressionTabs.map(id => (
-          <Link key={id} to={compressionHash(id)} aria-current={state.tab === id ? 'page' : undefined}
-            onClick={() => { if (state.tab === id && !loading && !bulk.bulkAction) reload() }}>
-            {compressionTabLabel(id)}
-            {id === 'review' && data && data.reviewCount > 0 && <span>{data.reviewCount}</span>}
-          </Link>
-        ))}
-      </nav>
-      <CompressionReadError error={error} hasData={Boolean(data)} reload={reload} />
+      <SettingsRefresh scope="processing-compression" disabled={refreshDisabled} busy={loading} onClick={refresh} />
+      <SettingsSubtabs label="Compression" value={state.tab} href={compressionHash}
+        onReselect={refreshDisabled ? undefined : refresh} items={compressionTabs.map(id => ({
+          id, label: compressionTabLabel(id), count: id === 'review' ? data?.reviewCount : undefined,
+        }))} />
+      <CompressionReadError error={error} hasData={Boolean(data)} reload={refresh} />
       {loading && !data && <CompressionSettingsLoading tab={state.tab} />}
       {data && <CompressionOwnerSections state={state} data={data} />}
       <CompressionBulkDialog bulk={bulk} readBlocked={readBlocked} />
@@ -60,7 +58,7 @@ function useOwnerCompression() {
   if (tab !== 'settings' && list !== tab) setList(tab)
   const [status, setStatus] = useState<CompressionStatusFilter>('')
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
-  const queryStatus = list === 'review' ? 'review' : status
+  const queryStatus = list === 'review' ? 'review' : list === 'history' ? status : ''
   const overview = useCompressionOverview({
     status: queryStatus,
     failureMessage: 'Could not load compression settings.',
@@ -73,6 +71,10 @@ function useOwnerCompression() {
     scope: `${queryStatus}:${revision}`,
     setJobFeedback: retry.setJobFeedback,
   })
+  function refresh() {
+    if (tab === 'settings') setList(null)
+    reload()
+  }
   function changeStatus(next: CompressionStatusFilter) {
     if (next === status || bulk.bulkAction) return
     retry.setJobFeedback(null)
@@ -100,6 +102,7 @@ function useOwnerCompression() {
     reviewJob,
     closeReview,
     reviewChanged,
+    refresh,
   }
 }
 

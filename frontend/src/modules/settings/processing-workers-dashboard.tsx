@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { RegisterWorkerButton } from './register-worker-button'
 import { Button } from '@/components/ui/button'
@@ -105,7 +106,7 @@ function ExternalReadiness({ readiness }: { readiness: WorkerReadiness | null })
   const modes = { hybrid: 'Hybrid', 'builtin-only': 'Built-in only', 'external-only': 'External only' }
   return (
     <section className="settings-processing-section storage-stack" aria-label="External-only readiness">
-      <h4 className="font-semibold">External-only readiness</h4>
+      <SettingsSectionTitle>External-only readiness</SettingsSectionTitle>
       {readiness === null ? <p className="storage-meta">Readiness information is unavailable.</p> : <>
         <p className="storage-meta">Current executor mode: {modes[readiness.mode]}. Readiness describes whether each task can run externally, not its current route.</p>
         {readiness.tasks.length === 0 ? <p className="storage-meta">No task readiness reported.</p> : <ul>
@@ -164,7 +165,7 @@ function ProcessingDashboardSummary({
     >
       <div className="storage-row">
         <div className="settings-processing-heading">
-          <h4 className="font-semibold">Live overview</h4>
+          <SettingsSectionTitle>Live overview</SettingsSectionTitle>
           <p className="storage-meta" role="status">
             {loading
               ? 'Refreshing live worker status…'

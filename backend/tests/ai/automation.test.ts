@@ -303,6 +303,25 @@ test('policy is admin-only, defaults off, and saves six independent owner settin
   assert.equal(windows.length, 0, 'preferences and face consent alone do not grant automation')
 })
 
+for (const videoEnabled of [false, true]) test(`automatic face switch derives permissions (video enabled: ${videoEnabled})`, async () => {
+  const original = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  onTestFinished(() => {
+    if (original === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = original
+  })
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = String(videoEnabled)
+  const tasks = configured().tasks
+  const first = await request(owner, { policyVersion: 0, tasks })
+  assert.equal(first.status, 200)
+  const permissions = z.object({ policyVersion: z.number(), faceConsent: z.boolean(), videoFaceConsent: z.boolean() })
+  const saved = permissions.parse(await first.json())
+  assert.equal(saved.faceConsent, true)
+  assert.equal(saved.videoFaceConsent, videoEnabled)
+  const off = await request(owner, { policyVersion: saved.policyVersion, tasks: defaultPolicy().tasks })
+  assert.equal(off.status, 200)
+  assert.equal(permissions.parse(await off.json()).faceConsent, false)
+})
+
 test('task switches authorize only selected work without a global consent input', async () => {
   const legacy = configured({ consent: false, faceConsent: true })
   assert.equal((await request(owner, legacy)).status, 200)

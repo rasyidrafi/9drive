@@ -7,7 +7,7 @@ import { PageHeader } from '@/components/drive/PageHeader'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { adminSectionId, adminSections, ProcessingAccessLoading, ProcessingPanel, SettingsAdministration } from '@/modules/settings/administration'
 import { parseSettingsHash, resolveSettingsSection } from '@/modules/settings/navigation'
-import { SettingsDetailHeader } from '@/modules/settings/detail'
+import { SettingsDetailHeader, SettingsRefreshScope } from '@/modules/settings/detail'
 import { StorageManagement } from '@/modules/settings/administration-settings-storage'
 import { useHashScroll, useSettingsProfile } from '@/modules/settings/administration-settings-profile-state'
 import { PersonalWorkers } from '@/modules/settings/personal-workers'
@@ -99,7 +99,9 @@ function processingAccess(hash: string, profile: SettingsProfile) {
 function PersonalPanels({ active, profile }: { active: string; profile: SettingsProfile }) {
   return <>
     {active === 'profile' && <ProfileSection profile={profile} />}
-    {!profile.isAdmin && <ProcessingPanel tab="compression" tabs={['compression']} active={active === 'compression'} />}
+    {!profile.isAdmin && <SettingsRefreshScope scope="processing-compression">
+      <ProcessingPanel tab="compression" tabs={['compression']} active={active === 'compression'} />
+    </SettingsRefreshScope>}
     {profile.roleConfirmed && !profile.isAdmin && <PersonalWorkers />}
   </>
 }

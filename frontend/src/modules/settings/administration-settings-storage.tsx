@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useVisited } from './settings-panel'
 import type { ComponentType, ReactNode } from 'react'
 import { useDriveListing } from '@/lib/use-drive-listing'
@@ -8,7 +9,6 @@ import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { formatDate } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import { accountName, getAccountMetrics, providerLabel, type ConnectedAccount } from '@/modules/storage/metrics'
 import { useGoogleStorageConnect, useStorageAccounts } from '@/modules/storage/storage-connections'
 import { useStorageToast } from '@/modules/storage/storage-feedback'
@@ -35,7 +35,7 @@ function AccessLoading({ admin }: { admin: string }) {
 function UploadDestination({ LinkComponent }: { LinkComponent: StorageLinkComponent }) {
   const { data, pending } = useDriveListing({ path: routingPath, load: loadRoutingPolicy, fallbackError: 'Routing unavailable' })
   return <div className="mt-6">
-    <h3>New uploads</h3>
+    <SettingsSectionTitle>New uploads</SettingsSectionTitle>
     {pending ? <LoadingRegion label="Loading upload routing…" className="flex h-5 items-center"><Bone w="52%" h={12} /></LoadingRegion> : (
       <p className="storage-meta">{data ? modeDescription[data.policy.mode] : 'Choose a default destination for new uploads.'}</p>
     )}
@@ -59,9 +59,9 @@ function StorageAccountRow({ account, syncingId, loading, onSync, onDisconnect }
       </p></div>
     </div>
     <div className="storage-actions">
-      <Button type="button" size="sm" variant="ghost" onClick={() => onSync(account)} disabled={actionsDisabled}
+      <Button type="button" size="sm" variant="ghost" onClick={() => onSync(account)} disabled={actionsDisabled} loading={syncingId === account.id}
         aria-label={`Sync quota for ${label}`} title={syncTitle}>
-        <RefreshCw size={15} className={cn(syncingId === account.id && 'animate-spin')} />Sync
+        <RefreshCw size={15} aria-hidden="true" />Sync
       </Button>
       <Button type="button" size="sm" variant="ghost" className="text-danger" title="Disconnect"
         aria-label={`Disconnect ${label}`} onClick={() => onDisconnect(account)} disabled={actionsDisabled}>

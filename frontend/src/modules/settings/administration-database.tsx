@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useRef, useState } from 'react'
 import { apiBlob, apiFetch } from '@/lib/api'
 import { clearAuthSession } from '@/lib/auth'
@@ -208,7 +209,7 @@ export function DatabaseSettings() {
             <Download size={18} aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1 basis-[230px]">
-            <h4 className="text-[15px] font-semibold">Download a backup</h4>
+            <SettingsSectionTitle>Download a backup</SettingsSectionTitle>
             <p className="mt-0.5 text-[13px] leading-5 text-dim">
               Save accounts, storage configurations, and file records as a .db file.
             </p>
@@ -223,7 +224,7 @@ export function DatabaseSettings() {
               disabled={busy}
             >
               <Download size={16} aria-hidden="true" />
-              {backup.backingUp ? 'Downloading…' : 'Download backup'}
+              Download backup
             </Button>
           </div>
         </section>
@@ -236,7 +237,7 @@ export function DatabaseSettings() {
             <Upload size={18} aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1 basis-[230px]">
-            <h4 className="text-[15px] font-semibold">Restore a backup</h4>
+            <SettingsSectionTitle>Restore a backup</SettingsSectionTitle>
             <p className="mt-0.5 text-[13px] leading-5 text-dim [overflow-wrap:anywhere]">
               {restore.file !== null ? (
                 <>

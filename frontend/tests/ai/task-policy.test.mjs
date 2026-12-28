@@ -28,11 +28,9 @@ test('enabling a pinned task requires a profile but does not grant consent', () 
   ] })
   assert.match(validatePolicyDraft(draft), /Choose a profile for Face analysis/)
   draft.tasks.find(row => row.task === 'face.analysis').profileId = 'face-b'
-  assert.equal(validatePolicyDraft(draft).faceConsent, false)
-  assert.equal(validatePolicyDraft({ ...draft, faceConsent: true }).videoFaceConsent, false)
-  assert.equal(validatePolicyDraft({ ...draft, faceConsent: true, videoFaceConsent: true }).videoFaceConsent, true)
-  assert.equal(validatePolicyDraft({ ...draft, faceConsent: true, videoFaceConsent: true, videoFaceEnabled: false }).videoFaceConsent, false)
-  assert.equal(validatePolicyDraft({ ...draft, consent: false, faceConsent: true }).faceConsent, false)
+  const input = validatePolicyDraft(draft)
+  assert.equal('faceConsent' in input, false)
+  assert.equal('videoFaceConsent' in input, false)
 })
 
 test('a queued attempt and an earlier published result can report different models', () => {

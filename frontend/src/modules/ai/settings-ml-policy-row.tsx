@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { ChevronDown, Image as ImageIcon, Layers, Scan, ScanFace, ScanText, Server, Tags } from 'lucide-react'
 import {
   faceDisclosure, grantsMatch, isModelAgnosticTask, profileCanRun, registeredForTask, taskNames,
-  type AiPolicy, type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker,
+  type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker,
 } from './machine-learning'
 import { groupFeatureWorkers } from './settings-ml-feature-model-groups'
 import { FeatureModelList, FeatureModelSummary } from './settings-ml-feature-model-workers'
@@ -23,7 +23,6 @@ const taskDetails = {
 type TaskProps = {
   editor: PolicyEditor
   row: AiPolicyTask
-  draft: AiPolicy
   workers: ImageWorker[] | null
   builtins: Builtins | null
   profiles: readonly AiProfile[]
@@ -33,8 +32,8 @@ type RowProps = TaskProps & { expanded: boolean; onToggle: () => void }
 
 type SwitchProps = Pick<TaskProps, 'editor' | 'row'>
 
-function TaskSwitch({ editor, row }: SwitchProps) {
-  return <input type="checkbox" role="switch" className="policy-switch" aria-label={taskNames[row.task]} aria-checked={row.enabled} checked={row.enabled} onChange={(event) => {
+function TaskSwitch({ editor, row, id }: SwitchProps & { id?: string }) {
+  return <input type="checkbox" role="switch" id={id} className="policy-switch" aria-label={taskNames[row.task]} aria-checked={row.enabled} checked={row.enabled} onChange={(event) => {
     editor.commands.setTaskEnabled(row.task, event.target.checked)
   }} />
 }
@@ -92,12 +91,21 @@ type DisclosureProps = SwitchProps & {
   entries: FeatureWorkers
   configured?: boolean
   summary?: ReactNode
+  switchInside?: boolean
 }
 
-function FeatureHeader({ row, editor, expanded, onToggle, entries, configured = true, summary }: DisclosureProps) {
+function FeatureStatus({ row, entries, configured = true, summary, switchInside }: DisclosureProps) {
+  return switchInside ? <span className="ai-feature-status ai-feature-status--stacked">
+        <span className="block">{row.enabled ? 'On' : 'Off'}</span>
+        {configured ? <Availability entries={entries} /> : 'Not configured'}
+      </span> : configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>
+}
+
+function FeatureHeader(props: DisclosureProps) {
+  const { row, editor, expanded, onToggle, entries, configured = true, switchInside } = props
   const [Icon, description] = taskDetails[row.task]
   return <div className="ai-feature-row">
-    <button type="button" className="ai-feature-toggle" aria-expanded={expanded} aria-controls={`ml-workers-${row.task}`} onClick={onToggle}>
+    <button type="button" className={switchInside ? 'ai-feature-toggle col-span-full' : 'ai-feature-toggle'} aria-expanded={expanded} aria-controls={`ml-workers-${row.task}`} onClick={onToggle}>
       <Icon size={17} aria-hidden="true" className={row.enabled ? 'text-accent' : 'text-dim'} />
       <span className="min-w-0">
         <span className="block font-medium">{taskNames[row.task]}</span>
@@ -107,10 +115,10 @@ function FeatureHeader({ row, editor, expanded, onToggle, entries, configured = 
             : description}
         </span>
       </span>
-      {configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>}
+      <FeatureStatus {...props} />
       <ChevronDown size={15} aria-hidden="true" className={expanded ? 'text-accent' : '-rotate-90 text-dim'} />
     </button>
-    <TaskSwitch editor={editor} row={row} />
+    {!switchInside && <TaskSwitch editor={editor} row={row} />}
   </div>
 }
 
@@ -128,26 +136,6 @@ function FeatureRow(props: RowProps) {
       {!row.enabled && <p>Automatic processing is off for this feature.</p>}
     </div>
   </li>
-}
-
-function TaskConsents({ editor, row, draft, profile }: SwitchProps & { draft: AiPolicy; profile?: AiProfile }) {
-  if (row.task !== 'face.analysis' || !row.enabled) return null
-  return <>
-    <label className="storage-check">
-      <input type="checkbox" checked={draft.faceConsent} onChange={(event) => editor.commands.setFaceConsent(event.target.checked)} />
-      <span>I consent to automatic face analysis for new uploads. <span className="storage-meta block">{faceDisclosure}</span></span>
-    </label>
-    <VideoFaceConsent editor={editor} draft={draft} profile={profile} />
-  </>
-}
-
-function VideoFaceConsent({ editor, draft, profile }: Pick<SwitchProps, 'editor'> & { draft: AiPolicy; profile?: AiProfile }) {
-  const supportsVideo = profile?.video === true
-  if (editor.data?.videoFaceEnabled !== true || (!supportsVideo && !draft.videoFaceConsent)) return null
-  return <label className="storage-check">
-    <input type="checkbox" disabled={!draft.faceConsent} checked={draft.videoFaceConsent} onChange={event => editor.commands.setVideoFaceConsent(event.target.checked)} />
-    <span>I also allow face analysis on new video uploads. <span className="storage-meta block">{supportsVideo ? videoNotice : 'This profile only analyzes photos.'}</span></span>
-  </label>
 }
 
 function ProfilePicker({ editor, row, workers, builtins, profiles, profile, selectedId }: TaskProps & {
@@ -182,20 +170,6 @@ function blockedProfileLabel({ selectedId, profile }: ProfileSelection) {
   return profile?.label ?? 'Unknown profile'
 }
 
-function isCurrentFaceDefault(policy: AiPolicy | null, profileId: string) {
-  return policy !== null && policy.consent !== false && policy.tasks.some(row =>
-    row.task === 'face.analysis' && row.enabled && 'profileId' in row && row.profileId === profileId,
-  )
-}
-
-function AnalysisOnlyNotice({ editor, row, profile }: Pick<SwitchProps, 'editor' | 'row'> & { profile: AiProfile }) {
-  if (row.task !== 'face.analysis' || profile.peoplePolicy !== null) return null
-  return row.enabled && !isCurrentFaceDefault(editor.data, profile.id) ? <label className="storage-check">
-    <input type="checkbox" checked={editor.analysisOnly === profile.id} onChange={event => editor.commands.confirmAnalysisOnly(event.target.checked ? profile.id : null)} />
-    <span>I understand: this profile analyzes faces but does not add results to People.</span>
-  </label> : <p>This is an analysis-only profile. Its results do not appear in People.</p>
-}
-
 function SelectedProfileModel({ profile, entries }: { profile: AiProfile; entries: FeatureWorkers }) {
   return <FeatureModelList label={taskNames[profile.task]} groups={[{
     key: profile.id,
@@ -206,8 +180,16 @@ function SelectedProfileModel({ profile, entries }: { profile: AiProfile; entrie
   }]} emptyMessage={entries === null ? undefined : 'No worker is registered for this model and revision.'} />
 }
 
+function FaceDisclosure({ row, editor, profile }: RowProps & { profile: AiProfile | undefined }) {
+  if (row.task !== 'face.analysis' || !row.enabled) return null
+  return <div>
+    <p>{faceDisclosure}</p>
+    {editor.data?.videoFaceEnabled && profile?.video && <p>{videoNotice}</p>}
+  </div>
+}
+
 function ProfileRow(props: RowProps) {
-  const { editor, row, draft, profiles, expanded } = props
+  const { editor, row, profiles, expanded } = props
   const selectedId = 'profileId' in row ? row.profileId : null
   const candidates = profiles.filter(entry => entry.task === row.task)
   const profile = candidates.find(entry => entry.id === selectedId)
@@ -215,17 +197,21 @@ function ProfileRow(props: RowProps) {
   const older = candidates.filter(entry => entry.id !== selectedId && entry.queued > 0)
   const configured = profile ? profileCanRun(profile) : false
   return <li className="min-w-0">
-    <FeatureHeader {...props} entries={entries} configured={configured} />
+    <FeatureHeader {...props} entries={entries} configured={configured} switchInside />
     <div id={`ml-workers-${row.task}`} hidden={!expanded} className="ai-feature-details ai-profile-details">
+      <label htmlFor={`ml-enabled-${row.task}`} className="flex items-center justify-between gap-4 border-b border-line pb-3">
+        <span><span className="block font-medium text-ink">Automatic processing</span><span className="block">Run {taskNames[row.task].toLowerCase()} on new uploads.</span></span>
+        <TaskSwitch editor={editor} row={row} id={`ml-enabled-${row.task}`} />
+      </label>
+      <FaceDisclosure {...props} profile={profile} />
       <ProfilePicker {...props} profiles={candidates} profile={profile} selectedId={selectedId} />
       <p>Applies to new uploads. Existing albums and results stay available. Earlier uploads keep their original profile.</p>
       {selectedId !== null && !configured && <p role="status">Automatic processing is blocked for this profile. No other profile will be used.</p>}
       {profile && <>
         <SelectedProfileModel profile={profile} entries={entries} />
-        <AnalysisOnlyNotice editor={editor} row={row} profile={profile} />
+        {row.task === 'face.analysis' && profile.peoplePolicy === null && <p>This is an analysis-only profile. Its results do not appear in People.</p>}
       </>}
       {older.map(entry => <p key={entry.id}>{entry.label} · {entry.modelRevision}: {entry.queued} jobs still queued or running.</p>)}
-      <TaskConsents editor={editor} row={row} draft={draft} profile={profile} />
     </div>
   </li>
 }

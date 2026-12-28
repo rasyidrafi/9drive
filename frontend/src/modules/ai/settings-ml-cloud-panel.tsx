@@ -116,8 +116,8 @@ function CloudSubmitActions({ state, cloud, disabled, saving, deleting }: {
 }) {
   const confirmDisabled = disabled || state.view.retired || state.view.selectedModel === undefined
   return <div className="flex items-center gap-3 flex-wrap">
-    <Button size="sm" disabled={confirmDisabled} type="submit">{saving ? 'Saving…' : cloud !== null ? 'Update cloud schedule' : 'Enable cloud schedule'}</Button>
-    {cloud !== null && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void state.disable()}>{deleting ? 'Disabling…' : 'Disable cloud schedule'}</Button>}
+    <Button size="sm" disabled={confirmDisabled} loading={saving} type="submit">{cloud !== null ? 'Update cloud schedule' : 'Enable cloud schedule'}</Button>
+    {cloud !== null && <Button type="button" size="sm" variant="outline" disabled={disabled} loading={deleting} onClick={() => void state.disable()}>Disable cloud schedule</Button>}
   </div>
 }
 

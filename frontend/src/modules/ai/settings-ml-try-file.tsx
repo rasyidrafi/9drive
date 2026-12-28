@@ -186,7 +186,7 @@ export function TryFile({
     <Dialog
       busy={state.saving}
       open
-      title={`Try one ${state.kind}`}
+      title={`Queue one ${state.kind}`}
       className="storage-dialog"
       onClose={() => {
         if (!state.saving) onClose()

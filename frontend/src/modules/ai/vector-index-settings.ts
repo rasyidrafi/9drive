@@ -168,6 +168,9 @@ export function createVectorIndexSettings(api: VectorApi) {
     setConsent(kind: keyof VectorPolicy, allowed: boolean) {
       if (snapshot.phase === 'ready' && snapshot.draft) update({ draft: { ...snapshot.draft, [kind]: allowed }, notice: null })
     },
+    reset() {
+      if (snapshot.phase === 'ready' && snapshot.status && vectorPolicyChanged(snapshot)) update({ draft: snapshot.status.policy, notice: null })
+    },
     save() {
       if (snapshot.phase === 'ready' && snapshot.draft && vectorPolicyChanged(snapshot)) return savePolicy(snapshot.draft)
     },

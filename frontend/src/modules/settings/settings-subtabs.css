@@ -1,0 +1,9 @@
+.settings-subtabs {
+  display: inline-flex; flex-wrap: wrap; justify-self: start; width: fit-content; gap: 3.5px; padding: 3.5px;
+  border-radius: 10px; background: var(--inset); color: var(--dim);
+  font-size: 13px; font-weight: 600;
+}
+.settings-subtabs a { padding: 5.25px 10.5px; border-radius: 7px; }
+.settings-subtabs a:hover { color: var(--ink); }
+.settings-subtabs a[aria-current] { color: var(--accent); background: var(--surface); box-shadow: var(--shadow-sm); }
+.settings-subtabs span { margin-left: 6px; color: var(--accent); font-size: 12px; }

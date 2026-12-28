@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { useState } from 'react'
 import { ArrowRight, Film, Image as ImageIcon, ScanFace } from 'lucide-react'
@@ -5,7 +6,7 @@ import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { apiFetch } from '@/lib/api'
-import { SettingsRefresh } from './detail'
+import { SettingsFormActions, SettingsRefresh } from './detail'
 import { filteredHash } from './navigation'
 import { WorkerTokenDialog } from './worker-token-dialog'
 import { hasIssuedWorkerToken } from './worker-registration'
@@ -125,7 +126,7 @@ export function MediaJobs() {
   const retry = useRetryFailedJobs({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', refresh: overview.refresh, retry: retryFailedMediaJobs })
   return <PanelContent><section className="storage-stack settings-media" aria-label="Media jobs">
     <SettingsRefresh scope="jobs-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
-    <h4 className="font-semibold">Recent jobs</h4>
+    <SettingsSectionHeader title="Recent jobs" wrap />
     {overview.loading && overview.data === null && <WorkersLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
@@ -146,31 +147,31 @@ export function MediaProcessing() {
     {overview.loading && overview.data === null && <ProcessingLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="thumbnail-settings" aria-busy={overview.loading}>
-      <h4 id="media-automation-title" className="thumbnail-heading">Automatic thumbnail generation</h4>
+      <SettingsSectionHeader id="media-automation-title" title="Automatic thumbnail generation" />
       <div className="thumbnail-generation" aria-labelledby="media-automation-title">
         {automation.automation && <fieldset className="thumbnail-rows" disabled={automation.disabled}>
-          <label className="policy-row">
+          <label className="policy-row policy-row-flat">
             <ImageIcon size={18} aria-hidden="true" />
             <span>Image thumbnails<span className="storage-meta block">Create small previews of photos.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.imageEnabled} checked={automation.automation.imageEnabled}
               onChange={(event) => automation.change('imageEnabled', event.target.checked)} />
           </label>
-          <label className="policy-row">
+          <label className="policy-row policy-row-flat">
             <Film size={18} aria-hidden="true" />
             <span>Video thumbnails<span className="storage-meta block">Use a frame from each video.</span></span>
             <input type="checkbox" role="switch" className="policy-switch" aria-checked={automation.automation.videoEnabled} checked={automation.automation.videoEnabled}
               onChange={(event) => automation.change('videoEnabled', event.target.checked)} />
           </label>
         </fieldset>}
-        <div className="policy-row">
+        <div className="policy-row policy-row-flat">
           <ScanFace size={18} aria-hidden="true" />
           <span>Face thumbnails<span className="storage-meta block">On when face indexing and People grouping are enabled. Requires face analysis.</span></span>
           <span className="thumbnail-status">{overview.data.faceThumbnailsEnabled ? 'Enabled' : 'Off'}</span>
         </div>
-        <div className="flex flex-wrap justify-end gap-2 py-3">
+        <SettingsFormActions>
           <Button variant="outline" disabled={automation.disabled || !automation.dirty} onClick={automation.reset}>Reset changes</Button>
           <Button disabled={automation.disabled || !automation.dirty} loading={automation.saving} onClick={() => void automation.save()}>Save thumbnail settings</Button>
-        </div>
+        </SettingsFormActions>
         <StorageNotice feedback={automation.feedback} />
       </div>
       <MediaBackfillSection policy={overview.data.policy} faceEnabled={overview.data.faceThumbnailsEnabled === true} busy={backfill.busy} disabled={backfill.actionsDisabled} onStart={() => void backfill.startBackfill()} />

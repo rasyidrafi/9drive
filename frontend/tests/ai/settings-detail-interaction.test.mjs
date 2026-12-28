@@ -63,6 +63,9 @@ async function render(panel, jobs = [], options = {}) {
     const path = url.pathname + url.search
     const body = request.body ? JSON.parse(request.body) : undefined
     calls.push({ path, method: request.method || 'GET', body })
+    if (options.beforeRead && !request.method && url.pathname.startsWith('/system/ai/')) await options.beforeRead()
+    const indexResponse = options.indexFetch?.(url.pathname, request.method || 'GET', body)
+    if (indexResponse) return indexResponse
     if (url.pathname.endsWith('/system/ai/builtins') && request.method === 'PATCH') {
       builtins.local = builtins.local.map(worker => !body.workerId || worker.workerId === body.workerId ? { ...worker, enabled: body.enabled } : worker)
       return Response.json({})
@@ -70,7 +73,10 @@ async function render(panel, jobs = [], options = {}) {
     if (url.pathname.endsWith('/system/ai/builtins')) return Response.json(builtins)
     if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? [] : (options.workers || []) })
     if (url.pathname.endsWith('/system/ai/policy')) {
-      if (request.method === 'PUT') policy = { ...body, policyVersion: body.policyVersion + 1, videoFaceEnabled: policy.videoFaceEnabled }
+      if (request.method === 'PUT') {
+        if (options.beforePolicySave) await options.beforePolicySave()
+        policy = { ...policy, ...body, policyVersion: body.policyVersion + 1, videoFaceEnabled: policy.videoFaceEnabled }
+      }
       return Response.json(policy)
     }
     if (url.pathname.endsWith('/system/ai/profiles')) return Response.json({ profiles: options.profiles ?? catalog })
@@ -80,7 +86,7 @@ async function render(panel, jobs = [], options = {}) {
     if (path === '/gallery?kind=video&limit=20') return Response.json({ files: [{ id: 'v1', name: 'clip.mp4', galleryAt: '2026-01-01T00:00:00Z' }] })
     if (url.pathname.endsWith('/system/ai/jobs')) return Response.json(request.method === 'POST' ? { queued: 1 } : { jobs, counts: {} })
     if (options.disableIndex && (url.pathname.endsWith('/system/ai/vector/status') || url.pathname.endsWith('/system/ai/people/status'))) return new Response('{}', { status: 404 })
-    if (url.pathname.endsWith('/system/ai/vector/status')) return Response.json({ healthy: true, indexed: 10, pending: 1, failed: 0, points: 10, lastSyncAt: null, policy: { image: false, face: false } })
+    if (url.pathname.endsWith('/system/ai/vector/status')) return Response.json(options.vectorStatus ?? { healthy: true, indexed: 10, pending: 1, failed: 0, points: 10, lastSyncAt: null, policy: { image: false, face: false } })
     if (url.pathname.endsWith('/system/ai/people/status')) return Response.json({ enabled: false, indexing: true, revision: 1, pending: 0, pendingIndex: 0, failed: 0, processed: 4, review: 0, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: [] })
     if (url.pathname.endsWith('/system/ai/backfill') && options.backfill) return options.backfill(body)
     if (url.pathname.endsWith('/system/ai/jobs/face-job/reprocess')) return Response.json({ queued: 1 })
@@ -308,8 +314,8 @@ test('all four model-agnostic features group workers by exact model and revision
   }
 })
 
-test('automatic face analysis uses the pinned model and keeps face and video opt-ins separate', async () => {
-  await render('processing-ai', [], { preparePolicy: value => { value.videoFaceEnabled = true } })
+for (const videoEnabled of [false, true]) test(`automatic face analysis uses the switch without a separate consent checkbox (video enabled: ${videoEnabled})`, async () => {
+  await render('processing-ai', [], { preparePolicy: value => { value.videoFaceEnabled = videoEnabled } })
   const grid = container.querySelector('.ai-policy-grid')
   assert.equal(grid.children.length, 4)
   assert.equal(grid.querySelectorAll('select').length, 0)
@@ -322,31 +328,30 @@ test('automatic face analysis uses the pinned model and keeps face and video opt
   const embedToggle = embedRow.querySelector('button[aria-expanded]')
   assert.match(embedToggle.textContent, /Image embedding/)
   assert.equal(face.checked, false)
-  assert.equal(faceRow.querySelectorAll('input').length, 1)
+  assert.ok(face.closest('[hidden]') && embed.closest('[hidden]'))
+  assert.match(faceRow.querySelector('button[aria-expanded]').textContent, /Off/)
+  assert.match(embedToggle.textContent, /On/)
   assert.equal(button('Save automatic processing').disabled, true)
   await act(async () => embedToggle.click())
   assert.match(embeddingPicker(embedRow).textContent, /embedding-a/)
-  await act(async () => face.click())
   await act(async () => faceRow.querySelector('button[aria-expanded]').click())
+  assert.ok(face.closest('[hidden]') === null)
+  await act(async () => face.click())
+  assert.match(faceRow.querySelector('button[aria-expanded]').textContent, /On/)
   assert.ok(faceRow.querySelector('select, input[maxlength="96"]') === null)
   const faceModelCard = faceRow.querySelector('[role="region"][aria-label="Face analysis models and workers"]')
   assert.ok(faceModelCard)
   assert.ok(faceModelCard.textContent.includes(faceModel.modelRevision))
-  const [, consent, video] = faceRow.querySelectorAll('input[type="checkbox"]')
-  assert.equal(consent.checked, false)
-  assert.equal(video.checked, false)
-  assert.equal(video.disabled, true)
-  await act(async () => consent.click())
-  assert.equal(video.checked, false)
-  assert.equal(video.disabled, false)
+  assert.equal(faceRow.querySelectorAll('input[type="checkbox"]').length, 1)
+  assert.equal(faceRow.textContent.includes('sampled video frames'), videoEnabled)
   await act(async () => button('Save automatic processing').click())
   const save = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT')
-  assert.equal(save.body.faceConsent, true)
-  assert.equal(save.body.videoFaceConsent, false)
+  assert.equal('faceConsent' in save.body, false)
+  assert.equal('videoFaceConsent' in save.body, false)
   assert.equal('videoFaceEnabled' in save.body, false)
   assert.equal(save.body.policyVersion, 8)
   assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, profileId: 'face-a' })
-  assert.ok(button('Try one image'))
+  assert.ok(button('Queue one file'))
 })
 
 test('face profile dropdown distinguishes the built-in from an analysis-only profile without workers', async () => {
@@ -405,7 +410,7 @@ test('embedding disclosure matches exact catalog grants when switching default',
   })
   assert.ok(options.hidden)
   assert.ok(document.activeElement === trigger)
-  const fields = () => [...details.querySelectorAll('input')]
+  const fields = () => [...details.querySelectorAll('input:not([role="switch"])')]
   assert.equal(fields().length, 0)
   await chooseEmbedding(row, 'embedding-b')
   assert.equal(fields().length, 0)
@@ -475,13 +480,86 @@ test('legacy opted-out policies stay off until an individual feature is enabled 
   const saved = calls.find(call => call.path === '/system/ai/policy' && call.method === 'PUT').body
   assert.equal('consent' in saved, false)
   assert.deepEqual(saved.tasks.filter(task => task.enabled).map(task => task.task), ['image.embedding'])
-  assert.equal(saved.faceConsent, false)
+  assert.equal('faceConsent' in saved, false)
+})
+
+test('automatic processing save keeps its label and shows a spinner while saving', async () => {
+  let finish
+  await render('processing-ai', [], { beforePolicySave: () => new Promise(resolve => { finish = resolve }) })
+  await act(async () => container.querySelector('[role="switch"][aria-label="Image classification"]').click())
+  const save = button('Save automatic processing')
+  assert.equal(save.disabled, false)
+  await act(async () => save.click())
+  assert.equal(save.disabled, true)
+  assert.equal(save.getAttribute('aria-busy'), 'true')
+  assert.equal(save.querySelector('.opacity-0').textContent, 'Save automatic processing')
+  assert.ok(save.querySelector('svg.animate-spin[aria-hidden="true"]'))
+  await act(async () => finish())
+  assert.equal(save.hasAttribute('aria-busy'), false)
+  assert.equal(save.textContent, 'Save automatic processing')
+})
+
+test('AI subtabs separate settings, library tasks, and historical profiles', async () => {
+  await render('processing-ai')
+  const nav = container.querySelector('nav[aria-label="AI features"]')
+  const active = () => nav.querySelector('[aria-current="page"]').textContent.trim()
+  const go = async name => {
+    const link = [...nav.querySelectorAll('a')].find(node => node.textContent.trim() === name)
+    await act(async () => link.click())
+    assert.equal(active(), name)
+  }
+  const visible = node => Boolean(node && !node.closest('[hidden]'))
+  const settings = () => visible(button('Save automatic processing'))
+  const tasks = () => visible(button('Queue library'))
+  const profiles = () => visible(container.querySelector('#ml-profiles-title'))
+  const initialRequestCount = calls.length
+  assert.equal(active(), 'Settings')
+  assert.deepEqual([settings(), tasks(), profiles()], [true, false, false])
+  await go('Tasks')
+  assert.deepEqual([settings(), tasks(), profiles()], [false, true, false])
+  await go('Historical profiles')
+  assert.deepEqual([settings(), tasks(), profiles()], [false, false, true])
+  await go('Settings')
+  assert.deepEqual([settings(), tasks(), profiles()], [true, false, false])
+  assert.equal(calls.length, initialRequestCount)
+})
+
+test('AI processing subtabs show layout-matched skeletons until their data loads', async () => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  await render('processing-ai', [], { path: '/settings#processing-ai', beforeRead: () => pending })
+  const visible = selector => [...container.querySelectorAll(selector)].find(node => !node.closest('[hidden]'))
+  const go = async (name) => {
+    const tab = [...container.querySelectorAll('nav[aria-label="AI features"] a')].find(link => link.textContent === name)
+    await act(async () => tab.click())
+  }
+  assert.equal(visible('.skeleton').querySelectorAll('.ai-feature-row').length, 6)
+  assert.equal(visible('.skeleton').querySelectorAll('.settings-form-actions .skeleton-bone').length, 2)
+  await go('Tasks')
+  assert.equal(visible('#ml-backfill-title').textContent, 'Existing library')
+  assert.equal(visible('.skeleton').querySelectorAll('.storage-actions .skeleton-bone').length, 2)
+  assert.ok(!visible('select'))
+  await go('Historical profiles')
+  assert.equal(visible('.skeleton').querySelectorAll('ul').length, 2)
+  assert.equal(visible('.skeleton').querySelectorAll('button').length, 0)
+  await act(async () => finish())
+  assert.ok(!visible('.skeleton'))
+  assert.ok(visible('button[aria-label^="embedding-a ·"]'))
+  await go('Tasks')
+  assert.ok(!visible('.skeleton'))
+  assert.ok(visible('#ml-backfill-content select'))
+  await go('Settings')
+  assert.ok(!visible('.skeleton'))
+  assert.equal(container.querySelectorAll('form .ai-feature-row').length, 6)
 })
 
 test('archive and erase disclose distinct impact and only confirm the selected profile', async () => {
-  await render('processing-ai')
-  const historical = [...container.querySelectorAll('li')].find(item => item.querySelector('h5')?.textContent === 'embedding-b')
+  await render('processing-ai', [], { path: '/settings#processing-ai-profiles' })
+  const row = container.querySelector('button[aria-label^="embedding-b ·"]')
+  const historical = row.closest('li')
   const action = text => [...historical.querySelectorAll('button')].find(item => item.textContent === text)
+  assert.equal(action('Archive profile'), undefined)
+  await act(async () => row.click())
   await act(async () => action('Archive profile').click())
   let dialog = container.querySelector('dialog')
   assert.match(dialog.textContent, /even if you restore it later/)
@@ -505,7 +583,7 @@ test('profile diagnostics load only on demand, abort when collapsed, and show se
   const profileA = { ...catalog[0], queued: 5 }
   let firstSignal
   let resolveFirst
-  await render('processing-ai', [], { profiles: [profileA, catalog[1]], profileStatus: (path, signal) => {
+  await render('processing-ai', [], { path: '/settings#processing-ai-profiles', profiles: [profileA, catalog[1]], profileStatus: (path, signal) => {
     assert.equal(path, '/system/ai/profiles/embedding-a/status')
     if (!firstSignal) {
       firstSignal = signal
@@ -515,61 +593,86 @@ test('profile diagnostics load only on demand, abort when collapsed, and show se
   } })
   const requests = () => calls.filter(call => call.path.includes('/profiles/') && call.path.endsWith('/status'))
   assert.equal(requests().length, 0)
-  const disclosure = container.querySelector('button[aria-label^="Show diagnostics for embedding-a"]')
-  const card = disclosure.closest('li')
-  assert.match(card.textContent, /5 queued or running/)
+  const row = container.querySelector('button[aria-label^="embedding-a ·"]')
+  const card = row.closest('li')
+  assert.equal(row.getAttribute('aria-expanded'), 'false')
+  await act(async () => row.click())
+  assert.match(card.textContent, /Queued or running5/)
+  assert.equal(requests().length, 0)
+  const disclosure = card.querySelector('button[aria-expanded="false"]')
   await act(async () => disclosure.click())
   const panel = document.getElementById(disclosure.getAttribute('aria-controls'))
   assert.match(panel.textContent, /Checking profile diagnostics/)
   assert.equal(requests()[0].path, '/system/ai/profiles/embedding-a/status')
   assert.equal(firstSignal.aborted, false)
-  await act(async () => disclosure.click())
+  const requestCount = calls.length
+  const nav = container.querySelector('nav[aria-label="AI features"]')
+  await act(async () => nav.querySelector('a[href$="#processing-ai-tasks"]').click())
+  await act(async () => nav.querySelector('a[href$="#processing-ai-profiles"]').click())
+  assert.equal(calls.length, requestCount)
+  assert.equal(firstSignal.aborted, false)
+  assert.equal(disclosure.getAttribute('aria-expanded'), 'true')
+  await act(async () => row.click())
   assert.equal(firstSignal.aborted, true)
   await act(async () => { resolveFirst(Response.json({ ...profileA, diagnostics })); await Promise.resolve() })
-  assert.equal(panel.textContent, '')
-  await act(async () => disclosure.click())
-  assert.equal(panel.hidden, false)
-  assert.match(panel.textContent, /Registered4Online2Routable1/)
-  assert.match(panel.textContent, /Queued2Running3Failed4/)
-  assert.match(panel.textContent, /Pending2Failed1Awaiting cleanup6/)
-  assert.match(panel.textContent, /People grouping enabledFaces7Identities3/)
-  assert.match(panel.textContent, /Blocked: Current routing rules do not allow an available matching worker/)
+  assert.ok(document.getElementById(panel.id) === null)
+  await act(async () => row.click())
+  assert.equal(requests().length, 1)
+  const reopened = card.querySelector('button[aria-expanded="false"]')
+  await act(async () => reopened.click())
+  const details = document.getElementById(reopened.getAttribute('aria-controls'))
+  assert.equal(details.hidden, false)
+  assert.match(details.textContent, /Registered4Online2Routable1/)
+  assert.match(details.textContent, /Queued2Running3Failed4/)
+  assert.match(details.textContent, /Pending2Failed1Awaiting cleanup6/)
+  assert.match(details.textContent, /People grouping enabledFaces7Identities3/)
+  assert.match(details.textContent, /Blocked: Current routing rules do not allow an available matching worker/)
   assert.deepEqual(requests().map(call => call.path), Array(2).fill('/system/ai/profiles/embedding-a/status'))
+})
+
+test('Tasks only offers the saved default profile even when another profile has an online worker', async () => {
+  const faceGrant = { task: 'face.analysis', ...faceModel }
+  const worker = { id: 'worker-5', name: 'Local face model', status: 'active', online: true, grants: [faceGrant] }
+  const alternative = { ...catalog.find(row => row.id === 'face-a'), id: 'face-b', label: 'Alternative face profile', modelRevision: 'v2' }
+  await render('processing-ai', [], { path: '/settings#processing-ai-tasks', profiles: [...catalog, alternative], workers: [worker,
+    { ...worker, id: 'offline-face', online: false },
+    { ...worker, id: 'online-alternative', grants: [{ ...faceGrant, modelRevision: 'v2' }] },
+  ], preparePolicy: value => { value.tasks.find(row => row.task === 'face.analysis').profileId = 'face-a' } })
+  const panel = container.querySelector('#ml-backfill-content')
+  await choose(panel.querySelector('select'), 'face.analysis')
+  const status = panel.querySelector('[role="status"]')
+  assert.equal(status.textContent, '1 online')
+  assert.equal(status.dataset.online, 'true')
+  assert.equal(panel.querySelectorAll('select').length, 1)
+  assert.match(panel.textContent, /Default profileface-a/)
+  assert.doesNotMatch(panel.textContent, /Alternative face profile/)
 })
 
 test('the legacy queue deep link opens Existing library without starting a run', async () => {
   await render('processing-ai', [], { path: '/settings#ml-queue' })
-  const disclosure = button('Run tasks')
-  assert.equal(disclosure.getAttribute('aria-expanded'), 'true')
-  assert.equal(container.querySelector('#ml-backfill-content').hidden, false)
+  assert.ok(button('Queue library'))
   assert.equal(document.activeElement.id, 'ml-backfill-title')
   assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
 })
 
-test('existing-library runs keep consent, show progress while collapsed and reveal completion', async () => {
+test('existing-library runs require confirmation and keep progress when changing tabs', async () => {
   let finish
-  const worker = { id: 'worker-0', name: 'Worker', status: 'active', online: true, lastSeenAt: new Date().toISOString(), grants: [{ task: 'image.classification' }] }
-  await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }) })
-  const disclosure = button('Run tasks')
-  const panel = container.querySelector('#ml-backfill-content')
-  assert.equal(disclosure.getAttribute('aria-expanded'), 'false')
-  assert.equal(panel.hidden, true)
-  await act(async () => disclosure.click())
-  const select = [...panel.querySelectorAll('select')].find(item => [...item.options].some(option => option.textContent.includes('Image classification')))
-  await choose(select, 'image.classification')
-  const consent = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')
-  const queue = button('Queue my library')
-  assert.equal(queue.disabled, true)
-  await act(async () => consent.click())
-  assert.equal(queue.disabled, false)
-  await act(async () => queue.click())
+  const worker = { id: 'worker-0', name: 'Worker', status: 'active', online: true, grants: [{ task: 'image.classification' }] }
+  await render('processing-ai', [], { path: '/settings#processing-ai-tasks', workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }) })
+  await choose(container.querySelector('#ml-backfill-content select'), 'image.classification')
+  await act(async () => button('Queue library').click())
+  assert.match(container.querySelector('dialog').textContent, /never originals/)
+  assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
+  await act(async () => button('Cancel').click())
+  assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
+  await act(async () => button('Queue library').click())
+  await act(async () => button('Confirm and queue').click())
   assert.ok(finish)
   assert.match(container.querySelector('#ml-queue').textContent, /Queueing in batches/)
-  await act(async () => disclosure.click())
-  assert.equal(panel.hidden, true)
-  assert.match(container.querySelector('#ml-queue').textContent, /Queueing in batches/)
+  const switchTab = hash => act(async () => container.querySelector(`nav[aria-label="AI features"] a[href$="${hash}"]`).click())
+  await switchTab('#processing-ai')
   await act(async () => { finish(Response.json({ queued: 2, nextCursor: null })); await Promise.resolve() })
-  assert.equal(panel.hidden, false)
+  await switchTab('#processing-ai-tasks')
   assert.match(container.querySelector('#ml-queue').textContent, /Library scan complete.*2 jobs added/)
   assert.equal(calls.filter(call => call.path === '/system/ai/backfill').length, 1)
 })
@@ -636,6 +739,10 @@ test('each active admin tab has one title Refresh bound only to its own panel', 
     assert.equal(buttons.length, 1, hash)
     assert.equal(buttons[0].disabled, false, hash)
     assert.equal([...container.querySelectorAll('button')].filter(item => item.textContent.trim() === 'Refresh' && !item.closest('[hidden]')).length, 1, hash)
+    if (active === 'jobs') {
+      const recent = [...container.querySelectorAll('.settings-section-header h4')].find(title => title.textContent === 'Recent jobs')
+      assert.ok(recent, `${hash} should have the shared Recent jobs heading`)
+    }
     calls.length = 0
     await act(async () => buttons[0].click())
     assert.deepEqual(calls.map(call => call.path).sort(), expected.toSorted(), hash)
@@ -643,26 +750,216 @@ test('each active admin tab has one title Refresh bound only to its own panel', 
   }
 })
 
-test('Index & people keeps independent refresh actions and explicit indexing consent', async () => {
+test('Processing uses the same content and section header layout across primary tabs', async () => {
+  await render('workers-ai')
+  await act(async () => root.unmount()); root = undefined; container.remove()
+  container = document.body.appendChild(document.createElement('div')); root = createRoot(container)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input, request) => {
+    const { pathname } = new URL(String(input), 'https://9drive.test')
+    if (pathname === '/system/media/overview') return Response.json({ policy: {}, outputBytes: 0 })
+    if (pathname === '/compression') return Response.json({ policy: { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }, jobs: [], savedBytes: '0', savedImageBytes: '0', savedVideoBytes: '0' })
+    return originalFetch(input, request)
+  }
+  try {
+    await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing'] },
+      createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
+    const tabs = container.querySelector('nav[aria-label="Processing"]')
+    const cases = [
+      ['Thumbnails', 'Automatic thumbnail generation'], ['Compression', 'New uploads & imports'],
+      ['AI features', 'AI features'], ['Index & people', 'Similarity indexing'],
+    ]
+    for (const [tab, title] of cases) {
+      await act(async () => [...tabs.querySelectorAll('a')].find(link => link.textContent === tab).click())
+      const [content, ...others] = [...container.querySelectorAll('.processing-tab-content')].filter(node => !node.hidden)
+      assert.equal(others.length, 0, tab)
+      const visible = selector => [...content.querySelectorAll(selector)].filter(node => !node.closest('[hidden], [style*="display: none"]'))
+      const [header] = visible('.settings-section-header')
+      assert.equal(header.querySelector('h4').textContent, title)
+      assert.ok(header.classList.contains('h-[34px]'))
+      if (tab === 'Thumbnails' || tab === 'Index & people') {
+        const row = header.nextElementSibling.querySelector('.policy-row.policy-row-flat')
+        assert.ok(row, `${tab} should start with the shared flat policy row directly below the heading`)
+      }
+      assert.equal(visible('.settings-subtabs').length, tab === 'Compression' || tab === 'AI features' ? 1 : 0)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Index & people refreshes both statuses from one header button and keeps explicit indexing consent', async () => {
   await render('workers-ai')
   await act(async () => root.unmount()); root = undefined; container.remove()
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/settings#processing-index'] },
     createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
   await act(async () => {})
-  assert.ok(container.querySelector('.processing-view .settings-detail-header button') === null)
-  const index = button('Refresh index status'), people = button('Refresh People status')
-  assert.ok(index && !index.disabled && people && !people.disabled)
-  const indexSection = index.closest('section')
-  assert.equal(indexSection.querySelectorAll('input[type="checkbox"]').length, 2)
+  const buttons = container.querySelectorAll('.processing-view .settings-detail-header button')
+  assert.equal(buttons.length, 1)
+  const [refresh] = buttons
+  assert.equal(refresh.textContent.trim(), 'Refresh')
+  assert.ok(!button('Refresh index status') && !button('Refresh People status'))
+  const title = container.querySelector('#ml-vector-title')
+  assert.ok(title.parentElement.classList.contains('settings-section-header'))
+  const indexSection = title.closest('section')
+  assert.equal(indexSection.querySelectorAll('input[role="switch"]').length, 2)
   assert.match(indexSection.textContent, /I allow indexing of image embeddings/)
   assert.match(indexSection.textContent, /I consent to indexing biometric face vectors/)
+  assert.match(indexSection.querySelector('fieldset + .settings-policy-note summary').textContent, /Index online/)
+  const originalFetch = globalThis.fetch
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  globalThis.fetch = async (input, request) => {
+    const response = await originalFetch(input, request)
+    if (String(input).endsWith('/system/ai/people/status')) await pending
+    return response
+  }
   calls.length = 0
-  await act(async () => index.click())
-  assert.deepEqual(calls.map(call => call.path), ['/system/ai/vector/status'])
-  calls.length = 0
-  await act(async () => people.click())
-  assert.deepEqual(calls.map(call => call.path), ['/system/ai/people/status'])
+  await act(async () => refresh.click())
+  assert.deepEqual(calls.map(call => call.path).sort(), ['/system/ai/people/status', '/system/ai/vector/status'])
+  assert.equal(refresh.disabled, true)
+  assert.equal(refresh.getAttribute('aria-busy'), 'true')
+  await act(async () => finish())
+  assert.equal(refresh.disabled, false)
+  globalThis.fetch = originalFetch
+})
+
+test('indexing choices keep matching profiles with each consent and expose failed and unlisted profiles', async () => {
+  const scope = (profileId, state, failed = 0) => ({ profileId, state, retainIndex: true, pending: 0, indexed: 0, failed, cleanupPending: 0 })
+  await render('processing-index', [], { path: '/settings#processing-index', vectorStatus: {
+    healthy: true, indexed: 0, pending: 0, failed: 2, points: 0, lastSyncAt: null, policy: { image: false, face: true },
+    profiles: [scope('embedding-a', 'failed', 2), scope('face-a', 'ready'), scope('unknown', 'retained')],
+  } })
+  const index = container.querySelector('section[aria-labelledby="ml-vector-title"]')
+  const [image, face] = index.querySelectorAll('fieldset > div')
+  const imageSwitch = image.querySelector('input[role="switch"]')
+  const faceSwitch = face.querySelector('input[role="switch"]')
+  const label = control => document.getElementById(control.getAttribute('aria-labelledby')).textContent
+  assert.equal(label(imageSwitch), 'Similar photos')
+  assert.equal(label(faceSwitch), 'Face matching')
+  assert.equal(imageSwitch.checked, false)
+  assert.equal(faceSwitch.checked, true)
+  assert.match(document.getElementById(faceSwitch.getAttribute('aria-describedby')).textContent, /I consent to indexing biometric face vectors/)
+  assert.match(index.textContent, /Other profile detailsUnlisted profile/)
+  const imageDisclosure = image.querySelector('button[aria-expanded]')
+  const faceDisclosure = face.querySelector('button[aria-expanded]')
+  const panel = control => document.getElementById(control.getAttribute('aria-controls'))
+  assert.match(imageDisclosure.textContent, /Index needs attention/)
+  assert.doesNotMatch(imageDisclosure.textContent, /Find photos that look alike/)
+  assert.match(faceDisclosure.textContent, /Uses biometric face data to group faces in People/)
+  assert.equal(panel(imageDisclosure).hidden, true)
+  assert.equal(panel(faceDisclosure).hidden, true)
+  await act(async () => imageDisclosure.click())
+  assert.equal(panel(imageDisclosure).hidden, false)
+  assert.match(panel(imageDisclosure).textContent, /embedding-a.*Indexed0Pending0Failed2Awaiting cleanup0/)
+  assert.equal(imageSwitch.checked, false)
+  await act(async () => faceDisclosure.click())
+  assert.match(panel(faceDisclosure).textContent, /face-a/)
+  assert.equal(faceSwitch.checked, true)
+  assert.equal(button('Retry index').disabled, false)
+  const reset = [...index.closest('.settings-index').querySelectorAll('.settings-form-actions button')].find(control => control.textContent === 'Reset changes')
+  const save = button('Save changes')
+  const indexStatus = [...index.querySelectorAll('summary')].find(summary => summary.textContent.includes('Index online'))
+  assert.ok(indexStatus.compareDocumentPosition(reset) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(reset.disabled && save.disabled)
+  await act(async () => imageSwitch.click())
+  await act(async () => faceSwitch.click())
+  assert.equal(imageSwitch.checked, true)
+  assert.equal(faceSwitch.checked, false)
+  assert.equal(button('Retry index').disabled, true)
+  assert.ok(!reset.disabled && !save.disabled)
+  await act(async () => reset.click())
+  assert.equal(imageSwitch.checked, false)
+  assert.equal(faceSwitch.checked, true)
+  assert.equal(button('Retry index').disabled, false)
+  assert.ok(reset.disabled && save.disabled)
+  assert.ok(calls.every(call => call.method === 'GET'))
+})
+
+test('an empty missing index is not flagged, but a missing index with results is', async () => {
+  const missing = { state: 'missing', retainIndex: true, indexed: 0, pending: 0, failed: 0, cleanupPending: 0 }
+  await render('processing-index', [], { path: '/settings#processing-index', vectorStatus: {
+    healthy: true, indexed: 2, pending: 0, failed: 0, points: 0, lastSyncAt: null, policy: { image: true, face: true },
+    profiles: [{ ...missing, profileId: 'embedding-a' }, { ...missing, profileId: 'face-a', indexed: 2 }],
+  } })
+  const [image, face] = container.querySelectorAll('section[aria-labelledby="ml-vector-title"] fieldset > div')
+  const disclosure = row => row.querySelector('button[aria-expanded]')
+  assert.doesNotMatch(disclosure(image).textContent, /Index needs attention/)
+  assert.match(disclosure(face).textContent, /Index needs attention/)
+  await act(async () => disclosure(image).click())
+  await act(async () => disclosure(face).click())
+  assert.match(image.textContent, /Nothing to index yet/)
+  assert.doesNotMatch(image.textContent, /Retry index/)
+  assert.match(face.textContent, /Collection missing/)
+  assert.match(face.textContent, /Retry index/)
+})
+
+test('one Save below People applies both index choices before enabling grouping', async () => {
+  let indexPolicy = { image: false, face: false }
+  let enabled = false
+  let revision = 1
+  await render('processing-index', [], { path: '/settings#processing-index', indexFetch(path, method, body) {
+    if (path.endsWith('/vector/status')) return Response.json({ healthy: true, indexed: 0, pending: 0, failed: 0, points: 0, policy: indexPolicy, lastSyncAt: null })
+    if (path.endsWith('/people/status')) return Response.json({ enabled, indexing: indexPolicy.face, revision, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, lastSyncAt: null, workerAvailable: true, healthy: true, canUndo: false, undoConflict: null, history: [], mergeQuestions: [] })
+    if (path.endsWith('/vector/policy') && method === 'PUT') {
+      indexPolicy = body
+      return Response.json(indexPolicy)
+    }
+    if (path.endsWith('/people/policy') && method === 'PUT') {
+      assert.equal(indexPolicy.face, true)
+      assert.equal(body.revision, revision)
+      enabled = body.enabled
+      return Response.json({ revision: ++revision })
+    }
+  } })
+  const settings = container.querySelector('.settings-index')
+  const people = settings.querySelector('section[aria-labelledby="ml-people-title"]')
+  const [image, face, grouping] = settings.querySelectorAll('input[role="switch"]')
+  const save = button('Save changes')
+  const reset = [...settings.querySelectorAll('.settings-form-actions button')].find(control => control.textContent === 'Reset changes')
+  assert.ok(people.compareDocumentPosition(save) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(reset.disabled && save.disabled && grouping.disabled)
+  const disclosure = people.querySelector('.policy-row.policy-row-flat button[aria-expanded]')
+  const details = document.getElementById(disclosure.getAttribute('aria-controls'))
+  await act(async () => disclosure.click())
+  assert.match(details.textContent, /Grouping progress/)
+  assert.match(details.textContent, /Delete People data/)
+  const stage = () => act(async () => { image.click(); face.click() })
+  await stage()
+  await act(async () => grouping.click())
+  assert.equal(grouping.checked, true)
+  assert.ok(!container.querySelector('dialog'))
+  await act(async () => reset.click())
+  assert.deepEqual([image.checked, face.checked, grouping.checked], [false, false, false])
+  assert.ok(reset.disabled && save.disabled)
+  await stage()
+  await act(async () => grouping.click())
+  assert.match(people.textContent, /Use biometric face data/)
+  assert.ok(calls.every(call => call.method === 'GET'))
+  await act(async () => save.click())
+  assert.deepEqual(calls.filter(call => call.method === 'PUT').map(call => [call.path, call.body]), [
+    ['/system/ai/vector/policy', { image: true, face: true }],
+    ['/system/ai/people/policy', { enabled: true, revision: 1 }],
+  ])
+  assert.deepEqual([image.checked, face.checked, grouping.checked], [true, true, true])
+  assert.ok(button('Manage saved names').parentElement === button('Delete People data').parentElement)
+  assert.ok(reset.disabled && save.disabled)
+  assert.ok(!container.querySelector('dialog'))
+})
+
+test('a failed indexing write does not submit the staged People enable', async () => {
+  await render('processing-index', [], { path: '/settings#processing-index', indexFetch(path, method) {
+    if (path.endsWith('/vector/policy') && method === 'PUT') return new Response('{}', { status: 500 })
+  } })
+  const [, face, grouping] = container.querySelectorAll('.settings-index input[role="switch"]')
+  await act(async () => face.click())
+  await act(async () => grouping.click())
+  await act(async () => button('Save changes').click())
+  const writes = calls.filter(call => call.method === 'PUT')
+  assert.deepEqual(writes.map(call => call.path), ['/system/ai/vector/policy'])
+  assert.match(container.querySelector('.settings-index').textContent, /The People change was not submitted/)
+  assert.equal(button('Save changes').disabled, true)
 })
 
 test('AI title Refresh waits for every snapshot that its handler reloads', async () => {
@@ -726,23 +1023,21 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
   globalThis.fetch = originalFetch
 })
 
-for (const video of [false, true]) test(`face library runs require scoped consent (videos: ${video}) and reveal failures after collapsing`, async () => {
+for (const video of [false, true]) test(`face library runs require scoped consent (videos: ${video}) and show failures`, async () => {
   let finish
   const worker = { id: 'worker-5', name: 'Face worker', status: 'active', online: true,
     grants: [{ task: 'face.analysis', ...faceModel }] }
-  await render('processing-ai', [], { workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
+  await render('processing-ai', [], { path: '/settings#processing-ai-tasks', workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }),
     preparePolicy: value => {
       value.videoFaceEnabled = video
       value.tasks.find(row => row.task === 'face.analysis').profileId = 'face-a'
     } })
-  const disclosure = button('Run tasks'), panel = container.querySelector('#ml-backfill-content')
-  await act(async () => disclosure.click())
-  const select = panel.querySelector('select')
-  await choose(select, JSON.stringify(['face-a', 'worker-5']))
-  assert.equal(Boolean(button('Try one video')), video)
-  assert.match(panel.textContent, /Animated GIF and WebP/)
+  const panel = container.querySelector('#ml-backfill-content')
+  await choose(panel.querySelector('select'), 'face.analysis')
+  assert.equal(panel.querySelectorAll('select').length, 1)
   if (video) {
-    await act(async () => button('Try one video').click())
+    await act(async () => button('Queue one file').click())
+    await act(async () => button('Choose video').click())
     const dialog = container.querySelector('dialog')
     await choose(dialog.querySelector('select'), 'v1')
     assert.equal(button('Queue one preview').disabled, true)
@@ -753,21 +1048,15 @@ for (const video of [false, true]) test(`face library runs require scoped consen
     })
     assert.ok(!dialog.isConnected)
     assert.match(container.textContent, /One video queued/)
-    await act(async () => [...panel.querySelectorAll('label')].find(label => label.textContent.includes('all eligible videos')).querySelector('input').click())
   }
-  const general = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('on previews of all eligible images')).querySelector('input')
-  const face = [...panel.querySelectorAll('label')].find(label => label.textContent.includes('I consent to biometric processing for the entire library')).querySelector('input')
-  const queue = button('Queue my library')
-  assert.equal(queue.disabled, true)
-  await act(async () => general.click())
-  assert.equal(queue.disabled, true)
-  await act(async () => face.click())
-  assert.equal(queue.disabled, false)
-  await act(async () => queue.click())
+  await act(async () => button('Queue library').click())
+  const confirmation = container.querySelector('dialog')
+  assert.match(confirmation.textContent, /biometric/)
+  assert.equal(confirmation.querySelectorAll('input[type="checkbox"]').length, Number(video))
+  if (video) await act(async () => confirmation.querySelector('input').click())
+  await act(async () => button('Confirm and queue').click())
   const sent = calls.find(call => call.path === '/system/ai/backfill')
   assert.deepEqual(sent.body, { workerId: 'worker-5', grant: { task: 'face.analysis', ...faceModel }, faceConsent: true, ...(video && { videoFaceConsent: true }) })
-  await act(async () => disclosure.click())
-  assert.equal(panel.hidden, true)
   await act(async () => { finish(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
   assert.equal(panel.hidden, false)
   assert.match(container.querySelector('#ml-queue').textContent, /Could not confirm the next batch/)

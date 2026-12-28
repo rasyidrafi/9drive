@@ -1,3 +1,5 @@
+import { SettingsFormActions } from './detail'
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { ProcessingSummarySkeleton } from './processing-storage-summary'
 import { Button } from '@/components/ui/button'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
@@ -20,7 +22,7 @@ export function OverviewError({ error, data, loading, onRetry }: {
   if (error === '') return null
   return <div className="storage-row">
     <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
-    <Button type="button" variant="outline" size="sm" disabled={loading} onClick={onRetry}>{loading ? 'Retrying…' : 'Retry'}</Button>
+    <Button type="button" variant="outline" size="sm" loading={loading} onClick={onRetry}>Retry</Button>
   </div>
 }
 
@@ -39,10 +41,14 @@ export function WorkersLoading() {
 
 export function ProcessingLoading() {
   return <LoadingRegion label="Loading media processing…" className="thumbnail-settings">
-    <h4 className="thumbnail-heading">Automatic thumbnail generation</h4>
-    <div className="thumbnail-generation">{[0, 1, 2].map(index => <div className="policy-row" key={index}>
-      <Bone w={18} h={18} /><Lines width="68%" /><Bone w={38} h={20} />
-    </div>)}</div>
+    <SettingsSectionHeader title="Automatic thumbnail generation" />
+    <div className="thumbnail-generation">
+      <div className="thumbnail-rows">{['image', 'video'].map(kind => <div className="policy-row policy-row-flat" key={kind}>
+        <Bone w={18} h={18} /><Lines width="68%" /><Bone w={38} h={22} />
+      </div>)}</div>
+      <div className="policy-row policy-row-flat"><Bone w={18} h={18} /><Lines width="82%" /><Bone w={46} h={14} /></div>
+      <SettingsFormActions><Bone w={126} h={40} /><Bone w={190} h={40} /></SettingsFormActions>
+    </div>
     <div className="thumbnail-backfill storage-row">
       <div className="skeleton-text">
         <Bone w={110} h={18} />

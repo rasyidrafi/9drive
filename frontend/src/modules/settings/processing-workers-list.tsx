@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { CompressionJobTime as ProcessingTime } from './compression-job-presentation'
@@ -76,9 +77,7 @@ export function ProcessingBuiltinSection({
     >
       <div className="storage-row">
         <div className="settings-processing-heading">
-          <h4 id="processing-builtin-title" className="font-semibold">
-            Built-in worker
-          </h4>
+          <SettingsSectionTitle id="processing-builtin-title">Built-in worker</SettingsSectionTitle>
           <p className="storage-meta">
             {formatProcessingTasks(tasks)} · Capacity {state.concurrency}
           </p>
@@ -156,9 +155,10 @@ function ProcessingWorkerRow({
               variant="danger"
               aria-label={`Revoke ${worker.name}`}
               disabled={readBlocked || changingWorker !== null}
+              loading={changingWorker === worker.id}
               onClick={() => requestRevoke(worker)}
             >
-              {changingWorker === worker.id ? 'Updating…' : 'Revoke'}
+              Revoke
             </Button>
           </div>
         )}

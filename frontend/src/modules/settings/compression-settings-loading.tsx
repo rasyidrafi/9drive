@@ -33,7 +33,7 @@ export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
   const review = tab === 'review'
   return <div className="storage-stack compression-owner-history">
     <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'}>
-      {!review && <Bone w="32%" h={34} />}
+      {!review && <div className="storage-field settings-compression-filter" aria-hidden="true"><Bone h={34} /></div>}
     </SettingsSectionHeader>
     {review ? <CompressionReviewLoading /> : <CompressionJobsLoading />}
   </div>
@@ -41,7 +41,7 @@ export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
 
 export function CompressionReviewLoading() {
   return <LoadingRegion label="Loading copies awaiting review…">
-    <div className="settings-review-head"><Bone w={80} h={15} /></div>
+    <div className="settings-review-head"><span className="flex items-center gap-2"><Bone w={15} h={15} /><Bone w={56} h={14} /></span></div>
     {['first', 'second'].map(key => <div key={key} className="settings-review-row">
       <Bone w={15} h={15} />
       <div className="settings-review-file"><Bone w={44} h={44} /><Lines width="68%" /></div>

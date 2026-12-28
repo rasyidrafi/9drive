@@ -1,10 +1,12 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useVisited } from '@/modules/settings/settings-panel'
 import { Server } from 'lucide-react'
-import { Bone, LoadingRegion, Skeleton } from '@/components/ui/skeleton'
+import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { SettingsRefresh } from '@/modules/settings/detail'
-import { LibraryBackfill } from './settings-ml-backfill'
+import { SettingsRefresh, SettingsSubtabs } from '@/modules/settings/detail'
+import { processingAiHash, processingAiTabForHash, processingAiTabs, type ProcessingAiTab } from '@/modules/settings/navigation'
+import { LibraryBackfill, LibraryBackfillLoading } from './settings-ml-backfill'
 import type { BackfillRunner } from './settings-ml-backfill-model'
 import { BuiltinWorkersSection } from './settings-ml-builtins'
 import { AutomaticPolicyPanel } from './settings-ml-policy-panel'
@@ -17,21 +19,28 @@ import { AiRoutingSection } from './settings-ml-routing-panel'
 
 type WorkersSnapshot = Snapshot<{ workers: ImageWorker[] }>
 
-function ProcessingStatus({ workers, builtins, policy, onRefresh }: {
+function aiTabLabel(tab: ProcessingAiTab) {
+  if (tab === 'profiles') return 'Historical profiles'
+  return tab === 'settings' ? 'Settings' : 'Tasks'
+}
+
+function ProcessingAiTabs({ tab }: { tab: ProcessingAiTab }) {
+  return <SettingsSubtabs label="AI features" value={tab} href={processingAiHash}
+    items={processingAiTabs.map(id => ({ id, label: aiTabLabel(id) }))} />
+}
+
+function ProcessingStatus({ workers, builtins, policy, profiles, onRefresh }: {
   workers: WorkersSnapshot
   builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
+  profiles: Snapshot<Profiles>
   onRefresh: () => void
 }) {
-  const showLoading = (workers.loading && workers.data === null) || (builtins.loading && builtins.data === null)
-  const showFailed = workers.failed || builtins.failed || policy.failed
-  return <>
-    {showLoading && <Skeleton variant="field" label="Loading workers…" />}
-    {showFailed && <div className="storage-row"><p role="alert">Could not check worker availability.</p><Button type="button" onClick={onRefresh}>Retry</Button></div>}
-  </>
+  if (!workers.failed && !builtins.failed && !policy.failed && !profiles.failed) return null
+  return <div className="storage-row"><p role="alert">Could not load library task availability.</p><Button type="button" onClick={onRefresh}>Retry</Button></div>
 }
 
-function ProcessingBackfill({ workers, builtins, policy, profiles, runner, changing, hash, onJobsReload }: {
+function ProcessingBackfill({ workers, builtins, policy, profiles, runner, changing, hash, active, onJobsReload }: {
   workers: WorkersSnapshot
   builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
@@ -39,11 +48,13 @@ function ProcessingBackfill({ workers, builtins, policy, profiles, runner, chang
   runner: BackfillRunner
   changing: string | null
   hash: string
+  active: boolean
   onJobsReload: () => void
 }) {
+  if ([workers, builtins, policy, profiles].some(snapshot => snapshot.loading && snapshot.data === null)) return <LibraryBackfillLoading />
   if (workers.data === null || builtins.data === null) return null
   const unavailable = workers.failed || builtins.failed || policy.failed || profiles.failed || changing !== null
-  return <LibraryBackfill builtins={builtins.data} policy={policy.data} profiles={profiles.data?.profiles ?? []} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} />
+  return <LibraryBackfill builtins={builtins.data} policy={policy.data} profiles={profiles.data?.profiles ?? []} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} active={active} />
 }
 
 function processingLoading({ workers, externalWorkers, builtins, policy }: {
@@ -68,15 +79,21 @@ export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, 
   onJobsReload: () => void
 }) {
   const loading = profiles.loading || processingLoading({ workers, externalWorkers, builtins, policy })
-  return <>
+  const tab = processingAiTabForHash(hash)
+  return <div className="storage-stack">
     <SettingsRefresh scope="processing-ai" disabled={loading} busy={loading} onClick={onRefresh} />
-    <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
-    <div className="pt-4">
-      <ProcessingStatus workers={workers} builtins={builtins} policy={policy} onRefresh={onRefresh} />
-      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} onJobsReload={onJobsReload} />
+    <ProcessingAiTabs tab={tab} />
+    <div hidden={tab !== 'settings'}>
+      <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
     </div>
-    <div className="pt-4"><ProfilesPanel snapshot={profiles} policy={policy} onSaved={onJobsReload} /></div>
-  </>
+    <div hidden={tab !== 'tasks'}>
+      <ProcessingStatus workers={workers} builtins={builtins} policy={policy} profiles={profiles} onRefresh={onRefresh} />
+      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} active={tab === 'tasks'} onJobsReload={onJobsReload} />
+    </div>
+    <div hidden={tab !== 'profiles'}>
+      <ProfilesPanel snapshot={profiles} policy={policy} onSaved={onJobsReload} />
+    </div>
+  </div>
 }
 
 type WorkerChanges = ReturnType<typeof useWorkerChanges>
@@ -93,7 +110,7 @@ function ExternalWorkersHeader({ externalWorkers, changes, onRegister }: {
     <div className="storage-min">
       <div className="flex flex-wrap items-center gap-2">
         <Server size={17} aria-hidden="true" className="shrink-0 text-dim" />
-        <h4 className="font-semibold">External AI workers</h4>
+        <SettingsSectionTitle>External AI workers</SettingsSectionTitle>
         {data !== null && <span className="text-xs text-dim">{count}</span>}
       </div>
       {data !== null && data.workers.length > 0 && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}

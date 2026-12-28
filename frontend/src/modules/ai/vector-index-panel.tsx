@@ -1,3 +1,6 @@
+import { SettingsToggleRow, SettingsToggleRowSkeleton } from '@/modules/settings/settings-toggle-row'
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
+import { ChevronDown, Images, ScanFace } from 'lucide-react'
 import { useEffect, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/button'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
@@ -7,6 +10,7 @@ import type { AiProfile } from './machine-learning'
 import {
   type createVectorIndexSettings,
   type VectorPolicy,
+  type VectorProfileStatus,
   vectorPolicyChanged,
 } from './vector-index-settings'
 
@@ -14,7 +18,7 @@ type Settings = ReturnType<typeof createVectorIndexSettings>
 type Snapshot = ReturnType<Settings['getSnapshot']>
 type Phase = Snapshot['phase']
 
-function useVectorIndexPanel(settings: Settings) {
+export function useVectorIndexPanel(settings: Settings) {
   const snapshot = useSyncExternalStore(
     settings.subscribe,
     settings.getSnapshot,
@@ -37,43 +41,39 @@ function useVectorIndexPanel(settings: Settings) {
   return snapshot
 }
 
-export function VectorIndexPanel({ settings, profiles }: { settings: Settings; profiles: readonly AiProfile[] }) {
-  const snapshot = useVectorIndexPanel(settings)
+export function VectorIndexPanel({ settings, profiles, snapshot, disabled }: { settings: Settings; profiles: readonly AiProfile[]; snapshot: Snapshot; disabled: boolean }) {
   const { phase, status, draft } = snapshot
   const policy = draft ?? status?.policy
-  const busy = phase === 'loading' || phase === 'saving'
-
   if (phase === 'disabled') return null
 
   return (
-    <section className="storage-stack" aria-labelledby="ml-vector-title">
-      <div className="storage-row gap-y-2">
-        <div className="storage-min">
-          <h4 id="ml-vector-title" tabIndex={-1} className="font-semibold">
-            Similarity indexing
-          </h4>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => void settings.refresh()}
-        >
-          {phase === 'loading' ? 'Refreshing…' : 'Refresh index status'}
-        </Button>
-      </div>
-      <VectorIndexStatus snapshot={snapshot} />
-      <ProfileIndexStatus profiles={profiles} snapshot={snapshot} retry={id => void settings.retryProfile(id)} />
+    <section aria-labelledby="ml-vector-title">
+      <SettingsSectionHeader id="ml-vector-title" tabIndex={-1} title="Similarity indexing" />
+      {phase === 'loading' && !status && <VectorIndexLoading />}
+      <VectorIndexConsent settings={settings} snapshot={snapshot} policy={policy} profiles={profiles} disabled={disabled} />
       <VectorIndexFeedback snapshot={snapshot} />
-      <VectorIndexConsent
-        settings={settings}
-        policy={policy}
-        phase={phase}
-        dirty={vectorPolicyChanged(snapshot)}
-      />
     </section>
   )
+}
+
+const indexChoices = [
+  { kind: 'image', task: 'image.embedding', Icon: Images, title: 'Similar photos', purpose: 'Find photos that look alike.', consent: 'I allow indexing of image embeddings from existing and future results.' },
+  { kind: 'face', task: 'face.analysis', Icon: ScanFace, title: 'Face matching', purpose: 'Uses biometric face data to group faces in People.', consent: 'I consent to indexing biometric face vectors from existing and future results.' },
+] as const
+
+const disclosureClass = 'flex w-fit cursor-pointer list-none items-center gap-1.5 py-1 hover:text-ink'
+
+function DisclosureChevron() {
+  return <ChevronDown size={14} aria-hidden="true" className="shrink-0 -rotate-90 group-open:rotate-0" />
+}
+
+function VectorIndexLoading() {
+  return <LoadingRegion label="Checking index…" className="storage-stack">
+    <div>
+      {indexChoices.map(({ kind }) => <SettingsToggleRowSkeleton key={kind} />)}
+      <div className="settings-policy-note"><Bone w={148} h={18} /></div>
+    </div>
+  </LoadingRegion>
 }
 
 const profileStates = new Map([
@@ -83,139 +83,98 @@ const profileStates = new Map([
   ['missing', 'Collection missing'],
 ])
 
-function ProfileIndexStatus({ profiles, snapshot, retry }: {
-  profiles: readonly AiProfile[]; snapshot: Snapshot; retry: (id: string) => void
+function isEmptyMissingIndex(scope: VectorProfileStatus) {
+  return scope.state === 'missing' && scope.indexed === 0 && scope.pending === 0 && scope.failed === 0 && scope.cleanupPending === 0
+}
+
+function canRetryIndex(scope: VectorProfileStatus) {
+  return !isEmptyMissingIndex(scope) && scope.retainIndex && (scope.state === 'failed' || scope.state === 'recovering' || scope.state === 'missing')
+}
+
+type ProfileEntry = { scope: VectorProfileStatus; profile: AiProfile | undefined }
+
+function needsIndexAttention(entries: ProfileEntry[]) {
+  return entries.some(({ scope }) => canRetryIndex(scope) || scope.failed > 0 || scope.state === 'offline')
+}
+
+function ProfileIndexList({ entries, disabled, retry }: {
+  entries: ProfileEntry[]; disabled: boolean; retry: (id: string) => void
 }) {
-  const scopes = snapshot.status?.profiles
-  if (scopes === undefined || scopes.length === 0) return null
-  const disabled = snapshot.phase !== 'ready' || vectorPolicyChanged(snapshot)
-  return <ul className="storage-stack">
-    {scopes.map(scope => {
-      const profile = profiles.find(entry => entry.id === scope.profileId)
-      const canRetry = scope.retainIndex && (scope.state === 'failed' || scope.state === 'recovering' || scope.state === 'missing')
-      return <li key={scope.profileId} className="storage-row rounded-lg border border-line p-2">
-        <div>
-          <p className="font-medium">{profile ? `${profile.label} · ${profile.modelRevision}` : 'Unlisted profile'}</p>
-          <p className="storage-meta">{profileStates.get(scope.state) ?? 'Index status unknown'} · {scope.indexed} indexed · {scope.pending} pending · {scope.failed} failed · {scope.cleanupPending} awaiting cleanup</p>
+  return <ul className="divide-y divide-line rounded-lg bg-inset text-xs text-dim">
+      {entries.map(({ scope, profile }) => <li key={scope.profileId} className="grid gap-2 p-3">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+          <p className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">{profile ? `${profile.label} · ${profile.modelRevision}` : 'Unlisted profile'}</p>
+          <p>{isEmptyMissingIndex(scope) ? 'Nothing to index yet' : (profileStates.get(scope.state) ?? 'Index status unknown')}</p>
         </div>
-        {canRetry && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => retry(scope.profileId)}>Retry index</Button>}
-      </li>
-    })}
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {([['Indexed', scope.indexed], ['Pending', scope.pending], ['Failed', scope.failed], ['Awaiting cleanup', scope.cleanupPending]] as const).map(([label, count]) =>
+            <div key={label}><dt>{label}</dt><dd className="font-medium tabular-nums text-ink">{count.toLocaleString()}</dd></div>)}
+        </dl>
+        {canRetryIndex(scope) && <div><Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => retry(scope.profileId)}>Retry index</Button></div>}
+      </li>)}
   </ul>
 }
 
-function VectorIndexConsent({
-  settings,
-  policy,
-  phase,
-  dirty,
-}: {
-  settings: Settings
-  policy: VectorPolicy | undefined
-  phase: Phase
-  dirty: boolean
+function IndexChoiceRow({ choice, checked, onChange, entries, disabled, retry }: {
+  choice: (typeof indexChoices)[number]; checked: boolean; onChange: (checked: boolean) => void
+  entries: ProfileEntry[]; disabled: boolean; retry: (id: string) => void
 }) {
-  return (
-    <>
-      {policy && (
-        <form
-          className="storage-stack"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void settings.save()
-          }}
-        >
-          <fieldset className="storage-stack" disabled={phase !== 'ready'}>
-            <legend className="sr-only">Indexing consent</legend>
-            <label className="storage-check items-start">
-              <input
-                type="checkbox"
-                checked={policy.image}
-                onChange={(event) => settings.setConsent('image', event.target.checked)}
-              />
-              <span>I allow indexing of image embeddings from existing and future results.</span>
-            </label>
-            <label className="storage-check items-start">
-              <input
-                type="checkbox"
-                checked={policy.face}
-                onChange={(event) => settings.setConsent('face', event.target.checked)}
-              />
-              <span>
-                I consent to indexing biometric face vectors from existing and future results.
-              </span>
-            </label>
-          </fieldset>
-          {dirty && (
-            <p className="storage-meta">
-              Refreshing discards edits. Turning indexing off stops matching immediately. Only index
-              copies are removed.
-            </p>
-          )}
-          {dirty && phase !== 'failed' && (
-            <div className="storage-actions storage-actions--end">
-              <Button size="sm" type="submit" disabled={phase !== 'ready'}>
-                {phase === 'saving' ? 'Saving…' : 'Save indexing choices'}
-              </Button>
-            </div>
-          )}
-        </form>
-      )}
-      {phase === 'failed' && (
-        <div className="storage-actions storage-actions--end">
-          <Button
-            size="sm"
-            type="button"
-            variant="outline"
-            onClick={() => void settings.withdrawBoth()}
-          >
-            Turn off both kinds of indexing
-          </Button>
-        </div>
-      )}
-      {phase === 'saving' && !policy && (
-        <p role="status" className="storage-meta">
-          Saving withdrawal…
-        </p>
-      )}
-    </>
-  )
+  const { Icon, title, purpose, consent } = choice
+  return <SettingsToggleRow icon={<Icon size={18} />} title={title} description={purpose} switchDescription={consent}
+    checked={checked} onChange={onChange} warning={needsIndexAttention(entries) ? 'Index needs attention' : undefined}>
+    {entries.length > 0 ? <ProfileIndexList entries={entries} disabled={disabled} retry={retry} />
+      : <p className="text-xs text-dim">No profile index details available.</p>}
+  </SettingsToggleRow>
 }
 
-function VectorIndexStatus({ snapshot: { status, phase } }: { snapshot: Snapshot }) {
-  if (!status) {
-    return phase === 'loading' ? (
-      <LoadingRegion label="Checking index…" className="storage-stack">
-        <Bone w={148} h={20} />
-        {['image', 'face'].map((kind) => (
-          <div className="storage-check" key={kind}>
-            <Bone w={16} h={16} />
-            <Bone w="60%" h={12} />
-          </div>
-        ))}
-      </LoadingRegion>
-    ) : null
-  }
+function indexEntries(profiles: readonly AiProfile[], status: Snapshot['status']) {
+  const byId = new Map(profiles.map(profile => [profile.id, profile]))
+  return (status?.profiles ?? []).map(scope => ({ scope, profile: byId.get(scope.profileId) }))
+}
 
-  return (
-    <details className="storage-meta">
-      <summary>
-        {phase !== 'ready' && 'Last known: '}
-        {status.healthy ? 'Index online' : 'Index unavailable'} · {status.indexed.toLocaleString()}{' '}
-        indexed{status.failed > 0 && ` · ${status.failed} failed`}
-      </summary>
-      <p>
-        Qdrant · {status.pending.toLocaleString()} pending · {status.points.toLocaleString()}{' '}
-        vectors
-      </p>
-      {status.lastSyncAt !== null && (
-        <p>
-          Last sync: <time dateTime={status.lastSyncAt}>{formatDate(status.lastSyncAt)}</time>
-        </p>
-      )}
-      <p>The index uses private copies of results. No new analysis runs.</p>
-    </details>
-  )
+function VectorIndexConsent({ settings, snapshot, policy, profiles, disabled }: {
+  settings: Settings; snapshot: Snapshot; policy: VectorPolicy | undefined; profiles: readonly AiProfile[]; disabled: boolean
+}) {
+  const { phase, status } = snapshot
+  const blocked = disabled || phase !== 'ready'
+  const dirty = vectorPolicyChanged(snapshot)
+  const entries = indexEntries(profiles, status)
+  const retry = (id: string) => void settings.retryProfile(id)
+  const otherEntries = entries.filter(({ profile }) => !indexChoices.some(({ task }) => profile?.task === task))
+  return <>
+    {policy && <div>
+      <fieldset disabled={blocked}>
+        <legend className="sr-only">Indexing consent</legend>
+        {indexChoices.map(choice => <IndexChoiceRow key={choice.kind} choice={choice} checked={policy[choice.kind]}
+          onChange={checked => settings.setConsent(choice.kind, checked)} entries={entries.filter(({ profile }) => profile?.task === choice.task)}
+          disabled={blocked || dirty} retry={retry} />)}
+      </fieldset>
+      {otherEntries.length > 0 && <details className="group text-xs text-dim">
+        <summary className={disclosureClass}><DisclosureChevron />Other profile details{needsIndexAttention(otherEntries) && <span className="text-danger">· Needs attention</span>}</summary>
+        <ProfileIndexList entries={otherEntries} disabled={blocked || dirty} retry={retry} />
+      </details>}
+      {status && <VectorIndexStatus status={status} phase={phase} />}
+    </div>}
+
+    {phase === 'failed' && <div className="storage-actions storage-actions--end">
+      <Button size="sm" type="button" variant="outline" disabled={disabled} onClick={() => void settings.withdrawBoth()}>Turn off both kinds of indexing</Button>
+    </div>}
+    {phase === 'saving' && !policy && <p role="status" className="storage-meta">Saving withdrawal…</p>}
+  </>
+}
+
+function VectorIndexStatus({ status, phase }: { status: NonNullable<Snapshot['status']>; phase: Phase }) {
+  return <details className="group storage-meta settings-policy-note">
+    <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 hover:text-ink">
+      <span>{phase !== 'ready' && 'Last known: '}<span className={status.healthy ? 'font-medium text-accent' : 'font-medium text-danger'}>{status.healthy ? 'Index online' : 'Index unavailable'}</span> · {status.indexed.toLocaleString()} indexed{status.failed > 0 && ` · ${status.failed.toLocaleString()} failed`}</span>
+      <DisclosureChevron />
+    </summary>
+    <div className="grid gap-1 pt-1">
+      <p>Qdrant · {status.pending.toLocaleString()} pending · {status.points.toLocaleString()} vectors</p>
+      {status.lastSyncAt !== null && <p>Last sync: <time dateTime={status.lastSyncAt}>{formatDate(status.lastSyncAt)}</time></p>}
+      <p>The index uses private copies of results.</p>
+    </div>
+  </details>
 }
 
 function failureMessage({ notice, status }: Snapshot) {

@@ -44,7 +44,7 @@ function WorkerActions({ worker, changing, disabled, onAction }: {
 }) {
   return <div className="storage-actions">
     {workerActions(worker.status).map(action => <Button key={action} type="button" size="sm" variant={action === 'revoked' ? 'danger' : 'outline'}
-      aria-label={`${workerActionLabel(action)}: ${worker.name}`} disabled={disabled} onClick={() => onAction(worker, action)}>{changing === worker.id ? 'Updating…' : workerActionLabel(action)}</Button>)}
+      aria-label={`${workerActionLabel(action)}: ${worker.name}`} disabled={disabled} loading={changing === worker.id} onClick={() => onAction(worker, action)}>{workerActionLabel(action)}</Button>)}
   </div>
 }
 

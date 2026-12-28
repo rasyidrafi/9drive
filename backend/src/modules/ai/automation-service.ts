@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client'
 import { isVideo, mediaAllowsTask, videoFaceEnabled } from './media-task-policy.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
-import { defaultPolicy, grantApplies, policyChanges, samePolicy, taskSettingsSchema, type Policy } from './automation-policy.js'
+import { defaultPolicy, grantApplies, policyChanges, samePolicy, taskSettingsSchema, resolveFaceConsent, type Policy, type PolicyInput } from './automation-policy.js'
 import { loadCurrentTaxonomy } from './taxonomy-repository.js'
 import { isModelAgnostic } from './tasks.js'
 import { delayAiForFiles } from './compression.js'
@@ -141,16 +141,19 @@ async function applyPolicy(tx: Tx, { userId, current, policy }: { userId: string
   return await policyResponse(tx, { userId, policy: updated, effectiveAt: now })
 }
 
-export function replacePolicy(userId: string, policy: Policy) {
+export function replacePolicy(userId: string, input: PolicyInput) {
   return write(async tx => {
     if (!await activeAdmin(tx, userId)) throw new HttpError(HTTP.FORBIDDEN, 'ADMIN_REQUIRED', 'Administrator access required.')
     await tx.aiAutomationPolicy.createMany({ data: [{ userId, ...defaultPolicy() }], skipDuplicates: true })
     const current = await lockPolicy(tx, userId)
     if (current === undefined) throw new Error('Automation policy missing after creation')
-    if (current.policyVersion !== policy.policyVersion) {
+    if (current.policyVersion !== input.policyVersion) {
       throw new HttpError(HTTP.CONFLICT, 'AI_POLICY_CONFLICT', 'Automation settings changed. Refresh and try again.')
     }
     const before = visiblePolicy(current)
+    const face = input.tasks.find(row => row.task === 'face.analysis' && row.enabled)
+    const profile = face && 'profileId' in face && face.profileId !== null ? getProfile(face.profileId) : undefined
+    const policy = resolveFaceConsent(input, { before, videoSupported: videoFaceEnabled() && profile?.video === true })
     if (samePolicy(before, policy)) return await policyResponse(tx, { userId, policy: before })
     return await applyPolicy(tx, { userId, current, policy })
   })

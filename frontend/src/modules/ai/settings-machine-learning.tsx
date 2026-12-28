@@ -4,12 +4,10 @@ import { Link, useLocation } from 'react-router'
 import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { CompactEmptyState } from '@/components/ui/empty-state'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { createBackfillRunner, type AiProfile } from './machine-learning'
+import { createBackfillRunner } from './machine-learning'
 import { createVectorIndexSettings } from './vector-index-settings'
-import { VectorIndexPanel } from './vector-index-panel'
-import { PeopleSettings } from './people/settings'
+import { ProcessingIndexSection } from './settings-index-section'
 import { filteredHash, settingsSectionHash } from '@/modules/settings/navigation'
 import type { AdminExtensionProps } from '@/admin-extension'
 import { api, vectorIndexApi } from './settings-ml-api'
@@ -24,19 +22,6 @@ export { adminSection } from './settings-ml-admin-section'
 const WORKER_REFRESH_INTERVAL_MS = 30_000
 
 type WorkerChanges = ReturnType<typeof useWorkerChanges>
-
-function ProcessingLinks({ className }: { className: string }) {
-  return (
-    <div className={className}>
-      <Link className="settings-link" to={filteredHash('workers', 'ai')}>
-        Manage workers <ArrowRight size={15} />
-      </Link>
-      <Link className="settings-link" to={filteredHash('jobs', 'ai')}>
-        View jobs <ArrowRight size={15} />
-      </Link>
-    </div>
-  )
-}
 
 function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
   const revoke = changes.revoke
@@ -70,28 +55,6 @@ function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
         </div>
       )}
     </Dialog>
-  )
-}
-
-function ProcessingIndexSection({
-  vectorSettings,
-  profiles,
-}: {
-  vectorSettings: ReturnType<typeof createVectorIndexSettings>
-  profiles: readonly AiProfile[]
-}) {
-  return (
-    <div className="settings-index">
-      <VectorIndexPanel settings={vectorSettings} profiles={profiles} />
-      <PeopleSettings vectorSettings={vectorSettings} />
-      <div className="not-only:hidden">
-        <CompactEmptyState
-          illustration="indexing"
-          title="Indexing and people grouping unavailable"
-          description="These features are not enabled on this server."
-        />
-      </div>
-    </div>
   )
 }
 
@@ -138,11 +101,9 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
           onRefresh={refreshProcessing}
           onJobsReload={() => { jobs.reload(); profiles.reload() }}
         />
-        <ProcessingLinks className="flex gap-5 flex-wrap mt-4" />
       </div>
       <div hidden={panel !== 'processing-index'}>
         <ProcessingIndexSection vectorSettings={vectorSettings} profiles={catalog} />
-        <ProcessingLinks className="flex gap-5 flex-wrap mt-3.5" />
       </div>
       <div hidden={panel !== 'workers-ai'}>
         <WorkersAiPanel

@@ -1,3 +1,5 @@
+import { SettingsFormActions } from './detail'
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import type { Dispatch, SetStateAction } from 'react'
 import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
@@ -59,9 +61,7 @@ export function ProcessingRoutingSection({
       aria-busy={editor.saving}
     >
       <div className="settings-processing-heading">
-        <h4 id="processing-routing-title" className="font-semibold">
-          Processing routing
-        </h4>
+        <SettingsSectionTitle id="processing-routing-title">Processing routing</SettingsSectionTitle>
         <p className="storage-meta">
           Choose which workers can take queued processing tasks. A routing change cancels affected in-flight dispatches.
         </p>
@@ -88,7 +88,7 @@ export function ProcessingRoutingSection({
         </fieldset>
         <StorageNotice feedback={editor.feedback} />
         {editor.dirty && (
-          <div className="storage-actions storage-actions--end">
+          <SettingsFormActions>
             <Button
               type="button"
               variant="outline"
@@ -97,10 +97,10 @@ export function ProcessingRoutingSection({
             >
               Reset changes
             </Button>
-            <Button type="submit" disabled={editor.disabled}>
-              {editor.saving ? 'Saving…' : 'Save routing'}
+            <Button type="submit" disabled={editor.disabled} loading={editor.saving}>
+              Save routing
             </Button>
-          </div>
+          </SettingsFormActions>
         )}
       </form>
     </section>

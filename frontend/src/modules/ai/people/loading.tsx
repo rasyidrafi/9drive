@@ -1,3 +1,4 @@
+import { SettingsToggleRowSkeleton } from '@/modules/settings/settings-toggle-row'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { Bone, EmptySkeleton, LoadingRegion } from '@/components/ui/skeleton'
@@ -8,9 +9,8 @@ export const peopleGrid = `${photoGrid} xl:grid-cols-5`
 
 export function PeopleSettingsLoading() {
   return (
-    <LoadingRegion label="Checking People status…" className="storage-stack">
-      <Bone w="48%" h={20} />
-      <Bone w={156} h={34} />
+    <LoadingRegion label="Checking People status…">
+      <SettingsToggleRowSkeleton />
     </LoadingRegion>
   )
 }

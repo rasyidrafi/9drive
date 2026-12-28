@@ -1,3 +1,4 @@
+import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { useEffect, useState } from 'react'
 import {
   formatCompressionDuration,
@@ -172,9 +173,7 @@ export function ProcessingPerformanceSection({
       aria-labelledby="processing-performance-title"
     >
       <div className="settings-processing-heading">
-        <h4 id="processing-performance-title" className="font-semibold">
-          Performance
-        </h4>
+        <SettingsSectionTitle id="processing-performance-title">Performance</SettingsSectionTitle>
         <p className="storage-meta">
           Average run time excludes queue time. Counts cover up to 500 finished processing jobs and the latest 50 jobs per other queue.
         </p>
@@ -219,9 +218,7 @@ export function ProcessingRunningJobsSection({
       aria-labelledby="processing-running-title"
     >
       <div className="settings-processing-heading">
-        <h4 id="processing-running-title" className="font-semibold">
-          Running jobs
-        </h4>
+        <SettingsSectionTitle id="processing-running-title">Running jobs</SettingsSectionTitle>
         <p className="storage-meta">Live progress and ETA for active processing work.</p>
       </div>
       {activeJobs.length === 0 ? (
@@ -255,9 +252,7 @@ export function ProcessingFailuresSection({
       aria-labelledby="processing-failures-title"
     >
       <div className="settings-processing-heading">
-        <h4 id="processing-failures-title" className="font-semibold">
-          Failures
-        </h4>
+        <SettingsSectionTitle id="processing-failures-title">Failures</SettingsSectionTitle>
         <p className="storage-meta">
           {totalFailed.toLocaleString()} failed{' '}
           {totalFailed === 1 ? 'job' : 'jobs'} recorded across tasks. Only public error

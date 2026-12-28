@@ -1,3 +1,4 @@
+import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { PanelContent, usePanelActive } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -56,13 +57,13 @@ export function CompressionJobsAdmin() {
         busy={loading}
       />
       <p className="storage-meta">Your account only. Review replacements in Compression.</p>
+      <CompressionJobsToolbar status={status} changeStatus={changeStatus} disabled={loading} />
       <CompressionReadError error={error} hasData={Boolean(data)} reload={reload} />
       {data ? (
         <div className="storage-stack" aria-busy={loading}>
           <p className="storage-meta" role="status">
             {formatBytes(data.savedBytes)} saved · {data.jobs.length.toLocaleString()} shown.
           </p>
-          <CompressionJobsToolbar status={status} changeStatus={changeStatus} />
           <StorageNotice feedback={retry.jobFeedback} />
           <CompressionJobsList
             jobs={data.jobs}
@@ -88,14 +89,15 @@ export function CompressionJobsAdmin() {
 function CompressionJobsToolbar({
   status,
   changeStatus,
+  disabled,
 }: {
   status: CompressionStatusFilter
   changeStatus: (next: CompressionStatusFilter) => void
+  disabled: boolean
 }) {
   return (
-    <div className="settings-compression-toolbar">
-      <h4 className="font-semibold">Recent jobs</h4>
-      <CompressionJobStatusFilter value={status} onChange={changeStatus} />
-    </div>
+    <SettingsSectionHeader title="Recent jobs" wrap>
+      <CompressionJobStatusFilter value={status} disabled={disabled} onChange={changeStatus} />
+    </SettingsSectionHeader>
   )
 }
