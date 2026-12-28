@@ -21,7 +21,8 @@
   gap: 24px var(--gap);
 }
 .folio-folders { --columns: 5; margin: 13px 0 31px; }
-.folio-files { --columns: 4; margin-top: 16px; }
+.folio-files { --columns: 4; }
+.folio-files, .folio-trash-list { margin-block-start: 16px; }
 .folio-folders[data-scale=xs] { --columns: 7; }
 .folio-folders[data-scale=sm], .folio-files[data-scale=xs] { --columns: 6; }
 .folio-files[data-scale=sm] { --columns: 5; }

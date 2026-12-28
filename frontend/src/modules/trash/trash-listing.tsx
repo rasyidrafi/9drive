@@ -62,7 +62,7 @@ export function TrashListing({ trash }: { trash: TrashState }) {
           )}
         </div>
       )}
-      <div className="folio-resource-list" aria-busy={!!operation}>
+      <div className={`folio-resource-list${files.length > 0 ? ' folio-trash-list' : ''}`} aria-busy={!!operation}>
         <TrashRows trash={trash} order={order} />
       </div>
     </section>
@@ -118,7 +118,7 @@ function TrashRow({ file, trash, toggle }: { file: TrashFile; trash: TrashState;
   return (
     <li className={`folio-resource-row folio-trash-row${selected ? ' is-selected' : ''}`}>
       <div className="relative">
-        <label className="folio-trash-control min-w-7 justify-center">
+        <label className="folio-trash-control">
           <input
             type="checkbox"
             aria-label={`Select ${file.name}`}
@@ -136,7 +136,7 @@ function TrashRow({ file, trash, toggle }: { file: TrashFile; trash: TrashState;
             </>
           )}
         </ResourceLabel>
-        <button type="button" className="absolute inset-y-0 right-0 left-9 cursor-pointer"
+        <button type="button" className="folio-trash-toggle absolute inset-y-0 end-0 cursor-pointer"
           aria-label={`Toggle selection for ${file.name}`} aria-pressed={selected}
           disabled={!!trash.operation} onClick={event => toggle(event.shiftKey)} />
       </div>

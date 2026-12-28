@@ -267,6 +267,7 @@ function PersonDetail({ data, actions, action, controlsBusy }: {
   return (
     <section aria-labelledby="people-detail-title">
       <AlbumHeader person={detailPerson} revision={data.faces.data?.revision ?? null} run={run} busy={controlsBusy}
+        cover={faces.albumCover}
         headingRef={detailHeadingRef} onBrowse={profileId => nav.setScope({ mode: 'byProfile', profileId })} />
       <div className="people-tabs album-tabs" role="group" aria-label="Album view">
         <button type="button" aria-pressed={!nav.frameMode} onClick={() => nav.setFrameMode(false)}>Media ({detailPerson.photoCount.toLocaleString()})</button>

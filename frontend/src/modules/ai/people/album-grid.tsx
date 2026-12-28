@@ -4,7 +4,8 @@ import { FileThumbnail } from '@/components/drive/FileThumbnail'
 import { ActionMenu } from '@/components/ui/action-menu'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import { galleryDateInfo } from '@/lib/gallery'
-import type { AlbumFile, Face, Person, Run } from './api'
+import type { Face, Person, Run } from './api'
+import { albumTileStyle, useAlbumMasonry } from './album-masonry'
 import type { PeopleCollections } from './people-collections'
 import { ActionDialog } from './person-dialogs'
 import Thumbnail from './thumbnail'
@@ -13,12 +14,6 @@ import './album.css'
 function coverAction(face: Face | undefined) {
   if (face === undefined || face.personId === null || face.personId === '') return null
   return { type: 'cover' as const, personId: face.personId, faceId: face.id }
-}
-
-function fileAspectRatio(file: AlbumFile | undefined) {
-  const width = file?.mediaWidth
-  const height = file?.mediaHeight
-  return width != null && height != null && width > 0 && height > 0 ? `${width} / ${height}` : undefined
 }
 
 export function AlbumCoverButton({ faces, person, run, busy, onDone, onOpenChange }: {
@@ -59,6 +54,8 @@ export function AlbumCoverButton({ faces, person, run, busy, onDone, onOpenChang
 }
 
 export function AlbumGrid({ data, person, run, busy }: { data: PeopleCollections; person: Person; run: Run; busy: boolean }) {
+  const { ref, metrics } = useAlbumMasonry()
+  const masonry = metrics !== undefined && metrics.columns > 1
   const [menu, setMenu] = useState<{ fileId: string; left: number; top: number } | null>(null)
   const [coverOpen, setCoverOpen] = useState(false)
   const files = new Map((data.faces.data?.files ?? []).map(file => [file.id, file]))
@@ -70,12 +67,11 @@ export function AlbumGrid({ data, person, run, busy }: { data: PeopleCollections
     day.groups.push(group)
     days.set(info.day, day)
   }
-  return <div className="album-days">{Array.from(days, ([key, day]) => <section key={key}>
+  return <div ref={ref} className="album-days" data-masonry={masonry}>{Array.from(days, ([key, day]) => <section key={key}>
     <h2 className="mb-3 text-base font-semibold">{day.label}</h2>
-    <div className="album-grid">{day.groups.map(group => {
+    <div className="album-grid" style={metrics && { gridTemplateColumns: `repeat(${metrics.columns}, minmax(0, 1fr))` }}>{day.groups.map(group => {
       const file = files.get(group.fileId)
-      const aspectRatio = fileAspectRatio(file)
-      return <article key={group.fileId} className="album-tile" style={{ aspectRatio: aspectRatio ?? '1 / 1' }}>
+      return <article key={group.fileId} className="album-tile" style={albumTileStyle(file, masonry ? metrics.tileWidth : undefined)}>
         <button type="button" data-photo={group.fileId} className="album-photo"
           aria-label={`View ${file?.name ?? 'photo'}`} onClick={() => data.viewer.openPhoto(group.fileId)}>
           {file ? <FileThumbnail file={file} /> : <PrivateThumbnail path={`/files/${encodeURIComponent(group.fileId)}/thumbnail`} alt="" fallback={<span />} />}

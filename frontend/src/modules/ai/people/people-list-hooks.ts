@@ -6,7 +6,7 @@ type PeopleQuery = { kind: 'people'; mode: PeopleMode; profileId?: string; hidde
 type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; personId: string | null; frames: boolean }
 type PageRequest<Q> = { active: boolean; query: Q; onWithdrawal: () => void }
 type PageRead = { signal: AbortSignal; revision?: number; offset: number }
-type PageResult<T> = { key: string; scopeKey: string; data: T | null; previous: T | null; stale: boolean }
+type PageResult<T> = { key: string; scopeKey: string; generation: number; data: T | null; previous: T | null; stale: boolean }
 type PageState<T> = ReturnType<typeof pagePresentation<T>> & { offset: number; setOffset: (offset: number) => void; adoptPage: (offset: number, data: T) => void; refresh: () => void }
 
 function readPeoplePage({ mode, profileId, hidden, query }: PeopleQuery, options: PageRead): Promise<PeopleList> {
@@ -18,16 +18,18 @@ function readFacePage({ view, profileId, personId, frames }: FacesQuery, options
   return peopleApi.listFaces({ view, profileId, personId, frames, ...options })
 }
 
-function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey, scopeKey }: {
-  active: boolean; requestKey: string; scopeKey: string
+function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey, scopeKey, generation }: {
+  active: boolean; requestKey: string; scopeKey: string; generation: number
 }) {
   if (!active || result === null) {
-    return { data: null, loading: active, previous: null, error: false, stale: false }
+    return { data: null, loading: active, previous: null, verified: null, error: false, stale: false }
   }
   const matches = result.key === requestKey
+  const sameScope = result.scopeKey === scopeKey
   return {
     data: matches ? result.data : null, loading: !matches,
-    previous: result.scopeKey === scopeKey ? result.data ?? result.previous : null,
+    previous: sameScope ? result.data ?? result.previous : null,
+    verified: sameScope && result.generation === generation ? result.data : null,
     error: matches && result.data === null, stale: matches && result.stale,
   }
 }
@@ -46,7 +48,7 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
   const setOffset = useCallback((offset: number) => setPaging({ scopeKey, offset }), [scopeKey])
   const adoptPage = useCallback((offset: number, data: Data) => {
     setPaging({ scopeKey, offset })
-    setResult({ key: JSON.stringify([scopeKey, offset, generation]), scopeKey, data, previous: data, stale: false })
+    setResult({ key: JSON.stringify([scopeKey, offset, generation]), scopeKey, generation, data, previous: data, stale: false })
   }, [scopeKey, generation])
   const refresh = useCallback(() => setGeneration(value => value + 1), [])
 
@@ -62,20 +64,20 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
       if (signal.aborted) return
       const nextOffset = clampOffset({ offset, total: data.total })
       if (nextOffset !== offset) setPaging({ scopeKey, offset: nextOffset })
-      setResult({ key: requestKey, scopeKey, data, previous: data, stale: false })
+      setResult({ key: requestKey, scopeKey, generation, data, previous: data, stale: false })
     }).catch((error: unknown) => {
       if (signal.aborted) return
       const stale = isStaleError(error)
       const unavailable = isPeopleAccessDenied(error)
       if (stale || unavailable) clearPeopleThumbnails()
       if (unavailable) onWithdrawal()
-      setResult(previous => ({ key: requestKey, scopeKey, data: null,
+      setResult(previous => ({ key: requestKey, scopeKey, generation, data: null,
         previous: previous?.scopeKey === scopeKey ? previous.data ?? previous.previous : null, stale }))
     })
     return () => controller.abort()
-  }, [active, scopeKey, requestKey, offset, onWithdrawal, query, readPage, result?.key])
+  }, [active, scopeKey, requestKey, generation, offset, onWithdrawal, query, readPage, result?.key])
 
-  return { ...pagePresentation(result, { active, requestKey, scopeKey }), offset, setOffset, adoptPage, refresh }
+  return { ...pagePresentation(result, { active, requestKey, scopeKey, generation }), offset, setOffset, adoptPage, refresh }
 }
 
 type CommonOptions = { allowed: boolean; profileId?: string; onWithdrawal: () => void }
@@ -120,7 +122,14 @@ export function useFaceList(options: FaceListOptions) {
   const { mediaPage, framePage, refresh } = useFacePages({ ...options, frames, album })
   const page = frames ? framePage : mediaPage
   const otherPage = frames ? mediaPage : framePage
-  // WHY: Only the album header may borrow metadata, never rows or revisions for edits.
-  const albumInfo = page.previous ?? otherPage.previous
-  return { ...page, refresh, albumInfo, faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
+  return { ...page, refresh, ...albumMetadata(page, otherPage), faces: page.data?.items ?? [], total: page.data?.total ?? 0 }
+}
+
+function albumMetadata(page: PageState<FaceList>, otherPage: PageState<FaceList>) {
+  // WHY: Retained metadata keeps the heading stable, but a cleared crop lease needs a freshly verified album.
+  const verifiedAlbum = page.verified ?? otherPage.verified
+  return {
+    albumInfo: verifiedAlbum ?? page.previous ?? otherPage.previous,
+    albumCover: { faceId: verifiedAlbum?.person?.coverId ?? null, loading: page.loading && verifiedAlbum === null },
+  }
 }

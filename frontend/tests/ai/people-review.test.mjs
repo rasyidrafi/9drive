@@ -452,7 +452,7 @@ test('album header renames and hides or shows through the person action menu', a
   const { window, root } = reviewDom()
   const writes = []
   const album = { ...main, kind: 'identity', identityId: 'identity', clusterIds: ['cluster-a'] }
-  const render = person => act(async () => root.render(createElement(AlbumHeader, { person, revision: 7, busy: false, headingRef: { current: null }, onBrowse() {}, run: async action => { writes.push(action); return true } })))
+  const render = person => act(async () => root.render(createElement(AlbumHeader, { person, revision: 7, busy: false, cover: { faceId: person.coverId, loading: false }, headingRef: { current: null }, onBrowse() {}, run: async action => { writes.push(action); return true } })))
   const clickText = async text => {
     const button = [...window.document.querySelectorAll('button')].find(item => item.textContent.trim() === text)
     assert.ok(button, text)
@@ -479,6 +479,53 @@ test('album header renames and hides or shows through the person action menu', a
   assert.deepEqual(writes[2], { type: 'hide', personId: 'cluster-a', hidden: false })
 })
 
+test('renaming keeps the album open and reloads the same cover after its lease is cleared', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  window.HTMLImageElement.prototype.decode = async () => {}
+  const coverId = 'rename-cover'
+  const album = { ...main, kind: 'identity', id: 'identity', identityId: 'identity', coverId }
+  const nextAlbum = Promise.withResolvers()
+  const writes = []
+  spyOn(peopleApi, 'getStatus').mockResolvedValue({ enabled: true, indexing: true, revision: 7, pending: 0, pendingIndex: 0, failed: 0, processed: 0, review: 0, workerAvailable: true, healthy: true, mergeQuestions: [] })
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockImplementation(async () => writes.length > 0 ? nextAlbum.promise : { items: [], total: 0, revision: 7, person: album })
+  spyOn(peopleApi, 'postAction').mockImplementation(async ({ action }) => { writes.push(action); return { revision: 8 } })
+  let coverRequests = 0
+  globalThis.fetch = async url => {
+    if (String(url).endsWith(`/faces/${coverId}/thumbnail`)) {
+      coverRequests++
+      return new Response(new Blob(['cover'], { type: 'image/webp' }))
+    }
+    return new Response('', { status: 404 })
+  }
+  const coverSrc = () => window.document.querySelector('header .private-thumbnail[data-ready="true"] img')?.getAttribute('src')
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?identityId=identity'] }, createElement(PeoplePage))))
+  const firstSrc = coverSrc()
+  assert.ok(firstSrc?.startsWith('blob:'))
+  assert.equal(coverRequests, 1)
+  await act(async () => window.document.querySelector('button[aria-label="Rename person"]').click())
+  const input = window.document.querySelector('dialog input[data-rename]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Clara')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await chooseControl(window, 'Save name')
+  assert.equal(writes.length, 1)
+  assert.equal(window.document.querySelector('h1').textContent, 'Ada')
+  assert.ok(window.document.querySelector('header .skeleton-bone'))
+  assert.equal(coverSrc(), undefined)
+  assert.equal(coverRequests, 1)
+
+  await act(async () => nextAlbum.resolve({ items: [], total: 0, revision: 8, person: { ...album, name: 'Clara' } }))
+  assert.equal(window.document.querySelector('h1').textContent, 'Clara')
+  assert.doesNotMatch(window.document.body.textContent, /Face unavailable/)
+  assert.ok(coverSrc()?.startsWith('blob:'))
+  assert.notEqual(coverSrc(), firstSrc)
+  assert.equal(coverRequests, 2)
+})
+
 test('cover chooser writes the selected crop against its owning cluster', async () => {
   const { AlbumCoverButton } = await vite.ssrLoadModule('/src/modules/ai/people/album-grid.tsx')
   const { window, root } = reviewDom()
@@ -498,6 +545,21 @@ test('cover chooser writes the selected crop against its owning cluster', async 
   await act(async () => radios[1].click())
   await act(async () => dialog.querySelector('button[type="submit"]').click())
   assert.deepEqual(actions, [{ type: 'cover', personId: 'cluster-b', faceId: 'crop-b' }])
+})
+
+test('album masonry reserves proportional heights and never widens an orphan to the full gallery', async () => {
+  const { albumColumnMetrics, albumTileStyle } = await vite.ssrLoadModule('/src/modules/ai/people/album-masonry.ts')
+  const desktop = albumColumnMetrics(1600)
+  const mobile = albumColumnMetrics(328)
+  assert.equal(desktop.columns, 7)
+  assert.ok(desktop.tileWidth < 240)
+  assert.equal(mobile.columns, 2)
+  assert.equal(mobile.tileWidth, 160)
+  const portrait = albumTileStyle({ mediaWidth: 720, mediaHeight: 1280 }, mobile.tileWidth)
+  const landscape = albumTileStyle({ mediaWidth: 1280, mediaHeight: 720 }, mobile.tileWidth)
+  assert.deepEqual(portrait, { aspectRatio: 9 / 16, gridRowEnd: 'span 37' })
+  assert.deepEqual(landscape, { aspectRatio: 16 / 9, gridRowEnd: 'span 13' })
+  assert.deepEqual(albumTileStyle(undefined, mobile.tileWidth), { aspectRatio: 1, gridRowEnd: 'span 21' })
 })
 
 test('person album deduplicates files across model groups and checks availability only on open', async () => {

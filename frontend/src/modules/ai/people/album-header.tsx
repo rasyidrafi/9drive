@@ -1,19 +1,27 @@
 import { useState, type RefObject } from 'react'
 import { Pencil, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Bone } from '@/components/ui/skeleton'
 import { personLabel, type Person, type Run } from './api'
 import { plural } from './people-format'
 import { PersonAction, PersonActionMenu } from './person-dialogs'
 import Thumbnail from './thumbnail'
 
-export function AlbumHeader({ person, revision, run, busy, headingRef, onBrowse }: {
+function AlbumAvatar({ faceId, loading }: { faceId: string | null; loading: boolean }) {
+  if (loading) return <Bone className="size-full rounded-full" />
+  if (faceId !== null && faceId !== '') return <Thumbnail id={faceId} alt="" className="size-full" />
+  return <span className="flex size-full items-center justify-center text-dim"><UserRound size={32} aria-hidden="true" /></span>
+}
+
+export function AlbumHeader({ person, revision, run, busy, headingRef, onBrowse, cover }: {
   person: Person; revision: number | null; run: Run; busy: boolean
   headingRef: RefObject<HTMLHeadingElement | null>; onBrowse: (profileId: string) => void
+  cover: { faceId: string | null; loading: boolean }
 }) {
   const [renaming, setRenaming] = useState(false)
   return <header className="mb-6 flex items-center gap-4">
     <span className="size-20 shrink-0 overflow-hidden rounded-full bg-inset sm:size-24">
-      {person.coverId !== null && person.coverId !== '' ? <Thumbnail id={person.coverId} alt="" className="size-full" /> : <span className="flex size-full items-center justify-center text-dim"><UserRound size={32} aria-hidden="true" /></span>}
+      <AlbumAvatar {...cover} />
     </span>
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-1">

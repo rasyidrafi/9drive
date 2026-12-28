@@ -39,7 +39,7 @@ export function ResourceLoading({ label, trash = false, count = DEFAULT_RESOURCE
     {Array.from({ length: Math.min(count, MAX_RESOURCE_ROWS) }, (_slot, index) => (
       <div key={index} className={cn('folio-resource-row', trash && 'folio-trash-row')}>
         <div className="folio-resource-label">
-          {trash && <span className="grid w-7 shrink-0 place-items-center"><Bone w={16} h={16} /></span>}
+          {trash && <span className="shrink-0"><Bone w={16} h={16} /></span>}
           <div className="folio-resource-label w-full"><Bone w={40} h={40} /><Lines /></div>
         </div>
         {trash && <div className="folio-resource-meta"><Bone w="63%" h={13} /></div>}
