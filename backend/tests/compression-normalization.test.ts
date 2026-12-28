@@ -20,7 +20,7 @@ async function checkConversion(input: string, mime: string, target = 'video/webm
   const output = `${input}.candidate`
   const signal = AbortSignal.timeout(60_000)
   const image = mime.startsWith('image/')
-  const convert = bestEffort(image ? 'image' : 'video', videoSettings({ VIDEO_ENCODER: encoder }))
+  const convert = bestEffort(image ? 'image' : 'video', videoSettings({ VIDEO_ENCODER: encoder, VIDEO_THREADS: encoder === 'libx264' ? '3' : undefined }))
   const details: string[] = []
   const original = await readFile(input)
   assert.deepEqual(await convert(input, { output, signal, onSkip: detail => details.push(detail) }), { normalized: target }, details.join(','))
@@ -125,6 +125,7 @@ for (const [codec, tag] of [['libx264', 'avc1'], ['libx265', 'hvc1']] as const) 
       const input = join(dir, 'source.avi'), output = join(dir, 'candidate.mp4')
       await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=2', '-f', 'lavfi', '-i', 'sine=duration=2',
         '-c:v', 'rawvideo', '-threads:v', '1', '-c:a', 'pcm_s16le', input])
+      if (codec === 'libx264') await checkConversion(input, 'video/x-msvideo', 'video/mp4', codec)
       const source = await asset(input, 'video/x-msvideo')
       const encode = async (filter: string) => exec('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', filter,
         '-c:v', codec, '-threads:v', '1', '-crf', '18', '-bsf:v', tag === 'hvc1' ? 'filter_units=remove_types=39|40' : 'filter_units=remove_types=6', '-tag:v', tag, '-movflags', '+faststart',

@@ -104,6 +104,7 @@ function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo 
   if (etag === undefined || etag === '') throw new Error('S3 returned an object without an ETag.')
   return {
     id: key,
+    ...(response.LastModified ? { modifiedMs: response.LastModified.getTime() } : {}),
     size: BigInt(size),
     mimeType: mimeType ?? '',
     checksum: objectChecksum(response, etag),

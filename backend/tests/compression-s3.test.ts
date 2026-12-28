@@ -546,3 +546,35 @@ test('media and processing tickets bind the requested range and revision without
   assert.equal(await signedInput({ ...grant, leaseExpiresAt: new Date(0) }), null)
   assert.equal(await signedInput({ ...grant, file: { ...grant.file, provider: 'google_drive' } }), null)
 })
+
+test('publication only recovers a vanished S3 tag from exact, unchanged, digest-matching bytes', async () => {
+  const { inspectVersion } = await import('../src/modules/compression/provider.js')
+  const { createHash } = await import('node:crypto')
+  mockConfig()
+  const file = { ...source, provider: 's3', connectedAccount: { ...source.connectedAccount, status: 'connected' } }
+  const expected = { id: 'item', size: 3n, etag: `"${createHash('md5').update('abc').digest('hex')}"`,
+    sha256: createHash('sha256').update('abc').digest('hex') }
+  let body = 'abc', tag = '""', changed = false, reads = 0
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand | GetObjectCommand) => {
+    if (command instanceof HeadObjectCommand) return { ETag: tag, ContentLength: 3, LastModified: new Date(changed ? reads : 0) }
+    reads++
+    assert.ok([expected.etag, '""'].includes(command.input.IfMatch ?? ''))
+    return { Body: Readable.from([Buffer.from(body)]), ContentLength: 3 }
+  })
+  const recovered = await inspectVersion(file, expected)
+  assert.equal(recovered?.etag, expected.etag)
+  assert.equal(recovered?.verifiedSha256, expected.sha256)
+  await assert.rejects(inspectVersion(file, { ...expected, sha256: '0'.repeat(64) }))
+  const blank = { ...expected, etag: '""' }
+  assert.equal((await inspectVersion(file, blank))?.verifiedSha256, expected.sha256)
+  await assert.rejects(inspectVersion(file, { ...blank, sha256: null }))
+  body = 'xyz'
+  await assert.rejects(inspectVersion(file, expected))
+  body = 'abc'; changed = true
+  await assert.rejects(inspectVersion(file, expected))
+  tag = '"different"'
+  assert.equal((await inspectVersion(file, expected))?.etag, tag)
+  tag = expected.etag
+  assert.equal((await inspectVersion(file, expected))?.etag, tag)
+  assert.equal(reads, 6)
+})

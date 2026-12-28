@@ -6,16 +6,22 @@ import { unsafe } from '../compression/validate-io.js'
 import type { CompressionEngineOptions } from './engine.js'
 import { videoProgress } from './video-progress.js'
 
-export type VideoEncoder = 'libsvtav1' | 'libaom-av1' | 'av1_nvenc' | 'h264_nvenc' | 'hevc_nvenc'
+const AOM = 'libaom-av1'
+
+export type VideoEncoder = 'libx264' | 'libsvtav1' | typeof AOM | 'av1_nvenc' | 'h264_nvenc' | 'hevc_nvenc'
 export type VideoSettings = { encoder: VideoEncoder; preset: string; crf: number; threads: number }
 export const defaultVideoSettings: VideoSettings = { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 }
 
+const AOM_DEFAULT_PRESET = 5
+const SVT_DEFAULT_PRESET = 7
 const SVT_MAX_PRESET = 13
 const AOM_MAX_PRESET = 8
 const AOM_DEFAULT_CRF = 30
 const DEFAULT_CRF = 37
 const MP4_DEFAULT_CQ = 24
-const NVENC_MAX_CRF = 51
+const X264_DEFAULT_CRF = 26
+const H26X_OR_NVENC_MAX_CRF = 51
+const x264Presets = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'])
 const MAX_CRF = 63
 const MAX_THREADS = 64
 
@@ -30,41 +36,50 @@ function integer(value: string | undefined, { fallback, min, max, name }: {
 }
 
 export function videoOutput(encoder: VideoEncoder) {
-  return encoder === 'hevc_nvenc' || encoder === 'h264_nvenc'
+  return encoder === 'libx264' || encoder === 'hevc_nvenc' || encoder === 'h264_nvenc'
     ? { mime: 'video/mp4', audio: 'aac' } as const
     : { mime: 'video/webm', audio: 'libopus' } as const
 }
 
 function videoPreset(encoder: VideoEncoder, configured: string | undefined): string {
-  const preset = configured ?? (encoder === 'libaom-av1' ? '5' : encoder.endsWith('_nvenc') ? 'p4' : '7')
-  if (encoder.endsWith('_nvenc') ? !/^p[1-7]$/.test(preset) : !/^(0|[1-9][0-9]*)$/.test(preset) || Number(preset) > (encoder === 'libsvtav1' ? SVT_MAX_PRESET : AOM_MAX_PRESET)) {
-    throw new Error('Invalid VIDEO_PRESET configuration.')
+  if (encoder === 'libx264') {
+    const preset = configured ?? 'veryfast'
+    if (!x264Presets.has(preset)) throw new Error('Invalid VIDEO_PRESET configuration.')
+    return preset
   }
-  return preset
+  if (encoder.endsWith('_nvenc')) {
+    const preset = configured ?? 'p4'
+    if (!/^p[1-7]$/.test(preset)) throw new Error('Invalid VIDEO_PRESET configuration.')
+    return preset
+  }
+  return String(integer(configured, { fallback: encoder === AOM ? AOM_DEFAULT_PRESET : SVT_DEFAULT_PRESET, min: 0,
+    max: encoder === AOM ? AOM_MAX_PRESET : SVT_MAX_PRESET, name: 'VIDEO_PRESET' }))
 }
 
 function defaultQuality(encoder: VideoEncoder) {
+  if (encoder === 'libx264') return X264_DEFAULT_CRF
   if (videoOutput(encoder).mime === 'video/mp4') return MP4_DEFAULT_CQ
-  return encoder === 'libaom-av1' ? AOM_DEFAULT_CRF : DEFAULT_CRF
+  return encoder === AOM ? AOM_DEFAULT_CRF : DEFAULT_CRF
 }
 
 export function videoSettings(env: NodeJS.ProcessEnv): VideoSettings {
   const encoder = env.VIDEO_ENCODER ?? 'libsvtav1'
-  if (encoder !== 'libsvtav1' && encoder !== 'libaom-av1' && encoder !== 'av1_nvenc' &&
+  if (encoder !== 'libx264' && encoder !== 'libsvtav1' && encoder !== AOM && encoder !== 'av1_nvenc' &&
       encoder !== 'hevc_nvenc' && encoder !== 'h264_nvenc') throw new Error('Invalid VIDEO_ENCODER configuration.')
   return { encoder, preset: videoPreset(encoder, env.VIDEO_PRESET),
-    crf: integer(env.VIDEO_CRF, { fallback: defaultQuality(encoder), min: 0, max: encoder.endsWith('_nvenc') ? NVENC_MAX_CRF : MAX_CRF, name: 'VIDEO_CRF' }),
+    crf: integer(env.VIDEO_CRF, { fallback: defaultQuality(encoder), min: 0, max: encoder === 'libsvtav1' || encoder === AOM ? MAX_CRF : H26X_OR_NVENC_MAX_CRF, name: 'VIDEO_CRF' }),
     threads: integer(env.VIDEO_THREADS, { fallback: 2, min: 1, max: MAX_THREADS, name: 'VIDEO_THREADS' }) }
 }
 
 export function encoderArgs(settings: VideoSettings): string[] {
   const { encoder, preset, crf, threads } = settings
   if (encoder === 'libsvtav1') return ['-c:v', encoder, '-preset', preset, '-svtav1-params', `lp=${threads}`, '-crf', String(crf)]
-  if (encoder === 'libaom-av1') return ['-c:v', encoder, '-row-mt', '1', '-cpu-used', preset, '-crf', String(crf)]
-  const args = ['-c:v', encoder, '-preset', preset, '-rc', 'vbr', '-cq', String(crf)]
-  // WHY: Strip NVENC timing SEI from normalized copies rather than relaxing the verifier or changing preservation jobs.
+  if (encoder === AOM) return ['-c:v', encoder, '-row-mt', '1', '-cpu-used', preset, '-crf', String(crf)]
+  const rateControl = encoder === 'libx264' ? ['-crf', String(crf)] : ['-rc', 'vbr', '-cq', String(crf)]
+  const args = ['-c:v', encoder, '-preset', preset, ...rateControl]
+  // WHY: Strip encoder SEI from normalized copies rather than relaxing the verifier or changing preservation jobs.
   if (encoder === 'hevc_nvenc') return [...args, '-bsf:v', 'filter_units=remove_types=39|40']
-  if (encoder === 'h264_nvenc') return [...args, '-bsf:v', 'filter_units=remove_types=6']
+  if (encoder === 'libx264' || encoder === 'h264_nvenc') return [...args, '-bsf:v', 'filter_units=remove_types=6']
   return args
 }
 

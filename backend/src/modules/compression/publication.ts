@@ -21,7 +21,7 @@ const maxAttempts = 3
 const workerCooldownMs = 60_000
 const maxNameCandidates = 1000
 const replacementMediaPriority = 50
-const originalHashTimeoutMs = 120_000
+const originalHashTimeoutMs = 1_800_000
 
 async function detach(tx: Prisma.TransactionClient, job: CompressionJob) {
   if (job.objectId !== null && job.objectId !== '') await tx.compressionObject.updateMany({ where: { jobId: job.id, objectId: job.objectId,
@@ -86,7 +86,7 @@ async function prepareReplacement(job: Job) {
     throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_DRIVE_FENCE', 'Drive replacement requires verified conditional writes.')
   }
   const original = await inspectSource(job)
-  const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? await readOriginalDigest(job, original)
+  const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? original.verifiedSha256 ?? await readOriginalDigest(job, original)
   const output = await inspectOutput(job)
   if (!savesEnough(original.size, output.size)) conflict()
   return { original, output, originalSha256, contentSha256 }

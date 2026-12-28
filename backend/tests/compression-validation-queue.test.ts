@@ -155,7 +155,7 @@ test('handoff parks the output durably and preserves the original worker proof',
   assert.equal(row.status, 'review')
   assert.ok(row.processingFinishedAt instanceof Date)
   assert.equal(row.normalized, true)
-  assert.equal(row.mode, 'review')
+  assert.equal(row.mode, 'replace')
   assert.equal(row.workerId, 'worker-1', 'the proof survives handoff')
   assert.equal(row.leaseHash, tokenHash('lease-1'))
   assert.equal(row.leaseExpiresAt, null, 'the compression lease is released')
@@ -261,7 +261,7 @@ test('an expired validation lease is taken over by the next drain', async () => 
 })
 
 
-test('every completion requires a committed upload and live lease, skips decoding and always stages for review', async () => {
+test('every completion requires a committed upload and live lease, skips decoding and preserves the queued replacement decision', async () => {
   const fixture = install(memoryDb())
   const row = fixture.put(job({ status: 'leased', leaseExpiresAt: new Date(0), mode: 'replace', originalBytes: 100n,
     outputBytes: 10n, sha256: 'a'.repeat(64), sourceEtag: 'source', processingFinishedAt: null }))
@@ -276,7 +276,7 @@ test('every completion requires a committed upload and live lease, skips decodin
   row.leaseExpiresAt = new Date(Date.now() + 60_000)
   await finish()
   assert.equal(row.status, 'review')
-  assert.equal(row.mode, 'review')
+  assert.equal(row.mode, 'replace')
   assert.equal(row.validationAttempts, 0)
   assert.equal(row.leaseExpiresAt, null)
   assert.equal(row.outputEtag, 'committed')

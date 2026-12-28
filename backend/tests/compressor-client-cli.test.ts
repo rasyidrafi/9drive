@@ -9,6 +9,16 @@ import { dirname, join } from 'node:path'
 import { loadConfiguration } from '../src/scripts/compression-worker.js'
 import { encoderArgs, videoOutput, videoSettings } from '../src/modules/compressor/normalize-video.js'
 
+test('CPU H.264 uses x264 CRF with fast-start MP4 and AAC settings', () => {
+  const env = { VIDEO_ENCODER: 'libx264', VIDEO_THREADS: '3' }
+  const settings = videoSettings(env)
+  assert.deepEqual(settings, { encoder: 'libx264', preset: 'veryfast', crf: 26, threads: 3 })
+  assert.deepEqual(videoOutput(settings.encoder), { mime: 'video/mp4', audio: 'aac' })
+  assert.deepEqual(encoderArgs(settings), ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-bsf:v', 'filter_units=remove_types=6'])
+  assert.throws(() => videoSettings({ ...env, VIDEO_PRESET: 'p7' }), /Invalid VIDEO_PRESET/)
+  assert.throws(() => videoSettings({ ...env, VIDEO_CRF: '52' }), /Invalid VIDEO_CRF/)
+})
+
 test('video configuration validates encoder-specific limits and constructs encoder arguments', () => {
   assert.deepEqual(videoSettings({}), { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 })
   const aom = videoSettings({ VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '8', VIDEO_CRF: '63', VIDEO_THREADS: '4' })

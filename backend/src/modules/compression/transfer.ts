@@ -163,7 +163,7 @@ async function stageForReview(live: Job, { row, etag, where, normalized }: {
     const changed = await tx.compressionJob.updateMany({ where: { ...where,
       file: { userId: live.userId, status: 'active', deletedAt: null, user: { status: 'active' } },
     }, data: { status: 'review',
-      ...(normalized === undefined ? {} : { normalized, mode: 'review', processingFinishedAt: new Date() }),
+      ...(normalized === undefined ? {} : { normalized, processingFinishedAt: new Date() }),
       leaseExpiresAt: null, validationLeaseHash: null, validationLeaseExpiresAt: null,
       outputEtag: etag, expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()

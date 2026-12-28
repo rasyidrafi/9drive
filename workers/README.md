@@ -146,9 +146,9 @@ For `ai.preview`, `people.thumbnail`, and `people.grouping`, register and grant 
 | `COMPRESSION_CONCURRENCY` | `1` | Job slots, integer 1–4 (advertised in heartbeats). |
 | `COMPRESSION_IMAGE_ENABLED` | `true` | Advertise `image.compress`. |
 | `COMPRESSION_VIDEO_ENABLED` | `false` | Advertise `video.compress`. Requires the selected encoder in the image's FFmpeg: `libsvtav1` and `libopus` by default. |
-| `VIDEO_ENCODER` | `libsvtav1` | AV1/Opus WebM: `libaom-av1`, `libsvtav1`, `av1_nvenc`. Fast-start MP4/AAC: `hevc_nvenc` (hvc1) or `h264_nvenc` (avc1). Use `p1` for NVENC throughput, e.g. `VIDEO_CRF=24`. Upgrade the API validator first. Hardware support is checked at startup. |
-| `VIDEO_PRESET` | encoder default | Speed/quality: 0–13 for SVT, 0–8 for libaom, p1–p7 for NVENC. The managed SVT worker uses 7. |
-| `VIDEO_CRF` | encoder default | Quality setting; managed SVT uses 37. |
+| `VIDEO_ENCODER` | `libsvtav1` | AV1/Opus WebM: `libaom-av1`, `libsvtav1`, `av1_nvenc`. Fast-start MP4/AAC: `libx264` (CPU, avc1), `hevc_nvenc` (hvc1) or `h264_nvenc` (avc1). Use `p1` for NVENC throughput, e.g. `VIDEO_CRF=24`. Upgrade the API validator first. Hardware support is checked at startup. |
+| `VIDEO_PRESET` | encoder default | Speed/quality: 0–13 for SVT, 0–8 for libaom, p1–p7 for NVENC, named x264 presets from `ultrafast` to `placebo` (default `veryfast`). The managed SVT worker uses 7. |
+| `VIDEO_CRF` | encoder default | Quality setting; managed SVT uses 37. `libx264` defaults to 26 (0–51). |
 | `VIDEO_THREADS` | `2` | Local encoding thread budget. |
 
 Compression workers can only use tasks granted on the server. Completion acknowledges transfer to the trusted validation queue; the worker never approves replacement. Keep scratch sized for input plus output per slot and allow long completion requests through the reverse proxy.

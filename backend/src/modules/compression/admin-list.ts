@@ -17,6 +17,7 @@ const jobSelect = {
   fileId: true,
   task: true,
   status: true,
+  mode: true,
   mimeType: true,
   outputMime: true,
   originalBytes: true,
@@ -68,6 +69,15 @@ function jobTiming(job: JobRow) {
   }
 }
 
+// WHY: Automatic publication uses the same durable staging state but requires no review action.
+const publishing = { status: 'review', mode: 'replace', errorCode: null }
+const needsReview = { status: 'review', NOT: { mode: 'replace', errorCode: null } }
+
+function publicStatus(job: JobRow, available: Set<string>) {
+  if (job.status === 'review' && job.mode === 'replace' && job.errorCode === null) return 'validating'
+  return job.status === 'queued' && !available.has(job.task) ? 'waiting' : job.status
+}
+
 function publicJob(job: JobRow, available: Set<string>) {
   return {
     id: job.id,
@@ -75,7 +85,7 @@ function publicJob(job: JobRow, available: Set<string>) {
     name: job.file.name,
     task: job.task,
     // WHY: Waiting is projected from worker availability, not persisted as a job transition.
-    status: job.status === 'queued' && !available.has(job.task) ? 'waiting' : job.status,
+    status: publicStatus(job, available),
     mimeType: job.mimeType,
     outputMime: job.outputMime ?? null,
     originalBytes: String(job.originalBytes),
@@ -132,6 +142,8 @@ function statusFilter(
   status: string | undefined,
   available: Set<string>,
 ): Prisma.CompressionJobWhereInput {
+  if (status === 'review') return needsReview
+  if (status === 'validating') return { AND: [{ OR: [{ status }, publishing] }] }
   if (status === 'waiting' || status === 'queued') {
     return {
       status: 'queued',
@@ -157,7 +169,7 @@ function readList({ userId, where }: { userId: string; where: Prisma.Compression
       where: completed,
       _sum: { originalBytes: true, outputBytes: true },
     }),
-    prisma.compressionJob.count({ where: { userId, file: { userId }, status: 'review' } }),
+    prisma.compressionJob.count({ where: { userId, file: { userId }, ...needsReview } }),
   ])
 }
 

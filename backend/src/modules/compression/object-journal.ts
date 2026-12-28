@@ -4,7 +4,7 @@ import type { CompressionJob, CompressionObject, File } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
 import { prisma } from '../../config/prisma.js'
 import { syncGoogleQuota } from '../google/google.service.js'
-import { conflict, type ObjectInfo, provider, type StorageContext } from './provider.js'
+import { conflict, inspectVersion, type ObjectInfo, provider, type StorageContext } from './provider.js'
 import { hasValue, session } from './transfer.js'
 
 const DRIVE_TOMBSTONE_LIFETIME_MS = 691_200_000
@@ -79,7 +79,8 @@ async function reconcileUnreferenced(
     }
     return false
   }
-  return await removeUnreferenced(storage, row)
+  const sha256 = row.state === 'retire' && row.etag === '""' ? job?.file.originalSha256 : undefined
+  return await removeUnreferenced(storage, { row, sha256 })
 }
 
 async function promoteReferenced(
@@ -87,7 +88,7 @@ async function promoteReferenced(
   { row, file }: { row: CompressionObject; file: File },
 ) {
   if (!hasValue(row.etag)) conflict()
-  const info = await store.inspect(context, row.objectId)
+  const info = await inspectVersion(context, { id: row.objectId, etag: row.etag, size: row.bytes, sha256: file.contentSha256 })
   verifyObject(info, {
     size: file.sizeBytes,
     checksum: file.checksum,
@@ -110,7 +111,7 @@ async function promoteReferenced(
 }
 
 async function verifyReplacement(
-  { context, store }: JournalStorage,
+  { context }: JournalStorage,
   { row, job }: { row: CompressionObject; job: JournalJob },
 ) {
   if (
@@ -125,7 +126,7 @@ async function verifyReplacement(
     (await prisma.compressionObject.count({ where: { jobId: row.jobId, state: 'promote' } })) !== 0
   )
     conflict()
-  const live = await store.inspect(context, job.objectId)
+  const live = await inspectVersion(context, { id: job.objectId, etag: job.outputEtag, size: job.outputBytes, sha256: job.sha256 })
   verifyObject(live, {
     size: job.outputBytes,
     checksum: job.file.checksum,
@@ -148,11 +149,11 @@ function verifyObject(
 
 async function removeUnreferenced(
   { context, store }: JournalStorage,
-  row: CompressionObject,
+  { row, sha256 }: { row: CompressionObject; sha256: string | null | undefined },
 ): Promise<boolean> {
   const hadSession = hasValue(row.session)
   if (hadSession) await store.abort(context, session(row))
-  const info = await store.inspect(context, row.objectId)
+  const info = await inspectVersion(context, { id: row.objectId, etag: row.etag, size: row.bytes, sha256 })
   if (info) {
     if (!hasValue(row.etag) || info.etag !== row.etag || info.size !== row.bytes) conflict()
     await store.remove(context, { id: row.objectId, etag: row.etag })
