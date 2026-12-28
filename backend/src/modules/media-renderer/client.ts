@@ -9,7 +9,7 @@ const MAX_RANGE_BYTES = 16_777_216
 const API_TIMEOUT_MS = 15_000
 const TRANSFER_TIMEOUT_MS = 45_000
 
-type RequestOptions = RequestInit & { signal: AbortSignal; timeoutMs?: number }
+type RequestOptions = RequestInit & { signal: AbortSignal; timeoutMs?: number; decompress?: false }
 type JsonOptions = { payload: unknown; signal: AbortSignal; lease?: string }
 type HeartbeatOptions = { formats: string[]; signal: AbortSignal; capacity?: number; resources?: ProcessingResources }
 type ResultOptions = { output: Buffer; signal: AbortSignal }

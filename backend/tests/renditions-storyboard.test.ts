@@ -82,8 +82,9 @@ test.skipIf(!ffmpeg)('renders a real FFmpeg WebP sprite and relative WebVTT cue 
     [0, 0, 160, 90], [160, 0, 160, 90], [320, 0, 160, 90],
   ])
 
-  const spritePath = join(out, 'storyboard.webp')
-  const metadata = await sharp(spritePath).metadata()
+  // WHY: Renderer isolation permits WebP buffers but blocks process-wide libvips path loaders.
+  const sprite = await readFile(join(out, 'storyboard.webp'))
+  const metadata = await sharp(sprite).metadata()
   assert.equal(metadata.format, 'webp')
   assert.equal(metadata.width, 480)
   assert.equal(metadata.height, 90)
@@ -96,7 +97,7 @@ test.skipIf(!ffmpeg)('renders a real FFmpeg WebP sprite and relative WebVTT cue 
   // Each referenced cell contains a real, distinct decoded frame, not padding.
   const hashes = new Set<string>()
   for (const cue of cues) {
-    const tile = await sharp(spritePath).extract({
+    const tile = await sharp(sprite).extract({
       left: cue.x, top: cue.y, width: cue.width, height: cue.height,
     }).raw().toBuffer()
     hashes.add(createHash('sha256').update(tile).digest('hex'))
@@ -117,7 +118,7 @@ test.skipIf(!ffmpeg)('fits a portrait video into uniform tiles and clamps the fi
     [0, 5_000, 0, 0, 160, 90],
     [5_000, 6_000, 160, 0, 160, 90],
   ])
-  const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
+  const metadata = await sharp(await readFile(join(out, 'storyboard.webp'))).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 320, 90])
 }, 120_000)
 
@@ -133,7 +134,7 @@ test.skipIf(!ffmpeg)('supports WebM input and VP9 decoding', async () => {
   assert.deepEqual(cues.map(cue => [cue.start, cue.end, cue.x, cue.y]), [
     [0, 5_000, 0, 0], [5_000, 7_000, 160, 0],
   ])
-  const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
+  const metadata = await sharp(await readFile(join(out, 'storyboard.webp'))).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 320, 90])
 }, 120_000)
 
@@ -153,7 +154,7 @@ test.skipIf(!ffmpeg)('caps long videos at 100 tiles in a 10x10 sprite and covers
   assert.equal(cues.at(-1)?.end, 600_000)
   assert.equal(Math.max(...cues.map(cue => cue.x)), 1_440)
   assert.equal(Math.max(...cues.map(cue => cue.y)), 810)
-  const metadata = await sharp(join(out, 'storyboard.webp')).metadata()
+  const metadata = await sharp(await readFile(join(out, 'storyboard.webp'))).metadata()
   assert.deepEqual([metadata.format, metadata.width, metadata.height], ['webp', 1600, 900])
 }, 120_000)
 
