@@ -128,7 +128,8 @@ export class MediaWorkerClient {
     const length = end - start + 1
     if (length > MAX_RANGE_BYTES) throw new MediaWorkerError('INPUT_TOO_LARGE')
     const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/input`, {
-      method: 'GET', headers: { 'X-Worker-Lease': job.lease, Range: `bytes=${start}-${end}` },
+      method: 'GET', headers: { 'X-Worker-Lease': job.lease, Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
+      decompress: false,
       signal, timeoutMs: TRANSFER_TIMEOUT_MS,
     })
     if (response.status !== HTTP.PARTIAL_CONTENT) {
