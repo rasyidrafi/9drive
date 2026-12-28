@@ -123,24 +123,38 @@ function isAllowedEndpoint(value: string, trust: EndpointTrust) {
   return endpoint !== undefined && isTrustedHost(endpoint, trust)
 }
 
+function registeredEndpoint(value: string | null | undefined) {
+  const endpoint = parseEndpoint(value ?? '')
+  return endpoint && [{ hostname: normalizeHostname(endpoint.hostname), port: endpoint.port }]
+}
+
 // DESIGN: Only for already-authorized private videos. Signed URLs cannot be revoked;
 // DESIGN: callers must use the authenticated proxy when signing fails or is disabled.
 export async function directPlaybackUrl(file: File): Promise<string | undefined> {
   try {
     if (!mediaConfig.directPlayback || !isEligibleVideo(file)) return undefined
 
-    const allowlist = parseAllowlist(mediaConfig.playbackEndpoints)
-    if (!allowlist) return undefined
     const expiresIn = parseExpiry(mediaConfig.playbackTtlSeconds)
     if (expiresIn === undefined) return undefined
 
-    const config = await getS3ConfigForAccount(file.connectedAccountId)
-    if (!isNonemptyString(config.bucket)) return undefined
-    const trust = { bucket: config.bucket, allowlist }
-    if (!isAllowedEndpoint(config.endpoint ?? '', trust)) return undefined
-    return await signPlaybackUrl(file.providerFileId, { config, expiresIn, trust })
+    const target = await playbackTarget(file)
+    if (!target) return undefined
+    return await signPlaybackUrl(file.providerFileId, { ...target, expiresIn })
   } catch {
     // WHY: Fail closed without logging signed URLs, credentials or provider errors.
     return undefined
   }
+}
+
+async function playbackTarget(file: File) {
+  const restriction = mediaConfig.playbackEndpoints?.trim()
+  const allowed = parseAllowlist(restriction)
+  if (isNonemptyString(restriction) && !allowed) return undefined
+  const config = await getS3ConfigForAccount(file.connectedAccountId, file.userId)
+  if (!isNonemptyString(config.bucket)) return undefined
+  const allowlist = allowed ?? registeredEndpoint(config.endpoint)
+  if (!allowlist) return undefined
+  const trust = { bucket: config.bucket, allowlist }
+  if (!isAllowedEndpoint(config.endpoint ?? '', trust)) return undefined
+  return { config, trust }
 }

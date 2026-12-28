@@ -165,6 +165,7 @@ export class CompressionWorkerClient {
       throw new CompressionWorkerError('INPUT_UNAVAILABLE', response.status)
     }
     const job = claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
+    if (job?.task === 'video.compress' && response.headers.get('X-Review-Clip-Seconds') === '5') job.clips = true
     if (job && response.headers.get('X-Compression-Stages') === '1') job.stages = true
     return job
   }
@@ -276,6 +277,15 @@ export class CompressionWorkerClient {
       throw putOutputFailure(status)
     }
     return parseOutputOffset(await readOutputJson(response), total)
+  }
+
+  async uploadClip(job: CompressionJob, { side, bytes, signal }: { side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }): Promise<void> {
+    const response = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/clip/${side}`,
+      init: { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'X-Worker-Lease': job.leaseToken }, body: new Uint8Array(bytes) },
+      signal, timeoutMs: this.transferTimeoutMs, code: 'OUTPUT_FAILED',
+    })
+    if (!response.ok) throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
   }
 
   async complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void> {

@@ -459,6 +459,15 @@ test('renews a rejected preview once when the browser reports an unsupported sou
   assert.match(container.querySelector('[role=alert]').textContent, /Retry/)
 })
 
+test('automatic playback tries signed S3 first, then HLS, then the authenticated original', async () => {
+  await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', hls: '/preview/old/hls/master.m3u8', title: 'a.mp4' })
+  assert.equal(source(), 'https://s3.test/signed')
+  await fail()
+  assert.equal(source(), '/preview/old/hls/master.m3u8')
+  await fail()
+  assert.equal(source(), '/preview/old')
+})
+
 test('falls back from direct delivery to the proxy and handles a denied renewal', async () => {
   let requests = 0
   await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4', onRefresh: async () => { requests++; throw new Error('denied') } })

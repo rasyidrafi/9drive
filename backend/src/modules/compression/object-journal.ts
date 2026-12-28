@@ -1,3 +1,4 @@
+import { keepClip } from './review-clips.js'
 import { randomUUID } from 'node:crypto'
 import type { CompressionJob, CompressionObject, File } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
@@ -69,6 +70,7 @@ async function reconcileUnreferenced(
     await verifyReplacement(storage, { row, job })
   } else if (row.state !== 'discard') {
     // WHY: Persist discard intent before removing an object whose job may no longer exist.
+    if (row.state === 'clip' && keepClip(row, job)) return false
     if (job?.objectId !== row.objectId) {
       await prisma.compressionObject.updateMany({
         where: { id: row.id, state: row.state },

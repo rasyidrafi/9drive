@@ -8,7 +8,7 @@ import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
 import type { CompressionEngine, CompressionEngineOptions, CompressionEngineResult } from './engine.js'
 
-async function localAsset(path: string, mimeType: string): Promise<Asset> {
+export async function localAsset(path: string, mimeType: string): Promise<Asset> {
   const { size } = await stat(path, { bigint: true })
   return { size, mimeType, open: (start, end) => Promise.resolve(createReadStream(path, { start: Number(start), end: Number(end) })) }
 }

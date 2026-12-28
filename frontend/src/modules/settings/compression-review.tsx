@@ -35,7 +35,7 @@ export function CompressionReview(props: CompressionReviewProps) {
     if (action.busy === null) onClose()
   }
   return (
-    <Dialog open busy={action.busy !== null} title="Review compressed copy" description={`${job.name}${dimensions?.jobId === job.id ? describeDimensions(dimensions) : ''}`} onClose={requestClose} className="compression-review-dialog">
+    <Dialog open busy={action.busy !== null} title="Review compressed copy" description={`${job.name}${job.mimeType.startsWith('video/') ? ' · First 5 seconds' : dimensions?.jobId === job.id ? describeDimensions(dimensions) : ''}`} onClose={requestClose} className="compression-review-dialog">
       <ReviewContents key={job.id} job={job} action={action} onDimensions={(value) => setDimensions({ jobId: job.id, ...value })} />
     </Dialog>
   )

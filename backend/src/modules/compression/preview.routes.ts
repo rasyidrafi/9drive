@@ -5,6 +5,7 @@ import { prisma } from '../../config/prisma.js'
 import { tokenHash } from '../workers/runtime.js'
 import { conflict, inspectOutput, inspectSource } from './provider.js'
 import { review } from './publication.js'
+import { readClip } from './review-clips.js'
 import { stream } from './streams.js'
 
 const PREVIEW_TOKEN_BYTES = 32
@@ -21,7 +22,7 @@ previewRouter.post('/jobs/:id/preview', requireAuth, async (req: AuthRequest, re
   if (!saved.count) conflict()
   res.set('Cache-Control', 'private, no-store').json({ token })
 })
-for (const kind of ['original','output']) previewRouter.get(`/jobs/:id/${kind}`, async (req, res) => {
+for (const kind of ['original','output'] as const) previewRouter.get(`/jobs/:id/${kind}`, async (req, res) => {
   const token = req.query.token
   if (typeof token !== 'string' || token.length !== PREVIEW_TOKEN_HEX_LENGTH) conflict()
   const check = async () => {
@@ -32,6 +33,10 @@ for (const kind of ['original','output']) previewRouter.get(`/jobs/:id/${kind}`,
     return await review(grant.userId, grant.id)
   }
   const job = await check()
+  if (job.task === 'video.compress') {
+    const info = await readClip(job, kind)
+    return await stream(res, { range: req.header('Range'), job, info, check })
+  }
   const info = await (kind === 'original' ? inspectSource(job) : inspectOutput(job))
   await stream(res, { range: req.header('Range'), job, info, check })
 })

@@ -290,12 +290,24 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
   assert.equal(ready.outputMime, 'video/webm')
   assert.ok(ready.outputBytes && savesEnough(ready.originalBytes, ready.outputBytes))
   assert.ok(ready.expiresAt && Math.abs(ready.expiresAt.getTime() - Date.now() - 7*86400_000) < 10_000)
+  const clips = await prisma.compressionObject.findMany({ where: { jobId: ready.id, state: 'clip' } })
+  assert.equal(clips.length, 2)
+  const moviePath = `${admin}/jobs/${ready.id}`
+  const { token: clipToken } = await json(call(moviePath + '/preview', owner, {}))
+  for (const side of ['original', 'output']) {
+    const response = await fetch(`${base}${moviePath}/${side}?token=${clipToken}`, { headers: { Range: 'bytes=0-15' } })
+    assert.equal(response.status, 206)
+    assert.equal(response.headers.get('Content-Type'), 'video/mp4')
+    const prefix = Buffer.from(await response.arrayBuffer())
+    assert.ok(clips.some(clip => objects.get(clip.objectId)?.subarray(0,16).equals(prefix)))
+  }
   await prisma.compressionJob.update({ where: { id: ready.id }, data: { expiresAt: new Date(0) } })
   assert.equal((await call(`${admin}/jobs/${ready.id}/replace`, owner, {})).status, 409)
   await maintainCompression()
   assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: ready.id } })).status, 'expired')
   assert.deepEqual(objects.get('movie.mp4'), video)
   assert.ok(!objects.has(ready.objectId!))
+  for (const clip of clips) assert.ok(!objects.has(clip.objectId))
 
   // Both encoder slots hand off directly into review.
   await json(call(worker + '/heartbeat', token, { protocolVersion: 2, capabilities: { tasks, concurrency: 2 } }))

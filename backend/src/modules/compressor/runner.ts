@@ -1,5 +1,6 @@
 import { bestEffort } from './normalize.js'
 import { supportsCompression } from '../compression/capabilities.js'
+import { createClip } from './review-clip.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, type OutputMime, maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { acquireHostSlot, type HostSlotRelease } from '../workers/host-budget.js'
@@ -39,6 +40,7 @@ export type CompressionWorkerClientLike = {
   openOutput(options: OpenOutputOptions): Promise<CompressionOutputSession>
   putOutput(options: PutOutputOptions): Promise<number>
   uploadOutput(options: UploadOutputOptions): Promise<void>
+  uploadClip?(job: CompressionJob, options: { side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }): Promise<void>
   complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void>
 }
 
@@ -202,8 +204,18 @@ async function encodeJob(client: CompressionWorkerClientLike, { job, task, engin
   report.begin({ name: 'upload', bytes: 0 })
   await client.uploadOutput({ job, filePath: output, declaration, signal, onBytes: report.transferred })
   report.begin({ name: 'finishing' })
+  await finishJob(client, { job, signal, input, output, normalized: result !== 'encoded' })
+}
+
+async function finishJob(client: CompressionWorkerClientLike, { job, signal, input, output, normalized }: JobRun & {
+  input: string; output: string; normalized: boolean
+}) {
+  if (job.clips && client.uploadClip) {
+    await client.uploadClip(job, { side: 'original', bytes: await createClip(input, signal), signal })
+    await client.uploadClip(job, { side: 'output', bytes: await createClip(output, signal), signal })
+  }
   assertLease(signal)
-  await client.complete(result === 'encoded' ? job : { ...job, normalized: true }, signal)
+  await client.complete(normalized ? { ...job, normalized: true } : job, signal)
 }
 
 async function reportFailure(client: CompressionWorkerClientLike, { job, signal, error, timeoutMs }: JobRun & {

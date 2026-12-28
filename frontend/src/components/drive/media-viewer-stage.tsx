@@ -109,7 +109,7 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       resumeKey={`${viewer.file.id}:${access.version}`}
       accountId={accountId}
       driveUrl={access.driveUrl}
-      directUrl={initialVideo.remux ?? access.directUrl}
+      directUrl={access.directUrl ?? initialVideo.remux}
       onRefresh={refresh}
       onPrevious={viewer.index > 0 ? () => viewer.move(-1) : undefined}
       onNext={!viewer.last || !!viewer.hasMore ? () => viewer.move(1) : undefined}

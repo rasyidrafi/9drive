@@ -40,11 +40,15 @@ export const mediaConfig = {
   get metrics() {
     return process.env.RENDITION_METRICS === 'true'
   },
+  get compressionNvenc() {
+    return process.env.VIDEO_ENCODER?.endsWith('_nvenc') === true
+  },
   get nvenc() {
     return process.env.RENDITION_GPU?.toLowerCase() === 'nvenc'
   },
   get directPlayback() {
-    return process.env.S3_DIRECT_PLAYBACK_ENABLED?.trim().toLowerCase() === 'true'
+    const value = process.env.S3_DIRECT_PLAYBACK_ENABLED?.trim().toLowerCase()
+    return value === undefined || value === '' || value === 'true'
   },
   get playbackEndpoints() {
     return process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST

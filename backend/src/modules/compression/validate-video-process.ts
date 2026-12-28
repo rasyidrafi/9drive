@@ -1,4 +1,5 @@
 import { mediaConfig } from '../../config/media.js'
+import { pipeline } from 'node:stream/promises'
 import { spawn } from 'node:child_process'
 import { check, transfer, unsafe } from './validate-io.js'
 import { type Readable, Writable } from 'node:stream'
@@ -82,13 +83,13 @@ function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
   return { child, stdin, stdout, stderr, secondInput }
 }
 
-function wireFailureEvents(context: ProcessContext): void {
+function wireFailureEvents(context: ProcessContext, prefix: boolean): void {
   const fail = () => {
     context.state.failed = true
     context.kill()
   }
   context.child.once('error', fail)
-  context.stdin.on('error', fail)
+  if (!prefix) context.stdin.on('error', fail)
   context.secondInput?.on('error', fail)
   context.stdout.on('error', fail)
   context.stderr.on('error', fail)
@@ -120,7 +121,7 @@ function wireOutputEvents(context: ProcessContext): void {
   })
 }
 
-function launchProcess(options: ProcessOptions): ProcessContext {
+function launchProcess(options: ProcessOptions, prefix = false): ProcessContext {
   check(options.signal)
   const streams = spawnProcessStreams(options)
   const state: ProcessState = {
@@ -151,7 +152,7 @@ function launchProcess(options: ProcessOptions): ProcessContext {
   }
   options.signal.addEventListener('abort', abort, { once: true })
   if (options.signal.aborted) abort()
-  wireFailureEvents(context)
+  wireFailureEvents(context, prefix)
   wireOutputEvents(context)
   return context
 }
@@ -187,4 +188,27 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
   check(context.signal)
   validateProcessResult(context.state, results)
   return formatProcessResult(context.state, results)
+}
+
+const FIRST_BYTE = 0n
+const ONE_BYTE = 1n
+// WHY: Unlike validation, a prefix encode finishes before EOF. Keep full-input hashing strict elsewhere.
+export async function encodePrefix(asset: Asset, options: Omit<ProcessOptions, 'assets' | 'program' | 'consume'>) {
+  const source = await asset.open(FIRST_BYTE, asset.size - ONE_BYTE)
+  const context = launchProcess({ ...options, program: 'ffmpeg', assets: [] }, true)
+  try {
+    const feed = pipeline(source, context.stdin, { signal: options.signal }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_PREMATURE_CLOSE') return
+      context.kill()
+      throw error
+    })
+    const results = await Promise.allSettled([feed, context.closed])
+    check(options.signal)
+    if (results[0].status === 'rejected') unsafe()
+    validateProcessResult(context.state, [results[1]])
+    return Buffer.concat(context.state.out)
+  } finally {
+    source.destroy()
+    options.signal.removeEventListener('abort', context.abort)
+  }
 }

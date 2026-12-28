@@ -3035,6 +3035,67 @@
         }
       }
     },
+    "/api/worker/v2/compression/jobs/{id}/clip/{side}": {
+      "put": {
+        "summary": "Upload one temporary five-second H.264 MP4 preview of a leased video",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Worker-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "side",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "original",
+                "output"
+              ]
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "video/mp4": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 4194304
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Clip stored"
+          },
+          "default": {
+            "description": "Invalid request, authentication failure, unavailable task, or stale lease."
+          }
+        }
+      }
+    },
     "/api/worker/v2/compression/jobs/{id}/complete": {
       "post": {
         "summary": "Complete compression job",
@@ -4033,6 +4094,7 @@
               }
             },
             "headers": {
+              "X-Review-Clip-Seconds": {"description": "Video workers submit both H.264 review clips before completion.", "schema": {"type": "string", "enum": ["5"]}},
               "X-Compression-Stages": {
                 "description": "Optional stage reports accepted on renewal.",
                 "schema": {

@@ -12,6 +12,7 @@ import { conflict, inspectSource } from './provider.js'
 import { directRequest, directTransfer } from './direct.js'
 import { stream } from './streams.js'
 import { endAttempt } from './publication.js'
+import { clipLimit, saveClip } from './review-clips.js'
 import { appendChunk, handoff, leaseWhere, openUpload } from './transfer.js'
 import { tokenHash } from '../workers/runtime.js'
 import { chunkSize, compressionTasks, outputFormats, savesEnough } from './policy.js'
@@ -48,6 +49,7 @@ compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
 compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
   const { maxInputBytes } = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() }).parse(req.body ?? {})
   const job = await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes))
+  if (job?.task === 'video.compress') res.set('X-Review-Clip-Seconds', '5')
   res.set('X-Compression-Stages', '1')
   res.json({ job: job ? { ...job, directS3: true } : job })
 })
@@ -120,6 +122,16 @@ compressionWorker.put('/jobs/:id/output', requestCallback(async ([req, res, next
   const job = await scope(req, res).check()
   const chunk: unknown = req.body
   res.json({ offset: await appendChunk(job, { range: header(req.headersDistinct['content-range']), chunk }) })
+})
+compressionWorker.put('/jobs/:id/clip/:side', requestCallback(async ([req, res, next]: WorkerRequestArgs) => {
+  await scope(req, res).check()
+  next()
+}), express.raw({ type: 'video/mp4', inflate: false, limit: clipLimit }), async (req, res: WorkerResponse) => {
+  const side = z.enum(['original', 'output']).parse(req.params.side)
+  const { check } = scope(req, res)
+  await saveClip(await check(), { side, bytes: req.body })
+  await check()
+  res.json({})
 })
 async function handedOff(worker: Worker, proof: { id: string; lease: string; normalized: boolean }): Promise<boolean> {
   // WHY: Handoff releases the lease expiry, so replay only the original worker's proof.

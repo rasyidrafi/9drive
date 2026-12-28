@@ -65,20 +65,20 @@ async function withConfig(getConfig: () => unknown) {
   let calls = 0
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async (args: unknown) => {
     calls++
-    assert.deepEqual(args, { where: { connectedAccountId: 'account', status: 'active' } })
+    assert.deepEqual(args, { where: { connectedAccountId: 'account', status: 'active', userId: 'owner' } })
     return getConfig()
   })
   onTestFinished(() => { Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', original) })
   return () => calls
 }
 
-test('directPlaybackUrl is disabled by default and on non-true flags', async () => {
+test('directPlaybackUrl honors explicit disable and invalid flags', async () => {
   const { directPlaybackUrl, config } = await loadServices()
   const calls = await withConfig(() => config)
   saveEnv('S3_DIRECT_PLAYBACK_ENABLED')
   saveEnv('S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST')
   saveEnv('S3_DIRECT_PLAYBACK_TTL_SECONDS')
-  delete process.env.S3_DIRECT_PLAYBACK_ENABLED
+  process.env.S3_DIRECT_PLAYBACK_ENABLED = 'false'
   process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = 'https://s3.example.test'
   assert.equal(await directPlaybackUrl(video), undefined)
   process.env.S3_DIRECT_PLAYBACK_ENABLED = 'yes'
@@ -124,12 +124,25 @@ test('directPlaybackUrl rejects non-video, non-S3, inactive and missing files wi
   assert.equal(calls(), 0)
 })
 
-test('directPlaybackUrl fails closed when the endpoint allowlist is missing or invalid', async () => {
+test('private video defaults to the registered HTTPS endpoint without an allowlist', async () => {
+  const { directPlaybackUrl, config } = await loadServices()
+  enableDirect()
+  delete process.env.S3_DIRECT_PLAYBACK_ENABLED
+  delete process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST
+  let endpoint: string | null = 'https://other.example.test:9443'
+  await withConfig(() => ({ ...config, endpoint }))
+  const signed = await directPlaybackUrl(video)
+  assert.ok(signed)
+  assert.equal(new URL(signed).origin, endpoint)
+  for (endpoint of [null, 'http://other.example.test', 'https://user:pass@other.example.test']) {
+    assert.equal(await directPlaybackUrl(video), undefined)
+  }
+})
+
+test('directPlaybackUrl fails closed when the explicit endpoint allowlist is invalid', async () => {
   const { directPlaybackUrl, config } = await loadServices()
   const calls = await withConfig(() => config)
   for (const allowlist of [
-    undefined,
-    '',
     ',,',
     'http://s3.example.test',
     'https://s3.example.test/some/path',
@@ -139,8 +152,7 @@ test('directPlaybackUrl fails closed when the endpoint allowlist is missing or i
     'not-a-url',
   ]) {
     enableDirect()
-    if (allowlist === undefined) delete process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST
-    else process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = allowlist
+    process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST = allowlist
     assert.equal(await directPlaybackUrl(video), undefined, String(allowlist))
   }
   assert.equal(calls(), 0)

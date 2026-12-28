@@ -10,6 +10,7 @@ import { sourceVersion } from '../media/version.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
 import { outputName, savesEnough } from './policy.js'
+import { discardClips } from './review-clips.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { hasValue, leaseWhere } from './transfer.js'
 import { transfer } from './validate-io.js'
@@ -102,9 +103,7 @@ async function replace(job: Job) {
     current(live)
     const file = live.file
     const name = await nameFor(tx, live)
-    const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
-      data: { status: 'completed', completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
-    if (!changed.count) conflict()
+    await completeReview(tx, job)
     const accountId = file.connectedAccountId
     const stage = await tx.compressionObject.updateMany({ where: { accountId, jobId: job.id, objectId: output.id,
       state: 'staged', etag: output.etag }, data: { state: 'promote', nextCheck: new Date() } })
@@ -142,7 +141,15 @@ export async function decide({ userId, id, action }: Decision) {
       const changed = await tx.compressionJob.updateMany({ where: { id, userId, status: 'review', objectId: job.objectId },
         data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', completedAt: new Date(), previewHash: null } })
       if (!changed.count) conflict()
+      await discardClips(tx, job)
       await detach(tx, job)
     }
   })
+}
+
+async function completeReview(tx: Prisma.TransactionClient, job: Job) {
+  const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
+    data: { status: 'completed', completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
+  if (!changed.count) conflict()
+  await discardClips(tx, job)
 }

@@ -63,17 +63,21 @@ export async function openUpload(job: Job, declaration: OutputDeclaration) {
   return state.offset
 }
 
+export async function reserveSpace(tx: Prisma.TransactionClient, { accountId, size }: { accountId: string; size: bigint }) {
+  await tx.$queryRaw`SELECT id FROM storage_accounts WHERE connected_account_id = ${accountId} FOR UPDATE`
+  const storage = await tx.storageAccount.findUnique({ where: { connectedAccountId: accountId } })
+  const held = await tx.compressionObject.aggregate({ where: { accountId, state: { in: ['uploading', 'staged', 'promote', 'clip'] } }, _sum: { bytes: true } })
+  const uploads = await tx.uploadSession.aggregate({ where: { targetConnectedAccountId: accountId, ...s3SpaceHolds() }, _sum: { sizeBytes: true } })
+  if (!storage || (storage.totalBytes !== null && (storage.availableBytes === null ||
+    storage.availableBytes < size + (held._sum.bytes ?? EMPTY_BYTES) + (uploads._sum.sizeBytes ?? EMPTY_BYTES)))) {
+    throw new HttpError(HTTP.CONFLICT, 'INSUFFICIENT_STORAGE', 'Not enough temporary storage.')
+  }
+}
+
 async function reserveOutput(job: Job, { objectId, size, mime, sha256 }: OutputDeclaration & { objectId: string }) {
   const accountId = job.file.connectedAccountId
   return await workerTransaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM storage_accounts WHERE connected_account_id = ${accountId} FOR UPDATE`
-    const storage = await tx.storageAccount.findUnique({ where: { connectedAccountId: accountId } })
-    const held = await tx.compressionObject.aggregate({ where: { accountId, state: { in: ['uploading', 'staged', 'promote'] } }, _sum: { bytes: true } })
-    const uploads = await tx.uploadSession.aggregate({ where: { targetConnectedAccountId: accountId, ...s3SpaceHolds() }, _sum: { sizeBytes: true } })
-    if (!storage || (storage.totalBytes !== null && (storage.availableBytes === null ||
-      storage.availableBytes < size + (held._sum.bytes ?? EMPTY_BYTES) + (uploads._sum.sizeBytes ?? EMPTY_BYTES)))) {
-      throw new HttpError(HTTP.CONFLICT, 'INSUFFICIENT_STORAGE', 'Not enough temporary storage.')
-    }
+    await reserveSpace(tx, { accountId, size })
     const changed = await tx.compressionJob.updateMany({ where: leaseWhere(job), data: { objectId, outputBytes: size, outputMime: mime, sha256 } })
     if (!changed.count) conflict()
     return await tx.compressionObject.create({ data: { accountId, jobId: job.id, userId: job.userId, objectId, bytes: size, state: 'uploading' } })

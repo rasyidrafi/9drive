@@ -182,7 +182,8 @@ function sourceUrlOf(kind: SourceKind, options: Pick<SelectSourceInput, 'hlsUrl'
 
 export function selectSource(options: SelectSourceInput) {
   const showDrive = options.effective === 'drive' && hasText(options.embed)
-  const useHls = hasText(options.hlsUrl) && options.effective !== 'original' && !showDrive
+  const preferS3 = options.effective === 'auto' && !options.noDirect && options.directSource?.startsWith('https://')
+  const useHls = !preferS3 && hasText(options.hlsUrl) && options.effective !== 'original' && !showDrive
   const useDirect = isDirectActive({ effective: options.effective, directSource: options.directSource, noDirect: options.noDirect, useHls, showDrive })
   const kind = sourceKindOf(useHls, useDirect)
   const currentUrl = sourceUrlOf(kind, options)

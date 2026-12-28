@@ -115,7 +115,7 @@ test('preview POST supplies one short-lived token for correctly encoded image UR
   assertMediaUrl(media()[1], `${endpoint}/output`)
 })
 
-test('both video players load independently and original dimensions appear in the description', async () => {
+test('both video players load independently and identify the five-second preview', async () => {
   await render({ ...job, name: 'Trip clip.mov', mimeType: 'video/quicktime', outputMime: 'video/mp4' })
   await resolve(calls[0], { token })
   const videos = media()
@@ -132,7 +132,7 @@ test('both video players load independently and original dimensions appear in th
     const height = 480 - index * 240
     Object.defineProperties(video, { videoWidth: { value: width }, videoHeight: { value: height } })
     await act(async () => video.dispatchEvent(new window.Event('loadedmetadata')))
-    if (index === 0) assert.match(container.querySelector('dialog [id$="-description"]').textContent, /Trip clip\.mov · 640 × 480 px/)
+    if (index === 0) assert.match(container.querySelector('dialog [id$="-description"]').textContent, /Trip clip\.mov · First 5 seconds/)
   }
 })
 

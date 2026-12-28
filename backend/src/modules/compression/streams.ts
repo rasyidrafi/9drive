@@ -74,7 +74,7 @@ export async function stream(res: Response, { range, job, info, check }: {
   check: () => Promise<unknown>
 }) {
   const [from, to] = byteRange(range, info.size)
-  const mime = info.id === job.objectId ? job.outputMime : job.mimeType
+  const mime = info.id === job.objectId ? job.outputMime : info.id === job.file.providerFileId ? job.mimeType : info.mimeType
   if (mime === null) conflict()
   const controller = new AbortController()
   const stop = () => { if (!res.writableFinished) controller.abort() }
