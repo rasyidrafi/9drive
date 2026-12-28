@@ -45,14 +45,7 @@ export function SharedPage() {
 
   return (
     <>
-      <PageHeader
-        title="Shared"
-        description={
-          empty || showSkeleton
-            ? undefined
-            : 'Manage who can access your files and see what others have shared with you.'
-        }
-      />
+      <PageHeader title="Shared" />
       {sharing.toast}
       <SharedContent
         sharing={sharing}
@@ -94,17 +87,21 @@ function SharedContent({
         />
       </div>
     )
+  const showPublicLinks = sharing.links.pending || Boolean(sharing.links.error) || sharing.shares.length > 0
+  const showReceived = sharing.invites.pending || Boolean(sharing.invites.error) || sharing.received.length > 0
+  const sort = <div className="folio-tools"><SortPicker label="Sort shared items" choices={fileOrderChoices} value={order} onChange={setOrder} /></div>
   return (
     <>
-      <div className="flex justify-end"><SortPicker label="Sort shared items" choices={fileOrderChoices} value={order} onChange={setOrder} /></div>
       <PublicLinks
         listing={sharing.links}
+        action={showPublicLinks ? sort : undefined}
         shares={orderResources(sharing.shares, { order, resource: share => share.file })}
         onCopy={onCopy}
         onRevoke={(share) => sharing.confirmRevocation({ type: 'link', share })}
       />
-      <ReceivedInvites listing={sharing.invites} invites={orderResources(sharing.received, { order, resource: invite => invite.target })} />
+      <ReceivedInvites listing={sharing.invites} action={!showPublicLinks && showReceived ? sort : undefined} invites={orderResources(sharing.received, { order, resource: invite => invite.target })} />
       <SentInvites
+        action={!showPublicLinks && !showReceived ? sort : undefined}
         invites={orderResources(sharing.sent, { order, resource: invite => invite.target })}
         onRevoke={(invite) => sharing.confirmRevocation({ type: 'invite', invite })}
       />

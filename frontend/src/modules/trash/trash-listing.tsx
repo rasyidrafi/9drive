@@ -14,6 +14,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { EmptySkeleton } from '@/components/ui/skeleton'
 import { formatBytes, formatDate } from '@/lib/api'
 import type { TrashFile, useTrash } from '@/modules/trash/use-trash'
+import '@/components/drive/folio-drive.css'
 
 type TrashState = ReturnType<typeof useTrash>
 
@@ -23,25 +24,27 @@ export function TrashListing({ trash }: { trash: TrashState }) {
     trash
   return (
     <section className="folio-resource-section" aria-labelledby="trash-files-heading">
-      <div className="folio-resource-heading">
+      <div className="folio-section">
         <h2 id="trash-files-heading" ref={listHeadingRef} tabIndex={-1}>
           Deleted files
         </h2>
-        {files.length > 0 && <SortPicker label="Sort deleted files" choices={fileOrderChoices} value={order} onChange={setOrder} />}
         {files.length > 0 && (
-          <label className="folio-trash-control">
-            <input
-              ref={selectAllRef}
-              type="checkbox"
-              checked={allSelected}
-              disabled={!!operation}
-              onChange={toggleAll}
-            />
-            Select all ({files.length})
-            {selectedFiles.length > 0 && (
-              <span className="folio-resource-chip">{selectedFiles.length} selected</span>
-            )}
-          </label>
+          <div className="folio-tools flex-wrap">
+            <label className="folio-trash-control">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allSelected}
+                disabled={!!operation}
+                onChange={toggleAll}
+              />
+              Select all ({files.length})
+              {selectedFiles.length > 0 && (
+                <span className="folio-resource-chip">{selectedFiles.length} selected</span>
+              )}
+            </label>
+            <SortPicker label="Sort deleted files" choices={fileOrderChoices} value={order} onChange={setOrder} />
+          </div>
         )}
       </div>
       <div className="folio-resource-list" aria-busy={!!operation}>

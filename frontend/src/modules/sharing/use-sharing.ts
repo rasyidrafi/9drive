@@ -36,7 +36,7 @@ function restoreSharingFocus(action: Revocation) {
       action.type === 'link' ? 'shared-public-links' : 'shared-invited',
     )
     const target =
-      heading ?? document.querySelector<HTMLElement>('#shared-empty, .folio-resource-heading h2')
+      heading ?? document.querySelector<HTMLElement>('#shared-empty, .folio-resource-section .folio-section h2')
     target?.focus()
   })
 }

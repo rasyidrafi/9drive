@@ -13,7 +13,6 @@ export function TrashPage() {
     <>
       <PageHeader
         title="Trash"
-        description="Restore deleted files to My drive or permanently remove them from storage."
         actions={trash.selectedFiles.length > 0 ? <SelectionActions trash={trash} /> : undefined}
       />
       {operation === 'restore' && (

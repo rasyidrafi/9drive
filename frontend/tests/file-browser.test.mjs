@@ -53,7 +53,7 @@ function Workspace() {
   return h('div', { 'data-route-search': search }, h(Outlet, { context: { accounts: [] } }))
 }
 
-async function mount(onMutation, initialPath = '/all-files', initialRootFiles = [file('guide', 'Guide.pdf')]) {
+async function mount(onMutation, initialPath = '/all-files', initialRootFiles = [file('guide', 'Guide.pdf')], starredIds = []) {
   const requests = []
   const rootFiles = [...initialRootFiles]
   const folderFiles = [file('draft', 'Draft.pdf', 'reports')]
@@ -64,7 +64,7 @@ async function mount(onMutation, initialPath = '/all-files', initialRootFiles = 
     if (onMutation && (method === 'PATCH' || (method === 'POST' && url.pathname === '/folders'))) {
       return onMutation(url.pathname, JSON.parse(body))
     }
-    if (method === 'GET' && url.pathname === '/library/stars') return Response.json({ fileIds: [] })
+    if (method === 'GET' && url.pathname === '/library/stars') return Response.json({ fileIds: starredIds })
     if (method === 'GET' && url.pathname === '/folders' && url.searchParams.get('all') === '1') {
       return Response.json({ folders: [{ id: 'reports', name: 'Reports', color: 'blue', updatedAt: date }] })
     }
@@ -96,6 +96,7 @@ async function mount(onMutation, initialPath = '/all-files', initialRootFiles = 
   await act(async () => root.render(h(MemoryRouter, { initialEntries: [initialPath] },
     h(Routes, null, h(Route, { element: h(Workspace) },
       h(Route, { path: '/all-files', element: h(AllFilesPage) }),
+      h(Route, { path: '/starred', element: h(AllFilesPage, { starredOnly: true }) }),
       h(Route, { path: '/recent', element: h(FileBrowser, { view: 'recent' }) }))))))
   return {
     container, rootFiles, folderFiles, requests,
@@ -204,6 +205,16 @@ test('folder and file grids stay extra small despite old size preferences', asyn
   assert.equal(container.querySelector('.folio-files')?.dataset.scale, 'xs')
   assert.ok(container.querySelector('[aria-label="Folder and file size"], [aria-label="File size"]') === null)
   assert.ok(container.querySelector('[aria-label="Sort folders"]'))
+})
+
+test('Starred uses the compact page header and files toolbar', async () => {
+  localStorage.setItem('9drive.user', JSON.stringify({ id: 'starred-header-test', name: 'Test', email: 'test@example.invalid' }))
+  onTestFinished(() => localStorage.removeItem('9drive.user'))
+  const { container } = await mount(undefined, '/starred', [file('guide', 'Guide.pdf')], ['guide'])
+  assert.equal(container.querySelector('h1')?.textContent, 'Starred')
+  assert.ok(container.querySelector('.folio-hero p') === null)
+  const heading = [...container.querySelectorAll('.folio-section')].find(node => node.querySelector('h2')?.textContent === 'Files')
+  assert.ok(heading?.querySelector('[aria-label="Sort files"]'))
 })
 
 test('Recent shows files across folders newest first without folder controls', async () => {

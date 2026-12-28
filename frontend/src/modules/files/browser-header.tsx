@@ -51,9 +51,8 @@ function uploadBlockReason({ location, folders }: Pick<HeaderProps, 'location' |
 }
 
 export function BrowserHeader({ location, folders, listing, operations, loading }: HeaderProps) {
-  const { browsing, activeFolderId, starredOnly } = location
+  const { browsing, activeFolderId } = location
   const { folderBreadcrumbs } = folders
-  const description = starredOnly && listing.showFiles ? 'Starred files in your 9Drive account.' : undefined
   return (
     <>
       <UploadDropZone
@@ -67,7 +66,6 @@ export function BrowserHeader({ location, folders, listing, operations, loading 
       ) : null}
       <PageHeader
         title={browserTitle({ location, folders })}
-        description={description}
         actions={browserHeaderActions({ location, listing, folders, operations, loading })}
       />
     </>

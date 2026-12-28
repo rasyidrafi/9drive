@@ -107,6 +107,24 @@ test('Browse files navigates within the existing drive shell', async () => {
   assert.deepEqual(calls, listingCalls)
 })
 
+for (const [label, shares, received, sent, heading] of [
+  ['public links', [share('link', file)], [invite], [], 'shared-public-links'],
+  ['received invitations', [], [invite], [], 'shared-with-you'],
+  ['sent invitations', [], [], [invite], 'shared-invited'],
+]) {
+  test(`sort control is in the first section heading for ${label}`, async () => {
+    await render((method, path) => {
+      if (path === '/files/shared-links') return { shares }
+      if (path === '/invites') return { received, sent }
+    })
+    const sectionHeading = container.querySelector(`#${heading}`)?.closest('.folio-section')
+    assert.ok(sectionHeading?.querySelector('[aria-label="Sort shared items"]'))
+    assert.equal(container.querySelectorAll('[aria-label="Sort shared items"]').length, 1)
+    assert.ok(container.querySelector('.folio-hero p') === null)
+    assert.ok(sectionHeading?.querySelector('p') === null)
+  })
+}
+
 test('confirmed public-link revocation deletes by escaped file ID and hides only its duplicate rows', async () => {
   const remaining = share('third-link', otherFile)
   const shares = [share('first-link', file), share('second-link', file), remaining]

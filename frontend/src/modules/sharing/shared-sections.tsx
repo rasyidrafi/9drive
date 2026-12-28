@@ -4,6 +4,7 @@ import { ResourceLabel, ResourceNotice, ResourceState } from '@/components/drive
 import { Button } from '@/components/ui/button'
 import { formatBytes, formatDate } from '@/lib/api'
 import { PublicLinkRow, type Share } from '@/modules/sharing/public-link-row'
+import '@/components/drive/folio-drive.css'
 
 export type Invite = {
   id: string
@@ -25,23 +26,21 @@ type Listing = {
 function SharedSection({
   id,
   title,
-  description,
+  action,
   children,
 }: {
   id: string
   title: string
-  description: string
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="folio-resource-section" aria-labelledby={id}>
-      <div className="folio-resource-heading">
-        <div>
-          <h2 id={id} tabIndex={-1}>
-            {title}
-          </h2>
-          <p className="text-sm text-dim">{description}</p>
-        </div>
+      <div className="folio-section">
+        <h2 id={id} tabIndex={-1}>
+          {title}
+        </h2>
+        {action}
       </div>
       <div className="folio-resource-list">{children}</div>
     </section>
@@ -130,18 +129,20 @@ export function PublicLinks({
   shares,
   onCopy,
   onRevoke,
+  action,
 }: {
   listing: Listing
   shares: Share[]
   onCopy: (url: string) => Promise<void>
   onRevoke: (share: Share) => void
+  action?: ReactNode
 }) {
   if (!listing.pending && !Boolean(listing.error) && shares.length === 0) return null
   return (
     <SharedSection
       id="shared-public-links"
       title="Public links"
-      description="Anyone with an active link can view and download its file."
+      action={action}
     >
       <SharedListing listing={listing} label="public links" icon={Link2} errorIcon={Link2Off}>
         <ul>
@@ -159,13 +160,13 @@ export function PublicLinks({
   )
 }
 
-export function ReceivedInvites({ listing, invites }: { listing: Listing; invites: Invite[] }) {
+export function ReceivedInvites({ listing, invites, action }: { listing: Listing; invites: Invite[]; action?: ReactNode }) {
   if (!listing.pending && !Boolean(listing.error) && invites.length === 0) return null
   return (
     <SharedSection
       id="shared-with-you"
       title="Shared with you"
-      description="Invitations you’ve received for files and folders."
+      action={action}
     >
       <SharedListing listing={listing} label="invitations" icon={Users}>
         <ul>
@@ -181,16 +182,18 @@ export function ReceivedInvites({ listing, invites }: { listing: Listing; invite
 export function SentInvites({
   invites,
   onRevoke,
+  action,
 }: {
   invites: Invite[]
   onRevoke: (invite: Invite) => void
+  action?: ReactNode
 }) {
   if (invites.length === 0) return null
   return (
     <SharedSection
       id="shared-invited"
       title="Invitations you sent"
-      description="Access you’ve granted to specific people."
+      action={action}
     >
       <ul>
         {invites.map((invite) => (
