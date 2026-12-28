@@ -43,6 +43,12 @@ function same(left: ThumbnailPresentation, right: ThumbnailPresentation) {
 }
 
 type PresentationUpdate = { value: ThumbnailPresentation; previous: ThumbnailPresentation }
+const saveListeners = new Set<(fileId: string, value: ThumbnailPresentation) => void>()
+
+export function onThumbnailPresentationSaved(listener: (fileId: string, value: ThumbnailPresentation) => void) {
+  saveListeners.add(listener)
+  return () => { saveListeners.delete(listener) }
+}
 
 export function publishThumbnailPresentation(
   fileId: string,
@@ -52,6 +58,7 @@ export function publishThumbnailPresentation(
   const original = last && same(last.value, previous) ? last.original : previous
   entries.set(fileId, { value, previous, original })
   listeners.get(fileId)?.forEach((update) => update())
+  saveListeners.forEach(listener => listener(fileId, value))
 }
 
 export function clearThumbnailPresentations(ids?: readonly string[]) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
+import { onThumbnailPresentationSaved, type ThumbnailPresentation } from '@/lib/thumbnail-presentation'
 import { clampOffset, isPeopleAccessDenied, isStaleError, peopleApi, type FaceList, type FaceView, type PeopleList, type PeopleMode } from './api'
 
 type PeopleQuery = { kind: 'people'; mode: PeopleMode; profileId?: string; hidden: boolean; query: string }
@@ -7,7 +8,10 @@ type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; pe
 type PageRequest<Q> = { active: boolean; query: Q; onWithdrawal: () => void }
 type PageRead = { signal: AbortSignal; revision?: number; offset: number }
 type PageResult<T> = { key: string; scopeKey: string; generation: number; data: T | null; previous: T | null; stale: boolean }
-type PageState<T> = ReturnType<typeof pagePresentation<T>> & { offset: number; setOffset: (offset: number) => void; adoptPage: (offset: number, data: T) => void; refresh: () => void }
+type PageState<T> = ReturnType<typeof pagePresentation<T>> & {
+  offset: number; setOffset: (offset: number) => void; adoptPage: (offset: number, data: T) => void
+  refresh: () => void; updatePage: (update: (data: T) => T) => void
+}
 
 function readPeoplePage({ mode, profileId, hidden, query }: PeopleQuery, options: PageRead): Promise<PeopleList> {
   return peopleApi.listPeople({ mode, profileId, hidden, query, ...options })
@@ -51,6 +55,14 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
     setResult({ key: JSON.stringify([scopeKey, offset, generation]), scopeKey, generation, data, previous: data, stale: false })
   }, [scopeKey, generation])
   const refresh = useCallback(() => setGeneration(value => value + 1), [])
+  const updatePage = useCallback((update: (data: Data) => Data) => {
+    setResult(current => {
+      if (current === null || current.scopeKey !== scopeKey) return current
+      const data = current.data === null ? null : update(current.data)
+      const previous = current.previous === current.data ? data : current.previous === null ? null : update(current.previous)
+      return data === current.data && previous === current.previous ? current : { ...current, data, previous }
+    })
+  }, [scopeKey])
 
   useEffect(() => {
     if (!active) {
@@ -77,7 +89,7 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
     return () => controller.abort()
   }, [active, scopeKey, requestKey, generation, offset, onWithdrawal, query, readPage, result?.key])
 
-  return { ...pagePresentation(result, { active, requestKey, scopeKey, generation }), offset, setOffset, adoptPage, refresh }
+  return { ...pagePresentation(result, { active, requestKey, scopeKey, generation }), offset, setOffset, adoptPage, refresh, updatePage }
 }
 
 type CommonOptions = { allowed: boolean; profileId?: string; onWithdrawal: () => void }
@@ -103,6 +115,16 @@ function useAlbumTabVisits(scope: string, frames: boolean) {
   return { media: both || !frames, frames: both || frames }
 }
 
+function updateAlbumThumbnail(data: FaceList, { id, value }: { id: string; value: ThumbnailPresentation }): FaceList {
+  const { x: thumbnailPositionX, y: thumbnailPositionY, thumbnailVersion } = value
+  const file = data.files?.find(item => item.id === id)
+  if (file === undefined || thumbnailVersion === null ||
+    (file.thumbnailVersion === thumbnailVersion && file.thumbnailPositionX === thumbnailPositionX && file.thumbnailPositionY === thumbnailPositionY)) return data
+  return { ...data, files: data.files?.map(item => item === file
+    ? { ...item, thumbnailVersion, thumbnailPositionX, thumbnailPositionY }
+    : item) }
+}
+
 function useFacePages({ allowed, faceView, personId, profileId, onWithdrawal, frames, album }: FaceListOptions & { album: boolean; frames: boolean }) {
   const active = allowed && faceView !== null
   const visits = useAlbumTabVisits(JSON.stringify([active, faceView, personId, profileId]), frames)
@@ -110,8 +132,17 @@ function useFacePages({ allowed, faceView, personId, profileId, onWithdrawal, fr
   const frameRequest = useMemo<FacesQuery>(() => ({ kind: 'faces', view: faceView, personId, profileId, frames: true }), [faceView, personId, profileId])
   const mediaPage = useCollectionPage({ active: active && (!album || visits.media), query: request, onWithdrawal }, readFacePage)
   const framePage = useCollectionPage({ active: active && album && visits.frames, query: frameRequest, onWithdrawal }, readFacePage)
-  const { refresh: refreshMedia } = mediaPage
-  const { refresh: refreshFrames } = framePage
+  const { refresh: refreshMedia, updatePage: updateMedia } = mediaPage
+  const { refresh: refreshFrames, updatePage: updateFrames } = framePage
+  useEffect(() => {
+    if (!active || !album) return
+    // WHY: Cached album pages may predate even the settings loaded by the editor.
+    return onThumbnailPresentationSaved((id, value) => {
+      const update = (data: FaceList) => updateAlbumThumbnail(data, { id, value })
+      updateMedia(update)
+      updateFrames(update)
+    })
+  }, [active, album, updateMedia, updateFrames])
   const refresh = useCallback(() => { refreshMedia(); refreshFrames() }, [refreshMedia, refreshFrames])
   return { mediaPage, framePage, refresh }
 }

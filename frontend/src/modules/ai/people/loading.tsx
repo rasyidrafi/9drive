@@ -39,7 +39,7 @@ export function PeopleGridLoading({
       {Array.from({ length: Math.min(count, MAX_SKELETON_COUNT) }, (_slot, index) => (
         <div key={index}>
           <Bone
-            className={kind === 'faces' ? 'aspect-[4/3] rounded-xl' : 'aspect-[16/10] rounded-xl'}
+            className="aspect-square rounded-xl"
           />
           <div className="mt-2 flex h-5 items-center">
             <Bone w="67%" h={12} />

@@ -45,7 +45,7 @@ function FaceCard({ face, selected, selecting, onSelectFace, onToggleFace, onOpe
         <button type="button" data-face={face.id} data-photo={selecting ? undefined : face.fileId} aria-pressed={selecting ? selected : undefined}
           aria-label={selecting ? `Toggle face — ${stateText}` : photoLabel}
           className="block w-full text-left" {...press}>
-          <span className="block aspect-[4/3]"><Thumbnail id={face.id} alt="" className="size-full" /></span>
+          <span className="block aspect-square"><Thumbnail id={face.id} alt="" className="size-full" /></span>
         </button>
       </span>
       <input type="checkbox" checked={selected} aria-label={`Select face — ${stateText}`}

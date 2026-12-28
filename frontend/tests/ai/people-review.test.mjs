@@ -254,6 +254,46 @@ test('album tabs keep separate pages without refetching until refresh or a scope
   assert.deepEqual(calls.slice(5), [{ frames: false, offset: 0, personId: 'two' }])
 })
 
+test('saving a viewer thumbnail updates cached People media without a reload, even if its previous settings differ', async () => {
+  const { root, window } = reviewDom()
+  window.HTMLImageElement.prototype.decode = async () => {}
+  const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
+  const { FileCover } = await vite.ssrLoadModule('/src/components/drive/FileCover.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { saveThumbnailSettings } = await vite.ssrLoadModule('/src/lib/thumbnail-settings.ts')
+  const cached = { id: 'media-thumb', name: 'Media.webp', mimeType: 'image/webp', thumbnailVersion: 'cached', thumbnailPositionX: 0.5 }
+  const list = spyOn(peopleApi, 'listFaces').mockResolvedValue({ items: [], files: [cached], total: 1, revision: 7, person: main })
+  globalThis.fetch = async (path, options) => {
+    if (path.endsWith('/thumbnail-settings') && options.method === 'PUT') {
+      return Response.json({ status: 'ready', timestampMs: null, thumbnailVersion: 'editor', x: 0.2, y: 0.8 })
+    }
+    if (path.includes('/thumbnail?')) return new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/webp' } })
+    return new Response(null, { status: 404 })
+  }
+  const noop = () => {}
+  let state
+  function Panel({ frames }) {
+    state = useFaceList({ allowed: true, faceView: 'person', personId: 'one', frames, onWithdrawal: noop })
+    const file = state.data?.files[0]
+    return file ? createElement(FileCover, { file }) : null
+  }
+  const show = frames => act(async () => root.render(createElement(Panel, { frames })))
+  await show(false)
+  await show(true)
+  await show(false)
+  assert.equal(state.data.files[0].thumbnailVersion, 'cached')
+  await act(async () => saveThumbnailSettings({ id: cached.id, previous: {
+    status: 'ready', timestampMs: null, thumbnailVersion: 'editor', x: 0.4, y: 0.6,
+  }, value: { x: 0.2, y: 0.8 }, report: noop, signal: new AbortController().signal }))
+  assert.equal(state.data.files[0].thumbnailVersion, 'editor')
+  assert.equal(window.document.querySelector('img').style.objectPosition, '20% 80%')
+  await show(true)
+  assert.equal(state.data.files[0].thumbnailPositionY, 0.8)
+  await show(false)
+  assert.equal(window.document.querySelector('img').style.objectPosition, '20% 80%')
+  assert.equal(list.mock.calls.length, 2)
+})
+
 test('people and face pagination reads the latest revision and clamps after a refresh shrinks the list', async () => {
   const { root } = reviewDom()
   const { usePeopleList, useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')

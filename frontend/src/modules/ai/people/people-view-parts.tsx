@@ -44,7 +44,7 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
     <article className="min-w-0">
       <button type="button" data-person-card={`${person.kind}:${person.id}`} onClick={() => onOpen(person)} className="group block w-full text-left"
         aria-label={`View ${label}: ${plural(person.photoCount, 'file')}`} aria-describedby={models}>
-        <span className="relative block aspect-[16/10] overflow-hidden rounded-xl bg-inset shadow-[var(--shadow-paper)] transition-transform duration-200 group-hover:-translate-y-[3px] motion-reduce:transform-none">
+        <span className="relative block aspect-square overflow-hidden rounded-xl bg-inset shadow-[var(--shadow-paper)] transition-transform duration-200 group-hover:-translate-y-[3px] motion-reduce:transform-none">
           {person.coverId !== null && person.coverId !== '' ? (
             <Thumbnail id={person.coverId} alt="" className="size-full" />
           ) : (
