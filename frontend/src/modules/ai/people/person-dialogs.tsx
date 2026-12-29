@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { personLabel, type Action, type DetachedIdentity, type Person, type Run } from './api'
-import { plural } from './people-format'
 import type { PersonDialogProps, PersonProps } from './people-types'
 import { PersonChooser } from './person-chooser'
 import { canLinkToIdentity } from './person-choice-policy'
@@ -158,8 +157,8 @@ function MergePeople({ person, ...shared }: PersonDialogProps) {
   const [target, setTarget] = useState<Person | null>(null)
   const label = personLabel(person)
   const action: Action | null = target === null ? null : { type: 'merge', sourceId: person.id, personId: target.id }
-  const impact = target === null ? undefined : `${label} (${plural(person.photoCount, 'photo')}) will no longer appear separately. ${personLabel(target)} (${plural(target.photoCount, 'photo')} before merging) keeps its name and any valid manual cover${target.hidden ? ' and stays hidden' : ''}. Shared photos count only once. Automatic placements aren’t confirmed, and conflicting face rejections can block the merge.`
-  return <ActionDialog {...shared} title="Merge people" description={`Choose the person to keep. The faces in ${label} will be merged into that group.`} submit="Merge people" action={action} impact={impact}>
+  const impact = target === null ? undefined : `Merge “${label}” into “${personLabel(target)}”?${target.hidden ? ' The merged person stays hidden.' : ''} Conflicting face decisions can block the merge.`
+  return <ActionDialog {...shared} title="Merge people" description="Choose the person to keep." submit="Merge people" action={action} impact={impact}>
     <PersonChooser exclude={[person.id]} selected={target} onSelect={setTarget} profileId={person.profileIds[0]}
       mergeFromIdentityId={person.identityId} />
   </ActionDialog>
