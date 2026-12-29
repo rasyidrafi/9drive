@@ -55,6 +55,7 @@ function fixture() {
         quality: { size: 1, sharpness: 1, exposure: 1, pose: 1, visibility: 1 },
         vector: faceVector(score, Math.sqrt(1 - score * score)),
       }] },
+      frameDigests: [{ digest: (sources.length + 1).toString(16).padStart(64, '0'), timestampMs: 0 }],
     }
     const observed = withPeoplePolicy(faceProfileId, () => observe(space, source))[0]
     assert.ok(observed)

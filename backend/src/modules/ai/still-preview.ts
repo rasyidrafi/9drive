@@ -32,6 +32,7 @@ type VisualFrameOptions = {
   edge: PreviewEdge
   signal: AbortSignal
   singleFrame?: boolean
+  adaptiveFace?: boolean
   authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
   stage?: RemoteStage
@@ -43,6 +44,7 @@ type RemoteFrameOptions = {
   mimeType: string
   edge: PreviewEdge
   singleFrame: boolean
+  adaptiveFace?: boolean
   signal: AbortSignal
   authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
@@ -72,6 +74,7 @@ async function remoteFrames(options: RemoteFrameOptions): Promise<SelectedFrame[
       mimeType: options.mimeType,
       edge: options.edge,
       singleFrame: options.singleFrame,
+      ...(options.adaptiveFace === true ? { adaptiveFace: true } : {}),
       signal: options.signal,
       ...(options.authorize && { authorize: options.authorize }),
       ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
@@ -107,11 +110,13 @@ export async function createVisualFrames({
   edge,
   signal: disconnected,
   singleFrame = false,
+  adaptiveFace = task === 'face.analysis' && !singleFrame,
   dispatch,
   authorize,
   stage,
 }: VisualFrameOptions): Promise<SelectedFrame[]> {
   const mimeType = validateSource(file, task)
+  if (adaptiveFace !== (task === 'face.analysis' && !singleFrame)) throw unsupported()
   return await withRenderSlot(disconnected, async (signal) => {
     const remote = await remoteFrames({
       file,
@@ -119,6 +124,7 @@ export async function createVisualFrames({
       mimeType,
       edge,
       singleFrame,
+      ...(adaptiveFace === true ? { adaptiveFace: true } : {}),
       signal,
       ...(authorize && { authorize }),
       ...(dispatch === undefined ? {} : { dispatch }),

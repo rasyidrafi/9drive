@@ -68,7 +68,10 @@ type ThumbnailScope = { userId: string; face: ScopedFace }
 
 function thumbnailFrame(result: ThumbnailResult, { slot, frameIndex }: { slot: number; frameIndex?: number }) {
   // WHY: The saved box and digest must both belong to the same exact published frame manifest.
-  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot, frameIndex })
+  if (result.profileId === null) throw missing()
+  const profile = historicalProfile(result.profileId) ?? getProfile(result.profileId)
+  if (!profile || profile.modelId !== result.modelId || profile.modelRevision !== result.modelRevision) throw missing()
+  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot, frameIndex, profile })
   if (!frame) throw missing()
   return frame
 }

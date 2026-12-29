@@ -22,15 +22,25 @@ const ASCII_SPACE = 32
 const ASCII_TILDE = 126
 const RGBA_BYTES_PER_PIXEL = 4
 const DETAILED_EDGE = 1536
+const MAX_ADAPTIVE_FACE_SAMPLES = 12
+const HELPER_EXIT_GRACE_MS = 500
 type VideoEdge = typeof previewEdge | typeof DETAILED_EDGE
 type RangeRequest = { offset: number; size: number }
-type VideoSource = { total: number; read: ReadRange; signal: AbortSignal; edge: VideoEdge; faceSampling?: boolean; onDimensions?: (dimensions: MediaDimensions) => void }
+type VideoSource = {
+  total: number
+  read: ReadRange
+  signal: AbortSignal
+  edge: VideoEdge
+  adaptiveFace?: boolean
+  onDimensions?: (dimensions: MediaDimensions) => void
+}
 export type VideoFrameOptions = Omit<VideoSource, 'edge'> & { edge?: VideoEdge }
 
-function spawnVideo({ total, edge, faceSampling, onDimensions }: VideoSource) {
+function spawnVideo(source: VideoSource) {
+  const { total, edge, onDimensions } = source
   // WHY: The helper gets no source URL/path, credentials, proxy or loader environment.
   const args = [String(total), String(edge)]
-  if (faceSampling) args.push('face')
+  if (source.adaptiveFace) args.push('face-v2')
   return spawn('9drive-video', args, {
     stdio: ['pipe', 'pipe', 'ignore'],
     shell: false,
@@ -51,6 +61,7 @@ function destroyPipe(pipe: Readable | Writable) {
 
 function observeVideo(child: ReturnType<typeof spawnVideo>) {
   let closed = false
+  let spawnFailed = false
   const reaped = new Promise<void>((resolve) =>
     child.once('close', () => {
       closed = true
@@ -58,7 +69,10 @@ function observeVideo(child: ReturnType<typeof spawnVideo>) {
     }),
   )
   const hasExited = () => closed || child.exitCode !== null || child.signalCode !== null
-  for (const emitter of [child, child.stdin, child.stdout]) emitter.on('error', () => undefined)
+  child.on('error', () => {
+    spawnFailed = true
+  })
+  for (const emitter of [child.stdin, child.stdout]) emitter.on('error', () => undefined)
   const stop = () => {
     destroyPipe(child.stdin)
     destroyPipe(child.stdout)
@@ -69,7 +83,7 @@ function observeVideo(child: ReturnType<typeof spawnVideo>) {
       // WHY: The close event still owns reaping if the child already exited.
     }
   }
-  return { child, hasExited, reaped, stop }
+  return { child, hasExited, reaped, stop, spawnFailed: () => spawnFailed }
 }
 
 function parseDimension(text: string, edge: VideoEdge) {
@@ -105,8 +119,20 @@ function parseFrame(line: string, edge: VideoEdge): Frame | undefined {
   const height = parseDimension(heightText, edge)
   const time = parseTime(timeText)
   const timestampMs = parseTimestampMs(timestampText)
-  if (width === undefined || height === undefined || time === undefined || timestampMs === undefined) return undefined
-  return { rgba: Buffer.allocUnsafe(width * height * RGBA_BYTES_PER_PIXEL), width, height, time, timestampMs }
+  if (
+    width === undefined ||
+    height === undefined ||
+    time === undefined ||
+    timestampMs === undefined
+  )
+    return undefined
+  return {
+    rgba: Buffer.allocUnsafe(width * height * RGBA_BYTES_PER_PIXEL),
+    width,
+    height,
+    time,
+    timestampMs,
+  }
 }
 
 function isValidRange({ offset, size }: RangeRequest, total: number) {
@@ -135,14 +161,31 @@ function createRangeSession(source: VideoSource, process: ReturnType<typeof obse
   let reads = 0
   let ipcBytes = 0
   let failure: { error: unknown } | undefined
+  let budgetExceeded = false
+  let protocolFailure = false
   const { read, total, signal } = source
   const { child, hasExited } = process
 
   function allowRead(request: RangeRequest) {
-    if (!isValidRange(request, total) || ++reads > MAX_IPC_READS) return false
+    if (!isValidRange(request, total)) {
+      protocolFailure = true
+      return false
+    }
+    if (++reads > MAX_IPC_READS) {
+      budgetExceeded = true
+      return false
+    }
     ipcBytes += request.size
     // WHY: A decoder that already exited must not trigger a new provider read.
-    return ipcBytes <= MAX_IPC_BYTES && !hasExited() && !child.stdin.destroyed
+    if (ipcBytes > MAX_IPC_BYTES) {
+      budgetExceeded = true
+      return false
+    }
+    if (hasExited() || child.stdin.destroyed) {
+      protocolFailure = true
+      return false
+    }
+    return true
   }
 
   async function serve(request: RangeRequest) {
@@ -156,12 +199,20 @@ function createRangeSession(source: VideoSource, process: ReturnType<typeof obse
       if (!Buffer.isBuffer(bytes) || bytes.length !== size) throw new Error('Incomplete range')
     } catch (error) {
       // WHY: Never publish partial output after a lost lease, changed source or other read failure.
-      if (!(error instanceof BudgetExceeded)) failure = { error }
+      if (error instanceof BudgetExceeded) budgetExceeded = true
+      else failure = { error }
       return false
     }
-    return await abortable(signal, () => writeRange(child.stdin, bytes))
+    const written = await abortable(signal, () => writeRange(child.stdin, bytes))
+    if (!written) protocolFailure = true
+    return written
   }
-  return { serve, failure: () => failure }
+  return {
+    serve,
+    failure: () => failure,
+    budgetExceeded: () => budgetExceeded,
+    protocolFailure: () => protocolFailure,
+  }
 }
 
 class FrameOutput {
@@ -171,7 +222,14 @@ class FrameOutput {
   readonly frames: Frame[] = []
   dimensions?: MediaDimensions
 
-  constructor(private readonly edge: VideoEdge) {}
+  constructor(
+    private readonly edge: VideoEdge,
+    readonly maxFrames: number,
+  ) {}
+
+  get complete() {
+    return this.pending === undefined && this.headerLength === 0
+  }
 
   consume(chunk: Buffer, at: number): { next: number; range?: RangeRequest } | null {
     if (this.pending) return { next: this.appendFrame(chunk, at) }
@@ -220,43 +278,85 @@ class FrameOutput {
   }
 }
 
-async function consumeVideo(
-  { signal, stdout }: { signal: AbortSignal; stdout: Readable },
-  { output, ranges }: { output: FrameOutput; ranges: ReturnType<typeof createRangeSession> },
-) {
-  for await (const data of stdout) {
-    const chunk = data as Buffer
-    let at = 0
-    while (at < chunk.length) {
-      if (signal.aborted) return
-      const step = output.consume(chunk, at)
-      if (!step || output.frames.length === maxSamples) return
-      if (step.range && !(await ranges.serve(step.range))) return
-      at = step.next
+type VideoSession = {
+  signal: AbortSignal
+  output: FrameOutput
+  ranges: ReturnType<typeof createRangeSession>
+  strictProtocol: boolean
+}
+
+async function consumeChunk(chunk: Buffer, { output, ranges, signal, strictProtocol }: VideoSession) {
+  let at = 0
+  while (at < chunk.length) {
+    if (signal.aborted) return false
+    if (output.frames.length === output.maxFrames) {
+      if (strictProtocol) throw new Error('Too many video helper frames')
+      return false
     }
+    const step = output.consume(chunk, at)
+    if (!step) throw new Error('Invalid video helper output')
+    if (step.range && !(await ranges.serve(step.range))) return false
+    at = step.next
   }
+  return true
+}
+
+async function consumeVideo(stdout: Readable, session: VideoSession) {
+  const { output, ranges, strictProtocol } = session
+  for await (const data of stdout) {
+    if (!await consumeChunk(data as Buffer, session)) break
+    if (!strictProtocol && output.frames.length === output.maxFrames) break
+  }
+  if (strictProtocol && (ranges.protocolFailure() || !output.complete)) {
+    throw new Error('Incomplete or invalid video helper output')
+  }
+}
+
+async function reapVideo(process: ReturnType<typeof observeVideo>, cleanEof: boolean) {
+  // WHY: stdout can reach EOF before the child exit event. A normal exit must not be turned into SIGKILL.
+  if (!cleanEof) process.stop()
+  const grace = setTimeout(process.stop, HELPER_EXIT_GRACE_MS)
+  try {
+    await process.reaped
+  } finally {
+    clearTimeout(grace)
+  }
+}
+
+function validateSession(session: VideoSession, { process, protocolFailure }: {
+  process: ReturnType<typeof observeVideo>; protocolFailure?: Error
+}) {
+  const { signal, ranges, strictProtocol } = session
+  const failure = ranges.failure()
+  if (failure) throw failure.error
+  signal.throwIfAborted()
+  if (protocolFailure) throw protocolFailure
+  if (strictProtocol && !ranges.budgetExceeded() && !process.spawnFailed() && process.child.exitCode !== 0)
+    throw new Error('Video helper failed')
 }
 
 async function runVideo(source: VideoSource, process: ReturnType<typeof observeVideo>) {
   const { signal } = source
-  const { child, reaped, stop } = process
+  const { child, stop } = process
   signal.addEventListener('abort', stop, { once: true })
   if (signal.aborted) stop()
-  const output = new FrameOutput(source.edge)
+  const adaptiveFaceMode = source.adaptiveFace === true
+  const output = new FrameOutput(
+    source.edge,
+    adaptiveFaceMode ? MAX_ADAPTIVE_FACE_SAMPLES : maxSamples,
+  )
   const ranges = createRangeSession(source, process)
+  const session = { signal, output, ranges, strictProtocol: adaptiveFaceMode }
+  let protocolFailure: Error | undefined
   try {
-    await consumeVideo({ signal, stdout: child.stdout }, { output, ranges })
-  } catch {
-    // WHY: Decoder or pipe failure leaves complete frames usable; cancellation is checked after reaping.
+    await consumeVideo(child.stdout, session)
+  } catch (error) {
+    if (adaptiveFaceMode) protocolFailure = new Error('Invalid video helper output', { cause: error })
   } finally {
-    stop()
-    // WHY: Keep the worker slot until the subprocess has closed, even after killing it.
-    await reaped
+    await reapVideo(process, adaptiveFaceMode && child.stdout.readableEnded && !protocolFailure)
     signal.removeEventListener('abort', stop)
   }
-  const failure = ranges.failure()
-  if (failure) throw failure.error
-  signal.throwIfAborted()
+  validateSession(session, { process, protocolFailure })
   if (output.dimensions && output.frames.length > 0) source.onDimensions?.(output.dimensions)
   return output.frames
 }
@@ -266,12 +366,12 @@ export async function videoFrames({
   read,
   signal,
   edge = previewEdge,
-  faceSampling,
+  adaptiveFace,
   onDimensions,
 }: VideoFrameOptions): Promise<Frame[]> {
   signal.throwIfAborted()
   if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invalid video length')
-  const source = { total, read, signal, edge, faceSampling, onDimensions }
+  const source = { total, read, signal, edge, adaptiveFace, onDimensions }
   let child: ReturnType<typeof spawnVideo>
   try {
     child = spawnVideo(source)

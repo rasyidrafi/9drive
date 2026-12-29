@@ -25,7 +25,7 @@ function subject(timestampMs: number, { x, contrast }: { x: number; contrast: nu
 }
 
 function render(frames: Frame[], singleFrame = false) {
-  return selectFrames(frames, { task: 'face.analysis', video: true, signal: new AbortController().signal, singleFrame })
+  return selectFrames(frames, { task: 'face.analysis', video: true, adaptiveFace: !singleFrame, signal: new AbortController().signal, singleFrame })
 }
 
 test('small moving subject and a scene cut survive dedupe against a static background', async () => {
@@ -37,11 +37,13 @@ test('small moving subject and a scene cut survive dedupe against a static backg
   assert.equal(new Set(selected.map(({ encoded }) => frameDigest(encoded))).size, selected.length)
 })
 
-test('sharp, exposed frames win a bucket and a single-frame request shares the same canvas', async () => {
+test('adaptive selection keeps distinct exposed frames while excluding black and white frames', async () => {
   const frames = [canvas(0, 0), subject(100, { x: 48, contrast: 8 }),
     subject(120, { x: 64, contrast: 70 }), canvas(600, 255),
     subject(1000, { x: 96, contrast: 65 }), subject(2000, { x: 112, contrast: 60 }), canvas(3000, 175)]
   const selected = await render(frames)
-  assert.deepEqual(selected.map(({ timestampMs }) => timestampMs), [120, 1000, 2000, 3000])
-  assert.deepEqual(await render(frames, true), [selected[0]])
+  assert.deepEqual(selected.map(({ timestampMs }) => timestampMs), [100, 120, 1000, 2000, 3000])
+  const single = await render(frames, true)
+  assert.equal(single.length, 1)
+  assert.ok(selected.some(frame => frame.encoded.equals(single[0].encoded)))
 })

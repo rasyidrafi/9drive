@@ -12,7 +12,7 @@ async function call(path, token, data, expected = 200, lease, method) {
   const response = await fetch(`${origin}${path}`, {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: {
-      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(path.startsWith('/worker/v2/ai/') && { 'X-AI-Schema-Version': '4' }), ...(token && { Authorization: `Bearer ${token}` }),
       ...(lease && { 'X-Worker-Lease': lease }),
       ...(data && { 'Content-Type': 'application/json' }),
     },
@@ -27,7 +27,7 @@ async function call(path, token, data, expected = 200, lease, method) {
       assert.ok(raw.length <= 12 * 1024 * 1024)
       const payload = JSON.parse(raw.toString())
       assert.deepEqual(Object.keys(payload), ['frames'])
-      assert.ok(Array.isArray(payload.frames) && payload.frames.length >= 2 && payload.frames.length <= 4)
+      assert.ok(Array.isArray(payload.frames) && payload.frames.length >= 2 && payload.frames.length <= 12)
       return payload.frames.map(encoded => {
         const frame = Buffer.from(encoded, 'base64')
         assert.equal(frame.toString('base64'), encoded)
@@ -451,7 +451,7 @@ if (stage === 'visual') {
       const frames = await input()
       assert.deepEqual(frames, await input(), 'same lease must receive the same frame sequence')
       if (['image.caption', 'image.embedding'].includes(grant.task)) assert.ok(Buffer.isBuffer(frames))
-      else assert.equal(frames.length, isVideo ? 4 : 3)
+      else assert.equal(frames.length, isVideo ? 8 : 3)
       if (isVideo) assert.deepEqual(webpDimensions(frames[0]), [512, 288])
       const result = structuredClone(synthetic[grant.task])
       const region = (result.faces ?? result.objects ?? result.lines)?.[0]

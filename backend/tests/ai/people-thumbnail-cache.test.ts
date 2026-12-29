@@ -12,7 +12,7 @@ import sharp from 'sharp'
 import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
 import type { SelectedFrame } from '../../src/modules/ai/frame-selection.js'
 import { installPeopleEngineDispatch } from './people-engine-dispatch-fixture.js'
-import { faceGrant, faceProfileId } from './face-fixture.js'
+import { faceGrant, faceProfileId, faceQuality, faceVector } from './face-fixture.js'
 import type { createPeopleThumbnailCache as CreateThumbnailCache } from '../../src/modules/ai/people-thumbnail-cache.js'
 
 Object.assign(process.env, {
@@ -340,10 +340,14 @@ function installStubs(state: FixtureState) {
         state.resultAvailable && state.file
           ? {
               result: {
-                faces: state.faces ?? [
+                faces: (state.faces ?? [
                   { box: GREEN_BOX, frameIndex: 0 },
                   { box: BLUE_BOX, frameIndex: 0 },
-                ],
+                ]).map(({ box, frameIndex, observations }) => ({
+                  box, frameIndex, score: 1, quality: faceQuality, vector: faceVector(1),
+                  ...(observations && { observations: [{ box, frameIndex, score: 1 },
+                    ...observations.map(observation => ({ ...observation, score: 0.9 }))] }),
+                })),
               },
               id: state.resultId,
               userId: OWNER_ID,

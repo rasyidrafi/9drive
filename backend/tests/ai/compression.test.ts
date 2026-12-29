@@ -1,6 +1,6 @@
 import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { faceGrant, faceProfileId } from './face-fixture.js'
+import { faceGrant, faceProfileId, faceQuality, faceVector } from './face-fixture.js'
 import type { Prisma, RegisteredWorker } from '@prisma/client'
 
 process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/ai_compression_test'
@@ -82,6 +82,9 @@ test('replacement deletes stale jobs and respects current consent without switch
     ] },
     aiOwnerProfile: { findMany: async () => [{ profileId: profileId(uploadProfile) }] },
     aiLabelTaxonomy: { findFirst: async () => ({ version: 1, document: DEFAULT_TAXONOMY_V1 }) },
+    aiFaceMigrationMap: { deleteMany: async () => ({ count: 0 }) },
+    aiFaceMigrationBlock: { deleteMany: async () => ({ count: 0 }) },
+    aiFaceMigration: { updateMany: async () => ({ count: 0 }) },
     aiJob: { deleteMany: async (input: unknown) => { events.push(['delete', input]) },
       createMany: async (input: unknown) => { events.push(['create', input]) } },
   } as unknown as Prisma.TransactionClient
@@ -162,7 +165,7 @@ test('video publication keeps the same face lease and results after the bounded 
   const frames = [{ digest: 'a'.repeat(64), timestampMs: 0 }]
   const updateMany = async (input: unknown) => { calls.push(input) }
   const tx = {
-    aiJob: { findMany: async () => [{ id: 'running', frameDigests: frames }, { id: 'published', frameDigests: null }], updateMany, count: async () => count },
+    aiJob: { findMany: async () => [{ id: 'running', ...faceGrant, profileId: faceProfileId, frameDigests: frames }, { id: 'published', frameDigests: null }], updateMany, count: async () => count },
     aiResult: { findMany: async () => [], updateMany },
     aiOwnerProfile: { findMany: async () => [] },
     aiPeopleFace: { findMany: async () => [] },
@@ -210,7 +213,7 @@ async function videoCarryFixture() {
   const result = {
     id: 'result-1', userId: file.userId, fileId: file.id, profileId: faceProfileId,
     modelId: faceGrant.modelId, modelRevision: faceGrant.modelRevision,
-    completedAt: at, result: { faces: [{ box, frameIndex: 0 }] }, frameDigests: manifest,
+    completedAt: at, result: { faces: [{ box, frameIndex: 0, score: 1, vector: faceVector(1), quality: faceQuality }] }, frameDigests: manifest,
     peopleSource: {
       available: true, userId: file.userId, resultId: 'result-1', profileId: faceProfileId,
       fileId: file.id, version: at,
@@ -263,7 +266,7 @@ async function makeCarryHarness(overrides: {
     $queryRaw: async (sql: TemplateStringsArray) =>
       sql.join('').includes('FROM ai_owner_profiles') ? scopeRows : [],
     aiJob: {
-      findMany: async () => [{ id: 'running', frameDigests: fixture.manifest }],
+      findMany: async () => [{ id: 'running', ...faceGrant, profileId: faceProfileId, frameDigests: fixture.manifest }],
       updateMany: async (input: any) => { events.push(['job', input]) },
       count: async () => 1,
     },

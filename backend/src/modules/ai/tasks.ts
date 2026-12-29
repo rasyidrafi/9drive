@@ -2,10 +2,10 @@ import { z } from 'zod'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { isUnitNorm } from './face-pipeline.js'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile, type FrameManifestProfile } from './frame-samples.js'
 import { MAX_INPUT_FRAMES } from './input-rendition.js'
 import type { ProfileSpec } from './profile-catalog.js'
-import { MAX_EMBEDDING_COMPONENTS, MAX_FACES, modelPart } from './profile-spec.js'
+import { MAX_ADAPTIVE_FACE_FRAMES, MAX_EMBEDDING_COMPONENTS, MAX_FACES, modelPart } from './profile-spec.js'
 import { hierarchicalClassificationSchema } from './taxonomy/validate-result.js'
 
 const MAX_LABEL_LENGTH = 80
@@ -21,10 +21,14 @@ const label = z.string().normalize('NFC').trim().min(1).max(MAX_LABEL_LENGTH)
 const vector = z.array(z.number()).min(1).max(MAX_EMBEDDING_COMPONENTS)
 const unit = z.number().min(0).max(1)
 const box = z.tuple([unit, unit, unit, unit]).refine(([left, top, right, bottom]) => left < right && top < bottom)
-const detection = z.strictObject({ box, score: unit, frameIndex: z.int().min(0).lt(MAX_INPUT_FRAMES) })
+function detection(maxFrames: number) {
+  return z.strictObject({ box, score: unit, frameIndex: z.int().min(0).lt(maxFrames) })
+}
+const faceDetection = detection(MAX_ADAPTIVE_FACE_FRAMES)
+const boundedDetection = detection(MAX_INPUT_FRAMES)
 const text = z.string().refine(value => !/\p{Cs}/u.test(value))
 
-type Detection = z.infer<typeof detection>
+type Detection = z.infer<typeof faceDetection>
 type Representative = Detection & { observations?: Detection[] }
 
 function hasValidObservations(row: Representative) {
@@ -35,28 +39,29 @@ function hasValidObservations(row: Representative) {
       box.every((coordinate, index) => coordinate === row.box.at(index)))
 }
 
-const observations = z.array(detection).min(2).max(MAX_INPUT_FRAMES).optional()
+const faceObservations = z.array(faceDetection).min(2).max(MAX_ADAPTIVE_FACE_FRAMES).optional()
+const boundedObservations = z.array(boundedDetection).min(2).max(MAX_INPUT_FRAMES).optional()
 const faceQuality = z.strictObject({ size: unit, sharpness: unit, exposure: unit, pose: unit, visibility: unit })
 
 export const resultPayloads = {
   'image.classification': hierarchicalClassificationSchema,
   'image.embedding': z.strictObject({ vector }),
   'face.analysis': z.strictObject({
-    faces: z.array(detection.extend({
+    faces: z.array(faceDetection.extend({
       vector,
       quality: faceQuality,
-      observations,
+      observations: faceObservations,
     }).refine(hasValidObservations)).max(MAX_FACES),
   }),
   'image.object_detection': z.strictObject({
-    objects: z.array(detection.extend({
+    objects: z.array(boundedDetection.extend({
       label,
-      observations,
+      observations: boundedObservations,
     }).refine(row => hasValidObservations(row) && (row.observations?.every(({ score }) => score <= row.score) ?? true))).max(MAX_OBJECTS),
   }),
   'image.ocr': z.strictObject({
     text: text.max(MAX_OCR_TEXT_LENGTH),
-    lines: z.array(detection.extend({
+    lines: z.array(boundedDetection.extend({
       text: text.min(1).max(MAX_OCR_TEXT_LENGTH).refine(value => value === value.trim() && !/[\r\n\v\f\u001c-\u001e\u0085\u2028\u2029]/u.test(value)),
     })).min(1).max(MAX_OCR_LINES).optional(),
   }).refine(({ text, lines }) => !lines || text === lines.map(line => line.text).join('\n')),
@@ -152,14 +157,20 @@ const frameReferences = z.object({
 })
 
 // WHY: A result can reference only frames retrieved by this exact lease.
-export function validFrameReferences(result: Completion, frameDigests: unknown): boolean {
+export function validFrameReferences(
+  result: Completion,
+  { frameDigests, profile }: { frameDigests: unknown; profile?: FrameManifestProfile },
+): boolean {
   if (!['face.analysis', 'image.object_detection', 'image.ocr'].includes(result.task)) return true
   const payload = decodeCompletion(result)
+  const parsedResult = resultPayloads[result.task].safeParse(payload)
+  if (!parsedResult.success) return false
   const parsed = frameReferences.safeParse(payload)
   if (!parsed.success) return false
   const { faces, objects, lines } = parsed.data
   const detections = faces ?? objects ?? lines ?? []
-  const samples = parseFrameSamples(frameDigests)
+  const samples = parseFrameSamplesForProfile(frameDigests, profile)
+  if (samples.length === 0) return false
   function wasDelivered({ frameIndex }: { frameIndex: number }) {
     return samples.at(frameIndex) !== undefined
   }

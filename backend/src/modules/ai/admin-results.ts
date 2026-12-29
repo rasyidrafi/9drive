@@ -5,43 +5,70 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob, publishedResults } from './admin-jobs.js'
 import { displayFaceTracks, displayTracks, type FaceDisplay, type FaceDisplayBySlot } from './display-tracks.js'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
-import { resultPayloads, tasks } from './tasks.js'
+import { getProfile, historicalProfile } from './profiles.js'
+import { resultPayloads, resultSchema, tasks, validFrameReferences, validateProfileResult, type Task } from './tasks.js'
 import { clusterIdentity, fromObservations, observationClusterOn, observationScope } from './people/read-scope.js'
 
-// WHY: Allowlist display fields so raw model output, especially biometric data, is never serialized.
-function displayResult({ task, result: value, frameDigests, people }: {
-  task: string; result: unknown; frameDigests: unknown; people?: FaceDisplayBySlot
+const FACE_ANALYSIS_TASK = 'face.analysis' as const
+
+function validSpatialResult({ frameTask, payload, frameDigests, profile }: {
+  frameTask: Task; payload: unknown; frameDigests: unknown; profile: ReturnType<typeof getProfile>
 }) {
-  function project<Payload, Display>(
-    schema: ZodType<Payload>,
-    display: (result: Payload) => Display,
-  ) {
-    const parsed = schema.safeParse(value)
-    return parsed.success ? display(parsed.data) : null
+  const completion = resultSchema.safeParse(payload)
+  if (!completion.success || completion.data.task !== frameTask) return false
+  if (frameTask === FACE_ANALYSIS_TASK) {
+    if (!profile || profile.task !== FACE_ANALYSIS_TASK) return false
+    try { validateProfileResult(profile, completion.data) } catch { return false }
   }
+  return validFrameReferences(completion.data, { frameDigests, profile })
+}
+
+function projectResult<Payload, Display>({ schema, value, display, frameTask, frameDigests, profile }: {
+  schema: ZodType<Payload>; value: unknown; display: (result: Payload) => Display; frameTask?: Task
+  frameDigests: unknown; profile: ReturnType<typeof getProfile>
+}) {
+  const parsed = schema.safeParse(value)
+  return parsed.success && (frameTask === undefined || validSpatialResult({ frameTask, payload: parsed.data, frameDigests, profile }))
+    ? display(parsed.data)
+    : null
+}
+
+function resultProfile(profileId: string | null) {
+  return profileId === null ? undefined : historicalProfile(profileId) ?? getProfile(profileId)
+}
+
+// WHY: Allowlist display fields so raw model output, especially biometric data, is never serialized.
+function displayResult({ task, result: value, frameDigests, profileId, people }: {
+  task: string; result: unknown; frameDigests: unknown; profileId: string | null; people?: FaceDisplayBySlot
+}) {
+  const profile = resultProfile(profileId)
+  const samples = profileId !== null && profile === undefined ? [] : parseFrameSamplesForProfile(frameDigests, profile)
+  const project = <Payload, Display>({ schema, display, frameTask }: {
+    schema: ZodType<Payload>; display: (result: Payload) => Display; frameTask?: Task
+  }) => projectResult({ schema, value, display, frameTask, frameDigests, profile })
   switch (task) {
     case 'image.classification':
-      return project(resultPayloads['image.classification'], ({ labels }) => ({ labels }))
+      return project({ schema: resultPayloads['image.classification'], display: ({ labels }) => ({ labels }) })
     case 'image.caption':
-      return project(resultPayloads['image.caption'], ({ caption }) => ({ caption }))
+      return project({ schema: resultPayloads['image.caption'], display: ({ caption }) => ({ caption }) })
     case 'image.ocr':
-      return project(resultPayloads['image.ocr'], ({ text, lines }) => ({ text, lines }))
+      return project({ schema: resultPayloads['image.ocr'], display: ({ text, lines }) => ({ text, lines }), frameTask: 'image.ocr' })
     case 'image.object_detection':
-      return project(resultPayloads['image.object_detection'], ({ objects }) => {
-        const detections = displayTracks(objects, parseFrameSamples(frameDigests))
+      return project({ schema: resultPayloads['image.object_detection'], display: ({ objects }) => {
+        const detections = displayTracks(objects, samples)
         return detections && { detections }
-      })
+      }, frameTask: 'image.object_detection' })
     case 'image.embedding':
-      return project(resultPayloads['image.embedding'], ({ vector }) => ({
+      return project({ schema: resultPayloads['image.embedding'], display: ({ vector }) => ({
         dimensions: vector.length,
-      }))
-    case 'face.analysis':
-      return project(resultPayloads['face.analysis'], ({ faces }) => {
-        const detections = displayFaceTracks(faces, { samples: parseFrameSamples(frameDigests), people })
+      }) })
+    case FACE_ANALYSIS_TASK:
+      return project({ schema: resultPayloads['face.analysis'], display: ({ faces }) => {
+        const detections = displayFaceTracks(faces, { samples, people })
         return detections && { detections }
-      })
+      }, frameTask: FACE_ANALYSIS_TASK })
     default:
       return null
   }
@@ -55,7 +82,7 @@ async function ownedTaskFile(
     where: { id: fileId, userId, status: 'active', deletedAt: null },
     select: { id: true, mimeType: true },
   })
-  if (!file || !mediaAllowsTask(file.mimeType, 'face.analysis'))
+  if (!file || !mediaAllowsTask(file.mimeType, FACE_ANALYSIS_TASK))
     throw new HttpError(HTTP.NOT_FOUND, 'FILE_NOT_FOUND', 'Media not found.')
   return file
 }
@@ -117,16 +144,21 @@ export function listFileTasks({ userId, fileId, includeResults = false }: FileTa
       const results = includeResults && published.size
         ? await tx.aiResult.findMany({
           where: { userId, fileId, id: { in: [...published.values()].map(({ id }) => id) } },
-          select: { id: true, task: true, result: true, frameDigests: true },
+          select: { id: true, task: true, result: true, frameDigests: true, profileId: true },
         })
         : []
       const people = await publishedFacePeople(tx, {
-        userId, fileId, ids: results.filter(row => row.task === 'face.analysis').map(row => row.id),
+        userId, fileId, ids: results.filter(row => row.task === FACE_ANALYSIS_TASK).map(row => row.id),
       })
       const delays = await jobDelays(tx, { userId, jobs: rows })
-      const outputs = new Map(results.map((row) => [row.id, {
-        output: displayResult({ ...row, people: people.get(row.id) }), multiFrame: parseFrameSamples(row.frameDigests).length > 1,
-      }]))
+      const outputs = new Map(results.map((row) => {
+        const profile = row.profileId === null ? undefined : historicalProfile(row.profileId) ?? getProfile(row.profileId)
+        const samples = row.profileId !== null && profile === undefined ? [] : parseFrameSamplesForProfile(row.frameDigests, profile)
+        return [row.id, {
+          output: displayResult({ ...row, people: people.get(row.id) }),
+          multiFrame: samples.length > 1,
+        }] as const
+      }))
       const video = isVideo(file.mimeType)
       return {
         tasks: tasks

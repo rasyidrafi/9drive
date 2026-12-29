@@ -11,13 +11,14 @@ from types import MappingProxyType
 import unicodedata
 
 from . import PluginError
+from .edgeface import KEY as _ADAPTIVE_FACE_KEY
 
-AI_SCHEMA_VERSION = 3
+AI_SCHEMA_VERSION = 4
 PINNED_TASKS = frozenset(('face.analysis', 'image.embedding'))
 MODEL_PART = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}')
 MAX_DIMENSION = 2048
 MAX_PROFILES = 32
-MAX_INPUT_FRAMES = 4
+MAX_PROFILE_FRAMES = 12
 MAX_FACE_TRACKS = 16
 _MAX_ARTIFACTS = 16
 _MAX_LABEL_UNITS = 80
@@ -27,6 +28,10 @@ _LABEL_TRIM = (' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u200
                '\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
 _DESCRIPTOR_FIELDS = frozenset('task modelId modelRevision label contract rendition sampling maxFrames maxFaces '
                                'dimension norm metric adapter photo video peoplePolicy artifacts releaseLock'.split())
+_ADAPTIVE_FACE_ARTIFACTS = (
+    ('yunet-2023mar', '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4'),
+    ('edgeface-s-gamma-checkpoint', 'dc59abda2e8580399fd115a1eeb07e1f21156196db604b884407bcf0f17efb07'),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,13 +85,22 @@ def _valid_artifacts(artifacts):
 
 
 def _valid_face(row):
-    return (row['contract'] == 'face-tracks-v1' and row['rendition'] == 'preview-1536'
-            and row['maxFaces'] > 0 and row['norm'] == 'l2'
-            and row['adapter'] in ('yunet-edgeface-s-gamma-v1', 'external')
+    common = (row['contract'] == 'face-tracks-v1' and row['rendition'] == 'preview-1536'
+              and row['maxFaces'] > 0 and row['norm'] == 'l2')
+    if not common:
+        return False
+    if _tuple(row) == _ADAPTIVE_FACE_KEY:
+        return (
+            row['sampling'] == 'face-adaptive-v2' and row['maxFrames'] == 12 and row['maxFaces'] == 16
+            and row['dimension'] == 512 and row['video'] is True
+            and row['adapter'] == 'yunet-edgeface-s-gamma-v1'
+            and row['peoplePolicy'] == 'edgeface-s-heuristic-v1'
+            and row['releaseLock'] == 'edgeface-release-v2'
+            and tuple((entry['key'], entry['sha256']) for entry in row['artifacts']) == _ADAPTIVE_FACE_ARTIFACTS
+        )
+    return (row['modelId'] != _ADAPTIVE_FACE_KEY[1] and row['adapter'] == 'external'
             and row['peoplePolicy'] in (None, 'edgeface-s-heuristic-v1')
-            and row['releaseLock'] == (None if row['adapter'] == 'external' else 'edgeface-release-v1')
-            and ((row['sampling'] == 'single-v1' and row['maxFrames'] == 1)
-                 or (row['sampling'] == 'face-diversity-v1' and row['video'] and row['maxFrames'] > 1)))
+            and row['releaseLock'] is None and row['sampling'] == 'single-v1' and row['maxFrames'] == 1)
 
 
 def _valid_embedding(row):
@@ -103,7 +117,7 @@ def _shape(row):
             or type(row['video']) is not bool or row['metric'] != 'cosine'
             or not all(type(value) is str and MODEL_PART.fullmatch(value) for value in _tuple(row)[1:])
             or not _bounded_int(row['dimension'], 1, MAX_DIMENSION)
-            or not _bounded_int(row['maxFrames'], 1, MAX_INPUT_FRAMES)
+            or not _bounded_int(row['maxFrames'], 1, MAX_PROFILE_FRAMES)
             or not _bounded_int(row['maxFaces'], 0, MAX_FACE_TRACKS)
             or not _valid_label(row['label']) or not _valid_artifacts(row['artifacts'])):
         raise ValueError
@@ -156,6 +170,26 @@ def _catalog(additional):
 
 def approved_profiles():
     return _catalog(os.environ.get('AI_PROFILES', '[]'))
+
+
+def is_adaptive_face(profile):
+    return (profile is not None and profile.key == _ADAPTIVE_FACE_KEY
+            and profile.adapter == 'yunet-edgeface-s-gamma-v1'
+            and profile.rendition == 'preview-1536' and profile.sampling == 'face-adaptive-v2'
+            and profile.dimension == 512 and profile.norm == 'l2'
+            and profile.max_frames == MAX_PROFILE_FRAMES and profile.max_faces == MAX_FACE_TRACKS)
+
+
+def frame_limit(profile):
+    if profile is None:
+        return 4  # Open tasks, not pinned face or embedding jobs.
+    if type(profile.max_frames) is int:
+        if is_adaptive_face(profile):
+            return MAX_PROFILE_FRAMES
+        if (profile.max_frames == 1 and profile.sampling == 'single-v1'
+                and profile.key[1] != _ADAPTIVE_FACE_KEY[1]):
+            return 1
+    raise PluginError('UNSUPPORTED')
 
 
 def job_profile(job, task):

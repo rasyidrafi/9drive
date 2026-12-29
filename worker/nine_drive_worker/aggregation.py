@@ -4,7 +4,8 @@ import math
 
 from . import PluginError
 from .faces import aggregate_faces
-from .profiles import MAX_INPUT_FRAMES, job_profile
+from .profiles import frame_limit, job_profile
+
 
 
 def _rank(nodes):
@@ -96,7 +97,7 @@ def _objects(results):
 
 def aggregate(results, job):
     profile = job_profile(job, job.task)
-    if not 1 <= len(results) <= (profile.max_frames if profile else MAX_INPUT_FRAMES):
+    if not 1 <= len(results) <= frame_limit(profile):
         raise PluginError('INVALID_INPUT')
     if job.task == 'face.analysis':
         return aggregate_faces(results, profile)

@@ -59,6 +59,7 @@ function rejectAuthentication(res?: Response): never {
 }
 
 function bearerHash(req: Request, res: Response): string {
+  if (req.headers['x-ai-schema-version'] !== String(AI_SCHEMA_VERSION)) rejectAuthentication(res)
   // WHY: Node's usual headers view can discard repeated Authorization fields.
   const headers = req.headersDistinct.authorization
   if (headers?.length !== 1 || headers[0].slice(0, BEARER_PREFIX.length).toLowerCase() !== BEARER_PREFIX) {

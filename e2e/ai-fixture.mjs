@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 
-export const aiRegistration = { protocolVersion: 2, aiSchemaVersion: 3 }
-export const completion = result => ({ schemaVersion: 3, result })
+export const aiRegistration = { protocolVersion: 2, aiSchemaVersion: 4 }
+export const completion = result => ({ schemaVersion: 4, result })
 
 export function claimFrom({ job }) {
   if (!job) return job
-  assert.equal(job.schemaVersion, 3)
+  assert.equal(job.schemaVersion, 4)
   if (job.task === 'face.analysis' || job.task === 'image.embedding') {
     assert.ok(typeof job.profileDigest === 'string' && job.profileDigest.length === 64 &&
       /^[a-f0-9]{64}$/.test(job.profileDigest), 'pinned claim requires a lowercase hex profile digest')

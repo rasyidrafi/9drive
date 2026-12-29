@@ -102,7 +102,7 @@ function makeContext(overrides: { job?: any; file?: any; worker?: any } = {}) {
 
 // Serve the given context sequence from `prisma.aiJob.findFirst`; a live
 // worker session from `prisma.registeredWorker.findFirst` (mirrors worker-auth).
-function stubDatabase(sequenceRows: any[]) {
+function stubDatabase(sequenceRows: any[], scopeEpoch = 0) {
   let load = 0
   const previews = new Map<string, any>()
   const findFirst = async ({ where }: any) => previews.get(where.digest) ?? null
@@ -117,7 +117,7 @@ function stubDatabase(sequenceRows: any[]) {
     },
   }))
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 1 }))
-  Reflect.set(prisma.aiOwnerProfile, 'findFirst', async ({ where }: any) => where.scopeEpoch === 0 ? { profileId: where.profileId } : null)
+  Reflect.set(prisma.aiOwnerProfile, 'findFirst', async ({ where }: any) => where.scopeEpoch === scopeEpoch ? { profileId: where.profileId } : null)
   Reflect.set(prisma.aiJob, 'findFirst', async ({ where }: any) => {
     load += 1
     if (where.id !== JOB_ID) return null
@@ -159,6 +159,7 @@ function get(options: {
 } = {}) {
   const id = options.id ?? JOB_ID
   const headers: Record<string, string | undefined> = {
+    'x-ai-schema-version': '4',
     authorization: `Bearer ${options.sessionToken === null ? 'invalid' : options.sessionToken ?? SESSION_TOKEN}`,
   }
   if (options.leaseToken !== null) headers['x-worker-lease'] = options.leaseToken ?? LEASE_TOKEN
@@ -246,6 +247,46 @@ test('animated WebP binds ordered static frames to the current lease and rejects
   for (const frame of frames) assert.equal((await sharp(frame).metadata()).pages ?? 1, 1)
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 0 }))
   assert.equal((await get()).status, 404)
+})
+
+test('adaptive face input binds all short displays and replays the same bytes after eviction', async () => {
+  const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
+  const { faceResponseBytes } = await import('../../src/modules/ai/frame-wire.js')
+  const grant = faceGrant
+  const pixels = Buffer.concat(Array.from({ length: 12 }, (_, index) => Buffer.alloc(64 * 64 * 3, 10 + 20 * index)))
+  const source = await sharp(pixels, { raw: { width: 64, height: 64 * 12, pageHeight: 64, channels: 3 } })
+    .webp({ lossless: true, delay: Array(12).fill(100) }).toBuffer()
+  const context = makeContext({
+    file: makeFile({ mimeType: 'image/webp', sizeBytes: BigInt(source.length), uploadedAt: DEFAULT_UPDATED_AT }),
+    job: { ...grant, executionModelId: grant.modelId, executionModelRevision: grant.modelRevision, scopeEpoch: 1 },
+    worker: makeWorkerRow({ grants: [grant] }),
+  })
+  stubDatabase([context], 1)
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, region: 'us-east-1', bucket: 'fixture',
+  }))
+  const provider = stubS3(() => source)
+  const reads = () => provider.mock.calls.filter(([command]) => command instanceof GetObjectCommand).length
+  const bind = mock(async (_arg: any) => ({ count: 1 }))
+  Reflect.set(prisma.aiJob, 'updateMany', bind)
+  const response = await get({ query: '?maxFrames=1' })
+  assert.equal(response.status, 200)
+  const frames: Buffer[] = response.body.frames.map((encoded: string) => Buffer.from(encoded, 'base64'))
+  assert.equal(frames.length, 12)
+  assert.equal(faceResponseBytes(frames), Buffer.byteLength(JSON.stringify(response.body)))
+  const frameDigests = frames.map((bytes, i) => ({ digest: frameDigest(bytes), timestampMs: 100 * i }))
+  assert.deepEqual(bind.mock.calls[0][0].data.frameDigests, frameDigests)
+  Object.assign(context, { frameDigests })
+  const before = reads()
+  assert.deepEqual((await get()).body, response.body)
+  assert.equal(reads(), before)
+  stubDatabase([context], 1)
+  assert.deepEqual((await get()).body, response.body)
+  assert.ok(reads() > before)
+  const afterReplay = reads()
+  context.worker.managedKey = 'cloud'
+  assert.equal((await get()).status, 404)
+  assert.equal(reads(), afterReplay)
 })
 
 test('OCR and face leases get detailed previews without upscaling or writing file metadata', async () => {

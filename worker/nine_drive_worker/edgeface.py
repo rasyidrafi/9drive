@@ -2,7 +2,7 @@
 
 import math
 
-KEY = ('face.analysis', 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1')
+KEY = ('face.analysis', 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v2')
 ADAPTER = 'yunet-edgeface-s-gamma-v1'
 
 

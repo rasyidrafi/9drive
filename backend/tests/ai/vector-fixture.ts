@@ -44,6 +44,7 @@ export function sourceFor(space: Space, overrides: Partial<CurrentSource> = {}):
   return {
     id: 'result-ref', userId: 'owner-1', fileId: 'file-ref', profileId, task, modelId, modelRevision,
     result: task === 'face.analysis' ? { faces: [] } : { vector: [3, 4] },
+    ...(task === 'face.analysis' ? { frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }] } : {}),
     completedAt: new Date('2026-01-01T00:00:00.000Z'), scopeEpoch: 1, indexCollection,
     ...overrides,
   }

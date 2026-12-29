@@ -4,7 +4,8 @@ import { type Bounds, checkAbort, invalid, OPAQUE_ALPHA, PROBE_INTERVAL, RGB_CHA
 import { convertIcc, iccPngChunk, parseWebp, webpFrameInput } from './animation-webp.js'
 import { sequenceFrames } from './sequence.js'
 import { MAX_INPUT_PIXELS } from './still.js'
-import { maxAnimationFrames, maxDecodedPixels, maxImageBytes, planTimeline, previewEdge } from './timeline.js'
+import { adaptiveFaceMaxCandidates, limitAdaptiveTargets, maxAnimationFrames, maxDecodedPixels, maxImageBytes,
+  planAdaptiveTargets, planTimeline, previewEdge } from './timeline.js'
 import type { Frame } from './types.js'
 
 const BACKGROUND = 2
@@ -12,6 +13,13 @@ const DISPOSAL_MODES = new Set([BACKGROUND, RESTORE_PREVIOUS])
 const PAINT_INTERVAL_BYTES = 0x40000
 const RGBA_LE_ALPHA_SHIFT = 24
 const LARGE_EDGE = 1536
+const CHANGE_GRID_INTERVAL = 5
+const CHANGE_SAMPLE_YIELD_MASK = 0x3fff
+const CHANGE_GREEN_WEIGHT = 2
+const CHANGE_SCORE_DIVISOR = 1020
+const RED_CHANNEL_OFFSET = 0
+const GREEN_CHANNEL_OFFSET = 1
+const BLUE_CHANNEL_OFFSET = RGB_CHANNELS - 1
 // WHY: Leave time for scoring, encoding and cleanup before the caller's deadline.
 const SAMPLING_TIME_MS = 35_000
 
@@ -22,7 +30,7 @@ export type GifAnimation = Cycle & { kind: 'gif'; gifHeader: Buffer; gifPalette:
 export type WebpAnimation = Cycle & { kind: 'webp'; icc?: Buffer; orientation?: number }
 type Animation = GifAnimation | WebpAnimation
 export type Render = { animation: Animation; canvas: Buffer; signal: AbortSignal; stopAt: number;
-  profile?: Buffer; options?: AnimationOptions; edge?: number }
+  profile?: Buffer; options?: AnimationOptions; edge?: number; timelineDuration?: number }
 
 async function paint({ animation, canvas, signal }: Render, { frame, pixels }: { frame: DeltaFrame; pixels: Buffer }): Promise<void> {
   const replace = animation.kind === 'webp' && !frame.blend
@@ -124,16 +132,22 @@ async function renderFullFrame(render: Render, frame: DeltaFrame): Promise<Frame
     .timeout({ seconds: SHARP_TIMEOUT_SECONDS }).toBuffer({ resolveWithObject: true })
   if (info.width > edge || info.height > edge) invalid()
   validatePixels({ data, info }, info)
-  return { rgba: data, width: info.width, height: info.height, time: frame.start / animation.duration, timestampMs: frame.start }
+  return { rgba: data, width: info.width, height: info.height,
+    time: frame.start / (render.timelineDuration ?? animation.duration), timestampMs: frame.start }
 }
 
-function targets(animation: Animation, hasProfile: boolean): Set<number> {
+function targetBudget(animation: Animation, hasProfile: boolean): { reachable: number; pixelUnits: number } {
   // WHY: Charge each delta a full canvas to bound native decode and compositing work.
   const pixelUnits = Math.floor(maxDecodedPixels / (animation.width * animation.height))
   const iccReserve = { maxCandidates: 6, budgetDivisor: 10 }
   const reserve = hasProfile ? Math.min(iccReserve.maxCandidates, Math.max(2, Math.floor(pixelUnits / iccReserve.budgetDivisor))) : 0
   const reachable = Math.min(animation.frames.length, maxAnimationFrames, pixelUnits - reserve)
   if (reachable === 0) invalid()
+  return { reachable, pixelUnits }
+}
+
+function targets(animation: Animation, hasProfile: boolean): Set<number> {
+  const { reachable, pixelUnits } = targetBudget(animation, hasProfile)
   const wanted = new Set(planTimeline({ frames: animation.frames, duration: animation.duration, limit: reachable }))
   const count = pixelUnits - reachable
   if (!hasProfile || wanted.size <= count) return wanted
@@ -141,6 +155,147 @@ function targets(animation: Animation, hasProfile: boolean): Set<number> {
   const choices = [...wanted].sort((left, right) => left - right)
   return new Set(Array.from({ length: count }, (_unused, index) =>
     choices[count === 1 ? 0 : Math.round(index * (choices.length - 1) / (count - 1))]))
+}
+
+type AdaptivePlan = { anchors: Set<number>; reachable: number; duration: number; changeSlots: number }
+
+function adaptivePlan(animation: Animation, hasProfile: boolean): AdaptivePlan {
+  const { reachable, pixelUnits } = targetBudget(animation, hasProfile)
+  const timeline = planAdaptiveTargets({ frames: animation.frames, reachable })
+  if (timeline.anchors.length === 0 || timeline.duration <= 0) invalid()
+  const anchors = hasProfile
+    ? limitAdaptiveTargets(timeline.anchors, pixelUnits - reachable)
+    : timeline.anchors
+  if (anchors.length === 0) invalid()
+  return { anchors: new Set(anchors), reachable, duration: timeline.duration,
+    changeSlots: hasProfile ? 0 : Math.max(0, adaptiveFaceMaxCandidates - anchors.length) }
+}
+
+type ChangeCandidate = { index: number; score: number; frame: Frame }
+
+function changeGridSize(dimension: number): { start: number; count: number } {
+  const start = Math.min(2, dimension - 1)
+  return { start, count: Math.floor((dimension - 1 - start) / CHANGE_GRID_INTERVAL) + 1 }
+}
+
+async function scoreDisplayedChange({ render, previous, current, initialized }: {
+  render: Render; previous: Uint32Array; current: Uint32Array; initialized: boolean
+}): Promise<number> {
+  const { canvas, animation, signal } = render
+  const xAxis = changeGridSize(animation.width)
+  const yAxis = changeGridSize(animation.height)
+  const pixels = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength)
+  let score = 0
+  let sample = 0
+  for (let row = yAxis.start; row < animation.height; row += CHANGE_GRID_INTERVAL) {
+    for (let column = xAxis.start; column < animation.width; column += CHANGE_GRID_INTERVAL) {
+      if ((sample & CHANGE_SAMPLE_YIELD_MASK) === 0) await yieldAfterAbortCheck(signal)
+      const at = (row * animation.width + column) * RGBA
+      const value = (pixels.getUint8(at + RED_CHANNEL_OFFSET) + CHANGE_GREEN_WEIGHT * pixels.getUint8(at + GREEN_CHANNEL_OFFSET) +
+        pixels.getUint8(at + BLUE_CHANNEL_OFFSET)) * pixels.getUint8(at + RGB_CHANNELS)
+      current.fill(value, sample, sample + 1)
+      const preceding = previous.at(sample)
+      if (initialized && preceding !== undefined) score += Math.abs(value - preceding)
+      sample++
+    }
+  }
+  return score / CHANGE_SCORE_DIVISOR
+}
+
+function compareChangeCandidates(left: ChangeCandidate, right: ChangeCandidate): number {
+  return right.score - left.score || left.index - right.index
+}
+
+function shouldRetainChange({ index, score, candidates, limit }: {
+  index: number; score: number; candidates: ChangeCandidate[]; limit: number
+}): boolean {
+  if (score <= 0 || limit <= 0 || candidates.length < limit) return score > 0 && limit > 0
+  const worst = candidates.at(-1)
+  return worst !== undefined && (score > worst.score || (score === worst.score && index < worst.index))
+}
+
+function isBudgetExhaustion(error: unknown): boolean {
+  return error instanceof Error && /animation budget|animation decode timed out|timeout/i.test(error.message)
+}
+
+async function decodeAdaptiveFrames(render: Render, plan: AdaptivePlan): Promise<Frame[]> {
+  const state = createAdaptiveDecodeState(render, plan)
+
+  for (let index = 0; index < plan.reachable; index++) {
+    if (!withinDeadline(render)) break
+    if (await decodeAdaptiveStep({ render, plan, state, index })) break
+  }
+
+  checkAbort(render.signal)
+  const frames = [...state.anchors.values()]
+  frames.push(...state.changes.map(({ frame }) => frame))
+  frames.sort((left, right) => left.timestampMs - right.timestampMs)
+  return completeFrames(frames, render.signal)
+}
+
+type AdaptiveDecodeState = {
+  anchors: Map<number, Frame>
+  changes: ChangeCandidate[]
+  previous: Uint32Array
+  current: Uint32Array
+  initialized: boolean
+}
+
+function createAdaptiveDecodeState(render: Render, plan: AdaptivePlan): AdaptiveDecodeState {
+  const xAxis = changeGridSize(render.animation.width)
+  const yAxis = changeGridSize(render.animation.height)
+  const gridSize = plan.changeSlots > 0 ? xAxis.count * yAxis.count : 0
+  const previous = new Uint32Array(gridSize)
+  return { anchors: new Map(), changes: [], previous, current: new Uint32Array(previous.length), initialized: false }
+}
+
+async function decodeAdaptiveStep({ render, plan, state, index }: {
+  render: Render; plan: AdaptivePlan; state: AdaptiveDecodeState; index: number
+}): Promise<boolean> {
+  const frame = render.animation.frames.at(index) ?? invalid()
+  const { data, info } = await decodeDelta(render.animation, frame)
+  checkAbort(render.signal)
+  validatePixels({ data, info }, frame)
+  const hasNext = index < plan.reachable - 1
+  const saved = frame.disposal === RESTORE_PREVIOUS && hasNext ? await rectangle(render, frame) : undefined
+  await paint(render, { frame, pixels: data })
+  checkAbort(render.signal)
+
+  const score = plan.changeSlots > 0 ? await scoreAdaptiveDisplay(render, state) : 0
+  if (await retainAdaptiveSnapshot({ render, plan, state, index, frame, score })) return true
+  if (hasNext) await dispose(render, { frame, saved })
+  return false
+}
+
+async function scoreAdaptiveDisplay(render: Render, state: AdaptiveDecodeState): Promise<number> {
+  const score = await scoreDisplayedChange({ render, previous: state.previous, current: state.current,
+    initialized: state.initialized })
+  const preceding = state.previous
+  state.previous = state.current
+  state.current = preceding
+  state.initialized = true
+  return score
+}
+
+async function retainAdaptiveSnapshot({ render, plan, state, index, frame, score }: {
+  render: Render; plan: AdaptivePlan; state: AdaptiveDecodeState; index: number; frame: DeltaFrame; score: number
+}): Promise<boolean> {
+  const isAnchor = plan.anchors.has(index)
+  if (!isAnchor && !shouldRetainChange({ index, score, candidates: state.changes, limit: plan.changeSlots })) return false
+  try {
+    const snapshot = await renderFullFrame(render, frame)
+    if (isAnchor) state.anchors.set(index, snapshot)
+    else {
+      state.changes.push({ index, score, frame: snapshot })
+      state.changes.sort(compareChangeCandidates)
+      if (state.changes.length > plan.changeSlots) state.changes.pop()
+    }
+    return false
+  } catch (error) {
+    const hasSnapshot = state.anchors.size + state.changes.length > 0
+    if (!isBudgetExhaustion(error) || render.options?.requireComplete || !hasSnapshot) throw error
+    return true
+  }
 }
 
 async function decodeFrames(render: Render, wanted: Set<number>): Promise<Frame[]> {
@@ -210,7 +365,8 @@ function isSequenceMime(mime: string): boolean {
   return mime === 'image/png' || mime === 'image/avif'
 }
 
-export type AnimationOptions = { edge: typeof previewEdge | typeof LARGE_EDGE; requireComplete: boolean }
+export type AnimationOptions = { edge: typeof previewEdge | typeof LARGE_EDGE; requireComplete: boolean;
+  adaptiveFace?: boolean; onReachableDisplays?: (count: number) => void }
 export type ManualAnimationOptions = {
   timestampMs: number
   signal: AbortSignal
@@ -271,6 +427,41 @@ async function parseManualAnimation(input: Buffer, { timestampMs, signal, mime }
   return { animation, profile }
 }
 
+type ParsedAnimation = { animation: Animation; profile?: Buffer }
+
+async function parseAnimationForSampling({ input, mime, signal }: {
+  input: Buffer; mime: string; signal: AbortSignal
+}): Promise<ParsedAnimation | undefined> {
+  const animation = mime === 'image/gif' ? await parseGif(input, signal) : await parseWebp(input, signal)
+  checkAbort(signal)
+  if (!animation || animation.count === 1) return undefined
+  if (animation.kind === 'webp') {
+    // WHY: Never ask libvips for a vertical stack of animation pages.
+    const metadata = await sharp(input, { pages: 1, limitInputPixels: MAX_INPUT_PIXELS }).metadata()
+    checkAbort(signal)
+    animation.orientation = metadata.orientation
+  }
+  const profile = animation.kind === 'webp' && animation.icc ? await iccPngChunk(animation.icc) : undefined
+  checkAbort(signal)
+  return { animation, profile }
+}
+
+async function sampleParsedAnimation({ parsed, signal, stopAt, options }: {
+  parsed: ParsedAnimation; signal: AbortSignal; stopAt: number; options?: AnimationOptions
+}): Promise<Frame[]> {
+  const { animation, profile } = parsed
+  if (options?.adaptiveFace) {
+    const plan = adaptivePlan(animation, profile !== undefined)
+    options.onReachableDisplays?.(plan.reachable)
+    checkAbort(signal)
+    return await decodeAdaptiveFrames({ animation, canvas: makeCanvas(animation), signal, stopAt, profile,
+      options, timelineDuration: plan.duration }, plan)
+  }
+  const wanted = targets(animation, profile !== undefined)
+  const canvas = makeCanvas(animation)
+  return await decodeFrames({ animation, canvas, signal, stopAt, profile, options }, wanted)
+}
+
 export async function animationFrameAt(input: Buffer, options: ManualAnimationOptions): Promise<Frame> {
   const { timestampMs, signal, edge } = options
   checkAbort(signal)
@@ -294,18 +485,7 @@ export async function animationFrames(input: Buffer, { mime, signal, options }: 
   if (!isAnimationMime(mime)) return []
   if (input.length > maxImageBytes) invalid()
   const stopAt = performance.now() + SAMPLING_TIME_MS
-  const animation = mime === 'image/gif' ? await parseGif(input, signal) : await parseWebp(input, signal)
-  checkAbort(signal)
-  if (!animation || animation.count === 1) return []
-  if (animation.kind === 'webp') {
-    // WHY: Never ask libvips for a vertical stack of animation pages.
-    const metadata = await sharp(input, { pages: 1, limitInputPixels: MAX_INPUT_PIXELS }).metadata()
-    checkAbort(signal)
-    animation.orientation = metadata.orientation
-  }
-  const profile = animation.kind === 'webp' && animation.icc ? await iccPngChunk(animation.icc) : undefined
-  checkAbort(signal)
-  const wanted = targets(animation, profile !== undefined)
-  const canvas = makeCanvas(animation)
-  return await decodeFrames({ animation, canvas, signal, stopAt, profile, options }, wanted)
+  const parsed = await parseAnimationForSampling({ input, mime, signal })
+  if (!parsed) return []
+  return await sampleParsedAnimation({ parsed, signal, stopAt, options })
 }

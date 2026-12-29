@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import Job
-from .profiles import AI_SCHEMA_VERSION, MAX_INPUT_FRAMES, MODEL_PART, PINNED_TASKS, approved_profiles
+from . import PluginError
+from .profiles import AI_SCHEMA_VERSION, MODEL_PART, PINNED_TASKS, approved_profiles, frame_limit, job_profile
 from .resources import ResourceReporter
 
 TASKS = ("image.classification", "image.embedding", "face.analysis", "image.object_detection", "image.ocr", "image.caption")
@@ -25,6 +26,8 @@ MAX_JSON = 64 * 1024
 MAX_COMPLETION_BYTES = 256 * 1024
 MAX_IMAGE = 2 * 1024 * 1024
 MAX_FRAMES_JSON = 12 * 1024 * 1024
+MAX_FRAME_COUNT = 12
+MAX_FRAME_BYTES = 8_912_896  # 8.5 MiB decoded WebP payloads combined.
 
 
 def encode_json(payload):
@@ -63,7 +66,9 @@ class InvalidPreview(WorkerError):
         super().__init__("Invalid WebP preview from the worker API.")
 
 
-def _read_frames(response):
+def _read_frames(response, max_frames=MAX_FRAME_COUNT):
+    if type(max_frames) is not int or not 1 <= max_frames <= MAX_FRAME_COUNT:
+        raise InvalidPreview
     mime = response.headers.get_content_type()
     if mime == 'image/webp':
         frames = [response.read(MAX_IMAGE + 1)]
@@ -76,13 +81,18 @@ def _read_frames(response):
             if type(doc) is not dict or doc.keys() != {'frames'}:
                 raise InvalidPreview
             values = doc['frames']
-            if type(values) is not list or not 2 <= len(values) <= MAX_INPUT_FRAMES:
+            if type(values) is not list or not 2 <= len(values) <= max_frames:
                 raise InvalidPreview
             frames = []
+            remaining = MAX_FRAME_BYTES
             for value in values:
                 if type(value) is not str or len(value) > 4 * ((MAX_IMAGE + 2) // 3):
                     raise InvalidPreview
-                frames.append(base64.b64decode(value, validate=True))
+                frame = base64.b64decode(value, validate=True)
+                remaining -= len(frame)
+                if len(frame) > MAX_IMAGE or remaining < 0:
+                    raise InvalidPreview
+                frames.append(frame)
         except (ValueError, RecursionError):
             raise InvalidPreview from None
     else:
@@ -289,8 +299,9 @@ class Client:
         self._taxonomies = {}
         self._resources = ResourceReporter()
 
-    def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10, image=False):
-        headers = {"Accept": "image/webp, application/json" if image else "application/json"}
+    def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10,
+                 image=False, max_frames=MAX_FRAME_COUNT):
+        headers = {"X-AI-Schema-Version": str(AI_SCHEMA_VERSION), "Accept": "image/webp, application/json" if image else "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         if lease is not None:
@@ -305,7 +316,7 @@ class Client:
         try:
             with opener.open(request, timeout=timeout) as response:
                 if image:
-                    return _read_frames(response)
+                    return _read_frames(response, max_frames=max_frames)
                 data = response.read(MAX_JSON + 1)
         except HTTPError as error:
             error.close()
@@ -433,11 +444,12 @@ class Client:
         return self._authorized(method, f"/jobs/{lease.job.id}/{action}", lease=lease, **kwargs)
 
     def frames(self, lease) -> list[bytes]:
-        frames = self._job_request("input", lease, method="GET", image=True, timeout=105)
-        profile = lease.job._profile
-        if profile is not None and len(frames) > profile.max_frames:
-            raise InvalidPreview
-        return frames
+        try:
+            max_frames = frame_limit(job_profile(lease.job, lease.job.task))
+        except PluginError:
+            raise InvalidPreview from None
+        return self._job_request("input", lease, method="GET", image=True, timeout=105,
+                                 max_frames=max_frames)
 
     def renew(self, lease):
         return deadline(self._job_request("renew", lease).get("leaseExpiresAt"))

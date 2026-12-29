@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile, type FrameManifestProfile } from './frame-samples.js'
 import { parseBox, type FaceBox } from './people-crop.js'
+import { resultPayloads } from './tasks.js'
 
 export const CROP_RENDERER_VERSION = 'people-webp-v1'
 
@@ -46,11 +47,19 @@ function observationAt(result: unknown, { slot, frameIndex }: { slot: number; fr
 }
 
 export function parseFaceFrame(
-  { result, frameDigests, slot, frameIndex }: { result: unknown; frameDigests: unknown; slot: number; frameIndex?: number },
+  { result, frameDigests, slot, frameIndex, profile }: {
+    result: unknown; frameDigests: unknown; slot: number; frameIndex?: number; profile?: FrameManifestProfile
+  },
 ): { box: FaceBox; digest: string; frameIndex: number } | null {
-  const observation = observationAt(result, { slot, frameIndex })
+  const parsed = resultPayloads['face.analysis'].safeParse(result)
+  if (!parsed.success) return null
+  const samples = parseFrameSamplesForProfile(frameDigests, profile)
+  if (samples.length === 0 || parsed.data.faces.some(face =>
+    samples.at(face.frameIndex) === undefined || (face.observations?.some(({ frameIndex: index }) => samples.at(index) === undefined) ?? false)))
+    return null
+  const observation = observationAt(parsed.data, { slot, frameIndex })
   if (!observation || !Number.isSafeInteger(observation.frameIndex) || observation.frameIndex < 0) return null
-  const sample = parseFrameSamples(frameDigests).at(observation.frameIndex)
+  const sample = samples.at(observation.frameIndex)
   if (!sample) return null
   try {
     return { box: parseBox(observation.box), digest: sample.digest, frameIndex: observation.frameIndex }

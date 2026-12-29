@@ -2,12 +2,12 @@
   {
     "task": "face.analysis",
     "modelId": "nine-drive/yunet-edgeface-s-gamma",
-    "modelRevision": "yunet23mar-edgeface-s-gamma-v1",
-    "label": "YuNet + EdgeFace-S GAMMA",
+    "modelRevision": "yunet23mar-edgeface-s-gamma-v2",
+    "label": "YuNet + EdgeFace-S GAMMA Adaptive v2",
     "contract": "face-tracks-v1",
     "rendition": "preview-1536",
-    "sampling": "face-diversity-v1",
-    "maxFrames": 4,
+    "sampling": "face-adaptive-v2",
+    "maxFrames": 12,
     "maxFaces": 16,
     "dimension": 512,
     "norm": "l2",
@@ -20,7 +20,7 @@
       { "key": "yunet-2023mar", "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4" },
       { "key": "edgeface-s-gamma-checkpoint", "sha256": "dc59abda2e8580399fd115a1eeb07e1f21156196db604b884407bcf0f17efb07" }
     ],
-    "releaseLock": "edgeface-release-v1"
+    "releaseLock": "edgeface-release-v2"
   },
   {
     "task": "image.embedding",

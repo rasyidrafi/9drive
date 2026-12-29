@@ -19,6 +19,7 @@ export function inputRendition(task: string, profile?: ProfileSpec) {
   // DESIGN: Only call after matching the job's task/model/revision to a valid grant.
   const detailed = profile ? profile.rendition === 'preview-1536' : task === 'image.ocr' || task === 'face.analysis'
   return {
+    adaptiveFace: task === 'face.analysis' && profile?.sampling === 'face-adaptive-v2',
     edge: detailed ? DETAILED_EDGE_PX : COMPACT_EDGE_PX,
     descriptor: {
       type: 'image',

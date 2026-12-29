@@ -3,6 +3,7 @@ import type { AiPeopleFace } from '@prisma/client'
 import { conflict, digest, locked, missing, writer, type Tx } from '../people-repository.js'
 import { parseFaceFrame } from '../people-crop-identity.js'
 import { loadThumbnailSourceTx } from '../people-thumbnail-access.js'
+import { getProfile, historicalProfile } from '../profiles.js'
 import { recordOperation } from './operations.js'
 import { readFace } from './storage-rows.js'
 import type { PeopleConfig } from './config.js'
@@ -96,6 +97,12 @@ async function materialize(tx: Tx, { row, split }: { row: FrameRow; split: Retur
   return { selected: split.selectedChild ? child : row, childId: child.id }
 }
 
+function frameProfile(profileId: string) {
+  const profile = historicalProfile(profileId) ?? getProfile(profileId)
+  if (profile?.task !== 'face.analysis') throw missing()
+  return profile
+}
+
 async function editableFrame(tx: Tx, { userId, id, frameIndex, action }: Pick<Operation, 'frameIndex' | 'action'> & { userId: string; id: string }) {
   const row = await tx.aiPeopleFace.findFirst({ where: { userId, id }, include: {
     cluster: { select: { identity: { select: { hidden: true } } } },
@@ -107,7 +114,8 @@ async function editableFrame(tx: Tx, { userId, id, frameIndex, action }: Pick<Op
   const files = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM files WHERE id=${fileId} AND user_id=${userId} FOR UPDATE`
   if (!files.length) throw missing()
   await loadThumbnailSourceTx(tx, { userId, id, frameIndex, allowIgnored: action.type === 'restore' })
-  const representative = parseFaceFrame({ ...row.source.result, slot: row.slot, frameIndex: row.sampleIndex })
+  const profile = frameProfile(row.profileId)
+  const representative = parseFaceFrame({ ...row.source.result, slot: row.slot, frameIndex: row.sampleIndex, profile })
   if (!representative) throw missing()
   return await materialize(tx, { row, split: partitionFrame(row, { frameIndex, representative: representative.frameIndex }) })
 }

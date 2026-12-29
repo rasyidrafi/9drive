@@ -10,7 +10,7 @@ from nine_drive_worker.runner import _infer_frames, _synthetic, validate_result
 
 
 TASK = 'face.analysis'
-JOB = Job('test', TASK, 3, 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v1',
+JOB = Job('test', TASK, 4, 'nine-drive/yunet-edgeface-s-gamma', 'yunet23mar-edgeface-s-gamma-v2',
           1, 'preview-1536', 'image/webp')
 
 
@@ -26,8 +26,10 @@ def infer(*frames):
 
 
 class FaceTests(unittest.TestCase):
+    @patch('nine_drive_worker.builtins.face_artifacts.release_digest', new=lambda _: 'a' * 64)
     def test_manifest_and_sdk_use_the_same_face_grant(self):
-        grant, = [row['grant'] for row in manifest() if row['grant']['task'] == TASK]
+        grant, = [row['grant'] for row in manifest()
+                  if row['grant']['task'] == TASK and row['grant']['modelRevision'] == JOB.model_revision]
         self.assertEqual(parse_grants(json.dumps([grant]))[0].payload(), {
             'task': TASK, 'modelId': JOB.model_id, 'modelRevision': JOB.model_revision,
         })
@@ -37,16 +39,18 @@ class FaceTests(unittest.TestCase):
         self.assertGreater(len(json.dumps(fixture)), 64 * 1024)
         self.assertLess(len(json.dumps(fixture)), 256 * 1024)
 
+    @patch('nine_drive_worker.builtins.face_artifacts.release_digest', new=lambda _: 'a' * 64)
     def test_claim_checks_face_rendition(self):
-        grant, = [row['grant'] for row in manifest() if row['grant']['task'] == TASK]
+        grant, = [row['grant'] for row in manifest()
+                  if row['grant']['task'] == TASK and row['grant']['modelRevision'] == JOB.model_revision]
         client = Client(Config('https://example.invalid/api/worker/v2/ai', parse_grants(json.dumps([grant]))),
                         Credential('test-worker', 'test-credential'))
         golden = Path(__file__).resolve().parents[2] / 'contracts/ai/profile-digests.fixture.json'
         digest, = [row['profileDigest'] for row in json.loads(golden.read_text(encoding='utf-8'))
-                   if row['task'] == TASK]
+                   if row['task'] == TASK and row['modelRevision'] == JOB.model_revision]
         job = {**grant, 'id': 'fb885c72-c2a9-4634-b26c-28606181e8ee', 'leaseToken': 'fixture',
                'profileDigest': digest,
-               'schemaVersion': 3, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
+               'schemaVersion': 4, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
                'input': {'type': 'image', 'mimeType': 'image/webp', 'rendition': 'preview-384'}}
         with patch.object(client, '_authorized', return_value={'job': job}):
             with self.assertRaises(ProtocolError):

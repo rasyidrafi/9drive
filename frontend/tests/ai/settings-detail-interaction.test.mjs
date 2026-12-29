@@ -9,7 +9,7 @@ let root, container, calls, builtins, policy
 let stopWatchingThumbnailSession, originalBroadcastChannel, hadBroadcastChannel
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
-const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
+const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v2' }
 const profile = (id, task, fields) => ({ id, task, label: id, dimension: 512, approved: true, disposition: 'available',
   peoplePolicy: task === 'face.analysis' ? 'matcher-a' : null, video: task === 'face.analysis', scopeEpoch: 4,
   retainIndex: true, queued: 0, results: 5, clusters: 2, indexed: 3, ...fields })

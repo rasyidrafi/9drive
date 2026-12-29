@@ -9,8 +9,9 @@ import time
 from . import Job, PluginError
 from .client import Client, Config, Credential, Grant, WorkerError, grant_profile
 from .edgeface import KEY as EDGEFACE_KEY
-from .profiles import AI_SCHEMA_VERSION
+from .profiles import AI_SCHEMA_VERSION, PINNED_TASKS, approved_profiles
 from .runner import _check_completion_size, _infer_frames, process_job
+from examples.real_models import face_artifacts
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = Path(os.getenv('NINE_MODELS', Path.home() / '.local/share/9drive/models'))
@@ -44,15 +45,29 @@ REGISTRY = {
     ('image.caption', 'microsoft/Florence-2-base', 'cpu-v1'): ('Florence-2 Base', caption),
     ('image.object_detection', 'openmmlab/rtmdet-s', 'cpu-v1'): ('RTMDet-S', detection),
     ('image.embedding', 'google/siglip2-base-patch16-224', 'cpu-v1'): ('SigLIP 2 Base · 768 dimensions', siglip),
-    EDGEFACE_KEY: ('YuNet + EdgeFace-S GAMMA', face),
+    EDGEFACE_KEY: ('YuNet + EdgeFace-S GAMMA · adaptive v2', face),
 }
 FAST = Lock()
 SLOW = Lock()
 
 
+def _profile_available(key, profiles):
+    if key not in profiles:
+        return False
+    if key == EDGEFACE_KEY:
+        try:
+            face_artifacts.release_digest(face_artifacts.RELEASE_V2)
+        except face_artifacts.ArtifactError:
+            return False
+    return True
+
+
 def manifest():
     entries = []
+    profiles = approved_profiles()
     for key, (name, _) in REGISTRY.items():
+        if key[0] in PINNED_TASKS and not _profile_available(key, profiles):
+            continue
         grant = Grant(*key)
         grant_profile(grant)
         entries.append(dict(name=name, grant=grant.payload()))
@@ -104,7 +119,10 @@ def serve(row):
 def smoke(taxonomy, tasks):
     if set(tasks) - {key[0] for key in REGISTRY}:
         raise ValueError('Unknown smoke task')
+    profiles = approved_profiles()
     for key in REGISTRY:
+        if key[0] in PINNED_TASKS and not _profile_available(key, profiles):
+            continue
         task, model, revision = key
         if tasks and task not in tasks:
             continue

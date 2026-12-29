@@ -79,7 +79,7 @@ Form uploads verify the incoming stream. Resumable uploads publish a pending cla
 
 Thumbnails and compression run independently of [optional AI](docs/core-and-ai.md). Only enroll trusted workers: media and compression leases grant access to originals. AI workers receive bounded previews. See [SDK setup](worker/README.md) and the [worker contract](contracts/worker/v2/PROTOCOL.md).
 
-Face analysis and image embeddings use exact model profiles. Choose a default per task for new uploads without replacing earlier results. See the [profile catalog](contracts/ai/profiles.json), [optional similarity index](docs/vector-index.md) and [private People groups](docs/people.md). AI uses schema 3 on worker transport v2. Build the inference images from this repository root with `docker build -f worker/Dockerfile .` or `docker build -f worker/Dockerfile.real .` for the real-model image.
+Face analysis and image embeddings use exact model profiles. Choose a default per task for new uploads without replacing earlier results. See the [profile catalog](contracts/ai/profiles.json), [optional similarity index](docs/vector-index.md) and [private People groups](docs/people.md). AI uses schema 4 on worker transport v2. Build the inference images from this repository root with `docker build -f worker/Dockerfile .` or `docker build -f worker/Dockerfile.real .` for the real-model image.
 
 ### Worker platform and off-host execution
 

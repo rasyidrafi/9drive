@@ -49,7 +49,8 @@
 #define MAX_DECODED_FRAMES 120
 #define MAX_DEMUX_PACKETS 2048
 #define MAX_PACKET_BYTES (8 * 1024 * 1024)
-#define MAX_CANDIDATES 8
+#define MAX_CANDIDATES 12
+#define MAX_ADAPTIVE_TARGETS 12
 
 typedef struct {
     int64_t start;
@@ -91,6 +92,7 @@ typedef struct {
     int64_t seek_key_pos;
     int64_t last_frame_pts;
     int output_count;
+    int output_limit;
     int report_dimensions;
     int64_t emitted_pts[MAX_CANDIDATES];
     int64_t start;
@@ -514,7 +516,7 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
     int64_t timestamp_ms;
 
     if (!valid_dimensions(frame->width, frame->height) || frame->format < 0 ||
-        s->output_count >= MAX_CANDIDATES) return 0;
+        s->output_count >= s->output_limit) return 0;
     /* Untimeable frames are skipped, never stamped 0: a guessed timestamp
      * would place detection boxes at a presentation time they never had. */
     timestamp_ms = frame_timestamp_ms(s, pts);
@@ -620,7 +622,10 @@ static int next_frame(Sampler *s)
         av_frame_unref(s->frame);
         ret = avcodec_receive_frame(s->codec, s->frame);
         if (ret >= 0) {
-            if (!valid_dimensions(s->frame->width, s->frame->height)) return 0;
+            if (!valid_dimensions(s->frame->width, s->frame->height)) {
+                s->decode_fatal = 1;
+                return 0;
+            }
             if (s->external_decoder) {
                 if (s->external_width > 0 && s->external_height > 0 &&
                     (s->frame->width != s->external_width || s->frame->height != s->external_height)) {
@@ -646,14 +651,22 @@ static int next_frame(Sampler *s)
             av_packet_unref(s->packet);
             ret = av_read_frame(s->format, s->packet);
             if (ret < 0) {
+                if (ret != AVERROR_EOF) {
+                    s->decode_fatal = 1;
+                    return 0;
+                }
                 s->draining = 1;
-                if (avcodec_send_packet(s->codec, NULL) < 0) return 0;
+                ret = avcodec_send_packet(s->codec, NULL);
+                if (ret < 0 && ret != AVERROR_EOF) s->decode_fatal = 1;
                 break;
             }
             s->demux_packets++;
             if (s->demux_packets > MAX_DEMUX_PACKETS) return 0;
             if (s->packet->stream_index != s->stream_index || s->packet->size <= 0) continue;
-            if (s->packet->size > MAX_PACKET_BYTES) return 0;
+            if (s->packet->size > MAX_PACKET_BYTES) {
+                s->decode_fatal = 1;
+                return 0;
+            }
             if (s->packet->flags & AV_PKT_FLAG_KEY) s->key_packets++;
             /* Some external decoders allocate their own frames instead of
                calling get_buffer2. Charge every submitted video packet as at
@@ -770,6 +783,321 @@ static int target_frame_limit(const Sampler *s, int remaining_targets)
     return limit > 0 ? limit : 1;
 }
 
+typedef struct {
+    int64_t pts;
+    int percent;
+    int64_t key_pos;
+    int visited;
+} AdaptiveTarget;
+
+typedef struct {
+    int members[MAX_ADAPTIVE_TARGETS];
+    int count;
+    int64_t key_pos;
+    int known_key;
+    int first_percent;
+} AdaptiveGroup;
+
+static int adaptive_group_frame_limit(const Sampler *s, int remaining_groups)
+{
+    int64_t available, by_packet_pixels, by_frame_pixels;
+    int64_t area, used_pixels = s->pixels;
+    int64_t pixel_limit = s->external_decoder ? MAX_EXTERNAL_PACKET_PIXELS : MAX_DECODE_PIXELS;
+    if (remaining_groups <= 0) return 0;
+    available = MAX_DECODED_FRAMES - s->frames;
+    if ((MAX_VIDEO_PACKETS - s->packets) / s->packet_factor < available)
+        available = (MAX_VIDEO_PACKETS - s->packets) / s->packet_factor;
+    if (MAX_DECODED_FRAMES - s->allocated_frames < available)
+        available = MAX_DECODED_FRAMES - s->allocated_frames;
+    area = valid_dimensions(s->codec->width, s->codec->height)
+        ? (int64_t)s->codec->width * s->codec->height : MAX_FRAME_PIXELS;
+    if (s->allocated_pixels > used_pixels) used_pixels = s->allocated_pixels;
+    if (s->packet_pixels > used_pixels) used_pixels = s->packet_pixels;
+    if (area > 0) {
+        int64_t packet_area = area * s->packet_factor;
+        by_packet_pixels = packet_area > 0 ? (pixel_limit - used_pixels) / packet_area : 0;
+        by_frame_pixels = (MAX_DECODE_PIXELS - used_pixels) / area;
+        if (by_packet_pixels < available) available = by_packet_pixels;
+        if (by_frame_pixels < available) available = by_frame_pixels;
+    }
+    if (available <= 0) return 0;
+    /* Ceil the share so a small remaining budget still reaches later groups. */
+    return (int)((available + remaining_groups - 1) / remaining_groups);
+}
+
+static int build_adaptive_groups(const AdaptiveTarget *targets, int target_count,
+                                 AdaptiveGroup *groups)
+{
+    int group_count = 0, i, j;
+    for (i = 0; i < target_count; i++) {
+        AdaptiveGroup *group = NULL;
+        if (targets[i].visited) continue;
+        if (targets[i].key_pos >= 0) {
+            for (j = 0; j < group_count; j++) {
+                if (groups[j].known_key && groups[j].key_pos == targets[i].key_pos) {
+                    group = &groups[j];
+                    break;
+                }
+            }
+        }
+        if (!group) {
+            group = &groups[group_count++];
+            memset(group, 0, sizeof(*group));
+            group->known_key = targets[i].key_pos >= 0;
+            group->key_pos = targets[i].key_pos;
+            group->first_percent = targets[i].percent;
+        }
+        group->members[group->count++] = i;
+        if (targets[i].percent < group->first_percent)
+            group->first_percent = targets[i].percent;
+    }
+    return group_count;
+}
+
+static long double group_midpoint_distance(const AdaptiveGroup *group,
+                                           const AdaptiveTarget *targets)
+{
+    long double best = HUGE_VALL;
+    int i;
+    for (i = 0; i < group->count; i++) {
+        long double distance = fabsl((long double)targets[group->members[i]].percent - 50.0L);
+        if (distance < best) best = distance;
+    }
+    return best;
+}
+
+static int group_end_distance(const AdaptiveGroup *group, const AdaptiveTarget *targets)
+{
+    int latest = 0, i;
+    for (i = 0; i < group->count; i++) {
+        int percent = targets[group->members[i]].percent;
+        if (percent > latest) latest = percent;
+    }
+    return 100 - latest;
+}
+
+static long double group_coverage_distance(const AdaptiveGroup *group,
+                                           const AdaptiveTarget *targets,
+                                           const double *covered, int covered_count)
+{
+    long double farthest = 0;
+    int i, j;
+    for (i = 0; i < group->count; i++) {
+        long double nearest = HUGE_VALL;
+        long double target = targets[group->members[i]].percent;
+        for (j = 0; j < covered_count; j++) {
+            long double distance = fabsl(target - covered[j] * 100.0L);
+            if (distance < nearest) nearest = distance;
+        }
+        if (nearest > farthest) farthest = nearest;
+    }
+    return farthest;
+}
+
+static int choose_adaptive_group(const AdaptiveGroup *groups, int group_count,
+                                 const AdaptiveTarget *targets, int groups_visited,
+                                 const double *covered, int covered_count)
+{
+    int best = 0, i;
+    long double best_distance;
+    if (group_count <= 1) return 0;
+    if (groups_visited == 0) {
+        best_distance = group_midpoint_distance(&groups[0], targets);
+        for (i = 1; i < group_count; i++) {
+            long double distance = group_midpoint_distance(&groups[i], targets);
+            if (distance < best_distance ||
+                (distance == best_distance && groups[i].first_percent < groups[best].first_percent)) {
+                best = i;
+                best_distance = distance;
+            }
+        }
+    } else if (groups_visited == 1) {
+        best_distance = group_end_distance(&groups[0], targets);
+        for (i = 1; i < group_count; i++) {
+            long double distance = group_end_distance(&groups[i], targets);
+            if (distance < best_distance ||
+                (distance == best_distance && groups[i].first_percent < groups[best].first_percent)) {
+                best = i;
+                best_distance = distance;
+            }
+        }
+    } else {
+        best_distance = group_coverage_distance(&groups[0], targets, covered, covered_count);
+        for (i = 1; i < group_count; i++) {
+            long double distance = group_coverage_distance(&groups[i], targets, covered, covered_count);
+            if (distance > best_distance ||
+                (distance == best_distance && groups[i].first_percent < groups[best].first_percent)) {
+                best = i;
+                best_distance = distance;
+            }
+        }
+    }
+    return best;
+}
+
+static void remember_coverage(const Sampler *s, int64_t pts, double *covered,
+                              int *covered_count)
+{
+    long double fraction;
+    int i;
+    if (pts == AV_NOPTS_VALUE || s->duration <= 0 || *covered_count >= MAX_ADAPTIVE_TARGETS + 1)
+        return;
+    fraction = ((long double)pts - s->start) / s->duration;
+    if (fraction < 0) fraction = 0;
+    if (fraction > 1) fraction = 1;
+    for (i = 0; i < *covered_count; i++)
+        if (covered[i] == (double)fraction) return;
+    covered[(*covered_count)++] = (double)fraction;
+}
+
+static int sample_adaptive_group(Sampler *s, AdaptiveTarget *targets,
+                                 const int *members, int member_count,
+                                 int max_frames, double *covered, int *covered_count)
+{
+    AVFrame *earlier = av_frame_alloc();
+    int64_t earlier_pts = AV_NOPTS_VALUE;
+    int next_target = 0, n, result = 0;
+    if (!earlier) {
+        s->decode_fatal = 1;
+        return 0;
+    }
+    for (n = 0; n < max_frames && next_target < member_count && next_frame(s); n++) {
+        int64_t pts = s->frame->best_effort_timestamp;
+        int ref_result;
+        if (pts == AV_NOPTS_VALUE) pts = s->frame->pts;
+        s->last_frame_pts = pts;
+        if (pts == AV_NOPTS_VALUE) continue;
+        av_frame_unref(earlier);
+        ref_result = av_frame_ref(earlier, s->frame);
+        if (ref_result < 0) {
+            s->decode_fatal = 1;
+            break;
+        }
+        earlier_pts = pts;
+        while (next_target < member_count && pts >= targets[members[next_target]].pts) {
+            int emitted = emit_frame(s, s->frame, pts);
+            targets[members[next_target]].visited = 1;
+            if (emitted < 0) { result = -1; goto done; }
+            remember_coverage(s, pts, covered, covered_count);
+            next_target++;
+            if (s->output_count >= s->output_limit) break;
+        }
+        if (s->output_count >= s->output_limit) break;
+    }
+    /* A bounded walk may end before its next target; retain the last real PTS. */
+    if (earlier_pts != AV_NOPTS_VALUE && !s->decode_fatal) {
+        while (next_target < member_count && s->output_count < s->output_limit) {
+            int emitted = emit_frame(s, earlier, earlier_pts);
+            targets[members[next_target]].visited = 1;
+            if (emitted < 0) { result = -1; goto done; }
+            remember_coverage(s, earlier_pts, covered, covered_count);
+            next_target++;
+        }
+    }
+    /* Never re-seek a group whose bounded scan produced no timestamped frame. */
+    for (; next_target < member_count; next_target++) targets[members[next_target]].visited = 1;
+done:
+    av_frame_free(&earlier);
+    return result;
+}
+
+static int adaptive_targets(Sampler *s, AdaptiveTarget *targets)
+{
+    static const int percentages[] = { 0, 6, 12, 19, 32, 45, 52, 58, 72, 80, 89, 98 };
+    int count = 0, i;
+    if (s->duration <= 0 || s->start > INT64_MAX - s->duration) return 0;
+    /* The opening decode already covers the zero-percent target. */
+    for (i = 1; i < (int)FF_ARRAY_ELEMS(percentages); i++) {
+        int64_t offset = av_rescale(s->duration, percentages[i], 100);
+        int64_t pts;
+        if (offset < 0 || offset > s->duration || s->start > INT64_MAX - offset) return 0;
+        pts = s->start + offset;
+        if (count > 0 && targets[count - 1].pts == pts) continue;
+        targets[count].pts = pts;
+        targets[count].percent = percentages[i];
+        targets[count].key_pos = sync_position(s->stream, pts);
+        targets[count].visited = 0;
+        count++;
+    }
+    return count;
+}
+
+static int sample_adaptive(Sampler *s)
+{
+    AdaptiveTarget targets[MAX_ADAPTIVE_TARGETS] = { 0 };
+    AdaptiveGroup groups[MAX_ADAPTIVE_TARGETS];
+    double covered[MAX_ADAPTIVE_TARGETS + 1] = { 0 };
+    int covered_count = 0, target_count, groups_visited = 0;
+    target_count = adaptive_targets(s, targets);
+    if (!target_count) return 0;
+    if (s->output_count > 0) remember_coverage(s, s->last_frame_pts, covered, &covered_count);
+    while (s->output_count < s->output_limit && !s->decode_fatal) {
+        AdaptiveGroup *selected;
+        int group_count = build_adaptive_groups(targets, target_count, groups);
+        int selected_index, members[MAX_ADAPTIVE_TARGETS], member_count, i;
+        int64_t first_pts, key_pos;
+        int reuse_state;
+        int limit;
+        if (!group_count) break;
+        selected_index = choose_adaptive_group(groups, group_count, targets, groups_visited,
+                                               covered, covered_count);
+        selected = &groups[selected_index];
+        member_count = selected->count;
+        memcpy(members, selected->members, (size_t)member_count * sizeof(members[0]));
+        first_pts = targets[members[0]].pts;
+        reuse_state = selected->known_key && selected->key_pos >= 0 &&
+                      selected->key_pos == s->seek_key_pos && !s->draining &&
+                      s->last_frame_pts != AV_NOPTS_VALUE && s->last_frame_pts < first_pts &&
+                      s->frame->data[0] != NULL;
+        if (!reuse_state) {
+            if (av_seek_frame(s->format, s->stream_index, first_pts, AVSEEK_FLAG_BACKWARD) < 0) {
+                for (i = 0; i < member_count; i++) targets[members[i]].visited = 1;
+                groups_visited++;
+                continue;
+            }
+            avcodec_flush_buffers(s->codec);
+            s->draining = 0;
+            s->key_packets = 0;
+            s->last_frame_pts = AV_NOPTS_VALUE;
+        }
+        key_pos = sync_position(s->stream, first_pts);
+        s->seek_key_pos = key_pos;
+        /* MOV/Matroska may expose more index entries only after the first seek. */
+        for (i = 0; i < target_count; i++) {
+            int64_t refreshed;
+            if (targets[i].visited) continue;
+            refreshed = sync_position(s->stream, targets[i].pts);
+            if (refreshed >= 0) targets[i].key_pos = refreshed;
+        }
+        member_count = 0;
+        if (key_pos >= 0) {
+            for (i = 0; i < target_count; i++) {
+                if (!targets[i].visited && targets[i].key_pos == key_pos)
+                    members[member_count++] = i;
+            }
+        } else {
+            for (i = 0; i < selected->count; i++) {
+                int index = selected->members[i];
+                if (!targets[index].visited) members[member_count++] = index;
+            }
+        }
+        if (!member_count) {
+            groups_visited++;
+            continue;
+        }
+        group_count = build_adaptive_groups(targets, target_count, groups);
+        limit = adaptive_group_frame_limit(s, group_count);
+        if (limit <= 0) break;
+        if (sample_adaptive_group(s, targets, members, member_count, limit,
+                                  covered, &covered_count) < 0) return -1;
+        groups_visited++;
+        if (s->frames >= MAX_DECODED_FRAMES || s->packets >= MAX_VIDEO_PACKETS ||
+            s->pixels >= MAX_DECODE_PIXELS || s->allocated_frames >= MAX_DECODED_FRAMES)
+            break;
+    }
+    return 0;
+}
+
 static int parse_size(const char *text, int64_t *value)
 {
     int64_t n = 0;
@@ -812,21 +1140,19 @@ int main(int argc, char **argv)
     const AVCodec *decoder;
     AVDictionary *options = NULL;
     static const int poster_targets[] = { 50, 10, 90, 30, 70 };
-    static const int face_targets[] = { 45, 19, 89, 6, 72, 32, 58 };
     static const int face_batches[] = { 4, 8, 12, 16, 20, 24, 28 };
-    const int *targets;
-    int i, rc = 0, ret, face_sampling, target_count, batch_count;
+    int i, rc = 0, ret, adaptive_face, target_count, batch_count;
 
     if ((argc != 3 && argc != 4) || !parse_size(argv[1], &input.size)) return 2;
     if (!strcmp(argv[2], "384")) sampler.output_edge = 384;
     else if (!strcmp(argv[2], "1536")) sampler.output_edge = 1536;
     else return 2;
-    face_sampling = argc == 4;
+    adaptive_face = argc == 4 && !strcmp(argv[3], "face-v2");
     sampler.report_dimensions = getenv("NINEDRIVE_VIDEO_DIMENSIONS") != NULL;
-    if (face_sampling && strcmp(argv[3], "face")) return 2;
-    targets = face_sampling ? face_targets : poster_targets;
-    target_count = face_sampling ? FF_ARRAY_ELEMS(face_targets) : FF_ARRAY_ELEMS(poster_targets);
-    batch_count = face_sampling ? FF_ARRAY_ELEMS(face_batches) : 4;
+    if (argc == 4 && !adaptive_face) return 2;
+    target_count = FF_ARRAY_ELEMS(poster_targets);
+    batch_count = adaptive_face ? FF_ARRAY_ELEMS(face_batches) : 4;
+    sampler.output_limit = adaptive_face ? MAX_CANDIDATES : 8;
     signal(SIGPIPE, SIG_IGN);
     av_log_set_level(AV_LOG_QUIET);
     av_max_alloc(64U * 1024 * 1024);
@@ -899,9 +1225,13 @@ int main(int argc, char **argv)
 
     /* Always retain an accessible opening before attempting random seeks. */
     if (sample(&sampler, 0, 0, 1) < 0) { rc = 1; goto done; }
-    if (sampler.duration > 0 && sampler.start <= INT64_MAX - sampler.duration) {
+    if (adaptive_face && sampler.duration > 0 && sampler.start <= INT64_MAX - sampler.duration) {
+        sampler.seek_key_pos = sampler.last_frame_pts == AV_NOPTS_VALUE
+            ? -1 : sync_position(sampler.stream, sampler.last_frame_pts);
+        if (sample_adaptive(&sampler) < 0) { rc = 1; goto done; }
+    } else if (sampler.duration > 0 && sampler.start <= INT64_MAX - sampler.duration) {
         for (i = 0; i < target_count; i++) {
-            int64_t target = sampler.start + av_rescale(sampler.duration, targets[i], 100);
+            int64_t target = sampler.start + av_rescale(sampler.duration, poster_targets[i], 100);
             int64_t key_pos = sync_position(sampler.stream, target);
             int limit = target_frame_limit(&sampler, target_count - i);
             if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
@@ -931,7 +1261,7 @@ int main(int argc, char **argv)
         /* Unknown duration: short early batches, then wider forward-only
            coverage. Frame, packet and pixel budgets still apply to all batches. */
         for (i = 0; i < batch_count; i++) {
-            if (sample(&sampler, 0, 0, face_sampling ? face_batches[i] : 12) < 0) {
+            if (sample(&sampler, 0, 0, adaptive_face ? face_batches[i] : 12) < 0) {
                 rc = 1;
                 goto done;
             }
@@ -940,7 +1270,7 @@ int main(int argc, char **argv)
         }
     }
 done:
-    if (input.output_closed) rc = 1;
+    if (input.output_closed || sampler.decode_fatal) rc = 1;
     av_dict_free(&options);
     av_frame_free(&sampler.frame);
     av_packet_free(&sampler.packet);

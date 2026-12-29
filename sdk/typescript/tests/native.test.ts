@@ -63,20 +63,20 @@ test('AI requires the new schema and local profile digest without changing its g
   const grants = [grant]
   await client.register('enrollment', grants, signal)
   await client.heartbeat({}, signal)
-  assert.deepEqual(requests[0], { protocolVersion: 2, aiSchemaVersion: 3, grants, enrollmentToken: 'enrollment' })
-  assert.deepEqual(requests[1], { protocolVersion: 2, aiSchemaVersion: 3, capabilities: {} })
+  assert.deepEqual(requests[0], { protocolVersion: 2, aiSchemaVersion: 4, grants, enrollmentToken: 'enrollment' })
+  assert.deepEqual(requests[1], { protocolVersion: 2, aiSchemaVersion: 4, capabilities: {} })
   await assert.rejects(client.claim(signal), { code: 'REQUEST_FAILED' })
   for (const bad of [
-    { ...base, schemaVersion: 3 },
-    { ...base, schemaVersion: 3, profileDigest: '0'.repeat(64) },
-    { ...base, schemaVersion: 3, profileDigest, modelRevision: 'not-approved' },
-    { ...base, schemaVersion: 3, profileDigest, task: 'image.ocr' },
+    { ...base, schemaVersion: 4 },
+    { ...base, schemaVersion: 4, profileDigest: '0'.repeat(64) },
+    { ...base, schemaVersion: 4, profileDigest, modelRevision: 'not-approved' },
+    { ...base, schemaVersion: 4, profileDigest, task: 'image.ocr' },
   ]) {
     claim = bad
     await assert.rejects(client.claim(signal), { code: 'REQUEST_FAILED' })
   }
-  claim = { ...base, schemaVersion: 3, profileDigest }
-  const missingDigest = { ...base, schemaVersion: 3 }
+  claim = { ...base, schemaVersion: 4, profileDigest }
+  const missingDigest = { ...base, schemaVersion: 4 }
   assert.throws(() => client.input(missingDigest, signal), { code: 'REQUEST_FAILED' })
   const noCatalog = new NativeWorkerClient('https://example.test/worker/v2/ai', 'ai', 'fixture')
   await assert.rejects(noCatalog.claim(signal), { code: 'REQUEST_FAILED' })
@@ -84,8 +84,8 @@ test('AI requires the new schema and local profile digest without changing its g
   assert.ok(job)
   const result = { faces: [] }
   assert.throws(() => client.complete(job, { schemaVersion: 2, result }, signal), { code: 'INVALID_REQUEST' })
-  await client.complete(job, { schemaVersion: 3, result }, signal)
-  assert.deepEqual(requests.at(-1), { schemaVersion: 3, result })
+  await client.complete(job, { schemaVersion: 4, result }, signal)
+  assert.deepEqual(requests.at(-1), { schemaVersion: 4, result })
 })
 
 test('media accepts empty HTTP 204 responses and a v2 base', async () => {

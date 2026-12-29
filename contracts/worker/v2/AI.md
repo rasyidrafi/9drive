@@ -1,4 +1,4 @@
-# AI worker protocol: transport v2, AI schema 3
+# AI worker protocol: transport v2, AI schema 4
 
 Companion machine-readable contract: [`openapi.json`](./openapi.json) (OpenAPI 3.1, JSON).
 This guide is normative where the schema cannot express server-side rules (uniqueness, state machines, timing).
@@ -27,7 +27,7 @@ Internal test override `http://frontend/api/worker/v2/ai` is allowed **only** vi
 The server never supplies base URLs; clients must not follow redirects to arbitrary hosts.
 
 Conventions: all JSON is camelCase; errors are `{code, message}` (§8); `task`/`modelId`/`modelRevision` match **exactly, case-sensitive**.
-Discovery advertises `namespaces.ai.aiSchemaVersion: 3`. Use AI schema 3 for all AI tasks; the other worker namespaces keep their existing transport contracts.
+Discovery advertises `namespaces.ai.aiSchemaVersion: 4`. Send `X-AI-Schema-Version: 4` on every bearer-authenticated AI request, including `/session`. Missing or stale headers return 401. Use AI schema 4 for all AI tasks; the other worker namespaces keep their existing transport contracts.
 
 ## 3. Trust model
 
@@ -75,6 +75,7 @@ An active worker has 1–32 distinct concrete grants `{task, modelId, modelRevis
 - **Open within the owner:** `image.ocr`, `image.caption`, `image.classification`, `image.object_detection`. For `/jobs` and `/backfill`, send only a task-only target (e.g. `{"grant":{"task":"image.ocr"}}`), even before a worker exists. A worker ID or concrete model fields on an open target are rejected. On each claim the server selects a concrete grant of the claiming worker and records it with the job. A retry can use another model.
 - **Pinned:** `image.embedding` and `face.analysis` use approved profiles. For `/jobs` and `/backfill`, supply `{workerId,grant:{task,modelId,modelRevision},faceConsent?,videoFaceConsent?}` for the chosen profile. Only a worker granted that entire tuple may claim a job for it. Never combine fields from separate grants. Worker dispatch and completion use the leased tuple, not the current upload default.
 - Profile descriptors live in [`contracts/ai/profiles.json`](../../ai/profiles.json); operators may append approved extras via `AI_PROFILES`. Changes to artifacts, rendition, sampling, alignment, preprocessing, tracking or normalization require a new revision. People matching policy is versioned separately. A Face profile with no approved People policy is analysis-only for People purposes.
+- `face-adaptive-v2` is approved only for `face.analysis` with model `nine-drive/yunet-edgeface-s-gamma`, revision `yunet23mar-edgeface-s-gamma-v2`, and release lock `edgeface-release-v2`. Its descriptor pins `face-tracks-v1`, `preview-1536`, 12 maximum input frames, 16 maximum faces, 512-dimensional L2 vectors, and the existing EdgeFace adapter and People policy. Only this EdgeFace revision is accepted. Old grants cannot enroll or claim. Re-enroll with the exact V2 grant and explicitly select it for new work. Old results must not be relabeled as V2.
 
 Submit the last read integer `policyVersion` on PUT. Send exactly one row per task: `{task,enabled,profileId}` for pinned tasks (`null` is allowed only while disabled), `{task,enabled}` for open tasks. On `409`, fetch the policy again before retrying. A switch uses the server upload timestamp: files at or before the boundary keep their prior eligibility, including work not yet reconciled. Switching does not change consent, backfill, replace results, or route earlier work to the new model.
 
@@ -103,9 +104,9 @@ Admin job metadata distinguishes current attempt state from `resultId` and `publ
 
 | Method & path | Auth | Body | Returns |
 |---|---|---|---|
-| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:2, aiSchemaVersion:3, grants}` | `201 {workerId, credential}` |
+| `POST /register` | enrollment token in body | `{enrollmentToken, protocolVersion:2, aiSchemaVersion:4, grants}` | `201 {workerId, credential}` |
 | `POST /session` | `Bearer <credential>` | — | `200 {accessToken, expiresAt, workerId}` |
-| `POST /heartbeat` | `Bearer <session>` | `{protocolVersion:2, aiSchemaVersion:3, capabilities:{}}` | `200 {status:"active"}`; `capabilities.resources` is optional |
+| `POST /heartbeat` | `Bearer <session>` | `{protocolVersion:2, aiSchemaVersion:4, capabilities:{}}` | `200 {status:"active"}`; `capabilities.resources` is optional |
 | `GET /taxonomy` | `Bearer <session>` | — | `200 {taxonomy}` (current/highest version) |
 
 Supply one concrete grant per enrollment entry, ignoring order. For task-only open approvals the worker supplies its actual model ID and revision; all other entries must match exactly. Activation binds these capabilities atomically. Missing or wrong versions and malformed registrations → `400`. A used/expired token → `401`.
@@ -121,9 +122,9 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | `POST /jobs/{id}/cancel` `{}` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
 | `POST /jobs/{id}/retry` `{}` | `200 {status: queued\|failed\|cancelled}` | Retryable temporary failure |
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
-| `POST /jobs/{id}/complete` `{schemaVersion:3, result}` | `200 {status:"completed"}` | §7 |
+| `POST /jobs/{id}/complete` `{schemaVersion:4, result}` | `200 {status:"completed"}` | §7 |
 
-`ClaimedJob = {id, task, schemaVersion:3, modelId, modelRevision, profileDigest?, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
+`ClaimedJob = {id, task, schemaVersion:4, modelId, modelRevision, profileDigest?, taxonomyVersion?, attempt, leaseToken, leaseExpiresAt, input:{type:"image", rendition, mimeType:"image/webp"}}`. `taxonomyVersion` is present **only** for `image.classification` and pins the catalogue version this job must be completed against (§7).
 
 For pinned tasks (`face.analysis` and `image.embedding`), `profileDigest` is required and consists of exactly 64 lowercase hexadecimal characters. It is absent for open tasks. To compute it, remove the top-level `id`, `label` and `peoplePolicy` fields from the approved profile descriptor, recursively sort all object keys, and serialize as compact JSON with array order unchanged. Hash the UTF-8 bytes with SHA-256 and encode the digest as lowercase hex. The SDK resolves the local descriptor by the exact claimed tuple and compares its digest before fetching input. Reject a missing, unexpected or mismatched digest; do not fetch input or run inference for the claim.
 
@@ -144,17 +145,17 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 - **Revoked automation:** a revoked job cannot be claimed, fetch input, renew or publish a result. On expiry/release/failure it becomes `cancelled` instead of retrying. Switching profiles is not revocation.
 - **Stale-lease safety:** renew/release/fail/complete/input with an expired, superseded, completed, or foreign lease → `409 LEASE_STALE` (input, missing or foreign jobs → `404`). Stale calls never overwrite stored results. Pause/revoke releases leases the same way.
 - **Idempotent completion:** repeating `complete` with the identical result from the same accepted lease returns `200 {status:"completed"}` again; a *different* result under that lease → `409`.
-- **Frame transport:** The claim describes each frame, not the HTTP envelope. Inspect the input response `Content-Type`. One frame is raw `image/webp`; 2–4 frames are `application/json` of the form `{"frames":["<base64 WebP>","<base64 WebP>"]}` (12 MiB maximum JSON). Each metadata-stripped WebP is at most 2 MiB decoded. Animated GIF/WebP automatically supply up to four distinct frames, except captioning selects one representative frame. Videos supply sampled frames, never a video stream.
+- **Frame transport:** The claim describes each frame, not the HTTP envelope. Inspect the input response `Content-Type`. One frame is raw `image/webp`; 2–12 frames for adaptive faces, 2–4 for other tasks are `application/json` of the form `{"frames":["<base64 WebP>","<base64 WebP>"]}` (12 MiB maximum JSON). Each metadata-stripped WebP is at most 2 MiB decoded. Adaptive faces use up to 12 distinct displays for short animations and up to 8 frames for longer animations or video, with an aggregate 8.5 MiB binary budget. Other tasks use up to four frames; captioning selects one. Videos supply sampled frames, never a video stream.
 - **Input integrity:** Never return originals or URLs. Rendering is concurrency- and time-bounded. Lease, current session, exact grant, worker/owner, and active file version are checked before and after rendering; discard partial bytes on disconnect.
 - **Session vs lease clocks are independent:** a 15m session may span several 120s leases; a lease does not outlive a paused/revoked/superseded session.
 
 ## 7. Results & failures
 
-Send `{"schemaVersion":3,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
+Send `{"schemaVersion":4,"result":…}` (256 KiB maximum completion JSON; 64 KiB for other requests). Only the leased task's exact shape is accepted, with no extra fields. All numbers must be finite. Scores are 0..1; boxes are normalized `[left, top, right, bottom]` within 0..1 with positive area relative to the preview. Labels are trimmed printable NFC strings of 1..80 UTF-16 units. OCR text and captions preserve whitespace. Limits are measured in UTF-16 units; captions must contain a non-whitespace character.
 
-Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..3 identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
+Before submitting any faces, objects or OCR lines, successfully fetch `/input` on **this lease**. Each entry requires `frameIndex`, an integer 0..11 for adaptive faces or 0..3 for other tasks, identifying an actual frame from that response (0 for a single WebP). Coordinates refer to that frame, not the original media. Submit one result per job; limits apply across all frames.
 
-Face and object entries may also carry `observations`: 2–4 plain `{frameIndex,box,score}` detections from distinct delivered frames, including the exact representative detection. The object representative must have the highest detector score (ties allowed). The face representative is selected by recognition quality and need not have the highest detector score; its box, score, vector and quality must come from the same frame. Do not include embeddings, labels or quality in observations. Without this field the entry describes only its own frame. Repeated frames of a track are not independent identity evidence.
+Face and object entries may also carry `observations`: 2–12 for adaptive faces or 2–4 for objects, as plain `{frameIndex,box,score}` detections from distinct delivered frames, including the exact representative detection. The object representative must have the highest detector score (ties allowed). The face representative is selected by recognition quality and need not have the highest detector score; its box, score, vector and quality must come from the same frame. Do not include embeddings, labels or quality in observations. Without this field the entry describes only its own frame. Repeated frames of a track are not independent identity evidence.
 
 | `task` | Inner `result` | Limits |
 |---|---|---|
@@ -171,7 +172,7 @@ The server resolves the leased profile even for `faces:[]`; the worker does not 
 
 Malformed or wrong-task results return 400 without closing a valid lease. Replaying the same validated result on the same lease succeeds. A changed valid result returns 409 without overwriting the original.
 
-Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":3,"result":{…}}`.
+Example: `{"taxonomyVersion":1,"labels":[{"label":"animal","score":0.91,"children":[{"label":"dog","score":0.84}]},{"label":"person","score":0.86}]}` sent as `{"schemaVersion":4,"result":{…}}`.
 
 ### 7.1 Classification taxonomy (pinned per job)
 

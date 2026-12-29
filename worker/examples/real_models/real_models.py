@@ -68,7 +68,9 @@ DETECTION_KEY = ("image.object_detection", "opencv-zoo/yolox-s", "2022nov-fp32")
 OCR_KEY = ("image.ocr", "tesseract-5.5.0/eng", "5.5.0-1b1")
 CAPTION_KEY = ("image.caption", "xenova/clip-vit-base-patch32", "quantized-6b7c52")
 
-HANDLED = frozenset((CLASSIFICATION_KEY, EMBEDDING_KEY, DETECTION_KEY, FACE_KEY, OCR_KEY, CAPTION_KEY))
+HANDLED = frozenset((
+    CLASSIFICATION_KEY, EMBEDDING_KEY, DETECTION_KEY, FACE_KEY, OCR_KEY, CAPTION_KEY,
+))
 
 # ---------------------------------------------------------------------------
 # Lazy singletons (loaded at most once per process, on first matching job)

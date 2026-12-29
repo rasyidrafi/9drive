@@ -23,7 +23,7 @@ BUILTIN_DIGESTS = {
 # Additional profiles use the same canonical JSON representation as the presets.
 DIGESTS = {
     **BUILTIN_DIGESTS,
-    FACE_S: 'adf514c94ecec3d1e17cb07856a50bc3640dfc11df856c058fabf0b6bb247882',
+    FACE_S: '58e093d7b0fbf10fa062ad1f173c9639d3999ef9c699e125bc8dd727e2bd27b4',
     IMAGE: 'de858caae2d40f6efb22f980da556c12a3c721266c6f425fff1321fb7aa55d9d',
 }
 _FIXTURE = Path(__file__).parent / 'fixtures/additional-profiles.json'
@@ -36,7 +36,7 @@ def face(dimension):
 
 def claim(client, key, rendition, *, digest=...):
     raw = {**Grant(*key).payload(), 'id': 'fb885c72-c2a9-4634-b26c-28606181e8ee',
-           'leaseToken': 'fixture', 'schemaVersion': 3, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
+           'leaseToken': 'fixture', 'schemaVersion': 4, 'attempt': 1, 'leaseExpiresAt': '2100-01-01T00:00:00Z',
            'input': {'type': 'image', 'mimeType': 'image/webp', 'rendition': rendition}}
     digest = DIGESTS.get(key) if digest is ... else digest
     if digest is not None:
@@ -84,7 +84,7 @@ class ProfileTests(unittest.TestCase):
                 {'label': ' face'}, {'label': '👋' * 41}, {'artifacts': []}, {'artifacts': [artifact, artifact]},
                 {'artifacts': [{**artifact, 'key': '-invalid'}]}, {'artifacts': [{**artifact, 'sha256': 'f'}]},
                 {'releaseLock': 'edgeface-release-v1'}, {'peoplePolicy': 'unknown'}, {'adapter': 'invalid'},
-                {'dimension': 2049}, {'maxFaces': 0}, {'maxFrames': 5}, {'video': False})):
+                {'dimension': 2049}, {'maxFaces': 0}, {'maxFrames': 5}, {'sampling': 'face-diversity-v1'})):
             with patch.dict(os.environ, {'AI_PROFILES': json.dumps([bad])}), self.assertRaises(WorkerError):
                 parse_grants(json.dumps([Grant(*FACE_S).payload()]))
         for update in ({'releaseLock': 'edgeface-release-v1'}, {'peoplePolicy': 'edgeface-s-heuristic-v1'},
@@ -104,8 +104,8 @@ class ProfileTests(unittest.TestCase):
         hit_a = Mock(return_value={'faces': [face(512)]})
         hit_s = Mock(return_value={'faces': [face(256)]})
         self.assertEqual(len(_infer_frames([b'frame'] * 4, a, hit_a)['faces'][0]['observations']), 4)
-        s_faces = _infer_frames([b'frame'] * 2, s, hit_s)['faces']
-        self.assertEqual([item['frameIndex'] for item in s_faces], [0, 1])
+        s_faces = _infer_frames([b'frame'] * 1, s, hit_s)['faces']
+        self.assertEqual([item['frameIndex'] for item in s_faces], [0])
         self.assertTrue(all('observations' not in item for item in s_faces))
         self.assertEqual(len(_infer_frames([b'frame'], s, Mock(return_value={'faces': [face(256)] * 3}))['faces']), 2)
         with self.assertRaises(PluginError):
@@ -138,6 +138,7 @@ class ProfileTests(unittest.TestCase):
         catalog = approved_profiles()
         self.assertEqual({key: catalog[key].digest for key in BUILTIN_DIGESTS}, BUILTIN_DIGESTS)
 
+    @patch('nine_drive_worker.builtins.face_artifacts.release_digest', new=lambda _: 'a' * 64)
     def test_builtin_smoke_applies_claimed_profile_to_deterministic_fixture(self):
         predict_a = Mock(return_value={'faces': [face(512)]})
         predict_s = Mock(return_value={'faces': [face(256)]})
@@ -163,7 +164,7 @@ class ProfileTests(unittest.TestCase):
                 job = claim(self.client, key, 'preview-1536')
                 self.assertEqual(builtins.infer(b'frame', job), predict.return_value)
                 predict.assert_called_once_with(job, b'frame')
-            unknown = Job('fixture', FACE_S[0], 3, FACE_S[1], 'not-approved', 1, 'preview-1536', 'image/webp')
+            unknown = Job('fixture', FACE_S[0], 4, FACE_S[1], 'not-approved', 1, 'preview-1536', 'image/webp')
             with self.assertRaises(PluginError):
                 builtins.infer(b'frame', unknown)
         with self.assertRaises(WorkerError):

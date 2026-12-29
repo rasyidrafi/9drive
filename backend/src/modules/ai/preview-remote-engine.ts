@@ -5,6 +5,7 @@ import { MAX_VIDEO_RANGE_BYTES } from '../media-frames/budget.js'
 import type { ReadRange } from '../media-frames/types.js'
 import { videoFormats } from '../media/profile.js'
 import { inputRendition, MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { MAX_ADAPTIVE_FACE_CANDIDATES } from './frame-wire.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { taskSchema } from './tasks.js'
 import {
@@ -24,6 +25,7 @@ const PRIVATE_DIRECTORY = 0o700
 const PRIVATE_FILE = 0o600
 const FRAME_PREFIX = 'frame-'
 const FRAME_SUFFIX = '.webp'
+const ADAPTIVE_FACE_VIDEO_LIMIT = 8
 const RIFF_FORM_START = 8
 const RIFF_FORM_END = 12
 const RIFF_HEADER_BYTES = 12
@@ -43,13 +45,14 @@ type PreviewRequest = {
   mimeType: string
   edge: PreviewEdge
   singleFrame: boolean
+  adaptiveFace: boolean
   video: boolean
 }
 
 type ParsedMime = { mimeType: string; video: boolean }
 type OpenInputOptions = { input: string; video: boolean; signal: AbortSignal }
 type OpenedInput = { handle: FileHandle; size: number }
-type WriteFramesOptions = { outputDir: string; frames: SelectedFrame[]; signal: AbortSignal }
+type WriteFramesOptions = { outputDir: string; frames: SelectedFrame[]; maxFrames: number; signal: AbortSignal }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -93,18 +96,38 @@ function parseSingleFrame(value: unknown): boolean {
   return value
 }
 
+function parseAdaptiveFace(value: unknown, mediaTask: string): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') throw new Error('Invalid adaptive face preview mode.')
+  if (value && mediaTask !== 'face.analysis') throw new Error('Unsupported adaptive face preview task.')
+  return value
+}
+
 function parseRequest(params: unknown): PreviewRequest {
   if (!isRecord(params)) throw new Error('Invalid preview parameters.')
   const mediaTask = parseMediaTask(params)
   const { mimeType, video } = parseMime(params.mimeType)
+  const singleFrame = parseSingleFrame(params.singleFrame)
+  const adaptiveFace = parseAdaptiveFace(params.adaptiveFace, mediaTask)
+  if (mediaTask === 'face.analysis' && !singleFrame && !adaptiveFace) throw new Error('Adaptive face mode required.')
   if (video && mediaTask !== 'face.analysis') throw new Error('Unsupported video preview task.')
   return {
     mediaTask,
     mimeType,
     edge: parseEdge(params.edge, mediaTask),
-    singleFrame: parseSingleFrame(params.singleFrame),
+    singleFrame, adaptiveFace,
     video,
   }
+}
+
+function maxFramesFor(request: PreviewRequest): number {
+  if (request.singleFrame || request.mediaTask === 'image.caption') return 1
+  const animated = request.mimeType === 'image/gif' || request.mimeType === 'image/webp'
+  if (request.video || animated) {
+    if (!request.adaptiveFace || request.mediaTask !== 'face.analysis') return MAX_INPUT_FRAMES
+    return request.video ? ADAPTIVE_FACE_VIDEO_LIMIT : MAX_ADAPTIVE_FACE_CANDIDATES
+  }
+  return 1
 }
 
 function validateInputSize(size: number, video: boolean) {
@@ -218,8 +241,8 @@ function validFrame(frame: SelectedFrame): boolean {
   )
 }
 
-function validateFrames(frames: SelectedFrame[]): void {
-  if (frames.length < 1 || frames.length > MAX_INPUT_FRAMES) {
+function validateFrames(frames: SelectedFrame[], maxFrames: number): void {
+  if (frames.length < 1 || frames.length > maxFrames) {
     throw new Error('Invalid preview frame count.')
   }
   for (const frame of frames) {
@@ -230,9 +253,10 @@ function validateFrames(frames: SelectedFrame[]): void {
 async function writeFrames({
   outputDir,
   frames,
+  maxFrames,
   signal,
 }: WriteFramesOptions): Promise<Record<string, unknown>> {
-  validateFrames(frames)
+  validateFrames(frames, maxFrames)
   await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIRECTORY })
   const written: string[] = []
   try {
@@ -257,15 +281,22 @@ async function writeFrames({
 
 async function executeImage(options: ExecuteOptions & { request: PreviewRequest; signal: AbortSignal }): Promise<Record<string, unknown>> {
   const input = await readImageInput({ input: options.input, video: false, signal: options.signal })
+  let reachableDisplays: number | undefined
   const frames = await renderStillPreview({
     input,
     mimeType: options.request.mimeType,
     task: options.request.mediaTask,
     edge: options.request.edge,
     singleFrame: options.request.singleFrame,
+    adaptiveFace: options.request.adaptiveFace,
+    onReachableDisplays: (count) => { reachableDisplays = count },
     signal: options.signal,
   })
-  return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+  const result = await writeFrames({ outputDir: options.outputDir, frames,
+    maxFrames: maxFramesFor(options.request), signal: options.signal })
+  return options.request.adaptiveFace
+    ? { ...result, adaptiveFace: true, ...(reachableDisplays === undefined ? {} : { reachableDisplays }) }
+    : result
 }
 
 async function executeVideo(options: ExecuteOptions & { request: PreviewRequest; signal: AbortSignal }): Promise<Record<string, unknown>> {
@@ -290,9 +321,12 @@ async function executeVideo(options: ExecuteOptions & { request: PreviewRequest;
       task: options.request.mediaTask,
       edge: options.request.edge,
       singleFrame: options.request.singleFrame,
+      adaptiveFace: options.request.adaptiveFace,
       signal: options.signal,
     })
-    return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+    const result = await writeFrames({ outputDir: options.outputDir, frames,
+      maxFrames: maxFramesFor(options.request), signal: options.signal })
+    return options.request.adaptiveFace ? { ...result, adaptiveFace: true } : result
   }
   const opened = await openInput({ input: options.input, video: true, signal: options.signal })
   try {
@@ -303,9 +337,12 @@ async function executeVideo(options: ExecuteOptions & { request: PreviewRequest;
       task: options.request.mediaTask,
       edge: options.request.edge,
       singleFrame: options.request.singleFrame,
+      adaptiveFace: options.request.adaptiveFace,
       signal: options.signal,
     })
-    return await writeFrames({ outputDir: options.outputDir, frames, signal: options.signal })
+    const result = await writeFrames({ outputDir: options.outputDir, frames,
+      maxFrames: maxFramesFor(options.request), signal: options.signal })
+    return options.request.adaptiveFace ? { ...result, adaptiveFace: true } : result
   } finally {
     await opened.handle.close()
   }

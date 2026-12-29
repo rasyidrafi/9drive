@@ -112,10 +112,12 @@ function createPeopleSourceFrames(
   { signal, profileId, authorize, stage }: PeopleSourceFrameOptions,
 ): Promise<SelectedFrame[]> {
   const profile = faceProfile(profileId)
+  const { edge, adaptiveFace } = inputRendition(FACE_ANALYSIS_TASK, profile)
   return createVisualFrames({
     file,
     task: FACE_ANALYSIS_TASK,
-    edge: inputRendition(FACE_ANALYSIS_TASK, profile).edge,
+    edge,
+    adaptiveFace,
     singleFrame: profile?.sampling === 'single-v1',
     signal,
     ...(authorize && { authorize }),
@@ -180,27 +182,28 @@ export function selectFrameByDigest(frames: readonly SelectedFrame[], digest: st
 
 export async function reconstructSourceFrame(
   file: OwnedFile,
-  { digest, signal }: { digest: string; signal: AbortSignal },
+  { digest, signal, profileId }: { digest: string; signal: AbortSignal; profileId?: string },
 ): Promise<Buffer> {
+  faceProfile(profileId)
   const proof = await captureProviderProof(file, signal)
   const retained = proof === null ? null : await getCanonicalPreview(prisma, {
     proof,
     userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file), digest,
   })
   if (retained) return retained
-  const frames = await loadPeopleSourceFrames(file, { signal })
+  const frames = await loadPeopleSourceFrames(file, { signal, profileId })
   return selectFrameByDigest(frames, digest)
 }
 
 export async function faceThumbnail(
   key: FileKey,
-  { box, digest, signal }: { box: readonly number[]; digest: string; signal?: AbortSignal },
+  { box, digest, signal, profileId }: { box: readonly number[]; digest: string; signal?: AbortSignal; profileId?: string },
 ): Promise<Buffer> {
   const region = parseBox(box)
   const file = await loadOwnedActiveFile(key)
   if (!mediaAllowsTask(file.mimeType, FACE_ANALYSIS_TASK)) throw notFound()
   const timeout = sourceFrameTimeout(signal)
-  const preview = await reconstructSourceFrame(file, { digest, signal: timeout })
+  const preview = await reconstructSourceFrame(file, { digest, signal: timeout, profileId })
   const thumbnail = await externalThumbnail({
     userId: key.userId, preview, box: region, signal: timeout,
     check: async () => {

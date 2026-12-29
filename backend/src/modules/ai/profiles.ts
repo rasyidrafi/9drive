@@ -26,7 +26,9 @@ function profileRow({ id, ...spec }: ProfileSpec) {
 
 function validateProfileRow(row: ProfileRow) {
   const descriptor = profileDescriptor.safeParse(row.spec)
-  if (!descriptor.success) throw new Error(`Invalid stored AI profile ${row.id}.`)
+  if (!descriptor.success) {
+    throw new Error(`Unsupported stored AI profile ${row.id}. Stop the cutover and review backend/scripts/edgeface-backfill-dry-run.sql.`)
+  }
   const spec = withProfileId(descriptor.data)
   if (spec.id !== row.id || spec.id !== profileId(row) || profileDigest(spec) !== row.specDigest) {
     throw new Error(`Inconsistent stored AI profile ${row.id}.`)
@@ -45,6 +47,14 @@ function validateCatalog(rows: ProfileRow[], active: ProfileSpec[]) {
   return stored
 }
 
+// WHY: Ignore unused catalog rows, but never silently skip profiles with data.
+function referencedCatalog(active: ProfileSpec[]) {
+  return { where: { OR: [
+    { id: { in: active.map(profile => profile.id) } },
+    { owners: { some: {} } }, { grants: { some: {} } }, { jobs: { some: {} } }, { results: { some: {} } },
+  ] } }
+}
+
 // WHY: Removing or changing active descriptors must not rewrite persisted profile history.
 export async function syncProfiles(): Promise<void> {
   await loadProfileCatalog()
@@ -53,7 +63,7 @@ export async function syncProfiles(): Promise<void> {
   historical = await prisma.$transaction(async tx => {
     const rows = active.sort((left, right) => left.id.localeCompare(right.id)).map(profileRow)
     if (rows.length > 0) await tx.aiProfile.createMany({ data: rows, skipDuplicates: true })
-    return validateCatalog(await tx.aiProfile.findMany(), active)
+    return validateCatalog(await tx.aiProfile.findMany(referencedCatalog(active)), active)
   })
 }
 
@@ -61,5 +71,5 @@ export async function loadHistoricalProfiles(): Promise<void> {
   await loadProfileCatalog()
   const active = profiles()
   const { prisma } = await import('../../config/prisma.js')
-  historical = validateCatalog(await prisma.aiProfile.findMany(), active)
+  historical = validateCatalog(await prisma.aiProfile.findMany(referencedCatalog(active)), active)
 }

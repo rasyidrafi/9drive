@@ -99,7 +99,7 @@ test('optional AI mounts under v2 and discovery reports its tasks', async () => 
   assert.equal(text.includes(COMPRESSION_TOKEN), false)
   const discovery = JSON.parse(text)
   assert.equal(discovery.protocolVersion, 2)
-  assert.equal(discovery.namespaces.ai.aiSchemaVersion, 3)
+  assert.equal(discovery.namespaces.ai.aiSchemaVersion, 4)
   assert.equal(discovery.namespaces.ai.available, true)
   assert.equal(discovery.namespaces.ai.optional, true)
   assert.deepEqual(
@@ -133,8 +133,8 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
 
   const heartbeat = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: { resources: { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 } } }),
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 4, capabilities: { resources: { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 } } }),
   })
   assert.equal(heartbeat.status, 200)
   assert.deepEqual(await heartbeat.json(), { status: 'active' })
@@ -143,28 +143,28 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
 
   const invalidHeartbeat = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: { resources: { cpuPercent: 101 } } }),
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 4, capabilities: { resources: { cpuPercent: 101 } } }),
   })
   assert.equal(invalidHeartbeat.status, 400)
 
   const noResources = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 3, capabilities: {} }),
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocolVersion: 2, aiSchemaVersion: 4, capabilities: {} }),
   })
   assert.equal(noResources.status, 200)
   assert.notDeepEqual(heartbeatUpdate?.data.aiResources, { cpuPercent: 31, memoryBytes: 123, memoryLimitBytes: 456 })
 
   const heartbeatV1 = await fetch(`${base}/worker/v1/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}` },
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}` },
   })
   assert.equal(heartbeatV1.status, 404)
 
   const aiOnMedia = await fetch(`${base}/worker/v2/media/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: 1, formats: ['image/png'] } }),
   })
   assert.equal(aiOnMedia.status, 401)
@@ -172,7 +172,7 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
 
   const aiOnCompression = await fetch(`${base}/worker/v2/compression/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocolVersion: 2, capabilities: { concurrency: 1, tasks: ['image.compress'] } }),
   })
   assert.equal(aiOnCompression.status, 401)
@@ -187,7 +187,7 @@ test('v2 AI routes reject v1 and isolate session auth across worker planes', asy
 
   const compressionOnAi = await fetch(`${base}/worker/v2/ai/heartbeat`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${COMPRESSION_TOKEN}` },
+    headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${COMPRESSION_TOKEN}` },
   })
   assert.equal(compressionOnAi.status, 401)
   assert.equal(await responseCode(compressionOnAi), 'WORKER_AUTH_INVALID')

@@ -2,11 +2,17 @@
 
 import math
 
-from .edgeface import ADAPTER as EDGEFACE_ADAPTER, KEY as EDGEFACE_KEY, link_frames
+from .edgeface import (
+    ADAPTER as EDGEFACE_ADAPTER,
+    KEY as EDGEFACE_KEY,
+    link_frames,
+)
 
 QUALITY_FIELDS = ('size', 'sharpness', 'exposure', 'pose', 'visibility')
 MAX_FRAME_CANDIDATES = 64
-FRAME_LINKERS = {(EDGEFACE_KEY, EDGEFACE_ADAPTER): link_frames}
+FRAME_LINKERS = {
+    (EDGEFACE_KEY, EDGEFACE_ADAPTER): link_frames,
+}
 
 
 def _rank(face):

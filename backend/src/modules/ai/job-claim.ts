@@ -429,7 +429,8 @@ async function leaseCandidate(
       startedAt, progressPercent: null, etaAt: null,
       attempt: { increment: 1 },
       workerId: worker.id,
-      frameDigests: Prisma.DbNull,
+      // WHY: Retries must reproduce the original adaptive frame selection.
+      ...(candidate.task === 'face.analysis' ? {} : { frameDigests: Prisma.DbNull }),
       leaseHash: tokenHash(leaseToken),
       leaseExpiresAt,
       errorCode: null,

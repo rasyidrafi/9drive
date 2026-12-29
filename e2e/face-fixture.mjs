@@ -1,6 +1,6 @@
 export const faceGrant = {
   task: 'face.analysis', modelId: 'nine-drive/yunet-edgeface-s-gamma',
-  modelRevision: 'yunet23mar-edgeface-s-gamma-v1',
+  modelRevision: 'yunet23mar-edgeface-s-gamma-v2',
 }
 export const faceGrantS = { task: faceGrant.task, modelId: 'fixture/face-s', modelRevision: 'v1' }
 export const faceGrantX = { task: faceGrant.task, modelId: 'fixture/face-x', modelRevision: 'v1' }

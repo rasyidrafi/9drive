@@ -13,7 +13,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from face_artifacts import (
-    CHECKPOINT_SHA256, EDGEFACE_FILE, FIXTURE_FILE, FIXTURE_SHA256, LOCK_FILE, YUNET_SHA256,
+    CHECKPOINT_SHA256, EDGEFACE_FILE, FIXTURE_FILE, FIXTURE_SHA256, LOCK_FILE,
+    RELEASE_V2, YUNET_SHA256,
     lock_manifest, verified_bytes,
 )
 from face_pipeline import (
@@ -115,6 +116,10 @@ def export_once(args, staging):
 
 def publish_release(args):
     destination = args.release_dir
+    release_lock = getattr(args, "release_lock", RELEASE_V2)
+    if release_lock != RELEASE_V2:
+        raise ValueError("Unknown EdgeFace release lock")
+    lock_file = LOCK_FILE
     if os.path.lexists(destination):
         raise ValueError("Release destination already exists; refusing to replace pins")
     with TemporaryDirectory(prefix=".edgeface-export-", dir=destination.parent) as temp:
@@ -128,8 +133,8 @@ def publish_release(args):
         digest = hashlib.sha256(first.read_bytes()).hexdigest()
         if hashlib.sha256(second.read_bytes()).hexdigest() != digest:
             raise ValueError("Independent fixture-gated exports produced different ONNX bytes")
-        lock = root / LOCK_FILE
-        lock.write_text(json.dumps(lock_manifest(digest), sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        lock = root / lock_file
+        lock.write_text(json.dumps(lock_manifest(digest, release_lock), sort_keys=True, indent=2) + "\n", encoding="utf-8")
         for path in (first, lock):
             path.chmod(0o444)
         # Reserve the destination exclusively, then publish the lock last as the completion marker.
@@ -154,6 +159,8 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--yunet", type=Path, required=True)
     parser.add_argument("--release-dir", type=Path, required=True, help="new directory in a trusted build location")
+    parser.add_argument("--release-lock", choices=(RELEASE_V2,), default=RELEASE_V2,
+                        help="offline contract to publish; each run writes only a new, profile-specific lock")
     args = parser.parse_args()
     if (sys.implementation.name, sys.version_info[:2], sys.platform, platform.machine()) != (
         "cpython", (3, 12), "linux", "x86_64",
@@ -179,7 +186,8 @@ def main():
         parser.exit(1, f"Export refused: {exc}\n")
     except OSError:
         parser.exit(1, "Export refused: output directory is not writable or the artifact already exists.\n")
-    print(f"Both fixture gates passed: SHA-256 {digest}  {EDGEFACE_FILE}; lock: {LOCK_FILE}")
+    lock_file = LOCK_FILE
+    print(f"Both fixture gates passed: SHA-256 {digest}  {EDGEFACE_FILE}; lock: {lock_file}")
 
 
 if __name__ == "__main__":

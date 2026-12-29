@@ -168,6 +168,8 @@ type StillPreviewOptions = {
   task: string
   edge: PreviewEdge
   singleFrame: boolean
+  adaptiveFace?: boolean
+  onReachableDisplays?: (count: number) => void
   signal: AbortSignal
 }
 
@@ -177,21 +179,44 @@ export async function renderStillPreview({
   task,
   edge,
   singleFrame,
+  adaptiveFace = false,
+  onReachableDisplays,
   signal,
 }: StillPreviewOptions): Promise<SelectedFrame[]> {
   if (heicMimeTypes.has(mimeType)) return await renderHeicPreview(input, { edge, signal })
   const preview = await decodePreview({ input, edge, mimeType, signal })
+  let reachableDisplays: number | undefined
   const frames =
     preview.format === 'gif' || preview.format === 'webp'
       ? await sampleAnimation({
           input,
           mime: mimeType,
           signal,
-          options: { edge, requireComplete: true },
+          options: {
+            edge,
+            requireComplete: true,
+            adaptiveFace,
+            ...(adaptiveFace ? {
+              onReachableDisplays: (count: number) => {
+                if (!Number.isSafeInteger(count) || count < 1) throw unsupported()
+                if (reachableDisplays !== undefined) throw unsupported()
+                reachableDisplays = count
+                onReachableDisplays?.(count)
+              },
+            } : {}),
+          },
         })
       : []
   if (frames.length) {
-    return await selectFrames(frames, { task, video: false, signal, singleFrame })
+    if (adaptiveFace && reachableDisplays === undefined) throw unsupported()
+    return await selectFrames(frames, {
+      task,
+      video: false,
+      signal,
+      singleFrame,
+      adaptiveFace,
+      ...(reachableDisplays === undefined ? {} : { reachableDisplays }),
+    })
   }
   return [{ encoded: preview.encoded, timestampMs: 0 }]
 }
@@ -202,6 +227,7 @@ type VideoPreviewOptions = {
   task: string
   edge: PreviewEdge
   singleFrame: boolean
+  adaptiveFace?: boolean
   signal: AbortSignal
 }
 
@@ -211,9 +237,16 @@ export async function renderVideoPreview({
   task,
   edge,
   singleFrame,
+  adaptiveFace = false,
   signal,
 }: VideoPreviewOptions): Promise<SelectedFrame[]> {
-  const frames = await sampleVideo({ total, read, signal, edge, faceSampling: task === 'face.analysis' })
+  const frames = await sampleVideo({
+    total,
+    read,
+    signal,
+    edge,
+    adaptiveFace,
+  })
   if (!frames.length) throw unsupported()
-  return await selectFrames(frames, { task, video: true, signal, singleFrame })
+  return await selectFrames(frames, { task, video: true, signal, singleFrame, adaptiveFace })
 }

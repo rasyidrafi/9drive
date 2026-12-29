@@ -11,7 +11,7 @@ const email = 'owner@example.invalid'
 const register = address => request('/auth/register', null, 'POST', { email: address, name: 'Test', password }, 201)
 async function request(path, token, method = 'GET', data, status = 200) {
   const response = await fetch(`${origin}/api${path}`, {
-    method, headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(data && { 'Content-Type': 'application/json' }) },
+    method, headers: { ...(path.startsWith('/worker/v2/ai/') && { 'X-AI-Schema-Version': '4' }), ...(token && { Authorization: `Bearer ${token}` }), ...(data && { 'Content-Type': 'application/json' }) },
     body: data ? JSON.stringify(data) : undefined,
   })
   assert.equal(response.status, status, `${method} ${path.split('/')[1]}: HTTP ${response.status}`)
@@ -30,7 +30,7 @@ const ai = process.env.AI_ENABLED === 'true'
 const discovery = await request('/worker/v2/tasks', null)
 assert.equal(discovery.protocolVersion, 2)
 assert.equal(discovery.namespaces.ai.available, ai)
-assert.equal(discovery.namespaces.ai.aiSchemaVersion, 3)
+assert.equal(discovery.namespaces.ai.aiSchemaVersion, 4)
 if (ai) {
   await request('/system/ai/workers', other, 'GET', null, 403)
   await request('/system/ai/profiles', other, 'GET', null, 403)

@@ -5,4 +5,4 @@ __pycache__/
 *.part
 *.pt
 *.onnx
-/edgeface-release.lock.json
+/edgeface-release*.lock.json

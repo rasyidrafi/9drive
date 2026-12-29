@@ -9,6 +9,11 @@ import { webpSize } from '../renditions/storyboard-webp.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import {
+  MAX_ADAPTIVE_FACE_CANDIDATES,
+  MAX_FACE_BINARY_BYTES,
+  withinBudgets,
+} from './frame-wire.js'
+import {
   type FileWithAccount,
   previewSourceUnchanged,
   RangeUnsupported,
@@ -32,6 +37,9 @@ const MAX_CHUNKS = 64
 const PRIVATE_CHUNKS = new Set(['EXIF', 'XMP ', 'ICCP', 'ANIM', 'ANMF'])
 const IMAGE_ANIMATED_MIMES = new Set(['image/gif', 'image/webp'])
 const STATIC_FRAME_LIMIT = 1
+const ADAPTIVE_FACE_VIDEO_LIMIT = 8
+const ADAPTIVE_FACE_ANIMATION_LIMIT = 8
+const MAX_REACHABLE_ANIMATION_DISPLAYS = 240
 
 export type PreviewDispatchOptions = {
   userId: string
@@ -60,6 +68,7 @@ export type RemotePreviewOptions = {
   mimeType: string
   edge: PreviewEdge
   singleFrame: boolean
+  adaptiveFace?: boolean
   signal: AbortSignal
   authorize?: () => Promise<boolean>
   dispatch?: PreviewDispatch
@@ -82,7 +91,15 @@ type ValidateOptions = {
   result: Record<string, unknown>
   edge: PreviewEdge
   maxFrames: number
+  adaptiveFace: boolean
+  task: string
+  mimeType: string
+  singleFrame: boolean
   signal: AbortSignal
+}
+type ResultContractOptions = Pick<ValidateOptions, 'result' | 'adaptiveFace' | 'task' | 'mimeType' | 'singleFrame' | 'maxFrames'>
+type ReadResultFramesOptions = Pick<ValidateOptions, 'directory' | 'edge' | 'signal' | 'adaptiveFace'> & {
+  entries: unknown[]
 }
 
 
@@ -91,10 +108,14 @@ function maxFramesFor({
   task,
   mimeType,
   singleFrame,
-}: Pick<RemotePreviewOptions, 'task' | 'mimeType' | 'singleFrame'>): number {
+  adaptiveFace,
+}: Pick<RemotePreviewOptions, 'task' | 'mimeType' | 'singleFrame' | 'adaptiveFace'>): number {
   if (singleFrame || task === 'image.caption') return STATIC_FRAME_LIMIT
   const normalized = mimeType.toLowerCase()
-  if (normalized.startsWith('video/') || IMAGE_ANIMATED_MIMES.has(normalized)) return MAX_INPUT_FRAMES
+  if (normalized.startsWith('video/') || IMAGE_ANIMATED_MIMES.has(normalized)) {
+    if (adaptiveFace !== true || task !== 'face.analysis') return MAX_INPUT_FRAMES
+    return normalized.startsWith('video/') ? ADAPTIVE_FACE_VIDEO_LIMIT : MAX_ADAPTIVE_FACE_CANDIDATES
+  }
   return STATIC_FRAME_LIMIT
 }
 
@@ -141,6 +162,61 @@ async function readArtifact({ directory, name, maxBytes, signal }: ReadOptions):
   }
 }
 
+function isAdaptiveAnimation({ adaptiveFace, task, mimeType }: Pick<ResultContractOptions, 'adaptiveFace' | 'task' | 'mimeType'>): boolean {
+  return adaptiveFace && task === 'face.analysis' && IMAGE_ANIMATED_MIMES.has(mimeType.toLowerCase())
+}
+
+function validReachableDisplayCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) &&
+    value >= 1 && value <= MAX_REACHABLE_ANIMATION_DISPLAYS
+}
+
+function responseReachableDisplays(options: ResultContractOptions): number | undefined {
+  const value = options.result.reachableDisplays
+  if (value === undefined) return undefined
+  if (!isAdaptiveAnimation(options) || !validReachableDisplayCount(value)) throw unavailable()
+  return value
+}
+
+function resultFrameLimit(options: ResultContractOptions): number {
+  const { result, adaptiveFace, singleFrame, maxFrames } = options
+  if (adaptiveFace ? result.adaptiveFace !== true : result.adaptiveFace !== undefined) throw unavailable()
+  const reachableDisplays = responseReachableDisplays(options)
+  if (reachableDisplays === undefined) {
+    return isAdaptiveAnimation(options) && !singleFrame ? STATIC_FRAME_LIMIT : maxFrames
+  }
+  if (singleFrame) return STATIC_FRAME_LIMIT
+  return reachableDisplays <= MAX_ADAPTIVE_FACE_CANDIDATES
+    ? reachableDisplays
+    : ADAPTIVE_FACE_ANIMATION_LIMIT
+}
+
+async function readResultFrames({ directory, edge, signal, adaptiveFace, entries }: ReadResultFramesOptions): Promise<SelectedFrame[]> {
+  const names = new Set<string>()
+  const selected: SelectedFrame[] = []
+  let previous = -1
+  let binaryBytes = 0
+  for (const entry of entries) {
+    signal.throwIfAborted()
+    const parsed = parseResultFrame({ entry, previous })
+    if (names.has(parsed.file)) throw unavailable()
+    names.add(parsed.file)
+    const remainingBytes = adaptiveFace ? Math.max(0, MAX_FACE_BINARY_BYTES - binaryBytes) : MAX_PREVIEW_BYTES
+    const bytes = await readArtifact({
+      directory,
+      name: parsed.file,
+      maxBytes: Math.min(MAX_PREVIEW_BYTES, remainingBytes),
+      signal,
+    })
+    validateWebpArtifact(bytes, edge)
+    selected.push({ encoded: bytes, timestampMs: parsed.timestampMs })
+    if (!withinBudgets(selected)) throw unavailable()
+    binaryBytes += bytes.length
+    previous = parsed.timestampMs
+  }
+  return selected
+}
+
 function hasPrivateChunks(bytes: Buffer): boolean {
   let offset = RIFF_HEADER_BYTES
   for (let index = 0; offset < bytes.length; index++) {
@@ -184,31 +260,18 @@ async function validatePreviewResult({
   result,
   edge,
   maxFrames,
+  adaptiveFace,
+  task,
+  mimeType,
+  singleFrame,
   signal,
 }: ValidateOptions): Promise<SelectedFrame[]> {
+  const permittedFrames = resultFrameLimit({ result, adaptiveFace, task, mimeType, singleFrame, maxFrames })
   const frames = result.frames
-  if (!isUnknownArray(frames) || frames.length < 1 || frames.length > maxFrames) {
+  if (!isUnknownArray(frames) || frames.length < 1 || frames.length > permittedFrames) {
     throw unavailable()
   }
-  const names = new Set<string>()
-  const selected: SelectedFrame[] = []
-  let previous = -1
-  for (const entry of frames) {
-    signal.throwIfAborted()
-    const parsed = parseResultFrame({ entry, previous })
-    if (names.has(parsed.file)) throw unavailable()
-    names.add(parsed.file)
-    const bytes = await readArtifact({
-      directory,
-      name: parsed.file,
-      maxBytes: MAX_PREVIEW_BYTES,
-      signal,
-    })
-    validateWebpArtifact(bytes, edge)
-    selected.push({ encoded: bytes, timestampMs: parsed.timestampMs })
-    previous = parsed.timestampMs
-  }
-  return selected
+  return await readResultFrames({ directory, edge, signal, adaptiveFace, entries: frames })
 }
 
 async function defaultStage(file: FileWithAccount, options: { destination: string; signal: AbortSignal }): Promise<void> {
@@ -266,6 +329,7 @@ async function callDispatch({
     singleFrame,
     sizeBytes: Number(file.sizeBytes),
     inputMode: scratch.rangeSource ? 'range' : 'full',
+    ...(options.adaptiveFace === true ? { adaptiveFace: true } : {}),
   }
   try {
     const result: unknown = await runner.dispatch({
@@ -310,6 +374,10 @@ export async function remotePreviewFrames(
       result,
       edge: options.edge,
       maxFrames: maxFramesFor(options),
+      adaptiveFace: options.adaptiveFace === true,
+      task: options.task,
+      mimeType: options.mimeType,
+      singleFrame: options.singleFrame,
       signal: options.signal,
     })
     options.signal.throwIfAborted()

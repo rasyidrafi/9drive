@@ -17,6 +17,7 @@ export type Source = {
   modelRevision: string
   completedAt: Date
   result: unknown
+  frameDigests?: unknown
 }
 export type Payload = {
   ownerId: string

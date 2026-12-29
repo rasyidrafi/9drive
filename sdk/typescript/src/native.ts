@@ -2,7 +2,7 @@
 export const MEDIA_TASKS = ['image.thumbnail', 'video.thumbnail'] as const
 export const COMPRESSION_TASKS = ['image.compress', 'video.compress'] as const
 export const AI_TASKS = ['image.ocr', 'image.caption', 'image.classification', 'image.object_detection', 'image.embedding', 'face.analysis'] as const
-export const AI_SCHEMA_VERSION = 3
+export const AI_SCHEMA_VERSION = 4
 export type MediaTask = (typeof MEDIA_TASKS)[number]
 export type CompressionTask = (typeof COMPRESSION_TASKS)[number]
 export type AiTask = (typeof AI_TASKS)[number]
@@ -93,7 +93,9 @@ export class NativeWorkerClient {
       response = await fetch(this.base + path, {
         method: options.method, body: options.body, redirect: 'error',
         signal: options.signal,
-        headers: { Authorization: `Bearer ${this.token}`, ...options.headers, ...(options.job ? { 'X-Worker-Lease': credential(options.job.leaseToken) } : {}) },
+        headers: { Authorization: `Bearer ${this.token}`, ...options.headers,
+          ...(this.namespace === 'ai' ? { 'X-AI-Schema-Version': String(AI_SCHEMA_VERSION) } : {}),
+          ...(options.job ? { 'X-Worker-Lease': credential(options.job.leaseToken) } : {}) },
       })
     } catch { throw new NativeWorkerError('REQUEST_FAILED') }
     if (!response.ok) {

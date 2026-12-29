@@ -11,8 +11,9 @@ EDGEFACE_FILE = "edgeface_s_gamma_05.onnx"
 CHECKPOINT_SHA256 = "dc59abda2e8580399fd115a1eeb07e1f21156196db604b884407bcf0f17efb07"
 FIXTURE_FILE = "fixture/face-preview-384.webp"
 FIXTURE_SHA256 = "ef2b64dd45cae838164ae2a9349777272e173e89bbcd9a78ef54231b4fa1216e"
-LOCK_FILE = "edgeface-release.lock.json"
+LOCK_FILE = "edgeface-release-v2.lock.json"
 RELEASE_LOCK = Path(__file__).resolve().with_name(LOCK_FILE)
+RELEASE_V2 = "edgeface-release-v2"
 
 
 class ArtifactError(ValueError):
@@ -29,13 +30,15 @@ def verified_bytes(path: Path, expected: str) -> bytes:
     return data
 
 
-def lock_manifest(onnx_sha256):
-    return {
-        "schema": "9drive-face-release-lock-v1",
-        "pipeline": "yunet23mar-edgeface-s-gamma-v1",
+def lock_manifest(onnx_sha256, release_lock=RELEASE_V2):
+    if release_lock != RELEASE_V2:
+        raise ValueError("Unknown EdgeFace release lock")
+    manifest = {
+        "schema": "9drive-face-release-lock-v2",
+        "pipeline": "yunet23mar-edgeface-s-gamma-v2",
         "model_id": "nine-drive/yunet-edgeface-s-gamma",
         "rendition": "oriented-stripped-webp-no-upscale-1536-v1",
-        "sampling": "localized-quality-temporal-4-mutual-track-16-v1",
+        "sampling": "face-adaptive-v2",
         "alignment": "yunet-five-landmark-square-nonreflective-112-v1",
         "preprocessing": "rgb-chw-fp32-div255-mean0.5-std0.5",
         "output": "float32-512-l2",
@@ -46,10 +49,11 @@ def lock_manifest(onnx_sha256):
         "detector_sha256": YUNET_SHA256,
         "fixture_file": FIXTURE_FILE,
         "fixture_sha256": FIXTURE_SHA256,
-        "exporter_contract": "9drive-edgeface-cpu-fp32-opset17-fixture-equivalence-double-export-v1",
+        "exporter_contract": "9drive-edgeface-cpu-fp32-opset17-fixture-equivalence-double-export-v2",
         "onnx_file": EDGEFACE_FILE,
         "onnx_sha256": onnx_sha256,
     }
+    return manifest
 
 
 def _unique_keys(pairs):
@@ -61,9 +65,13 @@ def _unique_keys(pairs):
     return result
 
 
-def release_digest() -> str:
+def release_digest(release_lock=RELEASE_V2) -> str:
+    if release_lock == RELEASE_V2:
+        lock_path = RELEASE_LOCK
+    else:
+        raise ArtifactError("Unknown trusted EdgeFace release lock")
     try:
-        with RELEASE_LOCK.open("rb") as stream:
+        with lock_path.open("rb") as stream:
             data = stream.read(4097)
     except OSError:
         raise ArtifactError("Missing or unreadable trusted EdgeFace release lock") from None
@@ -74,7 +82,7 @@ def release_digest() -> str:
         digest = manifest.get("onnx_sha256") if isinstance(manifest, dict) else None
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("Invalid digest")
-        if manifest != lock_manifest(digest):
+        if manifest != lock_manifest(digest, release_lock):
             raise ValueError("Unexpected lock fields")
     except (ValueError, RecursionError):
         raise ArtifactError("Invalid trusted EdgeFace release lock") from None

@@ -25,7 +25,7 @@ async function call(path, token, data, expected = 200, lease, method) {
   const response = await fetch(`${origin}${path}`, {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
     headers: {
-      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(path.startsWith('/worker/v2/ai/') && { 'X-AI-Schema-Version': '4' }), ...(token && { Authorization: `Bearer ${token}` }),
       ...(lease && { 'X-Worker-Lease': lease }),
       ...(data && { 'Content-Type': 'application/json' }),
     },

@@ -94,7 +94,7 @@ test('fragmented headers, binary frames, and inclusive random ranges round trip'
 
 test('the sampler forwards the detailed edge and sorts decoded candidates by time', async () => {
   await fixture(() => `
-    check(process.argv[2] === '4' && process.argv[3] === '1536')
+    check(process.argv[2] === '4' && process.argv[3] === '1536' && process.argv[4] === 'face-v2')
     await out('R 1 1\\n'); check((await input(1))[0] === 2)
     await out(Buffer.concat([Buffer.from('F 1 1 0.75 3000\\n'), Buffer.from([5, 6, 7, 255])]))
     ${completeFrame}
@@ -104,6 +104,7 @@ test('the sampler forwards the detailed edge and sorts decoded candidates by tim
     total: 4,
     signal,
     edge: 1536,
+    adaptiveFace: true,
     read: async (range) => {
       assert.deepEqual(range, { start: 1, end: 3, total: 4, signal })
       assert.strictEqual(range.signal, signal)
@@ -111,6 +112,50 @@ test('the sampler forwards the detailed edge and sorts decoded candidates by tim
     },
   })
   assert.deepEqual(frames.map(({ time, timestampMs }) => [time, timestampMs]), [[0.25, 1000], [0.75, 3000]])
+})
+
+test('adaptive face v2 forwards its explicit mode and accepts twelve candidates', async () => {
+  await fixture(() => `
+    check(process.argv[4] === 'face-v2')
+    const frames = []
+    for (let i = 0; i < 12; i++) frames.push(Buffer.concat([Buffer.from('F 1 1 0.5 ' + (1000 + i) + '\\n'), Buffer.from([i, 0, 0, 255])]))
+    await out(Buffer.concat(frames))
+  `)
+  const frames = await videoFrames({
+    total: 1,
+    read: async () => Buffer.alloc(1),
+    signal: new AbortController().signal,
+    adaptiveFace: true,
+  })
+  assert.deepEqual(frames.map(frame => frame.rgba[0]), Array.from({ length: 12 }, (_, index) => index))
+})
+
+test('adaptive face v2 rejects malformed or failed helper output', async () => {
+  await fixture(() => `${completeFrame}; await out('not-a-frame\\n')`)
+  await assert.rejects(videoFrames({
+    total: 1,
+    read: async () => Buffer.alloc(1),
+    signal: new AbortController().signal,
+    adaptiveFace: true,
+  }), /Invalid video helper output/)
+  await fixture(() => `${completeFrame}; process.exit(7)`)
+  await assert.rejects(videoFrames({
+    total: 1,
+    read: async () => Buffer.alloc(1),
+    signal: new AbortController().signal,
+    adaptiveFace: true,
+  }), /Video helper failed/)
+})
+
+test('adaptive face v2 preserves completed candidates at provider budget exhaustion', async () => {
+  await fixture(() => `${completeFrame}; await out('R 0 1\\n'); await input(1)`)
+  const frames = await videoFrames({
+    total: 1,
+    read: async () => { throw new BudgetExceeded() },
+    signal: new AbortController().signal,
+    adaptiveFace: true,
+  })
+  assert.deepEqual(frames.map(frame => frame.timestampMs), [1000])
 })
 
 test('the maximum permitted range is written completely with backpressure', async () => {

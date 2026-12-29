@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client'
-import { parseFrameSamples } from '../frame-samples.js'
+import { parseFrameSamplesForProfile } from '../frame-samples.js'
 import { isCurrentSourceCompressed, thumbnailVersion, type ThumbnailSource } from '../../media/version.js'
 import { missing, type Tx } from '../people-repository.js'
+import { getProfile, historicalProfile } from '../profiles.js'
 import { albumCard, choiceCards } from './card-page.js'
 import type { PeopleCard } from './identity-contract.js'
 import {
@@ -117,10 +118,15 @@ function albumScope(options: ReadScope & { album: Album }) {
     WHERE ${observationScope(options)} AND ${activeObservation} AND ${albumTarget(options.album)}`
 }
 
-function frameTimestamp({ frameIndex, frameDigests }: { frameIndex: string | null | undefined; frameDigests: unknown }) {
+function frameTimestamp({ frameIndex, frameDigests, profileId }: {
+  frameIndex: string | null | undefined; frameDigests: unknown; profileId: string
+}) {
   if (frameIndex == null || !/^(0|[1-9][0-9]*)$/.test(frameIndex)) return undefined
   const index = Number(frameIndex)
-  return Number.isSafeInteger(index) ? parseFrameSamples(frameDigests).at(index)?.timestampMs : undefined
+  if (!Number.isSafeInteger(index)) return undefined
+  const profile = historicalProfile(profileId) ?? getProfile(profileId)
+  if (!profile) return undefined
+  return parseFrameSamplesForProfile(frameDigests, profile).at(index)?.timestampMs
 }
 
 async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album; frames?: '1' | undefined }) {
@@ -165,7 +171,7 @@ async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album; fra
     const face = { id, fileId, profileId, date, slot, personId, confirmed, skipped,
       ignored: Boolean(row.ignored), frameCount: Number(row.frameCount), suggestion, alternative }
     if (fileIndex === undefined) return face
-    const timestampMs = frameTimestamp({ frameIndex: row.frameIndex, frameDigests: row.frameDigests })
+    const timestampMs = frameTimestamp({ frameIndex: row.frameIndex, frameDigests: row.frameDigests, profileId })
     return { ...face, fileIndex: Number(fileIndex), ...(timestampMs === undefined ? {} : { timestampMs }) }
   })
   return { person, total, frameTotal, rows, files: [...files.values()] }

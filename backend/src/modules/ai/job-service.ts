@@ -4,7 +4,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { retryDelay, workerTransaction } from '../workers/runtime.js'
 import { acquireClaim, claimableProfile, invalidLease, LEASE_MS, MAX_ATTEMPTS } from './job-claim.js'
 import { databaseTime, inWorkerTransaction, plusMs } from './job-transaction.js'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile } from './frame-samples.js'
 import { eligibleMediaSql } from './media-task-policy-sql.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { findProfile, getProfile } from './profiles.js'
@@ -37,7 +37,7 @@ export function jobNotFound() {
 }
 
 function retryData(
-  job: { attempt: number; automaticRevoked: boolean },
+  job: { attempt: number; automaticRevoked: boolean; task: string },
   { at, errorCode, retryable }: { at: Date; errorCode: string | null; retryable: boolean },
 ) {
   const status = job.automaticRevoked
@@ -49,7 +49,8 @@ function retryData(
     status,
     availableAt: status === 'queued' ? plusMs(at, retryDelay(job.attempt)) : at,
     workerId: null,
-    frameDigests: Prisma.DbNull,
+    ...(status === 'queued' && job.task === 'face.analysis'
+      ? {} : { frameDigests: Prisma.DbNull }),
     leaseHash: null,
     leaseExpiresAt: null,
     scopeEpoch: null,
@@ -62,12 +63,14 @@ async function recoverExpired(tx: Tx, { now, worker }: { now: Date; worker?: Reg
   const expired = await tx.$queryRaw<
     (IdRow & {
       attempt: number
+      task: string
       leaseExpiresAt: Date
       automaticRevoked: boolean
       blockedVideo: boolean
     })[]
   >(Prisma.sql`
     SELECT j.id, j.attempt, j.lease_expires_at AS leaseExpiresAt, j.automatic_revoked AS automaticRevoked,
+      j.task,
       (f.mime_type LIKE 'video/%' AND NOT ${eligibleMediaSql()}) AS blockedVideo
     FROM ai_jobs j JOIN files f ON f.id = j.file_id
     WHERE j.status = 'leased' AND j.lease_expires_at <= ${now}
@@ -83,7 +86,7 @@ async function recoverExpired(tx: Tx, { now, worker }: { now: Date; worker?: Reg
     await tx.aiJob.update({
       where: { id: job.id },
       data: job.blockedVideo
-        ? { ...retry, status: 'cancelled', errorCode: 'VIDEO_NOT_ALLOWED' }
+        ? { ...retry, status: 'cancelled', frameDigests: Prisma.DbNull, errorCode: 'VIDEO_NOT_ALLOWED' }
         : retry,
     })
   }
@@ -177,8 +180,10 @@ async function validateCompletion(
   tx: Tx,
   { job, result }: { job: AiJob; result: Completion },
 ) {
-  const frames = parseFrameSamples(job.frameDigests)
-  if (result.task !== job.task || frames.length === 0 || !validFrameReferences(result, job.frameDigests)) {
+  const profile = job.profileId === null ? undefined : getProfile(job.profileId)
+  if (job.profileId !== null && profile === undefined) throw invalidLease()
+  const frames = parseFrameSamplesForProfile(job.frameDigests, profile)
+  if (result.task !== job.task || frames.length === 0 || !validFrameReferences(result, { frameDigests: job.frameDigests, profile })) {
     throw invalidResult()
   }
   if (job.profileId !== null) validateBoundResult({ profileId: job.profileId, result, frameCount: frames.length })

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getProfile, historicalProfile, type ProfileSpec } from '../profiles.js'
-import { resultSchema, validateProfileResult } from '../tasks.js'
+import { validFrameReferences, resultSchema, validateProfileResult } from '../tasks.js'
 import type { Point, Source, Space } from './types.js'
 
 const collectionPrefix = 'nine_vector_'
@@ -80,6 +80,7 @@ export function derivePoints(space: Space, source: Source): Point[] {
   const parsed = resultSchema.safeParse(source.result)
   if (!parsed.success || parsed.data.task !== task) throw new Error('Invalid vector result')
   validateProfileResult(profile, parsed.data)
+  if (!validFrameReferences(parsed.data, { frameDigests: source.frameDigests, profile })) throw new Error('Invalid vector frame manifest')
 
   // WHY: Schema field order makes fingerprints independent of MySQL object key order.
   const { json } = parsed.data

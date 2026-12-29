@@ -14,7 +14,7 @@ from .aggregation import aggregate
 from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, TransportError, WorkerError,
                      completion_envelope, encode_json)
 from .faces import MAX_FRAME_CANDIDATES, QUALITY_FIELDS
-from .profiles import MAX_INPUT_FRAMES, job_profile
+from .profiles import frame_limit, job_profile, is_adaptive_face
 
 HEARTBEAT_INTERVAL = 60
 RENEW_INTERVAL = 30
@@ -377,9 +377,34 @@ def _validate_observations(region, index, frame_count, *, highest_score_required
         raise PluginError('INFERENCE_FAILED')
 
 
+def _validate_assembled_result(result, job, frame_count):
+    profile = job_profile(job, job.task)
+    if type(frame_count) is not int or not 1 <= frame_count <= frame_limit(profile):
+        raise PluginError('INVALID_INPUT')
+    for field in ('faces', 'objects', 'lines'):
+        if field not in result:
+            continue
+        if field == 'faces' and len(result[field]) > profile.max_faces:
+            raise PluginError('INFERENCE_FAILED')
+        regions = []
+        for item in result[field]:
+            region = item.copy()
+            index = region.pop('frameIndex', None)
+            if type(index) is not int or not 0 <= index < frame_count:
+                raise PluginError('INFERENCE_FAILED')
+            if field in ('faces', 'objects') and 'observations' in region:
+                _validate_region(region)
+                _validate_observations(region, index, frame_count,
+                                       highest_score_required=field == 'objects')
+            regions.append(region)
+        validate_result({**result, field: regions}, job.task, job)
+        return result
+    return validate_result(result, job.task, job)
+
+
 def _infer_frames(frames, job, plugin):
     profile = job_profile(job, job.task)
-    if not 1 <= len(frames) <= (profile.max_frames if profile else MAX_INPUT_FRAMES):
+    if not 1 <= len(frames) <= frame_limit(profile):
         raise PluginError('INVALID_INPUT')
     if job.task == 'image.caption':
         frames = frames[:1]
@@ -390,28 +415,40 @@ def _infer_frames(frames, job, plugin):
     results = [validate_result(plugin(frame, job), job.task, job) for frame in frames]
     result = aggregate(results, job)
     # Validate the assembled result without permitting plugins to supply frame IDs.
-    for field in ('faces', 'objects', 'lines'):
-        if field in result:
-            if field == 'faces' and len(result[field]) > profile.max_faces:
-                raise PluginError('INFERENCE_FAILED')
-            regions = []
-            for item in result[field]:
-                region = item.copy()
-                index = region.pop('frameIndex', None)
-                if type(index) is not int or not 0 <= index < len(frames):
-                    raise PluginError('INFERENCE_FAILED')
-                if field in ('faces', 'objects') and 'observations' in region:
-                    _validate_region(region)
-                    _validate_observations(region, index, len(frames), highest_score_required=field == 'objects')
-                regions.append(region)
-            validate_result({**result, field: regions}, job.task, job)
-            return result
-    return validate_result(result, job.task, job)
+    return _validate_assembled_result(result, job, len(frames))
 
 
-def _check_completion_size(result):
-    if len(encode_json(completion_envelope(result))) > MAX_COMPLETION_BYTES:
+def _face_track_rank(face):
+    return (math.fsum(face['quality'][key] for key in QUALITY_FIELDS),
+            face['score'], -face['frameIndex'])
+
+
+def _budget_completion_size(result, job=None, frame_count=None):
+    if len(encode_json(completion_envelope(result))) <= MAX_COMPLETION_BYTES:
+        return result, 0
+    profile = job_profile(job, job.task) if job is not None else None
+    if (not is_adaptive_face(profile) or type(frame_count) is not int or frame_count < 1
+            or type(result) is not dict or result.keys() != {'faces'}
+            or type(result['faces']) is not list or not result['faces']):
         raise PluginError('INFERENCE_FAILED')
+
+    _validate_assembled_result(result, job, frame_count)
+    faces = result['faces'][:]
+    reductions = 0
+    while len(faces) > 1:
+        lowest = min(range(len(faces)), key=lambda index: _face_track_rank(faces[index]))
+        faces.pop(lowest)
+        reductions += 1
+        reduced = {'faces': faces}
+        _validate_assembled_result(reduced, job, frame_count)
+        if len(encode_json(completion_envelope(reduced))) <= MAX_COMPLETION_BYTES:
+            return reduced, reductions
+    raise PluginError('INFERENCE_FAILED')
+
+
+def _check_completion_size(result, job=None, frame_count=None):
+    fitted, _ = _budget_completion_size(result, job, frame_count)
+    return fitted
 
 
 def process_job(client, lease, plugin):
@@ -438,7 +475,7 @@ def process_job(client, lease, plugin):
             job = _with_taxonomy(client, lease.job)
             with host_slot(job.task, lost=lambda: keeper.lost):
                 result = _infer_frames(frames, job, plugin)
-                _check_completion_size(result)
+                result, _ = _budget_completion_size(result, job, len(frames))
         except LeaseLost:
             return "lease lost"
         except PluginError as error:

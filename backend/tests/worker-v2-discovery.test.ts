@@ -73,7 +73,7 @@ test('worker v2 discovery lists available tasks and keeps disabled AI isolated',
   assert.equal(discovery.namespaces.compression.available, true)
   assert.equal(discovery.namespaces.ai.available, false)
   assert.equal(discovery.namespaces.ai.optional, true)
-  assert.equal(discovery.namespaces.ai.aiSchemaVersion, 3)
+  assert.equal(discovery.namespaces.ai.aiSchemaVersion, 4)
   for (const family of ['media', 'compression', 'processing']) {
     assert.equal('aiSchemaVersion' in discovery.namespaces[family], false)
   }

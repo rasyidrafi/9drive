@@ -53,16 +53,17 @@ for (const format of ['gif', 'webp'] as const) {
     const input = file(source, `image/${format}`)
     const faces = await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal })
     assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'face.analysis', edge: 1536, signal }))
-    assert.deepEqual(faces, await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal }))
-    assert.equal(faces.length, 3)
-    assert.deepEqual(faces.map(frame => frame.timestampMs), [100, 200, 300])
+    const ocr = await createVisualFrames({ file: input, task: 'image.ocr', edge: 1536, signal })
+    assert.deepEqual(ocr.map(frame => frame.timestampMs), [100, 200, 300])
+    assert.equal(faces.length, 4)
+    assert.deepEqual(faces.map(frame => frame.timestampMs), [0, 100, 200, 300])
     for (const [i, bytes] of faces.map(frame => frame.encoded).entries()) {
       const meta = await sharp(bytes).metadata()
       assert.equal(meta.width, width)
       assert.equal(meta.format, 'webp')
       assert.equal(meta.pages ?? 1, 1)
       const level = (await sharp(bytes).raw().toBuffer())[0]
-      assert.ok(Math.abs(level - [50, 120, 200][i]) <= 3, `slot ${i}: ${level}`)
+      assert.ok(Math.abs(level - levels[i]) <= 3, `slot ${i}: ${level}`)
     }
     const caption = await createVisualFrames({ file: input, task: 'image.caption', edge: 384, signal })
     assert.equal(caption.length, 1)
@@ -112,7 +113,9 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   let status = 200
   const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: GetObjectCommand) => {
     assert.equal(command.input.Range, `bytes=0-${source.length - 1}`)
-    return { Body: body(source), $metadata: { httpStatusCode: status }, ContentRange: `bytes 0-${source.length - 1}/${source.length}` }
+    // An ignored range has no Content-Range. Some S3 providers use 200 even for an accurate range.
+    return { Body: body(source), $metadata: { httpStatusCode: status },
+      ...(status === 206 && { ContentRange: `bytes 0-${source.length - 1}/${source.length}` }) }
   })
   const render = () => createVisualFrames({ file: file(source, 'video/mp4'), task: 'face.analysis', edge: 1536, signal })
   const read = sourceReader({ file: file(source, 'video/mp4'), video: true })
@@ -120,7 +123,7 @@ test('video: bounded inclusive ranges, no ignored range fallback, reproducible f
   assert.equal(send.mock.calls.length, 1)
   status = 206
   const frames = await render()
-  assert.equal(frames.length, 4)
+  assert.equal(frames.length, 8)
   assert.deepEqual(frames, await render())
   assert.ok(frames.every((frame, i) => frame.timestampMs >= 0 && (i === 0 || frame.timestampMs >= frames[i - 1].timestampMs)),
     `chronological: ${frames.map(frame => frame.timestampMs)}`)
@@ -137,7 +140,7 @@ test('live WebM samples beyond the black opening without decoding the unbounded 
     Body: body(source), $metadata: { httpStatusCode: 206 }, ContentRange: `bytes 0-${source.length - 1}/${source.length}`,
   }))
   const frames = await createVisualFrames({ file: file(source, 'video/webm'), task: 'face.analysis', edge: 1536, signal })
-  assert.ok(frames.length > 1 && frames.length <= 4)
+  assert.ok(frames.length > 1 && frames.length <= 8)
   assert.ok(frames.every(({ timestampMs }) => timestampMs >= 1000 && timestampMs < 5000))
   assert.ok(frames.some(({ timestampMs }) => timestampMs >= 2100), 'reach past the former 49-frame scan')
 })

@@ -169,7 +169,7 @@ class MockApi(BaseHTTPRequestHandler):
             self.reply(200, {"taxonomy": self.server.taxonomy})
         elif path == "/claim":
             job = {
-                "id": JOB, "task": self.server.task, "schemaVersion": 3,
+                "id": JOB, "task": self.server.task, "schemaVersion": 4,
                 "modelId": "test-model", "modelRevision": "V1", "attempt": 1,
                 "leaseToken": "test-lease", "leaseExpiresAt": expiry(120),
                 "input": {"type": "image", "rendition": self.server.rendition, "mimeType": "image/webp",
@@ -229,7 +229,7 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("sensitive upstream diagnostic", result.stdout + result.stderr)
         self.assertEqual(self.server.sessions, 2)
         self.assertEqual(self.server.calls[0], ("/register", None, None, {
-            "enrollmentToken": "one-time-token", "protocolVersion": 2, "aiSchemaVersion": 3,
+            "enrollmentToken": "one-time-token", "protocolVersion": 2, "aiSchemaVersion": 4,
             "grants": self.config.grant_payload,
         }))
         self.assertIn(("/claim", "Bearer session-1", None, {"waitSeconds": 0}), self.server.calls)
@@ -237,10 +237,10 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(heartbeats)
         self.assertEqual(heartbeats[0][1:3], ("Bearer session-1", None))
         self.assertEqual(heartbeats[0][3]["protocolVersion"], 2)
-        self.assertEqual(heartbeats[0][3]["aiSchemaVersion"], 3)
+        self.assertEqual(heartbeats[0][3]["aiSchemaVersion"], 4)
         self.assertIsInstance(heartbeats[0][3]["capabilities"].get("resources", {}), dict)
         self.assertEqual(self.server.calls[-1], (f"/jobs/{JOB}/complete", "Bearer session-2", "test-lease", {
-            "schemaVersion": 3, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
+            "schemaVersion": 4, "result": {"taxonomyVersion": 1, "labels": [{"label": "other", "score": 1.0}]},
         }))
         self.assertIn(("/taxonomy", "Bearer session-2", None, None), self.server.calls)
 

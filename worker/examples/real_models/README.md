@@ -2,7 +2,7 @@
 
 Use [grants.json](grants.json) for the exact task/model/revision combinations. The plugin runs ONNX and Tesseract locally. The caption task retrieves from a fixed bank. [Fixture provenance](fixture/SOURCES.json).
 
-Face analysis requires [the separate EdgeFace export and release gate](FACE_MODELS.md). The example intentionally refuses face jobs while the ONNX digest is unpinned. `setup_models.py` does not fetch the EdgeFace checkpoint or an ONNX substitute. Register only the tasks whose artifacts are ready. Use concurrency 1 and run a single face worker instance per CPU budget.
+Face analysis requires [the separate EdgeFace export and release gate](FACE_MODELS.md). The example intentionally refuses face jobs while the matching profile-specific ONNX digest is unpinned. `setup_models.py` does not fetch the EdgeFace checkpoint or an ONNX substitute. The local CLI requires the approved V2 descriptor and trusted V2 lock. Register only tasks whose artifacts are ready. Use concurrency 1 and run a single face worker instance per CPU budget.
 
 ## Local setup
 

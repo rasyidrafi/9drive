@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adaptive-face-manifest-v1",
+  "type": "object",
+  "required": ["schemaVersion", "label", "recipeSha256", "recipe", "provenance", "caseCounts", "cases"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "label": { "const": "adaptive-face-offline-reconstruction" },
+    "recipeSha256": { "$ref": "#/$defs/sha256" },
+    "recipe": { "type": "object" },
+    "provenance": {
+      "type": "object",
+      "required": ["cropsInOrder", "generatorSha256", "modelHashes", "toolVersions", "numpySeeds"],
+      "properties": {
+        "cropsInOrder": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["subjectId", "sha256"],
+            "properties": {
+              "subjectId": { "type": "string", "pattern": "^crop-[0-5]$" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "generatorSha256": { "$ref": "#/$defs/sha256" },
+        "modelHashes": {
+          "type": "object",
+          "required": ["yunet", "edgeface"],
+          "properties": {
+            "yunet": { "$ref": "#/$defs/sha256" },
+            "edgeface": { "$ref": "#/$defs/sha256" }
+          },
+          "additionalProperties": false
+        },
+        "toolVersions": { "type": "object" },
+        "numpySeeds": {
+          "type": "object",
+          "required": ["noisyDevelopment", "validation", "blind"],
+          "properties": {
+            "noisyDevelopment": { "type": "integer" },
+            "validation": { "type": "integer" },
+            "blind": { "type": "integer" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "caseCounts": {
+      "type": "object",
+      "required": ["dev", "validation", "blind", "control"],
+      "properties": {
+        "dev": { "const": 54 },
+        "validation": { "const": 24 },
+        "blind": { "const": 24 },
+        "control": { "const": 3 }
+      },
+      "additionalProperties": false
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 105,
+      "maxItems": 105,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "box": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "minimum": 1 }
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "face": {
+      "type": "object",
+      "required": ["subjectId", "box"],
+      "properties": {
+        "subjectId": { "type": "string", "pattern": "^crop-[0-5]$" },
+        "box": { "$ref": "#/$defs/box" }
+      },
+      "additionalProperties": false
+    },
+    "case": {
+      "type": "object",
+      "required": [
+        "caseId", "split", "format", "asset", "clipSha256", "clipBytes", "width", "height",
+        "frameTimestampsMs", "events", "durationMs", "encoding", "caseRecipe"
+      ],
+      "properties": {
+        "caseId": { "type": "string", "minLength": 1 },
+        "split": { "enum": ["dev", "validation", "blind", "control"] },
+        "format": { "enum": ["gif", "webp", "mp4"] },
+        "asset": { "type": "string", "minLength": 1 },
+        "clipSha256": { "$ref": "#/$defs/sha256" },
+        "clipBytes": { "type": "integer", "minimum": 1 },
+        "width": { "const": 640 },
+        "height": { "const": 360 },
+        "frameTimestampsMs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["startMs", "endMs", "boxes"],
+            "properties": {
+              "startMs": { "type": "integer", "minimum": 0 },
+              "endMs": { "type": "integer", "minimum": 1 },
+              "boxes": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": { "$ref": "#/$defs/face" }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "durationMs": { "type": "integer", "minimum": 1 },
+        "encoding": { "type": "object" },
+        "caseRecipe": { "type": "object" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -7,11 +7,11 @@ from nine_drive_worker import PluginError
 
 if __package__:
     from .face_artifacts import (
-        ArtifactError, EDGEFACE_FILE, YUNET_FILE, YUNET_SHA256, release_digest, verified_bytes,
+        ArtifactError, EDGEFACE_FILE, RELEASE_V2, YUNET_FILE, YUNET_SHA256, release_digest, verified_bytes,
     )
 else:
     from face_artifacts import (
-        ArtifactError, EDGEFACE_FILE, YUNET_FILE, YUNET_SHA256, release_digest, verified_bytes,
+        ArtifactError, EDGEFACE_FILE, RELEASE_V2, YUNET_FILE, YUNET_SHA256, release_digest, verified_bytes,
     )
 
 INPUT_NAME = "face_rgb"
@@ -154,8 +154,9 @@ def unit_vector(raw):
 
 
 class FacePipeline:
-    def __init__(self, models_dir: Path):
+    def __init__(self, models_dir: Path, release_lock=RELEASE_V2):
         self.models_dir = models_dir
+        self.release_lock = release_lock
         self.models = None
 
     def __call__(self, rgb):
@@ -169,7 +170,7 @@ class FacePipeline:
         with _lock:
             try:
                 if self.models is None:
-                    recognizer = verified_bytes(self.models_dir / EDGEFACE_FILE, release_digest())
+                    recognizer = verified_bytes(self.models_dir / EDGEFACE_FILE, release_digest(self.release_lock))
                     detector = verified_bytes(self.models_dir / YUNET_FILE, YUNET_SHA256)
                     self.models = detector_from_bytes(detector), recognizer_from_bytes(recognizer)
                 detector, recognizer = self.models

@@ -1,5 +1,6 @@
 import { derivePoints } from '../vector/points.js'
-import { parseFrameSamples } from '../frame-samples.js'
+import { parseFrameSamplesForProfile } from '../frame-samples.js'
+import { getProfile, historicalProfile } from '../profiles.js'
 import type { resultPayloads } from '../tasks.js'
 import type { z } from 'zod'
 import type { CurrentSource } from '../vector-source.js'
@@ -12,7 +13,8 @@ const OBSERVATION_DIGEST_LENGTH = 32
 type FaceResult = z.infer<(typeof resultPayloads)['face.analysis']>
 
 function sourceKey(source: CurrentSource) {
-  const frames = parseFrameSamples(source.frameDigests).map(({ digest }) => digest)
+  const profile = historicalProfile(source.profileId) ?? getProfile(source.profileId)
+  const frames = parseFrameSamplesForProfile(source.frameDigests, profile).map(({ digest }) => digest)
   const content = digest([source.userId, frames.length ? frames : source.fileId])
   return `${content}:${source.capturedAt?.getTime() ?? ''}`
 }

@@ -27,7 +27,7 @@ docker build -f worker/Dockerfile -t nine-drive-ai-worker .
 docker build -f worker/Dockerfile.real -t nine-drive-ai-real .
 ```
 
-Roll the AI API and workers together: shared transport stays v2, but AI registration and heartbeat require `aiSchemaVersion: 3`, and claims and completions use `schemaVersion: 3`. Configure the same reviewed `AI_PROFILES` descriptors on SDK workers that use those extras. Reuse only credentials and grants that are still valid, and confirm workers have handlers for the exact tuples they are granted. Do not treat a matching grant as verification of external weights.
+Roll the AI API and workers together (see [EdgeFace cutover](#edgeface-cutover)): shared transport stays v2, but AI registration and heartbeat require `aiSchemaVersion: 4`, and claims and completions use `schemaVersion: 4`. Configure the same reviewed `AI_PROFILES` descriptors on SDK workers that use those extras. Reuse only credentials and grants that are still valid, and confirm workers have handlers for the exact tuples they are granted. Do not treat a matching grant as verification of external weights.
 
 ## Upload processing and consent
 
@@ -72,3 +72,17 @@ Set `AI_ENABLED=true` for the backend process (`bun run dev` or `bun run start:d
 ## Build boundary
 
 Load backend AI only from `src/app.ts`; keep the optional broker dependencies under `src/modules/ai`. The frontend selects `@admin-extension` at build time. Core must build without either AI directory or the SDK. Keep the shared Prisma schema and migration history intact.
+
+## EdgeFace cutover
+
+Use the current backend, preview engine, native helper and worker together. There is no dual-read or dual-write phase. The only EdgeFace revision is `yunet23mar-edgeface-s-gamma-v2`. AI transport remains v2; registration and heartbeat require AI schema 4, and every request using a bearer credential or session must include `X-AI-Schema-Version: 4`. Re-enroll workers with retired grants. Install the [trusted V2 lock](../worker/examples/real_models/FACE_MODELS.md) before enabling face work. This change does not turn on recognition or grant consent.
+
+Before upgrading an existing installation, use a SELECT-only account and an isolated MySQL 8 copy of the previous database. From `backend/`:
+
+```sh
+mysql --login-path=isolated-copy --database=ai_cutover_copy < scripts/edgeface-backfill-dry-run.sql
+```
+
+This is a read-only inventory, not an apply command. It counts prior sources by disposition, existing V2 jobs, grants, indexes and People data requiring review. Categories overlap across tables. It neither reads media nor predicts successful detection. The old sampler is also unsupported for external profiles; review those separately rather than substituting EdgeFace automatically.
+
+**Stop if `blocking_profiles` is nonzero.** Referenced unsupported descriptors block AI startup. Unused catalog rows need no conversion. Preserve a backup and resolve old references, automation defaults and People edits offline before proceeding; this release does not delete them, copy consent, or silently transfer identities. A fresh database needs no schema change. Use the regular owner-authorized V2 backfill for eligible originals only after cutover. Video requires separate opt-in. Recompute frame manifests, results and vector points; never change an old result's profile ID to make it appear current.

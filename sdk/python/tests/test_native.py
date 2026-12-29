@@ -35,7 +35,7 @@ class NativeTests(unittest.TestCase):
             for task in tasks:
                 job = {"id": "abc", "task": task, "leaseToken": "private"}
                 if namespace == "ai":
-                    job["schemaVersion"] = 3
+                    job["schemaVersion"] = 4
                     job.update(_PINNED_CLAIMS.get(task, {}))
                 with patch.object(client, "_json", return_value={"job": job}):
                     lease = client.claim()
@@ -53,12 +53,12 @@ class NativeTests(unittest.TestCase):
             grants = [{"task": "image.ocr", "modelId": "fixture", "modelRevision": "v1"}]
             client.register("enrollment", grants)
             request.assert_called_with("POST", "/register", {"enrollmentToken": "enrollment", "protocolVersion": 2,
-                "aiSchemaVersion": 3, "grants": grants})
+                "aiSchemaVersion": 4, "grants": grants})
             client.heartbeat({})
-            request.assert_called_with("POST", "/heartbeat", {"protocolVersion": 2, "aiSchemaVersion": 3, "capabilities": {}})
+            request.assert_called_with("POST", "/heartbeat", {"protocolVersion": 2, "aiSchemaVersion": 4, "capabilities": {}})
             with self.assertRaises(ValidationError):
                 client.action(lease, "complete", {"schemaVersion": 2, "result": {"text": ""}})
-            client.action(lease, "complete", {"schemaVersion": 3, "result": {"text": ""}})
+            client.action(lease, "complete", {"schemaVersion": 4, "result": {"text": ""}})
             self.assertEqual(request.call_args.args[1], "/jobs/abc/complete")
         with self.assertRaises(LeaseLost):
             client.renew(lease)
@@ -75,7 +75,7 @@ class NativeTests(unittest.TestCase):
 
     def test_profile_digest_required_only_for_pinned_ai(self):
         ai = self.client("ai")
-        pinned = {"id": "abc", "leaseToken": "fixture", "schemaVersion": 3, **_PINNED_CLAIMS["face.analysis"]}
+        pinned = {"id": "abc", "leaseToken": "fixture", "schemaVersion": 4, **_PINNED_CLAIMS["face.analysis"]}
         missing_digest = {key: value for key, value in pinned.items() if key != "profileDigest"}
         for bad in (missing_digest, {**pinned, "profileDigest": "0" * 64}, {**pinned, "modelRevision": "unknown"},
                     {**pinned, "task": "image.ocr"}):

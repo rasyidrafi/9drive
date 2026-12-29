@@ -20,7 +20,7 @@ from .client import (API_TIMEOUT, CHUNK_SIZE, MAX_ERROR_BYTES, MAX_JSON_BYTES,
 MEDIA_TASKS = ("image.thumbnail", "video.thumbnail")
 COMPRESSION_TASKS = ("image.compress", "video.compress")
 AI_TASKS = ("image.ocr", "image.caption", "image.classification", "image.object_detection", "image.embedding", "face.analysis")
-AI_SCHEMA_VERSION = 3
+AI_SCHEMA_VERSION = 4
 _PINNED_AI_TASKS = ("face.analysis", "image.embedding")
 _MODEL_PART = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
 _PROFILE_DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -90,6 +90,8 @@ class NativeClient:
             request_headers["X-Worker-Lease"] = lease.token
         if headers:
             request_headers.update(headers)
+        if self.namespace == "ai":
+            request_headers["X-AI-Schema-Version"] = str(AI_SCHEMA_VERSION)
         conn = self._connection(timeout)
         try:
             conn.request(method, urlsplit(self.config.url).path + path, body=body, headers=request_headers)
@@ -205,7 +207,7 @@ class NativeClient:
         path = self._input_path(lease)
         conn = self._connection(TRANSFER_TIMEOUT)
         try:
-            conn.request("GET", urlsplit(self.config.url).path + path, headers={"Authorization": "Bearer " + self.config.token, "X-Worker-Lease": lease.token, "Accept-Encoding": "identity", "Connection": "close"})
+            conn.request("GET", urlsplit(self.config.url).path + path, headers={**({"X-AI-Schema-Version": str(AI_SCHEMA_VERSION)} if self.namespace == "ai" else {}), "Authorization": "Bearer " + self.config.token, "X-Worker-Lease": lease.token, "Accept-Encoding": "identity", "Connection": "close"})
             response = conn.getresponse()
             if response.status != 200:
                 raise ApiError(response.status, _extract_code(_read_bounded(response, MAX_ERROR_BYTES)))

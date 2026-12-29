@@ -7,7 +7,7 @@ import { operationEntry, undoOperation } from '../../src/modules/ai/people/histo
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { resultSourceVersion } from '../../src/modules/ai/result-source.js'
-import { faceGrant, faceProfileId } from './face-fixture.js'
+import { faceGrant, faceProfileId, faceQuality, faceVector } from './face-fixture.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 
 const track = { frames: [0, 2, 5], sampleIndex: -1 }
@@ -48,17 +48,43 @@ test('frame edit accepts only one authorized action target and numeric sample in
 
 test('a nonrepresentative crop needs the exact saved box and exact manifest digest', () => {
   const box = [0.2, 0.3, 0.4, 0.7]
-  const representative = { frameIndex: 0, box: [0.1, 0.1, 0.3, 0.4] }
-  const result = { faces: [{ ...representative, observations: [representative, { frameIndex: 1, box }] }] }
+  const representative = { frameIndex: 0, box: [0.1, 0.1, 0.3, 0.4], score: 1, vector: faceVector(1), quality: faceQuality }
+  const result = { faces: [{ ...representative, observations: [
+    { frameIndex: representative.frameIndex, box: representative.box, score: representative.score },
+    { frameIndex: 1, box, score: 0.8 },
+  ] }] }
   const frameDigests = ['a', 'b', 'c'].map((digest, index) => ({ digest: digest.repeat(64), timestampMs: index * 250 }))
   assert.deepEqual(parseFaceFrame({ result, frameDigests, slot: 0 }), {
-    ...representative, digest: frameDigests[0]?.digest,
+    frameIndex: representative.frameIndex, box: representative.box, digest: frameDigests[0]?.digest,
   })
   assert.deepEqual(parseFaceFrame({ result, frameDigests, slot: 0, frameIndex: 1 }), {
     frameIndex: 1, box, digest: frameDigests[1]?.digest,
   })
   assert.equal(parseFaceFrame({ result, frameDigests, slot: 0, frameIndex: 2 }), null)
   assert.equal(parseFaceFrame({ result, frameDigests: frameDigests.slice(0, 1), slot: 0, frameIndex: 1 }), null)
+})
+
+test('adaptive People sample expansion checks the pinned profile, full track, and short manifests', () => {
+  const profile = {
+    task: 'face.analysis', modelId: 'nine-drive/yunet-edgeface-s-gamma',
+    modelRevision: 'yunet23mar-edgeface-s-gamma-v2', maxFrames: 12, sampling: 'face-adaptive-v2',
+    adapter: 'yunet-edgeface-s-gamma-v1', releaseLock: 'edgeface-release-v2',
+  }
+  const box = [0.1, 0.1, 0.5, 0.5]
+  const observations = [
+    { frameIndex: 0, box, score: 0.8 },
+    { frameIndex: 11, box, score: 1 },
+  ]
+  const result = { faces: [{ frameIndex: 11, box, score: 1, vector: faceVector(1), quality: faceQuality, observations }] }
+  const frameDigests = Array.from({ length: 12 }, (_, timestampMs) => ({ digest: String(timestampMs).padStart(64, '0'), timestampMs }))
+  assert.deepEqual(parseFaceFrame({ result, frameDigests, slot: 0, frameIndex: 0, profile }), {
+    frameIndex: 0, box, digest: frameDigests[0]?.digest,
+  })
+  assert.equal(parseFaceFrame({ result, frameDigests: frameDigests.slice(0, 11), slot: 0, profile }), null)
+  assert.equal(parseFaceFrame({ result: { faces: [{ ...result.faces[0], observations: [observations[0]] }] },
+    frameDigests, slot: 0, profile }), null, 'the representative must be present in observations')
+  assert.equal(parseFaceFrame({ result, frameDigests, slot: 0,
+    profile: { ...profile, modelRevision: 'retired' } }), null, 'unknown profiles keep the four-frame ceiling')
 })
 
 for (const frameIndex of [0, 1]) {
@@ -70,12 +96,14 @@ for (const frameIndex of [0, 1]) {
     const file = { id: 'file', userId, status: 'active', deletedAt: null, mimeType: 'image/gif',
       connectedAccountId: 'account', provider: 's3' as const, providerFileId: 'object', sizeBytes: 12n,
       checksum: 'hash', compressedVersion: null }
-    const frame = { frameIndex: 0, box: [0.1, 0.1, 0.5, 0.5] }
-    const other = { frameIndex: 1, box: [0.2, 0.2, 0.5, 0.5] }
-    const last = { frameIndex: 2, box: [0.25, 0.25, 0.55, 0.55] }
+    const frame = { frameIndex: 0, box: [0.1, 0.1, 0.5, 0.5], score: 1, vector: faceVector(1), quality: faceQuality }
+    const other = { frameIndex: 1, box: [0.2, 0.2, 0.5, 0.5], score: 0.9 }
+    const last = { frameIndex: 2, box: [0.25, 0.25, 0.55, 0.55], score: 0.8 }
     const completedAt = new Date()
     const result = { ...faceGrant, id: 'result', userId, fileId: file.id, profileId, job: { file }, completedAt,
-      sourceVersion: resultSourceVersion(file), result: { faces: [{ ...frame, observations: [frame, other, last] }] },
+      sourceVersion: resultSourceVersion(file), result: { faces: [{ ...frame, observations: [
+        { frameIndex: frame.frameIndex, box: frame.box, score: frame.score }, other, last,
+      ] }] },
       frameDigests: ['a', 'b', 'c'].map((digest, index) => ({ digest: digest.repeat(64), timestampMs: index * 250 })),
       peopleSource: { available: true, userId, resultId: 'result', profileId, fileId: file.id, version: completedAt } }
     const original = { id: 'original', userId, profileId, resultId: result.id, fileId: file.id, slot: 0,

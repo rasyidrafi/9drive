@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { parseFrameSamples } from '../../src/modules/ai/frame-samples.js'
+import { parseFrameSamples, parseFrameSamplesForProfile } from '../../src/modules/ai/frame-samples.js'
 import { mediaAllowsTask } from '../../src/modules/ai/media-task-policy.js'
 import { findProfile, getProfile, loadProfileCatalog, profileDigest, profileId, profiles } from '../../src/modules/ai/profiles.js'
+import { isAdaptiveFaceProfile } from '../../src/modules/ai/profile-spec.js'
 import { grantsSchema, isModelAgnostic, permits, permitsExecution, queueProfile, resultSchema, tasks, validFrameReferences, validateProfileResult } from '../../src/modules/ai/tasks.js'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 
@@ -185,15 +186,63 @@ test('each real image embedding preset has an exact dimension and unit norm', ()
 
 test('spatial results require an issued frame, not just an in-range number', () => {
   const face = { box: [0, 0, 1, 1], score: 1, vector: faceVector(1), quality: faceQuality }
-  for (const frameIndex of [undefined, -1, 0.5, 4]) {
+  for (const frameIndex of [undefined, -1, 0.5, 12]) {
     assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex }] }).success, false)
   }
+  const structurallyValid = resultSchema.parse({ faces: [{ ...face, frameIndex: 4 }] })
+  assert.equal(validFrameReferences(structurallyValid, {
+    frameDigests: Array.from({ length: 5 }, (_, timestampMs) => ({ digest: 'a'.repeat(64), timestampMs })) }), false,
+  'the default four-frame authorization does not accept a fifth face sample')
   const result = resultSchema.parse({ faces: [{ ...face, frameIndex: 1 }] })
   const samples = [0, 100].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
-  assert.equal(validFrameReferences(result, null), false)
-  assert.equal(validFrameReferences(result, ['first']), false, 'legacy strings are never upgraded')
-  assert.equal(validFrameReferences(result, samples.slice(0, 1)), false)
-  assert.equal(validFrameReferences(result, samples), true)
+  assert.equal(validFrameReferences(result, { frameDigests: null }), false)
+  assert.equal(validFrameReferences(result, { frameDigests: ['first'] }), false, 'legacy strings are never upgraded')
+  assert.equal(validFrameReferences(result, { frameDigests: samples.slice(0, 1) }), false)
+  assert.equal(validFrameReferences(result, { frameDigests: samples }), true)
+})
+
+test('adaptive frame manifests and face observations require the exact pinned profile and actual manifest length', () => {
+  const adaptiveTuple = {
+    task: 'face.analysis',
+    modelId: 'nine-drive/yunet-edgeface-s-gamma',
+    modelRevision: 'yunet23mar-edgeface-s-gamma-v2',
+  }
+  const adaptive = findProfile(adaptiveTuple)
+  assert.ok(adaptive)
+  assert.equal(isAdaptiveFaceProfile(adaptiveTuple), true)
+  assert.equal(isAdaptiveFaceProfile({ ...adaptiveTuple, modelRevision: 'retired' }), false)
+
+  const digest = 'a'.repeat(64)
+  const samples = (count: number) => Array.from({ length: count }, (_, timestampMs) => ({ digest, timestampMs }))
+  for (const count of [1, 4, 5, 8, 12]) {
+    assert.equal(parseFrameSamples(samples(count)).length, count)
+    assert.equal(parseFrameSamplesForProfile(samples(count)).length, count <= 4 ? count : 0)
+    assert.equal(parseFrameSamplesForProfile(samples(count), adaptive).length, count)
+  }
+  assert.deepEqual(parseFrameSamples(samples(13)), [])
+  const adaptiveFramePolicy = {
+    ...adaptiveTuple, maxFrames: 12, sampling: 'face-adaptive-v2', adapter: 'yunet-edgeface-s-gamma-v1',
+    releaseLock: 'edgeface-release-v2',
+  }
+  assert.deepEqual(parseFrameSamplesForProfile(samples(5), { ...adaptiveFramePolicy, maxFrames: 5 }), [],
+    'an unknown frame policy cannot expand the unbound limit')
+
+  const box = [0, 0, 1, 1]
+  const face = { frameIndex: 11, box, score: 1, vector: faceVector(1), quality: faceQuality }
+  const completion = resultSchema.parse({ faces: [face] })
+  assert.doesNotThrow(() => validateProfileResult(adaptive, completion))
+  assert.equal(validFrameReferences(completion, { frameDigests: samples(12), profile: adaptive }), true)
+  assert.equal(validFrameReferences(completion, { frameDigests: samples(11), profile: adaptive }), false, 'indices cannot exceed a short manifest')
+  assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex: 12 }] }).success, false)
+  assert.equal(resultSchema.safeParse({ objects: [{ frameIndex: 4, box, score: 1, label: 'tree' }] }).success, false)
+
+  const observations = Array.from({ length: 12 }, (_, frameIndex) => ({ frameIndex, box, score: frameIndex === 11 ? 1 : 0.9 }))
+  const tracked = resultSchema.parse({ faces: [{ ...face, observations }] })
+  assert.doesNotThrow(() => validateProfileResult(adaptive, tracked))
+  assert.equal(validFrameReferences(tracked, { frameDigests: samples(12), profile: adaptive }), true)
+  assert.equal(resultSchema.safeParse({ faces: [{ ...face, observations: [...observations, observations[0]] }] }).success, false)
+  assert.equal(resultSchema.safeParse({ objects: [{ frameIndex: 0, box, score: 1, label: 'tree',
+    observations: Array.from({ length: 5 }, (_, frameIndex) => ({ frameIndex, box, score: 1 })) }] }).success, false)
 })
 
 test('OCR accepts text and bounded strict line detections', () => {
@@ -221,10 +270,10 @@ test('observations preserve the exact representative and require delivered frame
     const result = resultSchema.parse(payload)
     assert.deepEqual(JSON.parse(result.json), payload)
     const samples = [0, 100].map(timestampMs => ({ digest: 'a'.repeat(64), timestampMs }))
-    assert.ok(validFrameReferences(result, samples))
-    assert.ok(!validFrameReferences(result, [samples[0], null]))
-    assert.ok(!validFrameReferences(result, [null, samples[1]]))
-    assert.ok(!validFrameReferences(result, ['first', 'second']), 'legacy strings fail closed')
+    assert.ok(validFrameReferences(result, { frameDigests: samples }))
+    assert.ok(!validFrameReferences(result, { frameDigests: [samples[0], null] }))
+    assert.ok(!validFrameReferences(result, { frameDigests: [null, samples[1]] }))
+    assert.ok(!validFrameReferences(result, { frameDigests: ['first', 'second'] }), 'legacy strings fail closed')
   }
   for (const observations of [
     [best], [best, other, best, other, best], [best, best],
@@ -249,6 +298,6 @@ test('frame samples parse strictly: chronological objects only, malformed lists 
     [{ digest: 'short', timestampMs: 0 }], [{ digest: 'A'.repeat(64), timestampMs: 0 }],
     [{ digest, timestampMs: -1 }], [{ digest, timestampMs: 0.5 }], [{ digest, timestampMs: '0' }],
     [{ digest, timestampMs: 0, extra: 1 }], [{ digest, timestampMs: 100 }, { digest, timestampMs: 50 }],
-    Array(5).fill({ digest, timestampMs: 0 }),
+    Array(13).fill({ digest, timestampMs: 0 }),
   ]) assert.deepEqual(parseFrameSamples(invalid), [], JSON.stringify(invalid))
 })

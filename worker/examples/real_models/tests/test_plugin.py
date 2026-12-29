@@ -33,7 +33,7 @@ FIXTURE = HERE / "fixture"
 
 
 def _job(key):
-    return Job(id="test", task=key[0], schema_version=3, model_id=key[1],
+    return Job(id="test", task=key[0], schema_version=4, model_id=key[1],
                model_revision=key[2], attempt=1, rendition="preview-1536" if key[0] == "face.analysis" else "preview-384", mime_type="image/webp",
                taxonomy_version=1 if key[0] == "image.classification" else None)
 
@@ -221,8 +221,9 @@ class DispatchTests(unittest.TestCase):
         import re
         grants = json.loads((HERE / "grants.json").read_text(encoding="utf-8"))
         triples = {(g["task"], g["modelId"], g["modelRevision"]) for g in grants}
-        self.assertEqual(triples, set(real_models.HANDLED))
-        self.assertEqual(len(grants), 6)
+        default_keys = set(real_models.HANDLED)
+        self.assertEqual(triples, default_keys)
+        self.assertEqual(len(grants), len(default_keys))
         # Backend tasks.ts / SDK MODEL regex: ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$
         # (no '+' allowed — regressions here fail enrollment server-side).
         pat = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$")
@@ -236,7 +237,7 @@ class DispatchTests(unittest.TestCase):
         _os.environ["NINE_DRIVE_GRANTS"] = (HERE / "grants.json").read_text(encoding="utf-8")
         _os.environ.pop("NINE_DRIVE_ALLOW_HTTP", None)
         cfg = Config.from_env()
-        self.assertEqual(len(cfg.grants), 6)
+        self.assertEqual(len(cfg.grants), len(default_keys))
 
 
 if __name__ == "__main__":

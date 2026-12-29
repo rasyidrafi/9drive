@@ -1,10 +1,14 @@
-import { test } from 'bun:test'
+import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { Prisma } from '@prisma/client'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import { liveIdentityCover, readFacesPage, readPeoplePage } from '../../src/modules/ai/people/read.js'
 import { facesQuery } from '../../src/modules/ai/people/identity-contract.js'
 import { thumbnailVersion } from '../../src/modules/media/version.js'
+import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
+import { faceProfileId } from './face-fixture.js'
+
+beforeAll(loadProfileCatalog)
 
 const page = { userId: 'owner', limit: 1, offset: 1, revision: 8 }
 const grid = { ...page, mode: 'unified', hidden: false, query: '' } as const
@@ -153,7 +157,7 @@ test('frame albums count observations and rank media before paging', async () =>
     fileProviderFileId: 'key', fileChecksum: null, fileSizeBytes: 123n, fileThumbnailPositionX: 0.5,
     fileThumbnailPositionY: 0.5, fileThumbnailOverrideVersion: null, fileThumbnailOverrideSource: null,
     fileCompressedVersion: null, fileStarred: 0, fileMediaWidth: null, fileMediaHeight: null }
-  const { tx, queries } = reader([[{ ...identityRow(), frameTotal: 12n }], [{ ...faceRow(), ...metadata, fileIndex: 2n,
+  const { tx, queries } = reader([[{ ...identityRow(), frameTotal: 12n }], [{ ...faceRow({ profileId: faceProfileId }), ...metadata, fileIndex: 2n,
     frameIndex: '0', privateRaw: { secret: true }, frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 250 }] }]])
   const result = await readFacesPage(tx, { ...page, view: 'identity', personId: 'identity', frames: '1' })
   assert.ok('frameTotal' in result && 'files' in result)

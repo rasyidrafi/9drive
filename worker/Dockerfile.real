@@ -8,7 +8,7 @@ WORKDIR /opt/worker
 COPY worker/examples/real_models/requirements-real.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements-real.txt
 COPY --from=weights / /opt/worker/models/
-COPY --from=release --chmod=0444 /edgeface-release.lock.json ./edgeface-release.lock.json
+COPY --from=release --chmod=0444 /edgeface-release-v2.lock.json ./
 COPY worker/examples/real_models/real_models.py worker/examples/real_models/face_pipeline.py worker/examples/real_models/face_artifacts.py worker/examples/real_models/caption_bank.json worker/examples/real_models/grants.json worker/examples/real_models/FACE_MODELS.md ./
 COPY worker/nine_drive_worker/ nine_drive_worker/
 COPY contracts/ai/profiles.json contracts/ai/profiles.json

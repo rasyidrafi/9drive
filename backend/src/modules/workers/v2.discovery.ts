@@ -3,7 +3,7 @@ import { availableProcessingTasks } from './processing-store.js'
 import { mediaTasks } from '../media/types.js'
 
 export type WorkerV2Family = 'media' | 'compression' | 'ai' | 'processing'
-export const AI_SCHEMA_VERSION = 3
+export const AI_SCHEMA_VERSION = 4
 
 export type WorkerV2Namespace = {
   mount: string

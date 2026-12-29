@@ -29,9 +29,9 @@ For compression, advertise `{tasks, concurrency}` and use `openOutput` and
 validation, not final acceptance. For AI, register with concrete grants, open
 a session with the long-lived credential, then call `setToken` with the session
 access token; heartbeat capabilities can be `{}`. Renew sessions before expiry.
-Registration and heartbeat keep `protocolVersion: 2` and send `aiSchemaVersion: 3`,
+AI bearer requests require `X-AI-Schema-Version: 4`, sent by the client. Registration and heartbeat keep `protocolVersion: 2` and send `aiSchemaVersion: 4`,
 advertised in discovery at `namespaces.ai.aiSchemaVersion`. AI claims require
-`schemaVersion: 3`. AI completion is `{schemaVersion: 3, result}`; fail uses an allowlisted code
+`schemaVersion: 4`. AI completion is `{schemaVersion: 4, result}`; fail uses an allowlisted code
 and `retryable`. `cancel` voluntarily releases an AI lease, while `retry`
 reports a retryable failure. For `face.analysis` and `image.embedding`, pass a
 `profileDigestFor` option that looks up the expected digest in your trusted local

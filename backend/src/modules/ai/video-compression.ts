@@ -8,7 +8,7 @@ import { s3ObjectProof } from './s3-proof.js'
 import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile } from './frame-samples.js'
 
 const ZERO_BYTES = 0n
 
@@ -101,11 +101,16 @@ async function carryPreviews(tx: Prisma.TransactionClient, { replacement, digest
   await relabelPreviews(tx, { scope, rows: kept, nextHash: next.sourceVersion })
 }
 
-function hasCropConsent(result: PreservedResult, mimeType: string): boolean {
-  if (result.profileId === null) return false
+function preservedProfile(result: Pick<PreservedResult, 'profileId' | 'modelId' | 'modelRevision'>) {
+  if (result.profileId == null) return undefined
   const profile = historicalProfile(result.profileId) ?? getProfile(result.profileId)
   return profile?.task === 'face.analysis' && profile.modelId === result.modelId &&
-    profile.modelRevision === result.modelRevision && mediaAllowsTask(mimeType, 'face.analysis') &&
+    profile.modelRevision === result.modelRevision ? profile : undefined
+}
+
+function hasCropConsent(result: PreservedResult, mimeType: string): boolean {
+  const profile = preservedProfile(result)
+  return profile !== undefined && mediaAllowsTask(mimeType, 'face.analysis') &&
     (!isVideo(mimeType) || profile.video === true)
 }
 
@@ -136,7 +141,8 @@ function cropIdentities(
     fileId: string
   },
 ): CropIdentities | null {
-  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot: face.slot, frameIndex: face.sampleIndex })
+  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot: face.slot,
+    frameIndex: face.sampleIndex, profile: preservedProfile(result) })
   if (!frame) return null
   const identity = {
     faceId: face.id, userId, fileId, profileId: face.profileId, resultId: result.id, scopeEpoch,
@@ -229,7 +235,9 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
   const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed'] } }
-  const jobs = await tx.aiJob.findMany({ where, select: { id: true, frameDigests: true } })
+  const jobs = await tx.aiJob.findMany({ where, select: {
+    id: true, profileId: true, modelId: true, modelRevision: true, frameDigests: true,
+  } })
   const published = { ...scope, sourceVersion: previous, jobId: { in: jobs.map(job => job.id) } }
   const results = await tx.aiResult.findMany({
     where: published,
@@ -241,7 +249,11 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   })
   await tx.aiJob.updateMany({ where, data: { sourceVersion } })
   await tx.aiResult.updateMany({ where: published, data: { sourceVersion } })
-  const digests = [...new Set([...jobs, ...results].flatMap(row => parseFrameSamples(row.frameDigests).map(frame => frame.digest)))]
+  const digests = [...new Set([...jobs, ...results].flatMap(row => {
+    const profile = preservedProfile(row)
+    if (!profile?.video) return []
+    return parseFrameSamplesForProfile(row.frameDigests, profile).map(frame => frame.digest)
+  }))]
   await carryCrops(tx, { replacement, previous, sourceVersion, results })
   await carryPreviews(tx, { replacement, digests })
   /* WHY: Unclaimed jobs bind to the active object at claim. For a missing job only,

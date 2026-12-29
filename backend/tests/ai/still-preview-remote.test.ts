@@ -453,12 +453,124 @@ test('large video dispatch proxies only requested provider bytes and removes scr
       const bytes = await options.rangeSource.read({ start: 2, end: 5, total: size, signal: options.signal })
       assert.equal(bytes.toString(), 'part')
       await writeFile(path.join(scratch, 'frame.webp'), output)
-      return { frames: [{ file: 'frame.webp', timestampMs: 0 }] }
+      return { adaptiveFace: true, frames: [{ file: 'frame.webp', timestampMs: 0 }] }
     },
   })
   assert.equal(fetched, 1)
   assert.deepEqual(frames[0].encoded, output)
   await assert.rejects(lstat(scratch), { code: 'ENOENT' })
+})
+
+test('adaptive face preview opts into the versioned engine contract and rejects an older engine', async () => {
+  const source = await pngFixture()
+  const file = makeFile(source)
+  stubFileLookup(() => file)
+  let dispatches = 0
+  const frames = await createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      dispatches++
+      assert.equal(options.params.adaptiveFace, true)
+      return await execute({
+        task: options.task,
+        input: options.input,
+        outputDir: options.outputDir,
+        params: options.params,
+        signal: options.signal,
+      })
+    },
+  })
+  assert.equal(frames.length, 1, 'a still image keeps the single-frame path')
+  assert.equal(dispatches, 1)
+
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      const params = { ...options.params }
+      delete params.adaptiveFace
+      return await execute({
+        task: options.task,
+        input: options.input,
+        outputDir: options.outputDir,
+        params,
+        signal: options.signal,
+      })
+    },
+  }), (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE')
+
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'image.ocr',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+  }), (error: any) => error.code === 'THUMBNAIL_UNSUPPORTED')
+})
+
+test('adaptive face result validation permits more than the v1 four-frame ceiling', async () => {
+  const source = await pngFixture()
+  const file = makeFile(source, { mimeType: 'image/webp' })
+  const encoded = await sharp(source).webp().toBuffer()
+  stubFileLookup(() => file)
+  const frames = await createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      const selected = Array.from({ length: 5 }, (_unused, index) => ({
+        file: `face-${index}.webp`, timestampMs: index,
+      }))
+      for (const entry of selected) await writeFile(path.join(options.outputDir, entry.file), encoded)
+      return { adaptiveFace: true, reachableDisplays: 5, frames: selected }
+    },
+  })
+  assert.equal(frames.length, 5)
+
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      const selected = Array.from({ length: 6 }, (_unused, index) => ({
+        file: `short-overcount-${index}.webp`, timestampMs: index,
+      }))
+      for (const entry of selected) await writeFile(path.join(options.outputDir, entry.file), encoded)
+      return { adaptiveFace: true, reachableDisplays: 5, frames: selected }
+    },
+  }), (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE')
+
+  await assert.rejects(createVisualFrames({
+    file,
+    task: 'face.analysis',
+    edge: 1536,
+    adaptiveFace: true,
+    signal: new AbortController().signal,
+    stage: localStage(source),
+    dispatch: async options => {
+      const selected = Array.from({ length: 9 }, (_unused, index) => ({
+        file: `long-${index}.webp`, timestampMs: index,
+      }))
+      for (const entry of selected) await writeFile(path.join(options.outputDir, entry.file), encoded)
+      return { adaptiveFace: true, reachableDisplays: 13, frames: selected }
+    },
+  }), (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE')
 })
 
 afterEach(() => { mock.restore() })

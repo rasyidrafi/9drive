@@ -83,7 +83,7 @@
                     "ai": {
                       "mount": "/worker/v2/ai",
                       "auth": "ai-worker-session",
-                      "aiSchemaVersion": 3,
+                      "aiSchemaVersion": 4,
                       "leaseHeader": "X-Worker-Lease",
                       "optional": true,
                       "available": true
@@ -1981,7 +1981,7 @@
         ],
         "operationId": "registerWorker",
         "summary": "Register with a one-time enrollment token; returns a long-lived credential",
-        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `grants` must match enrollment as a set. Requires transport `protocolVersion: 2` and `aiSchemaVersion: 3`; a mismatch is rejected. On success the worker becomes active and the credential is shown **once** (only its hash is stored).",
+        "description": "Exchanges the enrollment token (valid 15m, single use) for a worker credential. `grants` must match enrollment as a set. Requires transport `protocolVersion: 2` and `aiSchemaVersion: 4`; a mismatch is rejected. On success the worker becomes active and the credential is shown **once** (only its hash is stored).",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1993,7 +1993,7 @@
               "example": {
                 "enrollmentToken": "enroll_<opaque-secret>",
                 "protocolVersion": 2,
-                "aiSchemaVersion": 3,
+                "aiSchemaVersion": 4,
                 "grants": [
                   {
                     "task": "image.classification",
@@ -2066,6 +2066,7 @@
       }
     },
     "/api/worker/v2/ai/session": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "post": {
         "tags": [
           "Worker — Enrollment & Session"
@@ -2126,6 +2127,7 @@
       }
     },
     "/api/worker/v2/ai/heartbeat": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "post": {
         "tags": [
           "Worker — Enrollment & Session"
@@ -2199,7 +2201,7 @@
                   },
                   "aiSchemaVersion": {
                     "type": "integer",
-                    "const": 3
+                    "const": 4
                   },
                   "capabilities": {
                     "type": "object",
@@ -2247,6 +2249,7 @@
       }
     },
     "/api/worker/v2/ai/claim": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "post": {
         "tags": [
           "Worker — Jobs"
@@ -2284,7 +2287,7 @@
                   "job": {
                     "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                     "task": "image.classification",
-                    "schemaVersion": 3,
+                    "schemaVersion": 4,
                     "taxonomyVersion": 1,
                     "modelId": "clip/vit-b-32",
                     "modelRevision": "r2024-06-01",
@@ -2347,6 +2350,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/renew": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2455,6 +2459,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/fail": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2568,6 +2573,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/complete": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2598,7 +2604,7 @@
                 "$ref": "#/components/schemas/CompleteJobRequest"
               },
               "example": {
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "result": {
                   "taxonomyVersion": 1,
                   "labels": [
@@ -2692,6 +2698,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/input": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2703,7 +2710,7 @@
         ],
         "operationId": "getWorkerJobInput",
         "summary": "Fetch private WebP frames for a leased job",
-        "description": "Requires session bearer + `X-Worker-Lease`. The claim describes each frame. Inspect the response Content-Type: one raw WebP or a JSON array under frames. Animated GIF/WebP use up to four distinct frames except captioning, which selects one representative frame. Each metadata-stripped frame is at most 2 MiB. Never returns originals or URLs. The live lease, current session, exact grant, worker/owner and active file version are re-checked before and after rendering. Discard partial bytes on disconnect.",
+        "description": "Requires session bearer + `X-Worker-Lease`. The claim describes each frame. Inspect the response Content-Type: one raw WebP or a JSON array under frames. Adaptive faces use up to 12 short animation displays or 8 longer animation/video samples; other tasks use at most four frames and captioning one. Each metadata-stripped frame is at most 2 MiB. Never returns originals or URLs. The live lease, current session, exact grant, worker/owner and active file version are re-checked before and after rendering. Discard partial bytes on disconnect.",
         "security": [
           {
             "workerSession": []
@@ -2739,7 +2746,7 @@
                     "frames": {
                       "type": "array",
                       "minItems": 2,
-                      "maxItems": 4,
+                      "maxItems": 12,
                       "items": {
                         "type": "string",
                         "contentEncoding": "base64",
@@ -2834,6 +2841,7 @@
       }
     },
     "/api/worker/v2/ai/taxonomy": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "get": {
         "tags": [
           "Worker — Catalogue"
@@ -4503,6 +4511,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/cancel": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "post": {
         "summary": "Cancel the current attempt under the family retry policy",
         "security": [
@@ -4550,6 +4559,7 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/retry": {
+      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "post": {
         "summary": "Retry the current attempt under the family retry policy",
         "security": [
@@ -4742,7 +4752,7 @@
                     "ai": {
                       "mount": "/worker/v2/ai",
                       "auth": "ai-worker-session",
-                      "aiSchemaVersion": 3,
+                      "aiSchemaVersion": 4,
                       "leaseHeader": "X-Worker-Lease",
                       "optional": true,
                       "available": true
@@ -5578,7 +5588,7 @@
         "unevaluatedProperties": false,
         "required": ["aiSchemaVersion"],
         "properties": {
-          "aiSchemaVersion": { "type": "integer", "const": 3 }
+          "aiSchemaVersion": { "type": "integer", "const": 4 }
         }
       },
       "WorkerV2NamespaceFields": {
@@ -7351,7 +7361,7 @@
           },
           "aiSchemaVersion": {
             "type": "integer",
-            "const": 3
+            "const": 4
           },
           "grants": {
             "$ref": "#/components/schemas/Grants"
@@ -7360,7 +7370,7 @@
         "example": {
           "enrollmentToken": "enroll_<opaque-secret>",
           "protocolVersion": 2,
-          "aiSchemaVersion": 3,
+          "aiSchemaVersion": 4,
           "grants": [
             {
               "task": "image.classification",
@@ -7545,7 +7555,7 @@
           "schemaVersion": {
             "type": "integer",
             "enum": [
-              3
+              4
             ]
           },
           "modelId": {
@@ -7595,7 +7605,7 @@
         "example": {
           "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
           "task": "image.classification",
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "taxonomyVersion": 1,
           "modelId": "clip/vit-b-32",
           "modelRevision": "r2024-06-01",
@@ -7715,6 +7725,38 @@
           "status": "queued"
         }
       },
+      "FaceDetection": {
+        "type": "object",
+        "required": [
+          "frameIndex",
+          "box",
+          "score"
+        ],
+        "properties": {
+          "frameIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 11,
+            "description": "Zero-based input frame; always 0 for a single WebP."
+          },
+          "box": {
+            "description": "Normalized [left, top, right, bottom], positive area.",
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
       "Detection": {
         "type": "object",
         "required": [
@@ -7825,7 +7867,7 @@
             "type": "array",
             "maxItems": 16,
             "items": {
-              "$ref": "#/components/schemas/Detection",
+              "$ref": "#/components/schemas/FaceDetection",
               "unevaluatedProperties": false,
               "required": [
                 "vector",
@@ -7833,7 +7875,8 @@
               ],
               "properties": {
                 "observations": {
-                  "$ref": "#/components/schemas/RegionObservations"
+                  "type": "array", "minItems": 2, "maxItems": 12,
+                  "items": { "$ref": "#/components/schemas/FaceDetection", "unevaluatedProperties": false }
                 },
                 "quality": {
                   "$ref": "#/components/schemas/FaceQuality"
@@ -8089,7 +8132,7 @@
         "properties": {
           "schemaVersion": {
             "type": "integer",
-            "const": 3
+            "const": 4
           },
           "result": {
             "oneOf": [
@@ -8115,7 +8158,7 @@
           }
         },
         "example": {
-          "schemaVersion": 3,
+          "schemaVersion": 4,
           "result": {
             "taxonomyVersion": 1,
             "labels": [

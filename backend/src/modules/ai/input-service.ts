@@ -1,7 +1,8 @@
 import { captureProviderProof } from './preview-proof.js'
 import { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreview } from './canonical-preview.js'
-import { parseFrameSamples } from './frame-samples.js'
+import { parseFrameSamplesForProfile } from './frame-samples.js'
 import type { SelectedFrame } from './frame-selection.js'
+import { withinBudgets } from './frame-wire.js'
 import { timingSafeEqual } from 'node:crypto'
 import {
   type AiJob,
@@ -31,6 +32,10 @@ type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
 type LeaseSnapshot = { job: AiJob; file: PreviewFile; worker: LeaseWorker | null; profile?: ProfileSpec }
 
+function matchesLeasedProfile(job: AiJob, profile: ProfileSpec | undefined): profile is ProfileSpec {
+  return profile?.task === job.task && profile.modelId === job.modelId && profile.modelRevision === job.modelRevision
+}
+
 async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
   const row = await prisma.aiJob.findFirst({
     where: { id: jobId },
@@ -43,7 +48,7 @@ async function loadLease(jobId: string): Promise<LeaseSnapshot | null> {
   const { file, worker, ...job } = row
   if (job.profileId === null) return isModelAgnostic(job.task) ? { job, file, worker } : null
   const profile = getProfile(job.profileId)
-  if (!profile || profile.task !== job.task || profile.modelId !== job.modelId || profile.modelRevision !== job.modelRevision) return null
+  if (!matchesLeasedProfile(job, profile)) return null
   const scope = await prisma.aiOwnerProfile.findFirst({ where: {
     userId: job.userId, profileId: job.profileId, disposition: 'available', scopeEpoch: job.scopeEpoch ?? -1,
   }, select: { profileId: true } })
@@ -97,6 +102,7 @@ function sessionsMatch(
 type AssignedSnapshot = LeaseSnapshot & { worker: LeaseWorker }
 
 function allowsPreviewMedia({ file, job, worker, profile }: AssignedSnapshot): boolean {
+  if (worker.managedKey === 'cloud' && profile?.sampling === 'face-adaptive-v2') return false
   return mediaAllowsTask(file.mimeType, job.task) && (!isVideo(file.mimeType) ||
     (profile?.video === true && job.videoFaceConsent && worker.managedKey !== 'cloud'))
 }
@@ -167,9 +173,9 @@ type RenderRequest = {
   signal: AbortSignal
 }
 
-async function faceFrames({ job, file }: LeaseSnapshot, proof: string): Promise<SelectedFrame[] | null> {
+async function faceFrames({ job, file, profile }: LeaseSnapshot, proof: string): Promise<SelectedFrame[] | null> {
   if (job.task !== 'face.analysis') return null
-  const samples = parseFrameSamples(job.frameDigests)
+  const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
   if (!samples.length) return null
   const frames: SelectedFrame[] = []
   for (const sample of samples) {
@@ -178,6 +184,7 @@ async function faceFrames({ job, file }: LeaseSnapshot, proof: string): Promise<
     })
     if (!encoded) return null
     frames.push({ encoded, timestampMs: sample.timestampMs })
+    assertBoundedFrames(frames, profile?.maxFrames ?? MAX_INPUT_FRAMES)
   }
   return frames
 }
@@ -189,21 +196,26 @@ async function bindFrames(
   const { file, job, profile } = snapshot
   const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
   const cached = proof === null ? null : await faceFrames(snapshot, proof)
-  if (cached) return cached
-  const { edge } = inputRendition(job.task, profile)
+  const { edge, adaptiveFace } = inputRendition(job.task, profile)
+  const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
+  if (cached) {
+    assertBoundedFrames(cached, limit)
+    return cached
+  }
 
   return await createVisualFrames({
     file,
     task: job.task,
     edge,
+    adaptiveFace,
     signal,
     singleFrame: worker.managedKey === 'cloud' || profile?.sampling === 'single-v1',
     authorize: () => canContinueRendering(snapshot, { worker, id, leaseHash, signal }),
   })
     .then(async (rendered) => {
       if (signal.aborted) return null
-      assertBoundedFrames(rendered)
-      const frames = rendered.slice(0, profile?.maxFrames ?? MAX_INPUT_FRAMES)
+      assertBoundedFrames(rendered, adaptiveFace ? limit : MAX_INPUT_FRAMES)
+      const frames = adaptiveFace ? rendered : rendered.slice(0, limit)
       if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
       if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
       if (!await bindFrameManifest({ job, frames }, { id, worker, leaseHash })) return null
@@ -219,9 +231,10 @@ async function canContinueRendering({ job, file }: LeaseSnapshot, { worker, id, 
     sameJob(job, current.job) && sameFileVersion(file, current.file)
 }
 
-function assertBoundedFrames(frames: SelectedFrame[]) {
-  if (frames.length === 0 || frames.length > MAX_INPUT_FRAMES ||
-    frames.some(({ encoded }) => encoded.length > MAX_PREVIEW_BYTES || !isWebP(encoded))) {
+function assertBoundedFrames(frames: SelectedFrame[], limit: number) {
+  if (frames.length === 0 || frames.length > limit || !withinBudgets(frames) ||
+    frames.some(({ encoded, timestampMs }, index) => encoded.length > MAX_PREVIEW_BYTES || !isWebP(encoded) ||
+      !Number.isSafeInteger(timestampMs) || timestampMs < 0 || (index > 0 && timestampMs < frames[index - 1].timestampMs))) {
     throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
   }
 }

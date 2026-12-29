@@ -125,12 +125,13 @@ beforeEach(() => {
   afterRead = undefined
 })
 
-function call(path: string, options: { json?: object; authorization?: string | string[] } = {}) {
-  if (path === '/heartbeat' && options.json === undefined) options = { ...options, json: { protocolVersion: 2, aiSchemaVersion: 3, capabilities: {} } }
+function call(path: string, options: { json?: object; authorization?: string | string[]; schema?: string } = {}) {
+  if (path === '/heartbeat' && options.json === undefined) options = { ...options, json: { protocolVersion: 2, aiSchemaVersion: 4, capabilities: {} } }
   return new Promise<{ status: number; body: Record<string, string>; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
     const req = request({
       hostname: '127.0.0.1', port, path: `/worker/v2/ai${path}`, method: 'POST', agent: false,
       headers: {
+        ...(options.schema !== '' && { 'X-AI-Schema-Version': options.schema ?? '4' }),
         ...(options.json && { 'Content-Type': 'application/json' }),
         ...(options.authorization && { Authorization: options.authorization }),
       },
@@ -151,7 +152,7 @@ function call(path: string, options: { json?: object; authorization?: string | s
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const register = (overrides = {}) => call('/register', { json: {
-  enrollmentToken, protocolVersion: 2, aiSchemaVersion: 3, grants: [grant], ...overrides,
+  enrollmentToken, protocolVersion: 2, aiSchemaVersion: 4, grants: [grant], ...overrides,
 } })
 
 async function enroll() {
@@ -273,12 +274,23 @@ test('matching an exact enrollment cannot authorize a vector profile outside the
   assert.equal(worker.credentialHash, null)
 })
 
-test('one worker may enroll two approved Face revisions without conflating their grants', async () => {
+test('retired EdgeFace grants and old AI schemas cannot register or exchange credentials', async () => {
+  const retired = { task: 'face.analysis', modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
+  assert.equal((await register({ grants: [retired] })).status, 400)
+  assert.equal((await register({ aiSchemaVersion: 3 })).status, 400)
+  const current = await register()
+  assert.equal(current.status, 201)
+  for (const schema of ['', '3']) {
+    assert.equal((await call('/session', { ...bearer(current.body.credential), schema })).status, 401)
+  }
+})
+
+test('one worker may enroll two approved Face models without conflating their grants', async () => {
   const face = profiles().find(row => row.task === 'face.analysis')
   assert.ok(face)
   const { id: _id, task, modelId, modelRevision, ...spec } = face
   const a = { task, modelId, modelRevision }
-  const s = { ...a, modelRevision: 'test-only-revision-S' }
+  const s = { ...a, modelId: 'fixture/face-s', modelRevision: 'test-only-revision-S' }
   process.env.AI_PROFILES = JSON.stringify([{
     ...spec, ...s, dimension: 256, adapter: 'external', releaseLock: null, peoplePolicy: null,
     video: false, maxFrames: 1, sampling: 'single-v1',
@@ -408,9 +420,9 @@ test('session exchange rotates the only live session and heartbeat does not exte
   const heartbeat = await call('/heartbeat', bearer(first.body.accessToken))
   assert.equal(heartbeat.status, 200)
   assert.deepEqual(heartbeat.body, { status: 'active' })
-  for (const json of [{}, { protocolVersion: 1, aiSchemaVersion: 3, capabilities: {} },
+  for (const json of [{}, { protocolVersion: 1, aiSchemaVersion: 4, capabilities: {} },
     { protocolVersion: 2, capabilities: {} }, { protocolVersion: 2, aiSchemaVersion: 2, capabilities: {} },
-    { protocolVersion: 2, aiSchemaVersion: 3, capabilities: { extra: true } }]) {
+    { protocolVersion: 2, aiSchemaVersion: 4, capabilities: { extra: true } }]) {
     assert.equal((await call('/heartbeat', { ...bearer(first.body.accessToken), json })).status, 400)
   }
   assert(worker.lastSeenAt.getTime() >= issuedAfter)

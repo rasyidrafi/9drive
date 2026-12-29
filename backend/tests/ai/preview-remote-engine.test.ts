@@ -51,6 +51,65 @@ test('renders a bounded WebP preview frame into flat private output files', asyn
   assert.ok(bytes.length > 0 && bytes.length <= 2 * 1024 * 1024)
 })
 
+test('adaptive face requests are marked and still media remains single frame', async () => {
+  const dir = await tempDir()
+  const input = join(dir, 'input')
+  const outputDir = join(dir, 'out')
+  await writeFile(input, await pngFixture())
+
+  const result = await execute({
+    task: 'ai.preview',
+    input,
+    outputDir,
+    params: {
+      mediaTask: 'face.analysis',
+      mimeType: 'image/png',
+      edge: 1536,
+      adaptiveFace: true,
+    },
+    signal,
+  })
+  assert.equal(result.adaptiveFace, true)
+  assert.equal((result.frames as unknown[]).length, 1)
+
+  await assert.rejects(execute({
+    task: 'ai.preview',
+    input,
+    outputDir: join(dir, 'invalid-out'),
+    params: {
+      mediaTask: 'image.ocr',
+      mimeType: 'image/png',
+      adaptiveFace: true,
+    },
+    signal,
+  }), /Unsupported adaptive face preview task/)
+
+  const width = 64
+  const pageHeight = 16
+  const levels = [0, 60, 180]
+  const raw = Buffer.concat(levels.map(value => Buffer.alloc(width * pageHeight * 3, value)))
+  const animated = await sharp(raw, {
+    raw: { width, height: pageHeight * levels.length, pageHeight, channels: 3 },
+  }).webp({ delay: levels.map(() => 100), lossless: true }).toBuffer()
+  const animatedInput = join(dir, 'animated-input')
+  await writeFile(animatedInput, animated)
+  const animatedResult = await execute({
+    task: 'ai.preview',
+    input: animatedInput,
+    outputDir: join(dir, 'animated-out'),
+    params: {
+      mediaTask: 'face.analysis',
+      mimeType: 'image/webp',
+      edge: 1536,
+      adaptiveFace: true,
+    },
+    signal,
+  })
+  assert.equal(animatedResult.adaptiveFace, true)
+  assert.equal(animatedResult.reachableDisplays, 3)
+  assert.equal((animatedResult.frames as unknown[]).length, 3)
+})
+
 test('renders deterministic animated preview frames in chronological order', async () => {
   const dir = await tempDir()
   const width = 64
@@ -97,11 +156,11 @@ test('renders a video preview through bounded file ranges', async () => {
     task: 'ai.preview',
     input,
     outputDir,
-    params: { mediaTask: 'face.analysis', mimeType: 'video/mp4', edge: 1536, singleFrame: false },
+    params: { mediaTask: 'face.analysis', mimeType: 'video/mp4', edge: 1536, singleFrame: false, adaptiveFace: true },
     signal,
   })
   const frames = result.frames as Array<{ file: string; timestampMs: number }>
-  assert.ok(frames.length > 0 && frames.length <= 4)
+  assert.ok(frames.length > 0 && frames.length <= 8)
   for (const frame of frames) {
     const metadata = await sharp(join(outputDir, frame.file)).metadata()
     assert.equal(metadata.format, 'webp')

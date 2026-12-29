@@ -127,7 +127,7 @@ WHERE status = 'completed' AND (
     AND JSON_LENGTH(result->'$.vector') = 1536
     AND result->'$.vector[0]' = 1 AND result->'$.vector[1]' = 0) OR
   (task = 'face.analysis' AND model_id = 'nine-drive/yunet-edgeface-s-gamma'
-    AND model_revision = 'yunet23mar-edgeface-s-gamma-v1'
+    AND model_revision = 'yunet23mar-edgeface-s-gamma-v2'
     AND JSON_LENGTH(result->'$.faces') = 8
     AND result->>'$.faces[0].frameIndex' = '0'
     AND JSON_LENGTH(result->'$.faces[7].vector') = 512
@@ -168,7 +168,7 @@ SELECT j.task, j.automatic = TRUE AND j.status = 'completed' AND CASE j.task
   WHEN 'image.embedding' THEN j.model_id = 'fixture/auto-1' AND j.model_revision = 'auto-v1'
     AND j.execution_model_id = 'fixture/auto-1' AND j.execution_model_revision = 'auto-v1'
     AND JSON_LENGTH(j.result->'$.vector') = 1536 AND j.result->>'$.vector[1]' = '0.5'
-  WHEN 'face.analysis' THEN j.model_id = 'nine-drive/yunet-edgeface-s-gamma' AND j.model_revision = 'yunet23mar-edgeface-s-gamma-v1'
+  WHEN 'face.analysis' THEN j.model_id = 'nine-drive/yunet-edgeface-s-gamma' AND j.model_revision = 'yunet23mar-edgeface-s-gamma-v2'
     AND j.execution_model_id = j.model_id AND j.execution_model_revision = j.model_revision
     AND JSON_LENGTH(j.result->'$.faces') = 8 AND JSON_LENGTH(j.result->'$.faces[7].vector') = 512
     AND j.result->>'$.faces[7].frameIndex' = '0'
