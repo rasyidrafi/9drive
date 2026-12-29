@@ -5,7 +5,7 @@ import { clampOffset, isPeopleAccessDenied, isStaleError, peopleApi, type FaceLi
 
 type PeopleQuery = { kind: 'people'; mode: PeopleMode; profileId?: string; hidden: boolean; query: string }
 type FacesQuery = { kind: 'faces'; view: FaceView | null; profileId?: string; personId: string | null; frames: boolean }
-type PageRequest<Q> = { active: boolean; query: Q; onWithdrawal: () => void }
+type PageRequest<Q> = { active: boolean; retain?: boolean; query: Q; onWithdrawal: () => void }
 type PageRead = { signal: AbortSignal; revision?: number; offset: number }
 type PageResult<T> = { key: string; scopeKey: string; generation: number; data: T | null; previous: T | null; stale: boolean }
 type PageState<T> = ReturnType<typeof pagePresentation<T>> & {
@@ -39,7 +39,7 @@ function pagePresentation<T>(result: PageResult<T> | null, { active, requestKey,
 }
 
 function useCollectionPage<Query, Data extends PeopleList | FaceList>(
-  { active, query, onWithdrawal }: PageRequest<Query>,
+  { active, retain = false, query, onWithdrawal }: PageRequest<Query>,
   readPage: (query: Query, options: PageRead) => Promise<Data>,
 ): PageState<Data> {
   const [generation, setGeneration] = useState(0)
@@ -66,7 +66,7 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
 
   useEffect(() => {
     if (!active) {
-      setResult(null)
+      if (!retain) setResult(null)
       return
     }
     if (result?.key === requestKey) return
@@ -87,18 +87,18 @@ function useCollectionPage<Query, Data extends PeopleList | FaceList>(
         previous: previous?.scopeKey === scopeKey ? previous.data ?? previous.previous : null, stale }))
     })
     return () => controller.abort()
-  }, [active, scopeKey, requestKey, generation, offset, onWithdrawal, query, readPage, result?.key])
+  }, [active, retain, scopeKey, requestKey, generation, offset, onWithdrawal, query, readPage, result?.key])
 
   return { ...pagePresentation(result, { active, requestKey, scopeKey, generation }), offset, setOffset, adoptPage, refresh, updatePage }
 }
 
 type CommonOptions = { allowed: boolean; profileId?: string; onWithdrawal: () => void }
 
-export function usePeopleList({ allowed, mode, profileId, hidden, query, onWithdrawal }: CommonOptions & {
-  mode: PeopleMode; hidden: boolean; query: string
+export function usePeopleList({ allowed, retain, mode, profileId, hidden, query, onWithdrawal }: CommonOptions & {
+  mode: PeopleMode; hidden: boolean; query: string; retain?: boolean
 }) {
   const request = useMemo<PeopleQuery>(() => ({ kind: 'people', mode, profileId, hidden, query }), [mode, profileId, hidden, query])
-  const page = useCollectionPage({ active: allowed, query: request, onWithdrawal }, readPeoplePage)
+  const page = useCollectionPage({ active: allowed, retain, query: request, onWithdrawal }, readPeoplePage)
   return { ...page, people: page.data?.items ?? [], total: page.data?.total ?? 0, loaded: page.data !== null }
 }
 

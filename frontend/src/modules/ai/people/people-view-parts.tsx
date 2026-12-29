@@ -37,12 +37,12 @@ export function Pager({ label, offset, total, loading, busy, onChange }: {
   )
 }
 
-function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Person) => void }) {
+function PersonCard({ person, onOpen }: { person: Person; onOpen: PeopleInteractions['openPerson'] }) {
   const label = personLabel(person)
   const models = useId()
   return (
     <article className="min-w-0">
-      <button type="button" data-person-card={`${person.kind}:${person.id}`} onClick={() => onOpen(person)} className="group block w-full text-left"
+      <button type="button" data-person-card={`${person.kind}:${person.id}`} onClick={event => onOpen(person, event.currentTarget)} className="group block w-full text-left"
         aria-label={`View ${label}: ${plural(person.photoCount, 'file')}`} aria-describedby={models}>
         <span className="relative block aspect-square overflow-hidden rounded-xl bg-inset shadow-[var(--shadow-paper)] transition-transform duration-200 group-hover:-translate-y-[3px] motion-reduce:transform-none">
           {person.coverId !== null && person.coverId !== '' ? (
@@ -66,7 +66,7 @@ function PersonCard({ person, onOpen }: { person: Person; onOpen: (person: Perso
   )
 }
 
-function PeopleCards({ people, label, onOpen }: { people: Person[]; label: string; onOpen: (person: Person) => void }) {
+function PeopleCards({ people, label, onOpen }: { people: Person[]; label: string; onOpen: PeopleInteractions['openPerson'] }) {
   return (
     <div className={peopleGrid} aria-label={label}>
       {people.map((person) => <PersonCard key={`${person.kind}:${person.id}`} person={person} onOpen={onOpen} />)}

@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useSearchParams } from 'react-router'
 import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { useLayoutCount } from '@/components/ui/layout-counts'
@@ -208,19 +208,38 @@ export function useDetailFocus(detailPersonId: string | null, headingRef: RefObj
   }, [detailPersonId, headingRef])
 }
 
-export function usePeopleInteractions(data: PeopleCollections) {
-  const { status, nav, people, faces, selection, viewer } = data
-  const opener = useRef<string | null>(null)
-  useEffect(() => {
-    if (!people.loaded || nav.detailPersonId !== null || opener.current === null) return
-    const card = [...document.querySelectorAll<HTMLButtonElement>('[data-person-card]')].find(item => item.dataset.personCard === opener.current)
-    card?.focus({ preventScroll: true })
+type PeopleListReturn = { scope: string; card: string; scrollY: number; cardTop: number }
+
+function restoreListPosition({ card: id, scrollY, cardTop }: PeopleListReturn) {
+  const card = [...document.querySelectorAll<HTMLButtonElement>('[data-person-card]')].find(item => item.dataset.personCard === id)
+  const top = card === undefined ? scrollY : Math.max(0, window.scrollY + card.getBoundingClientRect().top - cardTop)
+  card?.focus({ preventScroll: true })
+  if (top !== window.scrollY) window.scrollTo({ top, behavior: 'instant' })
+}
+
+function usePeopleListReturn({ nav, people, allowed }: PeopleCollections) {
+  const opener = useRef<PeopleListReturn | null>(null)
+  const scope = JSON.stringify([nav.view, nav.mode, nav.profileId, nav.hidden, nav.deferredQuery, people.offset])
+  useLayoutEffect(() => {
+    const anchor = opener.current
+    if (anchor === null) return
+    if (!allowed || anchor.scope !== scope || people.error) {
+      opener.current = null
+      return
+    }
+    if (nav.detailPersonId !== null || !people.loaded) return
+    restoreListPosition(anchor)
     opener.current = null
-  }, [people.loaded, nav.detailPersonId])
-  const openPerson = (person: Person) => {
-    opener.current = `${person.kind}:${person.id}`
+  }, [allowed, nav.detailPersonId, people.error, people.loaded, scope])
+  return (person: Person, card: HTMLButtonElement) => {
+    opener.current = { scope, card: `${person.kind}:${person.id}`, scrollY: window.scrollY, cardTop: card.getBoundingClientRect().top }
     nav.openPerson(person)
   }
+}
+
+export function usePeopleInteractions(data: PeopleCollections) {
+  const { status, nav, people, faces, selection, viewer } = data
+  const openPerson = usePeopleListReturn(data)
   const { refresh: refreshStatus } = status
   const { refresh: refreshPeople } = people
   const { refresh: refreshFaces, setOffset } = faces
@@ -289,8 +308,8 @@ function detailView({ detailPersonId, identityId, view }: PeopleNavigationState)
 
 function usePeoplePages({ nav, allowed, onWithdrawal }: { nav: PeopleNavigationState; allowed: boolean; onWithdrawal: () => void }) {
   const faceView = detailView(nav)
-  const people = usePeopleList({ allowed: allowed && faceView === null, mode: nav.mode, profileId: nav.profileId,
-    hidden: nav.hidden, query: nav.deferredQuery, onWithdrawal })
+  const people = usePeopleList({ allowed: allowed && faceView === null, retain: allowed && nav.detailPersonId !== null,
+    mode: nav.mode, profileId: nav.profileId, hidden: nav.hidden, query: nav.deferredQuery, onWithdrawal })
   const faces = useFaceList({ allowed, faceView, personId: nav.detailPersonId, profileId: nav.profileId, frames: nav.frameMode, onWithdrawal })
   return { faceView, people, faces }
 }

@@ -49,7 +49,7 @@ const baseStatus = {
   history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: [],
 }
 
-function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0, listedFaces = []) {
+function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0, listedFaces = [], peopleTotal = 1) {
   const searches = []
   const requests = []
   const faceRequests = []
@@ -62,7 +62,7 @@ function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0
       video: false, approved: model === 's', disposition: model === 'a' ? 'archived' : 'available', results: 1, clusters: 1 })) })
     if (url.includes('/people/search')) {
       searches.push(JSON.parse(String(options.body)))
-      return Response.json({ items: [ada], total: 1, revision: 3 })
+      return Response.json({ items: [ada], total: peopleTotal, revision: 3 })
     }
     if (url.includes('/availability')) return Response.json({ available: true })
     if (url.includes('/preview-token')) return Response.json({ path: '/preview' })
@@ -78,7 +78,7 @@ function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0
       const total = person ? (frames ? detailFaces.length : files.length) : view === 'ignored' ? Math.max(ignoredTotal, listedFaces.length) : 0
       return Response.json({ items, ...(person ? { files } : {}), total, frameTotal: detailFaces.length, revision: 3, person: person ? ada : null })
     }
-    return Response.json({ items: [ada], total: 1, revision: 3 })
+    return Response.json({ items: [ada], total: peopleTotal, revision: 3 })
   })
   return { searches, requests, faceRequests }
 }
@@ -273,6 +273,51 @@ test('ignored selection offers restore and clears when navigation changes the vi
   await clickButton(document, 'Unassigned')
   assert.doesNotMatch(document.body.textContent, /1 face selected/)
   assert.ok(![...document.querySelectorAll('button')].some(button => button.textContent.includes('Restore faces')))
+})
+
+test('Back from a person reuses the filtered page and restores the opener’s scroll and focus', async () => {
+  const { searches, requests } = mockPeopleFetch(baseStatus, [], 0, [], 81)
+  const { document, router, window } = await renderPage('/people?profileId=model-a')
+  const search = document.querySelector('input[aria-label="Search people by name"]')
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  await act(async () => {
+    setValue.call(search, 'Ada')
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await waitFor(() => searches.some(body => body.q === 'Ada'), 'search request reached the fixture')
+  await clickButton(document, 'Next')
+  await waitFor(() => document.querySelector('[aria-label="People pages"]').textContent.includes('Page 2 of 3'), 'page 2 is visible')
+  const readCount = requests.length
+
+  const card = () => document.querySelector('button[data-person-card="identity:person-1"]')
+  const originalScroll = Object.getOwnPropertyDescriptor(window, 'scrollY')
+  let scrollY = 1450
+  let cardDocumentY = 1675
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY })
+  onTestFinished(() => Object.defineProperty(window, 'scrollY', originalScroll))
+  spyOn(window, 'scrollTo').mockImplementation(({ top }) => { scrollY = top })
+  const getRect = window.HTMLElement.prototype.getBoundingClientRect
+  spyOn(window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    return this.dataset.personCard ? new window.DOMRect(0, cardDocumentY - scrollY, 150, 200) : getRect.call(this)
+  })
+
+  const backActions = [() => clickButton(document, 'Back to people'), () => act(async () => { await router.navigate(-1) })]
+  for (const [index, back] of backActions.entries()) {
+    await act(async () => card().click())
+    assert.equal(router.state.location.search, '?profileId=model-a&identityId=person-1')
+    assert.ok(card() === null)
+    scrollY = 0
+    if (index === 1) cardDocumentY += 75
+    await back()
+    assert.equal(router.state.location.search, '?profileId=model-a')
+    assert.equal(document.querySelector('input[aria-label="Search people by name"]').value, 'Ada')
+    assert.match(document.querySelector('[aria-label="People pages"]').textContent, /Page 2 of 3/)
+    assert.ok(document.activeElement === card(), 'focus returns to the opened person')
+    assert.equal(window.scrollY, cardDocumentY - 225, 'the same card returns to the same viewport position')
+    assert.ok(!requests.slice(readCount).some(url => url.includes('/people/search')), 'returning does not reload the People list')
+  }
+  await act(async () => document.querySelector('button[aria-label="Refresh people"]').click())
+  await waitFor(() => requests.slice(readCount).some(url => url.includes('/people/search')), 'explicit refresh still reloads the list')
 })
 
 test('person detail uses folder-style navigation and an album header', async () => {
