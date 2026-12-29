@@ -83,6 +83,20 @@ test.skipIf(!nativeVideoAvailable)('native v2 rolls the remaining decode budget 
   assert.equal(frames.at(-1)?.timestampMs, 9800)
 })
 
+test.skipIf(!nativeVideoAvailable)('native v2 packs unaligned RGBA rows at the face preview edge', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'native-video-stride-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  for (const [width, height] of [[426, 240], [540, 960]] as const) {
+    const path = join(dir, `${width}.mp4`)
+    await createVideo(path, 2, width, height, 12, 24)
+    const source = await readFile(path)
+    const frames = await videoFrames({ total: source.length, signal: new AbortController().signal,
+      adaptiveFace: true, edge: 1536, read: async ({ start, end }) => source.subarray(start, end + 1) })
+    assert.equal(frames.length, 12)
+    assert.ok(frames.every(frame => frame.width === width && frame.height === height))
+  }
+})
+
 test.skipIf(!nativeVideoAvailable)('native v2 keeps short 4K decoding inside the partial coverage budgets', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'native-video-4k-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))

@@ -547,7 +547,10 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
         else return 0;
     }
     if (w <= 0 || h <= 0 || ow <= 0 || oh <= 0) return 0;
-    scaled = av_malloc((size_t)w * (size_t)h * 4);
+    /* SIMD converters can write a full vector at the end of each row.
+       Give swscale aligned rows, then pack only real pixels for color conversion. */
+    strides[0] = (w * 4 + 63) & ~63;
+    scaled = av_malloc((size_t)strides[0] * h + AV_INPUT_BUFFER_PADDING_SIZE);
     out = av_mallocz((size_t)ow * (size_t)oh * 4);
     if (!scaled || !out) goto done;
     scale = sws_getContext(frame->width, frame->height, (enum AVPixelFormat)frame->format,
@@ -562,9 +565,12 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
     if (coeff) (void)sws_setColorspaceDetails(scale, coeff, src_range, coeff, 1,
                                              0, 1 << 16, 1 << 16);
     planes[0] = scaled;
-    strides[0] = w * 4;
     if (sws_scale(scale, (const uint8_t *const *)frame->data, frame->linesize,
                   0, frame->height, planes, strides) != h) goto done;
+    if (strides[0] != w * 4) {
+        for (y = 1; y < h; y++)
+            memmove(scaled + (size_t)y * w * 4, scaled + (size_t)y * strides[0], (size_t)w * 4);
+    }
     if (!convert_to_srgb(s->stream, frame, scaled, w, h)) goto done;
 
     for (y = 0; y < oh; y++) {
