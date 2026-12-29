@@ -399,6 +399,80 @@ test('an identity deep link opens by ID and can switch to archived local model g
   assert.ok(document.querySelector('#people-detail-title') === null)
 })
 
+for (const detail of [false, true]) test(`cold People ${detail ? 'album' : 'list'} keeps one skeleton until the route data is ready`, async () => {
+  const { PeopleRoute } = await vite.ssrLoadModule('/src/modules/ai/people-extension.tsx')
+  const { Suspense, useState } = await import('react')
+  const { Outlet } = await import('react-router')
+  const status = Promise.withResolvers()
+  const profiles = Promise.withResolvers()
+  const content = Promise.withResolvers()
+  const calls = []
+  spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    calls.push(url)
+    if (url.endsWith('/status')) return status.promise
+    if (url.endsWith('/profiles')) return profiles.promise
+    return content.promise
+  })
+
+  let changeAccess
+  function Layout() {
+    const [state, setState] = useState('checking')
+    changeAccess = setState
+    return createElement(Suspense, { fallback: createElement('div', { 'data-outer-fallback': true }) },
+      createElement(Outlet, { context: { peopleAccess: { state } } }))
+  }
+  const host = dom.window.document.createElement('div')
+  dom.window.document.body.append(host)
+  const root = createRoot(host)
+  const router = createMemoryRouter([{ element: createElement(Layout), children: [
+    { path: '/people', element: createElement(PeopleRoute) },
+  ] }], { initialEntries: [detail ? '/people?identityId=person-1' : '/people'] })
+  const outerFallbacks = []
+  const observer = new dom.window.MutationObserver(records => {
+    for (const record of records) {
+      for (const added of record.addedNodes) {
+        if (added instanceof dom.window.Element && (added.matches('[data-outer-fallback]') || added.querySelector('[data-outer-fallback]'))) {
+          outerFallbacks.push(true)
+        }
+      }
+    }
+  })
+  observer.observe(host, { childList: true, subtree: true })
+  onTestFinished(async () => {
+    observer.disconnect()
+    await act(async () => root.unmount())
+    router.dispose()
+    host.remove()
+  })
+
+  await act(async () => root.render(createElement(RouterProvider, { router })))
+  const placeholder = host.querySelector('.skeleton[role="status"]')
+  assert.ok(placeholder)
+  assert.match(placeholder.textContent, detail ? /Loading person details/ : /Loading people/)
+  const assertStillLoading = () => {
+    assert.ok(host.querySelector('.skeleton[role="status"]') === placeholder, 'same skeleton stays mounted')
+    assert.equal(host.querySelectorAll('.skeleton[role="status"]').length, 1)
+    assert.ok(host.querySelector('[data-person-card], #people-detail-title') === null)
+  }
+  assertStillLoading()
+  await act(async () => changeAccess('available'))
+  await waitFor(() => calls.some(url => url.endsWith('/status')), 'the lazy route starts its status request')
+  assertStillLoading()
+  await act(async () => status.resolve(Response.json(baseStatus)))
+  const endpoint = detail ? '/faces?' : '/people?'
+  await waitFor(() => calls.some(url => url.includes(endpoint)), 'the first collection request is pending')
+  assertStillLoading()
+  await act(async () => content.resolve(Response.json(detail
+    ? { items: [], files: [], total: 0, frameTotal: 0, revision: 3, person: ada }
+    : { items: [ada], total: 1, revision: 3 })))
+  assertStillLoading()
+  await act(async () => profiles.resolve(Response.json({ profiles: [] })))
+  assert.ok(host.querySelector(detail ? '#people-detail-title' : '[data-person-card]'))
+  assert.ok(host.querySelector('.skeleton[role="status"]') === null)
+  assert.deepEqual(outerFallbacks, [], 'the route never flashes the app-wide lazy fallback')
+})
+
 test('people loading skeleton reserves matching header and tab bar geometry', async () => {
   const { PeopleLoading } = await vite.ssrLoadModule('/src/modules/ai/people/loading.tsx')
   const html = renderToStaticMarkup(createElement(PeopleLoading))

@@ -24,7 +24,7 @@ import { ProfileLabelProvider } from './profile-labels'
 import { profileLabel, useProfileLabels } from './profile-label-context'
 import { AlbumHeader } from './album-header'
 import { AlbumViewer } from './album-viewer'
-import { PersonAlbumLoading } from './loading'
+import { PeopleRouteLoading, PersonAlbumLoading } from './loading'
 import '@/components/drive/folio-drive.css'
 import './people.css'
 
@@ -351,9 +351,11 @@ function subscribePeopleSession(change: () => void) {
   return () => { stop(); window.removeEventListener('storage', storage) }
 }
 
-export default function PeoplePage() {
+type PeoplePageProps = { onInitialLoadingChange?: (loading: boolean) => void }
+
+export default function PeoplePage({ onInitialLoadingChange }: PeoplePageProps) {
   const sessionId = useSyncExternalStore(subscribePeopleSession, getSessionId, () => null)
-  return <PeopleWorkspace key={sessionId ?? 'no-session'} />
+  return <PeopleWorkspace key={sessionId ?? 'no-session'} onInitialLoadingChange={onInitialLoadingChange} />
 }
 
 function arePeopleControlsBusy({ faces, faceView, status }: PeopleCollections, saving: boolean) {
@@ -387,23 +389,28 @@ function PersonDetailBar({ data, actions, action }: {
   </div>
 }
 
-function isPersonDetailStarting({ nav, status }: PeopleCollections) {
-  return nav.detailPersonId !== null && status.status === null && !status.unavailable && !status.error
+function isPeopleStarting({ status, allowed, profiles, people, faces, faceView }: PeopleCollections) {
+  if (status.status === null && !status.unavailable && !status.error) return true
+  return allowed && (profiles.loading || (faceView === null ? people.loading : faces.loading))
 }
 
-function PeopleWorkspace() {
+function useInitialPeopleLoading(data: PeopleCollections, onChange: PeoplePageProps['onInitialLoadingChange']) {
+  const [opened, setOpened] = useState(false)
+  const loading = !opened && isPeopleStarting(data)
+  if (!opened && !loading) setOpened(true)
+  // WHY: Switch the persistent route skeleton and its resolved content in the same paint.
+  useLayoutEffect(() => { onChange?.(loading) }, [loading, onChange])
+  return loading
+}
+
+function PeopleWorkspace({ onInitialLoadingChange }: PeoplePageProps) {
   const data = usePeopleCollections()
   const actions = usePeopleInteractions(data)
   const action = usePeopleAction(data, actions)
   const { status, nav, allowed } = data
-  if (isPersonDetailStarting(data)) {
-    return <div className="people-page">
-      <PersonDetailBar data={data} actions={actions} action={action} />
-      <PersonAlbumLoading frames={nav.frameMode} />
-    </div>
-  }
+  const loading = useInitialPeopleLoading(data, onInitialLoadingChange)
+  if (loading) return onInitialLoadingChange === undefined ? <PeopleRouteLoading /> : null
   if (!allowed) return <PeopleUnavailableScreen data={data} busy={action.busy} />
-  if (status.status === null) return null
   const controlsBusy = arePeopleControlsBusy(data, action.busy)
   const onSelectFace = (face: Face) => selectFaceByClick(face, data)
   const isDetail = nav.detailPersonId !== null

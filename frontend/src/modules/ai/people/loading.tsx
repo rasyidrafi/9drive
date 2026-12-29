@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router'
 import { SettingsToggleRowSkeleton } from '@/modules/settings/settings-toggle-row'
 import { PageHeader } from '@/components/drive/PageHeader'
 import { useLayoutCount } from '@/components/ui/layout-counts'
@@ -24,34 +25,19 @@ const tabSkeletons = [
   { id: 'ignored', width: 55 },
 ]
 
-export function PeopleGridLoading({
-  kind,
-  count = DEFAULT_SKELETON_COUNT,
-}: {
-  kind: 'people' | 'faces'
-  count?: number
-}) {
+function PeopleGridBones({ count }: { count: number }) {
+  return Array.from({ length: Math.min(count, MAX_SKELETON_COUNT) }, (_slot, index) => (
+    <div key={index}>
+      <Bone className="aspect-square rounded-xl" />
+      <div className="mt-2 flex h-5 items-center"><Bone w="67%" h={12} /></div>
+      <div className="flex h-4 items-center"><Bone w="40%" h={10} /></div>
+    </div>
+  ))
+}
+
+export function PeopleGridLoading({ kind, count = DEFAULT_SKELETON_COUNT }: { kind: 'people' | 'faces'; count?: number }) {
   if (!count) return <EmptySkeleton label={`Loading ${kind}…`} action={false} />
-  return (
-    <LoadingRegion
-      label={`Loading ${kind}…`}
-      className={peopleGrid}
-    >
-      {Array.from({ length: Math.min(count, MAX_SKELETON_COUNT) }, (_slot, index) => (
-        <div key={index}>
-          <Bone
-            className="aspect-square rounded-xl"
-          />
-          <div className="mt-2 flex h-5 items-center">
-            <Bone w="67%" h={12} />
-          </div>
-          <div className="flex h-4 items-center">
-            <Bone w="40%" h={10} />
-          </div>
-        </div>
-      ))}
-    </LoadingRegion>
-  )
+  return <LoadingRegion label={`Loading ${kind}…`} className={peopleGrid}><PeopleGridBones count={count} /></LoadingRegion>
 }
 
 const ALBUM_SKELETON_COUNT = 4
@@ -80,8 +66,8 @@ export function AlbumContentLoading({ frames, total }: { frames: boolean; total?
   </LoadingRegion>
 }
 
-export function PersonAlbumLoading({ frames }: { frames: boolean }) {
-  return <LoadingRegion label="Loading person details…">
+function PersonAlbumBones({ frames }: { frames: boolean }) {
+  return <>
     <header className="mb-6 flex items-center gap-4">
       <Bone className="size-20 shrink-0 rounded-full sm:size-24" />
       <div className="min-w-0 flex-1">
@@ -100,7 +86,29 @@ export function PersonAlbumLoading({ frames }: { frames: boolean }) {
     </div>
     {frames && <div className="folio-selection"><Bone w={16} h={16} /><Bone w={54} h={12} /></div>}
     <AlbumContentBones frames={frames} />
-  </LoadingRegion>
+  </>
+}
+
+export function PersonAlbumLoading({ frames }: { frames: boolean }) {
+  return <LoadingRegion label="Loading person details…"><PersonAlbumBones frames={frames} /></LoadingRegion>
+}
+
+function PeopleDetailLoading({ frames }: { frames: boolean }) {
+  return <div className="people-page">
+    <LoadingRegion label="Loading person details…">
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <div className="folio-path"><Bone w={113} h={18} /></div>
+        <Bone w={40} h={40} className="mt-[15px]" />
+      </div>
+      <PersonAlbumBones frames={frames} />
+    </LoadingRegion>
+  </div>
+}
+
+export function PeopleRouteLoading() {
+  const [params] = useSearchParams()
+  const isDetail = ['identityId', 'clusterId'].some(key => (params.get(key) ?? '') !== '')
+  return isDetail ? <PeopleDetailLoading frames={params.get('frames') === '1'} /> : <PeopleLoading />
 }
 
 export function PeopleLoading() {
@@ -121,7 +129,7 @@ export function PeopleLoading() {
       />
       {enabled ? (
         <>
-          <LoadingRegion label="Checking People status…">
+          <LoadingRegion label="Loading people…">
             <div className="people-tab-bar">
               <div className="people-tabs">
                 {tabSkeletons.map(({ id, width }) => (
@@ -134,8 +142,11 @@ export function PeopleLoading() {
                 <Bone w={124} h={40} className="rounded-[10px] max-[760px]:hidden" />
               </div>
             </div>
+            <div className="my-3 flex flex-wrap gap-3">
+              <Bone w={156} h={38} /><Bone w={145} h={38} />
+            </div>
+            <div className={peopleGrid}><PeopleGridBones count={slots || DEFAULT_SKELETON_COUNT} /></div>
           </LoadingRegion>
-          <PeopleGridLoading kind="people" count={slots} />
         </>
       ) : (
         <EmptySkeleton label="Checking People status…" />

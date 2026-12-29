@@ -71,7 +71,7 @@ const collections = await readFile(collectionsPath, 'utf8')
 
 test('people page bundles offline and default-exports the component', () => {
   assert.equal(typeof PeoplePage, 'function')
-  assert.match(source, /export default function PeoplePage\(\)/)
+  assert.match(source, /export default function PeoplePage\(/)
 })
 
 test('people page keeps the sibling controls contract and revision-safe writes', () => {

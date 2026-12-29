@@ -298,7 +298,7 @@ function usePeopleProfiles(allowed: boolean, onWithdrawal: () => void) {
     })
     return () => controller.abort()
   }, [allowed, attempt, onWithdrawal])
-  return { items: profiles ?? [], failed, retry }
+  return { items: profiles ?? [], loading: allowed && profiles === null && !failed, failed, retry }
 }
 
 function detailView({ detailPersonId, identityId, view }: PeopleNavigationState): FaceView | null {
