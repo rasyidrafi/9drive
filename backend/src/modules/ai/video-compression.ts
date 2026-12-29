@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import type { VideoReplacement } from '../compression/dependencies.js'
 import type { ObjectInfo } from '../compression/provider.js'
-import { canonicalIdentity, verifiedCanonicalFrame, type CanonicalPreviewRow } from './canonical-preview.js'
+import { canonicalIdentity, verifiedFrameBytes, type CanonicalPreviewRow } from './canonical-preview.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { parseFaceFrame, cropIdentityKey, sameLinkedPeopleSource } from './people-crop-identity.js'
 import { s3ObjectProof } from './s3-proof.js'
@@ -39,15 +39,15 @@ function replacementProof(info: ObjectInfo, size: bigint): string | null {
   return s3ObjectProof({ etag: info.observedEtag ?? info.etag, versionId: info.versionId, size: Number(size) })
 }
 
-/* WHY: A compressed frame is not byte-identical. Carry only unexpired rows whose bytes are
+/* WHY: A compressed frame is not byte-identical. Carry only rows whose bytes are
  * the exact consented manifest digest and a valid encoded canvas, under the new proof, and
- * never extend expiry or add rows so owner quota and TTL stay unchanged. */
+ * never extend expiry or add rows. The same manifest still references them. */
 function selectVerifiedPreviews(
-  { rows, now, nextHash }: { rows: CanonicalPreviewRow[]; now: Date; nextHash: string },
+  { rows, nextHash }: { rows: CanonicalPreviewRow[]; nextHash: string },
 ): CanonicalPreviewRow[] {
   const kept = new Map<string, CanonicalPreviewRow>()
   for (const row of rows) {
-    if (verifiedCanonicalFrame(row, now) === null) continue
+    if (verifiedFrameBytes(row) === null) continue
     const current = kept.get(row.digest)
     // WHY: Prefer a frame already bound to the new proof, else the longest-lived verified copy.
     if (current === undefined || (row.sourceVersion === nextHash && current.sourceVersion !== nextHash) ||
@@ -79,25 +79,24 @@ async function carryPreviews(tx: Prisma.TransactionClient, { replacement, digest
 }) {
   const { before, after, output } = replacement
   const scope = { userId: before.userId, fileId: before.id }
-  const now = new Date()
   if (before.provider !== 's3' || digests.length === 0) {
     await tx.aiCanonicalPreview.deleteMany({ where: scope })
     return
   }
   const nextProof = replacementProof(output, after.sizeBytes)
   if (nextProof === null) {
-    // WHY: Without a verifiable new proof never relabel; keep unexpired verified frames intact.
-    await tx.aiCanonicalPreview.deleteMany({ where: { ...scope, expiresAt: { lte: now } } })
+    // WHY: Without a verifiable new proof never relabel; keep the exact referenced canvases intact.
+    await tx.aiCanonicalPreview.deleteMany({ where: { ...scope, digest: { notIn: digests } } })
     return
   }
   const next = canonicalIdentity({
     ...scope, sourceVersion: resultSourceVersion(after), proof: nextProof, digest: digests[0],
   })
   const rows = await tx.aiCanonicalPreview.findMany({
-    where: { ...scope, digest: { in: digests }, expiresAt: { gt: now } },
+    where: { ...scope, digest: { in: digests } },
     select: { id: true, sourceVersion: true, digest: true, bytes: true, sizeBytes: true, expiresAt: true },
   })
-  const kept = selectVerifiedPreviews({ rows, now, nextHash: next.sourceVersion })
+  const kept = selectVerifiedPreviews({ rows, nextHash: next.sourceVersion })
   await relabelPreviews(tx, { scope, rows: kept, nextHash: next.sourceVersion })
 }
 

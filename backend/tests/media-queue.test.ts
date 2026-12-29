@@ -166,6 +166,12 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
   replace(prisma.file, 'findMany', async ({ where, take }: any) => allFiles
     .filter(row => row.userId === where.userId && row.status === 'active' && (!where.id?.gt || row.id > where.id.gt))
     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, take))
+  await db.mediaJob.createMany({ data: [{ fileId: allFiles[0].id, userId: 'a', task: 'image.thumbnail',
+    sourceVersion: sourceVersion(allFiles[0]), profileVersion: 999, priority: 10 }] })
+  const published = [...jobs.values()][0]
+  Object.assign(published, { status: 'completed', outputKey: 'immutable.webp' })
+  replace(prisma.mediaJob, 'findMany', async ({ where }: any) => [...jobs.values()].filter(row =>
+    row.userId === where.userId && where.fileId.in.includes(row.fileId) && row.status === 'completed' && row.outputKey !== null))
   replace(console, 'warn', () => undefined)
   setFailure('a-020')
   await runMediaQueueBatch()
@@ -178,6 +184,8 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
   assert.equal(policies.get('a').backfillActive, false)
   assert.equal(policies.get('a').backfillCursor, 'a-104')
   assert.equal(jobs.size, 106)
+  assert.equal([...jobs.values()].filter(row => row.fileId === published.fileId).length, 1)
+  assert.equal(published.outputKey, 'immutable.webp')
   assert.ok([...jobs.values()].every(row => row.priority === 10))
 })
 

@@ -195,7 +195,8 @@ async function bindFrames(
 ) {
   const { file, job, profile } = snapshot
   const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
-  const cached = proof === null ? null : await faceFrames(snapshot, proof)
+  const canvasProof = job.task === 'face.analysis' ? proof ?? 'lease-canvas-v1' : null
+  const cached = canvasProof === null ? null : await faceFrames(snapshot, canvasProof)
   const { edge, adaptiveFace } = inputRendition(job.task, profile)
   const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
   if (cached) {
@@ -219,7 +220,8 @@ async function bindFrames(
       if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
       if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
       if (!await bindFrameManifest({ job, frames }, { id, worker, leaseHash })) return null
-      if (proof !== null && !await storeCanonicalFrames({ file, frames, proof }, { id, leaseHash, signal })) return null
+      if (canvasProof !== null && !await storeCanonicalFrames({ file, frames, proof: canvasProof },
+        { id, leaseHash, signal })) return null
       return frames
     })
     .catch((error: unknown) => ({ error }))

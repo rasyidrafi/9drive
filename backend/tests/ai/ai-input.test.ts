@@ -108,11 +108,11 @@ function stubDatabase(sequenceRows: any[], scopeEpoch = 0) {
   const findFirst = async ({ where }: any) => previews.get(where.digest) ?? null
   Reflect.set(prisma.aiCanonicalPreview, 'findFirst', findFirst)
   Reflect.set(prisma, '$transaction', async (run: any) => run({
-    $queryRaw: async () => [{ id: JOB_ID }],
+    $queryRaw: async (sql: TemplateStringsArray) => sql.join('').includes('SUM(c.size_bytes)') ? [{ bytes: 0n }] : [{ id: JOB_ID }],
+    $executeRaw: async () => 0,
     file: { findFirst: async () => sequenceRows[0].file },
     aiCanonicalPreview: {
       deleteMany: async () => ({ count: 0 }),
-      aggregate: async () => ({ _sum: { sizeBytes: 0 } }),
       create: async ({ data }: any) => previews.set(data.digest, data),
     },
   }))

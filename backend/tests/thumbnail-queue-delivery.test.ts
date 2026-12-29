@@ -27,6 +27,7 @@ function mockPrismaMethod<Result>(
 }
 
 test('an interactive queued thumbnail checks owner policy without enqueuing again', async () => {
+  mockPrismaMethod({ target: prisma.mediaJob, key: 'findFirst', run: async () => null })
   const policy = mockPrismaMethod({ target: prisma.mediaPolicy, key: 'findUnique', run: async () => ({ imageEnabled: false, videoEnabled: true }) })
   const current = mockPrismaMethod({ target: prisma.file, key: 'findUnique', run: async () => file })
   const enqueue = mockPrismaMethod({ target: prisma, key: '$transaction', run: () => assert.fail('unexpected enqueue') })
@@ -38,6 +39,7 @@ test('an interactive queued thumbnail checks owner policy without enqueuing agai
 })
 
 test('a leased thumbnail stays leased but cannot admit a stale source', async () => {
+  mockPrismaMethod({ target: prisma.mediaJob, key: 'findFirst', run: async () => null })
   const policy = mockPrismaMethod({ target: prisma.mediaPolicy, key: 'findUnique', run: () => assert.fail('unexpected policy lookup') })
   const enqueue = mockPrismaMethod({ target: prisma, key: '$transaction', run: () => assert.fail('unexpected enqueue') })
   mockPrismaMethod({ target: prisma.file, key: 'findUnique', run: async () => ({ ...file, checksum: 'replaced' }) })

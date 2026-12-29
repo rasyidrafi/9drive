@@ -107,8 +107,15 @@ async function backfillPage(policy: BackfillPolicy) {
     where: { userId: policy.userId, status: 'active', ...(policy.backfillCursor != null && policy.backfillCursor !== '' ? { id: { gt: policy.backfillCursor } } : {}) },
     orderBy: { id: 'asc' }, take: filesPerBatch,
   })
-  /* WHY: Advance the checkpoint only after every enqueue commits; the unique key makes crash replays safe. */
-  for (const file of files) await enqueue({ file, priority: BACKFILL_PRIORITY })
+  const published = await prisma.mediaJob.findMany({
+    where: { userId: policy.userId, fileId: { in: files.map(file => file.id) }, status: 'completed', outputKey: { not: null } },
+    select: { fileId: true, task: true, sourceVersion: true },
+  })
+  const ready = new Set(published.map(job => JSON.stringify([job.fileId, job.task, job.sourceVersion])))
+  /* WHY: Keep the completion independent of worker profile, and move the cursor only after all writes commit. */
+  for (const file of files) {
+    if (!ready.has(JSON.stringify([file.id, taskFor(file.mimeType), sourceVersion(file)]))) await enqueue({ file, priority: BACKFILL_PRIORITY })
+  }
   await prisma.mediaPolicy.updateMany({
     where: { userId: policy.userId, backfillActive: true, backfillCursor: policy.backfillCursor },
     data: { backfillCursor: files.at(-1)?.id ?? policy.backfillCursor, backfillActive: files.length === filesPerBatch },

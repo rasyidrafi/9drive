@@ -66,6 +66,20 @@ test('disabled mode is safe and identity follows source content, not names', asy
   assert.equal(renditionVersion(original), renditionVersion({ ...original, name: 'renamed', starred: true }))
   assert.notEqual(renditionVersion(original), renditionVersion({ ...original, checksum: 'new' }))
   assert.notEqual(renditionVersion(original), renditionVersion({ ...original, userId: 'another-owner' }))
+  const video = { ...original, mimeType: 'video/mp4' }
+  const before = renditionVersion(video)
+  const oldTiers = process.env.RENDITION_TIERS
+  const oldStoryboard = process.env.RENDITION_STORYBOARD
+  try {
+    process.env.RENDITION_TIERS = '360,540'
+    process.env.RENDITION_STORYBOARD = 'true'
+    assert.equal(renditionVersion(video), before, 'encoding settings never invalidate a published artifact')
+  } finally {
+    if (oldTiers === undefined) delete process.env.RENDITION_TIERS
+    else process.env.RENDITION_TIERS = oldTiers
+    if (oldStoryboard === undefined) delete process.env.RENDITION_STORYBOARD
+    else process.env.RENDITION_STORYBOARD = oldStoryboard
+  }
 })
 
 test('an account over quota does not evict another account or an active playback pin', async () => {

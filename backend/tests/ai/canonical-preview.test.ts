@@ -7,6 +7,7 @@ import {
   CANONICAL_PREVIEW_OWNER_QUOTA_BYTES,
   canonicalSourceVersion,
   getCanonicalPreview,
+  getPublishedCanonicalPreview,
   putCanonicalPreview,
   purgeCanonicalPreviews,
   sweepCanonicalPreviews,
@@ -41,6 +42,8 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
   const tx = {
     $queryRaw: async (sql: TemplateStringsArray) => {
       events.push('lock')
+      if (sql.join('').includes('SUM(c.size_bytes)')) return [{ bytes: BigInt(CANONICAL_PREVIEW_OWNER_QUOTA_BYTES) }]
+      if (sql.join('').includes('SELECT c.id')) return [{ id: 'old', sizeBytes: bytes.length }]
       if (sql.join('').includes('FROM ai_jobs')) {
         assert.match(sql.join(''), /p\.scope_epoch = j\.scope_epoch/)
         assert.match(sql.join(''), /p\.disposition = 'available'/)
@@ -48,12 +51,13 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
       }
       return [{ id: key.userId }]
     },
+    $executeRaw: async (sql: TemplateStringsArray) => {
+      events.push(sql.join('').includes('WHERE c.id =') ? 'evict' : 'expired')
+      return 1
+    },
     file: { findFirst: async () => owned ? file : null },
     aiCanonicalPreview: {
       deleteMany: async () => { events.push('deleteMany'); return { count: 0 } },
-      aggregate: async () => ({ _sum: { sizeBytes: CANONICAL_PREVIEW_OWNER_QUOTA_BYTES } }),
-      findFirst: async () => ({ id: 'old', sizeBytes: bytes.length }),
-      delete: async () => { events.push('evict') },
       create: async ({ data }: any) => { events.push('create'); created = data },
     },
   }
@@ -72,20 +76,40 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
   assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
 })
 
-test('purges by owner and optional file; sweep is bounded and rechecks expiry', async () => {
+test('purges deleted data by owner and file; eviction checks both active leases and published references', async () => {
   let where: any
-  const delegate = {
-    deleteMany: async (args: any) => { where = args.where; return { count: 1 } },
-    findMany: async () => [{ id: 'expired' }],
-  }
+  const statements: string[] = []
+  const delegate = { deleteMany: async (args: any) => { where = args.where; return { count: 1 } } }
   const tx = { $queryRaw: async () => [{ id: key.userId }], aiCanonicalPreview: delegate }
-  const db = { $transaction: async (fn: any) => fn(tx), aiCanonicalPreview: delegate } as unknown as PrismaClient
+  const sql = (parts: TemplateStringsArray, values: any[]) => parts.join(' ') + values.map(value => value?.sql ?? '').join(' ')
+  const db = {
+    $transaction: async (fn: any) => fn(tx),
+    $queryRaw: async (parts: TemplateStringsArray, ...values: any[]) => { statements.push(sql(parts, values)); return [{ id: 'expired' }] },
+    $executeRaw: async (parts: TemplateStringsArray, ...values: any[]) => { statements.push(sql(parts, values)); return 1 },
+  } as unknown as PrismaClient
   assert.equal(await purgeCanonicalPreviews(db, { userId: key.userId, fileId: key.fileId }), 1)
   assert.deepEqual(where, { userId: key.userId, fileId: key.fileId })
-  const now = new Date()
-  assert.equal(await sweepCanonicalPreviews(db, { now, limit: 1 }), 1)
-  assert.deepEqual(where, { id: { in: ['expired'] }, expiresAt: { lte: now } })
+  assert.equal(await sweepCanonicalPreviews(db, { now: new Date(), limit: 1 }), 1)
+  assert.equal(statements.length, 2)
+  for (const statement of statements) {
+    assert.match(statement, /c\.expires_at <=/)
+    assert.match(statement, /JSON_CONTAINS\(r.frame_digests/)
+    assert.match(statement, /JSON_CONTAINS\(j.frame_digests/)
+    assert.match(statement, /j.lease_expires_at > UTC_TIMESTAMP/)
+  }
   await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
+})
+
+test('published consumers read exact bytes irrespective of transient lease cache expiry or validator', async () => {
+  const frame = await sharp({ create: { width: 20, height: 30, channels: 3, background: 'green' } }).webp().toBuffer()
+  const digest = frameDigest(frame)
+  let row = { digest, bytes: frame, sizeBytes: frame.length, expiresAt: new Date(0) }
+  let query: any
+  const db = { aiCanonicalPreview: { findFirst: async (args: unknown) => { query = args; return row } } } as unknown as PrismaClient
+  assert.deepEqual(await getPublishedCanonicalPreview(db, { ...key, digest }), frame)
+  assert.deepEqual(query.where, { userId: key.userId, fileId: key.fileId, digest, file: { userId: key.userId, status: 'active', deletedAt: null } })
+  row = { ...row, bytes: Buffer.alloc(frame.length) }
+  assert.equal(await getPublishedCanonicalPreview(db, { ...key, digest }), null)
 })
 
 test('reads exact encoded WebP dimensions from lossless, lossy and alpha chunks', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Prisma, PrismaClient } from '@prisma/client'
+import { Prisma, type PrismaClient } from '@prisma/client'
 import { frameDigest, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { resultSourceVersion } from './result-source.js'
 
@@ -135,10 +135,14 @@ function hasValidDimensions(bytes: Buffer): boolean {
     dimensions.width <= WEBP_MAX_EDGE && dimensions.height <= WEBP_MAX_EDGE
 }
 
-/* WHY: A carried frame must be the exact unexpired canvas of the saved rendition:
+/* WHY: A carried frame must be the exact canvas of the saved rendition:
  * same bytes length, RIFF container, plausible encoded dimensions and exact digest. */
 export function verifiedCanonicalFrame(row: CanonicalPreviewRow, now = new Date()): Buffer | null {
-  if (row.expiresAt.getTime() <= now.getTime() || !validDigest(row.digest)) return null
+  return row.expiresAt.getTime() <= now.getTime() ? null : verifiedFrameBytes(row)
+}
+
+export function verifiedFrameBytes(row: Pick<CanonicalPreviewRow, 'digest' | 'bytes' | 'sizeBytes'>): Buffer | null {
+  if (!validDigest(row.digest)) return null
   const bytes = Buffer.from(row.bytes)
   if (row.sizeBytes !== bytes.length || !validWebp(bytes) || !hasValidDimensions(bytes)) return null
   return frameDigest(bytes) === row.digest ? bytes : null
@@ -153,14 +157,37 @@ async function lockOwner(tx: Tx, userId: string): Promise<boolean> {
   return owners.length > 0
 }
 
+/* WHY: A lease pins its exact canvases until publication; a published result pins them
+ * for its lifetime. The TTL and quota only apply to disposable, unreferenced inputs. */
+const unreferenced = Prisma.sql`
+  NOT EXISTS (
+    SELECT 1 FROM ai_results r
+    JOIN ai_profiles p ON p.id = r.profile_id AND p.retired_at IS NULL
+    JOIN ai_owner_profiles o ON o.user_id = r.user_id AND o.profile_id = r.profile_id AND o.disposition <> 'erasing'
+    WHERE r.user_id = c.user_id AND r.file_id = c.file_id AND r.task = 'face.analysis'
+      AND JSON_CONTAINS(r.frame_digests, JSON_OBJECT('digest', c.digest))
+  ) AND NOT EXISTS (
+    SELECT 1 FROM ai_jobs j
+    WHERE j.user_id = c.user_id AND j.file_id = c.file_id AND j.task = 'face.analysis' AND j.status = 'leased'
+      AND j.lease_expires_at > UTC_TIMESTAMP(3) AND j.automatic_revoked = FALSE
+      AND JSON_CONTAINS(j.frame_digests, JSON_OBJECT('digest', c.digest))
+  )`
+
 async function makeRoom(tx: Tx, { userId, size, now }: { userId: string; size: number; now: Date }): Promise<void> {
-  await tx.aiCanonicalPreview.deleteMany({ where: { userId, expiresAt: { lte: now } } })
-  const aggregate = await tx.aiCanonicalPreview.aggregate({ where: { userId }, _sum: { sizeBytes: true } })
-  let total = aggregate._sum.sizeBytes ?? 0
+  await tx.$executeRaw`DELETE c FROM ai_canonical_previews c
+    WHERE c.user_id = ${userId} AND c.expires_at <= ${now} AND ${unreferenced}`
+  const budgets = await tx.$queryRaw<{ bytes: bigint }[]>`
+    SELECT CAST(COALESCE(SUM(c.size_bytes), 0) AS SIGNED) AS bytes FROM ai_canonical_previews c
+    WHERE c.user_id = ${userId} AND ${unreferenced}`
+  let total = Number(budgets.at(0)?.bytes ?? 0)
   while (total + size > CANONICAL_PREVIEW_OWNER_QUOTA_BYTES) {
-    const oldest = await tx.aiCanonicalPreview.findFirst({ where: { userId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, sizeBytes: true } })
-    if (!oldest) throw new Error('Canonical preview quota accounting failed')
-    await tx.aiCanonicalPreview.delete({ where: { id: oldest.id } })
+    const candidates = await tx.$queryRaw<{ id: string; sizeBytes: number }[]>`
+      SELECT c.id, c.size_bytes AS sizeBytes FROM ai_canonical_previews c
+      WHERE c.user_id = ${userId} AND ${unreferenced} ORDER BY c.created_at, c.id LIMIT 1`
+    const oldest = candidates.at(0)
+    if (oldest === undefined) break
+    const removed = await tx.$executeRaw`DELETE c FROM ai_canonical_previews c WHERE c.id = ${oldest.id} AND ${unreferenced}`
+    if (!removed) break
     total -= oldest.sizeBytes
   }
 }
@@ -204,6 +231,19 @@ export async function getCanonicalPreview(db: Database, key: CanonicalPreviewKey
   return row.sizeBytes === bytes.length && validWebp(bytes) && frameDigest(bytes) === key.digest ? bytes : null
 }
 
+/* DESIGN: The caller must have validated the live published observation and its exact
+ * frame digest. Provider validators fence input acquisition, not these immutable bytes. */
+export async function getPublishedCanonicalPreview(db: Database, { userId, fileId, digest }: {
+  userId: string; fileId: string; digest: string
+}): Promise<Buffer | null> {
+  if (!validDigest(digest)) return null
+  const row = await db.aiCanonicalPreview.findFirst({
+    where: { userId, fileId, digest, file: { userId, status: 'active', deletedAt: null } },
+    orderBy: { createdAt: 'desc' }, select: { digest: true, bytes: true, sizeBytes: true },
+  })
+  return row === null ? null : verifiedFrameBytes(row)
+}
+
 export async function purgeCanonicalPreviews(db: Database, options: { userId: string; fileId?: string }): Promise<number> {
   return await db.$transaction(async (tx) => {
     if (!await lockOwner(tx, options.userId)) return 0
@@ -216,8 +256,10 @@ export async function sweepCanonicalPreviews(db: Database, options: { now?: Date
   const limit = options.limit ?? DEFAULT_SWEEP
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SWEEP) throw new RangeError('Invalid sweep limit')
   const now = options.now ?? new Date()
-  const rows = await db.aiCanonicalPreview.findMany({ where: { expiresAt: { lte: now } }, orderBy: { expiresAt: 'asc' }, take: limit, select: { id: true } })
+  const rows = await db.$queryRaw<{ id: string }[]>`
+    SELECT c.id FROM ai_canonical_previews c
+    WHERE c.expires_at <= ${now} AND ${unreferenced} ORDER BY c.expires_at, c.id LIMIT ${limit}`
   if (!rows.length) return 0
-  const result = await db.aiCanonicalPreview.deleteMany({ where: { id: { in: rows.map((row) => row.id) }, expiresAt: { lte: now } } })
-  return result.count
+  return await db.$executeRaw`DELETE c FROM ai_canonical_previews c
+    WHERE c.id IN (${Prisma.join(rows.map(row => row.id))}) AND c.expires_at <= ${now} AND ${unreferenced}`
 }

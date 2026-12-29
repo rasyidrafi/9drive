@@ -1,6 +1,6 @@
 import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
-import { canonicalSourceVersion as contentKey, getCanonicalPreview, verifiedCanonicalFrame } from './canonical-preview.js'
+import { canonicalSourceVersion as contentKey, getCanonicalPreview, getPublishedCanonicalPreview } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
 import { digest as fingerprint } from './people-repository.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -67,6 +67,7 @@ type CropReadOptions = Omit<ThumbnailSource, 'box'> & {
 type CropProof =
   | { kind: 'validator'; value: string }
   | { kind: 'verified_content_sha256'; value: string; contentSha256: string }
+  | { kind: 'published_frame'; value: string; frame: Buffer }
 
 function notFound() {
   return new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
@@ -263,6 +264,13 @@ function digestProof(file: OwnedFile): CropProof | null {
   }
 }
 
+async function publishedFrameProof({ key, source, file }: CropIdentity): Promise<CropProof | null> {
+  if (file.compressedVersion !== null) return null
+  const frame = await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
+  return frame === null ? null : { kind: 'published_frame', frame, value: JSON.stringify(['published_frame', source.digest]) }
+}
+
+
 export function createPeopleThumbnailCache({
   maxFlights = DEFAULT_MAX_FLIGHTS,
   authorize = authorizeThumbnail,
@@ -381,22 +389,15 @@ export function createPeopleThumbnailCache({
     if (!isVideo(file.mimeType) || !canVerifyPeopleSource(file)) return null
     /* WHY: Compression can change decoded pixels. Reuse the exact published frame only
      * after verifying the entire bounded current S3 object against its local SHA-256. */
-    const row = await prisma.aiCanonicalPreview.findFirst({
-      where: { userId: key.userId, fileId: key.fileId, digest: source.digest, expiresAt: { gt: new Date() },
-        file: { userId: key.userId, status: 'active', deletedAt: null } },
-      orderBy: { expiresAt: 'desc' },
-      select: { id: true, sourceVersion: true, digest: true, bytes: true, sizeBytes: true, expiresAt: true },
-    })
-    if (!row || row.digest !== source.digest) return null
-    const frame = verifiedCanonicalFrame(row)
-    if (!frame) return null
+    const frame = await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
+    if (frame === null) return null
     await authorize(key, source)
     await coalesceFlight({
       map: verificationFlights, limit: maxFlights, callerSignal: signal,
       key: JSON.stringify([key.userId, key.fileId, source.sourceVersion, file.contentSha256]),
       produce: workSignal => verifyPeopleSourceDigest(file, sourceFrameTimeout(workSignal)),
     })
-    return row.expiresAt.getTime() > Date.now() ? frame : null
+    return frame
   }
 
   async function cropPreview({ identity, proofBefore, signal }: {
@@ -405,9 +406,13 @@ export function createPeopleThumbnailCache({
     signal: AbortSignal
   }): Promise<Buffer> {
     const { key, file, source } = identity
-    const retained = proofBefore?.kind === 'validator'
-      ? await retainedPreview({ key, file, source, proof: proofBefore.value })
-      : proofBefore?.kind === 'verified_content_sha256' ? await verifiedVideoPreview(identity, signal) : null
+    const existingPreview = async () => {
+      if (proofBefore?.kind === 'validator') return await retainedPreview({ key, file, source, proof: proofBefore.value })
+        ?? await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
+      if (proofBefore?.kind === 'verified_content_sha256') return await verifiedVideoPreview(identity, signal)
+      return proofBefore?.frame ?? null
+    }
+    const retained = await existingPreview()
     if (isSignalAborted(signal)) throw unavailable()
     if (retained) {
       await authorize(key, source)
@@ -468,7 +473,8 @@ export function createPeopleThumbnailCache({
       const frame = await coalesceFlight<Buffer | null>({
         map: cropFlights, key: `observation:${cacheKey}`, limit: maxFlights, callerSignal: signal,
         produce: async workSignal => await renderCrop(cropKey, { identity, signal: workSignal,
-          proofBefore: cropProof(identity.file, await freshProof(identity.file, workSignal)), replaceIdentity: null }),
+          proofBefore: await publishedFrameProof(identity) ?? cropProof(identity.file, await freshProof(identity.file, workSignal)),
+          replaceIdentity: null }),
       })
       if (frame === null) throw unavailable()
       return frame
@@ -482,6 +488,8 @@ export function createPeopleThumbnailCache({
         const { image: stored, proofBefore, replaceIdentity } = await lookupCrop(identity, {
           cropKey, signal: workSignal,
           proof: async (file, proofSignal) => {
+            const published = await publishedFrameProof(identity)
+            if (published) return published
             // WHY: A split may reference a pre-compression frame. Verify the current bounded video directly instead of relying on a HEAD validator for that old canvas.
             const direct = identity.source.split && isVideo(file.mimeType) ? digestProof(file) : null
             return direct ?? cropProof(file, await freshProof(file, proofSignal))

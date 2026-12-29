@@ -1518,6 +1518,30 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
 })
 
+test('the published canvas survives cache expiry and renders once without reaching the source provider', async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state)
+  const bytes = await sharp(source).webp({ lossless: true }).toBuffer()
+  const digest = frameDigest(bytes)
+  state.frameDigests = [{ digest, timestampMs: 0 }]
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.userId, OWNER_ID)
+    assert.equal(where.fileId, FILE_ID)
+    assert.equal(where.digest, digest)
+    assert.equal(where.expiresAt, undefined)
+    return { digest, bytes, sizeBytes: bytes.length, expiresAt: new Date(0) }
+  })
+  const args = { userId: OWNER_ID, faceId: FACE_ID_A }
+  const crop = await productionCache().getForFace({ ...args, background: true })
+  assert.equal(await dominantColor(crop), 'green')
+  assert.deepEqual(await productionCache().getReadyForFace(args), crop)
+  assert.deepEqual(await productionCache().getForFace(args), crop)
+  assert.equal(state.reads + state.heads, 0)
+  assert.equal(cropRenders, 1)
+})
+
 test('carried crop identity is served without a source decode and stale readers cannot mutate it', async () => {
   const source = await quadrantPng()
   const state = await makeState(source)

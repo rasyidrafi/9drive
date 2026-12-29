@@ -10,9 +10,10 @@ import { loadJob, readJson, readManifest, renditionVersionPattern } from './queu
 
 export { loadJob, readJson, readManifest }
 
-// WHY: Bump when the output profiles or their interpretation change. This is
-// WHY: deliberately independent of the thumbnail profile.
-export const renditionProfileVersion = 'preview-1'
+/* DESIGN: Keep the existing default storage key. New encoding settings affect only
+ * new renders, not the stable publication slot for this owner and source. */
+const renditionOutputIdentity = 'preview-1'
+const videoOutputIdentity = ['720,1080', false] as const
 export type RenditionKind = 'image' | 'video'
 export type Rendition = { state: 'pending' | 'ready' | 'original' | 'failed'; image?: string; poster?: string; storyboard?: string; hls?: string; remux?: string }
 export type OutputNames = Pick<Rendition, 'image' | 'poster' | 'storyboard' | 'hls' | 'remux'>
@@ -28,7 +29,6 @@ export type Job = {
 
 const imageTypes = new Set<string>(imageFormats)
 const videoTypes = new Set<string>(renditionVideoFormats)
-const DEFAULT_VIDEO_TIERS = '720,1080'
 const BACKFILL_CAPACITY_DIVISOR = 4
 const DEFAULT_JOB_CAPACITY = 256
 const MAX_JOB_CAPACITY = 4096
@@ -58,10 +58,8 @@ export function manualFrameKind(file: Pick<File, 'mimeType'>): ManualFrameKind |
 }
 
 export function renditionVersion(file: File): string {
-  const tiers = mediaConfig.tiers
-  const video = renditionKind(file) === 'video'
-    ? [tiers === '' ? DEFAULT_VIDEO_TIERS : tiers ?? DEFAULT_VIDEO_TIERS, mediaConfig.storyboard] : null
-  return createHash('sha256').update(JSON.stringify(['rendition', sourceVersion(file), renditionProfileVersion, video])).digest('hex')
+  const video = renditionKind(file) === 'video' ? videoOutputIdentity : null
+  return createHash('sha256').update(JSON.stringify(['rendition', sourceVersion(file), renditionOutputIdentity, video])).digest('hex')
 }
 
 export function renditionRoot(): string | undefined {

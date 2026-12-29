@@ -116,11 +116,8 @@ export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot
   if (activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
-  const key = { fileId: file.id, task, sourceVersion: sourceVersion(file), profileVersion }
-  const job = snapshot !== undefined ? snapshot : await prisma.mediaJob.findUnique({
-    where: { fileId_task_sourceVersion_profileVersion: key, userId: file.userId },
-    select: { status: true, outputKey: true, priority: true, updatedAt: true },
-  })
+  const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file) }
+  const job = await thumbnailPublication({ identity, userId: file.userId, snapshot })
   const data = await readCompletedThumbnail(job)
   if (data) {
     await assertThumbnailCurrent(file)
@@ -133,6 +130,26 @@ export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot
   await ensureThumbnailQueued(file, { task, job })
   await assertThumbnailCurrent(file)
   return null
+}
+
+type ThumbnailPublication = {
+  identity: { fileId: string; task: string; sourceVersion: string }
+  userId: string; snapshot?: JobSnapshot | null
+}
+
+async function thumbnailPublication({ identity, userId, snapshot }: ThumbnailPublication): Promise<JobSnapshot | null> {
+  if (snapshot?.status === 'completed' && snapshot.outputKey !== null && snapshot.outputKey !== '') return snapshot
+  const select = { status: true, outputKey: true, priority: true, updatedAt: true } as const
+  // WHY: A completed WebP belongs to the source, not to today's execution profile.
+  const completed = await prisma.mediaJob.findFirst({
+    where: { ...identity, userId, status: 'completed', outputKey: { not: null } },
+    select, orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
+  })
+  if (completed) return completed
+  if (snapshot !== undefined) return snapshot
+  return await prisma.mediaJob.findUnique({
+    where: { fileId_task_sourceVersion_profileVersion: { ...identity, profileVersion }, userId }, select,
+  })
 }
 
 async function readCompletedThumbnail(job: JobSnapshot | null): Promise<Buffer | null> {

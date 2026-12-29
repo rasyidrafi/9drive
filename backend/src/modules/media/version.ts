@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { File } from '@prisma/client'
-import { profileVersion } from './profile.js'
+
 
 export type MediaSource = Pick<File,
   'userId' | 'id' | 'provider' | 'connectedAccountId' | 'providerFileId' | 'checksum' | 'sizeBytes' | 'mimeType'>
@@ -40,13 +40,15 @@ export function activeThumbnailOverride(file: ThumbnailSource): string | undefin
     ? version : undefined
 }
 
-// DESIGN: The DTO and delivery share an opaque owner-scoped rendition identity.
+// DESIGN: The stable WebP publication key is independent of the worker's encoding profile.
+const THUMBNAIL_OUTPUT_IDENTITY = 1
+
 export function thumbnailVersion(file: ThumbnailSource): string {
   const override = activeThumbnailOverride(file)
   if (override !== undefined) return createHash('sha256').update(JSON.stringify([
     'thumbnail-override', sourceVersion(file), override,
   ])).digest('hex')
   return createHash('sha256').update(JSON.stringify([
-    'thumbnail', sourceVersion(file), profileVersion,
+    'thumbnail', sourceVersion(file), THUMBNAIL_OUTPUT_IDENTITY,
   ])).digest('hex')
 }

@@ -256,6 +256,7 @@ async function makeCarryHarness(overrides: {
       }
     }
     if (where.digest?.in !== undefined && !where.digest.in.includes(row.digest)) return false
+    if (where.digest?.notIn !== undefined && where.digest.notIn.includes(row.digest)) return false
     if (where.expiresAt?.gt !== undefined && row.expiresAt.getTime() <= where.expiresAt.gt.getTime()) return false
     if (where.expiresAt?.lte !== undefined && row.expiresAt.getTime() > where.expiresAt.lte.getTime()) return false
     return true
@@ -447,7 +448,7 @@ test('quoted-empty output ETags never relabel previews while eligible crops carr
     assert.ok(Buffer.from(preserved.bytes).equals(h.frame), 'eligible source preview bytes are unchanged')
     assert.equal(preserved.expiresAt.getTime(), expiresAt.getTime())
     assert.equal(preserved.createdAt.getTime(), createdAt.getTime())
-    assert.equal(h.previews.has('expired'), false)
+    assert.equal(h.previews.has('expired'), true, 'published exact frames outlive the staging cache')
     const cropUpdates = h.events.filter(([kind]) => kind === 'crop')
     assert.equal(cropUpdates.length, 1, 'verified crops migrate independently of preview proof')
     assert.equal(cropUpdates[0][1].where.faceId, 'face-1')

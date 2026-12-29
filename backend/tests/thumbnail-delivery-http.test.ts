@@ -35,6 +35,7 @@ async function thumbnailFixture() {
     current: Reflect.get(prisma.file, 'findUnique'),
     override: Reflect.get(prisma.thumbnailOverride, 'findUnique'),
     job: Reflect.get(prisma.mediaJob, 'findUnique'),
+    published: Reflect.get(prisma.mediaJob, 'findFirst'),
     transaction: Reflect.get(prisma, '$transaction'),
   }
   const bodyA = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).webp().toBuffer()
@@ -94,6 +95,16 @@ async function thumbnailFixture() {
     onOverrideRead?.()
     return result
   })
+  Reflect.set(prisma.mediaJob, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.userId, current.userId)
+    assert.equal(where.fileId, current.id)
+    assert.equal(where.sourceVersion, sourceVersion(current))
+    assert.equal(where.profileVersion, undefined)
+    if (job.status !== 'completed' || job.outputKey === null) return null
+    jobReads++
+    onJobRead?.()
+    return { ...job }
+  })
   Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }: any) => {
     assert.equal(where.userId, current.userId)
     jobReads++
@@ -132,6 +143,7 @@ async function thumbnailFixture() {
     Reflect.set(prisma.file, 'findUnique', original.current)
     Reflect.set(prisma.thumbnailOverride, 'findUnique', original.override)
     Reflect.set(prisma.mediaJob, 'findUnique', original.job)
+    Reflect.set(prisma.mediaJob, 'findFirst', original.published)
     Reflect.set(prisma, '$transaction', original.transaction)
     if (savedDir === undefined) delete process.env.MEDIA_OUTPUT_DIR
     else process.env.MEDIA_OUTPUT_DIR = savedDir
@@ -171,6 +183,15 @@ async function thumbnailFixture() {
 }
 
 describe('authenticated thumbnail HTTP revalidation and version fencing', () => {
+  test('a published thumbnail from a different execution profile is reused without queuing work', async () => {
+    const fixture = await thumbnailFixture()
+    fixture.job = { ...fixture.job, profileVersion: 999 }
+    const response = await fixture.request(fixture.versionUrl())
+    assert.equal(response.status, 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fixture.bodyA)
+    assert.equal(fixture.jobReads, 1)
+    assert.equal(fixture.repairs, 0)
+  })
   test('200 then authenticated strong 304, lists, weak tags, wildcard and HEAD', async () => {
     const fixture = await thumbnailFixture()
     const { reset, versionUrl, request, bodyA } = fixture
