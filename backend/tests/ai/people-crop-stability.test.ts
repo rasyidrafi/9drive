@@ -12,7 +12,7 @@ test('publication and observation IDs never invalidate a crop; owner, file and p
     assert.notEqual(cropIdentityKey(a), cropIdentityKey({ ...b, ...change }))
 })
 
-test('bounded compressed video verification does not enable whole-file staging', async () => {
+test('bounded video verification does not enable whole-file staging', async () => {
   Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
     VIDEO_FACE_ANALYSIS_ENABLED: 'true', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4) })
   const { sourceVersion } = await import('../../src/modules/media/version.js')
@@ -22,7 +22,9 @@ test('bounded compressed video verification does not enable whole-file staging',
   file.compressedVersion = sourceVersion(file)
   assert.equal(canStreamVideoDigest(file), true)
   assert.equal(hasVerifiedPeopleSource(file), false)
-  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: null }), false)
+  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: null }), true)
+  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: 'outdated' }), false)
+  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: null, mimeType: 'image/webp' }), false)
   assert.equal(canStreamVideoDigest({ ...file, contentSha256: null }), false)
   file.sizeBytes = 268_435_457n
   file.compressedVersion = sourceVersion(file)

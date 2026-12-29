@@ -97,6 +97,16 @@ test.skipIf(!nativeVideoAvailable)('native v2 packs unaligned RGBA rows at the f
   }
 })
 
+test.skipIf(!nativeVideoAvailable)('aligned 1080p decoder surfaces stop at the pixel budget without discarding valid frames', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'native-video-aligned-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'aligned.mp4')
+  await createVideo(path, 8, 1080, 1920, 30, 240)
+  const frames = await sample(await readFile(path), true)
+  assert.ok(frames.length >= 2)
+  assert.ok(frames.every((frame, index) => !index || frame.timestampMs >= frames[index - 1].timestampMs))
+}, 30_000)
+
 test.skipIf(!nativeVideoAvailable)('native v2 keeps short 4K decoding inside the partial coverage budgets', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'native-video-4k-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))

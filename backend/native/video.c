@@ -87,6 +87,7 @@ typedef struct {
     int external_width;
     int external_height;
     int decode_fatal;
+    int allocation_limit;
     int draining;
     int key_packets;
     int64_t seek_key_pos;
@@ -259,7 +260,12 @@ static int bounded_get_buffer(AVCodecContext *codec, AVFrame *frame, int flags)
     /* Count buffer requests, including frames delayed in the codec or thrown
        away by the next seek, not just frames returned to the application. */
     if (s->allocated_frames >= MAX_DECODED_FRAMES ||
-        pixels > MAX_DECODE_PIXELS - s->allocated_pixels) return AVERROR(ENOMEM);
+        pixels > MAX_DECODE_PIXELS - s->allocated_pixels) {
+        /* Decoder surface alignment can exhaust the budget before the visible
+           packet area does. Refuse the allocation, but keep prior valid frames. */
+        s->allocation_limit = 1;
+        return AVERROR(ENOMEM);
+    }
     s->allocated_frames++;
     s->allocated_pixels += pixels;
     return avcodec_default_get_buffer2(codec, frame, flags);
@@ -623,10 +629,11 @@ static int next_frame(Sampler *s)
     int ret;
     for (;;) {
         int64_t frame_pixels, expected;
-        if (s->decode_fatal || s->frames >= MAX_DECODED_FRAMES ||
+        if (s->decode_fatal || s->allocation_limit || s->frames >= MAX_DECODED_FRAMES ||
             s->pixels >= MAX_DECODE_PIXELS) return 0;
         av_frame_unref(s->frame);
         ret = avcodec_receive_frame(s->codec, s->frame);
+        if (s->allocation_limit) return 0;
         if (ret >= 0) {
             if (!valid_dimensions(s->frame->width, s->frame->height)) {
                 s->decode_fatal = 1;
@@ -663,6 +670,7 @@ static int next_frame(Sampler *s)
                 }
                 s->draining = 1;
                 ret = avcodec_send_packet(s->codec, NULL);
+                if (s->allocation_limit) return 0;
                 if (ret < 0 && ret != AVERROR_EOF) s->decode_fatal = 1;
                 break;
             }
@@ -689,6 +697,7 @@ static int next_frame(Sampler *s)
             s->packet_pixels += expected;
             ret = avcodec_send_packet(s->codec, s->packet);
             av_packet_unref(s->packet);
+            if (s->allocation_limit) return 0;
             if (ret < 0) { s->decode_fatal = 1; return 0; }
             break;
         }
@@ -1037,7 +1046,7 @@ static int sample_adaptive(Sampler *s)
     target_count = adaptive_targets(s, targets);
     if (!target_count) return 0;
     if (s->output_count > 0) remember_coverage(s, s->last_frame_pts, covered, &covered_count);
-    while (s->output_count < s->output_limit && !s->decode_fatal) {
+    while (s->output_count < s->output_limit && !s->decode_fatal && !s->allocation_limit) {
         AdaptiveGroup *selected;
         int group_count = build_adaptive_groups(targets, target_count, groups);
         int selected_index, members[MAX_ADAPTIVE_TARGETS], member_count, i;
@@ -1240,7 +1249,7 @@ int main(int argc, char **argv)
             int64_t target = sampler.start + av_rescale(sampler.duration, poster_targets[i], 100);
             int64_t key_pos = sync_position(sampler.stream, target);
             int limit = target_frame_limit(&sampler, target_count - i);
-            if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
+            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
                 sampler.pixels >= MAX_DECODE_PIXELS) break;
             if (key_pos >= 0 && key_pos == sampler.seek_key_pos &&
                 sampler.last_frame_pts == target && sampler.frame->data[0]) {
@@ -1271,7 +1280,7 @@ int main(int argc, char **argv)
                 rc = 1;
                 goto done;
             }
-            if (sampler.decode_fatal || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
+            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
                 sampler.pixels >= MAX_DECODE_PIXELS) break;
         }
     }

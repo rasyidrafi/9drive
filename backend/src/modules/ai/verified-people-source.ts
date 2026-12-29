@@ -254,7 +254,8 @@ type VideoSource = VerifiedSourceFile & MediaSource & { compressedVersion: strin
 
 // WHY: Hash only. The worker still reads bounded ranges and must reproduce the saved frame digest.
 export function canStreamVideoDigest(file: VideoSource) {
-  return file.sizeBytes > MAX_STILL_BYTES_BIGINT && isVideo(file.mimeType) && isCurrentSourceCompressed(file) &&
+  return file.sizeBytes > MAX_STILL_BYTES_BIGINT && isVideo(file.mimeType) &&
+    (file.compressedVersion === null || isCurrentSourceCompressed(file)) &&
     verifiedContent(file, MAX_DIGEST_VIDEO_BYTES) !== undefined
 }
 
