@@ -117,13 +117,11 @@ export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
   const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file) }
-  const publication = { identity, userId: file.userId, snapshot }
-  const data = await findThumbnailBytes(publication)
+  const { data, job } = await thumbnailPublication({ identity, userId: file.userId, snapshot })
   if (data) {
     await assertThumbnailCurrent(file)
     return data
   }
-  const job = await currentThumbnailJob(publication)
   if (job?.status === 'failed') {
     await assertThumbnailCurrent(file)
     throw new HttpError(HTTP.UNPROCESSABLE_CONTENT, 'MEDIA_FAILED', 'Thumbnail generation failed.')
@@ -140,19 +138,25 @@ type ThumbnailPublication = {
 
 const thumbnailJobSelect = { status: true, outputKey: true, priority: true, updatedAt: true } as const
 
-async function findThumbnailBytes({ identity, userId, snapshot }: ThumbnailPublication): Promise<Buffer | null> {
-  const current = await readCompletedThumbnail(snapshot ?? null)
+async function thumbnailPublication(lookup: ThumbnailPublication): Promise<{ data: Buffer | null; job: JobSnapshot | null }> {
+  const tried = new Set<string>()
+  const data = await findThumbnailBytes(lookup, tried)
+  if (data) return { data, job: null }
+  const job = await currentThumbnailJob(lookup)
+  // WHY: Publication may commit after the scan. Repair only a pointer we actually checked.
+  return { data: await readCompletedThumbnail(job, tried), job }
+}
+
+async function findThumbnailBytes({ identity, userId, snapshot }: ThumbnailPublication, tried: Set<string>): Promise<Buffer | null> {
+  const current = await readCompletedThumbnail(snapshot ?? null, tried)
   if (current) return current
   // WHY: The stable role may have several execution records. A pointer is not proof of bytes.
   const completed = await prisma.mediaJob.findMany({
     where: { ...identity, userId, status: 'completed', outputKey: { not: null } },
     select: thumbnailJobSelect, orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
   })
-  const tried = new Set([snapshot?.outputKey])
   for (const job of completed) {
-    if (tried.has(job.outputKey)) continue
-    tried.add(job.outputKey)
-    const bytes = await readCompletedThumbnail(job)
+    const bytes = await readCompletedThumbnail(job, tried)
     if (bytes) return bytes
   }
   return null
@@ -165,8 +169,9 @@ async function currentThumbnailJob({ identity, userId, snapshot }: ThumbnailPubl
   })
 }
 
-async function readCompletedThumbnail(job: JobSnapshot | null): Promise<Buffer | null> {
-  if (job?.status !== 'completed' || job.outputKey === null || job.outputKey === '') return null
+async function readCompletedThumbnail(job: JobSnapshot | null, tried: Set<string>): Promise<Buffer | null> {
+  if (job?.status !== 'completed' || job.outputKey === null || job.outputKey === '' || tried.has(job.outputKey)) return null
+  tried.add(job.outputKey)
   return await readOutput(job.outputKey)
 }
 

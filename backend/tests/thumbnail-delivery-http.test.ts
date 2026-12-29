@@ -17,6 +17,7 @@ const { prisma } = require('../src/config/prisma.js')
 const { signAccessToken } = require('../src/utils/jwt.js')
 const { HttpError } = require('../src/utils/http-error.js')
 const { fileRouter } = require('../src/modules/files/file.routes.js')
+const { getThumbnail } = require('../src/modules/media/delivery.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js')
 const { sourceVersion, thumbnailVersion } = require('../src/modules/media/version.js')
 
@@ -62,6 +63,7 @@ async function thumbnailFixture() {
   let alternate: any[] = []
   let jobReads = 0
   let onJobRead: (() => void) | undefined
+  let onPublicationScan: (() => void) | undefined
   let override: { fileId: string; version: string; thumbnail: Buffer } | null
   let onOverrideRead: (() => void) | undefined
   let revoked = false
@@ -72,6 +74,7 @@ async function thumbnailFixture() {
     jobReads = 0
     alternate = []
     onJobRead = undefined
+    onPublicationScan = undefined
     override = null
     onOverrideRead = undefined
     revoked = false
@@ -102,7 +105,11 @@ async function thumbnailFixture() {
     assert.equal(where.fileId, current.id)
     assert.equal(where.sourceVersion, sourceVersion(current))
     assert.equal(where.profileVersion, undefined)
-    if (job.status !== 'completed' || job.outputKey === null) return alternate
+    if (job.status !== 'completed' || job.outputKey === null) {
+      const rows = alternate
+      onPublicationScan?.()
+      return rows
+    }
     jobReads++
     onJobRead?.()
     return [{ ...job }, ...alternate]
@@ -164,6 +171,7 @@ async function thumbnailFixture() {
     get jobReads() { return jobReads },
     set jobReads(value: typeof jobReads) { jobReads = value },
     set alternate(value: any[]) { alternate = value },
+    set onPublicationScan(value: typeof onPublicationScan) { onPublicationScan = value },
     get job() { return job },
     set job(value: typeof job) { job = value },
     outputB,
@@ -193,6 +201,14 @@ describe('authenticated thumbnail HTTP revalidation and version fencing', () => 
     assert.equal(response.status, 200)
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), fixture.bodyA)
     assert.equal(fixture.jobReads, 1)
+    assert.equal(fixture.repairs, 0)
+  })
+  test('delivery without a job snapshot serves a WebP published after the completion scan', async () => {
+    const fixture = await thumbnailFixture()
+    const completed = { ...fixture.job, updatedAt: new Date(Date.now() - 120_000) }
+    fixture.job = { ...completed, status: 'leased', outputKey: null }
+    fixture.onPublicationScan = () => { fixture.job = completed }
+    assert.deepEqual(await getThumbnail(fixture.current), fixture.bodyA)
     assert.equal(fixture.repairs, 0)
   })
   test('a broken pointer cannot mask another valid completion or the current terminal failure', async () => {
