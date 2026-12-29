@@ -172,6 +172,9 @@ test('eligibility requires bounded S3 stills and a verified SHA-256', async () =
 
 test('a digest mismatch is rejected before the processing worker sees the source', async () => {
   const source = await pngFixture()
+  await loadProfileCatalog()
+  const profile = profiles().find(candidate => candidate.sampling === 'face-adaptive-v2')
+  assert.ok(profile)
   const changed = Buffer.from(source)
   changed[changed.length - 1] = changed[changed.length - 1]! ^ 0xff
   const sourceFile = file(source)
@@ -183,7 +186,7 @@ test('a digest mismatch is rejected before the processing worker sees the source
     return { frames: [] }
   })
   await assert.rejects(
-    loadVerifiedPeopleSourceFrames(sourceFile, { signal: new AbortController().signal }),
+    loadVerifiedPeopleSourceFrames(sourceFile, { signal: new AbortController().signal, profileId: profile.id }),
     (error: any) => error.status === 502 && error.code === 'THUMBNAIL_UNAVAILABLE',
   )
   assert.equal(commands.length, 1)

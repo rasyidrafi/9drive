@@ -1,6 +1,9 @@
 import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { Readable } from 'node:stream'
+import { sourceVersion } from '../../src/modules/media/version.js'
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { S3Client } from '@aws-sdk/client-s3'
@@ -425,6 +428,31 @@ test('rejects malformed, unsafe, oversized, excessive and unordered remote artif
   }
 })
 
+
+test('compressed face previews stage only bytes matching the published SHA-256', async () => {
+  const source = Buffer.from('synthetic compressed video')
+  const file = makeFile(source, { mimeType: 'video/webm', contentSha256: createHash('sha256').update(source).digest('hex') })
+  file.compressedVersion = sourceVersion(file)
+  stubFileLookup(() => file)
+  stubS3Config()
+  let body = source
+  spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({
+    Body: Readable.from([body]), ContentLength: body.length, $metadata: { httpStatusCode: 200 },
+  }))
+  let dispatched = 0
+  const preview = () => createVisualFrames({ file, task: 'face.analysis', edge: 1536,
+    signal: new AbortController().signal, dispatch: async options => {
+      assert.equal(options.sourceRef, undefined)
+      assert.deepEqual(await readFile(options.input), source)
+      dispatched++
+      throw new Error('stop after inspecting verified input')
+    } })
+  await assert.rejects(preview())
+  assert.equal(dispatched, 1)
+  body = Buffer.alloc(source.length)
+  await assert.rejects(preview())
+  assert.equal(dispatched, 1)
+})
 
 test('large video dispatch proxies only requested provider bytes and removes scratch', async () => {
   const size = 10 * 1024 ** 3
