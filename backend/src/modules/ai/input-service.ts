@@ -192,7 +192,7 @@ async function faceFrames({ job, file, profile }: LeaseSnapshot): Promise<Select
 
 async function bindFrames(
   snapshot: LeaseSnapshot,
-  { worker, id, leaseHash, signal }: RenderRequest,
+  { worker, id, leaseHash, signal, beginCommit }: RenderRequest & { beginCommit: () => void },
 ) {
   const { file, job, profile } = snapshot
   const cached = await faceFrames(snapshot)
@@ -216,6 +216,7 @@ async function bindFrames(
       const frames = adaptiveFace ? rendered : rendered.slice(0, limit)
       if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
       if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
+      beginCommit()
       const bind = bindFaceInput({ job, frames }, { id, worker, leaseHash })
       return await persistBoundInput({ file, frames, bind, proof, face: job.task === 'face.analysis' }, { id, leaseHash }) ? frames : null
     })
@@ -299,10 +300,10 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
     return await coalesceFlight({
       map: inputFlights, key, limit: MAX_INPUT_FLIGHTS, callerSignal: signal,
       overflow: () => new HttpError(HTTP.TOO_MANY_REQUESTS, 'AI_INPUT_BUSY', 'Retry preview later.'),
-      produce: async workSignal => {
+      produce: async (workSignal, beginCommit) => {
         const current = await loadLease(id)
         if (!leaseIsLive(current, { worker, leaseHash, now: new Date() }) || !sameJob(before.job, current.job)) return null
-        return await bindFrames(current, { ...request, signal: workSignal })
+        return await bindFrames(current, { ...request, signal: workSignal, beginCommit })
       },
     })
   } catch (error) {

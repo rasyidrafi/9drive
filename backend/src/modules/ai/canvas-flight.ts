@@ -7,13 +7,14 @@ export type Flight<T> = {
   readonly controller: AbortController
   consumers: number
   settled: boolean
+  committing: boolean
 }
 
 type FlightOptions<T> = {
   map: Map<string, Flight<T>>
   key: string
   limit: number
-  produce: (workSignal: AbortSignal) => Promise<T>
+  produce: (workSignal: AbortSignal, beginCommit: () => void) => Promise<T>
   callerSignal?: AbortSignal
   overflow?: () => Error
 }
@@ -30,7 +31,7 @@ function watchFlight<T>({ entry, signal }: { entry: Flight<T>; signal?: AbortSig
       finished = true
       signal?.removeEventListener('abort', onAbort)
       entry.consumers -= 1
-      if (entry.consumers === 0 && !entry.settled) entry.controller.abort()
+      if (entry.consumers === 0 && !entry.settled && !entry.committing) entry.controller.abort()
     }
     const onAbort = () => {
       if (finished) return
@@ -60,7 +61,12 @@ function startFlight<T>({ map, key, produce }: FlightOptions<T>): Flight<T> {
     controller,
     consumers: 0,
     settled: false,
-    promise: Promise.resolve().then(() => produce(controller.signal)),
+    committing: false,
+    promise: Promise.resolve().then(() => produce(controller.signal, () => {
+      controller.signal.throwIfAborted()
+      // WHY: Once an atomic write may commit, let reconnecting callers join it.
+      entry.committing = true
+    })),
   }
   const done = () => {
     entry.settled = true

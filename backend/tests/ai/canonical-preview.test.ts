@@ -95,7 +95,7 @@ test('purges deleted data by owner and file; eviction checks both active leases 
     assert.match(statement, /c\.expires_at <=/)
     assert.match(statement, /JSON_CONTAINS\(r.frame_digests/)
     assert.match(statement, /JSON_CONTAINS\(j.frame_digests/)
-    assert.match(statement, /j.status IN \('queued', 'leased'\)/)
+    assert.match(statement, /j.status IN \('queued', 'leased', 'failed'\)/)
   }
   await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
 })

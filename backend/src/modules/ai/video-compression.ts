@@ -233,11 +233,12 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   const scope = { userId: before.userId, fileId: before.id, task: 'face.analysis', videoFaceConsent: true }
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
-  const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed'] } }
+  const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed', 'failed'] } }
   const jobs = await tx.aiJob.findMany({ where, select: {
     id: true, profileId: true, modelId: true, modelRevision: true, frameDigests: true,
   } })
-  const published = { ...scope, sourceVersion: previous, jobId: { in: jobs.map(job => job.id) } }
+  // WHY: A failed or cancelled replacement attempt does not revoke its last publication.
+  const published = { ...scope, sourceVersion: previous }
   const results = await tx.aiResult.findMany({
     where: published,
     select: {

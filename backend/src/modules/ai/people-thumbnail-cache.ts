@@ -3,6 +3,7 @@ import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
 import { canonicalSourceVersion as contentKey, getCanonicalPreview, getPublishedCanonicalPreview } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
+import { isCurrentSourceCompressed } from '../media/version.js'
 import { digest as fingerprint } from './people-repository.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -192,7 +193,10 @@ function verifyRetainedVideoSource(file: OwnedFile, signal: AbortSignal): Promis
 }
 
 async function publishedFrameProof({ key, source, file }: CropIdentity): Promise<CropProof | null> {
-  if (file.compressedVersion !== null) return null
+  /* WHY: Compression commits the replacement digest, updated result and carried canvas
+   * atomically. A crop of that exact stored canvas does not read replacement bytes. */
+  if (file.compressedVersion !== null && (!isCurrentSourceCompressed(file) ||
+    !DIGEST_PATTERN.test(file.contentSha256 ?? ''))) return null
   const frame = await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
   return frame === null ? null : { kind: 'published_frame', frame, value: JSON.stringify(['published_frame', source.digest]) }
 }

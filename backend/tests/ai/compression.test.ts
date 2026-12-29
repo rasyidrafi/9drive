@@ -185,7 +185,8 @@ test('video publication keeps the same face lease and results after the bounded 
   assert.ok(lease.where.status.in.includes('leased'))
   assert.ok(lease.where.status.in.includes('completed'))
   assert.equal(lease.where.automaticRevoked, false)
-  assert.deepEqual(result.where.jobId.in, ['running', 'published'])
+  assert.ok(lease.where.status.in.includes('failed'))
+  assert.equal(result.where.jobId, undefined, 'a publication is independent of its latest attempt')
   assert.equal(calls.length, 2, 'no preview rows exist, so only the lease and result are relabeled')
   count = 0
   await publish()
@@ -236,6 +237,7 @@ async function makeCarryHarness(overrides: {
   output?: any
   result?: any
   scopeRows?: Array<{ profileId: string; scopeEpoch: number }>
+  noBoundJob?: boolean
 } = {}) {
   const fixture = await videoCarryFixture()
   const previews = new Map<string, any>()
@@ -267,7 +269,7 @@ async function makeCarryHarness(overrides: {
     $queryRaw: async (sql: TemplateStringsArray) =>
       sql.join('').includes('FROM ai_owner_profiles') ? scopeRows : [],
     aiJob: {
-      findMany: async () => [{ id: 'running', ...faceGrant, profileId: faceProfileId, frameDigests: fixture.manifest }],
+      findMany: async () => overrides.noBoundJob ? [] : [{ id: 'running', ...faceGrant, profileId: faceProfileId, frameDigests: fixture.manifest }],
       updateMany: async (input: any) => { events.push(['job', input]) },
       count: async () => 1,
     },
@@ -357,6 +359,19 @@ function previewRow(input: {
     createdAt: input.createdAt ?? new Date('2026-01-01T00:00:00Z'),
   }
 }
+
+test('compression preserves the last published crop and its exact canvas without a bound attempt', async () => {
+  const h = await makeCarryHarness({ noBoundJob: true })
+  const row = previewRow({ id: 'retained', sourceVersion: h.previous, digest: h.digest, frame: h.frame, expiresAt: new Date(0) })
+  h.previews.set(row.id, row)
+  h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
+  await h.publish()
+  assert.deepEqual(h.previews.get(row.id)?.bytes, h.frame)
+  assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.newCrop)
+  const publication = h.events.find(([kind]) => kind === 'result')[1]
+  assert.equal(publication.where.jobId, undefined)
+  assert.equal(publication.data.sourceVersion, h.sourceVersion)
+})
 
 test('video publication carries a previously observed strong-proof preview across a quoted-empty original proof', async () => {
   const h = await makeCarryHarness()

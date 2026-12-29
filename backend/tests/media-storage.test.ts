@@ -309,6 +309,17 @@ test('cleanup waits for an in-flight publisher, even when its file looks stale',
   assert.deepEqual(await fs.readdir(dir), [job.outputKey])
 })
 
+test('cleanup retains a completed thumbnail from an older execution profile', async () => {
+  const { dir, job, worker, lease, image } = await setup()
+  await publish({ worker, id: job.id, lease, data: image })
+  const key = job.outputKey
+  await age(path.join(dir, key))
+  job.profileVersion += 1
+  await cleanupOutputs()
+  assert.equal(job.outputKey, key)
+  assert.deepEqual(await readOutput(key), image)
+})
+
 test('cleanup retains current trash for restore, but clears old source versions and deleted-job orphans', async () => {
   const { dir, db, job, file, worker, lease, image } = await setup()
   await publish({ worker, id: job.id, lease, data: image })

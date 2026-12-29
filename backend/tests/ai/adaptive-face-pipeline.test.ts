@@ -180,6 +180,20 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     assert.deepEqual(await api.input(queued.id, session, lease.leaseToken), frames)
     assert.deepEqual(engineTasks, ['ai.preview'], 'staged frames survive cleanup between attempts')
     assert.equal(s3.mock.calls.length, 0, 'retry never accesses the provider or its validators')
+    const failed = await api.post(`/jobs/${queued.id}/fail`, { session, lease: lease.leaseToken, body: { code: 'INFERENCE_FAILED', retryable: false } })
+    assert.equal(failed.status, 200)
+    assert.deepEqual(failed.json, { status: 'failed' })
+    await sweepCanonicalPreviews(prisma, { now: tomorrow })
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), frames.length)
+    const { retryJob } = await import('../../src/modules/ai/admin-job-actions.js')
+    assert.deepEqual(await retryJob({ userId: user.id, id: queued.id, faceConsent: true }), { queued: 1 })
+    const explicitlyRetried = await api.post('/claim', { session, body: {} })
+    assert.equal(explicitlyRetried.status, 200)
+    lease = (explicitlyRetried.json as { job: { id: string; leaseToken: string } | null }).job
+    assert.ok(lease && lease.id === queued.id)
+    assert.deepEqual(await api.input(queued.id, session, lease.leaseToken), frames)
+    assert.deepEqual(engineTasks, ['ai.preview'], 'explicit Retry reuses the same canvas after terminal failure')
+    assert.equal(s3.mock.calls.length, 0)
     engineTasks.length = 0
 
     const observationBox = [0.1, 0.1, 0.9, 0.9]
@@ -257,7 +271,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
       const oldOnly = await tx.aiCanonicalPreview.create({ data: { userId: user.id, fileId: file.id,
         sourceVersion: retiredId, digest: 'c'.repeat(64), bytes: frames[0]!, sizeBytes: frames[0]!.length, expiresAt: tomorrow } })
       const oldJob = await tx.aiJob.create({ data: { userId: user.id, fileId: file.id, profileId: retiredId, task: profile.task,
-        modelId: profile.modelId, modelRevision: retiredRevision, frameDigests: [manifest[11]!, { digest: oldOnly.digest, timestampMs: 2000 }] } })
+        modelId: profile.modelId, modelRevision: retiredRevision, status: 'cancelled' } })
       assert.equal(await purgeProfileCanonicalPreviews(tx, { userId: user.id, profileId: retiredId }), 1)
       assert.equal(await tx.aiCanonicalPreview.count({ where: { id: oldOnly.id } }), 0)
       assert.equal(await tx.aiCanonicalPreview.count({ where: { userId: user.id, fileId: file.id } }), frames.length)

@@ -158,10 +158,10 @@ async function cleanupBatch(dir: string): Promise<CleanupEntry[]> {
 
 type StoredJob = Prisma.MediaJobGetPayload<{ include: { file: true } }>
 
-// WHY: Keep the current derivative even for a trashed file, so restore can reuse it.
+// WHY: Keep published bytes for the same source and role, including older execution profiles and trash.
 function isCurrentOutput(job: StoredJob): boolean {
-  return job.file.userId === job.userId && sourceVersion(job.file) === job.sourceVersion &&
-    job.profileVersion === profileVersion && taskFor(job.file.mimeType) === job.task
+  return job.status === 'completed' && job.file.userId === job.userId &&
+    sourceVersion(job.file) === job.sourceVersion && taskFor(job.file.mimeType) === job.task
 }
 
 async function clearStaleReference({ id, temp, key }: CleanupEntry): Promise<void> {

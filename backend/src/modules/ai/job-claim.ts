@@ -385,7 +385,7 @@ async function claimableScope(tx: Tx, { job, file }: {
   file: ResultSource
 }) {
   if (job.sourceVersion !== null && job.sourceVersion !== resultSourceVersion(file)) {
-    await tx.aiJob.update({ where: { id: job.jobId }, data: { status: 'failed', errorCode: 'SOURCE_CHANGED' } })
+    await tx.aiJob.update({ where: { id: job.jobId }, data: { status: 'failed', errorCode: 'SOURCE_CHANGED', frameDigests: Prisma.DbNull } })
     return false
   }
   if (job.profileId === null) return isModelAgnostic(job.task)

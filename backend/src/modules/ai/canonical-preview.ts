@@ -171,12 +171,13 @@ const unreferenced = Prisma.sql`
     JOIN ai_profiles p ON p.id = j.profile_id AND p.retired_at IS NULL
     JOIN ai_owner_profiles o ON o.user_id = j.user_id AND o.profile_id = j.profile_id AND o.disposition <> 'erasing'
     WHERE j.user_id = c.user_id AND j.file_id = c.file_id AND j.task = 'face.analysis'
-      AND j.status IN ('queued', 'leased') AND j.automatic_revoked = FALSE
+      AND j.status IN ('queued', 'leased', 'failed') AND j.automatic_revoked = FALSE
       AND JSON_CONTAINS(j.frame_digests, JSON_OBJECT('digest', c.digest))
   )`
 
-/* DESIGN: Run before clearing the erased scope's manifests, after marking that scope
- * erasing. Shared bytes remain pinned by other active profiles. */
+/* DESIGN: Delete exact references and abandoned inputs for files touched by this profile.
+ * Clear them after marking that scope erasing; other live scopes still pin shared bytes.
+ * Older failed/cancelled jobs may have already cleared their manifests. */
 export async function purgeProfileCanonicalPreviews(tx: Tx, { userId, profileId }: {
   userId: string; profileId: string
 }): Promise<number> {
@@ -185,7 +186,7 @@ export async function purgeProfileCanonicalPreviews(tx: Tx, { userId, profileId 
       AND (EXISTS (SELECT 1 FROM ai_results r WHERE r.user_id = c.user_id AND r.file_id = c.file_id
         AND r.profile_id = ${profileId} AND JSON_CONTAINS(r.frame_digests, JSON_OBJECT('digest', c.digest)))
       OR EXISTS (SELECT 1 FROM ai_jobs j WHERE j.user_id = c.user_id AND j.file_id = c.file_id
-        AND j.profile_id = ${profileId} AND JSON_CONTAINS(j.frame_digests, JSON_OBJECT('digest', c.digest))))`
+        AND j.profile_id = ${profileId}))`
 }
 
 async function makeRoom(tx: Tx, { userId, size, now }: { userId: string; size: number; now: Date }): Promise<void> {

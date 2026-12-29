@@ -250,6 +250,31 @@ test('animated WebP binds ordered static frames to the current lease and rejects
   assert.equal((await get()).status, 404)
 })
 
+test('disconnect and reconnect during manifest commit shares the pending result', async () => {
+  const { coalesceFlight } = await import('../../src/modules/ai/canvas-flight.js')
+  const controller = new AbortController()
+  const pending = Promise.withResolvers<void>()
+  const committing = Promise.withResolvers<void>()
+  let renders = 0
+  const produce = async (signal: AbortSignal, beginCommit: () => void) => {
+    renders++
+    beginCommit()
+    committing.resolve()
+    await pending.promise
+    signal.throwIfAborted()
+    return 'bound canvas'
+  }
+  const flight = { map: new Map(), key: 'lease', limit: 1, produce }
+  const first = coalesceFlight({ ...flight, callerSignal: controller.signal })
+  await committing.promise
+  controller.abort()
+  await assert.rejects(first)
+  const reconnected = coalesceFlight(flight)
+  pending.resolve()
+  assert.equal(await reconnected, 'bound canvas')
+  assert.equal(renders, 1)
+})
+
 test('adaptive face input binds all short displays and replays the same bytes after eviction', async () => {
   const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
   const { faceResponseBytes } = await import('../../src/modules/ai/frame-wire.js')

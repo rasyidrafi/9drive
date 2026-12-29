@@ -11,6 +11,7 @@ import { lockPeopleRevision, removePublishedResult, replacementConflict } from '
 import { resultSourceVersion } from './result-source.js'
 import { isModelAgnostic } from './tasks.js'
 
+const FACE_ANALYSIS = 'face.analysis'
 const terminalStatuses = ['completed', 'failed', 'cancelled', 'deleted']
 
 type RequeueRequest = {
@@ -56,6 +57,13 @@ async function lockRequeueFile(
   return file
 }
 
+function retryCanvas({ job, request, sourceVersion }: { job: LockedJob; request: RequeueRequest; sourceVersion: string }) {
+  // WHY: Retry keeps the saved coordinate basis; reprocess explicitly samples again.
+  if (request.reprocess || job.task !== FACE_ANALYSIS || job.automaticRevoked ||
+    job.sourceVersion !== sourceVersion || job.frameDigests === null) return {}
+  return { frameDigests: job.frameDigests }
+}
+
 async function queueAgain(request: RequeueRequest) {
   const { userId, id, faceConsent, videoFaceConsent, reprocess } = request
   const where = { ...ownedJobs(userId), id }
@@ -63,7 +71,7 @@ async function queueAgain(request: RequeueRequest) {
     await requireActiveOwner(tx, userId)
     const candidate = await tx.aiJob.findFirst({ where, select: { fileId: true, task: true } })
     if (!candidate) throw jobNotFound()
-    if (candidate.task === 'face.analysis' && !faceConsent)
+    if (candidate.task === FACE_ANALYSIS && !faceConsent)
       throw new HttpError(HTTP.BAD_REQUEST, 'AI_FACE_CONSENT_REQUIRED', 'Confirm face analysis.')
     const file = await lockRequeueFile(tx, {
       userId,
@@ -83,6 +91,7 @@ async function queueAgain(request: RequeueRequest) {
       data: {
         ...clearedAttempt,
         ...intent,
+        ...retryCanvas({ job, request, sourceVersion }),
         videoFaceConsent: video,
         executionModelId: null,
         executionModelRevision: null,
@@ -126,13 +135,13 @@ async function replacementIntent(tx: Prisma.TransactionClient, { job, request, s
 }) {
   if (job.published === null) return unpublishedIntent({ job, request, sourceVersion })
   if (job.published.sourceVersion !== sourceVersion) throw replacementConflict()
-  const revision = job.task === 'face.analysis' ? await lockPeopleRevision(tx, job.userId) : null
+  const revision = job.task === FACE_ANALYSIS ? await lockPeopleRevision(tx, job.userId) : null
   if (!request.reprocess) {
     if (job.baseResultId !== job.published.id || job.baseRevision !== revision) throw replacementConflict()
     return { sourceVersion, baseResultId: job.baseResultId, baseRevision: job.baseRevision }
   }
   if (request.expectedResultId !== job.published.id) throw replacementConflict()
-  if (job.task === 'face.analysis' && request.confirmReplace !== true) {
+  if (job.task === FACE_ANALYSIS && request.confirmReplace !== true) {
     await requireNoPeopleObservations(tx, { userId: job.userId, resultId: job.published.id })
   }
   return { sourceVersion, baseResultId: job.published.id, baseRevision: revision }
@@ -204,7 +213,7 @@ async function tombstoneJob({
     if (status === 'cancelled' && job.status !== 'queued') throw conflict()
     if (status === 'deleted') {
       if (!job.published) throw conflict()
-      if (job.task === 'face.analysis') await lockPeopleRevision(tx, userId)
+      if (job.task === FACE_ANALYSIS) await lockPeopleRevision(tx, userId)
       await removePublishedResult(tx, { id: job.published.id, task: job.task, profileId: job.profileId, userId })
     }
     // WHY: Keep a tombstone so the upload reconciler cannot resurrect this job.

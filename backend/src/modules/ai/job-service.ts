@@ -49,7 +49,7 @@ function retryData(
     status,
     availableAt: status === 'queued' ? plusMs(at, retryDelay(job.attempt)) : at,
     workerId: null,
-    ...(status === 'queued' && job.task === 'face.analysis'
+    ...(status !== 'cancelled' && job.task === 'face.analysis'
       ? {} : { frameDigests: Prisma.DbNull }),
     leaseHash: null,
     leaseExpiresAt: null,
