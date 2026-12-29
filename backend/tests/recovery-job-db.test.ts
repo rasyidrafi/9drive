@@ -30,8 +30,20 @@ test.skipIf(!testDatabase)('recovery publication is visible to a fenced legacy w
     const file = await prisma.file.create({ data: { userId: owner.id, connectedAccountId: account.id, provider: 's3',
       providerFileId: randomUUID(), name: 'x', mimeType: 'image/gif', sizeBytes: 10n, contentSha256: 'a'.repeat(64) } })
     await prisma.$transaction(tx => enqueueRecoveryInTransaction(tx, { file, enabled: true }))
+    const first = await claimRecoveryJob(15_000)
+    assert.ok(first)
+    assert.equal(await finishRecoveryJob(first, { kind: 'capacity', reasonCode: 'REMOTE_CAPACITY', delayMs: 60_000 }), true)
+    const deferred = await prisma.mediaRecoveryJob.findUniqueOrThrow({ where: { id: first.job.id } })
+    assert.equal(deferred.status, 'RETRY_WAIT')
+    assert.equal(deferred.attempt, 0)
+    assert.equal(deferred.leaseToken, null)
+    assert.equal(await claimRecoveryJob(15_000), null)
+    await prisma.mediaRecoveryJob.update({ where: { id: deferred.id }, data: { availableAt: new Date(0) } })
     const claim = await claimRecoveryJob(15_000)
     assert.ok(claim)
+    assert.equal(claim.job.id, first.job.id)
+    assert.equal(claim.job.attempt, 1)
+    assert.notEqual(claim.token, first.token)
     const oldJob = await prisma.mediaJob.create({ data: { fileId: file.id, userId: owner.id, sourceVersion: claim.job.sourceVersion,
       task: 'image.thumbnail', profileVersion: 1, status: 'leased', attempt: 2, sourceEtag: '"source"', leaseHash: 'e'.repeat(64),
       leaseExpiresAt: new Date(Date.now() + 30000) } })

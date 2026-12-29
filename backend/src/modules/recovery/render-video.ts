@@ -219,7 +219,7 @@ async function probeTracks(source: Asset, options: { signal: AbortSignal; tracks
 async function decodeAudio(source: Asset, options: { signal: AbortSignal; digest: string; timeline: Timeline; sampleRate: number }) {
   const decoded = await runRecoveryDecoder({ program: 'ffmpeg', asset: source, signal: options.signal, outputLimit: 64_000_000,
     args: ['-nostdin', '-xerror', '-err_detect', 'explode', ...inputArgs,
-      '-map', '0:a:0', '-c:a', 'pcm_s16le', '-f', 'framecrc', 'pipe:1'] })
+      '-map', '0:a:0', '-threads:a', '1', '-c:a', 'pcm_s16le', '-f', 'framecrc', 'pipe:1'] })
   if (decoded.digest !== options.digest) throw new Error('Source changed')
   if (options.timeline.audio === undefined) throw new Error('Missing audio inventory')
   checkAudioFrames(decoded.stdout, { expected: options.timeline.audio, sampleRate: options.sampleRate })
@@ -229,7 +229,7 @@ async function verifyDecoded(source: Asset, options: { signal: AbortSignal; trac
   const probe = await probeTracks(source, options)
   const decoded = await runRecoveryDecoder({ program: 'ffmpeg', asset: source, signal: options.signal, outputLimit: 32_000_000,
     args: ['-nostdin', '-xerror', '-err_detect', 'explode', '-threads', '1', ...inputArgs,
-      '-map', '0:v:0', '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-f', 'framecrc', 'pipe:1'] })
+      '-map', '0:v:0', '-threads:v', '1', '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-f', 'framecrc', 'pipe:1'] })
   if (probe.digest !== decoded.digest) throw new Error('Source changed')
   checkFrames(decoded.stdout, options)
   if (probe.audio !== undefined) await decodeAudio(source, { ...options, digest: decoded.digest, sampleRate: Number(probe.audio.sample_rate) })

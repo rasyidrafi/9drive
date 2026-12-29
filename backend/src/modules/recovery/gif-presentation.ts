@@ -116,6 +116,8 @@ async function decode(
       '-an',
       '-sn',
       '-dn',
+      '-threads:v',
+      '1',
       '-vsync',
       '0',
       '-f',

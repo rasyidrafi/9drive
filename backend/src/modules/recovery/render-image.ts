@@ -69,7 +69,7 @@ async function decode(asset: Asset, options: { pixels: number; signal: AbortSign
     args: ['-xerror', '-err_detect', 'explode', '-format_whitelist', 'webp_pipe',
       '-codec_whitelist', 'webp', '-max_streams', '1', '-threads', '1', '-max_pixels', String(MAX_PIXELS),
       '-f', 'webp_pipe', '-c:v', 'webp',
-      '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn', '-dn', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+      '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn', '-dn', '-threads:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
     consume(chunk) { decoded += chunk.length; hash.update(chunk) },
   })
   if (decoded !== pixels * RGBA_BYTES_PER_PIXEL) throw new Error('VALIDATION_FAILED')

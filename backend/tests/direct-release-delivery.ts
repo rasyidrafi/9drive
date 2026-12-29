@@ -100,14 +100,26 @@ async function getRendition(fixture: Fixture, route: string, processes: ChildPro
   }
 }
 
-async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { name: string; worker: ChildProcess; width: number }) {
+async function waitForRepair(fixture: Fixture, name: string) {
   const { prisma, ownerId } = fixture
   const file = await prisma.file.findFirstOrThrow({ where: { userId: ownerId, name } })
   const where = { userId: ownerId, fileId: file.id, sourceSha256: file.contentSha256, status: 'READY', outcome: 'REPAIRED' }
-  const deadline = Date.now() + 30_000
+  // WHY: Leave the coordinator running for at least one 60-second capacity deferral.
+  const deadline = Date.now() + 90_000
   while (Date.now() < deadline && !await prisma.mediaRecoveryJob.count({ where })) await delay(200)
-  const repair = await prisma.mediaRecoveryJob.findFirstOrThrow({ where })
+  const repair = await prisma.mediaRecoveryJob.findFirst({ where })
+  if (!repair) {
+    const states = await prisma.mediaRecoveryJob.findMany({ where: { fileId: file.id, userId: ownerId },
+      select: { status: true, stage: true, reasonCode: true, outcome: true, attempt: true } })
+    assert.fail(`Missing verified repair for ${name} ${JSON.stringify(states)}`)
+  }
   assert.ok(repair.artifactKey && repair.outputDigest)
+  return { file, repair }
+}
+
+async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { name: string; worker: ChildProcess; width: number }) {
+  const { prisma, ownerId } = fixture
+  const { file, repair } = await waitForRepair(fixture, name)
   const url = await getRendition(fixture, '/files/' + file.id + '/thumbnail', [worker], width)
   const pin = `recovery:${repair.artifactKey}:${repair.outputDigest}`
   const job = await prisma.mediaJob.findFirstOrThrow({ where: { userId: ownerId, fileId: file.id, status: 'completed',
@@ -200,6 +212,7 @@ export async function verifyReleaseDelivery(fixture: Fixture) {
     assert.ok(Date.now() < deadline, 'MPEG-4 verification timed out')
     await delay(250)
   }
+  await Promise.all(['repairable.png', 'repairable.mp4'].map(name => waitForRepair(fixture, name)))
   await stop(children.find(child => child.spawnargs[1] === 'src/recovery-direct-worker.ts')!)
   await stop(children.find(child => child.spawnargs[1] === 'src/recovery-direct-coordinator.ts')!)
   await verifyRenditions(fixture, route, videoId)

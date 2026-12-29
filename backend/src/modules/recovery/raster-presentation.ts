@@ -159,7 +159,7 @@ async function decode(asset: Asset, options: { pixels: number; signal: AbortSign
   const result = await runRecoveryDecoder({ program: 'ffmpeg', asset, signal, outputLimit: pixels * RGBA_CHANNELS,
     args: ['-xerror', '-err_detect', 'explode', '-format_whitelist', profile.demuxer, '-codec_whitelist', profile.codec,
       '-max_streams', '1', '-threads', '1', '-max_pixels', String(MAX_PIXELS), '-f', profile.demuxer, '-c:v', profile.codec,
-      '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn', '-dn', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+      '-i', 'pipe:0', '-map', '0:v:0', '-an', '-sn', '-dn', '-threads:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
     consume(chunk) { count += chunk.length; hash.update(chunk) },
   })
   if (count !== pixels * RGBA_CHANNELS) throw new Error('VALIDATION_FAILED')
