@@ -20,10 +20,10 @@ function groupsFor(book: Book) {
   for (const person of Object.values(book.people)) {
     if (person.hidden) continue
     const members = faces.filter(face => face.personId === person.id)
-    const { positive } = representatives(members, person.id)
+    const { positive } = representatives(members.filter(face => face.sampleIndex === undefined), person.id)
     if (positive.length) groups.push({ person, members, refs: positive })
   }
-  for (const face of faces) {
+  for (const face of faces.filter(item => item.sampleIndex === undefined)) {
     if (face.personId !== null || face.skipped || face.confirmed || face.rejected.length) continue
     if (quality(face) >= peoplePolicy().minimumQuality) groups.push({ members: [face], refs: [face] })
   }

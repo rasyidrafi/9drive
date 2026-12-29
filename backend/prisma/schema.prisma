@@ -924,6 +924,8 @@ model AiPeopleFace {
   resultId    String  @map("result_id") @db.Char(36)
   fileId      String  @map("file_id") @db.Char(36)
   slot        Int
+  sampleIndex Int     @default(-1) @map("sample_index")
+  ignored     Boolean @default(false)
   profileId   String  @map("profile_id") @db.Char(64)
   clusterId   String? @map("cluster_id") @db.Char(36)
   confirmed   Boolean @default(false)
@@ -941,7 +943,7 @@ model AiPeopleFace {
   thumbnail   AiPeopleThumbnail?
 
   @@unique([userId, profileId, id], map: "ai_people_face_scope_key")
-  @@unique([resultId, slot], map: "ai_people_face_slot_key")
+  @@unique([resultId, slot, sampleIndex], map: "ai_people_face_sample_key")
   @@index([userId, profileId, resultId, fileId], map: "ai_people_face_source_idx")
   @@index([userId, profileId, clusterId, confirmed, core], map: "ai_people_face_membership_idx")
   @@index([userId, fileId], map: "ai_people_face_file_idx")

@@ -306,7 +306,7 @@ async function applyEdit(tx: Tx, { scope, config, action, revision }: { scope: S
     active: data.active, identities: plan.identities, profileIds: [...profiles, ...await profileRefs(tx, { userId, ids })],
     ...(action.type === 'merge' && { merge: action }) })
   if (['create', 'confirm', 'reject', 'move', 'split', 'merge', 'separate'].includes(action.type))
-    await scheduleEdit(tx, { ...scope, revision, active: data.active, ids: affectedFaces(plan.after, delta) })
+    await scheduleEdit(tx, { ...scope, revision, active: data.indexed, ids: affectedFaces(plan.after, delta) })
 }
 
 export async function editPeople(tx: Tx, { userId, config, action, revision }: Omit<Context, 'profileId'> & { action: PeopleAction; revision: number }) {
@@ -319,5 +319,5 @@ export async function editPeople(tx: Tx, { userId, config, action, revision }: O
   const { scope, data, plan } = await undoPlan(tx, { userId, config, entry: operation.entry })
   const delta = await commitPlan(tx, { scope, data, plan, undo: true })
   await tx.aiPeopleOperation.delete({ where: { userId, id: operation.id } })
-  await scheduleEdit(tx, { ...scope, revision, active: data.active, ids: affectedFaces(plan.after, delta) })
+  await scheduleEdit(tx, { ...scope, revision, active: data.indexed, ids: affectedFaces(plan.after, delta) })
 }

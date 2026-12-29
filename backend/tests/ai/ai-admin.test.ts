@@ -155,7 +155,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         const [userId] = values
         const [fileId, resultId] = values.slice(-2)
         return (filePeople.get(resultId) ?? []).filter(row => row.userId === userId && row.fileId === fileId && row.visible)
-          .map(row => ({ resultId, slot: row.slot, id: row.id, name: row.name }))
+          .map(row => ({ ...row, resultId }))
       }
       if (sql.includes('FROM ai_results r')) {
         assert.equal(options.isolationLevel, 'RepeatableRead')
@@ -826,7 +826,8 @@ test('file results are private read-only summaries without biometric or embeddin
   filePeople.set(faceResult.id, [
     { userId: other, fileId, slot: 0, id: 'foreign-face', name: 'Foreign', visible: true },
     { userId: file.userId, fileId, slot: 1, id: 'hidden-face', name: 'Hidden', visible: false },
-    { userId: file.userId, fileId, slot: 0, id: 'named-face', name: 'Ada', visible: true },
+    { userId: file.userId, fileId, slot: 0, id: 'named-face', frames: [0], name: 'Ada', visible: true, ignored: 0, profileId: faceResult.profileId, revision: 4 },
+    { userId: file.userId, fileId, slot: 0, id: 'ignored-face', frames: [1], name: 'Former', visible: true, ignored: 1, profileId: faceResult.profileId, revision: 4 },
   ])
   const response = await call('GET', path)
   assert.equal(response.status, 200)
@@ -837,8 +838,11 @@ test('file results are private read-only summaries without biometric or embeddin
     const job = row.jobs.find((job: Row) => job.id === jobIds.get(row.task))
     const expected: Row = { ...outputs, 'image.embedding': { dimensions: 512 },
       'face.analysis': { detections: [
-        { isFace: true, faceId: 'named-face', box: { label: 'Ada', box: spatial.box, score: spatial.score },
-          frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0 }, { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150 }] },
+        { isFace: true, box: { label: 'Face', box: spatial.box, score: spatial.score },
+          frames: [{ frameIndex: 0, score: 0.7, box: spatial.box, timestampMs: 0,
+            person: { id: 'named-face', name: 'Ada', ignored: false, profileId: faceResult.profileId, revision: 4 } },
+          { frameIndex: 1, score: 0.4, box: spatial.box, timestampMs: 150,
+            person: { id: 'ignored-face', name: null, ignored: true, profileId: faceResult.profileId, revision: 4 } }] },
         { isFace: true, box: { label: 'Face', box: later.box, score: later.score },
           frames: [{ frameIndex: 2, score: 0.9, box: spatial.box, timestampMs: 330 }] },
       ] },

@@ -47,8 +47,8 @@ export function facesPath({ view, personId, profileId, frames, ...paging }: Face
   return `${root}/faces?${params}`
 }
 
-export function faceThumbnailPath({ id }: { id: string }): string {
-  return `${root}/faces/${encodeURIComponent(id)}/thumbnail`
+export function faceThumbnailPath({ id, frameIndex }: { id: string; frameIndex?: number }): string {
+  return `${root}/faces/${encodeURIComponent(id)}/thumbnail${frameIndex === undefined ? '' : `?frame=${frameIndex}`}`
 }
 
 export function clampOffset({

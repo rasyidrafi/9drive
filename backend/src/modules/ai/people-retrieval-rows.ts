@@ -60,7 +60,7 @@ function currentFaces(scope: RetrievalScope, join = Prisma.empty) {
 const faceColumns = Prisma.sql`
   o.id, o.result_id AS resultId, o.file_id AS fileId, o.slot, o.profile_id AS space, o.cluster_id AS personId,
   o.confirmed, o.core, o.quality, o.evidence_key AS evidenceKey, o.frames, o.suggestion,
-  o.alternative, o.skipped,
+  o.alternative, o.skipped, o.ignored,
   COALESCE((SELECT JSON_ARRAYAGG(rej.cluster_id) FROM ai_people_rejections rej
     WHERE rej.user_id = o.user_id AND rej.profile_id = o.profile_id AND rej.face_id = o.id), JSON_ARRAY()) AS rejected`
 
@@ -69,7 +69,7 @@ function readFaces<T extends Face>(rows: T[]): T[] {
     ...row,
     confirmed: Boolean(row.confirmed),
     core: Boolean(row.core),
-    skipped: Boolean(row.skipped),
+    skipped: Boolean(row.skipped), ignored: Boolean(row.ignored),
     rejected: [...row.rejected].sort(),
   }))
 }
@@ -77,14 +77,14 @@ function readFaces<T extends Face>(rows: T[]): T[] {
 export async function readResultFaces(scope: RetrievalScope, resultIds: string[]) {
   if (resultIds.length === 0) return []
   return readFaces(await prisma.$queryRaw<Face[]>`
-    SELECT ${faceColumns} ${currentFaces(scope)} AND o.result_id IN (${Prisma.join(resultIds)})
+    SELECT ${faceColumns} ${currentFaces(scope)} AND o.sample_index=-1 AND o.result_id IN (${Prisma.join(resultIds)})
     ORDER BY o.result_id, o.slot`)
 }
 
 export async function readFileFaces(scope: RetrievalScope, { fileIds, limit }: { fileIds: string[]; limit: number }) {
   if (fileIds.length === 0) return []
   return readFaces(await prisma.$queryRaw<Face[]>`
-    SELECT ${faceColumns} ${currentFaces(scope)} AND o.file_id IN (${Prisma.join(fileIds)})
+    SELECT ${faceColumns} ${currentFaces(scope)} AND NOT o.ignored AND o.file_id IN (${Prisma.join(fileIds)})
     ORDER BY o.id LIMIT ${limit}`)
 }
 
@@ -93,10 +93,10 @@ export async function readDecisionSet(scope: RetrievalScope, { identities, obser
   identities: number; observations: number
 }) {
   const people = await prisma.$queryRaw<{ id: string }[]>`SELECT DISTINCT o.cluster_id AS id ${currentFaces(scope)}
-    AND o.cluster_id IS NOT NULL AND (o.confirmed OR o.core) AND NOT o.skipped
+    AND o.sample_index=-1 AND NOT o.ignored AND o.cluster_id IS NOT NULL AND (o.confirmed OR o.core) AND NOT o.skipped
     ORDER BY o.cluster_id LIMIT ${identities + 1}`
   if (people.length > identities) return
-  const others = await prisma.$queryRaw<Face[]>`SELECT ${faceColumns} ${currentFaces(scope)} AND (
+  const others = await prisma.$queryRaw<Face[]>`SELECT ${faceColumns} ${currentFaces(scope)} AND o.sample_index=-1 AND NOT o.ignored AND (
     (o.cluster_id IS NULL AND NOT o.skipped AND o.quality >= ${peoplePolicy().minimumQuality}) OR
     EXISTS (SELECT 1 FROM ai_people_rejections rej WHERE rej.user_id=o.user_id AND rej.profile_id=o.profile_id AND rej.face_id=o.id))
     ORDER BY o.id LIMIT ${observations + 1}`
@@ -137,7 +137,7 @@ export async function readAnchors(scope: RetrievalScope, personIds: string[]): P
         PARTITION BY o.cluster_id, ${evidenceSource}
         ORDER BY o.confirmed DESC, o.quality DESC, o.id
       ) AS sourceRank
-      ${currentFaces(scope)} AND o.cluster_id IN (${ids})
+      ${currentFaces(scope)} AND o.sample_index=-1 AND NOT o.ignored AND o.cluster_id IN (${ids})
         AND (o.confirmed OR o.core) AND NOT o.skipped
         AND NOT EXISTS (SELECT 1 FROM ai_people_rejections rej
           WHERE rej.user_id = o.user_id AND rej.profile_id = o.profile_id AND rej.cluster_id = o.cluster_id AND rej.face_id = o.id)
@@ -145,7 +145,7 @@ export async function readAnchors(scope: RetrievalScope, personIds: string[]): P
       SELECT o.id, rej.cluster_id, o.quality, ROW_NUMBER() OVER (
         PARTITION BY rej.cluster_id, ${evidenceSource} ORDER BY o.quality DESC, o.id
       ) AS sourceRank
-      ${currentFaces(scope, rejectionJoin)} AND rej.cluster_id IN (${ids})
+      ${currentFaces(scope, rejectionJoin)} AND o.sample_index=-1 AND NOT o.ignored AND rej.cluster_id IN (${ids})
         AND o.quality >= ${peoplePolicy().coreQuality}
     ), ranked AS (
       SELECT id, cluster_id, FALSE AS isNegative, ROW_NUMBER() OVER (

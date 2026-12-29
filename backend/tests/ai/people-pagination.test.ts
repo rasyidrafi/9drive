@@ -199,7 +199,7 @@ test('unassigned does not require choices, and a missing visible choice is retur
   assert.equal(result.total, 2)
   assert.equal(result.items[0]?.suggestion, null)
   const [count, faces, choices] = queries
-  assert.match(count.sql, /a\.cluster_id IS NULL OR a\.cluster_id=''/)
+  assert.match(count.sql, /NOT a\.ignored AND \(a\.cluster_id IS NULL OR a\.cluster_id=''\)/)
   assert.doesNotMatch(count.sql, /candidate|ai_people_rejections/)
   assert.match(faces.sql, /LIMIT \? OFFSET \?/)
   assert.match(choices.sql, /COALESCE\(i\.hidden,FALSE\)=FALSE AND c\.id IN/)

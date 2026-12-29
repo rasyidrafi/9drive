@@ -55,6 +55,12 @@ function fixture() {
     return face
   }
 
+  function addSample(source: Face, changes: Partial<Face>) {
+    const sample = { ...source, id: `${source.id}-manual`, sampleIndex: 0, ...changes }
+    faces.push(sample)
+    return sample
+  }
+
   const store: Store = {
     async healthy() { return true },
     async ensure() {},
@@ -115,7 +121,7 @@ function fixture() {
     const decision = match(book, { target: target.id, ...evidence })
     return { evidence, book, decision, placement: decision.faces[target.id]?.personId }
   }
-  return { add, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true },
+  return { add, addSample, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true },
     addForeignHit() { foreignHit = true } }
 }
 
@@ -134,6 +140,31 @@ test('a 101-member automatic group places from independent anchors rather than a
   assert.deepEqual(setup.searches.map(({ offset }) => offset), [0, 64])
   assert.equal(evidence.candidates.size, 4)
   assert.equal(placement, 'incumbent')
+})
+
+test('an ignored observation cannot invalidate matching for other observations on the same file', async () => {
+  const setup = largePerson()
+  const ignored = setup.add(1, { fileId: setup.target.fileId, ignored: true, skipped: true, rejected: ['incumbent'] })
+  const { evidence, placement } = await setup.run(setup.target)
+  assert.equal(evidence.complete, true)
+  assert.equal(evidence.candidates.has(ignored.id), false)
+  assert.equal(evidence.vectors.has(ignored.id), false)
+  assert.equal(placement, 'incumbent')
+})
+
+test('materialized samples can block co-visible matches but are neither positive nor negative vector references', async () => {
+  const independent = largePerson()
+  const anchor = independent.add(0.97, { personId: 'incumbent', core: true })
+  const manual = independent.addSample(anchor, { personId: 'incumbent', confirmed: true })
+  const first = await independent.run(independent.target)
+  assert.equal(first.evidence.vectors.has(manual.id), false)
+  assert.equal(first.placement, 'incumbent')
+
+  const shared = largePerson()
+  const negative = shared.addSample(shared.target, { skipped: true, rejected: ['incumbent'] })
+  assert.equal((await shared.run(shared.target)).placement, 'incumbent')
+  Object.assign(negative, { personId: 'incumbent', confirmed: true, skipped: false, rejected: [] })
+  assert.equal((await shared.run(shared.target)).placement, null)
 })
 
 test('automatic merge checks competing identities from every representative of both albums', async () => {

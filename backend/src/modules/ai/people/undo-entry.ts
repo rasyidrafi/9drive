@@ -28,6 +28,8 @@ const undoFace = z.strictObject({
   rejected: z.array(z.string()),
   suggestion: z.string().nullable(),
   skipped: z.boolean(),
+  ignored: z.boolean().optional(),
+  sampleIndex: z.number().int().nonnegative().optional(),
   core: z.boolean().optional(),
   quality: z.number().optional(),
   evidenceKey: z.string().optional(),

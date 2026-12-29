@@ -3,13 +3,13 @@ import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, ScanFace, La
 import { useToast } from '@/components/ui/toast'
 import { formatDate } from '@/lib/api'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
-import { useTimedDetections, type TimedBox } from '@/components/drive/timed-detections'
+import { useTimedDetections } from '@/components/drive/timed-detections'
 import { boxColor, type ImageTaskProps, type DetailBox } from '@/lib/detail-box'
 import { jobStatusText, jobModelText, publishedModelText, type Task } from './machine-learning'
 import { taskName } from './task-names'
-import Thumbnail from './people/thumbnail'
+import { DetectionDetails } from './file-detection-details'
 import { FileImageSimilarity } from './file-image-similarity'
-import { displayBoxes, jobMessage, sectionOrder, selectedJob, useFileImageTaskState, type DetectionFrame, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
+import { displayBoxes, jobMessage, sectionOrder, selectedJob, useFileImageTaskState, type DetectionGroup, type DisplayJob, type Output, type TaskSection } from './file-image-task-state'
 
 const objectDetectionTask = 'image.object_detection'
 const faceAnalysisTask = 'face.analysis'
@@ -76,12 +76,12 @@ function Result({ output, onBoxes, showing, toggle }: BoxToggleProps & { output:
   useBoxOverlay({ boxes, showing, onBoxes })
   if ('caption' in output) return <p dir="auto" className="select-text">{output.caption}</p>
   if ('dimensions' in output) return <p>{output.dimensions} dimensions · Image embedding generated</p>
-  if ('labels' in output) return <><p className="text-xs text-dim">Raw match scores, not detection confidence.</p><ul className="flex flex-wrap gap-1.5">
+  if ('labels' in output) return <ul className="flex flex-wrap gap-1.5">
     {output.labels.map(root => <li key={root.label} className="rounded-md bg-selected px-2 py-1 text-accent">
       <span className="font-medium">{root.label}</span> {matchScore(root.score)}
       {root.children?.map(child => <div key={child.label} className="text-xs">› {child.label} {matchScore(child.score)}</div>)}
     </li>)}
-  </ul></>
+  </ul>
   return <>
     {'text' in output && <Ocr text={output.text} />}
     {boxes.length > 0 && <><ul className="max-h-60 space-y-1 overflow-y-auto">{numberedBoxes(boxes, box => box).map(({ object, index, key }) => <li key={key} className="flex items-center gap-2">
@@ -89,132 +89,6 @@ function Result({ output, onBoxes, showing, toggle }: BoxToggleProps & { output:
     <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
   </li>)}</ul>
     {onBoxes && <BoxToggle showing={showing} toggle={toggle} />}</>}
-  </>
-}
-
-const lowConfidenceThreshold = 0.5
-const isLowConfidence = ({ isFace, box }: DetectionGroup) => !isFace && box.score < lowConfidenceThreshold
-
-const millisecondsPerSecond = 1000
-const timestampDecimalPlaces = 3
-
-function timedBox(group: DetectionGroup, frame: DetectionFrame): TimedBox {
-  return { label: group.box.label, isFace: group.isFace, box: frame.box, score: frame.score, timestampMs: frame.timestampMs }
-}
-
-type ShowFrame = (box: TimedBox) => void
-
-function FacePreview({ group }: { group: DetectionGroup }) {
-  if (!group.isFace || group.faceId === undefined) return null
-  return <Thumbnail id={group.faceId} alt={`${group.box.label} thumbnail`} className="size-12 shrink-0 rounded-lg" />
-}
-
-function FrameDetails({ group, show }: { group: DetectionGroup; show?: ShowFrame }) {
-  const { frames } = group
-  return <div className="text-xs text-dim">
-    <p>Detected in {frames.length} {frames.length === 1 ? 'frame' : 'frames'}</p>
-    <details open={group.isFace}><summary className="cursor-pointer">View frame details</summary>
-      <div className="flex items-start gap-2 pt-1">
-        <FacePreview group={group} />
-        <div className="min-w-0 grow">{frames.map(frame => {
-          const time = `${(frame.timestampMs / millisecondsPerSecond).toFixed(timestampDecimalPlaces)} s`
-          return <p key={frame.frameIndex} className="flex items-center gap-2">
-            <span>Frame {frame.frameIndex + 1} · {time} · {percent(frame.score)}</span>
-            {show && <button type="button" className="ml-auto text-accent underline underline-offset-2"
-              aria-label={`Show ${group.box.label} at ${time}`} onClick={() => show(timedBox(group, frame))}>Show</button>}
-          </p>
-        })}</div>
-      </div>
-    </details>
-  </div>
-}
-
-type DetectionRowsProps = {
-  groups: DetectionGroup[]; showing: boolean; offset: number; multiFrame: boolean; show?: ShowFrame
-}
-
-function DetectionRows({ groups, showing, offset, multiFrame, show }: DetectionRowsProps) {
-  if (!groups.length) return null
-  return <ul className="max-h-60 space-y-1 overflow-y-auto">
-    {numberedBoxes(groups, group => group.box).map(({ item, object, index, key }) => {
-      const discloseFrames = (multiFrame || show) && item.frames.length > 0
-      return <li key={key}>
-        <div className="flex items-center gap-2">
-          {!discloseFrames && <FacePreview group={item} />}
-          {showing && <BoxNumber index={offset + index} />}
-          <span>{object.label}</span><span className="ml-auto text-dim tabular-nums">{percent(object.score)}</span>
-        </div>
-        {discloseFrames && <FrameDetails group={item} show={show} />}
-      </li>
-    })}
-  </ul>
-}
-
-function LowConfidenceRows({ disclosed, changeDisclosure, ...rows }: DetectionRowsProps & {
-  disclosed: boolean; changeDisclosure: (open: boolean) => void
-}) {
-  if (!rows.groups.length) return null
-  return <div>
-    <button type="button" aria-expanded={disclosed} className="text-xs text-accent underline underline-offset-2" onClick={() => changeDisclosure(!disclosed)}>
-      Low-confidence objects ({rows.groups.length})
-    </button>
-    {disclosed && !rows.show && <DetectionRows {...rows} />}
-  </div>
-}
-
-function timelineRows(groups: DetectionGroup[]) {
-  const samples = groups.flatMap(group => group.frames.map(frame => ({ group, frame })))
-  samples.sort((left, right) => left.frame.timestampMs - right.frame.timestampMs)
-  // WHY: Interleaved tracks need separate runs so successive Show actions never seek backwards.
-  const rows: DetectionGroup[] = []
-  let previous: DetectionGroup | undefined
-  for (const { group, frame } of samples) {
-    const last = rows.at(-1)
-    if (last && previous === group) last.frames.push(frame)
-    else rows.push({ ...group, frames: [frame] })
-    previous = group
-  }
-  return rows.concat(groups.filter(group => !group.frames.length))
-}
-
-function useDetectionBoxes({ groups, showing }: { groups: DetectionGroup[]; showing: boolean }) {
-  const [lowOpen, setLowOpen] = useState(false)
-  const { playable, setMarkers, show, enabled, setEnabled } = useTimedDetections()
-  const { high, low } = useMemo(() => ({
-    high: groups.filter(group => !isLowConfidence(group)), low: groups.filter(isLowConfidence),
-  }), [groups])
-  const visible = useMemo(() => lowOpen ? [...high, ...low] : high, [high, low, lowOpen])
-  const rows = useMemo(() => playable ? timelineRows(visible) : high, [playable, visible, high])
-  const boxes = useMemo(() => visible.map(group => group.box), [visible])
-  const markers = useMemo(() => playable ? rows.flatMap(group => group.frames.map(frame => timedBox(group, frame))) : [], [playable, rows])
-  useEffect(() => {
-    if (!playable || !showing) return
-    setMarkers(markers)
-    return () => setMarkers([])
-  }, [playable, showing, markers, setMarkers])
-  return { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame: playable ? show : undefined, enabled: enabled && markers.length > 0, setEnabled }
-}
-
-function DetectionResult({ groups, onBoxes, showing, toggle, multiFrame, activate }: BoxToggleProps & {
-  groups: DetectionGroup[]; multiFrame: boolean; activate: () => void
-}) {
-  const { rows, low, boxes, lowOpen, setLowOpen, playable, markers, showFrame, enabled, setEnabled } = useDetectionBoxes({ groups, showing })
-  const showStatic = showing && !playable
-  useBoxOverlay({ boxes, showing: showStatic, onBoxes })
-  const active = playable ? showing && enabled : showing
-  const hasBoxes = playable ? markers.length > 0 : boxes.length > 0
-  const canToggle = playable || Boolean(onBoxes)
-  const seek: ShowFrame | undefined = showFrame && (box => { activate(); showFrame(box) })
-  function toggleBoxes() {
-    if (playable) setEnabled(!active)
-    if (active) toggle()
-    else activate()
-  }
-  return <>
-    <DetectionRows groups={rows} showing={showStatic} offset={0} multiFrame={multiFrame} show={seek} />
-    <LowConfidenceRows groups={low} showing={showStatic} offset={rows.length} multiFrame={multiFrame}
-      show={seek} disclosed={lowOpen} changeDisclosure={setLowOpen} />
-    {canToggle && (hasBoxes || active) && <BoxToggle timed={playable} showing={active} toggle={toggleBoxes} />}
   </>
 }
 
@@ -241,9 +115,8 @@ function PublishedOutput({ job, overlay }: { job: DisplayJob; overlay: Overlay }
     showing, onBoxes: job.multiFrame ? undefined : overlay.onBoxes,
     toggle: () => overlay.select(showing ? null : resultId),
   }
-  if (!('detections' in output)) return <Result output={output} {...controls} />
-  if (!output.detections.length) return <p>{job.task === faceAnalysisTask ? 'No faces detected.' : 'No objects detected.'}</p>
-  return <DetectionResult groups={output.detections} multiFrame={job.multiFrame} activate={() => overlay.select(resultId)} {...controls} />
+  return 'detections' in output ? null : <Result output={output} {...controls} />
+
 }
 
 function ResultDetails({ jobs, now, labelTasks = false }: { jobs: DisplayJob[]; now: number; labelTasks?: boolean }) {
@@ -284,7 +157,7 @@ function EmbeddingSimilarity({ job }: { job: DisplayJob }) {
 
 const mergedDetectionId = 'merged-face-object-detections'
 
-function MergedDetectionSection({ rows, now, overlay }: { rows: TaskSection[]; now: number; overlay: Overlay }) {
+function MergedDetectionSection({ rows, now, overlay, onChange, refreshing }: { rows: TaskSection[]; now: number; overlay: Overlay; onChange: () => void; refreshing: boolean }) {
   const { playable, setEnabled } = useTimedDetections()
   const [open, setOpen] = useState(false)
   const jobs = useMemo(() => rows.filter(row => row.task === objectDetectionTask || row.task === faceAnalysisTask)
@@ -296,14 +169,14 @@ function MergedDetectionSection({ rows, now, overlay }: { rows: TaskSection[]; n
   function toggle() {
     if (open && showing) overlay.select(null)
     if (!open && playable && published.length) {
-      setEnabled(true)
+      setEnabled(false)
       overlay.select(mergedDetectionId)
     }
     setOpen(!open)
   }
-  return <section className="border-t border-line">
+  return <section>
     <MergedDetectionHeader jobs={jobs} now={now} open={open} toggle={toggle} />
-    {open && <MergedDetectionBody jobs={jobs} groups={groups} published={published} now={now} overlay={overlay} />}
+    {open && <MergedDetectionBody jobs={jobs} groups={groups} published={published} now={now} overlay={overlay} onChange={onChange} refreshing={refreshing} />}
   </section>
 }
 
@@ -319,8 +192,8 @@ function MergedDetectionHeader({ jobs, now, open, toggle }: {
   </button>
 }
 
-function MergedDetectionBody({ jobs, groups, published, now, overlay }: {
-  jobs: DisplayJob[]; groups: DetectionGroup[]; published: DisplayJob[]; now: number; overlay: Overlay
+function MergedDetectionBody({ jobs, groups, published, now, overlay, onChange, refreshing }: {
+  jobs: DisplayJob[]; groups: DetectionGroup[]; published: DisplayJob[]; now: number; overlay: Overlay; onChange: () => void; refreshing: boolean
 }) {
   const showing = overlay.active === mergedDetectionId
   const multiFrame = published.some(job => job.multiFrame)
@@ -329,9 +202,8 @@ function MergedDetectionBody({ jobs, groups, published, now, overlay }: {
   const emptyLabel = hasObjects ? hasFaces ? 'No faces or objects detected.' : 'No objects detected.' : 'No faces detected.'
   const activate = () => overlay.select(mergedDetectionId)
   return <div className="space-y-2 pb-3 pl-6">
-    {groups.length > 0 ? <DetectionResult groups={groups} multiFrame={multiFrame}
-      onBoxes={multiFrame ? undefined : overlay.onBoxes} showing={showing}
-      activate={activate} toggle={() => overlay.select(showing ? null : mergedDetectionId)} />
+    {groups.length > 0 ? <DetectionDetails groups={groups} multiFrame={multiFrame} onBoxes={overlay.onBoxes}
+      showing={showing} activate={activate} onChange={onChange} refreshing={refreshing} />
       : published.length > 0 ? <p>{emptyLabel}</p> : !jobs.length ? <p className="text-dim">No results yet.</p> : null}
     {jobs.filter(job => !job.output || job.status !== 'completed').map(job => <p key={job.id} role="status">
       {taskName(job.task)} · {job.profileLabel ?? publishedModelText(job) ?? jobModelText(job)}: {jobMessage(job, now)}{job.output ? '. The previous result is still shown.' : ''}
@@ -408,7 +280,7 @@ export function FileImageTasks({ fileId, onBoxes }: ImageTaskProps) {
 }
 
 function FileResults({ fileId, onBoxes }: ImageTaskProps) {
-  const { active, setActive, rows, status, now, refresh } = useFileImageTaskState(fileId)
+  const { active, setActive, rows, status, now, refresh, refreshing } = useFileImageTaskState(fileId)
   const { playable } = useTimedDetections()
   const overlay: Overlay = {
     active, onBoxes: playable ? undefined : onBoxes, select: setActive,
@@ -417,13 +289,13 @@ function FileResults({ fileId, onBoxes }: ImageTaskProps) {
   return <div className="text-[13px] [overflow-wrap:anywhere]">
     <div className="flex items-center justify-between py-2 text-xs text-dim">
       <span role="status">{status === 'failed' ? 'Could not load results.' : `${rows.flatMap(row => row.jobs).filter(job => job.resultId !== null).length} published results`}</span>
-      <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" onClick={refresh}><RefreshCw size={15}/></button>
+      <button type="button" className="p-2" title="Refresh results" aria-label="Refresh results" disabled={refreshing} onClick={refresh}><RefreshCw size={15}/></button>
     </div>
     {status === 'ready' && rows.map((section, index) => {
       if (section.task !== objectDetectionTask && section.task !== faceAnalysisTask)
         return <TaskResultSection key={section.task} section={section} now={now} overlay={overlay} />
       const firstDetection = rows.findIndex(row => row.task === objectDetectionTask || row.task === faceAnalysisTask)
-      return index === firstDetection ? <MergedDetectionSection key="detections" rows={rows} now={now} overlay={overlay} /> : null
+      return index === firstDetection ? <MergedDetectionSection key="detections" rows={rows} now={now} overlay={overlay} onChange={refresh} refreshing={refreshing} /> : null
     })}
   </div>
 }

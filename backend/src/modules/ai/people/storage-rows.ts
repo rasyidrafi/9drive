@@ -17,7 +17,8 @@ export function readFace(row: AiPeopleFace & { rejections: { clusterId: string }
   return {
     id, resultId, fileId, slot, space, personId, confirmed, core, quality, evidenceKey,
     frames: Array.isArray(frames) ? frames.filter((value) => typeof value === 'number') : [],
-    suggestion, alternative, skipped, rejected: rejections.map((rejection) => rejection.clusterId),
+    suggestion, alternative, skipped, ...(row.ignored ? { ignored: true } : {}),
+    ...(row.sampleIndex >= 0 ? { sampleIndex: row.sampleIndex } : {}), rejected: rejections.map((rejection) => rejection.clusterId),
   }
 }
 

@@ -15,6 +15,7 @@ import {
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
 import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { groupingContract, parseGroupingRequest, type GroupingRequest } from '../../src/modules/ai/people-remote-contract.js'
+import { execute as executePeopleTask } from '../../src/modules/ai/people-remote-engine.js'
 import { faceProfileId, faceVector } from './face-fixture.js'
 
 beforeAll(loadProfileCatalog)
@@ -111,6 +112,29 @@ test('external grouping stages bounded evidence and returns the worker pairing',
   assert.deepEqual(contract, groupingContract(faceProfileId))
   assert.deepEqual(staged.book.people, { [LEFT]: { id: LEFT, hidden: false }, [RIGHT]: { id: RIGHT, hidden: false } })
   assert.deepEqual(staged.input, { target: RIGHT, vectors: [...vectors.entries()], complete: true, active: [...active] })
+})
+
+test('remote proposals omit manual vector references but retain assigned samples for co-visibility', async () => {
+  const { book, active, vectors } = album()
+  const confirmed = { ...member(5, RIGHT), confirmed: true, sampleIndex: 0 }
+  const rejected = { ...member(6, null), rejected: [LEFT], sampleIndex: 0 }
+  for (const face of [confirmed, rejected]) {
+    book.faces[face.id] = face
+    active.add(face.id)
+  }
+  const fake = recordingDispatch(async options => {
+    const staged = parseGroupingRequest(JSON.parse(await readFile(options.input, 'utf8')))
+    assert.ok(Object.hasOwn(staged.book.faces, confirmed.id))
+    assert.ok(!staged.input.active.includes(confirmed.id))
+    assert.ok(!staged.input.active.includes(rejected.id))
+    return await executePeopleTask(options)
+  })
+  const run = () => externalMergeProposal({ userId: OWNER, book,
+    input: { target: RIGHT, vectors, active, complete: true },
+    signal: new AbortController().signal, dispatch: fake.dispatch })
+  assert.deepEqual(await run(), { pairing: { personId: LEFT, sourceId: RIGHT } })
+  confirmed.fileId = 'file-1'
+  assert.deepEqual(await run(), { pairing: null })
 })
 
 test('grouping dispatch failure does not fall back to local computation', async () => {

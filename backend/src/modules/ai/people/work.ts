@@ -48,7 +48,7 @@ export async function reconcile(tx: Tx, { state, key, revision }: { state: AiPeo
   const { userId, profileId } = state
   if (state.workKey === key && state.cursor === null) return
   const after = state.workKey === key ? state.cursor : null
-  const page = await tx.aiPeopleFace.findMany({ where: { userId, profileId, source: { available: true }, id: { gt: after ?? '' } },
+  const page = await tx.aiPeopleFace.findMany({ where: { userId, profileId, sampleIndex: -1, ignored: false, source: { available: true }, id: { gt: after ?? '' } },
     orderBy: { id: 'asc' }, select: { id: true }, take: RECONCILE_PAGE })
   await enqueue(tx, { userId, profileId, revision, ids: page.map(row => row.id), reschedule: true })
   await tx.aiPeopleScope.update({ where: scopeWhere(state), data: { workKey: key,
@@ -66,7 +66,7 @@ export function targets(tx: Tx, { userId, profileId, space }: ScopeKey & { space
     JOIN files f ON f.id=r.file_id AND f.user_id=w.user_id
     JOIN ai_vector_entries e ON e.result_id=r.id AND e.user_id=r.user_id AND e.profile_id=r.profile_id
     WHERE w.user_id=${userId} AND w.profile_id=${profileId} AND w.ready_at <= CURRENT_TIMESTAMP(3)
-      AND r.task='face.analysis' AND ${eligibleResultSql()} AND e.state='indexed'
+      AND a.sample_index=-1 AND NOT a.ignored AND r.task='face.analysis' AND ${eligibleResultSql()} AND e.state='indexed'
       AND e.collection=${space.collection} AND e.source_updated_at=r.completed_at
     ORDER BY w.ready_at,w.pass,w.face_id LIMIT ${MATCH_BATCH}`
 }

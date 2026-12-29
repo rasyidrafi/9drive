@@ -3,7 +3,7 @@ import { getProfile } from '../profile-catalog.js'
 import { isSeparated } from './feedback.js'
 import { coVisible, cosine, getPerson } from './match-evidence.js'
 import { matchingVector, peoplePolicy, peoplePolicyVersion, withPeoplePolicy } from './policy.js'
-import { isIndependent, representatives } from './representatives.js'
+import { hasVectorEvidence, isIndependent, representatives } from './representatives.js'
 import type { Book, Face, Person } from './types.js'
 
 type Input = {
@@ -32,7 +32,7 @@ function candidateIds(faces: Face[], input: Input): Set<string> {
 function eligibleReferences(faces: Face[], active: Input['active']): Map<string, Face[]> {
   const refs = new Map<string, Face[]>()
   for (const face of faces) {
-    if (!active.has(face.id)) continue
+    if (!active.has(face.id) || !hasVectorEvidence(face)) continue
     const ids = new Set(face.rejected)
     if (face.personId !== null) ids.add(face.personId)
     for (const id of ids) {

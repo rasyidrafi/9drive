@@ -3,14 +3,14 @@ import { boxColor, type DetailBox } from '@/lib/detail-box'
 import './timed-detections.css'
 
 export type TimedBox = DetailBox & { timestampMs: number; isFace: boolean }
-type Seek = { timestampMs: number; id: number; selected?: TimedBox }
+type Seek = { timestampMs: number; id: number; selected?: TimedBox; isolate?: boolean }
 type DetectionState = {
   playable: boolean
   video: boolean
   markers: TimedBox[]
   enabled: boolean
   seek: Seek | null
-  show: (box: TimedBox) => void
+  show: (box: TimedBox, options?: { isolate: boolean }) => void
   setMarkers: (boxes: TimedBox[]) => void
   setEnabled: (value: boolean) => void
 }
@@ -35,10 +35,10 @@ export function TimedDetectionsProvider({ children, playable, video, initialTime
   const setMarkers = useCallback((boxes: TimedBox[]) => {
     updateMarkers(video ? boxes.filter(box => box.isFace) : boxes)
   }, [video])
-  const show = useCallback((box: TimedBox) => {
+  const show = useCallback((box: TimedBox, options?: { isolate: boolean }) => {
     if (!playable || (video && !box.isFace)) return
     setEnabled(true)
-    setSeek(previous => ({ timestampMs: box.timestampMs, id: (previous?.id ?? 0) + 1, selected: box }))
+    setSeek(previous => ({ timestampMs: box.timestampMs, id: (previous?.id ?? 0) + 1, selected: box, isolate: options?.isolate }))
   }, [playable, video])
   const value = useMemo(() => ({ playable, video, markers, seek, enabled, show, setMarkers, setEnabled }),
     [playable, video, markers, seek, enabled, show, setMarkers])
@@ -80,7 +80,11 @@ function sameDetection(left: TimedBox, right: TimedBox) {
 export function TimedOverlay({ timestampMs }: { timestampMs: number }) {
   const { markers, enabled, seek } = useTimedDetections()
   if (!enabled) return null
-  const visible = markers.filter(marker => marker.timestampMs === timestampMs)
+  const selected = seek?.selected
+  const matches = markers.filter(marker => marker.timestampMs === timestampMs)
+  const visible = seek?.isolate === true && selected !== undefined
+    ? matches.filter(marker => sameDetection(selected, marker)).slice(0, 1)
+    : matches
   if (!visible.length) return null
   const occurrences = new Map<string, number>()
   return <div data-testid="timed-overlay" className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">

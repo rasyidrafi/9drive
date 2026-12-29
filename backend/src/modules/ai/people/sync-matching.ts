@@ -12,7 +12,7 @@ import {
   type RetrievalScope,
 } from '../people-retrieval-rows.js'
 import { peoplePolicy } from './policy.js'
-import { isAnchor, representatives } from './representatives.js'
+import { hasVectorEvidence, isAnchor, representatives } from './representatives.js'
 import { isCoreCandidate } from './match-evidence.js'
 import { observe } from './sync-observations.js'
 import type { Face } from './types.js'
@@ -118,7 +118,7 @@ async function decisionNeighbors(reader: Reader, origin: Canonical) {
   const byFace = new Map([...reader.canonical.values()].map(ref => [ref.face.id, ref]))
   const entries = []
   for (const face of references) {
-    if (face.id === origin.face.id) continue
+    if (face.id === origin.face.id || !hasVectorEvidence(face)) continue
     const ref = byFace.get(face.id)
     if (!ref) return { entries: [], complete: false }
     const score = cosine(origin.point.vector, ref.point.vector)
@@ -145,6 +145,7 @@ async function neighbors(reader: Reader, { scope, config, origin }: {
       complete = false
       continue
     }
+    if (!hasVectorEvidence(ref.face)) continue
     const score = cosine(origin.point.vector, ref.point.vector)
     if (score !== null && score >= evidenceFloor() && ref.face.id !== origin.face.id) entries.push({ ...ref, score })
   }
@@ -227,7 +228,7 @@ export function createRetriever(deps: Dependencies, batch?: Batch) {
     try {
       await reader.load([target.resultId])
       const origin = [...reader.canonical.values()].find(({ face }) => face.id === target.id)
-      if (origin) await expand(result, { deps, scope, reader, config, origin })
+      if (origin && hasVectorEvidence(origin.face)) await expand(result, { deps, scope, reader, config, origin })
       else result.retry = true
     } catch (error) {
       result.retry = !(error instanceof EvidenceLimit)
@@ -236,7 +237,7 @@ export function createRetriever(deps: Dependencies, batch?: Batch) {
     result.resultIds = [...new Set(result.resultIds)]
     const included = new Set(result.resultIds)
     for (const { face, point } of reader.canonical.values()) {
-      if (included.has(face.resultId)) result.vectors.set(face.id, point.vector)
+      if (included.has(face.resultId) && hasVectorEvidence(face)) result.vectors.set(face.id, point.vector)
     }
     return result
   }

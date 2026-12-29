@@ -13,6 +13,7 @@ import { ActionError } from './people/actions.js'
 import type { PeopleConfig } from './people/config.js'
 import { deleteDetachedIdentity, searchDetachedIdentities } from './people/detached.js'
 import { detachedDelete, detachedQuery, facesQuery, linkPreviewRequest, MAX_NAME_SEARCH_LENGTH, peopleAction, peopleQuery, revision, scopeAction } from './people/identity-contract.js'
+import { editFrameFace, frameFaceAction } from './people/frame-actions.js'
 import { editPeople } from './people/identity-edits.js'
 import { changePeopleScope, peopleStatus, setPeopleEnabled } from './people/identity-scopes.js'
 import { previewLink } from './people/link-preview.js'
@@ -126,7 +127,8 @@ function thumbnailHandler() {
       if (!canSendThumbnail(res, abort.signal)) return
       const userId = authenticatedUser(req).id
       const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
-      const image = await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal })
+      const { frame } = parse(z.strictObject({ frame: z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.int().nonnegative()).optional() }), req.query)
+      const image = await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal, frameIndex: frame })
       if (!canSendThumbnail(res, abort.signal)) return
       res.type('image/webp').send(image)
     } catch (error) {
@@ -145,6 +147,18 @@ export function peopleRouter(config: PeopleConfig) {
   router.get('/status', statusHandler(config))
   registerPolicyRoutes(router, config)
   router.post('/actions', actionHandler(config))
+  router.post('/faces/:id/frame-action', async (req: AuthRequest, res: Response) => {
+    const userId = authenticatedUser(req).id
+    const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
+    const input = parse(frameFaceAction, req.body)
+    try {
+      await prisma.$transaction(tx => editFrameFace(tx, { userId, id, config, ...input }), {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      })
+    }
+    catch (error) { if (error instanceof ActionError) throw conflict(); throw error }
+    res.json({ revision: input.revision + 1 })
+  })
   router.post('/link-preview', linkPreviewHandler(config))
   registerListRoutes(router)
   registerDetachedRoutes(router)

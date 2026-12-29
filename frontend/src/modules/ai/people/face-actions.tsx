@@ -7,7 +7,7 @@ import type { FaceDialogProps, FaceMode } from './people-types'
 import Thumbnail from './thumbnail'
 
 type SharedDialog = { description: string; run: Run; busy: boolean; onClose: () => void }
-type Destination = 'unassigned' | 'existing' | 'new'
+export type Destination = 'unassigned' | 'existing' | 'new'
 
 function movingDecision(faces: readonly Face[], target: Person): boolean {
   return faces.some((face) => face.personId !== null && face.personId !== target.id)
@@ -18,7 +18,7 @@ function destinationChoice(mode: FaceMode, destination: Destination | null): Des
   return mode === 'split' ? destination : null
 }
 
-function buildDestinationAction({ choice, ids, target, newPerson }: {
+export function buildDestinationAction({ choice, ids, target, newPerson }: {
   choice: Destination | null; ids: string[]; target: Person | null; newPerson: string
 }): Action | null {
   if (choice === 'unassigned') return { type: 'split', ids }
@@ -95,7 +95,7 @@ function CoverFaceAction({ selectedPerson, ids, description, run, busy, onClose 
   </ActionDialog>
 }
 
-function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName }: {
+export function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName }: {
   mode: FaceMode; choice: Destination | null; target: Person | null; name: string; excluded: string[]
   profileId: string
   onDestination: (value: Destination) => void; onTarget: (person: Person | null) => void; onName: (value: string) => void

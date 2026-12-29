@@ -21,13 +21,13 @@ export function supportsMediaResults(
   if (mime.startsWith('image/') || supportedVideoTypes.has(mime)) return true
   return file?.kind === 'image'
 }
-export type DetectionFrame = Pick<DetailBox, 'score' | 'box'> & { frameIndex: number; timestampMs: number }
+export type FramePerson = { id: string; name: string | null; profileId: string; revision: number; ignored: boolean }
+export type DetectionFrame = Pick<DetailBox, 'score' | 'box'> & { frameIndex: number; timestampMs: number; person?: FramePerson }
 
 export type DetectionGroup = {
   box: DetailBox
   frames: DetectionFrame[]
   isFace: boolean
-  faceId?: string
 }
 export type Output =
   | { labels: ClassificationLabel[] }
@@ -82,13 +82,13 @@ export function useFileImageTaskState(fileId: string) {
   const [active, setActive] = useState<string | null>(null)
   const [rows, setRows] = useState<TaskSection[]>([])
   const [revision, refresh] = useState(0)
+  const [settledRevision, setSettledRevision] = useState(-1)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const now = useDelayClock(rows)
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     setActive(null)
-    setStatus('loading')
     void apiFetch<{ tasks: TaskSection[] }>(
       `/system/ai/files/${encodeURIComponent(fileId)}/results`,
       { signal, cache: 'no-store' },
@@ -100,6 +100,7 @@ export function useFileImageTaskState(fileId: string) {
             (left, right) => sectionOrder.indexOf(left.task) - sectionOrder.indexOf(right.task),
           ),
         )
+        setSettledRevision(revision)
         setStatus('ready')
       })
       .catch(() => {
@@ -113,6 +114,7 @@ export function useFileImageTaskState(fileId: string) {
     rows,
     now,
     status,
+    refreshing: status === 'ready' && revision !== settledRevision,
     refresh: () => refresh((value) => value + 1),
   }
 }

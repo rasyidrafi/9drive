@@ -66,20 +66,38 @@ function isCurrentResult(result: ThumbnailResult, scope: ThumbnailScope) {
 type ScopedFace = Pick<Face, 'resultId' | 'fileId' | 'slot'> & { profileId: string }
 type ThumbnailScope = { userId: string; face: ScopedFace }
 
-function thumbnailFrame(result: ThumbnailResult, slot: number) {
+function thumbnailFrame(result: ThumbnailResult, { slot, frameIndex }: { slot: number; frameIndex?: number }) {
   // WHY: The saved box and digest must both belong to the same exact published frame manifest.
-  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot })
+  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot, frameIndex })
   if (!frame) throw missing()
   return frame
 }
 
-export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, { id, userId }: { id: string; userId: string }) {
+type FaceRequest = { id: string; userId: string; frameIndex?: number; allowIgnored?: boolean }
+
+async function loadCropFace(tx: Prisma.TransactionClient, { id, userId, frameIndex, allowIgnored = false }: FaceRequest) {
   const owner = await access(tx, userId)
   if (!owner.enabled || !owner.indexing) throw missing()
   const face = await tx.aiPeopleFace.findFirst({
-    where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true },
+    where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true, sampleIndex: true, frames: true, ignored: true },
   })
-  if (!face || face.id !== id || face.userId !== userId) throw missing()
+  if (!face || (face.ignored && !allowIgnored)) throw missing()
+  if (frameIndex !== undefined && (!Array.isArray(face.frames) || !face.frames.includes(frameIndex))) throw missing()
+  return face
+}
+
+function exactCrop(result: ThumbnailResult, { slot, sampleIndex, frameIndex }: {
+  slot: number; sampleIndex: number; frameIndex?: number
+}) {
+  const representative = thumbnailFrame(result, { slot, frameIndex: sampleIndex })
+  const transient = frameIndex !== undefined && frameIndex !== representative.frameIndex
+  const { box, digest } = transient ? thumbnailFrame(result, { slot, frameIndex }) : representative
+  return { box, digest, requestedFrameIndex: frameIndex, transient }
+}
+
+export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, request: FaceRequest) {
+  const { userId, frameIndex } = request
+  const face = await loadCropFace(tx, request)
   const [profile, result] = await Promise.all([
     tx.aiOwnerProfile.findUnique({
       where: { userId_profileId: { userId, profileId: face.profileId } },
@@ -91,15 +109,15 @@ export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, { id, 
   if (!result || !isCurrentResult(result, { userId, face })) throw missing()
   return {
     resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch,
-    sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...thumbnailFrame(result, face.slot),
+    sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...exactCrop(result, { ...face, frameIndex }),
   }
 }
 
-export function loadThumbnailSource({ id, userId }: { id: string; userId: string }) {
-  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId }))
+export function loadThumbnailSource({ id, userId, frameIndex }: { id: string; userId: string; frameIndex?: number }) {
+  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex }))
 }
 
-export type ThumbnailSource = Awaited<ReturnType<typeof loadThumbnailSource>>
+export type ThumbnailSource = Omit<Awaited<ReturnType<typeof loadThumbnailSource>>, 'requestedFrameIndex' | 'transient'> & { requestedFrameIndex?: number; transient?: boolean }
 
 export function sameThumbnailSource(left: ThumbnailSource, right: ThumbnailSource): boolean {
   return left.resultId === right.resultId && left.profileId === right.profileId && left.fileId === right.fileId &&

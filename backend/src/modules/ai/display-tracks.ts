@@ -65,15 +65,19 @@ export function displayTracks(regions: Region[], samples: SampleTimes) {
   return [...new Set(tracks.values())].map(track => summarizeTrack(track, samples))
 }
 
-type FaceDisplay = { id: string; name: string | null }
+export type FaceDisplay = { id: string; name: string | null; ignored: boolean; profileId: string; revision: number }
+export type FaceDisplayBySlot = ReadonlyMap<number, ReadonlyMap<number, FaceDisplay>>
 
-export function displayFaceTracks(faces: Region[], { samples, people }: { samples: SampleTimes; people?: ReadonlyMap<number, FaceDisplay> }) {
+export function displayFaceTracks(faces: Region[], { samples, people }: { samples: SampleTimes; people?: FaceDisplayBySlot }) {
   if ([...samplesByFrame(faces).keys()].some(index => !samples.at(index))) return null
   return faces.map((face, slot) => {
     const track = summarizeTrack([face], samples)
-    const person = people?.get(slot)
-    return person === undefined ? track : { ...track, faceId: person.id,
-      box: { ...track.box, label: person.name ?? track.box.label } }
+    const byFrame = people?.get(slot)
+    if (byFrame === undefined) return track
+    return { ...track, frames: track.frames.map(frame => {
+      const person = byFrame.get(frame.frameIndex)
+      return person ? { ...frame, person } : frame
+    }) }
   })
 }
 

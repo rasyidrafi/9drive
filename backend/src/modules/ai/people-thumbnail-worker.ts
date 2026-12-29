@@ -21,7 +21,7 @@ export async function prepareThumbnails(_config: PeopleConfig, after: string) {
   const faces = await prisma.aiPeopleFace.findMany({
     where: {
       id: { gt: after },
-      thumbnail: null,
+      ignored: false, thumbnail: null,
       source: {
         available: true,
         scope: {

@@ -8,6 +8,7 @@ import { webpSize } from '../renditions/storyboard-webp.js'
 import { EDGE, type FaceBox } from './people-crop.js'
 import { groupingContract, groupingReply, parseGroupingRequest, sameGroupingScope, type GroupingPairing, type GroupingRequest } from './people-remote-contract.js'
 import { getFace } from './people/match-evidence.js'
+import { hasVectorEvidence } from './people/representatives.js'
 import { matchingVector } from './people/policy.js'
 import { getProfile } from './profile-catalog.js'
 import type { Book, Face, Person } from './people/types.js'
@@ -141,12 +142,12 @@ function projectFace(face: Face, candidates: ReadonlySet<string>) {
 function projectBook(book: Book, input: GroupingEvidence): GroupingRequest['book'] {
   const candidates = new Set([input.target])
   for (const face of Object.values(book.faces)) {
-    if (face.personId !== null && input.active.has(face.id) && input.vectors.has(face.id)) candidates.add(face.personId)
+    if (face.personId !== null && hasVectorEvidence(face) && input.active.has(face.id) && input.vectors.has(face.id)) candidates.add(face.personId)
   }
   const people = Object.entries(book.people).filter(([id]) => candidates.has(id))
   const faces = Object.entries(book.faces).filter(([, face]) =>
     (face.personId !== null && candidates.has(face.personId)) ||
-    (input.active.has(face.id) && face.rejected.some(id => candidates.has(id))))
+    (hasVectorEvidence(face) && input.active.has(face.id) && face.rejected.some(id => candidates.has(id))))
   return {
     people: Object.fromEntries(people.map(([id, person]) => [id, projectPerson(person, candidates)])),
     faces: Object.fromEntries(faces.map(([id, face]) => [id, projectFace(face, candidates)])),
@@ -162,7 +163,9 @@ function groupingEvidence(book: Book, input: GroupingEvidence): GroupingRequest 
     throw new Error('Invalid scoped People evidence.')
   }
   const projected = projectBook(book, input)
-  const included = new Set(Object.keys(projected.faces))
+  // WHY: Keep manual members for geometry constraints without presenting them as biometric references.
+  const included = new Set(Object.values(book.faces).filter(face => hasVectorEvidence(face) && Object.hasOwn(projected.faces, face.id))
+    .map(face => face.id))
   return {
     scope: { ...groupingContract(profileId), snapshot: randomUUID() }, book: projected,
     input: {

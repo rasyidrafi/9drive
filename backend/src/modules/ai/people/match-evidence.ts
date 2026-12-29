@@ -1,6 +1,6 @@
 import { getProfile } from '../profile-catalog.js'
 import { matchingVector, peoplePolicy } from './policy.js'
-import { isAnchor, isIndependent, quality, representatives } from './representatives.js'
+import { hasVectorEvidence, isAnchor, isIndependent, quality, representatives } from './representatives.js'
 import type { Book, Face, Person } from './types.js'
 
 export function cosine(left: readonly number[], right: readonly number[]): number | null {
@@ -113,7 +113,7 @@ function candidatePool(
     if (id === target.id) continue
     const face = getFace(book.faces, id)
     if (!face || face.space !== target.space) return
-    if (!relevant(face)) continue
+    if (!hasVectorEvidence(face) || !relevant(face)) continue
     pool.push(face)
   }
   return pool
@@ -137,7 +137,7 @@ export function collectEvidence(
   book: Book,
   { target, input }: { target: Face; input: MatchInput },
 ): Evidence | undefined {
-  if (!input.complete) return
+  if (!input.complete || !hasVectorEvidence(target)) return
   const profile = getProfile(target.space)
   if (profile?.task !== 'face.analysis') return
   const pool = candidatePool(book, { target, candidates: input.candidates })

@@ -90,7 +90,7 @@ function queueQuery(options: ReadScope & { view: Queue }) {
   return {
     prefix: Prisma.empty, columns: faceColumns(), order: observationOrder,
     source: Prisma.sql`${fromObservations}
-      WHERE ${observationScope(options)} AND (a.cluster_id IS NULL OR a.cluster_id='')`,
+      WHERE ${observationScope(options)} AND NOT a.ignored AND (a.cluster_id IS NULL OR a.cluster_id='')`,
   }
 }
 
@@ -133,7 +133,8 @@ async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album; fra
     )`
   const pageJoin = options.frames === '1' ? Prisma.sql`JOIN page_faces pf ON pf.id=a.id` : Prisma.sql`JOIN page_files pf ON pf.file_id=a.file_id`
   const extraColumns = options.frames === '1' ? Prisma.sql`, pf.fileIndex,
-    CASE WHEN JSON_TYPE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) = 'INTEGER'
+    CASE WHEN a.sample_index>=0 THEN CAST(a.sample_index AS CHAR)
+      WHEN JSON_TYPE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) = 'INTEGER'
       THEN JSON_UNQUOTE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) END AS frameIndex,
     r.frame_digests AS frameDigests` : Prisma.empty
   const albumRows = options.offset >= total ? [] : await tx.$queryRaw<AlbumRow[]>`

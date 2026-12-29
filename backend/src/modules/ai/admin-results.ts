@@ -4,7 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { jobDelays, jobSelect, newestJobFirst, ownedJobs, publicJob, publishedResults } from './admin-jobs.js'
-import { displayFaceTracks, displayTracks } from './display-tracks.js'
+import { displayFaceTracks, displayTracks, type FaceDisplay, type FaceDisplayBySlot } from './display-tracks.js'
 import { parseFrameSamples } from './frame-samples.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { resultPayloads, tasks } from './tasks.js'
@@ -12,7 +12,7 @@ import { clusterIdentity, fromObservations, observationClusterOn, observationSco
 
 // WHY: Allowlist display fields so raw model output, especially biometric data, is never serialized.
 function displayResult({ task, result: value, frameDigests, people }: {
-  task: string; result: unknown; frameDigests: unknown; people?: ReadonlyMap<number, { id: string; name: string | null }>
+  task: string; result: unknown; frameDigests: unknown; people?: FaceDisplayBySlot
 }) {
   function project<Payload, Display>(
     schema: ZodType<Payload>,
@@ -60,13 +60,14 @@ async function ownedTaskFile(
   return file
 }
 
-type FaceDisplayRow = { resultId: string; slot: number; id: string; name: string | null }
+type FaceDisplayRow = Omit<FaceDisplay, 'ignored'> & { resultId: string; slot: number; frames: unknown; ignored: boolean | number }
 
 async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileId, ids }: { userId: string; fileId: string; ids: string[] }) {
-  const byResult = new Map<string, Map<number, FaceDisplayRow>>()
+  const byResult = new Map<string, Map<number, Map<number, FaceDisplay>>>()
   if (ids.length === 0) return byResult
   const rows = await tx.$queryRaw<FaceDisplayRow[]>(Prisma.sql`
-    SELECT a.result_id AS resultId, a.slot, a.id, NULLIF(TRIM(i.name), '') AS name
+    SELECT a.result_id AS resultId, a.slot, a.id, a.frames, a.ignored, a.profile_id AS profileId, ps.revision,
+      NULLIF(TRIM(i.name), '') AS name
     ${fromObservations}
     JOIN ai_people_states ps ON ps.user_id=a.user_id AND ps.enabled=TRUE
     JOIN ai_vector_policies vp ON vp.user_id=a.user_id AND vp.face=TRUE
@@ -74,10 +75,20 @@ async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileI
     ${clusterIdentity}
     WHERE ${observationScope({ userId })} AND a.file_id=${fileId} AND a.result_id IN (${Prisma.join(ids)})
       AND s.available=TRUE AND COALESCE(i.hidden,FALSE)=FALSE`)
+  return indexFacePeople(rows, byResult)
+}
+
+function indexFacePeople(rows: FaceDisplayRow[], byResult: Map<string, Map<number, Map<number, FaceDisplay>>>) {
   for (const row of rows) {
-    const slots = byResult.get(row.resultId) ?? new Map<number, FaceDisplayRow>()
-    slots.set(row.slot, row)
-    byResult.set(row.resultId, slots)
+    const { resultId, slot, frames, ignored, id, name, profileId, revision } = row
+    if (!Array.isArray(frames)) continue
+    const slots = byResult.get(resultId) ?? new Map<number, Map<number, FaceDisplay>>()
+    const list = slots.get(slot) ?? new Map<number, FaceDisplay>()
+    for (const index of frames) if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) {
+      list.set(index, { id, name: Boolean(ignored) ? null : name, profileId, revision, ignored: Boolean(ignored) })
+    }
+    slots.set(slot, list)
+    byResult.set(resultId, slots)
   }
   return byResult
 }

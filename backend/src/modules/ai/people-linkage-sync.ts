@@ -38,7 +38,7 @@ export async function evidenceCurrent(tx: Tx, { userId, profileId, space, result
 }
 
 async function vectorsFor({ context, book, resultIds }: Snapshot) {
-  const rows = new Map(Object.values(book.faces).map(face => [face.id, face]))
+  const rows = new Map(Object.values(book.faces).filter(face => face.sampleIndex === undefined).map(face => [face.id, face]))
   const vectors = new Map<string, number[]>()
   for (const source of await loadSources(context.userId, resultIds)) {
     if (!belongsToScope(source, context)) throw conflict()
@@ -56,7 +56,7 @@ async function commit(snapshot: Snapshot, after: Book) {
     if (!state || state.workKey !== decisionKey(context) || state.cursor !== null || await hasIncompleteIndex(tx, context)) return
     if (!await evidenceCurrent(tx, { ...context, resultIds, lock: true })) throw conflict()
     const current = await inventory(tx, { userId, profileId, config: context.config })
-    if (!isDeepStrictEqual(current.book, book) || current.indexed.size !== Object.keys(book.faces).length) throw conflict()
+    if (!isDeepStrictEqual(linkageBook(current), book)) throw conflict()
     const claimed = await tx.aiPeopleWork.deleteMany({ where: { userId, profileId, faceId: { in: pending },
       revision: { lte: revision }, readyAt: { lte: new Date() } } })
     if (!claimed.count) return
@@ -66,13 +66,22 @@ async function commit(snapshot: Snapshot, after: Book) {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: LINKAGE_TIMEOUT })
 }
 
+function linkageBook({ book, active, indexed }: Awaited<ReturnType<typeof inventory>>): Book | undefined {
+  const canonical = Object.values(book.faces).filter(face => face.sampleIndex === undefined && face.ignored !== true)
+  if (canonical.length > LINKAGE_LIMIT || canonical.length !== indexed.size) return
+  // WHY: Manual samples have no vector but can veto co-visible matches to their assigned person.
+  const faces = Object.fromEntries(Object.entries(book.faces).filter(([id, face]) => indexed.has(id) ||
+    (active.has(id) && face.sampleIndex !== undefined && face.personId !== null)))
+  return { ...book, faces }
+}
+
 // WHY: Use the bounded retrieval path for oversized galleries, never a truncated all-pairs matrix.
 async function snapshotFor(context: Context, batch: Target[]): Promise<Snapshot | undefined> {
   const { userId, profileId, config } = context
-  if (await prisma.aiPeopleFace.count({ where: { userId, profileId } }) > LINKAGE_LIMIT) return
-  const { book, indexed } = await inventory(prisma, { userId, profileId, config })
-  const faces = Object.values(book.faces)
-  if (faces.length > LINKAGE_LIMIT || faces.length !== indexed.size) return
+  if (await prisma.aiPeopleFace.count({ where: { userId, profileId, ignored: false } }) > LINKAGE_LIMIT) return
+  const book = linkageBook(await inventory(prisma, { userId, profileId, config }))
+  if (!book) return
+  const faces = Object.values(book.faces).filter(face => face.sampleIndex === undefined)
   const pending = faces.filter(face => face.personId === null).map(face => face.id)
   if (!batch.some(row => pending.includes(row.id))) return
   return { context, book, pending, resultIds: [...new Set(faces.map(face => face.resultId))] }

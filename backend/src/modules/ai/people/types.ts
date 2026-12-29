@@ -4,7 +4,7 @@ export type Person = {
 }
 export type Face = {
   id: string; fileId: string; resultId: string; slot: number; space: string
-  core?: boolean; quality?: number; evidenceKey?: string; frames?: number[]; alternative?: string | null
+  ignored?: boolean; sampleIndex?: number; core?: boolean; quality?: number; evidenceKey?: string; frames?: number[]; alternative?: string | null
   personId: string | null; confirmed: boolean; rejected: string[]; suggestion: string | null; skipped: boolean
 }
 export type Book = { people: Record<string, Person>; faces: Record<string, Face> }

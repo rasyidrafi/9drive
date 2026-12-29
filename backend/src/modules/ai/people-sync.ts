@@ -98,8 +98,8 @@ async function commitMerge(
   const resultIds = Object.values(book.faces).filter(face => getFace(after.faces, face.id) !== face).map(face => face.resultId)
   if (!await evidenceCurrent(tx, { ...decision, resultIds, lock: true })) return false
   const delta = await save(tx, { userId, profileId, before: book, after })
-  await recordOperation(tx, { userId, profileId, revision, kind: 'auto-merge', before: book, after, merge: pairing })
-  await scheduleEdit(tx, { userId, profileId, revision, active, ids: Object.keys(delta.faces) })
+  await recordOperation(tx, { userId, profileId, revision, kind: 'auto-merge', before: book, after, active, merge: pairing })
+  await scheduleEdit(tx, { userId, profileId, revision, active: data.indexed, ids: Object.keys(delta.faces) })
   return true
 }
 

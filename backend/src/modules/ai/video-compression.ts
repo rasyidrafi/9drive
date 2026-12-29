@@ -127,7 +127,7 @@ type CropIdentities = { oldIdentity: string; newIdentity: string }
 
 function cropIdentities(
   { face, result, scopeEpoch, previous, sourceVersion, userId, fileId }: {
-    face: { id: string; profileId: string; slot: number }
+    face: { id: string; profileId: string; slot: number; sampleIndex?: number }
     result: EligibleResult
     scopeEpoch: number
     previous: string
@@ -136,7 +136,7 @@ function cropIdentities(
     fileId: string
   },
 ): CropIdentities | null {
-  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot: face.slot })
+  const frame = parseFaceFrame({ result: result.result, frameDigests: result.frameDigests, slot: face.slot, frameIndex: face.sampleIndex })
   if (!frame) return null
   const identity = {
     faceId: face.id, userId, fileId, profileId: face.profileId, resultId: result.id, scopeEpoch,
@@ -162,7 +162,7 @@ async function storedCrops(
 async function carryFaceCrop(
   tx: Prisma.TransactionClient,
   { face, result, scopeEpoch, storedIdentity, previous, sourceVersion, userId, fileId }: {
-    face: { id: string; profileId: string; slot: number }
+    face: { id: string; profileId: string; slot: number; sampleIndex?: number }
     result: EligibleResult
     scopeEpoch: number
     storedIdentity: string
@@ -204,7 +204,7 @@ async function carryCrops(tx: Prisma.TransactionClient, { replacement, previous,
   const scopeEpochs = new Map(scopes.map(scope => [scope.profileId, scope.scopeEpoch]))
   const faces = await tx.aiPeopleFace.findMany({
     where: { userId, fileId, resultId: { in: eligible.map(result => result.id) }, profileId: { in: profileIds } },
-    select: { id: true, userId: true, fileId: true, resultId: true, profileId: true, slot: true },
+    select: { id: true, userId: true, fileId: true, resultId: true, profileId: true, slot: true, sampleIndex: true },
   })
   const active = faces.filter(face => face.userId === userId && face.fileId === fileId)
   if (!active.length) return

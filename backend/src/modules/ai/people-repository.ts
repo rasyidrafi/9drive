@@ -137,8 +137,8 @@ export async function inventory(
   const faces = rows.flatMap((row) => {
     const source = sources.get(row.resultId)
     if (!source) return []
-    if (source.live) data.active.add(row.id)
-    if (source.live && source.ready) data.indexed.add(row.id)
+    if (source.live && !row.ignored) data.active.add(row.id)
+    if (source.live && source.ready && !row.ignored && row.sampleIndex === -1) data.indexed.add(row.id)
     return [readFace(row)]
   })
   const ids = resultIds === undefined ? undefined : relevantPeople(faces)

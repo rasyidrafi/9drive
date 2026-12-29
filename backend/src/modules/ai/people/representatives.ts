@@ -21,8 +21,12 @@ function isSameBurst(left: string | undefined, right: string | undefined): boole
     Math.abs(Number(left) - Number(right)) <= BURST_WINDOW_MS
 }
 
+export function hasVectorEvidence(face: Face): boolean {
+  return face.ignored !== true && face.sampleIndex === undefined
+}
+
 export function isAnchor(face: Face): boolean {
-  return !face.skipped && (face.confirmed || face.core === true)
+  return hasVectorEvidence(face) && !face.skipped && (face.confirmed || face.core === true)
 }
 
 function diversified(faces: Face[]): Face[] {
@@ -47,7 +51,7 @@ export function representatives(
   const positive = faces.filter(
     (face) => face.personId === personId && isAnchor(face) && !face.rejected.includes(personId),
   )
-  const negative = faces.filter((face) => face.rejected.includes(personId))
+  const negative = faces.filter((face) => hasVectorEvidence(face) && face.rejected.includes(personId))
   const qualityOrder = (left: Face, right: Face) =>
     quality(right) - quality(left) || left.id.localeCompare(right.id)
   return {
