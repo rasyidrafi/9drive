@@ -1,7 +1,8 @@
 import { queueMismatchedUpload } from './direct-release-integrity.js'
+import { chunkSize } from '../src/modules/compression/policy.js'
 import { validFixturePresign } from './fixture-presign.js'
 import { verifyReleaseDelivery } from './direct-release-delivery.js'
-import { queueFromBrowser, serveRelease } from './direct-release-browser.js'
+import { queueFromBrowser, serveRelease, verifyBrowserThumbnails } from './direct-release-browser.js'
 import { afterAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
@@ -22,6 +23,17 @@ const { prisma } = await import('../src/config/prisma.js')
 afterAll(async () => { await prisma.$disconnect() })
 const sha = (body: Buffer) => createHash('sha256').update(body).digest('hex')
 const etag = (body: Buffer) => `"${createHash('md5').update(body).digest('hex')}"`
+
+async function multipartVideo(root: string) {
+  const name = 'multipart.mp4'
+  const path = join(root, name)
+  // WHY: The compressed video itself must span multiple worker PUTs.
+  execFileSync('ffmpeg', ['-v', 'error', '-filter_threads', '1', '-f', 'lavfi', '-i',
+    'testsrc2=size=512x320:rate=24,noise=alls=100:allf=t:all_seed=3', '-frames:v', '252', '-c:v', 'libx264',
+    '-preset', 'ultrafast', '-crf', '9', '-threads', '1', '-bf', '0', '-pix_fmt', 'yuv420p', path])
+  return { name, mime: 'video/mp4', path, body: await readFile(path), result: 'healthy' } as const
+}
+
 function wrapMovie(original: Buffer): Buffer {
   const movie = Buffer.from(original)
   const stts = movie.indexOf('stts') + 4
@@ -93,7 +105,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         requests.push({ method: req.method ?? '', key: objectKey, signed })
         if (!signed) return res.writeHead(403).end()
         if ((req.method === 'GET' && !url.searchParams.has('uploadId')) || req.method === 'PUT') {
-          if (!url.searchParams.has('X-Amz-Signature') || req.headers.authorization || req.headers.cookie ||
+          if (!url.searchParams.has('X-Amz-Signature') || req.headers.authorization || req.headers.cookie || req.headers.referer ||
               Object.keys(req.headers).some(name => name.includes('lease') || name.includes('worker-token'))) return res.writeHead(403).end()
         }
         if (url.searchParams.has('X-Amz-Signature') && !await validFixturePresign(req, url)) return res.writeHead(403).end()
@@ -245,6 +257,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=18', '-frames:v', '932', '-c:v', 'libx264', '-crf', lossless ? '0' : '10', '-threads', '1', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '18000', moviePath])
     const movie = await readFile(moviePath)
     if (lossless) assert.equal(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=profile', '-of', 'default=noprint_wrappers=1:nokey=1', moviePath], { encoding: 'utf8' }).trim(), 'High 4:4:4 Predictive')
+    const large = ui && process.env.DIRECT_E2E_MULTIPART === '1' ? await multipartVideo(root) : undefined
     const cases = lossless ? [
       { name: 'lossless-repairable.mp4', mime: 'video/mp4', body: wrapMovie(movie), result: 'repaired' },
     ] as const : [
@@ -254,6 +267,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       { name: 'healthy.mp4', mime: 'video/mp4', body: movie, result: 'healthy' },
       { name: 'repairable.mp4', mime: 'image/jpeg', body: wrapMovie(movie), result: 'repaired' },
       { name: 'irreparable.mp4', mime: 'application/octet-stream', body: Buffer.from('000000186674797069736f6d0000020069736f6d69736f32', 'hex'), result: 'irreparable' },
+      ...(large ? [large] : []),
     ] as const
     const uploadAndQueue = async (fixture: typeof cases[number]) => {
       const init = await call('/uploads/resumable/init', { fileName: fixture.name, mimeType: fixture.mime, sizeBytes: String(fixture.body.length), sha256: sha(fixture.body), allowDuplicate: true, targetAccountId: account.id })
@@ -344,6 +358,12 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       outputs.push(output)
       assert.equal(sha(output), job.sha256)
       assert.equal(BigInt(output.length), job.outputBytes)
+      if (fixture === large) {
+        const puts = requests.filter(request => request.method === 'PUT' && request.key === job.objectId && request.signed)
+        assert.ok(output.length > chunkSize)
+        assert.equal(puts.length, Math.ceil(output.length / chunkSize))
+        console.log('Verified multipart video output', output.length, 'bytes in', puts.length, 'signed PUTs')
+      }
       assert.ok(job.workerProof)
       const proof = api.find(entry => entry.path === `/worker/v2/compression/jobs/${job.id}/complete`)
       assert.ok(proof, `${fixture.name} has no worker completion proof`)
@@ -378,6 +398,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     if (ui && workers && !lossless) {
       await verifyReleaseDelivery({ runtime, controlDir, workers, workerEnv, controlEnv, children, base, auth, call, token,
         root, prisma, ownerId: owner.id, accountId: account.id, png, movie, outputs, storage: 'https://127.0.0.1:' + address.port })
+      await verifyBrowserThumbnails({ origin: ui.origin, email: owner.email, password, storageOrigin: 'https://127.0.0.1:' + address.port })
       if (omitChecksums) {
         for (const namespace of ['thumb', 'archives', 'processing']) {
           assert.ok(lostReplies.has(namespace))
@@ -397,11 +418,11 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         assert.doesNotThrow(() => JSON.parse(body.toString('utf8')), 'control body must be JSON')
         for (const output of outputs) {
           assert.equal(body.includes(output), false, 'control body contains derived media')
-          assert.equal(body.includes(output.toString('base64')), false, 'control body contains base64 derivative')
+          assert.equal(body.includes(output.subarray(0, 768).toString('base64')), false, 'control body contains base64 derivative')
         }
         for (const fixture of cases) {
           assert.equal(body.includes(fixture.body), false, 'control body contains original media')
-          assert.equal(body.includes(fixture.body.toString('base64')), false, 'control body contains base64 media')
+          assert.equal(body.includes(fixture.body.subarray(0, 768).toString('base64')), false, 'control body contains base64 media')
         }
       }
     }

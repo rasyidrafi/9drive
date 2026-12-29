@@ -65,7 +65,7 @@ export function MediaViewerRail({ viewer, pending = false }: ViewerProps & { pen
                 onClick={() => viewer.choose(position)}
               >
                 <FileCover file={thumb} suppressThumbnail={viewer.preferRecovery !== false &&
-                  (thumb.presentation !== undefined || (thumb.id === viewer.file.id && viewer.hasRecovery))} />
+                  thumb.presentation === undefined && thumb.id === viewer.file.id && viewer.hasRecovery} />
               </button>
             )
           })}

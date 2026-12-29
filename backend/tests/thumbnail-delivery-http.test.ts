@@ -275,6 +275,10 @@ describe('authorized direct thumbnail delivery', () => {
     const url = f.versionUrl()
     assert.equal((await fetch(url, { redirect: 'manual' })).status, 401)
     assert.equal((await f.request(url, { Authorization: `Bearer ${f.other}` })).status, 404)
+    const staleRepair = await f.request(url + '.' + 'a'.repeat(64))
+    assert.equal(staleRepair.status, 409)
+    assert.equal(staleRepair.headers.get('location'), null)
+    assert.equal(f.jobReads, 0)
     f.revoked = true
     assert.equal((await f.request(url)).status, 401)
     f.reset()

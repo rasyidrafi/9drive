@@ -1,5 +1,6 @@
 import { assertUploadIntegrity } from './integrity.js'
-import { ListPartsCommand, UploadPartCommand, type Part } from '@aws-sdk/client-s3'
+import { uploadedPart } from '../s3/uploaded-part.js'
+import { UploadPartCommand, type Part } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import type { UploadSession } from '@prisma/client'
 import type { Response } from 'express'
@@ -111,12 +112,12 @@ export async function acknowledgeUploadPart(req: AuthRequest, res: Response) {
     const result = await withS3Upload(locked, { work: async (lease) => {
       const manifest = manifestOf(locked)
       if (manifest.etags.length !== expected.number - 1) throw expiredError()
-      const page = await lease.client.send(new ListPartsCommand({
-        Bucket: lease.config.bucket, Key: manifest.key, UploadId: uploadIdOf(locked),
-        PartNumberMarker: String(expected.number - 1), MaxParts: 1,
-      }), { abortSignal: lease.abortSignal })
-      const etag = verifiedEtag(page.Parts?.[0], { expected, bytes: part.bytes })
-      const updated = { ...manifest, ...(page.Parts?.[0]?.ChecksumSHA256 === undefined && { unreported: true as const }), etags: [...manifest.etags, etag], checksums: [...manifest.checksums, expected.checksum] }
+      const uploaded = await uploadedPart(lease.client, {
+        target: { Bucket: lease.config.bucket, Key: manifest.key, UploadId: uploadIdOf(locked) },
+        number: expected.number, signal: lease.abortSignal,
+      })
+      const etag = verifiedEtag(uploaded, { expected, bytes: part.bytes })
+      const updated = { ...manifest, ...(uploaded?.ChecksumSHA256 === undefined && { unreported: true as const }), etags: [...manifest.etags, etag], checksums: [...manifest.checksums, expected.checksum] }
       if (expected.next < locked.sizeBytes) {
         if (!(await release(locked, { offset: expected.next, manifest: updated }))) throw busyError()
         return progress({ ...locked, s3Offset: expected.next })

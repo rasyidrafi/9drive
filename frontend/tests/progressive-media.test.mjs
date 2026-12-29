@@ -645,13 +645,15 @@ test('a listing-marked recovery never acquires the old thumbnail or medium', asy
   assert.ok(container.querySelector('img[src="/preview/recovered"]'))
 })
 
-test('a listing-marked adjacent recovery is not prefetched as legacy thumbnail or medium', async () => {
+test('the filmstrip requests only the listed repair and never prefetches its original thumbnail or medium', async () => {
   setup()
-  const restricted = { ...photo('b'), presentation: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  const version = 'b'.repeat(64)
+  const restricted = { ...photo('b'), presentation: { mimeType: 'image/gif', outcome: 'PARTIAL', version } }
   await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a'), restricted]), preferRecovery: true })))
   assert.equal(lease('thumbnail', 'b', 'prefetch'), undefined)
   assert.equal(lease('medium', 'b', 'prefetch'), undefined)
-  assert.equal(lease('thumbnail', 'b'), undefined)
+  assert.deepEqual(harness.leases.filter(item => item.path.includes('/files/b/')).map(item => item.path),
+    [`/files/b/thumbnail?v=v1.${version}`])
 })
 
 

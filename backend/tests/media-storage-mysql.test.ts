@@ -151,6 +151,34 @@ describe.skipIf(!testDatabase)('direct publication with disposable MySQL', () =>
     await assert.rejects(signArtifactGet(saved.file, artifact), { code: 'ARTIFACT_STALE' })
   }, 30_000)
 
+  test('keeps a completed thumbnail pending while the worker verifies its missing storage date', async () => {
+    const { prisma, file, job, publish, access } = await fixture()
+    const { getThumbnail } = await import('../src/modules/media/delivery.js')
+    const { signArtifactGet } = await import('../src/modules/s3/direct-artifact.js')
+    const { thumbnailArtifact } = await import('../src/modules/media/artifact.js')
+    await publish({ ...access, action: 'sign' })
+    await publish({ ...access, action: 'ack' })
+    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
+    const artifact = thumbnailArtifact(saved)
+    assert.ok(artifact)
+    const where = { fileId: file.id, objectKey: artifact.key }
+    await prisma.privateArtifact.updateMany({ where, data: { verifyAfter: new Date() } })
+    head.ETag = '""'
+    head.LastModified = new Date('2024-06-01T12:00:00Z')
+    await assert.rejects(signArtifactGet(file, artifact), { code: 'ARTIFACT_VERIFYING' })
+    assert.equal(await getThumbnail(file, { snapshot: saved }), null)
+    const current = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
+    assert.equal(current.status, 'completed')
+    assert.equal(current.outputKey, saved.outputKey)
+    head.ETag = '"changed"'
+    await assert.rejects(signArtifactGet(file, artifact), { code: 'ARTIFACT_STALE' })
+    head.ETag = '""'
+    await prisma.privateArtifact.updateMany({ where, data: { verifiedVersion: 'other' } })
+    await assert.rejects(signArtifactGet(file, artifact), { code: 'ARTIFACT_STALE' })
+    await prisma.privateArtifact.updateMany({ where, data: { verifiedVersion: null, verifyAfter: null, verifiedModifiedAt: head.LastModified } })
+    assert.equal(new URL((await getThumbnail(file, { snapshot: saved }))!).protocol, 'https:')
+  }, 30_000)
+
   test('rejects mismatched digests without completing the job', async () => {
     const { prisma, job, publish, access } = await fixture()
     await publish({ ...access, action: 'sign' })

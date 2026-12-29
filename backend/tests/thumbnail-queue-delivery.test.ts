@@ -32,7 +32,7 @@ test('an interactive queued thumbnail checks owner policy without enqueuing agai
   const current = mockPrismaMethod({ target: prisma.file, key: 'findUnique', run: async () => file })
   const enqueue = mockPrismaMethod({ target: prisma, key: '$transaction', run: () => assert.fail('unexpected enqueue') })
 
-  await assert.rejects(getThumbnail(file, queued), { code: 'MEDIA_UNAVAILABLE' })
+  await assert.rejects(getThumbnail(file, { snapshot: queued }), { code: 'MEDIA_UNAVAILABLE' })
   assert.deepEqual(policy.mock.calls[0][0], { where: { userId: file.userId } })
   assert.equal(current.mock.calls.length, 1)
   assert.equal(enqueue.mock.calls.length, 0)
@@ -44,7 +44,7 @@ test('a leased thumbnail stays leased but cannot admit a stale source', async ()
   const enqueue = mockPrismaMethod({ target: prisma, key: '$transaction', run: () => assert.fail('unexpected enqueue') })
   mockPrismaMethod({ target: prisma.file, key: 'findUnique', run: async () => ({ ...file, checksum: 'replaced' }) })
 
-  await assert.rejects(getThumbnail(file, { ...queued, status: 'leased' }), { code: 'THUMBNAIL_VERSION_STALE' })
+  await assert.rejects(getThumbnail(file, { snapshot: { ...queued, status: 'leased' } }), { code: 'THUMBNAIL_VERSION_STALE' })
   assert.equal(policy.mock.calls.length, 0)
   assert.equal(enqueue.mock.calls.length, 0)
 })

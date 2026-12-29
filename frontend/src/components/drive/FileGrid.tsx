@@ -86,7 +86,7 @@ function FileCard({ file, index, count, selected, starred, selecting, style, lis
           else onOpen(file)
         }}
       >
-        <span className="folio-thumb"><FileThumbnail file={file} size={listMeta ? undefined : file.size} starred={starred} suppressThumbnail={file.presentation !== undefined} /></span>
+        <span className="folio-thumb"><FileThumbnail file={file} size={listMeta ? undefined : file.size} starred={starred} /></span>
         <span className="folio-details">
           <FileType file={file} />
           <span className="folio-name"><b>{file.name}</b><FileSubtitle file={file} listMeta={listMeta} /></span>

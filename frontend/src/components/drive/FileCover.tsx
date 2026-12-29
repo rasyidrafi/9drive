@@ -1,5 +1,6 @@
 import { FileArchive, FileText, Film, Image, Music, Presentation, Sheet } from 'lucide-react'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
+import type { FilePresentation } from '@/data/drive-data'
 import { thumbnailPath } from '@/lib/thumbnail-policy'
 import { thumbnailObjectPosition, useThumbnailPresentation } from '@/lib/thumbnail-presentation'
 
@@ -13,6 +14,7 @@ const compactLabelFontSize = 20
 const labelFontSize = 32
 
 type CoverFile = {
+  presentation?: FilePresentation
   integrityError?: string
   verificationPending?: boolean
   thumbnailVersion?: string | null
@@ -57,13 +59,22 @@ function VideoIcon({ mime, visible }: { mime: string; visible: boolean }) {
   return <span className="file-cover-video-icon absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>
 }
 
-function coverThumbnailPath({ file, version, suppressThumbnail }: {
-  file: CoverFile; version: string | null | undefined; suppressThumbnail: boolean
+function coverThumbnailVersion(version: string | null, recovery?: FilePresentation) {
+  if (version === null || version === '') return undefined
+  if (recovery === undefined || recovery.outcome === 'NORMAL') return version
+  if (!/^[a-f0-9]{64}$/.test(recovery.version)) return undefined
+  // WHY: A repair must never reuse a cached thumbnail of the original or an earlier repair.
+  return `${version}.${recovery.version}`
+}
+
+function coverThumbnailPath({ file, thumbnailVersion, suppressThumbnail }: {
+  file: CoverFile; thumbnailVersion: string | null; suppressThumbnail: boolean
 }) {
-  if (suppressThumbnail || file.integrityError !== undefined || file.verificationPending === true || file.id === undefined || file.id === '' || version == null || version === '') return undefined
+  if (suppressThumbnail || file.integrityError !== undefined || file.verificationPending === true || file.id === undefined || file.id === '') return undefined
   const mime = file.mimeType ?? ''
   if (!/^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)) return undefined
-  return thumbnailPath({ id: file.id, thumbnailVersion: version })
+  const version = coverThumbnailVersion(thumbnailVersion, file.presentation)
+  return version === undefined ? undefined : thumbnailPath({ id: file.id, thumbnailVersion: version })
 }
 
 export function FileCover({ file, showVideoIcon = true, suppressThumbnail = false }: { file: CoverFile; showVideoIcon?: boolean; suppressThumbnail?: boolean }) {
@@ -74,7 +85,7 @@ export function FileCover({ file, showVideoIcon = true, suppressThumbnail = fals
     thumbnailPositionY: file.thumbnailPositionY,
   })
   const mime = file.mimeType ?? ''
-  const path = coverThumbnailPath({ file, version: presentation.thumbnailVersion, suppressThumbnail })
+  const path = coverThumbnailPath({ file, thumbnailVersion: presentation.thumbnailVersion, suppressThumbnail })
   const artwork = <FileArtwork file={file} />
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden">

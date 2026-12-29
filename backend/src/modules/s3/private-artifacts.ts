@@ -7,7 +7,7 @@ import { workerTransaction } from '../workers/runtime.js'
 import { isNotFound } from '../compression/s3-object.js'
 import type { ArtifactSource } from './direct-artifact.js'
 import { sameReadGeneration } from './source-condition.js'
-import { requireStorageEtag } from './direct-requirements.js'
+import { requireStorageEtag, verifiedEtagSchema } from './direct-requirements.js'
 import { requestQuotaRefresh } from './quota-holds.js'
 import { acquireS3Client, getS3ConfigForAccount } from './s3.service.js'
 
@@ -52,8 +52,14 @@ export async function confirmArtifactGeneration(file: ArtifactSource, artifact: 
 
 export async function requireArtifactGeneration(file: ArtifactSource, artifact: RecordOptions & ArtifactGeneration) {
   const row = await prisma.privateArtifact.findFirst({ where: artifactIdentity(file, artifact),
-    select: { objectKey: true, verifiedEtag: true, verifiedVersion: true, verifiedModifiedAt: true } })
-  if (row?.objectKey !== artifact.key || !sameReadGeneration(artifact, {
+    select: { objectKey: true, verifiedEtag: true, verifiedVersion: true, verifiedModifiedAt: true, verifyAfter: true } })
+  if (row?.objectKey !== artifact.key) stale()
+  // WHY: A legacy output awaiting worker verification must neither be served nor discarded.
+  if (artifact.etag === '""' && artifact.version === row.verifiedVersion && row.verifiedModifiedAt === null &&
+      row.verifyAfter != null && verifiedEtagSchema.safeParse(row.verifiedEtag).success) {
+    throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'ARTIFACT_VERIFYING', 'Storage verification is pending.')
+  }
+  if (!sameReadGeneration(artifact, {
     etag: row.verifiedEtag, version: row.verifiedVersion, modifiedAt: row.verifiedModifiedAt,
   })) stale()
 }

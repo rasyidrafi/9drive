@@ -40,8 +40,10 @@ export async function getFileThumbnail(req: AuthRequest, res: Response) {
       message: 'Invalid thumbnail version.',
     })
   }
-  if (version !== undefined) assertThumbnailVersion(file, version)
-  const thumbnail = await getThumbnail(file, job)
+  // WHY: A repaired cover has its own cache identity, tied to the exact published recovery.
+  const repaired = version === undefined ? null : /^([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(version)
+  if (version !== undefined) assertThumbnailVersion(file, repaired?.[1] ?? version)
+  const thumbnail = await getThumbnail(file, { snapshot: job, recoveryVersion: repaired?.[2] })
   if (isDestroyed(res)) return
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer')
   if (thumbnail === null) return sendPendingThumbnail(res)

@@ -75,8 +75,10 @@ test.skipIf(!database)('direct multipart resumes after lost acknowledgement, exp
           listParts++
           const upload = uploads.get(id)
           if (!upload || upload.key !== key) return res.writeHead(404).end()
-          const marker = Number(url.searchParams.get('part-number-marker') ?? 0)
-          const max = Number(url.searchParams.get('max-parts') ?? 1000)
+          // Reproduce both forms of nonstandard pagination. Part 2 returns the whole list,
+          // while part 3 ignores the marker but still limits the first page to one entry.
+          const marker = 0
+          const max = upload.parts.size === 2 ? 1000 : Number(url.searchParams.get('max-parts') ?? 1000)
           const parts = [...upload.parts].sort(([a], [b]) => a - b).filter(([number]) => number > marker).slice(0, max)
             .map(([number, bytes]) => `<Part><PartNumber>${number}</PartNumber><ETag>${etag(bytes)}</ETag><Size>${bytes.length}</Size><ChecksumSHA256>${checksum(bytes)}</ChecksumSHA256></Part>`).join('')
           return xml(`<ListPartsResult><Bucket>fixture</Bucket><Key>${key}</Key><UploadId>${id}</UploadId><IsTruncated>false</IsTruncated>${parts}</ListPartsResult>`)
@@ -188,7 +190,9 @@ test.skipIf(!database)('direct multipart resumes after lost acknowledgement, exp
     assert.equal(listParts, listBeforeResume + 1, 'resume must reconcile the provider part')
     const third = await ticketFor(2)
     assert.equal((await put(third, 2)).status, 200)
+    const beforeLast = listParts
     assert.equal((await ack(2)).status, 'completed')
+    assert.equal(listParts, beforeLast + 2, 'an ignored marker must be reconciled against exactly one additional page')
     assert.equal(deniedExpired, 1)
     assert.ok(listParts >= 3, 'every part must be verified against S3')
     const file = await prisma.file.findUniqueOrThrow({ where: { id: init.sessionId } })

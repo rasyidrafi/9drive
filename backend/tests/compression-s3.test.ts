@@ -272,3 +272,45 @@ test('media and processing tickets bind the requested range and revision without
   assert.equal(await signedInput({ ...grant, leaseExpiresAt: new Date(0) }), null)
   assert.equal(await signedInput({ ...grant, file: { ...grant.file, provider: 'google_drive' } }), null)
 })
+
+test('compressed multipart output binds the exact second part when the gateway ignores listing markers', async () => {
+  mockConfig()
+  const { chunkSize } = await import('../src/modules/compression/policy.js')
+  const bytes = BigInt(chunkSize + 151)
+  const offset = String(chunkSize)
+  const job = { ...directJob(), outputBytes: bytes, outputMime: 'video/webm', originalBytes: bytes * 2n }
+  const state = session({ offset, parts: ['first'] })
+  replaceMethod(prisma.compressionObject, 'findFirst', async () => ({ objectId: state.id, bytes, session: encryptText(JSON.stringify(state)) }))
+  let committed = 0
+  replaceMethod(prisma, '$transaction', async (run: (tx: object) => Promise<unknown>) => run({
+    compressionJob: { findFirst: async () => job },
+    compressionObject: { updateMany: async () => { committed++; return { count: 1 } } },
+  }))
+  const first = { PartNumber: 1, Size: chunkSize, ETag: 'first' }
+  const second = { PartNumber: 2, Size: 151, ETag: 'second' }
+  let parts = [first]
+  let lists = 0
+  spyOn(S3Client.prototype, 'send').mockImplementation(async command => {
+    if (command instanceof ListPartsCommand) {
+      lists++
+      return { Parts: parts }
+    }
+    if (command instanceof CompleteMultipartUploadCommand) {
+      assert.deepEqual(command.input.MultipartUpload?.Parts, [{ PartNumber: 1, ETag: 'first' }, { PartNumber: 2, ETag: 'second' }])
+      return {}
+    }
+    if (command instanceof HeadObjectCommand) return { ContentLength: Number(bytes), ETag: '"final"', ContentType: job.outputMime }
+    assert.fail('unexpected provider operation')
+  })
+  const acknowledge = () => directTransfer(job, { action: 'ack', offset })
+  for (const invalid of [[first], [first, second, second], [first, { ...second, Size: 150 }], [first, { ...second, ETag: '' }]]) {
+    parts = invalid
+    await assert.rejects(acknowledge(), { code: 'COMPRESSION_DIRECT_UNAVAILABLE' })
+    assert.equal(committed, 0)
+  }
+  parts = [first, second]
+  lists = 0
+  assert.deepEqual(await acknowledge(), { offset: String(bytes) })
+  assert.equal(lists, 1)
+  assert.equal(committed, 1)
+})

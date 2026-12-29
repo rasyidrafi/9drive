@@ -124,8 +124,23 @@ export async function getOverridePoster(file: QueueSource & ThumbnailSource, ver
   return await readOverride(file, 'poster')
 }
 
-export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<string | null> {
-  const pin = await thumbnailPresentationPin(file)
+export async function getThumbnail(file: QueueSource & ThumbnailSource, { snapshot, recoveryVersion }: {
+  snapshot?: JobSnapshot | null; recoveryVersion?: string
+} = {}): Promise<string | null> {
+  try {
+    const pin = await thumbnailPresentationPin(file)
+    if (recoveryVersion !== undefined && !pin?.startsWith(`recovery:${recoveryVersion}:`)) throw staleThumbnail()
+    return await resolveThumbnail(file, { snapshot, pin })
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.code !== 'ARTIFACT_VERIFYING') throw error
+    await assertThumbnailCurrent(file)
+    return null
+  }
+}
+
+async function resolveThumbnail(file: QueueSource & ThumbnailSource, { snapshot, pin }: {
+  snapshot?: JobSnapshot | null; pin: string | null
+}): Promise<string | null> {
   // WHY: Manual frames are generated from the original and must never bypass a repair.
   if (pin === null && activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)

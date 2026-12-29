@@ -21,6 +21,11 @@ test('first paint reserves a thumbnail without showing file artwork for previewa
   }
   const initial = render(photo)
   assert.match(initial, /skeleton-thumbnail/)
+  for (const outcome of ['NORMAL', 'REPAIRED', 'PARTIAL']) {
+    const presentation = { outcome, version: 'a'.repeat(64), mimeType: photo.mimeType }
+    assert.match(render({ ...photo, presentation }), /skeleton-thumbnail/)
+  }
+  assert.doesNotMatch(render({ ...photo, presentation: { outcome: 'REPAIRED', version: '' } }), /skeleton-thumbnail/)
   assert.doesNotMatch(initial, /<svg|JPG/)
   const restricted = renderToStaticMarkup(createElement(FileCover, { file: photo, suppressThumbnail: true }))
   assert.doesNotMatch(restricted, /skeleton-thumbnail/)

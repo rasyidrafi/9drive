@@ -19,7 +19,7 @@ test('authorized completed thumbnail signs its exact immutable artifact and rech
   const original = prisma.file.findUnique
   Reflect.set(prisma.file, 'findUnique', mock(async () => file))
   try {
-    assert.equal(await getThumbnail(file, job), 'https://storage.example/object?signature=test')
+    assert.equal(await getThumbnail(file, { snapshot: job }), 'https://storage.example/object?signature=test')
     assert.deepEqual(sign.mock.calls[0], [file, { key: job.outputKey, bytes: 100, digest, mime: 'image/webp' }])
   } finally {
     Reflect.set(prisma.file, 'findUnique', original)

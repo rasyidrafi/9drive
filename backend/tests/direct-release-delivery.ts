@@ -120,7 +120,14 @@ async function waitForRepair(fixture: Fixture, name: string) {
 async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { name: string; worker: ChildProcess; width: number }) {
   const { prisma, ownerId } = fixture
   const { file, repair } = await waitForRepair(fixture, name)
-  const url = await getRendition(fixture, '/files/' + file.id + '/thumbnail', [worker], width)
+  const { thumbnailVersion } = await import('../src/modules/media/version.js')
+  const route = '/files/' + file.id + '/thumbnail?v=' + thumbnailVersion(file) + '.'
+  const stale = await fetch(fixture.base + route + '0'.repeat(64),
+    { redirect: 'manual', headers: { authorization: 'Bearer ' + fixture.auth } })
+  assert.equal(stale.status, 409)
+  assert.equal(stale.headers.get('location'), null)
+  await stale.body?.cancel()
+  const url = await getRendition(fixture, route + repair.artifactKey, [worker], width)
   const pin = `recovery:${repair.artifactKey}:${repair.outputDigest}`
   const job = await prisma.mediaJob.findFirstOrThrow({ where: { userId: ownerId, fileId: file.id, status: 'completed',
     sourceVersion: repair.sourceVersion, sourceEtag: pin } })

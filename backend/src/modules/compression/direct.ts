@@ -1,4 +1,5 @@
-import { GetObjectCommand, ListPartsCommand, UploadPartCommand } from '@aws-sdk/client-s3'
+import { uploadedPart } from '../s3/uploaded-part.js'
+import { GetObjectCommand, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -97,8 +98,7 @@ async function directPart(job: Job, request: Extract<DirectRequest, { offset: st
     if (url === null || !approved(url, 'content-length')) return unavailable()
     if (request.action === 'part') return { url }
     // WHY: Only S3 can acknowledge bytes. Never advance the journal from a worker-supplied ETag.
-    const listed = await client.send(new ListPartsCommand({ ...part, PartNumberMarker: String(number - 1), MaxParts: 1 })).catch(() => null)
-    const uploaded = listed?.Parts?.at(0)
+    const uploaded = await uploadedPart(client, { target: part, number }).catch(() => undefined)
     if (!matchesPart(uploaded, { number, length })) return unavailable()
     const parts = [...state.parts, uploaded.ETag]
     if (next === row.bytes) await complete(client, {
