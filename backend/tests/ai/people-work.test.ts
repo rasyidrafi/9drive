@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Prisma, type AiPeopleScope } from '@prisma/client'
 import { lockWorkScope } from '../../src/modules/ai/people/scope-work.js'
 import { faceData, faceDecision } from '../../src/modules/ai/people/storage-rows.js'
-import { claim, defer, enqueue, reconcile, removePending, scheduleDisposition, scheduleEdit, targets } from '../../src/modules/ai/people/work.js'
+import { claim, defer, enqueue, followUpRevision, reconcile, removePending, scheduleDisposition, scheduleEdit, targets } from '../../src/modules/ai/people/work.js'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
 import type { Face } from '../../src/modules/ai/people/types.js'
 import { faceProfileId } from './face-fixture.js'
@@ -45,6 +45,11 @@ test('enqueue and disposition requeue select only current, canonical, non-ignore
   assert.equal(calls.length, 2)
   assert.ok(calls[1].values.includes('restored-face'))
   assert.ok(calls[1].values.includes(13))
+})
+
+test('no-op follow-ups stay at the current owner revision', () => {
+  assert.equal(followUpRevision({ currentRevision: 21, nextRevision: 22, changed: false }), 21)
+  assert.equal(followUpRevision({ currentRevision: 21, nextRevision: 22, changed: true }), 22)
 })
 
 test('manual removal cancels only requested pending rows inside the owner/profile scope', async () => {

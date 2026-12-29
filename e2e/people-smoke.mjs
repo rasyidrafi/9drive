@@ -188,7 +188,7 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   }, 'bulk Ignore action')
   const ignoredFace = await until(async () => {
     const row = (await fileFaces(ignoreFixture)).find(face => face.id === ignoreFace.id)
-    return row?.ignored && row.personId === null && row.name === null && row.revision === ignoreWrite.saved.revision ? row : false
+    return row?.ignored && row.personId === null && row.name === null && row.revision >= ignoreWrite.saved.revision ? row : false
   }, 'ignored file details face')
   const ignoredPage = await pp(`/faces?view=ignored&profileId=${profileId}&limit=100`)
   assert.ok(ignoredPage.items.some(face => face.id === ignoreFace.id && face.ignored), 'ignored face is present in the dedicated API list')

@@ -5,6 +5,7 @@ import { bindThumbnailSession } from './thumbnail-policy'
 import { isSessionStorageChange, onSessionChange } from './auth'
 
 let channel: BroadcastChannel | undefined
+export const peopleInvalidatedEvent = '9drive:people-invalidated'
 
 export function discardPeopleThumbnails() {
   clearPeopleThumbnails()
@@ -48,6 +49,7 @@ export function watchThumbnailSession() {
     channel.onmessage = ({ data }) => {
       if (data === 'people-changed') {
         clearPeopleThumbnails()
+        window.dispatchEvent(new window.Event(peopleInvalidatedEvent))
         return
       }
       if (data !== 'library-changed') return

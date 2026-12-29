@@ -49,21 +49,28 @@ async function vectorsFor({ context, book, resultIds }: Snapshot) {
   return vectors
 }
 
-async function commit(snapshot: Snapshot, after: Book) {
+export async function claimLinkageWork(tx: Tx, { userId, profileId, revision, pending }: {
+  userId: string; profileId: string; revision: number; pending: string[]
+}) {
+  const claimed = await tx.aiPeopleWork.deleteMany({ where: { userId, profileId, faceId: { in: pending },
+    revision: { lte: revision }, readyAt: { lte: new Date() } } })
+  return claimed.count > 0
+}
+
+async function commit(snapshot: Snapshot, after: Book): Promise<boolean> {
   const { context, book, resultIds, pending } = snapshot
   const { userId, profileId, revision } = context
-  await prisma.$transaction(async tx => {
+  return await prisma.$transaction(async tx => {
     const state = await lockWorkScope(tx, context)
-    if (!state || state.workKey !== decisionKey(context) || state.cursor !== null || await hasIncompleteIndex(tx, context)) return
+    if (!state || state.workKey !== decisionKey(context) || state.cursor !== null || await hasIncompleteIndex(tx, context)) return false
     if (!await evidenceCurrent(tx, { ...context, resultIds, lock: true })) throw conflict()
     const current = await inventory(tx, { userId, profileId, config: context.config })
     if (!isDeepStrictEqual(linkageBook(current), book)) throw conflict()
-    const claimed = await tx.aiPeopleWork.deleteMany({ where: { userId, profileId, faceId: { in: pending },
-      revision: { lte: revision }, readyAt: { lte: new Date() } } })
-    if (!claimed.count) return
+    if (!await claimLinkageWork(tx, { userId, profileId, revision, pending })) return false
     await save(tx, { userId, profileId, before: book, after })
     await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 } } })
     await tx.aiPeopleScope.update({ where: scopeWhere(context), data: { failed: false, lastSyncAt: new Date() } })
+    return true
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: LINKAGE_TIMEOUT })
 }
 
@@ -97,6 +104,5 @@ export async function runLinkage(context: Context, { batch, signal, consent }: {
   const plan = linkagePlan(book, { profileId: context.profileId, vectors: await vectorsFor(snapshot) })
   const check = async () => await consent() && await evidenceCurrent(prisma, { ...context, resultIds, lock: false })
   const joins = plan.request.nodes.length < MIN_GROUP ? [] : await externalLinkage({ userId: context.userId, signal, check }, plan.request)
-  await commit(snapshot, applyLinkage(book, { plan, joins }))
-  return true
+  return await commit(snapshot, applyLinkage(book, { plan, joins }))
 }

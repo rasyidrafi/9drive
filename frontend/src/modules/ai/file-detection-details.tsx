@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { EyeOff } from 'lucide-react'
 import { useTimedDetections, type TimedBox } from '@/components/drive/timed-detections'
 import type { ImageTaskProps } from '@/lib/detail-box'
+import { peopleInvalidatedEvent } from '@/lib/thumbnail-session'
 import { AssignFaceDialog, IgnoreFaceDialog, RestoreFaceDialog, type FrameTarget } from './file-frame-actions'
 import type { DetectionFrame, DetectionGroup } from './file-image-task-state'
 import Thumbnail from './people/thumbnail'
@@ -171,6 +172,11 @@ export function DetectionDetails({ groups, multiFrame, showing, onBoxes, activat
   const timed = playable || multiFrame
   const close = () => setModal(null)
   const done = () => { close(); onChange() }
+  useEffect(() => {
+    const invalidate = () => setModal(null)
+    window.addEventListener(peopleInvalidatedEvent, invalidate)
+    return () => window.removeEventListener(peopleInvalidatedEvent, invalidate)
+  }, [])
   function edit(target: FrameTarget, mode: EditMode) {
     setModal({ mode, target })
   }

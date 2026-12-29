@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
 import type { DetailBox } from '@/lib/detail-box'
+import { peopleInvalidatedEvent } from '@/lib/thumbnail-session'
 import {
   delayDescription,
   jobStatusText,
@@ -81,20 +82,31 @@ function useDelayClock(rows: TaskSection[]) {
 export function useFileImageTaskState(fileId: string) {
   const [active, setActive] = useState<string | null>(null)
   const [rows, setRows] = useState<TaskSection[]>([])
-  const [revision, refresh] = useState(0)
+  const [revision, setRevision] = useState(0)
   const [settledRevision, setSettledRevision] = useState(-1)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const requestGeneration = useRef(0)
   const now = useDelayClock(rows)
+  const refresh = useCallback(() => {
+    requestGeneration.current++
+    setRevision(value => value + 1)
+  }, [])
+  useEffect(() => {
+    const invalidate = () => refresh()
+    window.addEventListener(peopleInvalidatedEvent, invalidate)
+    return () => window.removeEventListener(peopleInvalidatedEvent, invalidate)
+  }, [refresh])
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
+    const request = ++requestGeneration.current
     setActive(null)
     void apiFetch<{ tasks: TaskSection[] }>(
       `/system/ai/files/${encodeURIComponent(fileId)}/results`,
       { signal, cache: 'no-store' },
     )
       .then((data) => {
-        if (signal.aborted) return
+        if (signal.aborted || request !== requestGeneration.current) return
         setRows(
           [...data.tasks].sort(
             (left, right) => sectionOrder.indexOf(left.task) - sectionOrder.indexOf(right.task),
@@ -104,7 +116,7 @@ export function useFileImageTaskState(fileId: string) {
         setStatus('ready')
       })
       .catch(() => {
-        if (!signal.aborted) setStatus('failed')
+        if (!signal.aborted && request === requestGeneration.current) setStatus('failed')
       })
     return () => controller.abort()
   }, [fileId, revision])
@@ -115,6 +127,6 @@ export function useFileImageTaskState(fileId: string) {
     now,
     status,
     refreshing: status === 'ready' && revision !== settledRevision,
-    refresh: () => refresh((value) => value + 1),
+    refresh,
   }
 }

@@ -152,7 +152,14 @@ async function authorizeThumbnail(key: FaceKey, source: ThumbnailSource): Promis
   const current = await loadThumbnailSource({
     id: key.faceId, userId: key.userId, frameIndex: source.requestedFrameIndex, ignored: source.ignored,
   })
-  if (!sameThumbnailSource(current, source)) throw notFound()
+  if (!sameThumbnailSource({ left: current, right: source })) throw notFound()
+}
+
+async function authorizeSharedThumbnailSource(key: FaceKey, source: ThumbnailSource): Promise<void> {
+  const current = await loadThumbnailSource({
+    id: key.faceId, userId: key.userId, frameIndex: source.requestedFrameIndex, allowIgnored: true,
+  })
+  if (!sameThumbnailSource({ left: current, right: source, checkDisposition: false })) throw notFound()
 }
 
 async function lookupCrop(
@@ -194,7 +201,7 @@ async function writeCrop(
     const currentSource = await loadThumbnailSourceTx(tx, {
       id: faceId, userId, frameIndex: source.requestedFrameIndex, ignored: source.ignored,
     })
-    if (!sameThumbnailSource(currentSource, source)) throw notFound()
+    if (!sameThumbnailSource({ left: currentSource, right: source })) throw notFound()
     if (isSignalAborted(signal)) throw unavailable()
     if (replaceIdentity === null) {
       await tx.aiPeopleThumbnail.createMany({
@@ -255,7 +262,11 @@ function digestProof(file: OwnedFile): CropProof | null {
   }
 }
 
-export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, authorize = authorizeThumbnail } = {}) {
+export function createPeopleThumbnailCache({
+  maxFlights = DEFAULT_MAX_FLIGHTS,
+  authorize = authorizeThumbnail,
+  authorizeShared = authorizeSharedThumbnailSource,
+} = {}) {
   const sourceFlights = new Map<string, Flight<SelectedFrame[]>>()
   const verifiedSourceFlights = new Map<string, Flight<SelectedFrame[]>>()
   const verificationFlights = new Map<string, Flight<void>>()
@@ -285,7 +296,8 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
         try {
           return await loadPeopleSourceFrames(file, {
             profileId: source.profileId, signal: sourceFrameTimeout(sourceSignal), authorize: async () => {
-              await authorize(key, source)
+              await assertFileUnchanged({ key, file })
+              await authorizeShared(key, source)
               return !sourceSignal.aborted
             },
           })
@@ -293,7 +305,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
           // WHY: A changed source can interrupt dispatch before the final cache check.
           if (!sourceSignal.aborted) {
             await assertFileUnchanged({ key, file })
-            await authorize(key, source)
+            await authorizeShared(key, source)
           }
           throw error
         }
@@ -322,7 +334,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
             signal: sourceFrameTimeout(sourceSignal),
             authorize: async () => {
               await assertFileUnchanged({ key, file, expectedContentSha256 })
-              await authorize(key, source)
+              await authorizeShared(key, source)
               return !sourceSignal.aborted
             },
           })
@@ -330,7 +342,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
           // WHY: A changed digest or source can interrupt dispatch before the final cache check.
           if (!sourceSignal.aborted) {
             await assertFileUnchanged({ key, file, expectedContentSha256 })
-            await authorize(key, source)
+            await authorizeShared(key, source)
           }
           throw error
         }
@@ -392,11 +404,15 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       ? await retainedPreview({ key, file, source, proof: proofBefore.value })
       : proofBefore?.kind === 'verified_content_sha256' ? await verifiedVideoPreview(identity, signal) : null
     if (isSignalAborted(signal)) throw unavailable()
-    if (retained) return retained
+    if (retained) {
+      await authorize(key, source)
+      return retained
+    }
     const frames = proofBefore?.kind === 'verified_content_sha256'
       ? await verifiedSourceFrames({ key, file, source, signal })
       : await sourceFrames({ key, file, source, signal })
     if (isSignalAborted(signal)) throw unavailable()
+    await authorize(key, source)
     return selectFrameByDigest(frames, source.digest)
   }
 

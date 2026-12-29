@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
@@ -9,6 +10,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import express from 'express'
 import sharp from 'sharp'
 import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
+import type { SelectedFrame } from '../../src/modules/ai/frame-selection.js'
 import { installPeopleEngineDispatch } from './people-engine-dispatch-fixture.js'
 import { faceGrant, faceProfileId } from './face-fixture.js'
 import type { createPeopleThumbnailCache as CreateThumbnailCache } from '../../src/modules/ai/people-thumbnail-cache.js'
@@ -65,6 +67,7 @@ type FixtureState = {
   peopleEnabled: boolean
   indexing: boolean
   ignored: boolean
+  ignoredFaces?: Set<string>
   jobStatus: string
   resultAvailable: boolean
   resultId: string
@@ -193,7 +196,9 @@ let stateDigest = ''
 let fixtureSourceVersion = ''
 
 function createPeopleThumbnailCache(options: { maxFlights?: number } = {}) {
-  const cache = (productionCache as typeof CreateThumbnailCache)({ ...options, authorize: async () => undefined })
+  const cache = (productionCache as typeof CreateThumbnailCache)({
+    ...options, authorize: async () => undefined, authorizeShared: async () => undefined,
+  })
   type Arguments = Parameters<typeof cache.get>
   type Identity = 'fileId' | 'profileId' | 'resultId' | 'scopeEpoch' | 'sourceVersion' | 'ignored'
   return { ...cache, get: (key: Arguments[0], input: Omit<Arguments[1], Identity> & Partial<Pick<Arguments[1], Identity>>) =>
@@ -321,7 +326,7 @@ function installStubs(state: FixtureState) {
         if (slot < 0) return null
         return {
           id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
-          ignored: state.ignored,
+          ignored: state.ignoredFaces?.has(where.id) ?? state.ignored,
           sampleIndex: state.sampleIndex ?? -1,
           frames: state.frameDigests?.map((_, index) => index) ?? [0],
         }
@@ -949,6 +954,75 @@ test('source flight shares complete frame set across callers selecting different
   assert.equal(await dominantColor(secondCrop), 'blue')
   assert.ok(missingResult instanceof Error && (missingResult as any).status === 404)
   assert.equal(state.reads, 1, 'multi-digest concurrent callers share one complete rendition decode')
+})
+
+test('shared video reconstruction rechecks each face independently after the initiating face is restored', async () => {
+  const previous = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previous
+  })
+  const state = await makeState(await quadrantPng())
+  const source = execFileSync('ffmpeg', [
+    '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=red:s=96x64:r=8:d=2',
+    '-c:v', 'mpeg4', '-g', '4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+  ])
+  const file = makeFile(source, { mimeType: 'video/mp4' })
+  state.file = file
+  state.source = source
+  state.sourceVersion = resultSourceVersion(file)
+  installStubs(state)
+  stubS3(state, { delayMs: 80 })
+  const frames = await createVisualFrames({
+    file, task: 'face.analysis', edge: 1536, signal: new AbortController().signal,
+  })
+  assert.ok(frames.length > 0)
+  state.frameDigests = frames.map((frame: SelectedFrame) => ({
+    digest: frameDigest(frame.encoded), timestampMs: frame.timestampMs,
+  }))
+  state.faces = [
+    { box: GREEN_BOX, frameIndex: 0 },
+    { box: BLUE_BOX, frameIndex: 0 },
+  ]
+  state.ignoredFaces = new Set([FACE_ID_A])
+  state.reads = 0
+  state.heads = 0
+
+  const cache = productionCache()
+  let started: () => void = () => {}
+  const downloading = new Promise<void>(resolve => { started = resolve })
+  state.onGet = started
+  state.onRead = () => { state.ignoredFaces?.delete(FACE_ID_A) }
+  const ignored = cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, ignored: true })
+  await downloading
+  const active = cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_B })
+  const [ignoredResult, activeResult] = await Promise.allSettled([ignored, active])
+
+  assert.equal(ignoredResult.status, 'rejected', 'the initiating ignored request fails after Restore')
+  assert.equal((ignoredResult as PromiseRejectedResult).reason.status, 404)
+  assert.equal(activeResult.status, 'fulfilled', 'the unrelated active face still uses the shared decode')
+  if (activeResult.status === 'fulfilled') assert.equal(await dominantColor(activeResult.value), 'red')
+  assert.equal(state.reads, 1, 'both faces share one video source reconstruction')
+  assert.equal(cropRenders, 1, 'only the still-authorized face reaches the crop worker')
+})
+
+test('shared reconstruction rechecks People consent before crop dispatch', async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  stubS3(state, { delayMs: 60 })
+  state.onRead = () => { state.peopleEnabled = false }
+
+  await assert.rejects(
+    productionCache().getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }),
+    (error: any) => error.status === 404,
+  )
+  assert.equal(state.reads, 1, 'revocation happened after source transfer started')
+  assert.equal(cropRenders, 0, 'revoked consent blocks the thumbnail worker dispatch')
+  const stored = await prisma.aiPeopleThumbnail.findUnique({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  assert.equal(stored, null, 'revoked consent leaves no persisted crop')
 })
 
 test('post-render metadata updates preserve crops, but content replacement fails closed', async () => {

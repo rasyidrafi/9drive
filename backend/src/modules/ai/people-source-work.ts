@@ -9,6 +9,7 @@ import { observe } from './people/sync-observations.js'
 import { decisionKey, enqueue, reconcile } from './people/work.js'
 
 const INGEST_BATCH = 32
+const AVAILABILITY_PAGE_SIZE = 16
 const readCommitted = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
 type MatchScope = ScopeKey & { space: Space }
 
@@ -17,15 +18,14 @@ const sourceFiles = Prisma.sql`FROM ai_people_sources s
     AND r.file_id=s.file_id AND r.completed_at=s.version
   JOIN files f ON f.id=r.file_id AND f.user_id=s.user_id`
 
-export async function reconcileAvailability(snapshot: WorkSnapshot) {
-  const { userId, profileId } = snapshot
+export async function reconcileAvailability(scope: ScopeKey, database: typeof prisma = prisma) {
+  const { userId, profileId } = scope
   const eligible = Prisma.sql`COALESCE(${eligibleResultSql()}, FALSE)`
-  const changed = await prisma.$queryRaw<{ id: string }[]>`SELECT r.id ${sourceFiles}
+  const changed = await database.$queryRaw<{ id: string }[]>`SELECT r.id ${sourceFiles}
     WHERE s.user_id=${userId} AND s.profile_id=${profileId} AND s.available<>${eligible}
     ORDER BY s.result_id LIMIT ${INGEST_BATCH}`
   if (!changed.length) return false
-  await prisma.$transaction(async tx => {
-    if (!await lockWorkScope(tx, snapshot)) return
+  await database.$transaction(async tx => {
     const ids = Prisma.join(changed.map(row => row.id))
     const updated = await tx.$executeRaw`UPDATE ai_people_sources s
       JOIN ai_results r ON r.id=s.result_id AND r.user_id=s.user_id AND r.profile_id=s.profile_id
@@ -37,10 +37,26 @@ export async function reconcileAvailability(snapshot: WorkSnapshot) {
       JOIN ai_people_faces a ON a.user_id=w.user_id AND a.profile_id=w.profile_id AND a.id=w.face_id
       JOIN ai_people_sources s ON s.user_id=a.user_id AND s.profile_id=a.profile_id AND s.result_id=a.result_id
       WHERE w.user_id=${userId} AND w.profile_id=${profileId} AND s.available=FALSE AND s.result_id IN (${ids})`
-    await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 } } })
-    await tx.aiPeopleScope.update({ where: scopeWhere(snapshot), data: { workKey: null } })
+    await tx.aiPeopleState.updateMany({ where: { userId }, data: { revision: { increment: 1 } } })
+    await tx.aiPeopleScope.updateMany({ where: { userId, profileId }, data: { workKey: null } })
   }, readCommitted)
   return true
+}
+
+export async function reconcileAvailabilityPage(after: ScopeKey, database: typeof prisma = prisma) {
+  const eligible = Prisma.sql`COALESCE(${eligibleResultSql()}, FALSE)`
+  const scopes = await database.$queryRaw<ScopeKey[]>`SELECT DISTINCT s.user_id AS userId, s.profile_id AS profileId
+    ${sourceFiles} WHERE s.available<>${eligible}
+      AND (s.user_id>${after.userId} OR (s.user_id=${after.userId} AND s.profile_id>${after.profileId}))
+    ORDER BY s.user_id,s.profile_id LIMIT ${AVAILABILITY_PAGE_SIZE}`
+  for (const scope of scopes) {
+    try { await reconcileAvailability(scope, database) }
+    catch { console.warn('{"event":"ai_people_source_availability_unavailable"}') }
+  }
+  return {
+    count: scopes.length,
+    after: scopes.length === AVAILABILITY_PAGE_SIZE ? scopes.at(-1) ?? after : { userId: '', profileId: '' },
+  }
 }
 
 export function publishedIgnoredOnlyResultSql() {

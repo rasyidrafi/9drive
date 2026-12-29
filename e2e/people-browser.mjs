@@ -68,6 +68,7 @@ async function verifyIgnoreRestore(page) {
   assert.equal(ignoredRevision.revision, ignoreRequest.revision + 1)
   const ignored = faceInFileResults(ignoredList)
   assert.ok(ignored.ignored && ignored.personId === null && ignored.name === null, 'file results retain the ignored face without its old assignment')
+  assert.ok(ignored.revision >= ignoredRevision.revision, 'ignored file result carries the current owner revision')
   await details.getByRole('img', { name: 'Ignored face', exact: true }).waitFor()
   const restore = details.getByRole('button', { name: 'Restore', exact: true })
   await restore.waitFor()
@@ -83,7 +84,7 @@ async function verifyIgnoreRestore(page) {
     frameRestoreDialog.getByRole('button', { name: 'Restore face', exact: true }).click(),
   ]).then(async ([list, action]) => [await readJson(list, 'restored file results'), action])
   const restoreRequest = restoredAction.request().postDataJSON()
-  assert.deepEqual(restoreRequest, { revision: ignoredRevision.revision, frameIndex: face.frameIndex, action: { type: 'restore' } })
+  assert.deepEqual(restoreRequest, { revision: ignored.revision, frameIndex: face.frameIndex, action: { type: 'restore' } })
   assert.equal(restoredAction.status(), 200)
   assert.equal((await restoredAction.json()).revision, restoreRequest.revision + 1)
   const restored = faceInFileResults(restoredList)

@@ -9,12 +9,12 @@ import { askAboutNames } from './people/questions.js'
 import { matchingSpace, type PeopleConfig } from './people/config.js'
 import { match } from './people/match.js'
 import { pruneHistory, recordOperation } from './people/operations.js'
-import { hasIncompleteIndex, prepare, reconcileAvailability } from './people-source-work.js'
+import { hasIncompleteIndex, prepare, reconcileAvailability, reconcileAvailabilityPage } from './people-source-work.js'
 import { getFace } from './people/match-evidence.js'
 import { readFace } from './people/storage-rows.js'
 import type { Book, Face } from './people/types.js'
 import { batchRetriever } from './people/sync-matching.js'
-import { claim, decisionKey, defer, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
+import { claim, decisionKey, defer, enqueue, followUpRevision, scheduleEdit, targets, type Target } from './people/work.js'
 import { gatherAvailable } from './people/grouping-deferral.js'
 import { withPeoplePolicy } from './people/policy.js'
 import { lockWorkScope, scopeWhere, type ScopeKey, type WorkSnapshot } from './people/scope-work.js'
@@ -165,7 +165,7 @@ function mergeCandidate(
 }
 
 async function decide(tx: Tx, decision: Decision): Promise<boolean | null> {
-  const { userId, profileId, evidence, nextRevision: revision, target } = decision
+  const { userId, profileId, evidence, target } = decision
   if (!await evidenceCurrent(tx, { ...decision, resultIds: evidence.resultIds, lock: true })) throw conflict()
   const current = await inventory(tx, { ...decision, resultIds: evidence.resultIds })
   assertCurrent(current, decision)
@@ -178,7 +178,9 @@ async function decide(tx: Tx, decision: Decision): Promise<boolean | null> {
   const changed = Object.keys(delta.faces).length > 0 || Object.keys(delta.people).length > 0
   if (changed || target.pass === 0) {
     const ids = [...evidence.candidates].filter((id) => id !== target.id && !getFace(current.book.faces, id)?.skipped)
-    await enqueue(tx, { userId, profileId, revision, ids, pass: target.pass + 1 })
+    await enqueue(tx, { userId, profileId,
+      revision: followUpRevision({ currentRevision: decision.revision, nextRevision: decision.nextRevision, changed }),
+      ids, pass: target.pass + 1 })
   }
   return changed
 }
@@ -251,8 +253,10 @@ async function runScope(config: PeopleConfig, key: ScopeKey) {
 
 export function startPeople(config: PeopleConfig) {
   let after: ScopeKey = { userId: '', profileId: '' }
+  let availabilityAfter: ScopeKey = { userId: '', profileId: '' }
   async function tick() {
     try {
+      availabilityAfter = (await reconcileAvailabilityPage(availabilityAfter)).after
       const spaces = config.spaces.filter(space => matchingSpace(config, space.profileId))
       if (!spaces.length) return
       const scopes = await prisma.$queryRaw<ScopeKey[]>`

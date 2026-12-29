@@ -132,17 +132,29 @@ export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, reques
   }
 }
 
-export function loadThumbnailSource({ id, userId, frameIndex, ignored = false }: {
-  id: string; userId: string; frameIndex?: number; ignored?: boolean
+export function loadThumbnailSource({ id, userId, frameIndex, ignored, allowIgnored = false }: {
+  id: string; userId: string; frameIndex?: number; ignored?: boolean; allowIgnored?: boolean
 }) {
-  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex, ignored }))
+  const expectedIgnored = allowIgnored ? undefined : ignored ?? false
+  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex, ignored: expectedIgnored, allowIgnored }))
 }
 
 export type ThumbnailSource = Omit<Awaited<ReturnType<typeof loadThumbnailSource>>, 'requestedFrameIndex' | 'transient' | 'split'> & { requestedFrameIndex?: number; transient?: boolean; split?: boolean }
 
-export function sameThumbnailSource(left: ThumbnailSource, right: ThumbnailSource): boolean {
+function sameThumbnailScope(left: ThumbnailSource, right: ThumbnailSource): boolean {
   return left.resultId === right.resultId && left.profileId === right.profileId && left.fileId === right.fileId &&
-    left.ignored === right.ignored &&
-    left.scopeEpoch === right.scopeEpoch && left.sourceVersion === right.sourceVersion && left.version === right.version &&
-    left.digest === right.digest && left.box.every((value, index) => value === right.box.at(index))
+    left.scopeEpoch === right.scopeEpoch && left.sourceVersion === right.sourceVersion && left.version === right.version
+}
+
+function sameThumbnailFrame(left: ThumbnailSource, right: ThumbnailSource): boolean {
+  return left.digest === right.digest && left.box.every((value, index) => value === right.box.at(index))
+}
+
+export function sameThumbnailSource({ left, right, checkDisposition = true }: {
+  left: ThumbnailSource
+  right: ThumbnailSource
+  checkDisposition?: boolean
+}): boolean {
+  return (!checkDisposition || left.ignored === right.ignored) &&
+    sameThumbnailScope(left, right) && sameThumbnailFrame(left, right)
 }

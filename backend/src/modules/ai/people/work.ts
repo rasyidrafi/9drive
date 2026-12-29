@@ -16,6 +16,12 @@ export function decisionKey({ profileId, scopeEpoch }: Pick<ScopeEpoch, 'profile
   return digest([profileId, scopeEpoch, MATCHER_VERSION, peoplePolicyVersion(profileId)])
 }
 
+export function followUpRevision({ currentRevision, nextRevision, changed }: {
+  currentRevision: number; nextRevision: number; changed: boolean
+}) {
+  return changed ? nextRevision : currentRevision
+}
+
 export async function enqueue(tx: Tx, { userId, profileId, revision, ids, pass = 0, reschedule = false }: Work & {
   ids: Iterable<string>; pass?: number; reschedule?: boolean
 }) {

@@ -75,15 +75,23 @@ test('a linkage plan captured before Ignore cannot apply after its face is ignor
   assert.throws(() => apply(), /Ignored face in linkage plan/)
 })
 
-test('rejection-bearing targets fall through to matching and are not claimed by linkage', () => {
-  const { book } = sample([0, 5, 10], ({ people, faces }) => {
+test('mixed batches link eligible nodes and leave excluded work for the next ordinary pass', () => {
+  const { book, apply } = sample([180, 90, 120, 0, 60], ({ people, faces }) => {
     people.rejectedPerson = { id: 'rejectedPerson', name: null, hidden: false, coverId: null }
     faces.row0.rejected = ['rejectedPerson']
+    faces.row1.quality = 0.1
+    faces.row2.skipped = true
   })
   const work = (ids: string[]) => withPeoplePolicy(faceProfileId, () => linkageWork(book, ids))
-  assert.equal(work(['row0']), undefined)
-  assert.equal(work(['row0', 'row1']), undefined)
-  assert.deepEqual(work(['row1']), ['row1', 'row2'])
+  const queued = new Set(Object.keys(book.faces))
+  const claims = work([...queued])
+  assert.deepEqual(claims, ['row3', 'row4'])
+  const result = apply()
+  assert.ok(result.faces.row3.personId !== null)
+  assert.equal(result.faces.row3.personId, result.faces.row4.personId)
+  for (const id of claims ?? []) queued.delete(id)
+  assert.deepEqual([...queued].sort(), ['row0', 'row1', 'row2'])
+  assert.equal(work([...queued]), undefined)
 })
 
 test('ignored faces do not poison representative space checks or provide evidence', () => {

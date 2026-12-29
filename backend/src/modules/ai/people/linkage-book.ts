@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { groupingContract } from '../people-remote-contract.js'
 import { centroid, dot, entry, LINKAGE_THRESHOLD, type Join, type LinkageRequest } from './linkage.js'
-import { coVisible, getFace } from './match-evidence.js'
+import { coVisible } from './match-evidence.js'
 import { isIndependent, quality, representatives } from './representatives.js'
 import { peoplePolicy } from './policy.js'
 import type { Book, Face, Person } from './types.js'
@@ -35,12 +35,7 @@ export function linkageWork(book: Book, batchIds: readonly string[]): string[] |
   const targets = groupsFor(book).filter(group => group.person === undefined)
     .flatMap(group => group.members.map(face => face.id))
   const eligible = new Set(targets)
-  const hasExcludedTarget = batchIds.some(id => {
-    const face = getFace(book.faces, id)
-    return face !== undefined && face.ignored !== true && face.sampleIndex === undefined &&
-      face.personId === null && !eligible.has(id)
-  })
-  if (hasExcludedTarget || !batchIds.some(id => eligible.has(id))) return
+  if (!batchIds.some(id => eligible.has(id))) return
   return targets
 }
 

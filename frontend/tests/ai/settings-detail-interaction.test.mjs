@@ -1432,10 +1432,12 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   const task = 'face.analysis'
   const requests = []
   const broadcasts = []
+  const channels = []
+  const pendingResults = []
   hadBroadcastChannel = Object.hasOwn(globalThis, 'BroadcastChannel')
   originalBroadcastChannel = globalThis.BroadcastChannel
   globalThis.BroadcastChannel = class {
-    constructor(name) { this.name = name }
+    constructor(name) { this.name = name; channels.push(this) }
     postMessage(message) { broadcasts.push(message) }
     close() {}
   }
@@ -1443,6 +1445,13 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   let ignored = false
   let changed = false
   let revision = 7
+  let deferResults = false
+  const resultsResponse = (ignoredValue = ignored, revisionValue = revision) => {
+    const base = { id: 'track', name: 'Ada', revision: revisionValue, profileId: 'profile', ignored: false }
+    const selected = changed ? { ...base, id: 'sample', name: null, ignored: ignoredValue } : base
+    const frames = [base, selected].map((person, frameIndex) => ({ ...detectedFace, frameIndex, timestampMs: frameIndex * 1000, person }))
+    return Response.json({ tasks: [{ task, jobs: [resultJob(task, { detections: [detection(detectedFace, frames)] }, { multiFrame: true })] }] })
+  }
   globalThis.fetch = async (path, options) => {
     if (path.includes('/thumbnail')) return new Response(null, { status: 404 })
     if (path.endsWith('/frame-action')) {
@@ -1453,10 +1462,9 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
       revision++
       return Response.json({ revision })
     }
-    const base = { id: 'track', name: 'Ada', revision, profileId: 'profile', ignored: false }
-    const selected = changed ? { ...base, id: 'sample', name: null, ignored } : base
-    const frames = [base, selected].map((person, frameIndex) => ({ ...detectedFace, frameIndex, timestampMs: frameIndex * 1000, person }))
-    return Response.json({ tasks: [{ task, jobs: [resultJob(task, { detections: [detection(detectedFace, frames)] }, { multiFrame: true })] }] })
+    const response = resultsResponse()
+    if (!deferResults) return response
+    return new Promise(resolve => pendingResults.push({ resolve, response }))
   }
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes = []
@@ -1485,6 +1493,24 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   assert.match(row(0).textContent, /Ada/)
   assert.match(row(1).textContent, /Unnamed face.*Assign Face/)
   assert.deepEqual(broadcasts, ['people-changed', 'people-changed'])
+  assert.deepEqual(requests, [
+    { id: 'track', revision: 7, frameIndex: 1, action: { type: 'ignore' } },
+    { id: 'sample', revision: 8, frameIndex: 1, action: { type: 'restore' } },
+  ])
+  await clickRow(1, 'Assign Face')
+  assert.ok(document.querySelector('dialog'))
+  deferResults = true
+  await act(async () => channels[0].onmessage({ data: 'people-changed' }))
+  assert.equal(pendingResults.length, 1)
+  assert.ok(document.querySelector('dialog') === null)
+  ignored = true
+  revision++
+  await act(async () => channels[0].onmessage({ data: 'people-changed' }))
+  assert.equal(pendingResults.length, 2)
+  await act(async () => pendingResults[1].resolve(pendingResults[1].response))
+  assert.match(row(1).textContent, /Ignored faceRestore/)
+  await act(async () => pendingResults[0].resolve(pendingResults[0].response))
+  assert.match(row(1).textContent, /Ignored faceRestore/)
   assert.deepEqual(requests, [
     { id: 'track', revision: 7, frameIndex: 1, action: { type: 'ignore' } },
     { id: 'sample', revision: 8, frameIndex: 1, action: { type: 'restore' } },
