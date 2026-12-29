@@ -1,3 +1,4 @@
+import { restoreMatchingCrops, snapshotCrops } from './people-crop-transfer.js'
 import { randomUUID } from 'node:crypto'
 import { type AiJob, type AiResult, Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
@@ -68,8 +69,10 @@ export async function publishResult(tx: Tx, { job, result, now }: { job: AiJob; 
   const previous = await tx.aiResult.findUnique({ where: { jobId: job.id }, select: { id: true } })
   if (!await baseMatches(tx, { job, previousId: previous?.id ?? null })) return false
   if (!previous || !await samePublication(tx, { id: previous.id, job, result })) {
+    const crops = previous ? await snapshotCrops(tx, { job, resultId: previous.id }) : []
     if (previous) await removePublishedResult(tx, { id: previous.id, task: job.task, userId: job.userId, profileId: job.profileId })
-    await insertPublication(tx, { job, result, now })
+    const resultId = await insertPublication(tx, { job, result, now })
+    if (crops.length) await restoreMatchingCrops(tx, { job, resultId, crops })
   }
   await tx.aiJob.update({ where: { id: job.id }, data: {
     status: 'completed', completedAt: now, leaseExpiresAt: null, errorCode: null, frameDigests: Prisma.DbNull,
@@ -91,10 +94,12 @@ async function insertPublication(tx: Tx, { job, result, now }: { job: AiJob; res
     executionModelRevision === null || executionModelRevision === '') throw invalidLease()
   // WHY: Bind JSON as text; Prisma's JS JSON bridge can round floats and break replay.
   const frames = job.frameDigests === null ? null : JSON.stringify(job.frameDigests)
+  const id = randomUUID()
   await tx.$executeRaw`
     INSERT INTO ai_results (id, job_id, user_id, file_id, task, profile_id, model_id, model_revision,
       taxonomy_version, source_version, frame_digests, result, completed_at, video_face_consent)
-    VALUES (${randomUUID()}, ${job.id}, ${job.userId}, ${job.fileId}, ${job.task}, ${job.profileId},
+    VALUES (${id}, ${job.id}, ${job.userId}, ${job.fileId}, ${job.task}, ${job.profileId},
       ${job.executionModelId}, ${job.executionModelRevision}, ${job.taxonomyVersion}, ${job.sourceVersion},
       CAST(${frames} AS JSON), CAST(${result.json} AS JSON), ${now}, ${job.videoFaceConsent})`
+  return id
 }

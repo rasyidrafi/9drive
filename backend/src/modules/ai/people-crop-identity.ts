@@ -5,34 +5,18 @@ import { resultPayloads } from './tasks.js'
 
 export const CROP_RENDERER_VERSION = 'people-webp-v1'
 
-export type CropIdentityParts = {
-  faceId: string
+type CropIdentityParts = {
   userId: string
   fileId: string
-  profileId: string
-  resultId: string
-  scopeEpoch: number
   sourceVersion: string
-  version: number
-  contentVersion: string
   digest: string
   box: readonly number[]
 }
 
+// WHY: Observation IDs, policy epochs and publication times fence access, not the pixels.
 export function cropIdentityKey(parts: CropIdentityParts): string {
   return createHash('sha256').update(JSON.stringify([
-    parts.faceId,
-    parts.userId,
-    parts.fileId,
-    CROP_RENDERER_VERSION,
-    parts.profileId,
-    parts.resultId,
-    parts.scopeEpoch,
-    parts.sourceVersion,
-    parts.version,
-    parts.contentVersion,
-    parts.digest,
-    [...parts.box],
+    CROP_RENDERER_VERSION, parts.userId, parts.fileId, parts.sourceVersion, parts.digest, [...parts.box],
   ])).digest('hex')
 }
 

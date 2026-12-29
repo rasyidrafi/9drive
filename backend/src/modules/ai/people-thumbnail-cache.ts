@@ -1,10 +1,11 @@
+import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
 import { canonicalSourceVersion as contentKey, getCanonicalPreview, verifiedCanonicalFrame } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
 import { digest as fingerprint } from './people-repository.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { verifyPeopleSourceDigest } from './verified-people-source.js'
+import { canStreamVideoDigest, verifyPeopleSourceDigest, verifyVideoDigest } from './verified-people-source.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { cropIdentityKey } from './people-crop-identity.js'
 import type { Prisma } from '@prisma/client'
@@ -252,7 +253,7 @@ function cropProof(file: OwnedFile, providerProof: ProviderProofStatus): CropPro
 }
 
 function digestProof(file: OwnedFile): CropProof | null {
-  if (!canVerifyPeopleSource(file) ||
+  if ((!canVerifyPeopleSource(file) && !canStreamVideoDigest(file)) ||
     typeof file.contentSha256 !== 'string' || file.contentSha256.length === 0)
     return null
   return {
@@ -329,6 +330,12 @@ export function createPeopleThumbnailCache({
       callerSignal: signal,
       produce: async (sourceSignal) => {
         try {
+          if (canStreamVideoDigest(file)) {
+            await verifyVideoDigest(file, sourceFrameTimeout(sourceSignal))
+            await assertFileUnchanged({ key, file, expectedContentSha256 })
+            await authorizeShared(key, source)
+            return await sourceFrames({ key, file, source, signal: sourceSignal })
+          }
           return await loadVerifiedPeopleSourceFrames(file, {
             profileId: source.profileId,
             signal: sourceFrameTimeout(sourceSignal),
@@ -362,12 +369,10 @@ export function createPeopleThumbnailCache({
     const file = await loadOwnedActiveFile(key)
     if (!mediaAllowsTask(file.mimeType, 'face.analysis') || resultSourceVersion(file) !== source.sourceVersion)
       throw notFound()
-    const cropKey = cropIdentityKey({
-      faceId: key.faceId, userId: key.userId, fileId: key.fileId, profileId: source.profileId,
-      resultId: source.resultId, scopeEpoch: source.scopeEpoch, sourceVersion: source.sourceVersion,
-      version: source.version, contentVersion: contentKey(file), digest: source.digest, box: region,
-    })
-    const cacheKey = JSON.stringify([cropKey, source.ignored])
+    const cropKey = cropIdentityKey({ userId: key.userId, fileId: key.fileId,
+      sourceVersion: source.sourceVersion, digest: source.digest, box: region })
+    const cacheKey = JSON.stringify([cropKey, key.faceId, source.profileId, source.resultId,
+      source.scopeEpoch, source.version, source.ignored, source.requestedFrameIndex])
     return { identity: { key, file, region, source }, cropKey, cacheKey }
   }
 
@@ -536,6 +541,7 @@ export function createPeopleThumbnailCache({
     await assertFileUnchanged({ key, file: identity.file })
     await authorize(key, identity.source)
     if (isSignalAborted(signal)) throw unavailable()
+    if (image === null) hintVisibleCovers(userId, [faceId])
     return image
   }
 

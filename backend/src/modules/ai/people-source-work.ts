@@ -1,3 +1,4 @@
+import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { eligibleResultSql } from './media-task-policy-sql.js'
@@ -112,7 +113,7 @@ export async function prepare(scope: WorkSnapshot & { space: Space }) {
   const { userId, profileId, revision } = scope
   const key = decisionKey(scope)
   const rows = await ingestRows(scope)
-  return await prisma.$transaction(async tx => {
+  const prepared = await prisma.$transaction(async tx => {
     const state = await lockWorkScope(tx, scope)
     if (!state) return true
     if (!rows.length && key === state.workKey && state.cursor === null) return false
@@ -125,4 +126,6 @@ export async function prepare(scope: WorkSnapshot & { space: Space }) {
     }
     return true
   }, readCommitted)
+  if (prepared && rows.length) hintVisibleCovers(userId, rows.flatMap(row => row.faces.map(face => face.id)))
+  return prepared
 }

@@ -456,7 +456,7 @@ test('sequential same-crop hits avoid all provider calls while revalidating DB',
   state.jobUpdatedAt = new Date(2)
   state.peopleSourceVersion = state.jobUpdatedAt
   await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 })
-  assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
+  assert.equal(state.reads, 1, 'publication time cannot invalidate identical pixels')
 })
 
 test('ready canonical reads return only stored crops without provider calls or joining cold work', async () => {
@@ -767,7 +767,8 @@ test('provider changes remain stale until local invalidation', async () => {
   state.missing = true
   assert.deepEqual(await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 1 }), original)
   assert.equal(state.reads, 1)
-  await assert.rejects(cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 }))
+  assert.deepEqual(await cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2 }), original)
+  await assert.rejects(cache.get(key, { box: BLUE_BOX, digest: stateDigest, version: 2 }))
 })
 
 test('untrusted weak or missing S3 ETag retains nothing', async () => {
@@ -858,6 +859,9 @@ test('Google Drive warm hits skip provider calls and cold crops share proof', as
   let release!: () => void
   gate = new Promise<void>(resolve => { release = resolve })
   const before = metadataFetches
+  for (const faceId of [key.faceId, secondKey.faceId]) {
+    await prisma.aiPeopleThumbnail.deleteMany({ where: { userId: OWNER_ID, profileId: faceProfileId, faceId } })
+  }
   const cancelled = new AbortController()
   const firstPending = cache.get(key, { box: GREEN_BOX, digest: stateDigest, version: 2, signal: cancelled.signal })
   const secondPending = cache.get(secondKey, { box: BLUE_BOX, digest: stateDigest, version: 2 })
@@ -1509,7 +1513,8 @@ test('cold crop uses the exact retained canvas even with a different WebP encode
   assert.equal(state.reads, 0)
   state.etag = '"changed"'
   assert.deepEqual(await cache.get(key, options), cold)
-  await assert.rejects(cache.get(key, { ...options, version: 2 }))
+  assert.deepEqual(await cache.get(key, { ...options, version: 2 }), cold)
+  await assert.rejects(cache.get(key, { ...options, box: BLUE_BOX, version: 2 }))
   assert.equal(state.reads, 1, 'a new provider revision cannot reuse the previous canvas')
 })
 

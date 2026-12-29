@@ -1,3 +1,5 @@
+import { isCurrentSourceCompressed, type MediaSource } from '../media/version.js'
+import { isVideo } from './media-task-policy.js'
 import { createHash, type Hash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, unlink, type FileHandle } from 'node:fs/promises'
@@ -11,6 +13,7 @@ import { unavailable } from './still-preview-source.js'
 import { MAX_STILL_BYTES } from './still-preview-render.js'
 
 const PRIVATE_FILE_MODE = 0o600
+const MAX_DIGEST_VIDEO_BYTES = 268_435_456n
 const MAX_STILL_BYTES_BIGINT = BigInt(MAX_STILL_BYTES)
 const SHA256_PATTERN = /^[a-f\d]{64}$/i
 const HTTP_OK_STATUS = 200
@@ -102,13 +105,13 @@ function validateResponse(response: GetObjectCommandOutput, expectedSize: number
   }
 }
 
-function verifiedContent(file: VerifiedSourceFile): VerifiedContent | undefined {
+function verifiedContent(file: VerifiedSourceFile, limit = MAX_STILL_BYTES_BIGINT): VerifiedContent | undefined {
   const { sizeBytes, contentSha256 } = file
   if (
     file.provider !== 's3' ||
     typeof sizeBytes !== 'bigint' ||
     sizeBytes <= ZERO_BYTES ||
-    sizeBytes > MAX_STILL_BYTES_BIGINT ||
+    sizeBytes > limit ||
     !Number.isSafeInteger(Number(sizeBytes)) ||
     typeof contentSha256 !== 'string' ||
     !SHA256_PATTERN.test(contentSha256)
@@ -214,9 +217,9 @@ function watchBodyAbort(body: Readable, signal: AbortSignal): () => void {
 
 async function verifySource(
   file: VerifiedSourceFile,
-  { destination, signal }: { destination?: string; signal: AbortSignal },
+  { destination, signal, limit }: { destination?: string; signal: AbortSignal; limit?: bigint },
 ): Promise<void> {
-  const source = verifiedContent(file)
+  const source = verifiedContent(file, limit)
   if (!source) throw unavailable()
   const opened = await openVerifiedSource(file, { expectedSize: source.size, signal })
   const releaseBody = watchBodyAbort(opened.body, signal)
@@ -245,4 +248,17 @@ export async function stageVerifiedPeopleSource(
 
 export async function verifyPeopleSourceDigest(file: VerifiedSourceFile, signal: AbortSignal): Promise<void> {
   await verifySource(file, { signal })
+}
+
+type VideoSource = VerifiedSourceFile & MediaSource & { compressedVersion: string | null }
+
+// WHY: Hash only. The worker still reads bounded ranges and must reproduce the saved frame digest.
+export function canStreamVideoDigest(file: VideoSource) {
+  return file.sizeBytes > MAX_STILL_BYTES_BIGINT && isVideo(file.mimeType) && isCurrentSourceCompressed(file) &&
+    verifiedContent(file, MAX_DIGEST_VIDEO_BYTES) !== undefined
+}
+
+export async function verifyVideoDigest(file: VideoSource, signal: AbortSignal) {
+  if (!canStreamVideoDigest(file)) throw unavailable()
+  await verifySource(file, { signal, limit: MAX_DIGEST_VIDEO_BYTES })
 }

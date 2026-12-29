@@ -226,8 +226,8 @@ async function videoCarryFixture() {
   return {
     frame, digest, box, manifest, before, after, previous, sourceVersion, result,
     canonicalIdentity, resultSourceVersion, cropIdentityKey,
-    oldCrop: cropIdentityKey({ ...identity, sourceVersion: previous, contentVersion: previous }),
-    newCrop: cropIdentityKey({ ...identity, sourceVersion, contentVersion: sourceVersion }),
+    oldCrop: cropIdentityKey({ ...identity, sourceVersion: previous }),
+    newCrop: cropIdentityKey({ ...identity, sourceVersion }),
   }
 }
 
@@ -466,7 +466,6 @@ test('crop migration requires the exact linked People source and current profile
     ['wrong result', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, resultId: 'other-result' } } }],
     ['outdated version', h => { h.result = { ...h.result, peopleSource: { ...h.result.peopleSource, version: new Date(at.getTime() + 1) } } }],
     ['erasing or missing profile scope', h => { h.scopeRows = [] }],
-    ['changed profile epoch', h => { h.scopeRows = [{ profileId: faceProfileId, scopeEpoch: 4 }] }],
   ]
   for (const [name, mutate] of cases) {
     const h = await makeCarryHarness()
@@ -485,8 +484,9 @@ test('crop migration requires the exact linked People source and current profile
   }
 })
 
-test('crop migration succeeds for a valid linked People source', async () => {
+test('crop migration succeeds across epoch bumps for a valid linked People source', async () => {
   const h = await makeCarryHarness()
+  h.scopeRows = [{ profileId: faceProfileId, scopeEpoch: 4 }]
   h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
   await h.publish()
   const cropUpdates = h.events.filter(([kind]) => kind === 'crop')

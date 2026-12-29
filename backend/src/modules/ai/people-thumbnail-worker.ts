@@ -15,6 +15,7 @@ import {
 } from './people-thumbnail-retry.js'
 
 const BATCH_SIZE = 4
+const SOURCE_PAGE = 16
 const BATCH_PAUSE_MS = 250
 const RETRY_SWEEP_MS = 60_000
 const WORKER_TURNS = 3
@@ -41,7 +42,7 @@ async function generate(faces: { id: string; userId: string }[]) {
 }
 
 export async function prepareThumbnails(_config: PeopleConfig, after: string) {
-  const faces = await prisma.aiPeopleFace.findMany({
+  const page = await prisma.aiPeopleFace.findMany({
     where: {
       id: { gt: after },
       ignored: false,
@@ -49,7 +50,7 @@ export async function prepareThumbnails(_config: PeopleConfig, after: string) {
       source: {
         available: true,
         scope: {
-          ownerProfile: { disposition: { not: 'erasing' } },
+          ownerProfile: { disposition: { not: 'erasing' }, profile: { retiredAt: null } },
           owner: {
             enabled: true,
             user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } },
@@ -58,14 +59,17 @@ export async function prepareThumbnails(_config: PeopleConfig, after: string) {
       },
     },
     orderBy: { id: 'asc' },
-    take: BATCH_SIZE,
-    select: { id: true, userId: true },
+    take: SOURCE_PAGE,
+    select: { id: true, userId: true, resultId: true },
   })
   // WHY: Adjacent IDs share a result prefix, allowing group photos to share one source decode.
+  const groups = new Set(page.slice(0, BATCH_SIZE).map(face => face.resultId))
+  const boundary = page.findIndex(face => !groups.has(face.resultId))
+  const faces = boundary < 0 ? page : page.slice(0, boundary)
   const { failed } = await generate(faces)
   return {
     after: faces.at(-1)?.id ?? after,
-    full: faces.length === BATCH_SIZE,
+    full: faces.length >= BATCH_SIZE,
     failed,
   }
 }
@@ -106,7 +110,7 @@ export async function prepareCoverThumbnails(_config: PeopleConfig, after: strin
             source: {
               available: true,
               scope: {
-                ownerProfile: { disposition: { not: 'erasing' } },
+                ownerProfile: { disposition: { not: 'erasing' }, profile: { retiredAt: null } },
                 owner: {
                   enabled: true,
                   user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } },
@@ -137,7 +141,7 @@ export async function prepareHintedThumbnails(_config: PeopleConfig) {
         source: {
           available: true,
           scope: {
-            ownerProfile: { disposition: { not: 'erasing' } },
+            ownerProfile: { disposition: { not: 'erasing' }, profile: { retiredAt: null } },
             owner: {
               enabled: true,
               user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } },

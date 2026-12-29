@@ -35,8 +35,12 @@ export type CurrentSource = Source & {
 }
 
 export async function loadSources(userId: string, resultIds: string[]): Promise<CurrentSource[]> {
+  return await loadSourcesTx(prisma, { userId, resultIds })
+}
+
+export async function loadSourcesTx(tx: Prisma.TransactionClient, { userId, resultIds }: { userId: string; resultIds: string[] }): Promise<CurrentSource[]> {
   if (!resultIds.length) return []
-  return await prisma.$queryRaw<CurrentSource[]>`
+  return await tx.$queryRaw<CurrentSource[]>`
     SELECT r.id, r.user_id AS userId, r.file_id AS fileId, r.profile_id AS profileId, r.task,
            r.model_id AS modelId, r.model_revision AS modelRevision, r.result,
            r.completed_at AS completedAt, op.scope_epoch AS scopeEpoch,

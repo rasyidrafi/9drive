@@ -149,8 +149,8 @@ function cropIdentities(
     version: result.completedAt.getTime(), digest: frame.digest, box: frame.box,
   }
   return {
-    oldIdentity: cropIdentityKey({ ...identity, sourceVersion: previous, contentVersion: previous }),
-    newIdentity: cropIdentityKey({ ...identity, sourceVersion, contentVersion: sourceVersion }),
+    oldIdentity: cropIdentityKey({ ...identity, sourceVersion: previous }),
+    newIdentity: cropIdentityKey({ ...identity, sourceVersion }),
   }
 }
 
