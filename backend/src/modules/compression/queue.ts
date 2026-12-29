@@ -227,3 +227,30 @@ async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSel
   }
   return { queued, skipped: missing + candidates.size - queued }
 }
+
+function matchesRecoverySource(file: CompressionFile | null, job: { task: string; originalBytes: bigint; version: string }) {
+  return file && eligibleTask(file) === job.task && file.sizeBytes === job.originalBytes && sourceVersion(file) === job.version
+}
+
+// WHY: One release-time retry, fenced by a pre-upgrade timestamp. Keep the exact
+// WHY: Preserve the original worker choice and never create work for changed or completed files.
+export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date; userId: string; fileId: string; sourceVersion: string; errorCode: string | null; mode: string }) {
+  return await workerTransaction(async tx => {
+    const where = { ...snapshot, status: 'skipped', leaseHash: null, validationLeaseHash: null, objectId: null }
+    const job = await tx.compressionJob.findFirst({ where })
+    if (!job) return false
+    const { userId, fileId, sourceVersion: version, mode, task, originalBytes } = job
+    const file = await lockSource(tx, { userId, fileId })
+    if (!matchesRecoverySource(file, { task, originalBytes, version })) return false
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } })
+    const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
+    if (user?.status !== 'active' || modeOf(policy?.mode) !== mode) return false
+    const { count } = await tx.compressionJob.updateMany({
+      where: { ...where, userId, fileId, mode, sourceVersion: version, updatedAt: job.updatedAt },
+      data: { ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
+    })
+    if (!count) return false
+    await delayAi({ tx, userId, fileId })
+    return true
+  })
+}

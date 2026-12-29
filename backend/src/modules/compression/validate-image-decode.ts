@@ -1,7 +1,7 @@
 import sharp, { type Metadata } from 'sharp'
 import { check, unsafe } from './validate-io.js'
 
-// WHY: Conservative limits include all animation frames; Sharp buffers input and decoded output, so it is only used for small images.
+// WHY: Each composed frame is decoded independently and bounded by this limit.
 const MAX_PIXELS = 64_000_000
 const MAX_FRAMES = 120
 const MAX_DIMENSION = 16_383
@@ -11,7 +11,7 @@ const MAX_BITS_PER_SAMPLE = 8
 const SHARP_TIMEOUT_SECONDS = 15
 const BYTES_PER_PIXEL = 4
 
-export type DecodedImage = { meta: Metadata; pixels: Buffer }
+export type DecodedImage = { meta: Metadata; bytes: Buffer; width: number; height: number }
 type DecodeOptions = { bytes: Buffer; expected: string; frames: number; signal: AbortSignal }
 type DecodedLayout = { width: number; height: number; pages: number }
 type MetadataCheckOptions = { meta: Metadata; expected: string; frames: number }
@@ -34,7 +34,7 @@ function validateDecodedPages(layout: DecodedLayout, frames: number): void {
     !Number.isInteger(layout.pages) ||
     layout.pages !== frames ||
     layout.pages > MAX_FRAMES ||
-    layout.width * layout.height * layout.pages > MAX_PIXELS
+    layout.width * layout.height > MAX_PIXELS
   )
     unsafe()
 }
@@ -96,22 +96,39 @@ function validateDecodedMetadata(options: MetadataCheckOptions): DecodedLayout {
 export async function decodeImage(options: DecodeOptions): Promise<DecodedImage> {
   const { bytes, expected, frames, signal } = options
   check(signal)
-  const sharpOptions = { animated: true, failOn: 'warning' as const, limitInputPixels: MAX_PIXELS }
-  let meta: Metadata, pixels: Buffer
+  const sharpOptions = { animated: true, failOn: 'warning' as const, limitInputPixels: false as const }
+  let meta: Metadata, layout: DecodedLayout
   try {
     meta = await sharp(bytes, sharpOptions).timeout({ seconds: SHARP_TIMEOUT_SECONDS }).metadata()
     check(signal)
-    const layout = validateDecodedMetadata({ meta, expected, frames })
-    pixels = await sharp(bytes, sharpOptions)
+    layout = validateDecodedMetadata({ meta, expected, frames })
+  } catch {
+    unsafe()
+  }
+  check(signal)
+  return { meta, bytes, width: layout.width, height: layout.height }
+}
+
+const maxBatchFrames = 16
+const maxBatchPixels = 16_000_000
+
+export function imageBatchSize(width: number, height: number): number {
+  return Math.max(1, Math.min(maxBatchFrames, Math.floor(maxBatchPixels / (width * height))))
+}
+
+export async function decodeImageBatch(image: DecodedImage, { page, pages, signal }: { page: number; pages: number; signal: AbortSignal }): Promise<Buffer> {
+  check(signal)
+  try {
+    const pixels = await sharp(image.bytes, { page, pages, failOn: 'warning', limitInputPixels: MAX_PIXELS, sequentialRead: true })
       .toColourspace('srgb')
       .ensureAlpha()
       .raw()
       .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
       .toBuffer()
-    if (pixels.length !== layout.width * layout.height * layout.pages * BYTES_PER_PIXEL) unsafe()
+    if (pixels.length !== image.width * image.height * pages * BYTES_PER_PIXEL) unsafe()
+    check(signal)
+    return pixels
   } catch {
     unsafe()
   }
-  check(signal)
-  return { meta, pixels }
 }

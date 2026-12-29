@@ -43,13 +43,14 @@ function readBox(data: Buffer, { pos, end }: { pos: number; end: number }): Box 
   return { type: data.toString('latin1', pos + BOX_TYPE_OFFSET, pos + BOX_HEADER_BYTES), data: pos + header, end: pos + Number(size) }
 }
 
-function movieReader(data: Buffer) {
+export function movieReader(data: Buffer, exact = false) {
   let boxCount = 0
   const parse = (start: number, end: number): Box[] => {
     const result: Box[] = []
     for (let pos = start; pos < end;) {
       if (++boxCount > MAX_BOX_COUNT) unsafe()
       const box = readBox(data, { pos, end })
+      if (exact && data.readUInt32BE(pos) === 0) unsafe()
       result.push(box)
       pos = box.end
     }
@@ -94,7 +95,7 @@ function checkSingleEntryHeader(data: Buffer, box: Box) {
   if (box.end - box.data < COUNTED_BOX_HEADER_BYTES || data.readUInt32BE(box.data + FULL_BOX_HEADER_BYTES) !== 1) unsafe()
 }
 
-function checkDataReference({ data, children }: MovieReader, container: Box) {
+export function checkDataReference({ data, children }: MovieReader, container: Box) {
   const refs = children(container)
   checkBoxes(refs, { allowed: [DATA_REFERENCE_BOX], required: [DATA_REFERENCE_BOX] })
   const ref = one(refs, DATA_REFERENCE_BOX)

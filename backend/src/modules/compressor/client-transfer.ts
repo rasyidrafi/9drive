@@ -5,6 +5,7 @@ import {
   declarationFor,
   discard,
   failure,
+  isInsufficientDiskSpace,
   retryableUploadFailure,
   type CompressionJob,
   type CompressionOutputDeclaration,
@@ -68,6 +69,7 @@ async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expec
     complete = true
   } catch (error) {
     if (error instanceof CompressionWorkerError) throw error
+    if (isInsufficientDiskSpace(error)) throw new CompressionWorkerError('INSUFFICIENT_DISK_SPACE')
     throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   } finally {
     await reader.cancel().catch(() => undefined)
@@ -93,8 +95,9 @@ export async function receiveInput(response: Response, { expected, destination, 
   let handle: FileHandle
   try {
     handle = await open(destination, 'wx', PRIVATE_FILE_MODE)
-  } catch {
+  } catch (error) {
     await discard(response)
+    if (isInsufficientDiskSpace(error)) throw new CompressionWorkerError('INSUFFICIENT_DISK_SPACE')
     throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   }
   await streamInputBody(body, { handle, expected, destination, onBytes })

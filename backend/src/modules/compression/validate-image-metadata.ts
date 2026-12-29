@@ -1,6 +1,6 @@
 import { unsafe } from './validate-io.js'
 import { validateGeneratedExif } from './validate-image-exif.js'
-import type { DecodedImage } from './validate-image-decode.js'
+import { decodeImageBatch, imageBatchSize, type DecodedImage } from './validate-image-decode.js'
 import type { Density, ImageFacts } from './validate-image-types.js'
 import type { Metadata } from 'sharp'
 
@@ -126,7 +126,7 @@ function validateFrameDifference(options: {
     unsafe()
 }
 
-function compareImageFrame(options: {
+export function compareImageFrame(options: {
   sourcePixels: Buffer
   outputPixels: Buffer
   frameStart: number
@@ -153,20 +153,22 @@ function compareImageFrame(options: {
 
 // WHY: PNG, GIF and lossless WebP require identical decoded RGBA; JPEG allows global/per-frame similarity plus exact alpha.
 // WHY: This is not a proof of provenance.
-export function compareDecodedPixels(options: {
+export async function compareDecodedPixels(options: {
   source: DecodedImage
   output: DecodedImage
   frames: number
   lossless: boolean
-}): void {
-  const frameBytes = options.source.pixels.length / options.frames
-  for (let start = 0; start < options.source.pixels.length; start += frameBytes) {
-    compareImageFrame({
-      sourcePixels: options.source.pixels,
-      outputPixels: options.output.pixels,
-      frameStart: start,
-      frameBytes,
-      lossless: options.lossless,
-    })
+  signal: AbortSignal
+}): Promise<void> {
+  if (options.source.width !== options.output.width || options.source.height !== options.output.height) unsafe()
+  const frameBytes = options.source.width * options.source.height * BYTES_PER_PIXEL
+  const batchSize = imageBatchSize(options.source.width, options.source.height)
+  for (let page = 0; page < options.frames; page += batchSize) {
+    const count = Math.min(batchSize, options.frames - page)
+    const sourcePixels = await decodeImageBatch(options.source, { page, pages: count, signal: options.signal })
+    const outputPixels = await decodeImageBatch(options.output, { page, pages: count, signal: options.signal })
+    for (let index = 0; index < count; index++) {
+      compareImageFrame({ sourcePixels, outputPixels, frameStart: index * frameBytes, frameBytes, lossless: options.lossless })
+    }
   }
 }

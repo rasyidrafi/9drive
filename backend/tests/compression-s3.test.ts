@@ -134,6 +134,29 @@ test('begin and append upload 16 MiB parts and finalize on the last chunk', asyn
   assert.deepEqual(calls, ['create', 'part-1', 'part-2', 'complete'])
 })
 
+test('multipart completion handles an output larger than five GiB without buffering it', async () => {
+  mockConfig()
+  const previousParts = 320
+  const offset = BigInt(previousParts) * BigInt(CHUNK_BYTES)
+  const parts = Array.from({ length: previousParts }, (_, index) => `"etag-${index + 1}"`)
+  const chunk = Buffer.from('tail')
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: UploadPartCommand | CompleteMultipartUploadCommand) => {
+    if (command instanceof UploadPartCommand) {
+      assert.equal(command.input.PartNumber, previousParts + 1)
+      assert.equal(command.input.Body, chunk)
+      return { ETag: '"last"' }
+    }
+    assert.ok(command instanceof CompleteMultipartUploadCommand)
+    assert.equal(command.input.MultipartUpload?.Parts?.length, previousParts + 1)
+    return {}
+  })
+  const result = await s3.append(source, {
+    state: session({ offset: String(offset), parts }), chunk, total: offset + BigInt(chunk.length), mime: 'video/mp4',
+  })
+  assert.equal(result.offset, String(offset + BigInt(chunk.length)))
+  assert.equal(result.parts.at(-1), '"last"')
+})
+
 test('append retries the same part after a lost upload response without duplicating state', async () => {
   mockConfig()
   const firstChunk = Buffer.alloc(CHUNK_BYTES, 1)

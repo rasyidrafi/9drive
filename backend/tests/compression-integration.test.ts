@@ -309,6 +309,41 @@ test.skipIf(!url)('compression HTTP: isolated credentials, review snapshot, priv
   assert.ok(!objects.has(ready.objectId!))
   for (const clip of clips) assert.ok(!objects.has(clip.objectId))
 
+  const { retryBeforeUpgrade } = await import('../src/modules/compression/recovery-retry.js')
+  const damagedPath = join(temp, 'recover.mp4')
+  execFileSync('ffmpeg', ['-v','error','-i',videoPath,'-c','copy',damagedPath])
+  const damaged = await readFile(damagedPath)
+  const moov = damaged.lastIndexOf('moov') - 4
+  assert.equal(moov + damaged.readUInt32BE(moov), damaged.length)
+  damaged.writeUInt32BE(2_370_000_000, moov)
+  objects.set('recover.mp4', Buffer.from(damaged))
+  const recover = await prisma.file.create({ data: { ...saved, name: 'recover.mp4', mimeType: 'video/mp4',
+    providerFileId: 'recover.mp4', sizeBytes: BigInt(damaged.length) } })
+  assert.equal((await queue(recover.id)).queued, 1)
+  const legacy = await client.claim(signal)
+  assert.ok(legacy)
+  await client.skip({ job: legacy, reason: 'unsupported', detail: 'NORMALIZATION_FAILED', signal })
+  const cutoff = new Date(Date.now() + 1_000)
+  assert.equal(await retryBeforeUpgrade(ready.id, cutoff), false)
+  assert.equal(await retryBeforeUpgrade(legacy.id, new Date(0)), false)
+  assert.equal(await retryBeforeUpgrade(legacy.id, cutoff), true)
+  assert.equal(await retryBeforeUpgrade(legacy.id, cutoff), false)
+  const retry = await client.claim(signal)
+  assert.ok(retry && retry.id === legacy.id)
+  const stages: string[] = []
+  const renew = client.renew.bind(client)
+  client.renew = async (item, abort) => {
+    await renew(item, abort)
+    if (item.stage) stages.push(item.stage.name)
+  }
+  await processCompressionJob(client, { job: retry, signal, options: { workRoot: temp, tasks: ['video.compress'] } })
+  await validatePending()
+  const recovered = await prisma.compressionJob.findUniqueOrThrow({ where: { id: retry.id } })
+  assert.equal(recovered.status, 'review', recovered.errorCode ?? '')
+  assert.ok(stages.includes('remuxing'))
+  assert.deepEqual(objects.get('recover.mp4'), damaged)
+  assert.equal((await call(`${admin}/jobs/${retry.id}/discard`, owner, {})).status, 204)
+
   // Both encoder slots hand off directly into review.
   await json(call(worker + '/heartbeat', token, { protocolVersion: 2, capabilities: { tasks, concurrency: 2 } }))
   for (const key of ['parallel-a', 'parallel-b']) {

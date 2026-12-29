@@ -1,3 +1,4 @@
+import { isInsufficientDiskSpace } from './client-protocol.js'
 import { createReadStream } from 'node:fs'
 import { stat, writeFile } from 'node:fs/promises'
 import { normalizeImage } from './normalize-image.js'
@@ -7,6 +8,22 @@ import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy
 import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
 import type { CompressionEngine, CompressionEngineOptions, CompressionEngineResult } from './engine.js'
+import type { SkipDetail } from '../compression/skip.js'
+
+export function normalizationFailureDetail(error: unknown): SkipDetail {
+  if (isInsufficientDiskSpace(error)) return 'INSUFFICIENT_DISK_SPACE'
+  if (error instanceof MovieLimit) return 'VIDEO_DURATION'
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    switch (error.code) {
+      case 'INVALID_CONTAINER':
+      case 'RECOVERY_FAILED':
+      case 'DECODE_FAILED':
+      case 'RESOURCE_LIMIT_EXCEEDED':
+        return error.code
+    }
+  }
+  return 'NORMALIZATION_FAILED'
+}
 
 export async function localAsset(path: string, mimeType: string): Promise<Asset> {
   const { size } = await stat(path, { bigint: true })
@@ -41,7 +58,7 @@ export function bestEffort(kind: 'image' | 'video', settings: VideoSettings = de
       return await convert(source, { ...options, signal, settings })
     } catch (error) {
       signal.throwIfAborted()
-      options.onSkip?.(error instanceof MovieLimit ? 'VIDEO_DURATION' : 'NORMALIZATION_FAILED')
+      options.onSkip?.(normalizationFailureDetail(error))
       return 'unsupported'
     }
   }

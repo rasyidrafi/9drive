@@ -1,4 +1,4 @@
-import { discard, parseOutputOffset, type PutOutputOptions } from './client-protocol.js'
+import { discard, isInsufficientDiskSpace, parseOutputOffset, type PutOutputOptions } from './client-protocol.js'
 import { receiveInput } from './client-transfer.js'
 
 export type TicketRequest = { action: 'input' } | { action: 'part' | 'ack'; offset: string }
@@ -34,7 +34,8 @@ export async function downloadDirect(options: DirectOptions & { expected: bigint
     }
     await receiveInput(response, options)
     return true
-  } catch {
+  } catch (error) {
+    if (isInsufficientDiskSpace(error)) throw error
     options.signal.throwIfAborted()
     return false
   }

@@ -1,5 +1,5 @@
 import { decodeHeif } from './heif.js'
-import sharp from 'sharp'
+import sharp, { type Metadata } from 'sharp'
 import { maxImageBytes } from './policy.js'
 import type { Asset } from './validate.js'
 import { collect, unsafe } from './validate-io.js'
@@ -11,7 +11,7 @@ const maxFrames = 120
 const maxPixels = 64_000_000
 const decodeSeconds = 100
 const rasterHeaders = ['ffd8', '89504e47', '47494638', '52494646', '49492a00', '4d4d002a', '49492b00', '4d4d002b']
-const inputOptions = { animated: true, failOn: 'warning' as const, limitInputPixels: maxPixels }
+const inputOptions = { animated: true, failOn: 'warning' as const, limitInputPixels: false as const }
 
 const rasterInput = ['-v', 'error', '-max_alloc', '268435456', '-protocol_whitelist', 'pipe',
   '-format_whitelist', 'bmp_pipe,ico,jpeg2000_pipe,ppm_pipe,pgm_pipe,pbm_pipe,pcx_pipe,qoi_pipe,dds_pipe,tiff_pipe,jpegls_pipe',
@@ -39,20 +39,29 @@ async function raster(asset: Asset, signal: AbortSignal) {
   const prefix = bytes.subarray(0, signatureBytes).toString('hex')
   if (bytes.toString('latin1', signatureBytes, brandOffset) === 'ftyp' && bytes.toString('latin1', brandOffset, brandOffset + signatureBytes) === 'heic') {
     const { pixels, width, height } = await decodeHeif({ bytes, mime: 'image/heic', signal })
-    return sharp(pixels, { raw: { width, height, channels: 3 } })
+    return { image: sharp(pixels, { raw: { width, height, channels: 3 } }), bytes: undefined }
   }
   if (rasterHeaders.some(header => prefix.startsWith(header)) || bytes.toString('latin1', signatureBytes, brandOffset) === 'ftyp') {
-    return sharp(bytes, inputOptions)
+    return { image: sharp(bytes, inputOptions), bytes }
   }
-  return await decodeOther(asset, signal)
+  return { image: await decodeOther(asset, signal), bytes: undefined }
+}
+
+function checkRasterSize(meta: Metadata, pages: number) {
+  if (!Number.isInteger(pages) || pages < 1 || !meta.width || !meta.height) unsafe()
+  if (pages > maxFrames || meta.width * (meta.pageHeight ?? meta.height) > maxPixels) {
+    throw Object.assign(new Error('Raster budget exceeded'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
+  }
 }
 
 export async function prepareImage(source: Asset, signal: AbortSignal) {
-  const image = (await raster(source, signal)).timeout({ seconds: decodeSeconds })
+  const rasterSource = await raster(source, signal)
+  const image = rasterSource.image.timeout({ seconds: decodeSeconds })
   const meta = await image.metadata()
   const pages = meta.pages ?? 1
-  if (pages > maxFrames || meta.width * meta.height > maxPixels) unsafe()
+  checkRasterSize(meta, pages)
+  if (pages > 1 && (!rasterSource.bytes || !['gif', 'webp'].includes(meta.format) || meta.height !== (meta.pageHeight ?? 0) * pages)) unsafe()
   if (pages === 1) image.autoOrient()
   signal.throwIfAborted()
-  return { image: image.toColourspace('srgb'), meta, pages }
+  return { image: image.toColourspace('srgb'), meta, pages, bytes: rasterSource.bytes }
 }

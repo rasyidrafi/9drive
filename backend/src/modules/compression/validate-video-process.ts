@@ -162,10 +162,24 @@ function destinationFor(context: ProcessContext, index: number): Writable {
   return context.secondInput ?? unsafe()
 }
 
+function processFailure(state: ProcessState): never {
+  const message = Buffer.concat(state.err).toString('utf8')
+  if (/No space left on device|Disk quota exceeded/i.test(message)) {
+    throw Object.assign(new Error('Insufficient disk space'), { code: 'INSUFFICIENT_DISK_SPACE' })
+  }
+  if (state.overflow || /Cannot allocate memory|exceeds max_pixels/i.test(message)) {
+    throw Object.assign(new Error('Media resource limit exceeded'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
+  }
+  if (/error (?:while )?decoding|invalid data found when processing input|invalid NAL unit|corrupt decoded frame|packet corrupt/i.test(message)) {
+    throw Object.assign(new Error('Media decoding failed'), { code: 'DECODE_FAILED' })
+  }
+  return unsafe()
+}
+
 function validateProcessResult(state: ProcessState, results: PromiseSettledResult<string | number | null>[]): void {
-  if (state.failed || state.overflow || results.some(result => result.status === 'rejected')) unsafe()
+  if (state.failed || state.overflow || results.some(result => result.status === 'rejected')) processFailure(state)
   const exit = results[results.length - 1]
-  if (exit.status !== 'fulfilled' || exit.value !== EXIT_SUCCESS) unsafe()
+  if (exit.status !== 'fulfilled' || exit.value !== EXIT_SUCCESS) processFailure(state)
 }
 
 function formatProcessResult(state: ProcessState, results: PromiseSettledResult<string | number | null>[]): ProcessResult {

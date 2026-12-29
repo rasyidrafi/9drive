@@ -31,13 +31,18 @@ export type SkipOptions = JobRequest & { reason: CompressionSkipReason; detail?:
 export type OpenOutputOptions = JobRequest & { declaration: CompressionOutputDeclaration }
 export type PutOutputOptions = JobRequest & { chunk: Buffer; start: number; total: number; mimeType: CompressionOutputMime }
 export type UploadOutputOptions = OpenOutputOptions & { filePath: string; onBytes?: (bytes: number) => void }
-export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED'
+export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED' | 'INSUFFICIENT_DISK_SPACE'
 
 export class CompressionWorkerError extends Error {
   constructor(public readonly code: CompressionWorkerErrorCode, public readonly status?: number) {
     super(code)
     this.name = 'CompressionWorkerError'
   }
+}
+
+export function isInsufficientDiskSpace(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    (error.code === 'ENOSPC' || error.code === 'EDQUOT' || error.code === 'INSUFFICIENT_DISK_SPACE')
 }
 
 const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/

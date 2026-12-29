@@ -87,7 +87,7 @@ export function formatCompressionEta(seconds: number): string {
 
 const stageLabels = new Map([
   ['download', 'Downloading original'], ['processing', 'Processing media'],
-  ['encoding', 'Encoding'], ['hashing', 'Checking output'],
+  ['remuxing', 'Remuxing'], ['encoding', 'Encoding'], ['hashing', 'Checking output'],
   ['upload', 'Uploading result'], ['finishing', 'Submitting for validation'],
 ])
 
@@ -96,8 +96,8 @@ export function compressionStageLabel(job: Pick<CompressionJob, 'stage'>) {
 }
 
 export function compressionTransferSummary(job: CompressionJob) {
-  if (job.stage !== 'download' && job.stage !== 'upload') return ''
-  const total = job.stage === 'download' ? job.originalBytes : job.outputBytes
+  if (job.stage !== 'download' && job.stage !== 'remuxing' && job.stage !== 'upload') return ''
+  const total = job.stage === 'upload' ? job.outputBytes : job.originalBytes
   if (job.transferredBytes === undefined || total === null) return ''
   const amount = `${formatBytes(job.transferredBytes)} of ${formatBytes(total)}`
   return job.bytesPerSecond === undefined ? amount : `${amount} · ${formatBytes(job.bytesPerSecond)}/s`
@@ -118,11 +118,16 @@ export function compressionJobProgressSummary(
 
 const skipExplanations = new Map([
   ['NORMALIZATION_FAILED', 'The media could not be decoded or converted safely. The original is unchanged.'],
+  ['INVALID_CONTAINER', 'The media container is invalid or cannot be safely read.'],
+  ['RECOVERY_FAILED', 'The media could not be recovered safely.'],
+  ['DECODE_FAILED', 'The media could not be decoded safely.'],
+  ['RESOURCE_LIMIT_EXCEEDED', 'Processing exceeded a resource limit.'],
+  ['INSUFFICIENT_DISK_SPACE', 'The worker did not have enough disk space to process this file.'],
   ['UNSUPPORTED', 'The worker did not report which compatibility check failed.'],
   ['INSUFFICIENT_SAVINGS', 'The result would save less than 5% of the original size.'],
-  ['INPUT_SIZE', 'The input exceeds the 64 MiB image or 2 GiB video limit.'],
+  ['INPUT_SIZE', 'The input exceeds the 64 MiB image or 10 GiB video limit.'],
   ['IMAGE_STRUCTURE', 'The image format, embedded data or animation is unsupported.'],
-  ['IMAGE_PIXELS', 'The image exceeds 64 megapixels across all frames.'],
+  ['IMAGE_PIXELS', 'The image exceeds the supported pixel budget.'],
   ['IMAGE_METADATA', 'The image dimensions, color profile or metadata could not be safely converted.'],
   ['IMAGE_ROUNDTRIP', 'The WebP did not preserve the required pixels, animation or metadata.'],
   ['IMAGE_HEIF', 'This HEIF image has an unsupported layout or color format.'],

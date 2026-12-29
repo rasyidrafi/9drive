@@ -21,6 +21,7 @@ import {
   type CompressionSkipReason,
   type CompressionTask,
 } from './client.js'
+import { isInsufficientDiskSpace } from './client-protocol.js'
 import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
 import type { CompressionEngine } from './engine.js'
 import { StageReporter, type StageReport } from './stage-report.js'
@@ -150,7 +151,10 @@ async function renewLease(client: CompressionWorkerClientLike, { job, signal, in
 }): Promise<void> {
   try {
     for (;;) {
-      await delay(intervalMs, signal)
+      const wake = new AbortController()
+      report.wake = () => wake.abort()
+      await delay(report.renewAfter(intervalMs), AbortSignal.any([signal, wake.signal]))
+      report.wake = undefined
       assertLease(signal)
       const progress = report.latest
       report.latest = undefined
@@ -194,6 +198,7 @@ async function encodeJob(client: CompressionWorkerClientLike, { job, task, engin
   // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
   let detail: SkipDetail | undefined
   const result: unknown = await engine(input, { output, signal, onSkip: code => { detail = code },
+    onRemux: report.remuxed,
     onProgress: value => { report.begin({ name: 'encoding' }); report.latest = value } })
   report.begin({ name: 'hashing' })
   assertLease(signal)
@@ -224,6 +229,7 @@ async function reportFailure(client: CompressionWorkerClientLike, { job, signal,
 }): Promise<void> {
   if (signal.aborted || (error instanceof CompressionWorkerError && error.code === 'LEASE_LOST')) return
   const failSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+  if (isInsufficientDiskSpace(error)) return await skipJob(client, { job, signal: failSignal, reason: 'unsupported', detail: 'INSUFFICIENT_DISK_SPACE' })
   await client.fail(job, failSignal).catch(() => undefined)
 }
 
@@ -388,7 +394,7 @@ export async function runCompressionWorker(
   if (tasks.length === 0) throw new CompressionWorkerError('INVALID_JOB')
   const concurrency = resolveConcurrency(options.concurrency)
   const engines = selectEngines(tasks, options.engines ?? defaultEngines)
-  const admission = createScratchAdmission({ workRoot: options.workRoot, budgetBytes: options.scratchBytes, concurrency })
+  const admission = createScratchAdmission({ compression: tasks.includes(VIDEO_TASK), workRoot: options.workRoot, budgetBytes: options.scratchBytes, concurrency })
   const capabilities = scratchCapabilities(options.capabilities, admission.maxInputBytes)
   const active = new Set<Promise<void>>()
   const heartbeat = sendHeartbeats(client, {

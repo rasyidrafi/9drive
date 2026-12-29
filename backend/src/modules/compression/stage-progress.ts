@@ -7,7 +7,7 @@ const PERCENT = 100
 const SECOND_MS = 1000
 const stage = z.union([
   z.strictObject({ name: z.enum(['processing', 'encoding', 'hashing', 'finishing']) }),
-  z.strictObject({ name: z.enum(['download', 'upload']), bytes: z.int().nonnegative(), bytesPerSecond: z.int().positive().optional() }),
+  z.strictObject({ name: z.enum(['download', 'remuxing', 'upload']), bytes: z.int().nonnegative(), bytesPerSecond: z.int().positive().optional() }),
 ])
 const renewal = z.object({ stage: stage.optional() }).catchall(z.unknown())
 type Report = z.infer<typeof stage>
@@ -40,7 +40,7 @@ export function activeStage(job: ActiveJob, now = Date.now()) {
 }
 
 function transferProgress(value: Extract<Report, { bytes: number }>, { job, age }: { job: ActiveJob; age: number }) {
-  const total = Number(value.name === 'download' ? job.originalBytes : job.outputBytes)
+  const total = Number(value.name === 'upload' ? job.outputBytes : job.originalBytes)
   if (!Number.isSafeInteger(total) || total <= 0 || value.bytes > total) return {}
   const remaining = value.bytesPerSecond === undefined ? 0 :
     (total - value.bytes) / value.bytesPerSecond - age / SECOND_MS

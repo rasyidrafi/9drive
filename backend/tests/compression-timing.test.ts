@@ -3,6 +3,20 @@ import assert from 'node:assert/strict'
 import { attemptTiming } from '../src/modules/compression/attempt.js'
 import { renewalProgress } from '../src/modules/workers/progress.js'
 import { videoProgress, type EncodeProgress } from '../src/modules/compressor/video-progress.js'
+import { StageReporter } from '../src/modules/compressor/stage-report.js'
+
+test('remux measurements switch stage once and preserve measured byte counts', () => {
+  const report = new StageReporter()
+  report.begin({ name: 'download', bytes: 0 })
+  report.transferred(100)
+  assert.equal(report.sample().name, 'download')
+  report.remuxed(0)
+  report.remuxed(250)
+  assert.deepEqual(report.sample(), { name: 'remuxing', bytes: 250 })
+  report.begin({ name: 'upload', bytes: 0 })
+  report.transferred(50)
+  assert.deepEqual(report.sample(), { name: 'upload', bytes: 50 })
+})
 
 test('video progress uses measured ffmpeg timestamps and speed, never reusing a previous estimate', () => {
   const reports: (EncodeProgress | undefined)[] = []
@@ -49,6 +63,11 @@ test('transfer ETA is scoped to the current lease, stage and fresh measurements'
   assert.deepEqual(activeStage(job, Date.now() + 40_000), {})
   recordStage(job.id, { hash, value: { name: 'download', bytes: 100 } })
   assert.deepEqual(activeStage(job), { stage: 'download', transferredBytes: '100', bytesPerSecond: undefined, progressPercent: 10, etaSeconds: null })
+  const remux = parseRenewal({ stage: { name: 'remuxing', bytes: 500, bytesPerSecond: 100 } }).value
+  recordStage(job.id, { hash, value: remux })
+  assert.deepEqual(activeStage(job), { stage: 'remuxing', transferredBytes: '500', bytesPerSecond: 100, progressPercent: 50, etaSeconds: 5 })
+  recordStage(job.id, { hash, value: { name: 'remuxing', bytes: 1001 } })
+  assert.deepEqual(activeStage(job), {})
   recordStage(job.id, { hash })
   assert.deepEqual(activeStage(job), {})
   assert.throws(() => parseRenewal({ stage: { name: 'download', bytes: -1 } }))

@@ -92,10 +92,11 @@ export async function validateImage(options: ValidateImageOptions): Promise<void
     outputFrames: outputFacts.frames,
   })
   validateEquivalentMetadata({ source: sourceDecoded.meta, output: outputDecoded.meta, density: sourceState.density })
-  compareDecodedPixels({
+  await compareDecodedPixels({
     source: sourceDecoded,
     output: outputDecoded,
     frames: sourceState.frames,
     lossless: sourceState.lossless,
+    signal,
   })
 }

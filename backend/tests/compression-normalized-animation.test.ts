@@ -1,0 +1,113 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import sharp from 'sharp'
+import { bestEffort, localAsset } from '../src/modules/compressor/normalize.js'
+import { validateNormalized } from '../src/modules/compression/validate-normalized.js'
+
+test('normalization encodes and verifies animated WebP', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'normal-animation-'))
+  try {
+    const width = 128, height = 96, frames = 3
+    const pixels = Buffer.alloc(width * height * frames * 4)
+    let random = 12345
+    for (let i = 0; i < pixels.length; i += 4) {
+      const pixel = i / 4
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0
+      const value = 40 + (pixel % width) + (random >>> 28)
+      pixels[i] = value
+      pixels[i + 1] = value
+      pixels[i + 2] = value
+      pixels[i + 3] = pixel % 17 === 0 ? 100 : 255
+    }
+    const sourcePath = join(dir, 'source.webp')
+    const outputPath = join(dir, 'output.webp')
+    const source = await sharp(pixels, { raw: { width, height: height * frames, channels: 4, pageHeight: height } })
+      .webp({ lossless: true, loop: 2, delay: [100, 200, 300] }).toBuffer()
+    await writeFile(sourcePath, source)
+    const signal = AbortSignal.timeout(60_000)
+    const result = await bestEffort('image')(sourcePath, { output: outputPath, signal })
+    assert.deepEqual(result, { normalized: 'image/webp' })
+    const output = await readFile(outputPath)
+    await validateNormalized({ source: await localAsset(sourcePath, 'image/webp'), output: await localAsset(outputPath, 'image/webp'), expectedHash: createHash('sha256').update(output).digest('hex'), signal })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('normalization encodes and verifies animated GIF', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'normal-gif-'))
+  try {
+    const width = 128, height = 96, frames = 3
+    const pixels = Buffer.alloc(width * height * frames * 3)
+    let random = 12345
+    for (let offset = 0; offset < pixels.length; offset += 3) {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0
+      const value = 40 + (Math.floor(offset / 3) % width) + (random >>> 28)
+      pixels[offset] = value
+      pixels[offset + 1] = value
+      pixels[offset + 2] = value
+    }
+    const input = await sharp(pixels, { raw: { width, height: height * frames, channels: 3, pageHeight: height } })
+      .gif({ loop: 2, delay: [100, 200, 300], dither: 0 }).toBuffer()
+    const sourcePath = join(dir, 'source.gif')
+    const outputPath = join(dir, 'output.webp')
+    await writeFile(sourcePath, input)
+    const signal = AbortSignal.timeout(60_000)
+    assert.deepEqual(await bestEffort('image')(sourcePath, { output: outputPath, signal }), { normalized: 'image/webp' })
+    const output = await readFile(outputPath)
+    await validateNormalized({ source: await localAsset(sourcePath, 'image/gif'), output: await localAsset(outputPath, 'image/webp'), expectedHash: createHash('sha256').update(output).digest('hex'), signal })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+function chunk(name: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8)
+  header.write(name)
+  header.writeUInt32LE(payload.length, 4)
+  return Buffer.concat([header, payload, Buffer.alloc(payload.length % 2)])
+}
+
+test('normalizes and verifies an animation exceeding 64 million pixels', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'normal-large-animation-'))
+  try {
+    const width = 720, height = 1280, frames = 81
+    const pixels = Buffer.alloc(width * height * 3)
+    let random = 12345
+    for (let offset = 0; offset < pixels.length; offset += 3) {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0
+      const value = 80 + (random >>> 28)
+      pixels[offset] = value
+      pixels[offset + 1] = value
+      pixels[offset + 2] = value
+    }
+    const still = await sharp(pixels, { raw: { width, height, channels: 3 } }).webp({ lossless: true }).toBuffer()
+    const extended = Buffer.alloc(10)
+    extended[0] = 2
+    extended.writeUIntLE(width - 1, 4, 3)
+    extended.writeUIntLE(height - 1, 7, 3)
+    const frameHeader = Buffer.alloc(16)
+    frameHeader.writeUIntLE(width - 1, 6, 3)
+    frameHeader.writeUIntLE(height - 1, 9, 3)
+    frameHeader.writeUIntLE(100, 12, 3)
+    frameHeader[15] = 2
+    const frame = chunk('ANMF', Buffer.concat([frameHeader, still.subarray(12)]))
+    const body = Buffer.concat([Buffer.from('WEBP'), chunk('VP8X', extended), chunk('ANIM', Buffer.alloc(6)), ...Array(frames).fill(frame)])
+    const header = Buffer.alloc(8)
+    header.write('RIFF')
+    header.writeUInt32LE(body.length, 4)
+    const sourcePath = join(dir, 'source.webp')
+    const outputPath = join(dir, 'output.webp')
+    await writeFile(sourcePath, Buffer.concat([header, body]))
+    const signal = AbortSignal.timeout(240_000)
+    assert.deepEqual(await bestEffort('image')(sourcePath, { output: outputPath, signal }), { normalized: 'image/webp' })
+    const output = await readFile(outputPath)
+    await validateNormalized({ source: await localAsset(sourcePath, 'image/webp'), output: await localAsset(outputPath, 'image/webp'), expectedHash: createHash('sha256').update(output).digest('hex'), signal })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 240_000)

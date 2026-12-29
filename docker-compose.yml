@@ -142,7 +142,7 @@ services:
       COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
       HOME: /tmp
       TMPDIR: /var/lib/9drive/scratch
-      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-10737418240}
+      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-22548578304}
     volumes:
       - compression_scratch:/var/lib/9drive/scratch
       - compression_secrets:/var/lib/9drive/compression-secrets:ro

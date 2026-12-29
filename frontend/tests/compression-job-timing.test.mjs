@@ -42,6 +42,21 @@ function renderJob(overrides = {}) {
   return renderToStaticMarkup(createElement(CompressionJobDetails, { job: { ...job, ...overrides } }))
 }
 
+test('skipped jobs explain stable normalization details and preserve legacy fallback', () => {
+  for (const [code, text] of [
+    ['INVALID_CONTAINER', 'container is invalid'],
+    ['RECOVERY_FAILED', 'could not be recovered'],
+    ['DECODE_FAILED', 'could not be decoded'],
+    ['RESOURCE_LIMIT_EXCEEDED', 'resource limit'],
+    ['INSUFFICIENT_DISK_SPACE', 'enough disk space'],
+    ['NORMALIZATION_FAILED', 'decoded or converted safely'],
+    ['INPUT_SIZE', '10 GiB video limit'],
+    ['UNKNOWN_LEGACY_CODE', 'could not safely compress'],
+  ]) {
+    assert.ok(renderJob({ status: 'skipped', errorCode: code }).includes(text), code)
+  }
+})
+
 test('job details show API timestamps and compute elapsed processing only from processing timestamps', () => {
   const html = renderJob({
     queuedAt: '2026-01-02T09:59:00.000Z',
@@ -180,6 +195,11 @@ test('compression stage and transfer details distinguish stage ETA from job comp
   assert.match(transfer, /Downloading original/)
   assert.match(transfer, /512 B of 1\.00 KB · 128 B\/s/)
   assert.match(transfer, /Stage ETA ~4s left/)
+  const remux = renderJob({ status: 'leased', stage: 'remuxing', originalBytes: '1024', outputBytes: null,
+    transferredBytes: '512', bytesPerSecond: 128, progressPercent: 50, etaSeconds: 4 })
+  assert.match(remux, /Remuxing/)
+  assert.match(remux, /512 B of 1\.00 KB · 128 B\/s/)
+  assert.match(remux, /Stage ETA ~4s left/)
   const hashing = renderJob({ status: 'leased', stage: 'hashing' })
   assert.match(hashing, /Checking output/)
   assert.doesNotMatch(hashing, /progressbar|ETA/)

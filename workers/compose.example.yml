@@ -41,7 +41,7 @@ services:
       VIDEO_THREADS: ${VIDEO_THREADS:-2}
       HOME: /tmp
       TMPDIR: /var/lib/9drive/scratch
-      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-10737418240}
+      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-22548578304}
     secrets:
       - compression-worker
 

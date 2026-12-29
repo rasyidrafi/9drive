@@ -1,3 +1,4 @@
+import { assertCompleteMovie } from './movie-completeness.js'
 import { maxMovieHeaderBytes, movieBrands as ISOM_BRANDS } from './video-policy.js'
 import { Readable } from 'node:stream'
 import { open, range, unsafe } from './validate-io.js'
@@ -16,7 +17,7 @@ const FTYP_MAX_BYTES = 1024n
 const FTYP_BRAND_BYTES = 4n
 const MAX_MOOV_BYTES = BigInt(maxMovieHeaderBytes)
 
-type BoxHeader = { type: string; size: bigint; headerSize: bigint }
+type BoxHeader = { repair?: boolean; type: string; size: bigint; headerSize: bigint }
 type ContainerState = {
   asset: Asset
   signal: AbortSignal
@@ -34,7 +35,9 @@ type ContainerState = {
 }
 type ContainerOptions = { asset: Asset; signal: AbortSignal; original?: boolean }
 
-async function readBoxHeader(state: ContainerState): Promise<BoxHeader> {
+function isRepairableHeader(type: string, size: bigint) { return type === 'moov' && size === BOX_BASE_HEADER_BYTES }
+
+async function readBoxHeader(state: ContainerState, allowRepair = false): Promise<BoxHeader> {
   const { asset, signal, position } = state
   if (position + BOX_BASE_HEADER_BYTES > asset.size) unsafe()
   const header = await range(asset, {
@@ -43,7 +46,7 @@ async function readBoxHeader(state: ContainerState): Promise<BoxHeader> {
     signal,
   })
   let size = BigInt(header.readUInt32BE(0))
-  const type = header.toString('ascii', BOX_TYPE_OFFSET, BOX_TYPE_END)
+  const type = header.toString('latin1', BOX_TYPE_OFFSET, BOX_TYPE_END)
   let headerSize = BOX_BASE_HEADER_BYTES
   if (size === BIG_ONE) {
     if (position + BOX_EXTENDED_HEADER_BYTES > asset.size) unsafe()
@@ -56,7 +59,12 @@ async function readBoxHeader(state: ContainerState): Promise<BoxHeader> {
     headerSize = BOX_EXTENDED_HEADER_BYTES
     if (size < BOX_EXTENDED_HEADER_BYTES) unsafe()
   } else if (size < BOX_BASE_HEADER_BYTES) unsafe()
-  if (position + size > asset.size) unsafe()
+  if (position + size > asset.size) {
+    if (allowRepair && isRepairableHeader(type, headerSize)) {
+      return { type, size: asset.size - position, headerSize, repair: true }
+    }
+    throw Object.assign(new Error('Invalid box extent'), { code: 'INVALID_CONTAINER' })
+  }
   return { type, size, headerSize }
 }
 
@@ -203,15 +211,25 @@ function newContainer(options: ContainerOptions): ContainerState {
 }
 
 // WHY: Fragmented movies already put moov first. Other demuxers get the original bytes unchanged.
-export async function decodeView(asset: Asset, signal: AbortSignal): Promise<Asset> {
+export async function decodeView(asset: Asset, options: AbortSignal | { signal: AbortSignal; onRemux?: (bytes: number) => void }): Promise<Asset> {
+  const { signal, onRemux } = 'signal' in options ? options : { signal: options, onRemux: undefined }
   if (asset.size < BOX_BASE_HEADER_BYTES) return asset
   const prefix = await range(asset, { start: BIG_ZERO, end: BOX_BASE_HEADER_BYTES - BIG_ONE, signal })
   if (!['ftyp', 'wide', 'free', 'mdat'].includes(prefix.toString('latin1', BOX_TYPE_OFFSET))) return asset
   const state = newContainer({ asset, signal, original: true })
+  return await sourceView(state, onRemux)
+}
+
+async function sourceView(state: ContainerState, onRemux?: (bytes: number) => void): Promise<Asset> {
+  const { asset } = state
+  let simpleLayout = true
   while (state.position < asset.size && ++state.boxCount <= MAX_TOP_LEVEL_BOXES) {
-    const box = await readBoxHeader(state)
+    const box = await readBoxHeader(state, simpleLayout && state.hasMdat)
+    if (box.repair) return await recoverMovie(state, { box, onRemux })
     if (box.type === 'moov') return state.hasMdat ? await relocateSource(state, box) : asset
+    simpleLayout &&= recoveryPrefix(state, box)
     if (box.type === 'mdat' && !state.hasMdat) {
+      state.dataEnd = state.position + box.size
       state.hasMdat = true
       state.dataStart = state.position
       state.payloadStart = state.position + box.headerSize
@@ -221,9 +239,53 @@ export async function decodeView(asset: Asset, signal: AbortSignal): Promise<Ass
   return asset
 }
 
+function recoveryPrefix(state: ContainerState, box: BoxHeader) {
+  if (state.position === BIG_ZERO) return box.type === 'ftyp'
+  if (box.type === 'mdat') return !state.hasMdat
+  return box.type === 'free' || box.type === 'skip' || box.type === 'wide'
+}
+
+// WHY: Only the final moov length can be inferred from EOF. Prove sample coverage
+// WHY: Before remuxing the private decode stream; never repair the original or a candidate.
+async function recoverMovie(state: ContainerState, { box, onRemux }: { box: BoxHeader; onRemux?: (bytes: number) => void }): Promise<Asset> {
+  try {
+    if (box.size <= box.headerSize || box.size > MAX_MOOV_BYTES) unsafe()
+    const view = await relocateSource(state, box)
+    onRemux?.(0)
+    return onRemux ? reportFirstPass(view, onRemux) : view
+  } catch (cause) {
+    state.signal.throwIfAborted()
+    throw Object.assign(new Error('Incomplete movie', { cause }), { code: 'RECOVERY_FAILED' })
+  }
+}
+
 async function relocateSource(state: ContainerState, box: BoxHeader): Promise<Asset> {
   const { asset, position, signal } = state
   const boxBytes = await range(asset, { start: position, end: position + box.size - BIG_ONE, signal })
-  relocateForDecode(boxBytes.subarray(Number(box.headerSize)), { start: state.payloadStart, end: position, delta: box.size })
+  const payload = boxBytes.subarray(Number(box.headerSize))
+  if (box.repair) {
+    assertCompleteMovie(payload, { start: state.payloadStart, end: state.dataEnd })
+    boxBytes.writeUInt32BE(Number(box.size))
+  }
+  relocateForDecode(payload, { start: state.payloadStart, end: position, delta: box.size })
   return createRelocatedView({ state, box, boxBytes })
+}
+
+// WHY: The probe consumes the entire remuxed stream. Encoding reopens the same view.
+function reportFirstPass(view: Asset, report: (bytes: number) => void): Asset {
+  let first = true
+  return { ...view, async open(start, end) {
+    if (!first) return await view.open(start, end)
+    first = false
+    const stream = await view.open(start, end)
+    return Readable.from((async function* () {
+      let total = 0
+      for await (const chunk of stream) {
+        if (!Buffer.isBuffer(chunk)) unsafe()
+        total += chunk.byteLength
+        report(total)
+        yield chunk
+      }
+    })())
+  } }
 }

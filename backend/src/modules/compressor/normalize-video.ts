@@ -107,9 +107,10 @@ function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) 
     ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', ...mux]
 }
 
-export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress }: CompressionEngineOptions & { settings: VideoSettings }) {
-  const view = await decodeView(source, signal)
+export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress, onRemux }: CompressionEngineOptions & { settings: VideoSettings }) {
+  const view = await decodeView(source, { signal, onRemux })
   const original = await movie(view, signal)
+  onProgress?.(undefined)
   const progress = onProgress ? ['-nostats', '-stats_period', '5', '-progress', 'pipe:1'] : []
   const result = await runProcess({ program: 'ffmpeg', args: [...progress, ...conversionArgs(original, settings), '-fs', String(source.size), '-n', output],
     // WHY: Suppress SVT startup banners, not errors. Other processes keep their clean environment.
