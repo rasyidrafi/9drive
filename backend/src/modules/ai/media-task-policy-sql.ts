@@ -15,7 +15,9 @@ export function eligibleMediaSql(cloud = false) {
 }
 
 // DESIGN: Readers join ai_results r and files f. Queue status is not an eligibility condition.
-export function eligibleResultSql() {
+export function eligibleResultSql({ retention = false } = {}) {
+  const current = retention ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM ai_profiles catalog
+    WHERE catalog.id=result_scope.profile_id AND catalog.retired_at IS NULL)`
   const video = videoFaceEnabled()
     ? Prisma.sql`OR (f.mime_type IN (${Prisma.join([...videoFormats])}) AND r.task = 'face.analysis' AND r.video_face_consent = TRUE)`
     : Prisma.empty
@@ -23,6 +25,6 @@ export function eligibleResultSql() {
     AND r.source_version = ${resultSourceVersionSql()}
     AND (r.profile_id IS NULL OR EXISTS (SELECT 1 FROM ai_owner_profiles result_scope
       WHERE result_scope.user_id = r.user_id AND result_scope.profile_id = r.profile_id
-        AND result_scope.disposition IN ('available', 'archived')))
+        AND result_scope.disposition IN ('available', 'archived') ${current}))
     AND (f.mime_type LIKE 'image/%' ${video}))`
 }

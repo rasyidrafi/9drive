@@ -178,7 +178,7 @@ function permitsVideoUpload(policy: AutomationPolicyRow, uploadedAt: Date) {
 }
 
 async function automationProfiles(tx: Tx, userId: string) {
-  const grants = await tx.aiAutomationGrant.findMany({ where: { userId, profileId: { not: null } },
+  const grants = await tx.aiAutomationGrant.findMany({ where: { userId, profileId: { not: null }, profile: { retiredAt: null } },
     distinct: ['profileId'], select: { profileId: true } })
   const profiles = new Map<string, ReturnType<typeof getProfile>>()
   for (const profileId of grants.flatMap(grant => grant.profileId ?? []).sort()) {

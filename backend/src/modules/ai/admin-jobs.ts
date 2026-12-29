@@ -116,5 +116,6 @@ export function jobNotFound() {
 }
 
 export function ownedJobs(userId: string) {
-  return { userId, task: { in: tasks }, file: { userId } } satisfies Prisma.AiJobWhereInput
+  return { userId, task: { in: tasks }, file: { userId },
+    profile: { isNot: { retiredAt: { not: null } } } } satisfies Prisma.AiJobWhereInput
 }

@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { finishErases } from './profile-erase-finalize.js'
-import { eligible, matchesEntry } from './vector-source.js'
+import { eligible, matchesEntry, retained } from './vector-source.js'
 import type { IndexAddress } from './vector/types.js'
 
 type Intent = IndexAddress & { completedAt: Date; scopeEpoch: number }
@@ -48,14 +48,14 @@ export async function beginCleanup(address: IndexAddress, token: string) {
   return (await prisma.$executeRaw`
     UPDATE ai_vector_entries e SET e.state = 'cleanup', e.synced_at = UTC_TIMESTAMP(3)
     WHERE ${scopedEntry(address)} AND ${ownsLease(token)}
-      AND NOT EXISTS (SELECT 1 ${eligible} AND ${matchesEntry})`) > 0
+      AND NOT EXISTS (SELECT 1 ${retained} AND ${matchesEntry})`) > 0
 }
 
 export function finishCleanup(address: IndexAddress, token: string) {
   return prisma.$transaction(async tx => {
     const removed = await tx.$executeRaw`
       DELETE e FROM ai_vector_entries e WHERE ${scopedEntry(address)} AND ${ownsLease(token)}
-        AND NOT EXISTS (SELECT 1 ${eligible} AND ${matchesEntry})`
+        AND NOT EXISTS (SELECT 1 ${retained} AND ${matchesEntry})`
     if (removed === 1) await finishErases(tx, { userId: address.ownerId, profileId: address.profileId })
     return removed
   })

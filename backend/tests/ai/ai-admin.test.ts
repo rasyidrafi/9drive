@@ -93,6 +93,7 @@ function scopeRow(userId: string, profile: string) {
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (key === 'processingGrants' || key === 'compressionGrants') return row[key] == null
+    if (key === 'profile' && value?.isNot?.retiredAt) return row.retiredAt == null
     if (key === 'OR') return value.some((clause: Row) => matches(row, clause))
     if (key === 'published' && value?.is === null) return !results.has(row.id)
     if (value?.in) return value.in.includes(row[key])
@@ -493,6 +494,15 @@ test('backfill is missing-only and binds its snapshot cursor to an exact catalog
   assert.equal((await call('POST', '/jobs', { workerId: peer.id, grant: alternateEmbedding, fileIds: [imageIds[0]] })).status, 400)
   assert.equal((await call('POST', '/jobs', { ...target, grant: { ...embedding, modelRevision: 'unknown' }, fileIds: [imageIds[0]] })).body.code,
     'AI_PROFILE_NOT_ALLOWED')
+})
+
+test('retired profiles cannot be listed, counted, inspected or retried', async () => {
+  const retired = addJob({ ...faceGrant, profileId: profileId(faceGrant), retiredAt: new Date(), status: 'failed' })
+  const listed = await call('GET', '/jobs')
+  assert.equal(listed.body.counts.failed, 0)
+  assert.equal(listed.body.jobs.length, 0)
+  assert.equal((await call('GET', `/jobs/${retired.id}`)).status, 404)
+  assert.equal((await call('POST', `/jobs/${retired.id}/retry`, { faceConsent: true })).status, 404)
 })
 
 test('job list counts all matching jobs but returns only the newest 50; detail and retry cannot cross owners', async () => {

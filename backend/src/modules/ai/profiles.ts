@@ -49,7 +49,7 @@ function validateCatalog(rows: ProfileRow[], active: ProfileSpec[]) {
 
 // WHY: Ignore unused catalog rows, but never silently skip profiles with data.
 function referencedCatalog(active: ProfileSpec[]) {
-  return { where: { OR: [
+  return { where: { retiredAt: null, OR: [
     { id: { in: active.map(profile => profile.id) } },
     { owners: { some: {} } }, { grants: { some: {} } }, { jobs: { some: {} } }, { results: { some: {} } },
   ] } }

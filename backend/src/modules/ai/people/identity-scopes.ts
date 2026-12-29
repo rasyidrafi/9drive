@@ -63,7 +63,7 @@ export async function changePeopleScope(tx: Tx, { userId, config, selection, kin
   const owner = await writer(tx, { userId, revision: selection.revision })
   if (selection.scope === 'profile') {
     const profile = await tx.aiOwnerProfile.findFirst({ where: { userId, profileId: selection.profileId,
-      disposition: { not: 'erasing' }, profile: { task: 'face.analysis' } }, select: { profileId: true } })
+      disposition: { not: 'erasing' }, profile: { task: 'face.analysis', retiredAt: null } }, select: { profileId: true } })
     if (!profile) throw missing()
   }
   if (kind === 'reset') await resetPeople(tx, { userId, selection })
@@ -96,7 +96,7 @@ const emptyProgress = { pending: 0, pendingIndex: 0, failed: 0, processed: 0, re
   mergeQuestions: [] as Awaited<ReturnType<typeof mergeQuestions>> }
 
 async function scopedStatuses(tx: Tx, { userId, config, canRead, workers }: Config & { canRead: boolean; workers: Workers }) {
-  const profiles = await tx.aiOwnerProfile.findMany({ where: { userId, disposition: { not: 'erasing' }, profile: { task: 'face.analysis' } },
+  const profiles = await tx.aiOwnerProfile.findMany({ where: { userId, disposition: { not: 'erasing' }, profile: { task: 'face.analysis', retiredAt: null } },
     orderBy: { profileId: 'asc' }, include: { peopleScope: true, profile: { select: { modelId: true, modelRevision: true } } } })
   const scopes = []
   for (const { profileId, peopleScope, profile, disposition, retainIndex } of profiles) {

@@ -83,7 +83,7 @@ async function profileHealth(store: VectorConfig['store'], scope: ScopeStatus) {
 export async function vectorStatus(config: VectorConfig, userId: string) {
   const [storedPolicy, owners, rows, healthy] = await Promise.all([
     prisma.aiVectorPolicy.findUnique({ where: { userId }, select: { image: true, face: true } }),
-    prisma.aiOwnerProfile.findMany({ where: { userId }, select: { profileId: true, disposition: true, retainIndex: true } }),
+    prisma.aiOwnerProfile.findMany({ where: { userId, profile: { retiredAt: null } }, select: { profileId: true, disposition: true, retainIndex: true } }),
     progress(userId),
     config.store.healthy().catch(() => false),
   ])

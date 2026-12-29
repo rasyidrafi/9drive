@@ -646,6 +646,7 @@ model AiProfile {
   modelRevision String   @map("model_revision") @db.VarChar(96)
   spec          Json
   specDigest    String   @map("spec_digest") @db.Char(64)
+  retiredAt     DateTime? @map("retired_at")
   createdAt     DateTime @default(now()) @map("created_at")
   owners        AiOwnerProfile[]
   grants        AiAutomationGrant[]

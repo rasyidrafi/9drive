@@ -8,17 +8,23 @@ export const MAX_IGNORED_SCAN_COUNT = 20_000
 export const MAX_IGNORED_POINT_IDS = MAX_EXCLUDED_POINT_IDS + 1
 const MAX_IGNORED_RESULT_ID_LENGTH = 256
 
-export const eligible = Prisma.sql`
+function vectorScope(retention: boolean) {
+  return Prisma.sql`
   FROM ai_results r
   JOIN files f ON f.id = r.file_id AND f.user_id = r.user_id
   JOIN users u ON u.id = r.user_id
   JOIN ai_vector_policies p ON p.user_id = r.user_id
   JOIN ai_owner_profiles op ON op.user_id = r.user_id AND op.profile_id = r.profile_id
-  WHERE f.status = 'active' AND f.deleted_at IS NULL AND ${eligibleResultSql()}
+  WHERE f.status = 'active' AND f.deleted_at IS NULL AND ${eligibleResultSql({ retention })}
     AND u.status = 'active' AND u.role = 'admin' AND op.retain_index = TRUE
     AND op.disposition IN ('available', 'archived')
     AND ((r.task = 'image.embedding' AND p.image = TRUE) OR (r.task = 'face.analysis' AND p.face = TRUE))`
 
+}
+
+export const eligible = vectorScope(false)
+// WHY: Retirement alone hides results but does not erase a retained index. Revocation and source deletion still do.
+export const retained = vectorScope(true)
 export const matchesEntry = Prisma.sql`r.id = e.result_id AND r.user_id = e.user_id AND r.profile_id = e.profile_id`
 
 export type CurrentSource = Source & {
@@ -104,7 +110,7 @@ export async function cleanupWork({ after, size, backoff }: Page & { backoff: st
     SELECT e.result_id AS id, e.user_id AS userId, e.profile_id AS profileId FROM ai_vector_entries e
     WHERE e.result_id > ${after}
       ${backoff.length ? Prisma.sql`AND e.profile_id NOT IN (${Prisma.join(backoff)})` : Prisma.empty}
-      AND NOT EXISTS (SELECT 1 ${eligible} AND ${matchesEntry})
+      AND NOT EXISTS (SELECT 1 ${retained} AND ${matchesEntry})
     ORDER BY e.result_id LIMIT ${size}`
 }
 
@@ -124,6 +130,7 @@ export function progress(userId: string, options: { profileId?: string; db?: Pri
       UNION ALL
       SELECT e.profile_id, 'cleanup', 0, NULL, NULL FROM ai_vector_entries e LEFT JOIN wanted w ON w.id = e.result_id
       WHERE e.user_id = ${userId} AND w.id IS NULL ${entryScope}
+        AND NOT EXISTS (SELECT 1 FROM ai_profiles p WHERE p.id=e.profile_id AND p.retired_at IS NOT NULL)
     ) SELECT profile_id AS profileId, state, COUNT(*) AS results, SUM(points) AS points,
       MAX(synced_at) AS lastSyncAt, MIN(sample_id) AS sampleId
       FROM entries GROUP BY profile_id, state`
