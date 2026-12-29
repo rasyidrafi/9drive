@@ -28,7 +28,12 @@ export async function uploadForHls({ call, root, storage, outputs, accountId }: 
 async function waitManifest(path: string, manual = false) {
   const deadline = Date.now() + 60_000
   for (;;) {
-    const response = await fetch(path + '/media.json', { redirect: 'manual' })
+    const read = () => fetch(path + '/media.json', { redirect: 'manual' })
+    let response = await read()
+    if (manual && response.status === 409) {
+      assert.equal(((await response.json()) as { code: string }).code, 'THUMBNAIL_VERSION_STALE')
+      response = await read()
+    }
     assert.equal(response.status, 200)
     const body = await response.json() as { state: string; hls?: string; poster?: string; storyboard?: string }
     if (body.state === 'ready' && (!manual || body.poster?.startsWith('manual-poster-'))) return body

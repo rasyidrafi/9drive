@@ -16,6 +16,7 @@ const REQUEST_TIMEOUT_MS = 8000
 const MAX_RETRY_DELAY_MS = 4000
 const INITIAL_RETRY_DELAY_MS = 1000
 const INITIAL_SOURCE_WAIT_MS = 200
+const HTTP_CONFLICT = 409
 
 function directory(previewUrl: string): URL {
   const base = new URL(
@@ -90,6 +91,17 @@ type PollOptions = {
   timeoutMs?: number
 }
 
+async function requestManifest(url: string, { fetch: send, signal }: { fetch: typeof fetch; signal: AbortSignal }) {
+  const get = () => send(url, { signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
+  const response = await get()
+  if (response.status !== HTTP_CONFLICT) return response
+  // WHY: A manual frame can be published between the source lookup and the poster check.
+  const error: unknown = await response.json()
+  if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'THUMBNAIL_VERSION_STALE') return response
+  signal.throwIfAborted()
+  return await get()
+}
+
 async function readManifest(
   previewUrl: string,
   request: {
@@ -109,13 +121,7 @@ async function readManifest(
   })
   try {
     const read = async () => {
-      const { fetch: fetchManifest } = request
-      const response = await fetchManifest(mediaManifestUrl(previewUrl), {
-        signal: controller.signal,
-        credentials: 'omit',
-        cache: 'no-store',
-        referrerPolicy: 'no-referrer',
-      })
+      const response = await requestManifest(mediaManifestUrl(previewUrl), { fetch: request.fetch, signal: controller.signal })
       if (!response.ok) throw new Error('Media manifest unavailable')
       return parseManifest(previewUrl, await response.json())
     }

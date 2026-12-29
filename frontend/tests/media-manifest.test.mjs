@@ -48,6 +48,31 @@ test('pending manifests expose a poster while polling and preserve it on ready',
   assert.equal(events[1].hls, 'https://drive.test/preview/t/hls/master.m3u8')
 })
 
+test('a poster published during a manifest read refreshes once under the same capability', async () => {
+  const conflict = (code = 'THUMBNAIL_VERSION_STALE') => Response.json({ code }, { status: 409 })
+  const ready = () => Response.json({ state: 'ready', poster: 'manual-poster-current.webp' })
+  for (const [responses, expected, calls] of [
+    [[conflict(), ready()], 'ready', 2],
+    [[conflict(), conflict(), ready()], 'unavailable', 2],
+    [[conflict('OTHER_CONFLICT'), ready()], 'unavailable', 1],
+    [[new Response(null, { status: 403 }), ready()], 'unavailable', 1],
+  ]) {
+    const events = [], requests = []
+    await pollMediaManifest({
+      previewUrl: 'https://drive.test/preview/capability', signal: new AbortController().signal,
+      onUpdate: result => events.push(result),
+      fetch: async (url, init) => {
+        requests.push({ url, signal: init.signal, credentials: init.credentials })
+        return responses.shift()
+      },
+    })
+    assert.equal(requests.length, calls)
+    assert.ok(requests.every(req => req.url === 'https://drive.test/preview/capability/media.json' &&
+      req.signal === requests[0].signal && req.credentials === 'omit'))
+    assert.deepEqual(events.map(result => result.state), [expected])
+  }
+})
+
 test('pending is bounded and missing or malformed manifests fall back to the original', async () => {
   const events = []
   let calls = 0
