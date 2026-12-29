@@ -126,6 +126,7 @@ test('verification router leases a pinned source and rechecks before publishing,
   let changed = false
   const pin = spyOn(direct, 'pinVerificationSource').mockResolvedValue({
     input: { url: 'https://storage.invalid/object', etag: '"etag"' },
+    generation: { version: null, etag: '"etag"', modifiedMs: undefined, mime: undefined },
     recheck: async () => { rechecks++; if (changed) throw new Error('Source changed') }, release: () => { releases++ },
   })
   onTestFinished(() => pin.mockRestore())

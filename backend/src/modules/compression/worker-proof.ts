@@ -25,6 +25,10 @@ async function authorizeProof(tx: Prisma.TransactionClient, { workerId, job, pro
   if (!worker || !parseStoredTasks(worker.compressionGrants).includes(job.task)) conflict()
 }
 
+function providerTime(modifiedMs?: number) {
+  return modifiedMs === undefined ? null : new Date(modifiedMs)
+}
+
 export async function handoffValidated(job: Job, proof: Proof) {
   current(job)
   const row = await staged(job)
@@ -36,6 +40,7 @@ export async function handoffValidated(job: Job, proof: Proof) {
   const original = await inspectSource(job)
   const output = await inspectOutput(job)
   if (original.etag !== job.sourceEtag || row.etag !== output.etag || output.size !== job.outputBytes) conflict()
+  const outputModifiedAt = providerTime(output.modifiedMs)
   await workerTransaction(async tx => {
     await authorizeProof(tx, { workerId, job, proof })
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job), sourceVersion: job.sourceVersion, sha256: proof.outputDigest,
@@ -44,7 +49,8 @@ export async function handoffValidated(job: Job, proof: Proof) {
       data: { status: retain ? 'completed' : 'review', mode: retain ? 'derivative' : job.mode,
         completedAt: retain ? new Date() : null, normalized: proof.normalized,
         partialFrames, workerProof: validationFingerprint({ ...job, partialFrames }, output.etag), processingFinishedAt: new Date(), leaseHash: null,
-        leaseExpiresAt: null, outputEtag: output.etag, expiresAt: retain ? null : new Date(Date.now() + reviewPeriod) } })
+        leaseExpiresAt: null, outputEtag: output.etag, outputModifiedAt,
+        expiresAt: retain ? null : new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()
     const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session, etag: output.etag },
       data: { state: retain ? 'retained' : 'staged', session: null } })

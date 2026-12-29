@@ -189,11 +189,14 @@ model PrivateArtifact {
   bytes       BigInt
   verifiedEtag String? @map("verified_etag") @db.VarChar(1024)
   verifiedVersion String? @map("verified_version") @db.VarChar(1024)
+  verifiedModifiedAt DateTime? @map("verified_modified_at")
+  verifyAfter DateTime? @map("verify_after")
   deleteAfter DateTime? @map("delete_after")
 
   @@unique([accountId, objectKey])
   @@index([userId, fileId])
   @@index([deleteAfter])
+  @@index([userId, verifyAfter])
   @@map("private_artifacts")
 }
 
@@ -1084,6 +1087,7 @@ model CompressionJob {
   partialFrames Int? @map("partial_frames")
   workerProof String? @map("worker_proof") @db.Char(64)
   outputModifiedAt DateTime?
+  outputVerifyAfter DateTime?
   workerPlan String? @db.Text
   priority Int @default(0)
   queuedAt DateTime @default(now())
@@ -1130,6 +1134,7 @@ model CompressionJob {
   @@index([workerId,status])
   @@index([status,processingFinishedAt], map: "compression_job_validation_idx")
   @@index([objectId])
+  @@index([userId, outputVerifyAfter])
   @@map("compression_jobs")
 }
 
@@ -1168,6 +1173,7 @@ model ArchiveJob {
   outputBytes BigInt?
   verifiedEtag String? @db.VarChar(1024)
   verifiedVersion String? @db.VarChar(1024)
+  verifiedModifiedAt DateTime?
   attempts Int @default(0)
   @@index([userId,status,availableAt])
   @@index([expiresAt])

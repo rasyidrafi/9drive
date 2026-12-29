@@ -14,6 +14,17 @@ export function sourcePin(info: { etag?: string; modifiedMs?: number }, proof: {
   return `modified:${modifiedMs}:${digest}`
 }
 
+type Generation = { etag: string | null; version: string | null; modifiedAt?: Date | null }
+
+// WHY: Date-based reads apply only after strong verification of this exact output.
+// WHY: Never use a missing validator to publish, replace, or delete an object.
+export function sameReadGeneration(observed: Generation, verified: Generation) {
+  if (verified.version !== observed.version || !/^"[^"\x00-\x1f\x7f]+"$/.test(verified.etag ?? '')) return false
+  if (observed.etag !== '""') return observed.etag === verified.etag
+  const time = verified.modifiedAt?.getTime()
+  return time !== undefined && time > 0 && time % second === 0 && observed.modifiedAt?.getTime() === time
+}
+
 export function sourceCondition(pin: string) {
   const match = timePin.exec(pin)
   if (!match) {

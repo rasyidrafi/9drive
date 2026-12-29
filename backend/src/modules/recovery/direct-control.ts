@@ -8,6 +8,7 @@ import { createDirectTransfer } from './direct-s3.js'
 import { claimRecoveryJob, finishRecoveryJob, heartbeatRecoveryJob, RECOVERY_MAX_BYTES, type RecoveryClaim } from './job.js'
 import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from './remote-auth.js'
 
+const publicationErrors = new Set(['ARTIFACT_STALE', 'ARTIFACT_MISMATCH', 'ARTIFACT_UNVERIFIED', 'DIRECT_STORAGE_UNSUPPORTED', 'LEASE_STALE'])
 const leaseMs = 60_000
 const retryMs = 60_000
 const leaseTokenBytes = 32
@@ -126,29 +127,38 @@ export class DirectControl {
     })
   }
 
+  private async retryPublication(active: Active, { stage, error }: { stage: string; error: unknown }) {
+    const code = error instanceof HttpError && publicationErrors.has(error.code) ? error.code : 'RECOVERY_WORK_UNAVAILABLE'
+    console.warn('[recovery] Completion failed', stage, code)
+    this.expire(active)
+    await finishRecoveryJob(active.claim, { kind: 'retry', reasonCode: 'RECOVERY_WORK_UNAVAILABLE', delayMs: retryMs, authorize: this.authorize })
+    throw error
+  }
+
   async complete(lease: string, metadata: unknown) {
     return await this.exclusive(async () => {
       const active = this.active(lease)
       const transfer = active.transfer
       if (transfer === undefined) return stale()
       const result = parseCompletion(metadata, active.claim.job.sourceBytes)
+      let stage = 'artifact'
       try {
         const artifact = !('proof' in result) ? undefined
           : await transfer.finish({ ...result.proof, mime: result.outputMime }, new Date(active.expires))
+        stage = 'source'
         await transfer.recheck()
         this.active(lease)
         if (artifact?.ticket) {
           await this.refresh(active)
           return artifact.ticket
         }
+        stage = 'publication'
         const finished = await finishRecoveryJob(active.claim, { ...result, artifactKey: artifact?.artifactKey, kind: 'terminal', authorize: this.authorize })
         if (!finished) return stale()
         this.expire(active)
         return undefined
       } catch (error) {
-        this.expire(active)
-        await finishRecoveryJob(active.claim, { kind: 'retry', reasonCode: 'RECOVERY_WORK_UNAVAILABLE', delayMs: retryMs, authorize: this.authorize })
-        throw error
+        return await this.retryPublication(active, { stage, error })
       }
     })
   }

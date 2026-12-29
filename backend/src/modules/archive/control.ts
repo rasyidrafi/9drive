@@ -90,7 +90,7 @@ async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: Pinn
         contentSha256: file.contentSha256, pendingSha256: null, providerFileId: file.providerFileId, connectedAccountId: file.connectedAccountId })) } })
     if (count !== files.length) unavailable()
     const saved = await tx.archiveJob.updateMany({ where: fence(job), data: { status: 'ready', leaseHash: null, leaseUntil: null,
-      verifiedEtag: generation.etag, verifiedVersion: generation.version } })
+      verifiedEtag: generation.etag, verifiedVersion: generation.version, verifiedModifiedAt: generation.modifiedAt } })
     if (!saved.count) unavailable()
   })
   return undefined

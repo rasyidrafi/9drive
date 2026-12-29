@@ -23,7 +23,7 @@ test.skipIf(!database)('verified recovered compression is retained automatically
   const { reserveSpace } = await import('../src/modules/compression/transfer.js')
   const { queueManual } = await import('../src/modules/compression/queue.js')
   const { enqueueArchive } = await import('../src/modules/archive/metadata.js')
-  const { includeFile } = await import('../src/modules/compression/provider.js')
+  const { includeFile, inspectOutput, inspectOutputForRead } = await import('../src/modules/compression/provider.js')
   const user = await prisma.user.create({ data: { name: 'fixture', email: `${randomUUID()}@example.invalid`, passwordHash: 'unused' } })
   const userId = user.id
   onTestFinished(async () => {
@@ -46,11 +46,14 @@ test.skipIf(!database)('verified recovered compression is retained automatically
     leaseHash: 'd'.repeat(64), leaseExpiresAt: new Date(Date.now() + 60000) }, include: includeFile })
   await prisma.compressionObject.create({ data: { userId, accountId: account.id, jobId: job.id, objectId: 'output', bytes: 1000n,
     state: 'uploading', etag: '"output"', session: encryptText(JSON.stringify({ id: 'output', upload: 'fixture', offset: '1000', parts: ['etag'] })) } })
+  const stamped = new Date('2024-06-01T12:00:00Z')
+  let lastModified = stamped
+  let outputTag = '"output"'
   const heads = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand | ListObjectsV2Command) => {
     if (command instanceof ListObjectsV2Command) return { Contents: [{ Key: 'source', Size: 2000 }, { Key: 'output', Size: 1000 }] }
     assert.ok(command instanceof HeadObjectCommand)
     const source = command.input.Key === 'source'
-    return { $metadata: { httpStatusCode: 200 }, ETag: source ? '"source"' : '"output"',
+    return { $metadata: { httpStatusCode: 200 }, ETag: source ? '"source"' : outputTag, LastModified: lastModified,
       ContentLength: source ? 2000 : 1000, ContentType: source ? 'image/png' : 'image/webp' }
   })
   onTestFinished(() => heads.mockRestore())
@@ -72,6 +75,16 @@ test.skipIf(!database)('verified recovered compression is retained automatically
   const saved = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id }, include: includeFile })
   assert.equal(saved.status, 'completed')
   assert.equal(saved.mode, 'derivative')
+  assert.equal(saved.outputModifiedAt?.getTime(), stamped.getTime())
+  outputTag = '""'
+  assert.equal((await inspectOutputForRead(saved)).size, 1000n)
+  await assert.rejects(inspectOutput(saved))
+  lastModified = new Date(stamped.getTime() + 1000)
+  await assert.rejects(inspectOutputForRead(saved))
+  lastModified = stamped
+  outputTag = '"changed"'
+  await assert.rejects(inspectOutputForRead(saved))
+  outputTag = '"output"'
   assert.equal(saved.expiresAt, null)
   assert.equal(saved.file.providerFileId, 'source')
   assert.equal(saved.file.contentSha256, proof.sourceDigest)

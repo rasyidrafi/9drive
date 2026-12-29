@@ -6,6 +6,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { isNotFound } from '../compression/s3-object.js'
 import type { ArtifactSource } from './direct-artifact.js'
+import { sameReadGeneration } from './source-condition.js'
 import { requireStorageEtag } from './direct-requirements.js'
 import { requestQuotaRefresh } from './quota-holds.js'
 import { acquireS3Client, getS3ConfigForAccount } from './s3.service.js'
@@ -18,7 +19,7 @@ function stale(): never {
   throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_STALE', 'The source or its storage has changed.')
 }
 
-export type ArtifactGeneration = { etag: string; version: string | null }
+export type ArtifactGeneration = { etag: string; version: string | null; modifiedAt?: Date | null }
 type RecordOptions = { key: string; bytes: number; digest: string }
 
 // WHY: Register while the source is still locked. A signed PUT can outlive both a lease and its job.
@@ -45,14 +46,16 @@ function artifactIdentity(file: ArtifactSource, artifact: RecordOptions) {
 
 export async function confirmArtifactGeneration(file: ArtifactSource, artifact: RecordOptions & ArtifactGeneration) {
   const where = artifactIdentity(file, artifact)
-  const updated = await prisma.privateArtifact.updateMany({ where: { ...where, verifiedEtag: null }, data: { verifiedEtag: artifact.etag, verifiedVersion: artifact.version } })
+  const updated = await prisma.privateArtifact.updateMany({ where: { ...where, verifiedEtag: null }, data: { verifiedEtag: artifact.etag, verifiedVersion: artifact.version, verifiedModifiedAt: artifact.modifiedAt } })
   if (!updated.count) await requireArtifactGeneration(file, artifact)
 }
 
 export async function requireArtifactGeneration(file: ArtifactSource, artifact: RecordOptions & ArtifactGeneration) {
   const row = await prisma.privateArtifact.findFirst({ where: artifactIdentity(file, artifact),
-    select: { objectKey: true, verifiedEtag: true, verifiedVersion: true } })
-  if (row?.objectKey !== artifact.key || row.verifiedEtag !== artifact.etag || row.verifiedVersion !== artifact.version) stale()
+    select: { objectKey: true, verifiedEtag: true, verifiedVersion: true, verifiedModifiedAt: true } })
+  if (row?.objectKey !== artifact.key || !sameReadGeneration(artifact, {
+    etag: row.verifiedEtag, version: row.verifiedVersion, modifiedAt: row.verifiedModifiedAt,
+  })) stale()
 }
 
 function checkKey(objectKey: string) {

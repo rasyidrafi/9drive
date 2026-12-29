@@ -1,6 +1,6 @@
 import { Prisma, type File } from '@prisma/client'
 import { artifactNeedsRepair } from '../s3/direct-artifact.js'
-import { recoverySourceFence } from './job.js'
+import { recoverySourceFence } from './source-fence.js'
 import type { Request, Response } from 'express'
 import { lookupRecoveryPresentation } from './lookup.js'
 import { prisma } from '../../config/prisma.js'

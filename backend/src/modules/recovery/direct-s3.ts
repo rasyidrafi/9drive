@@ -49,10 +49,11 @@ async function pinSource({ client, bucket }: Storage, { file, signal, verifying 
     { expiresIn: ticketSeconds, signableHeaders: new Set([condition.header]) })
   const url = signedStorageUrl(signed)
   if (url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes(condition.header) !== true) throw new DirectStorageUnsupported()
-  return { input: { url: signed, ...condition.ticket }, async recheck() {
+  const generation = { version: head.VersionId ?? null, etag: head.ETag, modifiedMs: head.LastModified?.getTime(), mime: head.ContentType }
+  return { input: { url: signed, ...condition.ticket }, generation, async recheck() {
     const current = await inspect()
     if (current.ETag !== head.ETag || current.VersionId !== head.VersionId || current.ContentLength !== head.ContentLength ||
-      current.LastModified?.getTime() !== head.LastModified?.getTime()) throw new Error('Source changed')
+      current.ContentType !== head.ContentType || current.LastModified?.getTime() !== head.LastModified?.getTime()) throw new Error('Source changed')
   } }
 }
 

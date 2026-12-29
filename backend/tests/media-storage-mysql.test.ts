@@ -18,7 +18,7 @@ const digest = 'ab'.repeat(32)
 const bytes = 42
 const client = new S3Client({ region: 'us-east-1', endpoint: 'https://s3.example.test', forcePathStyle: true,
   credentials: { accessKeyId: 'test', secretAccessKey: 'test' } })
-let head: { ContentLength: number; ContentType: string; ChecksumSHA256?: string; ETag?: string } = { ContentLength: bytes, ContentType: 'image/webp', ETag: '"first"', ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }
+let head: { ContentLength: number; ContentType: string; ChecksumSHA256?: string; ETag?: string; LastModified?: Date } = { ContentLength: bytes, ContentType: 'image/webp', ETag: '"first"', ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }
 let onHead: (() => Promise<void>) | undefined
 let commands: HeadObjectCommand[] = []
 let expectedAccount = ''
@@ -128,6 +128,27 @@ describe.skipIf(!testDatabase)('direct publication with disposable MySQL', () =>
     assert.equal(finished.status, 'completed')
     const row = await prisma.privateArtifact.findFirstOrThrow({ where: { fileId: finished.fileId } })
     assert.equal(row.verifiedEtag, '"second"')
+  }, 30_000)
+
+  test('delivery pins the verified timestamp after ETag loss and still rejects changed or unpublished generations', async () => {
+    const { prisma, job, publish, access } = await fixture()
+    const { signArtifactGet } = await import('../src/modules/s3/direct-artifact.js')
+    const { thumbnailArtifact } = await import('../src/modules/media/artifact.js')
+    head.LastModified = new Date('2024-06-01T12:00:00Z')
+    await publish({ ...access, action: 'sign' })
+    head.ETag = '""'
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'DIRECT_STORAGE_UNSUPPORTED' })
+    head.ETag = '"first"'
+    await publish({ ...access, action: 'ack' })
+    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id }, include: { file: true } })
+    const artifact = thumbnailArtifact(saved)
+    assert.ok(artifact)
+    head.ETag = '""'
+    assert.equal(new URL(await signArtifactGet(saved.file, artifact)).protocol, 'https:')
+    head.LastModified = new Date('2024-06-01T12:00:01Z')
+    await assert.rejects(signArtifactGet(saved.file, artifact), { code: 'ARTIFACT_STALE' })
+    delete head.LastModified
+    await assert.rejects(signArtifactGet(saved.file, artifact), { code: 'ARTIFACT_STALE' })
   }, 30_000)
 
   test('rejects mismatched digests without completing the job', async () => {

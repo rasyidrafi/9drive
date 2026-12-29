@@ -373,13 +373,21 @@ async function encodeJob(client: CompressionWorkerClientLike, context: EncodeJob
   if (secondFailure !== null) throw secondFailure.validationError
 }
 
-async function reportFailure(client: CompressionWorkerClientLike, { job, signal, error, timeoutMs }: JobRun & {
-  error: unknown; timeoutMs: number
+function failureCode(error: unknown) {
+  if (error instanceof CompressionWorkerError) return error.code
+  if (error instanceof VideoQualityError) return 'VIDEO_QUALITY'
+  if (error instanceof Error && error.message === 'Unsafe or unsupported compression output') return 'VALIDATION_FAILED'
+  return 'WORKER_FAILED'
+}
+
+async function reportFailure(client: CompressionWorkerClientLike, { job, signal, error, timeoutMs, stage }: JobRun & {
+  error: unknown; timeoutMs: number; stage: StageReport['name']
 }): Promise<void> {
   if (signal.aborted || (error instanceof CompressionWorkerError && error.code === 'LEASE_LOST')) return
   const failSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   const detail = workerCapacityCode(error)
   if (detail) return await skipJob(client, { job, signal: failSignal, reason: 'unsupported', detail })
+  console.warn('[compression] Attempt failed', stage, failureCode(error))
   await client.fail(job, failSignal).catch(() => undefined)
 }
 
@@ -438,7 +446,7 @@ export async function processCompressionJob(
     directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))
     await encodeJob(client, { job, task, signal: workSignal, engine, directory, report })
   } catch (error) {
-    await reportFailure(client, { job, signal: workSignal, error, timeoutMs: options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS })
+    await reportFailure(client, { job, signal: workSignal, error, stage: report.sample().name, timeoutMs: options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS })
   } finally {
     stopRenewal.abort()
     await renewal

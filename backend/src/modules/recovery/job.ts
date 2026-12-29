@@ -1,3 +1,4 @@
+import { recoverySourceFence } from './source-fence.js'
 import { verifiedGifCoverage, type RecoveryCoverage } from './coverage.js'
 import type { File, MediaRecoveryJob, Prisma } from '@prisma/client'
 import { createHash, randomBytes } from 'node:crypto'
@@ -62,14 +63,6 @@ export async function retryRecoveryForUpgrade(tx: Prisma.TransactionClient, file
 // WHY: The executor must verify committed digests and provider generation before use.
 export async function sourceVerifiedInTransaction(tx: Prisma.TransactionClient, options: { file: File; enabled: boolean }): Promise<void> {
   await enqueueRecoveryInTransaction(tx, options)
-}
-
-export function recoverySourceFence(file: File): Prisma.FileWhereInput {
-  return { id: file.id, userId: file.userId, status: 'active', deletedAt: null,
-    provider: file.provider, connectedAccountId: file.connectedAccountId, providerFileId: file.providerFileId,
-    checksum: file.checksum, sizeBytes: file.sizeBytes, mimeType: file.mimeType,
-    contentSha256: file.contentSha256, pendingSha256: null, user: { status: 'active' },
-    connectedAccount: { userId: file.userId, provider: file.provider, status: 'connected' } }
 }
 
 // WHY: Verification can finish while enrollment is paused; resume only existing jobs.
@@ -216,7 +209,7 @@ function terminalUpdate(result: Extract<RecoveryResult, { kind: 'terminal' }>): 
   return { status: result.outcome === 'NOT_MEDIA' ? 'NOT_MEDIA' : result.outcome === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'READY',
     ...(result.outcome === 'NORMAL' ? { previewRestricted: false } : {}),
     detectedKind: result.detectedKind, detectedFormat: result.detectedFormat, detectedMimeType: result.detectedMimeType,
-    outcome: result.outcome, reasonCode: result.reasonCode, artifactKey: result.artifactKey, outputMime: result.outputMime,
+    outcome: result.outcome, reasonCode: result.reasonCode ?? null, artifactKey: result.artifactKey, outputMime: result.outputMime,
     outputBytes: result.outputBytes, outputDigest: result.outputDigest, coverageSummary: result.coverage, completedAt: new Date() }
 }
 

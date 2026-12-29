@@ -1,4 +1,5 @@
 import { requireStorageEtag, signedStorageUrl } from './direct-requirements.js'
+import { sameReadGeneration, sourceCondition, sourcePin } from './source-condition.js'
 import { isNotFound } from '../compression/s3-object.js'
 import { type ArtifactGeneration, confirmArtifactGeneration, registerArtifact, requireArtifactGeneration } from './private-artifacts.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -73,14 +74,19 @@ export function artifactNeedsRepair(error: unknown): boolean {
 
 type Storage = Awaited<ReturnType<typeof storage>>
 
-function checkHead(head: HeadObjectCommandOutput, { options, checksum, multipart }: {
-  options: ArtifactOptions; checksum: string; multipart: boolean
+function observedGeneration(head: HeadObjectCommandOutput, read = false) {
+  const etag = read && head.ETag === '""' ? head.ETag : requireStorageEtag(head.ETag)
+  return { etag, version: head.VersionId ?? null, modifiedAt: head.LastModified ?? null }
+}
+
+function checkHead(head: HeadObjectCommandOutput, { options, checksum, multipart, read }: {
+  options: ArtifactOptions; checksum: string; multipart: boolean; read?: boolean
 }) {
   if (head.ContentLength !== options.bytes || head.ContentType !== options.mime ||
       (head.ContentEncoding !== undefined && head.ContentEncoding !== 'identity')) mismatch()
   // WHY: Multipart SHA-256 can be composite. The worker verifies the full bytes with a pinned readback.
   if (!multipart && head.ChecksumSHA256 !== undefined && head.ChecksumSHA256 !== checksum) mismatch()
-  return { etag: requireStorageEtag(head.ETag), version: head.VersionId ?? null }
+  return observedGeneration(head, read)
 }
 
 async function inspectMetadata(store: Storage, key: string) {
@@ -126,10 +132,10 @@ async function checkedGeneration(file: ArtifactSource, { options, store, checksu
 }) {
   const head = await inspectMetadata(store, options.key)
   const recovery = options.key.startsWith('.9drive-private/recovery-v1/')
-  const generation = checkHead(head, { options, checksum, multipart: recovery })
+  const generation = checkHead(head, { options, checksum, multipart: recovery, read: true })
   if (recovery && head.Metadata?.sha256 !== undefined && head.Metadata.sha256 !== options.digest) mismatch()
   if (options.key.startsWith('.9drive-private/archives/')) {
-    if (generation.etag !== options.archiveGeneration?.etag || generation.version !== options.archiveGeneration.version) mismatch()
+    if (!options.archiveGeneration || !sameReadGeneration(generation, options.archiveGeneration)) mismatch()
   } else await requireArtifactGeneration(file, { ...options, ...generation })
   return generation
 }
@@ -139,7 +145,19 @@ export async function signArtifactInput(file: ArtifactSource, options: Retrieval
   const store = await storage(file)
   try {
     const generation = await checkedGeneration(file, { options, store, checksum })
-    return await readbackTicket(store, { ...generation, key: options.key, range: options.range, expiresAt: options.expiresAt })
+    if (generation.etag !== '""') {
+      return await readbackTicket(store, { ...generation, key: options.key, range: options.range, expiresAt: options.expiresAt })
+    }
+    const pin = sourcePin({ etag: generation.etag, modifiedMs: generation.modifiedAt?.getTime() }, { digest: options.digest })
+    const condition = sourceCondition(pin)
+    const command = new GetObjectCommand({ Bucket: store.bucket, Key: options.key, VersionId: generation.version ?? undefined,
+      ...condition.command, Range: options.range })
+    const url = signedStorageUrl(await getSignedUrl(store.client, command, {
+      ...signingWindow(options.expiresAt), signableHeaders: new Set([condition.header, 'range']),
+    }))
+    const signed = url.searchParams.get('X-Amz-SignedHeaders')?.split(';')
+    if (!signed?.includes(condition.header) || (options.range !== undefined && !signed.includes('range'))) mismatch()
+    return { url: url.href, ...condition.ticket }
   } finally { store.release() }
 }
 

@@ -16,16 +16,17 @@ const { prepareSource, processingSource, serveProviderInput, registerPreviewChec
 const { processingDir } = await import('../src/modules/workers/processing-store.js')
 const id = '00000000-0000-4000-8000-000000000001'
 const digest = 'a'.repeat(64)
+const modifiedAt = new Date('2024-06-01T12:00:00Z')
 const file = () => ({ id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 's3',
   providerFileId: 'original', mimeType: 'image/jpeg', sizeBytes: 3n, checksum: null, compressedVersion: null,
   status: 'active', deletedAt: null, connectedAccount: { id: 'account', userId: 'owner', status: 'connected', provider: 's3' } })
 
 type FileFixture = ReturnType<typeof file>
-async function fixture(run: (state: { current: FileFixture; restricted: boolean; etag: string; bytes: number; heads: number }) => Promise<void>) {
+async function fixture(run: (state: { current: FileFixture; restricted: boolean; etag: string; bytes: number; heads: number; modified: Date }) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'processing-recovery-'))
   const oldRoot = process.env.RENDITION_ROOT, oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
   const originalFile = prisma.file.findFirst, originalRecovery = prisma.mediaRecoveryJob.findFirst, originalConfig = prisma.s3StorageConfig.findFirstOrThrow
-  const state = { current: file(), restricted: false, etag: '"etag-v1"', bytes: 3, heads: 0 }
+  const state = { current: file(), restricted: false, etag: '"etag-v1"', bytes: 3, heads: 0, modified: modifiedAt }
   process.env.RENDITION_ROOT = root
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   const originalArtifact = prisma.privateArtifact.findFirst
@@ -36,7 +37,7 @@ async function fixture(run: (state: { current: FileFixture; restricted: boolean;
     assert.equal(where.bytes, 42n)
     assert.equal(where.digest, digest)
     assert.equal(where.deleteAfter, null)
-    return { objectKey: where.objectKey, verifiedEtag: '"etag-v1"', verifiedVersion: null }
+    return { objectKey: where.objectKey, verifiedEtag: '"etag-v1"', verifiedVersion: null, verifiedModifiedAt: modifiedAt }
   })
   const encrypted = encryptText('fixture')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ region: 'us-east-1', endpoint: 'https://storage.example.test',
@@ -52,7 +53,7 @@ async function fixture(run: (state: { current: FileFixture; restricted: boolean;
     state.heads++
     const key = command.input.Key!
     const artifact = key.startsWith('.9drive-private/')
-    return { ETag: state.etag, ContentLength: state.bytes, ContentType: artifact ? 'image/webp' : 'image/jpeg',
+    return { ETag: state.etag, LastModified: state.modified, ContentLength: state.bytes, ContentType: artifact ? 'image/webp' : 'image/jpeg',
       ...(artifact && { ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }), $metadata: { httpStatusCode: 200 } }
   }) as typeof S3Client.prototype.send)
   try { await mkdir(processingDir(id), { recursive: true }); await run(state) }
@@ -125,7 +126,17 @@ test('AI and people preview tickets require a current registered producer and ve
     assert.equal(await serve(), true)
     assert.equal(ticket.etag, state.etag)
     assert.ok(new URL(ticket.url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match'))
+    state.etag = '""'
+    await serve()
+    assert.equal(ticket.lastModified, modifiedAt.toUTCString())
+    assert.equal(ticket.sha256, digest)
+    assert.equal(ticket.etag, undefined)
+    assert.ok(new URL(ticket.url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-unmodified-since'))
+    state.modified = new Date(modifiedAt.getTime() + 1000)
     ticket = undefined
+    await assert.rejects(serve, { code: 'ARTIFACT_STALE' })
+    assert.equal(ticket, undefined)
+    state.modified = modifiedAt
     state.etag = '"changed"'
     await assert.rejects(serve, { code: 'ARTIFACT_STALE' })
     assert.equal(ticket, undefined)

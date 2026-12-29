@@ -8,12 +8,28 @@ import { checkRecoverySandbox } from './modules/recovery/sandbox.js'
 const archiveTimeoutMs = 1_800_000
 const idleDelayMs = 2_000
 
+const failureStages = new Map([
+  ['Recovery input download failed', 'input'],
+  ['Recovery part upload failed', 'part'],
+  ['Recovery coordinator request failed', 'control'],
+  ['Invalid recovery output', 'validation'],
+  ['Recovery completion failed', 'completion'],
+  ['Stored output did not match the verified output', 'readback'],
+  ['Invalid verification response', 'ticket'],
+  ['Invalid verification ticket', 'ticket'],
+  ['Recovery verification failed', 'verification'],
+])
+
+function failureStage(error: unknown) {
+  return error instanceof Error ? failureStages.get(error.message) ?? 'unknown' : 'unknown'
+}
+
 async function processNext(signal: AbortSignal, operation: () => Promise<boolean>) {
   if (signal.aborted) return false
   try {
     return await operation()
-  } catch {
-    if (!controller.signal.aborted) console.error('Direct worker attempt failed')
+  } catch (error) {
+    if (!controller.signal.aborted) console.error('Direct worker attempt failed', failureStage(error))
     return false
   }
 }

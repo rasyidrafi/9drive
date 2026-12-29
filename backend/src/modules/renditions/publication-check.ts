@@ -1,0 +1,86 @@
+import { prisma } from '../../config/prisma.js'
+import type { File, Prisma } from '@prisma/client'
+import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
+import { recoverySourceFence } from '../recovery/source-fence.js'
+import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from '../recovery/remote-auth.js'
+import type { VerifiedType } from '../recovery/verified-type.js'
+import type { pinVerificationSource } from '../recovery/direct-s3.js'
+
+type Generation = Awaited<ReturnType<typeof pinVerificationSource>>['generation']
+type Proof = { digest: string; pinned: PinnedRecoveryWorker; detectedType?: VerifiedType; generation: Generation }
+const maxMimeLength = 191
+
+function validPublication(file: File) {
+  return file.provider === 's3' && file.pendingSha256 === null && isCurrentSourceCompressed(file) &&
+    /^"[^"\x00-\x1f\x7f]+"$/.test(file.checksum ?? '') && /^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')
+}
+
+function publication(file: File): Prisma.CompressionJobWhereInput {
+  return { userId: file.userId, fileId: file.id, status: 'completed', objectId: file.providerFileId,
+    sha256: file.contentSha256, outputBytes: file.sizeBytes, outputMime: file.mimeType, outputEtag: file.checksum }
+}
+
+function current(file: File): Prisma.FileWhereInput {
+  return { ...recoverySourceFence(file), compressedVersion: file.compressedVersion, storageMimeType: file.storageMimeType,
+    verifyAfter: file.verifyAfter, updatedAt: file.updatedAt }
+}
+
+// WHY: A changed MIME label or lost validator cannot authorize a ranged read.
+// WHY: A pinned worker must attest the complete immutable published object first.
+export async function requestPublicationCheck(file: File, etag: string) {
+  if (file.verifyAfter !== null || !validPublication(file) || (etag !== '""' && etag !== file.checksum)) return
+  if (!await prisma.compressionJob.findFirst({ where: publication(file), select: { id: true } })) return
+  await prisma.file.updateMany({ where: current(file), data: { verifyAfter: new Date(), updatedAt: file.updatedAt } })
+}
+
+function verifiedLabel(file: File, { digest, detectedType, generation }: Proof) {
+  if (!validPublication(file) || file.contentSha256 !== digest || detectedType !== file.mimeType) return false
+  if (generation.etag !== '""' && generation.etag !== file.checksum) return false
+  const label = generation.mime ?? ''
+  if (label === '') return true
+  const type = label.split(';', 1)[0]
+  return label.length <= maxMimeLength && /^[ -~]+$/.test(label) && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type)
+}
+
+async function retryMissingFrames(tx: Prisma.TransactionClient, file: File) {
+  const version = sourceVersion(file)
+  const now = new Date()
+  await tx.mediaJob.updateMany({ where: { fileId: file.id, userId: file.userId, sourceVersion: version,
+    task: { in: ['image.thumbnail', 'video.thumbnail'] }, status: 'failed', errorCode: { in: ['INPUT_UNAVAILABLE', 'LEASE_EXPIRED'] },
+    leaseHash: null, leaseExpiresAt: null, outputKey: null, outputBytes: null },
+    data: { status: 'queued', attempt: 0, availableAt: now, queuedAt: now, workerId: null, errorCode: null, sourceEtag: null,
+      progressPercent: null, etaAt: null, startedAt: null, processingFinishedAt: null, completedAt: null } })
+  await tx.thumbnailOverride.updateMany({ where: { fileId: file.id, requestSource: version, requestId: { not: null },
+    requestTimestampMs: { not: null }, requestStatus: 'failed', claimToken: null, claimExpiresAt: null },
+    data: { requestStatus: 'queued', attempts: 0, availableAt: now } })
+}
+
+async function refreshDate(tx: Prisma.TransactionClient, { file, generation }: { file: File; generation: Generation }) {
+  const where = publication(file)
+  const row = await tx.compressionJob.findFirst({ where, select: { id: true, outputModifiedAt: true, updatedAt: true } })
+  if (!row) throw new Error('Publication changed')
+  const { modifiedMs, etag } = generation
+  if (etag !== '""' || modifiedMs === undefined || row.outputModifiedAt?.getTime() === modifiedMs) return false
+  const changed = await tx.compressionJob.updateMany({ where: { ...where, ...row },
+    data: { outputModifiedAt: new Date(modifiedMs), updatedAt: row.updatedAt } })
+  if (changed.count !== 1) throw new Error('Publication changed')
+  return true
+}
+
+export async function acceptPublicationCheck(file: File, proof: Proof) {
+  const accepted = verifiedLabel(file, proof)
+  const label = proof.generation.mime ?? ''
+  const storageMimeType = label === '' || label === file.mimeType ? null : label
+  return await prisma.$transaction(async tx => {
+    if (!await authorizeRecoveryPublication(tx, { pinned: proof.pinned, ownerId: file.userId })) return false
+    if (file.verifyAfter === null || file.verifyAfter.getTime() <= Date.now()) return false
+    const updated = await tx.file.updateMany({ where: current(file), data: {
+      verifyAfter: null, updatedAt: file.updatedAt, ...(accepted && { storageMimeType }),
+    } })
+    if (!updated.count) return false
+    if (!accepted) return true
+    const refresh = await refreshDate(tx, { file, generation: proof.generation })
+    if (refresh || storageMimeType !== file.storageMimeType) await retryMissingFrames(tx, file)
+    return true
+  })
+}

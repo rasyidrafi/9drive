@@ -1,4 +1,4 @@
-import { sourcePin } from '../s3/source-condition.js'
+import { sameReadGeneration, sourcePin } from '../s3/source-condition.js'
 import { requireStorageEtag } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ConnectedAccount, File, CompressionJob } from '@prisma/client'
@@ -51,12 +51,28 @@ export async function inspectSource(job: Job) {
     ((file.checksum ?? '') !== '' && file.checksum !== info.checksum)) conflict()
   return info
 }
+async function outputHead(job: Job) {
+  if (job.objectId == null || job.objectId === '' || job.objectId === job.file.providerFileId) conflict()
+  const info = await current(job).inspect(job.file, job.objectId)
+  if (!info || info.id !== job.objectId || info.size !== job.outputBytes || info.mimeType !== job.outputMime) conflict()
+  return info
+}
+
+function checkedOutput(job: Job, info: ObjectInfo) {
+  if (job.outputEtag != null && job.outputEtag !== '' && job.outputEtag !== info.etag) conflict()
+  return requireEtag(info)
+}
+
 export async function inspectOutput(job: Job) {
-  if (job.objectId === null || job.objectId === '' || job.objectId === job.file.providerFileId) conflict()
-  current(job)
-  const info = requireEtag(await inspectVersion(job.file, { id: job.objectId, etag: job.outputEtag,
-    size: job.outputBytes, sha256: job.sha256 }))
-  if (info.id !== job.objectId || info.size !== job.outputBytes || info.mimeType !== job.outputMime ||
-    ((job.outputEtag ?? '') !== '' && job.outputEtag !== info.etag)) conflict()
+  return checkedOutput(job, await outputHead(job))
+}
+
+export async function inspectOutputForRead(job: Job) {
+  const info = await outputHead(job)
+  if (info.etag !== '""') return checkedOutput(job, info)
+  if (job.workerProof == null || job.sha256 == null || !['review', 'completed'].includes(job.status) ||
+    !sameReadGeneration({ etag: info.etag, version: info.versionId ?? null,
+      modifiedAt: info.modifiedMs === undefined ? null : new Date(info.modifiedMs) },
+    { etag: job.outputEtag, version: null, modifiedAt: job.outputModifiedAt })) conflict()
   return info
 }

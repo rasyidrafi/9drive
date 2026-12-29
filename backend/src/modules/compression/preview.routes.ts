@@ -3,7 +3,7 @@ import { Router } from 'express'
 import { requireAuth, authenticatedUser, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { prisma } from '../../config/prisma.js'
 import { tokenHash } from '../workers/runtime.js'
-import { conflict, current, includeFile, inspectSource, inspectOutput } from './provider.js'
+import { conflict, current, includeFile, inspectSource, inspectOutputForRead } from './provider.js'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { withS3 } from './s3-object.js'
@@ -50,7 +50,7 @@ async function checkPreview(id: string, token: string) {
 
 async function signedPreview(job: Awaited<ReturnType<typeof review>>, kind: 'original' | 'output') {
   if (job.file.provider !== 's3' || job.outputEtag === null || job.outputEtag === '' || job.workerProof !== validationFingerprint(job, job.outputEtag)) conflict()
-  const object = kind === 'original' ? await inspectSource(job) : await inspectOutput(job)
+  const object = kind === 'original' ? await inspectSource(job) : await inspectOutputForRead(job)
   const url = await withS3(job.file, async ({ client, bucket }) => await getSignedUrl(client,
     new GetObjectCommand({ Bucket: bucket, Key: object.id, VersionId: object.versionId,
       ResponseContentType: object.mimeType, ResponseContentDisposition: job.mode === 'derivative' ? 'attachment' : 'inline', ResponseCacheControl: 'private, no-store' }),

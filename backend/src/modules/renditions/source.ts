@@ -1,3 +1,4 @@
+import { requestPublicationCheck } from './publication-check.js'
 import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
 import type { provider } from '../compression/provider.js'
@@ -27,8 +28,12 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
   }
   if (!info) rejectSource('MISSING')
   if (!matchesIdentity(info, { file, total })) rejectSource('IDENTITY')
-  if (!await matchesPublishedOutput(file, info)) rejectSource(info.etag === '""' ? 'DATED_GENERATION' : 'CHECKSUM')
-  if (!hasExpectedMimeType(info, file)) rejectSource('MEDIA_TYPE')
+  const matches = await matchesPublishedOutput(file, info)
+  if (!matches || !hasExpectedMimeType(info, file)) {
+    await requestPublicationCheck(file, info.etag)
+    if (matches) rejectSource('MEDIA_TYPE')
+    rejectSource(info.etag === '""' ? 'DATED_GENERATION' : 'CHECKSUM')
+  }
   return info
 }
 

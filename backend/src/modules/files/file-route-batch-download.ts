@@ -22,7 +22,7 @@ export async function downloadBatchFiles(req: AuthRequest, res: Response) {
   const file = destination(job, await archiveSources(job))
   if (job.verifiedEtag === null || job.verifiedEtag === '') unavailable()
   const url = await signArtifactGet(file, { ...archiveArtifact(job), expiresAt: job.expiresAt,
-    archiveGeneration: { etag: job.verifiedEtag, version: job.verifiedVersion } })
+    archiveGeneration: { etag: job.verifiedEtag, version: job.verifiedVersion, modifiedAt: job.verifiedModifiedAt } })
   await archiveSources(job)
   if (job.expiresAt <= new Date()) unavailable()
   return res.json({ ...state, url })
