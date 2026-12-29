@@ -4,7 +4,7 @@ import { addAbortSignal, type Readable } from 'node:stream'
 import { prisma } from '../../config/prisma.js'
 import type { ObjectInfo, Source } from '../compression/provider.js'
 import { abortable } from '../renditions/source-provider.js'
-import { inspectContent, invalidContent, openContent, requireSameVersion } from './content-verification-source.js'
+import { hasUsableEtag, inspectContent, invalidContent, openContent, requireSameVersion } from './content-verification-source.js'
 
 type HashOptions = { file: Source; version: ObjectInfo; signal: AbortSignal }
 const ZERO_BYTES = 0n
@@ -35,18 +35,34 @@ async function hashBody(body: Readable, { file, version, signal }: HashOptions) 
   return sha256.digest('hex')
 }
 
+function expectedUploadDigest(file: Source, version: ObjectInfo): string | undefined {
+  const claim = file.pendingSha256
+  if (file.provider !== 's3' || hasUsableEtag(version.etag) || claim === null || !/^[a-f\d]{64}$/i.test(claim)) return
+  return claim.toLowerCase()
+}
+
+function assertVerifiedVersion({ before, after, expectedDigest, result }: {
+  before: ObjectInfo; after: ObjectInfo; expectedDigest?: string; result: string
+}) {
+  if (expectedDigest === undefined) return requireSameVersion(before, after)
+  // WHY: An empty ETag is not a validator. Only the expected bytes can prove this upload.
+  if (result !== expectedDigest || after.mimeType !== before.mimeType ||
+      after.modifiedMs !== before.modifiedMs || after.versionId !== before.versionId) throw invalidContent()
+}
+
 async function readVerifiedContent(options: { file: Source; signal: AbortSignal }) {
   const { signal } = options
   try {
     const version = await inspectContent(options)
-    const download = await openContent({ ...options, version })
+    const expectedDigest = expectedUploadDigest(options.file, version)
+    const download = await openContent({ ...options, version, expectedDigest })
     let result: string
     try {
       result = await hashBody(download.body, { ...options, version })
     } finally {
       download.close()
     }
-    requireSameVersion(version, await inspectContent(options))
+    assertVerifiedVersion({ before: version, after: await inspectContent(options), expectedDigest, result })
     return result
   } catch {
     signal.throwIfAborted()

@@ -56,9 +56,9 @@ function mockDatabase(source: File | null) {
   return { reads, writes }
 }
 
-type S3Fixture = { size?: number; afterEtag?: string; responseEtag?: string; body?: Readable; mimeType?: string }
+type S3Fixture = { size?: number; beforeEtag?: string; afterEtag?: string; responseEtag?: string; body?: Readable; mimeType?: string }
 
-function mockS3({ size = bytes.length, afterEtag = etag, responseEtag = etag,
+function mockS3({ size = bytes.length, beforeEtag = etag, afterEtag = beforeEtag, responseEtag = beforeEtag,
   body = Readable.from([bytes.subarray(0, 3), bytes.subarray(3)]), mimeType = 'application/octet-stream' }: S3Fixture = {}) {
   replaceMethod({ model: prisma.s3StorageConfig, name: 'findFirstOrThrow', fn: async () => ({
     bucket: 'bucket', region: 'us-east-1', endpoint: null, forcePathStyle: false,
@@ -68,12 +68,12 @@ function mockS3({ size = bytes.length, afterEtag = etag, responseEtag = etag,
   const request = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
     if (command instanceof HeadObjectCommand) {
       calls.push('HEAD')
-      return { ContentLength: size, ContentType: mimeType, ETag: calls.length === 1 ? etag : afterEtag,
+      return { ContentLength: size, ContentType: mimeType, ETag: calls.length === 1 ? beforeEtag : afterEtag,
         $metadata: { httpStatusCode: 200 } }
     }
     assert.ok(command instanceof GetObjectCommand)
     calls.push('GET')
-    assert.equal(command.input.IfMatch, etag)
+    assert.equal(command.input.IfMatch, beforeEtag === '""' ? undefined : beforeEtag)
     assert.equal(command.input.Range, undefined)
     return { Body: body, ContentLength: size, ETag: responseEtag, $metadata: { httpStatusCode: 200 } }
   })
@@ -97,6 +97,27 @@ test('hashes stored S3 bytes, clears an incorrect claim and fences publication t
   assert.equal(writes[0].where?.compressedVersion, null)
   assert.equal(writes[0].where?.pendingSha256, source.pendingSha256)
 })
+
+test('a gateway with a blank ETag hashes and commits exactly a matching upload claim', async () => {
+  const source = file({ pendingSha256: sha256(bytes) })
+  const { calls } = mockS3({ beforeEtag: '""' })
+  const { writes } = mockDatabase(source)
+  await verifyFileContent(source, new AbortController().signal)
+  assert.deepEqual(calls, ['HEAD', 'GET', 'HEAD'])
+  assert.equal(writes[0].data.contentSha256, sha256(bytes))
+  assert.equal(writes[0].data.pendingSha256, null)
+})
+
+for (const pendingSha256 of [null, '0'.repeat(64)]) {
+  test(`a blank ETag never commits an ${pendingSha256 === null ? 'unbound' : 'incorrect'} upload claim`, async () => {
+    const source = file({ pendingSha256 })
+    const { calls } = mockS3({ beforeEtag: '""' })
+    const { writes } = mockDatabase(source)
+    await assert.rejects(verifyFileContent(source, new AbortController().signal), /could not be verified/)
+    assert.equal(calls.includes('GET'), pendingSha256 !== null)
+    assert.equal(writes.length, 0)
+  })
+}
 
 test('verifies a zero-byte object without changing original fields on a compressed row', async () => {
   const source = file({ compressedVersion: 'a'.repeat(64), originalSha256: 'b'.repeat(64), originalSizeBytes: 30n, sizeBytes: 0n })

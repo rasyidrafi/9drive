@@ -9,17 +9,22 @@ import { abortable } from '../renditions/source-provider.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 
 type SourceOptions = { file: Source; signal: AbortSignal }
-type DownloadOptions = SourceOptions & { version: ObjectInfo }
+type DownloadOptions = SourceOptions & { version: ObjectInfo; expectedDigest?: string }
 type Download = { body: Readable; close: () => void }
 
 export function invalidContent(): Error {
   return new Error('The stored file could not be verified.')
 }
 
+export function hasUsableEtag(etag: string): boolean {
+  const value = etag.trim()
+  return value !== '' && value !== '""'
+}
+
 export async function inspectContent({ file, signal }: SourceOptions): Promise<ObjectInfo> {
   const store = provider(file)
   const info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
-  if (!info || info.id !== file.providerFileId || info.size !== file.sizeBytes || info.etag === '') throw invalidContent()
+  if (!info || info.id !== file.providerFileId || info.size !== file.sizeBytes) throw invalidContent()
   const expected = file.provider === 'google_drive' ? file.checksum?.toLowerCase() : file.checksum
   if (expected != null && expected !== '' && expected !== info.checksum) throw invalidContent()
   return info
@@ -35,27 +40,31 @@ function isIdentityEncoding(encoding: string | null | undefined): boolean {
   return encoding === undefined || encoding === null || encoding.toLowerCase() === 'identity'
 }
 
-function s3Body(response: GetObjectCommandOutput, version: ObjectInfo): Readable {
+function s3Body(response: GetObjectCommandOutput, { size, expectedEtag }: {
+  size: bigint; expectedEtag: string | undefined
+}): Readable {
   const { Body: body, ETag: etag, ContentLength: length, ContentEncoding: encoding, ContentRange: range } = response
-  const validLength = length === undefined || (Number.isSafeInteger(length) && BigInt(length) === version.size)
+  const validLength = length === undefined || (Number.isSafeInteger(length) && BigInt(length) === size)
   if (!(body instanceof Readable)) throw invalidContent()
-  if (response.$metadata.httpStatusCode === HTTP.OK && etag === version.etag && range === undefined &&
+  if (response.$metadata.httpStatusCode === HTTP.OK && (expectedEtag === undefined || etag === expectedEtag) && range === undefined &&
       isIdentityEncoding(encoding) && validLength) return body
   body.destroy()
   throw invalidContent()
 }
 
-async function openS3({ file, signal, version }: DownloadOptions): Promise<Download> {
+async function openS3({ file, signal, version, expectedDigest }: DownloadOptions): Promise<Download> {
+  const requireEtag = hasUsableEtag(version.etag)
+  if (!requireEtag && expectedDigest === undefined) throw invalidContent()
   const config = await abortable(signal, { work: () => getS3ConfigForAccount(file.connectedAccountId, file.userId) })
   signal.throwIfAborted()
   const client = createS3Client(config)
   try {
     const response = await abortable(signal, {
-      work: () => client.send(new GetObjectCommand({ Bucket: config.bucket, Key: version.id, IfMatch: version.etag }),
+      work: () => client.send(new GetObjectCommand({ Bucket: config.bucket, Key: version.id, ...(requireEtag ? { IfMatch: version.etag } : {}) }),
         { abortSignal: signal }),
       onLate: ({ Body: body }) => { if (body instanceof Readable) body.destroy() },
     })
-    const body = s3Body(response, version)
+    const body = s3Body(response, { size: version.size, expectedEtag: requireEtag ? version.etag : undefined })
     return { body, close: () => { body.destroy(); client.destroy() } }
   } catch (error) {
     client.destroy()
@@ -73,6 +82,7 @@ function googleBody(response: Response, size: bigint): Readable {
 }
 
 async function openGoogle({ file, signal, version }: DownloadOptions): Promise<Download> {
+  if (version.etag === '') throw invalidContent()
   const auth = await abortable(signal, { work: () => getAuthedGoogleClient(file.connectedAccount) })
   const headers = normalizeHeaders(await abortable(signal, { work: () => auth.getRequestHeaders() }))
   /* WHY: Drive's metadata ETag is not the media ETag. Fence the media read with
